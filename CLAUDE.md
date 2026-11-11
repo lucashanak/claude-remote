@@ -70,6 +70,11 @@ Details live in `docs/`; this file only points at the places of truth and at the
   never Rebuild. The alias changes only with the new name and is capped at 64 characters (exec stays under 4 KB).
   `docs/connection.md` "Rename".
 - **Metrics** — `tools/relay-metrics/` (extractor + hourly `snapshot.sh` from the user crontab).
+- **crd (Stage B relay daemon, Go)** — `crd/` + `docs/crd.md`; wire format CRP/1 with golden vectors in `protocol/crp/golden/` (the
+  source of truth since B1a; `python3 -I protocol/crp/golden/gen.py --check`). Not installed anywhere yet: nothing of it runs on the dev
+  box before B2 (no unit, no wants link, no `crd serve` against the live socket). Lukáš 2026-12-05 replaced the B0 §9 gate with an
+  opt-in: after B2, a supervised install, switched on per server in Settings, off at once through `crd.off`. Go 1.27.3 in
+  `~/.local/go`; CI job `crd` runs `go test -race` and `CGO_ENABLED=0`, crdlint and the static-binary check.
 
 ## Traps (each one has happened)
 - Desktop undo snackbar for closes: a Compose `DialogWindow` is DOCUMENT_MODAL and blocked the Mac main window, and a hover
@@ -122,6 +127,10 @@ Details live in `docs/`; this file only points at the places of truth and at the
   That rotation keeps only the last 200 lines; the history lives in `~/.claude-remote/jarvis/events-archive/<UTC day>.ev`
   (jarvis-d appends every event line it reads, keeps 30 days; files 0600 — they hold permission texts such as Bash
   commands, so they never leave the box).
+- crd tests: only through `crd/internal/testenv` (private root 0700 under a short `GOTMPDIR` base — `sun_path` is 108 bytes; the
+  harness refuses a base inside `/tmp/tmux-1000`, `~/.claude-remote` or `~/.cache/claude-remote`). `itest` takes
+  `~/.cache/crit-integration.lock` itself — never wrap `go test` in another `flock` (it deadlocks on its own lock). No
+  `pgrep`/`pkill`/`killall`, not even to read: a test runner signals only processes whose `/proc/<pid>/environ` carries its own base.
 
 ## Build and test
 See `docs/building.md` and `docs/TESTING.md` (gradle 8.11.1 in `~/.local/gradle/`, JDK `~/jdks/jdk-21.0.5+11`; integration tests
