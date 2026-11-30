@@ -1167,13 +1167,13 @@ server through the server's exec transport instead of borrowing a tab's shell:
   (`ManifestCommands.favoriteWrite`, short permit, on IO).
   **Rename** has one route (davka-fav): every UI entry (the rename dialog, the side panel's ✎, the terminal's
   dialog) calls `SessionOrchestrator.renameTmuxSession` → `SessionPersistenceService.renameTmuxSession` →
-  `ManifestCommands.renameSession`, one exec (limit 8 s, `RENAME_EXEC_MS`): `tmux rename-session -t '=<old>'`
+  `ManifestCommands.renameSession`, one exec (limit 10 s, `RENAME_EXEC_MS`): `tmux rename-session -t '=<old>'`
   (exact target), then, only when tmux renamed it, the line `__CR_RENAMED__` and the move of the priority mark from
   the old name to the new one under `favorites.lock` (waiting at most 1 s for it, so the move cannot push the
   rename past its limit); the exit status is tmux's, a failed move never fails the rename (an unanswered move of a
   marked name is redone by the device, `FavoriteSessionsStore.afterRename`). The rename counts as done
   only on proof: exit 0 of the exec or `__CR_RENAMED__` in its output. An exec without an answer (TIMEOUT, IO, no
-  route) may still have renamed it: ONE short exec over the same `execRun` (`ManifestCommands.renameCheck`, 4 s)
+  route) may still have renamed it: ONE short exec over the same `execRun` (`ManifestCommands.renameCheck`, 10 s, `RENAME_CHECK_MS`)
   completes it, idempotently — the new name there and the old one not: renamed (and the ★ move again); the old one
   there and the new one not: the check renames itself, and when its own `rename-session` fails it looks again (the
   original may have landed in between: then renamed too); both or neither: not renamed. Only the line

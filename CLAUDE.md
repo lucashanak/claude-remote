@@ -59,9 +59,22 @@ Details live in `docs/`; this file only points at the places of truth and at the
   hot-reloads `settings.json` within ~1 s, so installing hooks affects every live session at once: install only on the explicit
   per-server Settings action; `~/.claude-remote/hookev.off` is the instant off switch.
 - **Wiring** — `session/SessionOrchestrator.kt` (`wireExecLayer`).
+- **Priority sessions (★)** — one file on the server, `~/.claude-remote/favorites` (a tmux name per line; add/remove/move
+  in `ManifestCommands` under `favorites.lock`, `grep -a`), read by every reconcile round in its `fav` section; the client side is
+  `FavoriteSessionsStore` (wishes queue, ack = server truth). Details: `docs/architecture.md` "Priority sessions".
+- **Rename** — one builder, `ManifestCommands.renameSession`; under one hold of `sessions.lock` it runs `tmux rename-session`
+  (never under `timeout`: a killed client still lets a stalled server rename later, without the tombstone), clears the new
+  name's tombstones, writes a transient tombstone of the old name (else drift relaunches it: a second claude) and prints
+  `__CR_RENAMED__` only then. A rename without a certain answer is stored as `UncertainRename` before the exec and settled by
+  the idempotent `renameCheck` before ANY connect of that tab (`SessionOrchestrator.settledForLaunch`); no answer = backoff,
+  never Rebuild. The alias changes only with the new name and is capped at 64 characters (exec stays under 4 KB).
+  `docs/connection.md` "Rename".
 - **Metrics** — `tools/relay-metrics/` (extractor + hourly `snapshot.sh` from the user crontab).
 
 ## Traps (each one has happened)
+- Desktop undo snackbar for closes: a Compose `DialogWindow` is DOCUMENT_MODAL and blocked the Mac main window, and a hover
+  pause that never got its exit event froze the countdown — `FloatingSnackbar` is MODELESS + `APPLICATION_EXCLUDE`, and a
+  `PendingCloses` pause ends by itself after `MAX_PAUSE_MS` (30 s).
 - **Tests run inside one of the user's live tmux sessions.** Every Test task gets a private `TMUX_TMPDIR`/`HOME` and a tmux shim
   (root `build.gradle.kts`, `scripts/test-shims/tmux`, keep its exec bit). Never call tmux on the default socket from a test.
   A tmux server a test starts (`SshdFixture`, `DriftWorld`) gets the shims first on its PATH, so a pane never runs the real
