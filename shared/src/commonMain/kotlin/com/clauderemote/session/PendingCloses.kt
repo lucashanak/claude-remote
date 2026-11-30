@@ -70,7 +70,8 @@ data class PendingClosesState(
  *   start from the same store it never left.
  *
  * Every close has its own deadline. [setPaused] stops all of them while the pointer rests on the snackbar (the
- * remaining time is kept, not restarted); [flush] runs every pending close now, for when the user leaves the app.
+ * remaining time is kept, not restarted), each pause for [MAX_PAUSE_MS] at most; [flush] runs every pending close now,
+ * for when the user leaves the app.
  *
  * [closeCheck] runs alongside the countdown: [CloseCheck.Block] cancels the close and turns it into a
  * [BlockedClose] notice, [CloseCheck.Warn] adds its text to the snackbar, and `null`, an exception or no answer
@@ -101,6 +102,8 @@ class PendingCloses(
         var remaining: Long = 0,
         var timer: Job? = null,
         var check: Job? = null,
+        // flush() has taken it over: from then on only flush fires it, no timer is started for it again.
+        var flushed: Boolean = false,
     ) {
         val isBlocked get() = blockedReason != null
     }
@@ -108,6 +111,11 @@ class PendingCloses(
     private val lock = Any()
     private val entries = LinkedHashMap<String, Entry>()
     private var paused = false
+    // The running pause's limit ([MAX_PAUSE_MS]); cancelled when the pause ends.
+    private var pauseLimit: Job? = null
+    // Bumped on every pause change: a limit that already woke up and waits for the lock while the pause ended (and
+    // maybe a new one began) must not end the next pause.
+    private var pauseGen = 0L
     private var nextGen = 0L
     private val inFlight = HashSet<Job>()
 
@@ -185,10 +193,17 @@ class PendingCloses(
     /**
      * Pointer over the snackbar (desktop): hold every countdown, keeping what was left of each. A check that
      * answers meanwhile still applies; only the deadlines wait.
+     *
+     * A pause ends by itself after [MAX_PAUSE_MS] and the countdowns go on with what they had left: the pause rests
+     * on a pointer Exit that may never come (on a Mac a close was held for good that way, most likely because the
+     * snackbar's then modal dialog blocked the main window). The limit is per pause, not per close: every hover is a
+     * deliberate act, so a pointer that keeps leaving and coming back may hold a close up for as long as it does so.
+     * What the limit ends is a single pause whose Exit never came.
      */
-    fun setPaused(value: Boolean) = synchronized(lock) {
+    fun setPaused(value: Boolean): Unit = synchronized(lock) {
         if (paused == value) return
         paused = value
+        val gen = ++pauseGen
         val t = now()
         for (e in entries.values) {
             if (value) {
@@ -199,7 +214,18 @@ class PendingCloses(
                 arm(e, e.remaining)
             }
         }
+        pauseLimit?.cancel()
+        pauseLimit = if (value) scope.launch {
+            delay(MAX_PAUSE_MS)
+            endPause(gen)
+        } else null
         publish()
+    }
+
+    private fun endPause(gen: Long): Unit = synchronized(lock) {
+        if (pauseGen != gen) return
+        FileLogger.log(TAG, "hover pause held ${MAX_PAUSE_MS} ms without an exit — the countdown goes on")
+        setPaused(false)
     }
 
     /**
@@ -218,8 +244,9 @@ class PendingCloses(
         val (due, checks) = synchronized(lock) {
             entries.values.filter { it.isBlocked }.forEach { drop(it) }
             val due = entries.values.toList()
-            // flush decides from here on: no timer may fire one of these meanwhile (and fire it a second time)
-            due.forEach { it.timer?.cancel(); it.timer = null }
+            // flush decides from here on: no timer may fire one of these meanwhile (and fire it a second time), and
+            // none may be started again for them (a pause that ends while flush waits for a check)
+            due.forEach { it.timer?.cancel(); it.timer = null; it.flushed = true }
             publish()
             due to due.mapNotNull { e -> e.check?.takeIf { it.isActive } }
         }
@@ -272,11 +299,14 @@ class PendingCloses(
         publish()
     }
 
-    /** Must hold [lock]. Starts [e]'s countdown with [ms] left, or only records [ms] while paused. */
+    /**
+     * Must hold [lock]. Starts [e]'s countdown with [ms] left, or only records [ms] while paused or once [flush] has
+     * taken [e] over.
+     */
     private fun arm(e: Entry, ms: Long) {
         e.remaining = ms
         e.deadline = now() + ms
-        if (paused) return
+        if (paused || e.flushed) return
         e.timer = scope.launch {
             delay(ms)
             expire(e.session.id, e.gen)
@@ -341,6 +371,9 @@ class PendingCloses(
 
         /** R7 = 7b. */
         const val WINDOW_MS = 10_000L
+
+        /** The longest a hover holds the countdowns ([setPaused]). */
+        const val MAX_PAUSE_MS = 30_000L
 
         /** How long [flush] waits for a facts check still under way. */
         const val FLUSH_CHECK_WAIT_MS = 3_000L

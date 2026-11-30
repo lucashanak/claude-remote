@@ -7,6 +7,7 @@ import com.clauderemote.model.ConnectionType
 import com.clauderemote.model.SshServer
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.test.TestScope
@@ -314,12 +315,13 @@ class PendingClosesTest {
         advance(4_000)
         h.closes.setPaused(true)
         assertEquals(6_000, h.closes.remainingMs("a"))
-        advance(30_000)
+        advance(12_000)
         assertEquals(emptyList(), h.forgotten)
         assertEquals(6_000, h.closes.remainingMs("a"), "frozen while paused")
         h.closes.close(tab("b")) // a close made while paused waits too
-        advance(30_000)
+        advance(PendingCloses.MAX_PAUSE_MS - 12_001) // the whole pause, just short of its limit
         assertEquals(emptyList(), h.forgotten)
+        assertTrue(h.closes.state.value.paused)
         h.closes.setPaused(false)
         advance(5_999)
         assertEquals(emptyList(), h.forgotten)
@@ -340,6 +342,85 @@ class PendingClosesTest {
         h.closes.setPaused(false)
         advance(6_000)
         assertEquals(listOf("a"), h.forgotten)
+    }
+
+    @Test fun aHoverWhoseExitNeverCameStillCloses() = runTest {
+        val h = harness()
+        h.closes.close(tab("a"))
+        advance(2_000)
+        h.closes.setPaused(true) // Enter; the Exit never comes (macOS, the main window blocked by the dialog)
+        advance(PendingCloses.MAX_PAUSE_MS - 1)
+        assertTrue(h.closes.state.value.paused, "held up to the limit")
+        advance(1)
+        assertFalse(h.closes.state.value.paused, "the pause lets go by itself at its limit")
+        assertEquals(8_000, h.closes.remainingMs("a"), "the countdown goes on with what was left, not anew")
+        advance(7_999)
+        assertEquals(emptyList(), h.forgotten)
+        advance(1)
+        assertEquals(listOf("a"), h.forgotten)
+        advance(10 * 60_000)
+        assertEquals(listOf("a"), h.forgotten, "fires once")
+    }
+
+    @Test fun everyHoverGetsItsOwnLimitAndNoneCutsTheWindow() = runTest {
+        val h = harness()
+        h.closes.close(tab("a"))
+        advance(2_000)
+        h.closes.setPaused(true) // 8 s left; this pause's limit would end it at 32 s
+        advance(1_000)
+        h.closes.setPaused(false) // deadline 11 s
+        advance(1_000)
+        h.closes.setPaused(true) // 7 s left; its own limit ends it at 34 s, not the first one's at 32 s
+        advance(PendingCloses.MAX_PAUSE_MS - 1)
+        assertTrue(h.closes.state.value.paused, "the first pause's limit does not end the second pause")
+        assertEquals(7_000, h.closes.remainingMs("a"))
+        advance(1)
+        assertFalse(h.closes.state.value.paused, "the second pause lets go at its own limit")
+        h.closes.setPaused(false) // the late Exit changes nothing
+        advance(3_000) // 4 s left
+        h.closes.setPaused(true) // a fresh Enter after the limit holds again, for a whole limit of its own
+        advance(PendingCloses.MAX_PAUSE_MS - 1)
+        assertEquals(emptyList(), h.forgotten)
+        assertEquals(4_000, h.closes.remainingMs("a"))
+        advance(1)
+        advance(3_999)
+        assertEquals(emptyList(), h.forgotten, "no pause cut the window short")
+        advance(1)
+        assertEquals(listOf("a"), h.forgotten)
+        h.closes.setPaused(false)
+        h.closes.setPaused(true)
+        advance(10 * 60_000)
+        assertEquals(listOf("a"), h.forgotten, "fires once")
+    }
+
+    @Test fun aRapidHoverLeavesNoLimitBehind() = runTest {
+        val h = harness()
+        h.closes.close(tab("a"))
+        advance(100)
+        fun live() = backgroundScope.coroutineContext[Job]!!.children.count { it.isActive }
+        val base = live() // a's timer
+        repeat(500) { h.closes.setPaused(true); h.closes.setPaused(false) } // the pointer flickers on the edge
+        runCurrent()
+        assertEquals(base, live(), "every Exit cancels its pause's limit: no limit coroutine is left asleep")
+        advance(10_000)
+        assertEquals(listOf("a"), h.forgotten)
+    }
+
+    @Test fun aPauseEndingWhileFlushWaitsStartsNoTimerForWhatFlushTookOver() = runTest {
+        val answer = CompletableDeferred<CloseCheck?>()
+        val h = harness(check = { answer.await() }) // a check that ignores its budget
+        h.closes.close(tab("a"))
+        advance(9_500) // 500 ms left, the check still running
+        h.closes.setPaused(true) // its limit ends it at 39.5 s
+        advance(29_000)
+        val flush = h.closes.flush() // takes "a" over, waits for its check until 41.5 s
+        advance(1_000) // the limit ends the pause while flush waits
+        assertFalse(h.closes.state.value.paused)
+        advance(600) // a timer re-armed with the 500 ms left would have fired here and cancelled the check
+        answer.complete(CloseCheck.Block("turn running")) // inside flush's wait
+        advance(5_000)
+        assertTrue(flush.isCompleted)
+        assertEquals(emptyList(), h.forgotten, "flush waits for the check, and its BLOCK keeps the tab")
     }
 
     @Test fun flushWhilePausedStillClosesEverything() = runTest {

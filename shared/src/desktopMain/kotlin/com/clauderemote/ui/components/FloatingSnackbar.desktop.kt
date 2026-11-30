@@ -32,6 +32,17 @@ private const val MARGIN = 12
  * window) because Compose keeps its own LocalWindow internal. AWT window coordinates and Compose window dp are
  * the same unit on desktop, which is why the owner's bounds go straight into [WindowPosition]. The dialog stays
  * invisible until it has been placed once, so it never flashes at the platform's default spot.
+ *
+ * Modeless: DialogWindow always makes a DOCUMENT_MODAL dialog (Compose 1.7.3), which blocked the main window for as
+ * long as the snackbar showed and most likely kept a Mac from delivering the pointer Exit that ends its hover
+ * pause. The modality is set while the dialog is still hidden (it is packed, so its content composes, before it is
+ * shown): AWT reads it when the dialog is shown.
+ *
+ * Excluded from modal blocking (APPLICATION_EXCLUDE): with the main window usable during the countdown, a
+ * FloatingDialog (DOCUMENT_MODAL) opened meanwhile would otherwise block the snackbar too (no "Vrátit", no hover)
+ * and the close would happen behind the dialog. AWT checks the exclusion when a modal dialog is shown and when
+ * this window is shown, so it is set at the same point as the modality. A toolkit that does not support it keeps
+ * NO_EXCLUDE (AWT falls back silently).
  */
 @Composable
 actual fun FloatingSnackbar(
@@ -64,6 +75,8 @@ actual fun FloatingSnackbar(
     ) {
         val owner = window.owner
         DisposableEffect(owner) {
+            window.modalityType = java.awt.Dialog.ModalityType.MODELESS
+            window.modalExclusionType = java.awt.Dialog.ModalExclusionType.APPLICATION_EXCLUDE
             if (owner == null) return@DisposableEffect onDispose {}
             anchor = owner.bounds to owner.insets
             val follow = object : ComponentAdapter() {
