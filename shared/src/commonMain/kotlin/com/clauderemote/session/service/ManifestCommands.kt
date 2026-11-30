@@ -400,9 +400,208 @@ internal object ManifestCommands {
      * Rename tmux session [oldName] to [newName]. `=` forces an EXACT target match: plain
      * `-t name` prefix-matches, so renaming `x` while only `x-2` existed renamed the
      * WRONG session (measured on tmux 3.5a).
+     *
+     * The rename and its tombstones are ONE step under `sessions.lock` (kolo 6 X3): without the lock within
+     * [RENAME_LOCK_WAIT_S] nothing is renamed — tmux is not asked — and the exec says [RENAME_LOCKED] and ends 75, so a
+     * rename never happens without its tombstone (drift turned that into a second claude). Only after tmux renamed it
+     * and the tombstones are written, [RENAMED] is printed — the one proof of success a caller may take (the legacy exec
+     * of TmuxManager has no exit status, and a timed-out exec has none either, [renameLanded]) — and the priority mark
+     * moves along in the same exec ([favoriteMoveBody]): `favorites` holds the old name, so the session would lose its ★
+     * on every device. The move waits at most 1 s for `favorites.lock`; it never fails the rename (its own outcome is the
+     * [FAV_END] line, read with [parseFavoriteAck]). Every path that renames builds this one command
+     * (SessionPersistenceService, TmuxManager).
      */
     fun renameSession(oldName: String, newName: String): String =
-        "tmux rename-session -t '=${oldName.replace("'", "'\\''")}' ${sq(newName)}"
+        "O=${sq(oldName)}; N=${sq(newName)}\n" + RENAME_LOCK_OPEN +
+            // kolo 7 Z1 (ver6-adv): NO timeout here — it would kill only the tmux client, while a stalled server renames
+            // after all once it wakes up: the exec gone, no tombstone, the lock free, and drift relaunched the old name.
+            // A stuck tmux holds the lock instead (drift and every push hang on such a tmux anyway).
+            "  tmux rename-session -t ${sq("=$oldName")} ${sq(newName)} || exit \$?\n" +
+            renameTombstones(clearNewMarker = isMarkerSafe(newName)) +
+            RENAME_LOCK_CLOSE +
+            "[ \"\$R\" = 75 ] && echo $RENAME_LOCKED\n" +
+            "[ \"\$R\" = 0 ] || exit \"\$R\"\n" +
+            "echo $RENAMED\n" + favoriteMoveBody() + "\nexit 0"
+
+    /** How long the rename and its check wait for `sessions.lock`, seconds (the exec budgets allow for it). */
+    const val RENAME_LOCK_WAIT_S = 4
+
+    /** Printed when the rename could not take `sessions.lock` within [RENAME_LOCK_WAIT_S] — tmux was not asked. */
+    const val RENAME_LOCKED = "__CR_RENAME_LOCKED__"
+
+    /** The output of [renameSession] or [renameCheck] says `sessions.lock` was busy: nothing was renamed. */
+    fun renameLocked(out: String): Boolean = out.lines().any { it.trim() == RENAME_LOCKED }
+
+    private const val RENAME_LOCK_OPEN =
+        "D=\"\$HOME/.claude-remote\"; mkdir -p \"\$D\"; LOCK=\"\$D/sessions.lock\"; touch \"\$LOCK\"\n" +
+            "( flock -w $RENAME_LOCK_WAIT_S -x 9 || exit 75\n"
+
+    private const val RENAME_LOCK_CLOSE = ") 9<>\"\$LOCK\"; R=\$?\n"
+
+    /**
+     * Inside the rename's hold of `sessions.lock`, once tmux renamed it, over `$O` / `$N` (kolo 5 W1, kolo 6 X2):
+     *  - the NEW name's tombstones go, as a launch clears them (`clearTombstoneBody`): its line in `forgotten` (the
+     *    rename back O→N→O within a tick left one for O) and, when the name can be a file name ([clearNewMarker]), the
+     *    durable `forgotten.d` marker of a name closed in the last days — else drift drops the live session from its
+     *    manifest and its self-clean never removes the line while the session lives;
+     *  - a transient tombstone of the OLD name: drift's manifest (`sessions.restore.json`) is a union that keeps an entry
+     *    whose session is not live, and the app's push reaches only `sessions.json` — the next tick's self-heal
+     *    relaunched the old name with the same claude session id, a second claude on the conversation, after every
+     *    rename. A line of `forgotten` (once, no durable marker, as a close's transient one) makes drift drop it from
+     *    its manifest and not relaunch it; drift's self-clean removes the line in the same tick;
+     *  - a `forget.log` line.
+     * All of it best effort (kolo 7 Y1): the step ends `true`, so a write that fails (a full disk, a foreign owner)
+     * never turns a rename tmux did into a failed one — that tab would stay on the old name next to the renamed session.
+     * Limits (drift's own): more than 2 transient tombstones in one tick (three renames, or renames and closes, within a
+     * minute) trip its mass-forget guard, which sets the file aside — those old names are then relaunched as before;
+     * another device's tab on the old name reads it as closed elsewhere.
+     */
+    private fun renameTombstones(clearNewMarker: Boolean): String =
+        (if (clearNewMarker) "  rm -f \"\${D:?}/forgotten.d/\${N:?}\" 2>/dev/null\n" else "") +
+            "  if [ -s \"\$D/forgotten\" ]; " +
+            "then grep -vxF -- \"\$N\" \"\$D/forgotten\" > \"\$D/.forgotten.tmp.\$\$\" 2>/dev/null || true; " +
+            "mv -f \"\$D/.forgotten.tmp.\$\$\" \"\$D/forgotten\" 2>/dev/null || rm -f \"\${D:?}/.forgotten.tmp.\$\$\"; " +
+            "fi\n" +
+            "  grep -qxF -- \"\$O\" \"\$D/forgotten\" 2>/dev/null || printf '%s\\n' \"\$O\" >> \"\$D/forgotten\"\n" +
+            "  echo \"[\$(date -u +%FT%TZ)] forget: \$O (durable=0, renamed to \$N)\" >> \"\$D/forget.log\" 2>/dev/null\n" +
+            // kolo 7 Y1: the writes above are best effort — the step's status (and so RENAMED) is tmux's alone
+            "  true\n"
+
+    /** Printed by [renameSession] right after tmux renamed the session, and by [renameCheck] when it finds it renamed. */
+    const val RENAMED = "__CR_RENAMED__"
+
+    /** [renameCheck]: both names are there (the new one is taken) or neither is — the rename did not and will not happen. */
+    const val NOT_RENAMED = "__CR_NOT_RENAMED__"
+
+    /** The output of [renameSession] or [renameCheck] says tmux renamed the session. */
+    fun renameLanded(out: String): Boolean = out.lines().any { it.trim() == RENAMED }
+
+    /**
+     * After a rename exec without an answer (timed out, broken), the check that COMPLETES it — idempotent, so it may
+     * be sent again until it gets an answer. Under the same hold of `sessions.lock` as the rename (kolo 6 X3):
+     *  - [newName] exists and [oldName] does not: it was renamed;
+     *  - [oldName] exists and [newName] does not: the original has not renamed it (yet) — the check renames it itself;
+     *    when that fails, it looks again (kolo 5 W2: the original may have landed between its look and its rename,
+     *    tmux then says "can't find session") — the new name there and the old one not is renamed too;
+     *  - renamed: the tombstones (idempotent, as in the rename), then [RENAMED] and the priority move;
+     *  - both names, or neither: [NOT_RENAMED]. Only that line says "not renamed": anything else — [RENAME_LOCKED] (the
+     *    lock not had in time), or no marker at all — is no answer, and the caller keeps the rename as not known.
+     * Once the check answered, an original rename still on its way can only fail: [oldName] is gone or [newName] taken.
+     */
+    fun renameCheck(oldName: String, newName: String): String {
+        // each name once (kolo 5 W5: the request stays under 4 KB with the longest name), then only `$O` / `$N`.
+        // kolo 7 Y2: every has-session under the lock is `timeout 3 tmux`; a run-out (124) is no answer, never "not
+        // there". kolo 7 Z1: rename-session has no timeout (a stalled server would rename after the check gave up)
+        fun look(ind: String) = "${ind}timeout 3 tmux has-session -t \"=\$N\" 2>/dev/null; HN=\$?\n" +
+            "${ind}timeout 3 tmux has-session -t \"=\$O\" 2>/dev/null; HO=\$?\n" +
+            "${ind}{ [ \"\$HN\" = 124 ] || [ \"\$HO\" = 124 ]; } && exit 124\n"
+        val renamedNow = "[ \"\$HN\" = 0 ] && [ \"\$HO\" != 0 ]"
+        return "O=${sq(oldName)}; N=${sq(newName)}\n" + RENAME_LOCK_OPEN + look("  ") +
+            "  R=1\n" +
+            "  if $renamedNow; then R=0\n" +
+            "  elif [ \"\$HO\" = 0 ] && [ \"\$HN\" != 0 ]; then\n" +
+            "    tmux rename-session -t \"=\$O\" \"\$N\"; RR=\$?\n" +
+            "    if [ \"\$RR\" = 0 ]; then R=0; else\n" + look("      ") +
+            "      if $renamedNow; then R=0; fi\n" +
+            "    fi\n" +
+            "  fi\n" +
+            "  [ \"\$R\" = 0 ] || exit 3\n" +
+            renameTombstones(clearNewMarker = isMarkerSafe(newName)) +
+            RENAME_LOCK_CLOSE +
+            "if [ \"\$R\" = 0 ]; then\necho $RENAMED\n" + favoriteMoveBody() + "\nexit 0\nfi\n" +
+            "[ \"\$R\" = 75 ] && echo $RENAME_LOCKED\n" +
+            "[ \"\$R\" = 3 ] && echo $NOT_RENAMED\n" +
+            "exit \"\$R\""
+    }
+
+    // ------------------------------------------------------------------ favorites (prioritní session)
+
+    /** `~/.claude-remote/favorites` keeps at most this many names; the oldest go first (orphans of sessions closed elsewhere). */
+    const val FAVORITES_MAX = 500
+
+    /** First line of a favorites write's answer: the file follows, one `FAV <name>` line per name. */
+    const val FAV_BEGIN = "__CR_FAV_BEGIN__"
+
+    /** Last line of a favorites write's answer: `__CR_FAV__ rc=<status>`; anything but rc=0 = the write did not happen. */
+    const val FAV_END = "__CR_FAV__"
+
+    /**
+     * A name the favorites file can hold: one line, not blank. tmux itself refuses `.` and `:`; anything else is
+     * compared byte for byte (`grep -xF`), single-quoted on the way ([sq]).
+     */
+    fun isFavoriteNameOk(tmuxName: String): Boolean =
+        tmuxName.isNotBlank() && !tmuxName.contains('\n') && !tmuxName.contains('\r')
+
+    /**
+     * Mark [tmuxName] as a priority session ([add]) or drop the mark, on the server: `~/.claude-remote/favorites`, one
+     * tmux name per line, shared by every device that drives this box. An operation, never a whole-file write — two
+     * devices toggling at once both land: under `favorites.lock` (`flock -w 3 -x`, NOT `sessions.lock`, which drift,
+     * restore and the reconcile take), through a `mktemp` file `favorites.tmp.XXXXXX` + `mv`, idempotent (an add of a
+     * name that is there and a remove of one that is not change nothing). Only a regular file is read or replaced: a
+     * symlink, a FIFO or anything else there refuses the write (rc 1) instead of following it or hanging on it. A `\r`
+     * (a file edited elsewhere with CRLF) is no part of a name. Answers [FAV_BEGIN], the whole file after the operation
+     * as `FAV <name>` lines (a name can never pass for a marker), then [FAV_END] with the status — the ack carries the
+     * authoritative set ([parseFavoriteAck]).
+     */
+    fun favoriteWrite(tmuxName: String, add: Boolean): String {
+        require(isFavoriteNameOk(tmuxName)) { "not a name the favorites file can hold" }
+        return "N=${sq(tmuxName)}\n" + favoriteBody(if (add) FAV_ADD else FAV_REMOVE, lockWaitS = 3)
+    }
+
+    /** The priority move of [renameSession] over `$O` (old) and `$N` (new): only a marked old name moves. */
+    fun favoriteMoveBody(): String = favoriteBody(FAV_MOVE, lockWaitS = 1)
+
+    /**
+     * The priority move on its own (kolo 5 W6): [oldName]'s mark goes to [newName] only when the server's file has it —
+     * the redo of a rename's move that got no answer. Never a blind add: another device may have taken the mark off
+     * meanwhile. Answers like [favoriteWrite].
+     */
+    fun favoriteMove(oldName: String, newName: String): String {
+        require(isFavoriteNameOk(oldName) && isFavoriteNameOk(newName)) { "not a name the favorites file can hold" }
+        return "O=${sq(oldName)}; N=${sq(newName)}\n" + favoriteBody(FAV_MOVE, lockWaitS = 3)
+    }
+
+    private fun favoriteBody(op: String, lockWaitS: Int): String = sh(
+        """
+        D="§HOME/.claude-remote"; mkdir -p "§D" 2>/dev/null; F="§D/favorites"
+        ( flock -w $lockWaitS -x 9 || exit 75
+          if [ -e "§F" ] || [ -L "§F" ]; then [ -f "§F" ] && [ ! -L "§F" ] && [ -r "§F" ] || exit 1; fi
+          T=§(mktemp "§D/favorites.tmp.XXXXXX") || exit 1
+          ( $op
+          ); S=§?; rm -f "§T"; [ "§S" = 0 ] || exit "§S"
+          echo $FAV_BEGIN
+          [ -e "§F" ] && tr -d '\r' < "§F" | awk 'length { print "FAV " §0 }'
+          exit 0
+        ) 9<>"§D/favorites.lock"; R=§?; echo; echo "$FAV_END rc=§R"
+        """.trimIndent(),
+    )
+
+    // `G` = is the (first) name in the file: 0 yes, 1 no. Every read drops `\r`. LC_ALL=C: bytes, not characters, whatever
+    // the locale says. `-a`: a NUL byte in the file (damage, a hand edit) made GNU grep print "binary file matches"
+    // instead of the lines, and a remove or a move then emptied the file. `T` is this write's own temp file (mktemp),
+    // removed by [favoriteBody] when it was not moved.
+    private const val FAV_HAS = "if [ -e \"§F\" ]; then tr -d '\\r' < \"§F\" | LC_ALL=C grep -aqxF -- \"§N\"; G=§?; else G=1; fi; [ \"§G\" -le 1 ] || exit 1"
+    private const val FAV_KEEP = "| tail -n $FAVORITES_MAX > \"§T\" && mv -f \"§T\" \"§F\" || exit 1"
+    private const val FAV_ADD = "$FAV_HAS\n  if [ \"§G\" = 1 ]; then { [ -e \"§F\" ] && tr -d '\\r' < \"§F\" | awk 'length'; printf '%s\\n' \"§N\"; } $FAV_KEEP; fi"
+    private const val FAV_REMOVE = "$FAV_HAS\n  if [ \"§G\" = 0 ]; then tr -d '\\r' < \"§F\" | LC_ALL=C grep -avxF -- \"§N\" | awk 'length' $FAV_KEEP; fi"
+    private const val FAV_MOVE = "if [ -e \"§F\" ]; then tr -d '\\r' < \"§F\" | LC_ALL=C grep -aqxF -- \"§O\"; G=§?; else G=1; fi; [ \"§G\" -le 1 ] || exit 1\n" +
+        "  if [ \"§G\" = 0 ]; then { tr -d '\\r' < \"§F\" | LC_ALL=C grep -avxF -e \"§O\" -e \"§N\"; printf '%s\\n' \"§N\"; } | awk 'length' $FAV_KEEP; fi"
+
+    /**
+     * The set a favorites write ([favoriteWrite], [renameSession]) answered: the `FAV <name>` lines after the first
+     * [FAV_BEGIN] and before an `[FAV_END] rc=0` line. Null when the write failed, timed out on the lock, or its answer
+     * was cut off — then nothing is known and nothing may be imported. A session named like a marker cannot cut the
+     * set short: every name comes with its `FAV ` prefix.
+     */
+    fun parseFavoriteAck(out: String): Set<String>? {
+        val lines = out.lines()
+        val end = lines.indexOfLast { it.trim().startsWith("$FAV_END rc=") }
+        if (end < 0 || lines[end].trim() != "$FAV_END rc=0") return null
+        val begin = lines.indexOfFirst { it.trim() == FAV_BEGIN }
+        if (begin < 0 || begin > end) return null
+        return lines.subList(begin + 1, end)
+            .mapNotNull { l -> l.removePrefix("FAV ").takeIf { l.startsWith("FAV ") && isFavoriteNameOk(it) } }.toSet()
+    }
 
     /**
      * Everything one reconcile round needs, in ONE exec per server. The output is a
@@ -427,7 +626,11 @@ internal object ManifestCommands {
      *  - `opened`: one `OPENED <mtime epoch> <base64 name> <marker json>` line per file of
      *    `~/.claude-remote/opened.d` ([openedMarkerBody]) younger than [OPENED_MAX_AGE_S] (an older one is never
      *    adopted, and the files live 7 days: no reason to send them every round); a parser that predates it ignores
-     *    the section.
+     *    the section;
+     *  - `fav`: one `FAV <tmux name>` line per line of `~/.claude-remote/favorites` (the priority sessions,
+     *    [favoriteWrite], `\r` dropped); a missing file is the known empty set, an unreadable one or anything but a
+     *    regular file (a symlink, a FIFO that would hang the round) fails the section (unknown, which never clears this
+     *    device's copy). Read without `favorites.lock`: every write replaces the file by `mv`.
      */
     fun reconcileAll(names: Collection<String>): String =
         RECONCILE_ALL.replace("@@TD@@", TOMBSTONE_DAYS.toString())
@@ -461,7 +664,8 @@ echo "CAPF ${'$'}p ${'$'}M ${'$'}X ${'$'}OFF"
 f="${'$'}C/sessions/${'$'}p.json"
 if [ -f "${'$'}f" ]; then v=${'$'}(jq -r '.sessionId // empty' "${'$'}f" 2>/dev/null); ok=-; [ -n "${'$'}v" ] && { ls "${'$'}HOME"/.claude/projects/*/"${'$'}v".jsonl >/dev/null 2>&1 || ls "${'$'}C"/projects/*/"${'$'}v".jsonl >/dev/null 2>&1; } && ok=${'$'}v; echo "SID ${'$'}p ${'$'}ok"; fi
 done; true; echo "__END_claude__ rc=${'$'}?"
-ONOW=${'$'}(date +%s); for f in "${'$'}D"/opened.d/*; do [ -f "${'$'}f" ] || continue; OM=${'$'}(stat -c %Y "${'$'}f" 2>/dev/null || echo 0); [ ${'$'}(( ONOW - OM )) -lt @@OPENED_S@@ ] || continue; printf 'OPENED %s %s ' "${'$'}OM" "${'$'}(printf '%s' "${'$'}{f##*/}" | base64 -w0)"; head -c 2048 "${'$'}f" 2>/dev/null | tr '\n\r\t' '   '; echo; done; echo "__END_opened__ rc=0""""
+ONOW=${'$'}(date +%s); for f in "${'$'}D"/opened.d/*; do [ -f "${'$'}f" ] || continue; OM=${'$'}(stat -c %Y "${'$'}f" 2>/dev/null || echo 0); [ ${'$'}(( ONOW - OM )) -lt @@OPENED_S@@ ] || continue; printf 'OPENED %s %s ' "${'$'}OM" "${'$'}(printf '%s' "${'$'}{f##*/}" | base64 -w0)"; head -c 2048 "${'$'}f" 2>/dev/null | tr '\n\r\t' '   '; echo; done; echo "__END_opened__ rc=0"
+R=0; FV="${'$'}D/favorites"; if [ -e "${'$'}FV" ] || [ -L "${'$'}FV" ]; then if [ -f "${'$'}FV" ] && [ ! -L "${'$'}FV" ]; then awk '{ gsub(/\r/, ""); print "FAV " ${'$'}0 }' "${'$'}FV" || R=${'$'}?; else R=1; fi; fi; echo "__END_fav__ rc=${'$'}R""""
 
     /**
      * The pid-pinned UUID probe of one tmux session (what `readRealSessionId` runs): the
@@ -617,6 +821,8 @@ internal class ReconcileSnapshot(
     val claude: Map<Int, ClaudeFact>?,
     /** The `opened` section ([ManifestCommands.openedMarkerBody]); null = unknown (missing, cut off, older script). */
     val opened: List<OpenedMarker>? = null,
+    /** The `fav` section: the server's priority sessions (`~/.claude-remote/favorites`); null = unknown, never "none". */
+    val favorites: Set<String>? = null,
 ) {
     /**
      * Forget iff tombstoned ∧ absent from `list-sessions` ∧ at least one OTHER live
@@ -730,8 +936,16 @@ internal object ReconcileParse {
             procs = procs,
             claude = claude,
             opened = parseOpened(sec),
+            favorites = parseFavorites(sec),
         )
     }
+
+    /**
+     * The `fav` section: the names after `FAV `, exactly as written (a name may end in a space); blank and foreign
+     * lines are skipped. Null when the section is missing, cut off or failed.
+     */
+    fun parseFavorites(sections: Map<String, List<String>>): Set<String>? =
+        sections["fav"]?.mapNotNull { l -> l.removePrefix("FAV ").takeIf { l.startsWith("FAV ") && ManifestCommands.isFavoriteNameOk(it) } }?.toSet()
 
     /**
      * The `opened` section: one `OPENED <mtime> <base64 name> <json>` line per marker. A line that does not read is

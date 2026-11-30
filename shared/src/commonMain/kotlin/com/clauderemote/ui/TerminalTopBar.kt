@@ -153,6 +153,11 @@ internal fun CRTopBar(
     /** The Jarvis button (tap: Jarvis, long press / right click: [onVelin]); null hides it. */
     onJarvis: (() -> Unit)? = null,
     onVelin: (() -> Unit)? = null,
+    /**
+     * The active session is a priority one: a ★ after the title. Only an indicator — the title row opens the drawer, and
+     * a 28 dp target in it would be easy to hit by mistake; the toggle is in the "…" menu and the session's context menu.
+     */
+    priority: Boolean = false,
 ) {
     val c = CRTheme.colors
     val m = CRTheme.metrics
@@ -204,6 +209,7 @@ internal fun CRTopBar(
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f, fill = false),
                     )
+                    if (priority) Text("★", style = CRType.bodyDim, color = c.working)
                     if (hasMultiple && !wideMode) {
                         Text("(${tabs.size})", style = CRType.monoTiny, color = c.textDim)
                         Text("▾", style = CRType.bodyDim, color = c.textDim)

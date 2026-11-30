@@ -371,7 +371,9 @@ fun main() = application {
     val accountColorStorage = com.clauderemote.storage.AccountColorStorage(prefs)
     val tabManager = TabManager()
     val sessionStorage = com.clauderemote.storage.SessionStorage(prefs)
-    val sessionOrchestrator = SessionOrchestrator(serverStorage, tabManager, sessionStorage)
+    val sessionOrchestrator = SessionOrchestrator(
+        serverStorage, tabManager, sessionStorage, com.clauderemote.storage.FavoriteSessionsStorage(prefs),
+    )
     // Mirror FileLogger to the server (per-install file) — same remote
     // diagnostics as the Android app.
     sessionOrchestrator.startLogShipping(appSettings.installId)

@@ -64,6 +64,11 @@ class OpenedAdoptionWiringTest {
         @Volatile var reconcileOut: String = ""
         override suspend fun run(serverId: String, cmd: String, stdin: ByteArray?, totalMs: Long, kind: ExecKind, paceStdin: Pace): ExecResult {
             commands += cmd
+            // a priority write (davka-fav) answers the file it leaves: here just the name it was about
+            if (cmd.startsWith("N=") && "favorites" in cmd) {
+                val name = cmd.substringAfter("N='").substringBefore("'\n")
+                return ExecResult("__CR_FAV_BEGIN__\nFAV $name\n\n__CR_FAV__ rc=0\n", 0)
+            }
             return ExecResult(if ("__END_snap__" in cmd) reconcileOut else "", 0)
         }
     }
@@ -123,6 +128,30 @@ class OpenedAdoptionWiringTest {
         val end = System.currentTimeMillis() + ms
         while (System.currentTimeMillis() < end) { if (cond()) return; Thread.sleep(20) }
         assertTrue(cond(), "timed out waiting for $what")
+    }
+
+    /**
+     * davka-fav R6 (T2): a reconcile round of the real orchestrator carries the server's priority sessions (section
+     * `fav`) into [SessionOrchestrator.favorites] — that is how a ★ set on another device shows here. An unknown
+     * section (failed) changes nothing; a known empty one is the truth. This device's own write was answered before
+     * the rounds: they started after that answer and count (R15: the store's answer and the round's start are read
+     * from one clock — on two different clocks the comparison drops rounds or keeps stale ones).
+     */
+    @Test fun aRoundBringsTheServersPrioritySessions() {
+        val (o, exec, _) = setUpOrchestrator()
+        o.favorites.toggle(server.id, "claude-box-mine")
+        eventually("the write's answer") { o.favorites.writeCount.get() == 1 && !o.favorites.writing(server.id) }
+        assertEquals(mapOf(server.id to setOf("claude-box-mine")), o.favorites.state.value)
+        val base = reconcile(listOf("claude-box-mine"), emptyList(), emptyList())
+        exec.reconcileOut = base + "FAV claude-box-mine\nFAV claude-box-other one\n__END_fav__ rc=0\n"
+        round(o, exec)
+        assertEquals(mapOf(server.id to setOf("claude-box-mine", "claude-box-other one")), o.favorites.state.value)
+        exec.reconcileOut = base + "__END_fav__ rc=1\n"
+        round(o, exec)
+        assertEquals(setOf("claude-box-mine", "claude-box-other one"), o.favorites.state.value[server.id], "unknown keeps them")
+        exec.reconcileOut = base + "__END_fav__ rc=0\n"
+        round(o, exec)
+        assertEquals(emptyMap(), o.favorites.state.value, "another device removed them")
     }
 
     @Test fun aMarkerBecomesAParkedTabFromTheManifestWithoutTakingTheScreenOrPushing() {

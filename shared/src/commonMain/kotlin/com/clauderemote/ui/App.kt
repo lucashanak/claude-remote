@@ -144,6 +144,7 @@ fun App(
     // session must not take beyond the listed ones (see onConnectServer, ConnectListing)
     val connectListing = remember { ConnectListing() }
     var connectionError by remember { mutableStateOf<String?>(null) }
+    var priorityError by remember { mutableStateOf<String?>(null) }
     // Long-press session context menu (mobile): which session it's open for.
     var sessionMenuId by remember { mutableStateOf<String?>(null) }
     // Usage is reachable from the launcher AND from the chat's "..." menu, so
@@ -207,6 +208,8 @@ fun App(
     val reconnectStatus by sessionOrchestrator.reconnectStatus.collectAsState()
     val loginFlow by sessionOrchestrator.loginFlow.collectAsState()
     val loginExpiryWarnings by sessionOrchestrator.loginExpiryWarnings.collectAsState()
+    // Priority sessions (★): serverId → tmux names, shared through the server (FavoriteSessionsStore)
+    val priorities by sessionOrchestrator.favorites.state.collectAsState()
 
     var serverList by remember { mutableStateOf(serverStorage.loadServers()) }
     val tabs by tabManager.tabs.collectAsState()
@@ -791,6 +794,11 @@ fun App(
         }
     }
 
+    // A priority toggle the server did not take: the mark is back, say why once.
+    LaunchedEffect(Unit) {
+        sessionOrchestrator.favorites.errors.collect { priorityError = it }
+    }
+
     // The hide list lives in this device's settings; adoption adopts nothing until it is wired.
     LaunchedEffect(Unit) {
         sessionOrchestrator.hiddenAdoptionsStore = object : com.clauderemote.session.HiddenAdoptionsStore {
@@ -1342,6 +1350,7 @@ fun App(
                             serverStorage.deleteServer(server.id)
                             refreshServers()
                             sessionOrchestrator.pruneServerHealth(server.id)
+                            sessionOrchestrator.favorites.forgetServer(server.id)
                         },
                         onToggleFavorite = { server ->
                             serverStorage.updateServer(server.copy(favorite = !server.favorite))
@@ -1352,6 +1361,8 @@ fun App(
                             currentScreen = Screen.TERMINAL
                         },
                         onSessionLongPress = { session -> sessionMenuId = session.id },
+                        priorities = priorities,
+                        onTogglePriority = { serverId, name -> sessionOrchestrator.favorites.toggle(serverId, name) },
                         onSettings = { currentScreen = Screen.SETTINGS },
                         onViewLog = { currentScreen = Screen.LOG_VIEWER },
                         onHistory = { currentScreen = Screen.HISTORY },
@@ -1510,11 +1521,14 @@ fun App(
                             },
                             onKillTmux = { sessionName ->
                                 scope.launch {
-                                    try {
+                                    val killed = try {
                                         com.clauderemote.connection.SshSessionHelper.withSession(server) { sess ->
                                             TmuxManager.killSession(sess, sessionName)
                                         }
-                                    } catch (_: Exception) {}
+                                    } catch (_: Exception) { false }
+                                    // a killed session takes its ★ with it, as a close does (a new session of the name
+                                    // would otherwise inherit it); quiet, its own exec, only when it was marked
+                                    if (killed) sessionOrchestrator.favorites.removeAfterClose(server.id, sessionName)
                                     // listed again like a retry (a failed listing is "unavailable", never "0 on server"), and only
                                     // while this server's screen is still shown: never another server's screen (kolo 2)
                                     if (reloadAfterKill(currentScreen == Screen.CONNECT, selectedServer?.id, server.id)) {
@@ -1640,8 +1654,9 @@ fun App(
                         // grid the same way tapping a pane does.
                         onTabSwitch = { id -> switchActiveSession(id) },
                         onRenameSession = { id, newAlias ->
-                            tabManager.updateAlias(id, newAlias)
-                            // Also rename tmux session on server for cross-device sync
+                            // kolo 6 X4: the alias changes with the rename's outcome, never before it
+                            // Also rename tmux session on server for cross-device sync — the one rename path
+                            // (exec, priority mark, the tab's name in memory, manifest), as the rename dialog does
                             val tab = tabManager.getTab(id)
                             if (tab != null) {
                                 val newTmuxName = TmuxNameParser.build(
@@ -1651,22 +1666,8 @@ fun App(
                                     newAlias
                                 )
                                 scope.launch {
-                                    try {
-                                        val conn = sessionOrchestrator.getConnection(id)
-                                        val sess = conn?.getSession()
-                                        if (sess != null) {
-                                            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-                                                val ch = sess.openChannel("exec") as com.jcraft.jsch.ChannelExec
-                                                // `=` forces an exact target match — plain `-t` prefix-matches
-                                                // and would rename a DIFFERENT session whose name merely
-                                                // starts with this one's.
-                                                ch.setCommand("tmux rename-session -t '=${tab.tmuxSessionName.replace("'", "'\\''")}' '${newTmuxName.replace("'", "'\\''")}'")
-                                                ch.connect(5000)
-                                                ch.inputStream.bufferedReader().readText()
-                                                ch.disconnect()
-                                            }
-                                        }
-                                    } catch (_: Exception) {}
+                                    renameProblem(sessionOrchestrator.renameTmuxSession(id, tab.tmuxSessionName, newTmuxName, alias = newAlias))
+                                        ?.let { connectionError = it }
                                 }
                             }
                         },
@@ -1678,6 +1679,8 @@ fun App(
                         },
                         onTabClose = { id -> beginTabClose(id) },
                         onSessionLongPress = { id -> sessionMenuId = id },
+                        priorities = priorities,
+                        onTogglePriority = { serverId, name -> sessionOrchestrator.favorites.toggle(serverId, name) },
                         onNewTab = { currentScreen = Screen.LAUNCHER },
                         onMenuOpen = { currentScreen = Screen.LAUNCHER },
                         onSendCommand = { cmd ->
@@ -2313,6 +2316,10 @@ fun App(
                 onClose = { sessionMenuId = null; beginTabClose(id) },
                 onDismiss = { sessionMenuId = null },
                 onHide = { sessionMenuId = null; hideTab(id) },
+                priority = session != null && session.tmuxSessionName in priorities[session.server.id].orEmpty(),
+                onTogglePriority = session?.let { s ->
+                    { sessionMenuId = null; sessionOrchestrator.favorites.toggle(s.server.id, s.tmuxSessionName) }
+                },
             )
         }
 
@@ -2370,6 +2377,7 @@ fun App(
                         serverStorage.deleteServer(srv.id)
                         refreshServers()
                         sessionOrchestrator.pruneServerHealth(srv.id)
+                        sessionOrchestrator.favorites.forgetServer(srv.id)
                     }) { Text("Delete") }
                 },
                 dismissButton = {
@@ -2387,13 +2395,14 @@ fun App(
                 onConfirm = { trimmed ->
                     renameSessionId = null
                     val tab = tabManager.getTab(id) ?: return@RenameSessionDialog
-                    tabManager.updateAlias(id, trimmed)
+                    // kolo 6 X4: the alias changes with the rename's outcome, never before it
                     val newTmux = com.clauderemote.model.TmuxNameParser.build(
                         tab.server.name, tab.folder,
                         tab.mode == ClaudeMode.YOLO, trimmed
                     )
                     scope.launch {
-                        sessionOrchestrator.renameTmuxSession(id, tab.tmuxSessionName, newTmux)
+                        renameProblem(sessionOrchestrator.renameTmuxSession(id, tab.tmuxSessionName, newTmux, alias = trimmed))
+                            ?.let { connectionError = it }
                     }
                 },
                 onDismiss = { renameSessionId = null },
@@ -2401,6 +2410,17 @@ fun App(
         }
 
         // Connection error dialog
+        priorityError?.let { error ->
+            AlertDialog(
+                onDismissRequest = { priorityError = null },
+                title = { Text("Prioritní session") },
+                text = { Text(error) },
+                confirmButton = {
+                    TextButton(onClick = { priorityError = null }) { Text("OK") }
+                }
+            )
+        }
+
         connectionError?.let { error ->
             AlertDialog(
                 onDismissRequest = { connectionError = null },
@@ -2445,6 +2465,20 @@ fun App(
 
 /** How long the quick-access notice ("Jarvis neběží") stays before it goes by itself. */
 private const val QUICK_NOTICE_MS = 3_500L
+
+/**
+ * What the user is told about a rename that did not happen (kolo 5 W4, kolo 6 X3); null = nothing to say (renamed, or
+ * not known yet — that one is settled before the tab's next connect).
+ */
+private fun renameProblem(outcome: com.clauderemote.session.service.RenameOutcome): String? = when (outcome) {
+    com.clauderemote.session.service.RenameOutcome.REFUSED_UNSETTLED ->
+        "Přejmenování neproběhlo: předchozí přejmenování této session server zatím nepotvrdil. Zkus to znovu, až bude spojení."
+    com.clauderemote.session.service.RenameOutcome.LOCK_BUSY ->
+        "Přejmenování neproběhlo: server právě upravoval seznam session. Zkus to za chvíli znovu."
+    com.clauderemote.session.service.RenameOutcome.FAILED ->
+        "Přejmenování se nepodařilo (jméno je obsazené, nebo server neodpověděl). Session zůstala pod původním jménem."
+    com.clauderemote.session.service.RenameOutcome.DONE, com.clauderemote.session.service.RenameOutcome.NOT_KNOWN -> null
+}
 
 /** The quick-access notice in the snackbar slot: one line, the look of the undo snackbar's card. */
 @Composable

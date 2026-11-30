@@ -151,14 +151,13 @@ object TmuxManager {
     }
 
     /**
-     * Rename a tmux session (blocking, call from IO thread).
+     * Rename a tmux session (blocking, call from IO thread) — the legacy path (exec routing off) of
+     * `SessionPersistenceService.renameTmuxSession`. The command is the exec path's own
+     * ([com.clauderemote.session.service.ManifestCommands.renameSession]: exact target, the priority mark moves along).
+     * Returns its output (the priority answer is read from it).
      */
-    fun renameSession(session: Session, oldName: String, newName: String) {
-        // `=` forces an EXACT target match. Plain `-t name` prefix-matches, so
-        // renaming `x` while only `x-2` existed renamed the WRONG session — and
-        // the app then lost track of both. Measured on tmux 3.5a.
-        execCommand(session, "tmux rename-session -t '=${oldName.replace("'", "'\\''")}' '${newName.replace("'", "'\\''")}'")
-    }
+    fun renameSession(session: Session, oldName: String, newName: String): String =
+        execCommand(session, com.clauderemote.session.service.ManifestCommands.renameSession(oldName, newName))
 
     /**
      * Kill a tmux session.

@@ -12,6 +12,7 @@ import com.clauderemote.session.service.ExecKind
 import com.clauderemote.session.service.ExecResult
 import com.clauderemote.session.service.HookCommands
 import com.clauderemote.session.service.LEGACY_STOP_HOOK_COMMAND
+import com.clauderemote.model.TmuxNameParser
 import com.clauderemote.session.service.ManifestCommands
 import com.clauderemote.session.service.Pace
 import com.clauderemote.session.service.RemoteExec
@@ -189,6 +190,20 @@ class ExecArgumentSizeTest {
         out["close state"] = ManifestCommands.closeState(names[0])
         out["tombstone"] = ManifestCommands.tombstone(names[0], durable = true)
         out["rename"] = ManifestCommands.renameSession(names[0], names[1])
+        out["rename check (renameCheck)"] = ManifestCommands.renameCheck(names[0], names[1])
+        // kolo 5 W5: the rename and its check with the longest names TmuxNameParser.build makes — the alias at
+        // ALIAS_MAX, the folder (a 255-byte basename) cut to what the name leaves it, a server name of 64 characters
+        // (no limit in the app: an assumption), and in the worst bytes: `'`, which the shell quoting makes 4 bytes
+        for ((what, ch) in listOf("ASCII" to "a", "apostrophes" to "'", "3-byte" to "„")) {
+            val server = "s".repeat(64)
+            val longest = { alias: String -> TmuxNameParser.build(server, "/home/u/" + ch.repeat(255), isYolo = true, alias = alias) }
+            val a = longest(ch.repeat(200)); val b = longest("b" + ch.repeat(199))
+            assertEquals(TmuxNameParser.ALIAS_MAX, a.substringAfter("-yolo--").length, "the alias is cut to ALIAS_MAX")
+            out["rename, longest names ($what)"] = ManifestCommands.renameSession(a, b)
+            out["rename check, longest names ($what)"] = ManifestCommands.renameCheck(a, b)
+        }
+        out["priority add (favoriteWrite)"] = ManifestCommands.favoriteWrite(names[0], add = true)
+        out["priority remove (favoriteWrite)"] = ManifestCommands.favoriteWrite(names[0], add = false)
         out["fresh-name listing"] = TmuxManager.freshNameListingCommand()
         out["log shipper append"] = LogShipper.remoteAppendCommand("android-706cbd7b")
         out["notify watcher"] = buildNotifyWatcherCommand(true)
@@ -280,7 +295,7 @@ class ExecArgumentSizeTest {
         const val LIMIT = 4096
         /** Size at 18faa58 (bytes) -> ceiling. The reconcile grows ~65 B per session (5 019 B at 58). */
         val KNOWN_OVER = mapOf(
-            "reconcile, 58 sessions (reconcileAll)" to 6 * 1024, // 5 019; F0 (Jarvis) sekce opened: 5 341
+            "reconcile, 58 sessions (reconcileAll)" to 6 * 1024, // 5 019; F0 (Jarvis) sekce opened: 5 341; davka-fav sekce fav: 5 456, kolo 2 (jen běžný soubor, bez \r): 5 543
             "hooks v2 status" to 13 * 1024, // 12 469
             "hooks v2 remove" to 13 * 1024, // 12 469
             "bootstrap, hooks v2 install" to 39 * 1024, // 38 886; F0 (Jarvis) CHECK_COMMAND: 39 527

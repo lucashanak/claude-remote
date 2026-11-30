@@ -304,7 +304,9 @@ class MainActivity : FragmentActivity() {
         // SshSessionHelper (now wired to the NEW orchestrator). shutdown() ends all of it and detaches its shells; the
         // tmux sessions stay, and the user only ever sees the new orchestrator's tabs.
         val replacedOrchestrator = OrchestratorHolder.orchestrator
-        sessionOrchestrator = SessionOrchestrator(serverStorage, tabManager, sessionStorage)
+        sessionOrchestrator = SessionOrchestrator(
+            serverStorage, tabManager, sessionStorage, com.clauderemote.storage.FavoriteSessionsStorage(prefs),
+        )
         // Mirror FileLogger to the server (per-install file) — makes phone
         // logs readable from the dev box without adb.
         sessionOrchestrator.startLogShipping(appSettings.installId)

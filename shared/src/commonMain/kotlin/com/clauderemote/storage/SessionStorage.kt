@@ -46,6 +46,20 @@ data class PersistedSession(
     val accountSlug: String? = null
 )
 
+/**
+ * A rename of tab [sessionId]'s tmux session from [oldName] to [newName] whose outcome is not known (davka-fav V5):
+ * neither the rename nor its check got an answer. Kept on this device only (never in the server's `sessions.json`,
+ * a shared format), until a check settles it.
+ */
+@Serializable
+data class UncertainRename(
+    val sessionId: String,
+    val oldName: String,
+    val newName: String,
+    /** kolo 6 X4: the alias the rename was asked with, applied with the new name once settled renamed. */
+    val alias: String? = null,
+)
+
 class SessionStorage(private val prefs: KeyValueStore) {
 
     // Compact JSON for the on-device prefs blob (size matters on Android
@@ -149,8 +163,25 @@ class SessionStorage(private val prefs: KeyValueStore) {
         return prettyJson.encodeToString(forServer)
     }
 
+    /** The renames not settled yet ([UncertainRename]); a corrupt blob reads as none. */
+    fun loadUncertainRenames(): List<UncertainRename> = try {
+        json.decodeFromString<List<UncertainRename>>(prefs.getString(KEY_UNCERTAIN_RENAMES, "[]"))
+    } catch (e: Exception) {
+        println("SessionStorage: failed to decode the uncertain renames, dropping them (${e.message})")
+        emptyList()
+    }
+
+    /**
+     * Blocking write, like [saveSync]: an app killed right after the rename must still find it on the next start —
+     * there the restored tab holds the old name, whose probe finds nothing, and a Rebuild would start a second claude.
+     */
+    fun saveUncertainRenames(renames: List<UncertainRename>) {
+        prefs.putStringSync(KEY_UNCERTAIN_RENAMES, json.encodeToString(renames))
+    }
+
     companion object {
         private const val KEY_SESSIONS = "claude_sessions"
+        private const val KEY_UNCERTAIN_RENAMES = "claude_uncertain_renames"
 
         fun fromClaudeSession(session: ClaudeSession): PersistedSession =
             PersistedSession(

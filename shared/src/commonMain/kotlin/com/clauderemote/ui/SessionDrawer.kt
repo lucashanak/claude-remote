@@ -102,6 +102,7 @@ private data class DrawerSection(
  */
 private fun rowKeyOf(serverId: String, row: SessionGrouping.Row): String = when (row) {
     is SessionGrouping.Row.AttentionHeader -> "attention_$serverId"
+    is SessionGrouping.Row.PriorityHeader -> "priority_$serverId"
     is SessionGrouping.Row.OtherHeader -> "other_$serverId"
     is SessionGrouping.Row.FolderHeader -> "folder_${row.key}"
     is SessionGrouping.Row.Item -> row.entry.id
@@ -151,6 +152,13 @@ fun SessionDrawer(
     accountTags: Map<String, AccountTag> = emptyMap(),
     /** Sessions answering with Fable get a small badge. */
     fableSessionIds: Set<String> = emptySet(),
+    /** Priority sessions (★) per server: serverId → tmux names. Hoisted into "Prioritní" under each server. */
+    priorities: Map<String, Set<String>> = emptyMap(),
+    /**
+     * Mark or unmark a REMOTE row (a session with no tab here has no context menu): its ★/☆ is tappable. A tab's
+     * mark is toggled from its context menu ([onLongPressSession]); null leaves every ★ a plain indicator.
+     */
+    onTogglePriority: ((serverId: String, tmuxName: String) -> Unit)? = null,
 ) {
     if (!open && sessions.isEmpty() && remoteSessions.isEmpty()) return  // skip composition when not needed
 
@@ -310,6 +318,7 @@ fun SessionDrawer(
                                     needsAttention = activities[s.id] == SessionActivity.APPROVAL_NEEDED,
                                     isActive = s.id == activeId,
                                     activityAt = activityByTmuxName[s.tmuxSessionName] ?: 0L,
+                                    priority = s.tmuxSessionName in priorities[server.id].orEmpty(),
                                 ))
                             }
                             remoteList.forEach { r ->
@@ -329,6 +338,7 @@ fun SessionDrawer(
                                     needsAttention = false,
                                     isActive = false,
                                     activityAt = r.tmuxSession.lastActivity,
+                                    priority = r.tmuxSession.name in priorities[server.id].orEmpty(),
                                 ))
                             }
                         }
@@ -417,6 +427,10 @@ fun SessionDrawer(
                                             stickyHeader(key = key) {
                                                 DrawerSectionHeader("Needs attention \u00b7 ${row.count}", accent = true)
                                             }
+                                        is SessionGrouping.Row.PriorityHeader ->
+                                            stickyHeader(key = key) {
+                                                DrawerSectionHeader("Prioritní \u00b7 ${row.count}", color = c.working)
+                                            }
                                         is SessionGrouping.Row.OtherHeader ->
                                             stickyHeader(key = key) {
                                                 DrawerSectionHeader("Other \u00b7 ${row.count}")
@@ -445,6 +459,7 @@ fun SessionDrawer(
                                                     defaultMode = defaultMode,
                                                     accountTag = accountTags[s.accountKey],
                                                     fable = s.id in fableSessionIds,
+                                                    priority = row.entry.priority,
                                                     onClick = {
                                                         onPick(s.id)
                                                         onClose()
@@ -459,6 +474,10 @@ fun SessionDrawer(
                                                     remote = r,
                                                     aliasOnly = row.inGroup,
                                                     defaultMode = defaultMode,
+                                                    priority = row.entry.priority,
+                                                    onTogglePriority = onTogglePriority?.let { t ->
+                                                        { t(server.id, r.tmuxSession.name) }
+                                                    },
                                                     onClick = {
                                                         onAttachRemote?.invoke(r)
                                                         onClose()
@@ -606,12 +625,12 @@ private fun DrawerSearch(query: String, onQuery: (String) -> Unit) {
 // ── Group label ───────────────────────────────────────────────────────────────
 
 @Composable
-private fun DrawerSectionHeader(title: String, accent: Boolean = false) {
+private fun DrawerSectionHeader(title: String, accent: Boolean = false, color: Color? = null) {
     val c = CRTheme.colors
     Text(
         title,
         style = CRType.sectionH,
-        color = if (accent) c.accent else c.textDim,
+        color = color ?: if (accent) c.accent else c.textDim,
         modifier = Modifier
             .fillMaxWidth()
             .background(c.bg)
@@ -708,6 +727,8 @@ private fun DrawerItem(
     defaultMode: ClaudeMode = ClaudeMode.YOLO,
     accountTag: AccountTag? = null,
     fable: Boolean = false,
+    /** A priority session: a ★ by the age (the toggle is in the context menu). */
+    priority: Boolean = false,
     onClick: () -> Unit,
     onLongPress: (() -> Unit)? = null,
 ) {
@@ -782,6 +803,7 @@ private fun DrawerItem(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
+                if (priority) Text("★", style = CRType.monoTiny, color = c.working)
                 if (session.mode != defaultMode) DrawerModePill(mode = session.mode)
                 if (fable) FableBadge()
                 if (accountTag != null) AccountTagChip(accountTag)
@@ -803,6 +825,9 @@ private fun DrawerRemoteItem(
     /** Under a folder header the folder is already on screen — see [DrawerItem]. */
     aliasOnly: Boolean = false,
     defaultMode: ClaudeMode = ClaudeMode.YOLO,
+    priority: Boolean = false,
+    /** Tap on the ★/☆ toggles the mark; null shows only a ★ of a marked row. */
+    onTogglePriority: (() -> Unit)? = null,
     onClick: () -> Unit,
 ) {
     val c = CRTheme.colors
@@ -859,6 +884,7 @@ private fun DrawerRemoteItem(
                 if (remote.tmuxSession.attached) {
                     Text("attached", style = CRType.monoTiny, color = c.textDim)
                 }
+                PriorityStar(priority, onTogglePriority)
             }
         }
     }

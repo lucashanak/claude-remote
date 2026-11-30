@@ -799,9 +799,11 @@ sessions whose slots the client had freed). Now:
   install, push), `RemoteOpsService:70,119,266,281,384,395` (scroll, the session/folder check, SFTP download and stat),
   `NotificationService:688,778` (Stop hook, the watcher's tail). Streams ended on purpose, whose `use` then lingers
   them the grace: `NotificationService:897,1268`, `TranscriptService:597` (watchdogs and teardown). Not counted
-  (the reserve covers them): `TmuxManager:118,231`, `SessionOrchestrator:1052`, `FolderBrowser:31`,
+  (the reserve covers them): `TmuxManager:115,226` (the second one is the shared `execCommand`: the legacy
+  `which tmux`, list, kill, rename, `ls`, `mkdir` with exec routing off),
+  `SessionOrchestrator:1052`, `FolderBrowser:31`,
   `CommandFetcher:35`, `ClaudeHistoryScanner:68`, `LogShipper:132`, `SshKeyManager:153`, `SshManager:325,385` (the
-  shell and its probe), `MoshManager:47`, `App.kt:1478,1666,1780,1800`; on purpose:
+  shell and its probe), `MoshManager:47`, `App.kt:1459,1778,1796`; on purpose:
   `RemoteExec.kt` `endWhenExecIsUp` (ends a stream). An open that runs detached on a SHELL transport still holds no
   slot (see the limits of the health rule above).
 
@@ -1037,7 +1039,7 @@ transport, and tabs sit 8 to a transport (sshd's default `MaxSessions` is 10). A
 a transport without room, so while exec routing is on a fallback only uses a shell transport where
 `shells + reserved slots + borrowed channels + 1 + 2 <= 10` (`ServerTransportPool.fallbackHeadroom`, 2 =
 channels left for the channels that are still uncounted, `FALLBACK_RESERVE`: the close-state and peer probes of a
-tab's connect, the UI's one-offs that open a channel on a tab's session themselves (`App.kt`: rename, ...), the script
+tab's connect, the UI's one-offs that open a channel on a tab's session themselves (`App.kt`: CLAUDE.md read and save), the script
 install and the `sessions.json` push of `SessionPersistenceService`). A SHORT channel (a poll, a one-off command, the
 redraw kick, an SFTP stat, `withSession`) may take ONE slot of that reserve (`SHORT_RESERVE_SLOTS`, V9 of dávka B):
 the rule is counted by occupancy (`... + 1 + 2 - 1 <= 10`), so two short channels never sit in the reserve at once
@@ -1161,7 +1163,80 @@ server through the server's exec transport instead of borrowing a tab's shell:
 - Moved over: usage and rate-limit polls, server latency, git status, upload / download /
   stat / scroll, tmux refresh-client, the stream daemon channel (long permit), log
   shipping (optional `execFlush`, short permit), rename and close of a tab (a parked tab can be renamed
-  and closed), restore-service install and manifest push by server id.
+  and closed), restore-service install and manifest push by server id, the priority-session writes
+  (`ManifestCommands.favoriteWrite`, short permit, on IO).
+  **Rename** has one route (davka-fav): every UI entry (the rename dialog, the side panel's ✎, the terminal's
+  dialog) calls `SessionOrchestrator.renameTmuxSession` → `SessionPersistenceService.renameTmuxSession` →
+  `ManifestCommands.renameSession`, one exec (limit 8 s, `RENAME_EXEC_MS`): `tmux rename-session -t '=<old>'`
+  (exact target), then, only when tmux renamed it, the line `__CR_RENAMED__` and the move of the priority mark from
+  the old name to the new one under `favorites.lock` (waiting at most 1 s for it, so the move cannot push the
+  rename past its limit); the exit status is tmux's, a failed move never fails the rename (an unanswered move of a
+  marked name is redone by the device, `FavoriteSessionsStore.afterRename`). The rename counts as done
+  only on proof: exit 0 of the exec or `__CR_RENAMED__` in its output. An exec without an answer (TIMEOUT, IO, no
+  route) may still have renamed it: ONE short exec over the same `execRun` (`ManifestCommands.renameCheck`, 4 s)
+  completes it, idempotently — the new name there and the old one not: renamed (and the ★ move again); the old one
+  there and the new one not: the check renames itself, and when its own `rename-session` fails it looks again (the
+  original may have landed in between: then renamed too); both or neither: not renamed. Only the line
+  `__CR_NOT_RENAMED__` means "not renamed" — output without either marker is no answer (kolo 5, W2). The check names
+  each name once and works over `$O`/`$N`; an alias is at most 64 characters (`TmuxNameParser.ALIAS_MAX`, the rename
+  inputs and `build`), so the rename and its check stay under 4 KB with the longest name `build` makes
+  (`ExecArgumentSizeTest`, worst bytes ~2.9 KB). Once the check answered, an original rename still on its way can
+  only fail (the old name is gone or the new one taken).
+  **The old name's tombstone (kolo 5, W1; kolo 6, X1–X3).** Drift's manifest is a union that keeps an entry whose
+  session is not live, and the app's push reaches only `sessions.json`: the next tick's self-heal relaunched the OLD
+  name with the same claude session id — a second claude after every rename. The rename and its tombstones are ONE
+  step under `sessions.lock` (waited for at most 4 s, `ManifestCommands.RENAME_LOCK_WAIT_S`): tmux renames it, then
+  the NEW name's tombstones go (its `forgotten` line — a rename back O→N→O within a tick left one — and its
+  `forgotten.d` marker of a recent close, as a launch clears them), then a transient tombstone of the old name (once,
+  no `forgotten.d` marker, a `forget.log` line), and only then `__CR_RENAMED__`. Without the lock in time tmux is not
+  asked: the exec says `__CR_RENAME_LOCKED__` and ends 75 — never a rename without its tombstone; the app reports it
+  (`RenameOutcome.LOCK_BUSY`, said to the user, the tab keeps its name). The check does the same under the same hold;
+  its lock-busy answer is "not known" (asked again). Every `has-session` under the hold is `timeout 3 tmux …`, spelled
+  out (kolo 7, Y2); a run-out (exit 124) is "not known" — the check gives no answer — never "not there".
+  `rename-session` has NO timeout (kolo 7, Z1, ver6-adv i7): a timeout kills only the tmux client, while a stalled
+  server renames after all once it wakes up — the exec gone, no tombstone, the lock free, and drift relaunched the old
+  name. A stuck tmux holds the lock instead (drift and every push hang on such a tmux anyway); the rename exec then
+  runs out of its budget, which is "not known" and goes to the check. A 124 of the rename exec is still read as "not
+  known" (defensive). The
+  tombstones and the `forget.log` line are best effort (kolo 7, Y1): the step ends `true`, so a write that fails never
+  turns a rename tmux did into a failed one. Drift drops the old name from its manifest, does not relaunch it,
+  and its tombstone self-clean removes the line in the same tick (`RenameDriftIntegrationTest`, real tmux and drift
+  v20: one rename, a rename by the check, the rename back, a rename onto a recently closed name, a busy lock). The
+  rename exec and the check have 10 s each (`RENAME_EXEC_MS`, `RENAME_CHECK_MS`: open floor 1.5 s + lock ≤ 4 s +
+  one `has-session` run-out ≤ 3 s or the rename itself + the ★ lock ≤ 1 s; 4 s let a busy lock run out a check that did
+  its work).
+  Limits, all drift's own: more than 2 transient tombstones in one tick (three renames, or renames and closes, within
+  a minute) trip the mass-forget guard, which sets the file aside — those old names are then relaunched as before
+  (measured); another device whose tab holds the old name reads it as closed elsewhere (tombstoned, then untracked
+  with a live peer) and forgets that tab — no Rebuild. This device's own tab is never forgotten for it: not while its
+  rename is not settled (`forgetClosedElsewhere` refuses; the reconciler tries again a period later), not for a name
+  it no longer holds (a verdict about the old name), and the legacy per-tab loop (exec routing off) reads the tab's
+  name at every tick instead of the name of the attach. The alias the user typed goes with the new name only (kolo 6,
+  X4): a rename that did not happen keeps the tab's alias; a rename not known carries it in its record to the settle.
+  **Not known (kolo 4, V5; kolo 5, W3/W4).** The rename is remembered as uncertain (`UncertainRename`, this device's
+  `SessionStorage` under its own key `claude_uncertain_renames`, written synchronously; never in the server's
+  `sessions.json`) from BEFORE its exec goes out until a sure answer: renamed, tmux refused (its exit status), the
+  exec never started, or the check's "not renamed". So a shell lost while the rename is on its way settles it on the
+  reconnect's first attempt. A second rename of the tab while one is not known settles that one first, then renames
+  from the name the tab holds; with no answer it is refused and said to the user (the record stays). A late answer
+  drops only its own record, never a newer one. Before ANY launch decision of that tab the check runs again
+  (`SessionOrchestrator.settledForLaunch` → `SessionPersistenceService.settleUncertainRename`): in every
+  `autoReconnect` attempt, in `connectSsh` (the reconnect button, the first connect after a start, the background
+  retry, the network sweep, an attach that exited, an ET tab) and in `connectMosh`. Renamed → the tab takes the new
+  name (row, ★, manifest push); not renamed → it keeps the old one; still no answer → the attempt fails and backs off
+  like any failed attempt — never an attach, a `Rebuild` or a launch under the old name, whose probe finds nothing
+  (the decision would start a second `claude --resume` next to the renamed session). A close of the tab drops the
+  record. Then the
+  tab's name in memory follows (`TabManager.updateTab`, only while it still holds the old name), that row is stored
+  and the manifest pushed. The side panel's inline rename used to open its own exec channel on the tab's session (a
+  bare `ch.connect(5000)`, uncounted) and renamed only tmux. With exec routing off the same command runs over
+  `TmuxManager.renameSession` on the tab's session; that exec reads stdout only and has no exit status, so there
+  `__CR_RENAMED__` is the only proof — a rename tmux refused (the name is taken) prints nothing and changes nothing
+  here (it used to point the tab at the other session). A reconnect after a rename attaches the new name — the
+  button re-reads the tab, and `autoReconnect` takes the tab's current tmux name over the lost shell's snapshot at
+  its start AND before every attempt, so a rename that lands between two attempts is seen by the next one (under
+  the old name the probe found nothing: the tab was forgotten as closed elsewhere, or relaunched next to the renamed
+  session). Only the name is taken from the tab; the rest is the lost shell's row.
   A server whose tabs are all parked reads as ONLINE while its exec transport is UP.
 - Still on the tab's own shell: terminal input and resize, `kickRedraw`'s resize, attach
   and reconnect code.
@@ -1175,7 +1250,17 @@ for `checkClosed` / `checkUuid` / `capability`) runs ONE exec for all tabs of th
 UNKNOWN and unknown never forgets anything. Sections: the tombstones and manifest under
 the shared lock, `tmux list-sessions`, ONE `list-panes -a` (restricted to the tabs' names
 by whole-name match), ONE `ps` table, and per claude-named process its exe, the CAP
-facts and (when it has a `sessions/<pid>.json`) the session id if its transcript exists.
+facts and (when it has a `sessions/<pid>.json`) the session id if its transcript exists,
+the young `opened.d` markers, and `fav`: one `FAV <tmux name>` line per line of
+`~/.claude-remote/favorites` (the priority sessions, see `docs/architecture.md`), read
+without a lock (every write replaces the file by `mv`), a `\r` dropped; a missing file is
+the known empty set, an unreadable one or anything but a regular file (a symlink; a FIFO,
+which would hang the round on its `open`) fails the section (unknown: this device keeps its
+copy). `onRound` hands every complete round to the app with the time its exec was SENT,
+read from a monotonic clock shared with `FavoriteSessionsStore` (`MONOTONIC_MS`; a wall
+clock set back made every round look older than the last answer), and the store drops a
+round started before the server's last answer to this device's own write. The section adds
+no exec and no channel.
 Per tab the result decides:
 
 - **forget**: tombstoned AND absent from `list-sessions` AND at least one other live

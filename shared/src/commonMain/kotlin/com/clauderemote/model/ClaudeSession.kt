@@ -139,10 +139,20 @@ object TmuxNameParser {
     /** True when [tmuxName] starts with one of [prefixes] (fixed strings, never a pattern). */
     fun hasPrefix(tmuxName: String, prefixes: Set<String>): Boolean = prefixes.any { tmuxName.startsWith(it) }
 
+    /**
+     * Longest alias a name carries (kolo 5 W5): the rename's check carries each name about four times, and an exec
+     * request stays under 4 KB (`ExecArgumentSizeTest`, measured with the longest name [build] makes). The rename
+     * inputs take no more either. A cut alias re-parses as itself, so [build] stays stable on its own output.
+     */
+    const val ALIAS_MAX = 64
+
+    /** With an alias that leaves the folder no room in the name's budget, the folder keeps this much (kolo 5 W5). */
+    const val FOLDER_MIN = 16
+
     fun build(serverName: String, folder: String, isYolo: Boolean, alias: String = ""): String {
         val folderPart = folder.trimEnd('/').substringAfterLast('/').ifBlank { folder }
         val yolo = if (isYolo) "-yolo" else ""
-        val aliasPart = if (alias.isNotBlank()) "--${alias.replace(" ", "-")}" else ""
+        val aliasPart = if (alias.isNotBlank()) "--${alias.replace(" ", "-").take(ALIAS_MAX)}" else ""
         val prefix = prefixFor(serverName)
         val suffix = "${yolo}${aliasPart}"
         // Never truncate inside the -yolo/--alias suffix. A cut alias fragment
@@ -153,8 +163,10 @@ object TmuxNameParser {
         // folder segment and keep the suffix intact. tmux tolerates long session
         // names, so a suffix that alone overflows the budget is left uncut rather
         // than corrupted (the old hard 64-cap was arbitrary).
-        val budget = 64 - prefix.length - suffix.length
-        val boundedFolder = if (budget in 1 until folderPart.length) folderPart.take(budget) else folderPart
+        // kolo 5 W5: a suffix that leaves the folder no room no longer leaves it uncut (the name had no bound then);
+        // every other case is cut as before, so the names of shorter aliases do not change
+        val budget = (64 - prefix.length - suffix.length).let { if (it >= 1) it else FOLDER_MIN }
+        val boundedFolder = if (budget < folderPart.length) folderPart.take(budget) else folderPart
         return sanitize("${prefix}${boundedFolder}${suffix}")
     }
 

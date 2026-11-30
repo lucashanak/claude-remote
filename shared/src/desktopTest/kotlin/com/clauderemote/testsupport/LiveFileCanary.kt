@@ -688,9 +688,10 @@ internal class LiveFileCanary(
 
         /**
          * Entries below `~/.claude-remote` whose names START with one of these are rewritten by the app and the drift script:
-         * the session list, its restore copies (`.bak`) and the forgotten-session files and directory.
+         * the session list, its restore copies (`.bak`) and the forgotten-session files and directory, and the priority
+         * sessions (`favorites`, its `favorites.lock` and `favorites.tmp.<pid>`), which every client rewrites on a ★ tap.
          */
-        val REMOTE_LIVE_PREFIXES: List<String> = listOf("sessions.json", "sessions.restore.json", "forgotten")
+        val REMOTE_LIVE_PREFIXES: List<String> = listOf("sessions.json", "sessions.restore.json", "forgotten", "favorites")
 
         /** Directly below a config dir's `plugins`: written by the plugin sync and by oh-my-claudecode. */
         val PLUGINS_LIVE_NAMES: Set<String> = setOf("synced", "oh-my-claudecode")

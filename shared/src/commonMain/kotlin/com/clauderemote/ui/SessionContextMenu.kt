@@ -20,6 +20,7 @@ import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -74,6 +75,10 @@ fun SessionContextSheet(
      * Null hides the row.
      */
     onHide: (() -> Unit)? = null,
+    /** The session is a priority one (★); used for the label of [onTogglePriority]. */
+    priority: Boolean = false,
+    /** "Označit jako prioritní" / "Zrušit prioritu" (shared through the server); null hides the row. */
+    onTogglePriority: (() -> Unit)? = null,
 ) {
     val c = CRTheme.colors
     Dialog(
@@ -104,6 +109,14 @@ fun SessionContextSheet(
                 }
                 HorizontalDivider(color = c.border, thickness = 1.dp)
 
+                if (onTogglePriority != null) {
+                    MenuRow(
+                        Icons.Default.Star,
+                        if (priority) "Zrušit prioritu" else "Označit jako prioritní",
+                        if (priority) c.text else c.working,
+                        onTogglePriority,
+                    )
+                }
                 if (canRename) {
                     MenuRow(Icons.Default.Edit, "Rename", c.text, onRename)
                 }
@@ -220,7 +233,8 @@ fun RenameSessionDialog(
                 val shape = RoundedCornerShape(8.dp)
                 BasicTextField(
                     value = text,
-                    onValueChange = { text = it },
+                    // kolo 5 W5: an alias carries at most ALIAS_MAX characters into the tmux name
+                    onValueChange = { text = it.take(com.clauderemote.model.TmuxNameParser.ALIAS_MAX) },
                     singleLine = true,
                     textStyle = CRType.cardTitle.copy(color = c.text),
                     cursorBrush = SolidColor(c.accent),

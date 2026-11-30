@@ -161,6 +161,10 @@ When the SSH read loop detects connection loss:
 3. On success: reattach to existing tmux session, replay 256KB output buffer
 4. On failure: emit red error, set session status to `DISCONNECTED`
 
+The tmux name it attaches is the tab's CURRENT one, read at the start and again before every attempt: the session a
+lost shell hands over is the row its connect saw, and a rename since then (`renameTmuxSession`, also one that lands
+between two attempts) changed the name in the tab, not in that snapshot. Only the name is taken from the tab.
+
 ### Server-side scripts and the tmux socket guard
 
 `SessionPersistenceService.INSTALL_RESTORE_COMMAND` installs three scripts in `~/.claude-remote` (on the first
@@ -547,6 +551,67 @@ connected — not sent" (2026-11-11). The launch's own record (`persistLaunched`
 is likewise taken from the current tab, not from the launch's snapshot; a tab
 closed during the launch gets no bookkeeping at all (no record, tombstone clear
 or push).
+
+## Priority sessions (★ „Prioritní“)
+
+The user marks the sessions they work on first; the mark only orders and highlights rows. Notifications, the watch,
+Jarvis, drift/restore and `sessions.json` never read it.
+
+- **Key and file.** The tmux name (the one identity all devices and a restore share), per server, in
+  `~/.claude-remote/favorites`: one name per line, at most 500 (`ManifestCommands.FAVORITES_MAX`; the oldest go first —
+  orphans of sessions closed outside the app). Its own file, not a field of `sessions.json`: drift and restore read
+  that, and a client that predates the field would drop it on its merge push.
+- **Writes are operations** (`ManifestCommands.favoriteWrite`): add or remove ONE name, under `favorites.lock`
+  (`flock -w 3 -x`; not `sessions.lock`, which drift, restore and the reconcile take), through a `mktemp` file
+  `favorites.tmp.XXXXXX` + `mv`, idempotent, the name single-quoted (`sq`) and matched with `grep -axF --` (`-a`: a
+  NUL byte in the file must not turn grep's output into "binary file matches" and empty the file on the next remove
+  or move). Only a regular file is read or replaced: a symlink, a FIFO or anything else at `favorites` refuses the
+  write (rc 1) and makes the reconcile section unknown. Every read drops `\r` (a file edited with CRLF line ends
+  still removes and matches its names). The answer is the whole file as `FAV <name>` lines between the first
+  `__CR_FAV_BEGIN__` and `__CR_FAV__ rc=0` (the prefix keeps a session named like a marker from cutting it short);
+  anything else is "not written". The client refuses a blank name or one with a line break. Two devices toggling at
+  once both land.
+- **Spreading** rides on the reconcile round of each server (section `fav`, see `docs/connection.md` "Reconcile"):
+  another device's mark shows within one round (15 s, foreground). Limits: the round runs only for a server with at
+  least one registered tab and only with exec routing on — with routing off (legacy) or for a server whose sessions are
+  all remote rows, the marks are read only by this device's own writes.
+- **This device** (`FavoriteSessionsStore`, the orchestrator's `favorites`): the server's last answer per server, kept
+  in `FavoriteSessionsStorage` (one JSON blob, for a cold start and offline), overlaid with its own toggles until the
+  server answers them. A toggle shows at once; the write runs on IO, one at a time per server — taps made meanwhile
+  coalesce into the last wish; a failed write puts the mark back and says so once ("Prioritní session"). A round that
+  STARTED before the last answer of its server is not imported (it may have read the file before that write); both
+  times come from one monotonic clock (`FavoriteSessionsStore.MONOTONIC_MS`), never the wall clock. An unknown section
+  never changes anything. Several server entries pointing at one box share its file; each sees a mark with its own
+  round. Deleting a server drops its key here for good: a write's answer or a round still under way for it does not
+  bring it back.
+- **Rename** moves the mark in the same exec (`ManifestCommands.renameSession`, see `docs/connection.md`, which also
+  says what counts as a done rename); the tab's name in memory follows. A toggle of the old name this device has not
+  had answered yet follows the session to the new name (`FavoriteSessionsStore.afterRename`); one already on the wire
+  that lands after the move would add the old name back, so a quiet removal of the old name follows it. A move
+  without an answer (the lock busy over 1 s, or a rename confirmed only by its check) and no such toggle: when the
+  server's last answer had the old name marked, the device moves it itself — quietly, as the server's conditional move
+  (idempotent, so a move that did land unanswered changes nothing). A toggle of
+  the old name from ANOTHER device that lands after the move still leaves an orphan (no protocol for that). A
+  `tmux rename-session` by hand loses the mark (an orphan line stays). A rename whose outcome stays unknown (no answer
+  to the rename nor to its check) is settled before the tab's next launch decision (`docs/connection.md`, Rename):
+  its check carries the move too, and an answered settle hands the set to `FavoriteSessionsStore.afterRename`. A move
+  that got no answer is redone as the server's conditional move (`ManifestCommands.favoriteMove`: only a marked old
+  name moves; kolo 5, W6) — never a blind add, which brought back a ★ another device had taken off meanwhile.
+- **Close**: after a real close in the app (the undo window is over, `PendingCloses`) the mark goes with a separate,
+  quiet `remove` — tmux names are deterministic (folder + alias), so a new session in the same folder would inherit it.
+  The same after a kill from the Connect screen. A close elsewhere (another device's prune, Jarvis, by hand) leaves an
+  orphan line; a fresh launch that CREATED a session under that name drops it after the create
+  (`FavoriteSessionsStore.dropForFreshSession`, its own quiet exec; the create command itself is unchanged). A restore
+  or a drift relaunch re-creates the SAME session (its `claude --resume`) and keeps the mark — they do not go through
+  `launchSession`. The 500-line cap bounds what is left.
+- **UI.** Drawer and side panel: a "Prioritní · N" section per server, below "Needs attention" (a session that is both
+  stays in attention), hoisted out of its folder like attention (the folder header counts it as hoisted); none in a
+  filtered (flat) list. Launcher: one global section (its list has no server sections, `LauncherPriority`). Velín:
+  within a project, waiting rows first, then priority ones, then the rest; a priority row is never folded into
+  "nečinné". A ★ in `c.working` marks the rows and the terminal's title; tabs are toggled from the session's context
+  menu ("Označit jako prioritní" / "Zrušit prioritu", long press or right click) and the terminal's "…" menu, a
+  remote row (no tab, no menu) by its tappable ☆/★ (on a phone a 48 dp target, so the row's own tap — connect — is not
+  hit instead; a button with the menu's words for a screen reader).
 
 ## Storage
 

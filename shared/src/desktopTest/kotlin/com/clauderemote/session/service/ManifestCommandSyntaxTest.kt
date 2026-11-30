@@ -92,6 +92,8 @@ class ManifestCommandSyntaxTest {
             "reconcileAll(no names)" to ManifestCommands.reconcileAll(emptyList()),
             "uuidProbe" to ManifestCommands.uuidProbe(NAME),
             "renameSession" to ManifestCommands.renameSession(NAME, "new name's"),
+            "favoriteWrite(add)" to ManifestCommands.favoriteWrite(NAME, add = true),
+            "favoriteWrite(remove)" to ManifestCommands.favoriteWrite(NAME, add = false),
         )
         for ((label, command) in commands) assertBashSyntaxValid(command, label)
     }
@@ -124,7 +126,7 @@ class ManifestCommandSyntaxTest {
         assertTrue(cmd.contains("grep -qxF -- \"\$n\""), "names must match whole lines, fixed strings")
         assertTrue(ManifestCommands.reconcileAll(emptyList()).contains("printf '%s\\n' ''"))
         // every section announces its own completion and status
-        for (section in listOf("snap", "tmux", "panes", "ps", "claude")) {
+        for (section in listOf("snap", "tmux", "panes", "ps", "claude", "fav")) {
             assertTrue(cmd.contains("__END_${section}__ rc="), "section $section lacks its END line")
         }
         // ONE process table and ONE pane listing per round
@@ -134,7 +136,13 @@ class ManifestCommandSyntaxTest {
 
     @Test
     fun renameSessionTargetsTheExactNameAndQuotesTheNewOne() {
-        assertEquals("tmux rename-session -t '=a'\\''b' 'c d'", ManifestCommands.renameSession("a'b", "c d"))
+        // davka-fav B: the priority move follows in the same exec, after tmux and only when tmux renamed it
+        val cmd = ManifestCommands.renameSession("a'b", "c d")
+        // kolo 6 X3: inside the hold of sessions.lock, so the names come first and tmux after the lock
+        assertTrue(cmd.startsWith("O='a'\\''b'; N='c d'\n"), cmd)
+        // kolo 7 Z1: rename-session without a timeout (only has-session has one)
+        assertTrue(cmd.contains("\n  tmux rename-session -t '=a'\\''b' 'c d' || exit \$?\n"), cmd)
+        assertTrue(cmd.endsWith("\nexit 0"), "the rename's status is tmux's, whatever the move did: $cmd")
     }
 
     /** A name that would escape `forgotten.d/` never becomes a marker file. */
@@ -275,6 +283,31 @@ class ManifestCommandSyntaxTest {
             assertTrue(!gone.tracked, "a session absent from the manifest must read as untracked")
         } finally {
             safeDeleteTree(home)
+        }
+    }
+
+    /**
+     * kolo 7 Y2 (ver5-adv V2) and Z1 (ver6-adv): inside the hold of `sessions.lock` every `has-session` is
+     * `timeout 3 tmux …` (a run-out is "not known"), spelled out — never a variable as the command (zsh does not
+     * word-split it). `rename-session` has NO timeout: it would kill only the tmux client, while a stalled server renames
+     * after all once it wakes up — with the exec gone, no tombstone and the lock free (drift relaunched the old name).
+     */
+    @Test fun underTheRenameLockHasSessionHasATimeoutAndRenameSessionHasNone() {
+        for ((what, cmd) in listOf(
+            "rename" to ManifestCommands.renameSession("claude-server-a", "claude-server-b"),
+            "check" to ManifestCommands.renameCheck("claude-server-a", "claude-server-b"),
+        )) {
+            val calls = Regex("""(\S+ \S+ )?\btmux (\S+)""").findAll(cmd).toList()
+            assertTrue(calls.isNotEmpty(), what)
+            for (c in calls) {
+                val timed = c.groupValues[1] == "timeout 3 "
+                when (c.groupValues[2]) {
+                    "has-session" -> assertTrue(timed, "$what: has-session without its timeout\n$cmd")
+                    "rename-session" -> assertTrue(!c.groupValues[1].startsWith("timeout"), "$what: rename-session under a timeout\n$cmd")
+                    else -> fail("$what: an unexpected tmux call ${c.value}")
+                }
+            }
+            assertTrue(calls.any { it.groupValues[2] == "rename-session" }, what)
         }
     }
 }

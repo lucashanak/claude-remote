@@ -50,6 +50,8 @@ internal data class VelinRow(
     val sinceMs: Long?,
     /** Account slug of the session (null = default login, unknown for a remote one). */
     val accountKey: String? = null,
+    /** A priority session (★, shared through the server): first in its project after what waits for the user. */
+    val priority: Boolean = false,
 )
 
 internal data class VelinProject(
@@ -144,6 +146,8 @@ internal object Velin {
         promptKindOf: (String) -> PromptKind?,
         endedAtOf: (String) -> Long?,
         sinceOf: (String) -> Long?,
+        /** (serverId, tmux name) is marked as a priority session. */
+        priorityOf: (serverId: String, tmuxName: String) -> Boolean = { _, _ -> false },
     ): List<VelinRow> {
         val open = tabs.mapTo(HashSet()) { it.server.id + "\u0000" + it.tmuxSessionName }
         val tabRows = tabs.map { t ->
@@ -160,6 +164,7 @@ internal object Velin {
                 ),
                 sinceMs = sinceOf(t.id),
                 accountKey = t.accountKey,
+                priority = priorityOf(t.server.id, t.tmuxSessionName),
             )
         }
         val remoteRows = remotes
@@ -174,6 +179,7 @@ internal object Velin {
                     title = parsed.alias.ifBlank { leaf },
                     state = VelinState.IDLE,
                     sinceMs = r.tmuxSession.lastActivity.takeIf { it > 0 }?.let { it * 1000 },
+                    priority = priorityOf(r.server.id, r.tmuxSession.name),
                 )
             }
         return tabRows + remoteRows
@@ -185,8 +191,22 @@ internal object Velin {
         return VelinState.entries.mapNotNull { s -> counts[s]?.let { s to it } }
     }
 
-    /** Within a project: by state rank, then the longest in its state first, then the title. */
-    val rowOrder: Comparator<VelinRow> = compareBy<VelinRow>({ it.state.rank }, { it.sinceMs ?: Long.MAX_VALUE }, { it.title.lowercase() }, { it.key })
+    /**
+     * A project's rows as its block shows them: (resting, in sight). The idle rows fold into "… N nečinných"; a priority
+     * session stays in sight even while it rests — it is the one the user marked to see first.
+     */
+    fun splitIdle(rows: List<VelinRow>): Pair<List<VelinRow>, List<VelinRow>> =
+        rows.partition { it.state == VelinState.IDLE && !it.priority }
+
+    /**
+     * Within a project: what waits for the user, then the priority sessions, then the rest — each by state rank, then
+     * the longest in its state first, then the title. A priority session never overtakes one that waits (the same rule
+     * as the lists' "needs attention" above "Prioritní").
+     */
+    val rowOrder: Comparator<VelinRow> = compareBy<VelinRow>(
+        { if (it.state.waitsForUser) 0 else if (it.priority) 1 else 2 },
+        { it.state.rank }, { it.sinceMs ?: Long.MAX_VALUE }, { it.title.lowercase() }, { it.key },
+    )
 
     /**
      * Sessions grouped by folder leaf (the project). Projects with something waiting come first,

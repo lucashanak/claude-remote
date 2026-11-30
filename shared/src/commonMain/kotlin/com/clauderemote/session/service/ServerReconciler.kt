@@ -130,9 +130,16 @@ internal class ExecServerReconciler(
     private val clock: () -> Long = { System.currentTimeMillis() },
     /**
      * Every complete round of a server, under its single-flight lock (so two rounds of one server never overlap
-     * here): the app adopts `opened.d` markers from it (§15.4). Must be quick and must not call back into this class.
+     * here): the app adopts `opened.d` markers from it (§15.4) and imports the priority sessions (`fav`). Must be quick
+     * and must not call back into this class. [startedAtMs] = [roundClock] when the round's exec was sent: what the
+     * server answered may predate anything this device wrote after that moment (FavoriteSessionsStore drops such a round).
      */
-    private val onRound: (serverId: String, snapshot: ReconcileSnapshot) -> Unit = { _, _ -> },
+    private val onRound: (serverId: String, snapshot: ReconcileSnapshot, startedAtMs: Long) -> Unit = { _, _, _ -> },
+    /**
+     * The clock of [onRound]'s start time: monotonic and the SAME source as FavoriteSessionsStore's answers, which it is
+     * compared with — never [clock] (a wall clock set back made every round look older than the last answer).
+     */
+    private val roundClock: () -> Long = com.clauderemote.session.FavoriteSessionsStore.MONOTONIC_MS,
     /** D6-K: the prefixes whose live session proves the server's tmux is up (`TmuxNameParser.livePrefixes` of its name). */
     private val livePrefixesOf: (serverId: String) -> Set<String> = { setOf(com.clauderemote.model.TmuxNameParser.DEFAULT_PREFIX) },
 ) : ServerReconciler {
@@ -194,6 +201,7 @@ internal class ExecServerReconciler(
             val names = (registered.filterValues { it == serverId }.keys.mapNotNull(tmuxNameOf) +
                 extraNames[serverId].orEmpty()).toSet()
             execCount.incrementAndGet()
+            val startedAt = roundClock()
             // A failed exec (timeout, refused channel, io) is "no answer", not an exception for whoever asked:
             // the callers run in fire-and-forget coroutines of the app, where it would end the process.
             val out = try {
@@ -210,7 +218,7 @@ internal class ExecServerReconciler(
             Round(clock(), names, snapshot).also {
                 last[serverId] = it
                 try {
-                    onRound(serverId, snapshot)
+                    onRound(serverId, snapshot, startedAt)
                 } catch (e: Exception) {
                     FileLogger.log(TAG, "onRound for $serverId failed: ${e.javaClass.simpleName}: ${e.message}")
                 }

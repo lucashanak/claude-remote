@@ -144,6 +144,36 @@ class FreshCreateTest {
         return cond()
     }
 
+    /**
+     * davka-fav R4 (F3): a ★ the server's file still holds for a name belongs to an earlier session of it (closed
+     * elsewhere, killed outside the app). A fresh launch that CREATED a session under the name drops it — after the
+     * create, in its own exec, quietly — so the new session does not start out as priority by inheritance.
+     */
+    @Test fun aFreshSessionDoesNotInheritTheMarkOfAnEarlierOneOfItsName() {
+        val exec = FakeTmux()
+        val (o, _) = orchestrator(exec)
+        o.favorites.importFromServer(server.id, setOf(base, "claude-box-other"), 0)
+        val s = launch(o)
+        assertEquals(base, s.tmuxSessionName)
+        val remove = com.clauderemote.session.service.ManifestCommands.favoriteWrite(base, add = false)
+        assertTrue(waitFor(5_000) { remove in exec.ran }, "the orphan's mark is dropped: ${exec.ran}")
+        val created = exec.ran.indexOfFirst { "new-session" in it }
+        assertTrue(created in 0 until exec.ran.indexOf(remove), "only after the session was created")
+        assertEquals(1, exec.ran.count { it.startsWith("N=") && "favorites" in it }, "one write, nothing for the other marked name: ${exec.ran}")
+        assertTrue(o.favorites.isPriority(server.id, "claude-box-other"))
+    }
+
+    /** davka-fav R4: a launch of a name without a mark sends no priority write at all. */
+    @Test fun aFreshSessionOfAnUnmarkedNameSendsNoPriorityWrite() {
+        val exec = FakeTmux()
+        val (o, _) = orchestrator(exec)
+        o.favorites.importFromServer(server.id, setOf("claude-box-other"), 0)
+        launch(o)
+        Thread.sleep(300)
+        assertTrue(exec.ran.none { it.startsWith("N=") && "favorites" in it }, "${exec.ran}")
+        assertEquals(0, o.favorites.writeCount.get())
+    }
+
     @Test fun aNameAnotherSessionHoldsIsLeftAloneAndTheTabGetsTheNextFreeName() {
         val exec = FakeTmux()
         val foreign = Tmux(owner = null, created = 1L, panePid = 777)

@@ -110,6 +110,10 @@ internal fun SessionSidePanel(
     accountTags: Map<String, AccountTag> = emptyMap(),
     /** Sessions answering with Fable get a small badge. */
     fableSessionIds: Set<String> = emptySet(),
+    /** Priority sessions (★) per server: serverId → tmux names; hoisted into "Prioritní" under each server. */
+    priorities: Map<String, Set<String>> = emptyMap(),
+    /** Mark / unmark a remote row by its ★/☆ (a tab's mark is in its context menu); null = ★ only as an indicator. */
+    onTogglePriority: ((serverId: String, tmuxName: String) -> Unit)? = null,
     /** Under the "New session" button: "Nedávno zavřené" (§3.9). */
     footer: (@Composable () -> Unit)? = null,
     modifier: Modifier = Modifier
@@ -131,7 +135,8 @@ internal fun SessionSidePanel(
         text = {
             OutlinedTextField(
                 value = renameText,
-                onValueChange = { renameText = it },
+                // kolo 5 W5: an alias carries at most ALIAS_MAX characters into the tmux name
+                onValueChange = { renameText = it.take(com.clauderemote.model.TmuxNameParser.ALIAS_MAX) },
                 label = { Text("Alias") },
                 singleLine = true
             )
@@ -244,6 +249,8 @@ internal fun SessionSidePanel(
                     activityAt = remote?.tmuxSession?.lastActivity
                         ?: tab?.let { tmuxActivityByName[it.tmuxSessionName] }
                         ?: 0L,
+                    priority = (tab?.tmuxSessionName ?: remote?.tmuxSession?.name)
+                        ?.let { name -> server?.id?.let { name in priorities[it].orEmpty() } } == true,
                 )
             }
             return SessionGrouping.build(entries, collapsedGroups, query, sortByRecency = true)
@@ -278,6 +285,9 @@ internal fun SessionSidePanel(
                         is SessionGrouping.Row.AttentionHeader -> stickyHeader(key = "attention_$serverId") {
                             SidePanelSectionHeader("Needs attention · ${row.count}", accent = true)
                         }
+                        is SessionGrouping.Row.PriorityHeader -> stickyHeader(key = "priority_$serverId") {
+                            SidePanelSectionHeader("Prioritní · ${row.count}", color = c.working)
+                        }
                         is SessionGrouping.Row.OtherHeader -> stickyHeader(key = "other_$serverId") {
                             SidePanelSectionHeader("Other · ${row.count}")
                         }
@@ -311,6 +321,11 @@ internal fun SessionSidePanel(
                                     // a bare tmux listing doesn't carry it.
                                     accountTag = item.tab?.let { accountTags[it.accountKey] },
                                     fable = item.tab?.id in fableSessionIds,
+                                    priority = row.entry.priority,
+                                    // a tab's mark is in its context menu; a remote row has none, so its ★ is the toggle
+                                    onTogglePriority = if (item.tab == null && item.remote != null) {
+                                        onTogglePriority?.let { t -> { t(serverId, item.remote.tmuxSession.name) } }
+                                    } else null,
                                     onTabSwitch = onTabSwitch,
                                     onTabClose = onTabClose,
                                     onAttachRemote = onAttachRemote,
@@ -410,12 +425,12 @@ private fun SidePanelFilter(query: String, onQueryChange: (String) -> Unit) {
 }
 
 @Composable
-private fun SidePanelSectionHeader(title: String, accent: Boolean = false) {
+private fun SidePanelSectionHeader(title: String, accent: Boolean = false, color: Color? = null) {
     val c = CRTheme.colors
     Text(
         title,
         style = if (isMobile) CRType.sectionH else CRType.sectionH.copy(fontSize = 13.sp),
-        color = if (accent) c.accent else c.textDim,
+        color = color ?: if (accent) c.accent else c.textDim,
         modifier = Modifier
             .fillMaxWidth()
             .background(c.bg)
@@ -513,6 +528,9 @@ private fun SidePanelSessionRow(
     defaultMode: ClaudeMode = ClaudeMode.YOLO,
     accountTag: AccountTag? = null,
     fable: Boolean = false,
+    priority: Boolean = false,
+    /** The ★/☆ toggles the mark (remote rows); null = a ★ only on a marked row. */
+    onTogglePriority: (() -> Unit)? = null,
     onTabSwitch: (String) -> Unit,
     onTabClose: (String) -> Unit,
     onAttachRemote: ((com.clauderemote.model.RemoteSession) -> Unit)?,
@@ -587,6 +605,7 @@ private fun SidePanelSessionRow(
                     overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f),
                 )
+                PriorityStar(priority, onTogglePriority)
                 if (fable) FableBadge()
                 if (accountTag != null) AccountTagChip(accountTag)
                 if (isActive && item.isConnected) {
@@ -626,6 +645,7 @@ private fun SidePanelSessionRow(
                             modifier = Modifier.size(8.dp),
                             viz = com.clauderemote.ui.theme.CRStatusViz.Dot,
                         )
+                        PriorityStar(priority, onTogglePriority)
                         if (mode != null && mode != defaultMode) {
                             SidePanelModePill(mode = mode)
                         }

@@ -6,6 +6,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.currentTime
+import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -52,6 +53,9 @@ class ExecServerReconcilerTest {
     private fun TestScopeHelper.reconciler(
         host: Host,
         periodMs: Long = 15_000,
+        onRoundAt: ((String, ReconcileSnapshot, Long) -> Unit)? = null,
+        /** The clock of a round's start; the test's virtual [TestScopeHelper.clock] unless a test sets the two apart. */
+        roundClock: (() -> Long)? = null,
         onRound: (String, ReconcileSnapshot) -> Unit = { _, _ -> },
     ) = ExecServerReconciler(
         scope = scope,
@@ -64,7 +68,8 @@ class ExecServerReconcilerTest {
         isBackground = { host.background },
         periodMs = periodMs,
         clock = clock,
-        onRound = onRound,
+        onRound = onRoundAt ?: { s, snap, _ -> onRound(s, snap) },
+        roundClock = roundClock ?: clock,
     )
 
     private class TestScopeHelper(val scope: kotlinx.coroutines.CoroutineScope, val clock: () -> Long)
@@ -413,5 +418,69 @@ class ExecServerReconcilerTest {
         host.output = closedOutput // an older script: no opened section = unknown
         advanceTimeBy(15_000)
         assertEquals<Pair<String, List<String>?>>("srv" to null, seen.last())
+    }
+
+    // ---- fav: the priority sessions ride on the same round (davka-fav) ------------------------------------
+
+    @Test fun favSectionAddsNoExec() = runTest {
+        val host = Host(mapOf("a" to "claude-server-a", "b" to "claude-server-b"))
+        host.output = out(tmux = listOf("claude-server-a", "claude-server-b")) + "FAV claude-server-b\nFAV a name with spaces \n__END_fav__ rc=0\n"
+        val seen = mutableListOf<Set<String>?>()
+        val rec = TestScopeHelper(backgroundScope) { currentTime }.reconciler(host) { _, snap -> seen += snap.favorites }
+        rec.register("a"); rec.register("b")
+        advanceTimeBy(1_001 + 15_000 * 3)
+        assertEquals(4, rec.execCount.get(), "one exec per round, the fav section included")
+        assertEquals(4, host.commands.size)
+        assertTrue(host.commands.all { "__END_fav__" in it }, "every round asks for the section")
+        assertEquals(setOf("claude-server-b", "a name with spaces "), seen.first())
+        // a failed or missing section is unknown (null), never "no priorities"
+        host.output = out(tmux = listOf("claude-server-a")) + "FAV x\n__END_fav__ rc=2\n"
+        advanceTimeBy(15_000)
+        assertNull(seen.last())
+        host.output = out(tmux = listOf("claude-server-a"))
+        advanceTimeBy(15_000)
+        assertNull(seen.last())
+    }
+
+    @Test fun aRoundIsHandedOnWithTheTimeItsExecWasSent() = runTest {
+        val host = Host(mapOf("a" to "claude-server-a"))
+        host.output = out(tmux = listOf("claude-server-a")) + "__END_fav__ rc=0\n"
+        host.onRun = { delay(4_000) } // a slow link: the answer comes 4 s after the request
+        val starts = mutableListOf<Pair<Long, Long>>()
+        val rec = TestScopeHelper(backgroundScope) { currentTime }.reconciler(host, onRoundAt = { _, _, at -> starts += at to currentTime })
+        rec.register("a")
+        advanceTimeBy(1_000 + 4_000 + 1)
+        assertEquals(listOf(1_000L to 5_000L), starts, "the start of the exec, not its end")
+    }
+
+    /**
+     * davka-fav R15 (F9): the round's start is compared with the priority store's last answer, so both come from one
+     * monotonic clock. Here the wall clock is set back an hour (NTP after a boot) after a write was answered: the next
+     * round is still newer than that answer and its `fav` section is imported. With the wall clock as the round's
+     * start, every round would look older than the answer and none would be imported until the clock caught up.
+     */
+    @Test fun aWallClockSetBackDoesNotStopTheRoundsBeingImported() = runTest {
+        val host = Host(mapOf("a" to "claude-server-a"))
+        host.output = out(tmux = listOf("claude-server-a")) + "FAV other device's\n__END_fav__ rc=0\n"
+        var setBack = 0L
+        val store = com.clauderemote.session.FavoriteSessionsStore(
+            scope = backgroundScope,
+            write = { _, name, _ -> setOf(name) },
+            clock = { currentTime },
+            io = kotlinx.coroutines.test.StandardTestDispatcher(testScheduler),
+        )
+        advanceTimeBy(500)
+        store.toggle("srv", "mine"); runCurrent() // answered at 500 (monotonic)
+        assertTrue(store.isPriority("srv", "mine"))
+        setBack = 3_600_000L // the wall clock jumps an hour back
+        val rec = TestScopeHelper(backgroundScope) { currentTime - setBack }.reconciler(
+            host,
+            onRoundAt = { serverId, snap, at -> store.importFromServer(serverId, snap.favorites, at) },
+            roundClock = { currentTime },
+        )
+        rec.register("a")
+        advanceTimeBy(2_000)
+        assertTrue(host.commands.isNotEmpty(), "a round ran")
+        assertEquals(mapOf("srv" to setOf("other device's")), store.state.value, "the round after the answer is the server's truth")
     }
 }

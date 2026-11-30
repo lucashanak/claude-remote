@@ -17,6 +17,7 @@ class SessionGroupingTest {
         attention: Boolean = false,
         active: Boolean = false,
         server: String = "srv",
+        priority: Boolean = false,
     ) = SessionGrouping.Entry(
         id = "$server/$folder/$alias",
         serverId = server,
@@ -26,6 +27,7 @@ class SessionGroupingTest {
         searchText = "$folder $alias".lowercase(),
         needsAttention = attention,
         isActive = active,
+        priority = priority,
     )
 
     /** The real shape from the reported screenshot, trimmed. */
@@ -133,6 +135,7 @@ class SessionGroupingTest {
                 is SessionGrouping.Row.OtherHeader -> "OTHER"
                 is SessionGrouping.Row.Item -> if (it.inGroup) "  in" else "  loose"
                 is SessionGrouping.Row.AttentionHeader -> "ATTN"
+                is SessionGrouping.Row.PriorityHeader -> "PRIO"
             }
         }
         assertEquals(
@@ -191,6 +194,7 @@ class SessionGroupingTest {
                 is SessionGrouping.Row.OtherHeader -> "OTHER"
                 is SessionGrouping.Row.FolderHeader -> "H"
                 is SessionGrouping.Row.Item -> "  " + it.entry.alias
+                is SessionGrouping.Row.PriorityHeader -> "PRIO"
             }
         }
         assertEquals(listOf("ATTN", "  waiting", "OTHER", "  calm"), shape)
@@ -337,5 +341,118 @@ class SessionGroupingTest {
         val headers = rows.headers()
         assertEquals(2, headers.size)
         assertEquals(1, headers.count { it.collapsed })
+    }
+
+    // ---- priority (davka-fav B1) -------------------------------------------
+
+    private fun List<SessionGrouping.Row>.shape(): List<String> = map { r ->
+        when (r) {
+            is SessionGrouping.Row.AttentionHeader -> "ATTENTION ${r.count}"
+            is SessionGrouping.Row.PriorityHeader -> "PRIORITY ${r.count}"
+            is SessionGrouping.Row.OtherHeader -> "OTHER ${r.count}"
+            is SessionGrouping.Row.FolderHeader -> "FOLDER ${r.label} ${r.total}/${r.hoisted}"
+            is SessionGrouping.Row.Item -> "  ${r.entry.alias.ifBlank { r.entry.folderLabel }}"
+        }
+    }
+
+    @Test
+    fun priorityRowsSitBetweenAttentionAndFolders() {
+        val rows = SessionGrouping.build(
+            listOf(
+                entry("kontexta", "deploy", priority = true),
+                entry("kontexta", "citace63", attention = true),
+                entry("kontexta", "migrace"),
+                entry("backendV2", "fff"),
+                entry("backendV2", "DB PROD", priority = true),
+                entry("actions", ""),
+            ),
+            collapsed = emptySet(),
+        )
+        assertEquals(
+            listOf(
+                "ATTENTION 1", "  citace63",
+                "PRIORITY 2", "  DB PROD", "  deploy",
+                "FOLDER backendV2 2/1", "  fff",
+                "FOLDER kontexta 3/2", "  migrace",
+                "OTHER 1", "  actions",
+            ),
+            rows.shape(),
+        )
+    }
+
+    @Test
+    fun attentionAndPriorityAppearsOnceInAttention() {
+        val rows = SessionGrouping.build(
+            listOf(entry("kontexta", "deploy", attention = true, priority = true), entry("kontexta", "migrace")),
+            collapsed = emptySet(),
+        )
+        assertEquals(listOf("ATTENTION 1", "  deploy", "FOLDER kontexta 2/1", "  migrace"), rows.shape())
+    }
+
+    @Test
+    fun folderHeaderCountsPriorityAsHoisted() {
+        val rows = SessionGrouping.build(
+            listOf(entry("kontexta", "a", priority = true), entry("kontexta", "b", priority = true), entry("kontexta", "c")),
+            collapsed = setOf(SessionGrouping.groupKey("srv", "kontexta")),
+        )
+        val header = rows.headers().single()
+        assertEquals(3, header.total)
+        assertEquals(2, header.hoisted, "both priority rows are counted as hoisted out of the folder")
+        // collapsed: the folder hides its rest, the priority rows stay visible above it
+        assertEquals(listOf("PRIORITY 2", "  a", "  b", "FOLDER kontexta 3/2"), rows.shape())
+    }
+
+    @Test
+    fun flatViewHasNoPrioritySection() {
+        val entries = listOf(entry("kontexta", "a", priority = true), entry("kontexta", "b"))
+        assertTrue(SessionGrouping.build(entries, emptySet(), flat = true).none { it is SessionGrouping.Row.PriorityHeader })
+        val q = SessionGrouping.build(entries, emptySet(), query = "kontexta")
+        assertTrue(q.none { it is SessionGrouping.Row.PriorityHeader })
+        assertEquals(listOf("a", "b"), q.aliases())
+    }
+
+    @Test
+    fun noEntryIsRenderedTwice() {
+        // every combination of attention × priority × collapsed × active, in folders of several and of one
+        val combos = buildList {
+            var i = 0
+            for (att in listOf(false, true)) for (prio in listOf(false, true)) for (act in listOf(false, true)) {
+                add(entry(if (i % 3 == 0) "solo$i" else "shared", "s$i", attention = att, active = act, priority = prio))
+                i++
+            }
+        }
+        for (collapsed in listOf(emptySet(), setOf(SessionGrouping.groupKey("srv", "shared")))) {
+            val rows = SessionGrouping.build(combos, collapsed)
+            val ids = rows.items().map { it.entry.id }
+            assertEquals(ids.toSet().size, ids.size, "a row twice: $ids")
+            // nothing that must stay visible is lost: attention, priority and the active row always render
+            val mustShow = combos.filter { it.needsAttention || it.priority || it.isActive }.map { it.id }.toSet()
+            assertTrue(ids.containsAll(mustShow), "missing ${mustShow - ids.toSet()}")
+            if (collapsed.isEmpty()) assertEquals(combos.map { it.id }.toSet(), ids.toSet())
+        }
+    }
+
+    @Test
+    fun emptyPrioritiesGiveTodaysRows() {
+        // the regression guard: with nothing marked the rows are exactly what they were before priorities existed
+        val rows = SessionGrouping.build(fleet(), collapsed = emptySet())
+        assertEquals(
+            listOf(
+                "FOLDER backendV2 2/0", "  DB PROD", "  fff",
+                "FOLDER kontexta 3/0", "  citace63", "  deploy", "  migrace",
+                "OTHER 2", "  actions", "  iam-notbroke",
+            ),
+            rows.shape(),
+        )
+        val withAttention = fleet().map { if (it.alias == "fff") it.copy(needsAttention = true) else it }
+        assertEquals(
+            listOf(
+                "ATTENTION 1", "  fff",
+                "FOLDER backendV2 2/1", "  DB PROD",
+                "FOLDER kontexta 3/0", "  citace63", "  deploy", "  migrace",
+                "OTHER 2", "  actions", "  iam-notbroke",
+            ),
+            SessionGrouping.build(withAttention, collapsed = emptySet()).shape(),
+        )
     }
 }

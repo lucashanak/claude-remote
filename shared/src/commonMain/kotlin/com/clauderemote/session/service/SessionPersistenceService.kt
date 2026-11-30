@@ -9,6 +9,7 @@ import com.clauderemote.session.TabManager
 import com.clauderemote.storage.PersistedSession
 import com.clauderemote.storage.ServerStorage
 import com.clauderemote.storage.SessionStorage
+import com.clauderemote.storage.UncertainRename
 import com.clauderemote.util.FileLogger
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -54,6 +55,20 @@ internal data class ServerSnapshot(
  * [disconnectSession] and [onActivityUpdate] bridge back to orchestrator/
  * statusService state that forgetSession/restorePersistedTabs still touch.
  */
+/** What a rename of a tab's tmux session came to ([SessionPersistenceService.renameTmuxSession]). */
+enum class RenameOutcome {
+    /** tmux renamed it; the tab, its row, the ★ and the manifest follow. */
+    DONE,
+    /** No answer: maybe renamed — remembered, and settled before any launch decision of the tab. */
+    NOT_KNOWN,
+    /** Refused here: an earlier rename of the tab is not settled and the server did not answer (kolo 5 W4). */
+    REFUSED_UNSETTLED,
+    /** The server could not take `sessions.lock` in time and renamed nothing (kolo 6 X3). */
+    LOCK_BUSY,
+    /** Not renamed: tmux refused (the name is taken), no transport, the check said not renamed, or an error. */
+    FAILED,
+}
+
 internal class SessionPersistenceService(
     private val scope: CoroutineScope,
     private val registry: ConnectionRegistry,
@@ -129,6 +144,23 @@ internal class SessionPersistenceService(
          * The desktop exit waits for it ([com.clauderemote.session.PendingCloses.EXIT_WAIT_MS]).
          */
         const val CLOSE_EXEC_MS = 12_000L
+
+        /**
+         * The limit of the rename's one exec ([ManifestCommands.renameSession]): the channel's open floor (1.5 s over
+         * Cloudflare), `sessions.lock` (≤ [ManifestCommands.RENAME_LOCK_WAIT_S] s, kolo 6), tmux (no timeout since
+         * kolo 7 Z1: a stalled tmux runs the exec out — not known, the check decides), and the priority move's wait for
+         * `favorites.lock` (≤ 1 s): 6.5 s plus tmux, 10 s.
+         */
+        const val RENAME_EXEC_MS = 10_000L
+
+        /**
+         * The limit of the check after a rename without an answer ([ManifestCommands.renameCheck]): the open floor
+         * (1.5 s over Cloudflare), `sessions.lock` (≤ [ManifestCommands.RENAME_LOCK_WAIT_S] s, kolo 6), a
+         * `has-session` run-out (≤ 3 s, the check stops at the first, kolo 7) or its own `rename-session` (no timeout,
+         * Z1), the ★ move's `favorites.lock` (≤ 1 s): 9.5 s at worst, so 10 s — kolo 6 (ver4-adv N9): 4 s let a busy
+         * lock run out the check that did its work.
+         */
+        const val RENAME_CHECK_MS = 10_000L
 
         /** How long a local close is remembered (the reducer asks within minutes at most). */
         private const val CLOSED_LOCALLY_RETAIN_MS = 30 * 60_000L
@@ -1633,7 +1665,7 @@ fi
      * server-side drift daemon has recorded. Replaces the older per-pid
      * probe — the server now owns the truth, the client just mirrors it.
      */
-    fun startSessionIdRefresh(sessionId: String, tmuxName: String, sshManager: SshManager) {
+    fun startSessionIdRefresh(sessionId: String, @Suppress("UNUSED_PARAMETER") tmuxName: String, sshManager: SshManager) {
         if (sessionStorage == null) return
         // The per-server reconciler (one exec per server per round) replaces this per-tab loop.
         if (registry.reconciler != null && registry.serverIdOf(sessionId)?.let { registry.execActive(it) } == true) return
@@ -1647,6 +1679,9 @@ fi
                 if (isBackground()) { kotlinx.coroutines.delay(15_000); continue }
                 // The kill switch with shells still packed on the transport: this tick's channels (one at a time) are
                 // counted against it, and a tick without room is skipped.
+                // X1: the tab's name NOW — a rename since the attach leaves a tombstone of the old name, under which this
+                // loop would take the renamed tab for one closed elsewhere and forget it
+                val tmuxName = tabManager.getTab(sessionId)?.tmuxSessionName ?: return@launch
                 val serverId = registry.serverIdOf(sessionId)
                 val tickSession = sshManager.getSession()
                 val tickChannel = if (serverId != null && tickSession != null) registry.reserveTabChannel(serverId, tickSession) else null
@@ -1672,8 +1707,7 @@ fi
                         // fails OPEN (alive), so a flaky link keeps the tab.
                         if (!probeTmuxAlive(sshManager, tmuxName)) {
                             FileLogger.log(TAG, "Tmux '$tmuxName' tombstoned and gone — closed on another device, forgetting locally")
-                            forgetClosedElsewhere(sessionId, tmuxName)
-                            return@launch
+                            if (forgetClosedElsewhere(sessionId, tmuxName)) return@launch
                         }
                     }
                     val entry = remote?.sessions?.firstOrNull { it.tmuxSessionName == tmuxName }
@@ -1707,11 +1741,24 @@ fi
      * A session another device closed: drop the local record and the tab, and prune the
      * UI's remote-tmux snapshot. Shared by the legacy per-tab loop and the reconciler.
      */
-    suspend fun forgetClosedElsewhere(sessionId: String, tmuxName: String) {
+    suspend fun forgetClosedElsewhere(sessionId: String, tmuxName: String): Boolean {
+        // kolo 5 W1: a rename leaves a tombstone of the old name, so a tab still holding it while its rename is not
+        // known (on its way, or unanswered) looks closed elsewhere — it is not forgotten; the settle decides its name
+        if (hasUncertainRename(sessionId)) {
+            FileLogger.log(TAG, "Tmux '$tmuxName' looks closed elsewhere, but the tab's rename is not settled — not forgotten")
+            return false
+        }
+        // kolo 6 X1: a verdict about a name the tab no longer holds (renamed since the round or tick began) is not about it
+        val now = tabManager.getTab(sessionId)?.tmuxSessionName
+        if (now != null && now != tmuxName) {
+            FileLogger.log(TAG, "Tmux '$tmuxName' looks closed elsewhere, but the tab is '$now' now — not forgotten")
+            return false
+        }
         sessionStorage?.remove(sessionId)
         val serverId = tabManager.getTab(sessionId)?.server?.id
         disconnectSession(sessionId)
         if (serverId != null) onForgotten(serverId, tmuxName)
+        return true
     }
 
     /**
@@ -1750,7 +1797,7 @@ fi
      * The wiring step installs it into `ConnectionRegistry.reconciler`.
      */
     fun newExecReconciler(
-        onRound: (serverId: String, snapshot: ReconcileSnapshot) -> Unit = { _, _ -> },
+        onRound: (serverId: String, snapshot: ReconcileSnapshot, startedAtMs: Long) -> Unit = { _, _, _ -> },
     ): ServerReconciler = ExecServerReconciler(
         scope = scope,
         run = { serverId, cmd, totalMs -> registry.execRead(serverId, cmd, totalMs) },
@@ -1760,7 +1807,8 @@ fi
         adoptUuid = { sid, uuid, source -> adoptUuid(sid, uuid, source, confirmWhenEqual = source == "pid-probe") },
         forget = { sid ->
             val name = tabManager.getTab(sid)?.tmuxSessionName
-            if (name != null) forgetClosedElsewhere(sid, name)
+            // not forgotten (a rename not settled): the reconciler keeps the tab registered and tries again a period later
+            if (name != null && !forgetClosedElsewhere(sid, name)) throw IllegalStateException("rename of $name not settled")
         },
         isBackground = isBackground,
         onRound = onRound,
@@ -2202,6 +2250,7 @@ fi
         //    (and switchable!) until cleanup finished, then vanished from under
         //    the user mid-use.
         sessionStorage?.remove(sessionId)
+        forgetUncertainRename(sessionId)
         disconnectSession(sessionId)
         // Prune the UI's stale remote-tmux snapshot so the killed pane
         // doesn't reappear as a "detached remote" row.
@@ -2262,40 +2311,240 @@ fi
         return cleanup
     }
 
-    suspend fun renameTmuxSession(sessionId: String, oldName: String, newName: String) {
+    /**
+     * Rename the tmux session of [sessionId] from [oldName] to [newName]: ONE exec ([ManifestCommands.renameSession])
+     * renames it and moves its priority mark; then the tab's name in memory follows ([TabManager.updateTab], only while
+     * it still holds [oldName]) and that row is persisted and pushed. Without the in-memory name the next reconnect
+     * would look for [oldName], find it gone and relaunch under it — a second session.
+     *
+     * Success is only what the server proved: [ManifestCommands.RENAMED] in the output, which is printed after tmux
+     * renamed it (the legacy exec has no exit status — a refused rename looked like a done one and pointed the tab at
+     * another session), or exit 0 of the exec. An exec without an answer (timed out, broken, no route) may still have
+     * renamed it: ONE short exec ([ManifestCommands.renameCheck], which completes the rename when it had not happened)
+     * decides. No answer to that either: the tab keeps the old name for now, and the rename stays remembered
+     * ([UncertainRename], on this device's storage) until [settleUncertainRename] gets an answer — before any launch
+     * decision of the tab. The record is written BEFORE the exec goes out (kolo 5 W3: a shell lost while the rename is
+     * on its way reconnects at once, and must settle it first, not decide under the old name) and removed only on a
+     * sure answer: renamed, tmux refused (its exit status), the exec never started, or the check's "not renamed".
+     * [onRenamed] gets the server's priority set after the move (null = the server did not answer for it) — only when
+     * the rename happened.
+     */
+    suspend fun renameTmuxSession(
+        sessionId: String,
+        oldName: String,
+        newName: String,
+        /** kolo 6 X4: the tab's new alias, applied only with the new name (a rename that did not happen keeps the alias). */
+        alias: String? = null,
+        onRenamed: (serverId: String, favorites: Set<String>?) -> Unit = { _, _ -> },
+    ): RenameOutcome =
         withContext(Dispatchers.IO) {
             try {
                 val serverId = registry.serverIdOf(sessionId)
                 if (serverId != null && registry.execActive(serverId)) {
                     // Exec transport: a parked tab (no shell of its own) can be renamed too.
-                    val res = registry.execRun(serverId, ManifestCommands.renameSession(oldName, newName), totalMs = 5_000)
-                    if (res == null || res.exitStatus != 0) {
-                        FileLogger.error(TAG, "Tmux rename $oldName → $newName failed (${res?.exitStatus ?: "no transport"})", null)
-                        return@withContext
+                    val record = UncertainRename(sessionId, oldName, newName, alias)
+                    // W3: not known from the moment it may happen until a sure answer
+                    rememberUncertainRename(record)
+                    val res = try {
+                        registry.execRun(serverId, ManifestCommands.renameSession(oldName, newName), totalMs = RENAME_EXEC_MS)
+                            ?: run {
+                                forgetUncertainRename(record)
+                                FileLogger.error(TAG, "Tmux rename $oldName → $newName failed (no transport)", null)
+                                return@withContext RenameOutcome.FAILED
+                            }
+                    } catch (e: ExecUnavailable) {
+                        // never started (no transport, no permit, refused channel): nothing happened on the server
+                        if (e.reason != ExecUnavailableReason.TIMEOUT && e.reason != ExecUnavailableReason.IO) {
+                            forgetUncertainRename(record)
+                            FileLogger.error(TAG, "Tmux rename $oldName → $newName failed (${e.reason})", null)
+                            return@withContext RenameOutcome.FAILED
+                        }
+                        FileLogger.log(TAG, "Tmux rename $oldName → $newName: no answer (${e.reason}), asking the server")
+                        null
+                    }
+                    val out = when {
+                        res != null && (res.exitStatus == 0 || ManifestCommands.renameLanded(res.stdout)) -> res.stdout
+                        res != null && (res.exitStatus == 75 || ManifestCommands.renameLocked(res.stdout)) -> {
+                            // X3: sessions.lock not had in time — the server renamed nothing (a sure answer)
+                            forgetUncertainRename(record)
+                            FileLogger.error(TAG, "Tmux rename $oldName → $newName not done: the server's sessions.lock is busy", null)
+                            return@withContext RenameOutcome.LOCK_BUSY
+                        }
+                        // 124 = a `timeout` ran out (kolo 7 Y2). Since Z1 the rename's own tmux has none, so it should not come
+                        // from there; kept as "not known" (the check decides), never "tmux refused": it costs one check
+                        res != null && res.exitStatus > 0 && res.exitStatus != 124 -> {
+                            // tmux's own status (`|| exit $?`): it refused, nothing was renamed
+                            forgetUncertainRename(record)
+                            FileLogger.error(TAG, "Tmux rename $oldName → $newName failed (${res.exitStatus})", null)
+                            return@withContext RenameOutcome.FAILED
+                        }
+                        else -> when (val check = renameCheck(serverId, oldName, newName)) {
+                            is RenameCheck.Landed -> check.out
+                            RenameCheck.NotRenamed -> {
+                                forgetUncertainRename(record)
+                                FileLogger.error(TAG, "Tmux rename $oldName → $newName: not renamed — the tab keeps the old name", null)
+                                return@withContext RenameOutcome.FAILED
+                            }
+                            RenameCheck.Unknown -> {
+                                // V5: tmux may have renamed it. The record stays, and is settled before any launch decision
+                                // of the tab (under the old name the probe finds nothing, and the decision is a Rebuild: a second claude)
+                                FileLogger.error(TAG, "Tmux rename $oldName → $newName: not known — the tab keeps the old name until the server answers", null)
+                                return@withContext RenameOutcome.NOT_KNOWN
+                            }
+                        }
                     }
                     FileLogger.log(TAG, "Tmux renamed: $oldName → $newName")
-                    val tab = tabManager.getTab(sessionId)
-                    if (tab != null && sessionStorage != null) {
-                        sessionStorage.upsert(SessionStorage.fromClaudeSession(tab.copy(tmuxSessionName = newName)))
-                        pushSessionsToServer(serverId)
-                    }
-                    return@withContext
+                    forgetUncertainRename(record)
+                    if (adoptRename(sessionId, serverId, oldName, newName, out, alias, onRenamed) != null) pushSessionsToServer(serverId)
+                    return@withContext RenameOutcome.DONE
                 }
-                val sshSession = registry.ssh(sessionId)?.getSession() ?: return@withContext
-                com.clauderemote.connection.TmuxManager.renameSession(sshSession, oldName, newName)
+                val sshSession = registry.ssh(sessionId)?.getSession() ?: return@withContext RenameOutcome.FAILED
+                val out = com.clauderemote.connection.TmuxManager.renameSession(sshSession, oldName, newName)
+                if (ManifestCommands.renameLocked(out)) {
+                    FileLogger.error(TAG, "Tmux rename $oldName → $newName not done: the server's sessions.lock is busy", null)
+                    return@withContext RenameOutcome.LOCK_BUSY
+                }
+                if (!ManifestCommands.renameLanded(out)) {
+                    // the legacy exec reads stdout only: a refusal (the name is taken) prints nothing there
+                    FileLogger.error(TAG, "Tmux rename $oldName → $newName failed (tmux did not confirm it)", null)
+                    return@withContext RenameOutcome.FAILED
+                }
                 FileLogger.log(TAG, "Tmux renamed: $oldName → $newName")
                 // Persist the new tmux name + re-sync server snapshot so the
                 // restore service uses it after a reboot.
-                val tab = tabManager.getTab(sessionId)
-                if (tab != null && sessionStorage != null) {
-                    val updated = tab.copy(tmuxSessionName = newName)
-                    sessionStorage.upsert(SessionStorage.fromClaudeSession(updated))
-                    registry.ssh(sessionId)?.let { pushSessionsToServer(it, tab.server.id) }
+                val serverIdOfTab = tabManager.getTab(sessionId)?.server?.id ?: return@withContext RenameOutcome.DONE
+                if (adoptRename(sessionId, serverIdOfTab, oldName, newName, out, alias, onRenamed) != null) {
+                    registry.ssh(sessionId)?.let { pushSessionsToServer(it, serverIdOfTab) }
                 }
+                RenameOutcome.DONE
             } catch (e: Exception) {
                 FileLogger.error(TAG, "Tmux rename failed", e)
+                // a record written before the exec stays (settled before any launch decision): then it is not known
+                if (hasUncertainRename(sessionId)) RenameOutcome.NOT_KNOWN else RenameOutcome.FAILED
             }
         }
+
+    /**
+     * kolo 6 X4: a new alias that leaves the tmux name as it is — the tab and its row take it (no rename to send).
+     */
+    fun applyAlias(sessionId: String, alias: String) {
+        val written = tabManager.updateTab(sessionId) { if (it.alias == alias) null else it.copy(alias = alias) } ?: return
+        sessionStorage?.upsert(SessionStorage.fromClaudeSession(written))
+    }
+
+    /** What [ManifestCommands.renameCheck] answered: renamed (its output, with the move's answer), not renamed, or nothing. */
+    private sealed interface RenameCheck {
+        class Landed(val out: String) : RenameCheck
+        data object NotRenamed : RenameCheck
+        data object Unknown : RenameCheck
+    }
+
+    /** The check after a rename without an answer ([ManifestCommands.renameCheck]: it completes the rename when it can). */
+    private suspend fun renameCheck(serverId: String, oldName: String, newName: String): RenameCheck {
+        val res = try {
+            registry.execRun(serverId, ManifestCommands.renameCheck(oldName, newName), totalMs = RENAME_CHECK_MS)
+        } catch (e: ExecUnavailable) {
+            FileLogger.log(TAG, "Tmux rename $oldName → $newName: the check got no answer (${e.reason})")
+            return RenameCheck.Unknown
+        }
+        return when {
+            res == null -> RenameCheck.Unknown.also { FileLogger.log(TAG, "Tmux rename $oldName → $newName: no transport for the check") }
+            ManifestCommands.renameLanded(res.stdout) -> RenameCheck.Landed(res.stdout)
+            // W2: only the check's own line says "not renamed"; output without either marker is no answer
+            res.stdout.lines().any { it.trim() == ManifestCommands.NOT_RENAMED } -> RenameCheck.NotRenamed
+            else -> RenameCheck.Unknown.also {
+                FileLogger.log(TAG, "Tmux rename $oldName → $newName: the check ended without an answer (${res.exitStatus})")
+            }
+        }
+    }
+
+    // ---- V5: renames whose outcome is not known (adv R1) ----------------------------------------------------------
+
+    /** sessionId → the rename not settled yet; this device's storage keeps it across an app restart. */
+    private val uncertainRenames: java.util.concurrent.ConcurrentHashMap<String, UncertainRename> by lazy {
+        java.util.concurrent.ConcurrentHashMap(sessionStorage?.loadUncertainRenames().orEmpty().associateBy { it.sessionId })
+    }
+
+    private fun persistUncertainRenames() {
+        try {
+            sessionStorage?.saveUncertainRenames(uncertainRenames.values.toList())
+        } catch (e: Exception) {
+            FileLogger.error(TAG, "Saving the uncertain renames failed", e)
+        }
+    }
+
+    private fun rememberUncertainRename(u: UncertainRename) = synchronized(uncertainRenames) {
+        uncertainRenames[u.sessionId] = u
+        persistUncertainRenames()
+    }
+
+    /** Drops [u] — only while it is still the tab's record (a late answer must not drop a newer rename's record). */
+    private fun forgetUncertainRename(u: UncertainRename) = synchronized(uncertainRenames) {
+        if (uncertainRenames.remove(u.sessionId, u)) persistUncertainRenames()
+    }
+
+    /** Drops whatever rename of [sessionId] is not known (the tab is closed). */
+    private fun forgetUncertainRename(sessionId: String) = synchronized(uncertainRenames) {
+        if (uncertainRenames.remove(sessionId) != null) persistUncertainRenames()
+    }
+
+    /** Tab [sessionId] has a rename whose outcome is not known yet ([settleUncertainRename] before any launch decision). */
+    fun hasUncertainRename(sessionId: String): Boolean = uncertainRenames.containsKey(sessionId)
+
+    /**
+     * Settle the unknown rename of tab [sessionId], if it has one, with [ManifestCommands.renameCheck] (which completes
+     * it when the original had not run): renamed → the tab takes the new name (in memory, its row, [onRenamed] with the
+     * move's answer, the manifest pushed); not renamed → it keeps the old one. True = settled (or nothing to settle):
+     * the tab's name is the one to decide on. False = still no answer: the caller must not decide anything for the tab
+     * (no attach, no Rebuild, no launch) — under the old name the probe finds nothing, and the decision would start a
+     * second claude next to the renamed session. A rename the tab no longer holds (renamed again, closed) is dropped.
+     */
+    suspend fun settleUncertainRename(
+        sessionId: String,
+        onRenamed: (serverId: String, oldName: String, newName: String, favorites: Set<String>?) -> Unit,
+    ): Boolean = withContext(Dispatchers.IO) {
+        val u = uncertainRenames[sessionId] ?: return@withContext true
+        val tab = tabManager.getTab(sessionId)
+        if (tab == null || tab.tmuxSessionName != u.oldName) {
+            FileLogger.log(TAG, "Uncertain rename ${u.oldName} → ${u.newName} of $sessionId: the tab no longer holds the old name, dropped")
+            forgetUncertainRename(u)
+            return@withContext true
+        }
+        val serverId = tab.server.id
+        when (val check = renameCheck(serverId, u.oldName, u.newName)) {
+            is RenameCheck.Landed -> {
+                FileLogger.log(TAG, "Uncertain rename ${u.oldName} → ${u.newName} of $sessionId: renamed, the tab follows")
+                forgetUncertainRename(u)
+                val cb: (String, Set<String>?) -> Unit = { sid, favorites -> onRenamed(sid, u.oldName, u.newName, favorites) }
+                if (adoptRename(sessionId, serverId, u.oldName, u.newName, check.out, u.alias, cb) != null) pushSessionsToServer(serverId)
+                true
+            }
+            RenameCheck.NotRenamed -> {
+                FileLogger.log(TAG, "Uncertain rename ${u.oldName} → ${u.newName} of $sessionId: not renamed, the tab keeps its name")
+                forgetUncertainRename(u)
+                true
+            }
+            RenameCheck.Unknown -> {
+                FileLogger.log(TAG, "Uncertain rename ${u.oldName} → ${u.newName} of $sessionId: still no answer — no launch decision")
+                false
+            }
+        }
+    }
+
+    /** After tmux renamed it: the tab's name, its stored row, the priority set. The row written, null = no such tab here. */
+    private fun adoptRename(
+        sessionId: String, serverId: String, oldName: String, newName: String, out: String, alias: String?,
+        onRenamed: (String, Set<String>?) -> Unit,
+    ): ClaudeSession? {
+        // X4: the alias the rename was asked with goes with the new name, never before it
+        val written = tabManager.updateTab(sessionId) {
+            if (it.tmuxSessionName == oldName) it.copy(tmuxSessionName = newName, alias = alias ?: it.alias) else null
+        }
+        if (written != null) sessionStorage?.upsert(SessionStorage.fromClaudeSession(written))
+        val favorites = ManifestCommands.parseFavoriteAck(out)
+        if (favorites == null) FileLogger.log(TAG, "Priority mark of $oldName → $newName: the server did not answer for it (the next reconcile round shows it)")
+        onRenamed(serverId, favorites)
+        return written?.takeIf { sessionStorage != null }
     }
 
     /**

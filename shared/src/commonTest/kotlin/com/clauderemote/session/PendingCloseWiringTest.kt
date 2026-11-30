@@ -163,6 +163,46 @@ class PendingCloseWiringTest {
         runBlocking { withTimeout(10_000) { flush.join() } }
     }
 
+    private fun favoriteWrites(w: Wired) = w.exec.commands.filter { it.startsWith("N=") && "favorites" in it }
+
+    /**
+     * davka-fav R5 (T1, D4 = V1 b'): a close that was undone is no close — the ★ stays, and nothing is written about
+     * it, also once the undo window is over (here: a flush, which ends every window at once).
+     */
+    @Test fun anUndoneCloseKeepsTheMark() {
+        val w = wire()
+        w.o.favorites.importFromServer(server.id, setOf(name), 0)
+        assertTrue(w.o.pendingCloses.close(w.tab))
+        assertTrue(w.o.pendingCloses.undo(w.tab.id) != null)
+        w.exec.closeGate.complete(Unit)
+        runBlocking { withTimeout(10_000) { w.o.pendingCloses.flush().join() } }
+        Thread.sleep(300)
+        assertEquals(emptyList(), favoriteWrites(w), "an undone close writes no priority")
+        assertTrue(w.o.favorites.isPriority(server.id, name))
+        assertTrue(w.exec.commands.none { ManifestCommands.CLOSE_KILL_PREFIX in it }, "and closes nothing")
+    }
+
+    /**
+     * davka-fav R5 (T1): the real close (the window over) drops the ★ — exactly one `favoriteWrite(name, false)`, and
+     * only after the close's own exec (tombstone, record, kill) is through: [SessionOrchestrator.forgetSession] first.
+     */
+    @Test fun aRealCloseDropsTheMarkOnceAfterTheClose() {
+        val w = wire()
+        w.o.favorites.importFromServer(server.id, setOf(name, "claude-box-b"), 0)
+        assertTrue(w.o.pendingCloses.close(w.tab))
+        val flush = w.o.pendingCloses.flush()
+        eventually("the close's exec") { w.exec.commands.any { ManifestCommands.CLOSE_KILL_PREFIX in it } }
+        Thread.sleep(300)
+        assertEquals(emptyList(), favoriteWrites(w), "not while the close is still on its way")
+        w.exec.closeGate.complete(Unit)
+        runBlocking { withTimeout(10_000) { flush.join() } }
+        eventually("the priority write") { favoriteWrites(w).isNotEmpty() }
+        Thread.sleep(200)
+        assertEquals(listOf(ManifestCommands.favoriteWrite(name, add = false)), favoriteWrites(w))
+        val close = w.exec.commands.indexOfFirst { ManifestCommands.CLOSE_KILL_PREFIX in it }
+        assertTrue(close < w.exec.commands.indexOf(favoriteWrites(w).single()), "after the close")
+    }
+
     /** rev-tests 31: the record says THIS device closed it (what "zavřeno tady" and Ctrl+Shift+T go by). */
     @Test fun recordByIsOwnCloseBy() {
         val w = wire()

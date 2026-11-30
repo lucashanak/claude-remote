@@ -56,4 +56,18 @@ class TmuxNameParserTest {
         assertEquals(true, parsed.isYolo)
         assertEquals("plus", parsed.alias)
     }
+
+    /**
+     * kolo 5 W5: an alias is cut to ALIAS_MAX, and a name built from a cut alias builds again to itself (parse → build);
+     * a suffix that leaves the folder no room cuts the folder to FOLDER_MIN instead of leaving it whole. Shorter
+     * aliases build the names they always did.
+     */
+    @Test fun aLongAliasIsCutAndTheNameStaysStable() {
+        val name = TmuxNameParser.build("server", "/home/u/" + "f".repeat(255), isYolo = true, alias = "x".repeat(300))
+        assertEquals("claude-server-" + "f".repeat(TmuxNameParser.FOLDER_MIN) + "-yolo--" + "x".repeat(TmuxNameParser.ALIAS_MAX), name)
+        val p = TmuxNameParser.parse(name, "server")
+        assertEquals("x".repeat(TmuxNameParser.ALIAS_MAX), p.alias)
+        assertEquals(name, TmuxNameParser.build("server", "/home/u/" + "f".repeat(255), isYolo = p.isYolo, alias = p.alias))
+        assertEquals("claude-server-claude-remote-yolo--wear", TmuxNameParser.build("server", "/home/lucas/claude-remote", isYolo = true, alias = "wear"))
+    }
 }

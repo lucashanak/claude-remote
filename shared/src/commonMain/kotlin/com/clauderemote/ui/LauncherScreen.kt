@@ -94,6 +94,10 @@ fun LauncherScreen(
     sessionBadges: Map<String, String> = emptyMap(),
     /** "Nedávno zavřené" between Sessions and Servers (§3.9); null = not shown. */
     recentlyClosed: (@Composable () -> Unit)? = null,
+    /** Priority sessions (★) per server: serverId → tmux names; shown in their own section ([LauncherPriority]). */
+    priorities: Map<String, Set<String>> = emptyMap(),
+    /** Mark / unmark an un-attached session (it has no context menu); a tab's mark is in [onSessionLongPress]'s menu. */
+    onTogglePriority: ((serverId: String, tmuxName: String) -> Unit)? = null,
 ) {
     val c = CRTheme.colors
     val m = CRTheme.metrics
@@ -289,6 +293,40 @@ fun LauncherScreen(
                     }
                 }
 
+                // ── Prioritní (pinned, below attention) ──────────────
+                // Global here, per server in the drawer and the side panel: this list has no server sections.
+                val connectedTmuxNames = activeSessions.map { it.tmuxSessionName }.toSet()
+                val filteredRemote = remoteSessions
+                    .filter { it.tmuxSession.name !in connectedTmuxNames }
+                    .distinctBy { "${it.server.id}:${it.tmuxSession.name}" }
+                val priority = LauncherPriority.select(activeSessions, filteredRemote, needsAttentionIds, priorities)
+                val priorityTabIds = priority.tabs.map { it.id }.toSet()
+                if (!priority.isEmpty()) {
+                    item(key = "header_priority") {
+                        LauncherSectionHeader(
+                            title = "Prioritní · ${priority.size}",
+                            modifier = Modifier.padding(top = m.sectionTopGap, bottom = 4.dp),
+                        )
+                    }
+                    items(priority.tabs, key = { "priority_" + it.id }) { s ->
+                        SessionLauncherCard(
+                            session = s,
+                            onClick = { onResumeSession(s) },
+                            onLongPress = onSessionLongPress?.let { lp -> { lp(s) } },
+                            badge = sessionBadges[s.id],
+                            priority = true,
+                        )
+                    }
+                    items(priority.remotes, key = { "priority_remote_" + it.server.id + ":" + it.tmuxSession.name }) { r ->
+                        RemoteSessionCard(
+                            remote = r,
+                            onClick = { onAttachRemote?.invoke(r) },
+                            priority = true,
+                            onTogglePriority = onTogglePriority?.let { t -> { t(r.server.id, r.tmuxSession.name) } },
+                        )
+                    }
+                }
+
                 // ── Sessions section (active + remote merged) ─────────
                 val totalSessionCount = activeSessions.size + remoteSessions.count {
                     it.tmuxSession.name !in activeSessions.map { a -> a.tmuxSessionName }.toSet()
@@ -348,10 +386,6 @@ fun LauncherScreen(
                 // and sorted by (server, folder, alias) regardless of
                 // connectedness. Section headers are kept separate
                 // only for visual grouping by server.
-                val connectedTmuxNames = activeSessions.map { it.tmuxSessionName }.toSet()
-                val filteredRemote = remoteSessions
-                    .filter { it.tmuxSession.name !in connectedTmuxNames }
-                    .distinctBy { "${it.server.id}:${it.tmuxSession.name}" }
 
                 data class LauncherEntry(
                     val serverKey: String,
@@ -361,7 +395,7 @@ fun LauncherScreen(
                     val remote: RemoteSession?,
                 )
                 val merged: List<LauncherEntry> = buildList {
-                    activeSessions.filter { it.id !in needsAttentionIds }.forEach { s ->
+                    activeSessions.filter { it.id !in needsAttentionIds && it.id !in priorityTabIds }.forEach { s ->
                         add(LauncherEntry(
                             serverKey = s.server.name.lowercase(),
                             folderKey = s.folder.trimEnd('/').substringAfterLast('/').lowercase(),
@@ -370,7 +404,7 @@ fun LauncherScreen(
                             remote = null,
                         ))
                     }
-                    filteredRemote.forEach { r ->
+                    filteredRemote.filter { it !in priority.remotes }.forEach { r ->
                         val parsed = TmuxNameParser.parse(r.tmuxSession.name, r.server.name)
                         add(LauncherEntry(
                             serverKey = r.server.name.lowercase(),
@@ -418,7 +452,11 @@ fun LauncherScreen(
                                 onLongPress = onSessionLongPress?.let { lp -> { lp(s) } },
                             )
                         } else if (r != null) {
-                            RemoteSessionCard(remote = r, onClick = { onAttachRemote?.invoke(r) })
+                            RemoteSessionCard(
+                                remote = r,
+                                onClick = { onAttachRemote?.invoke(r) },
+                                onTogglePriority = onTogglePriority?.let { t -> { t(r.server.id, r.tmuxSession.name) } },
+                            )
                         }
                     }
                 }
@@ -539,6 +577,8 @@ private fun SessionLauncherCard(
     onClick: () -> Unit,
     onLongPress: (() -> Unit)? = null,
     badge: String? = null,
+    /** In the priority section: a ★ (the toggle is in the context menu). */
+    priority: Boolean = false,
 ) {
     val c = CRTheme.colors
     val m = CRTheme.metrics
@@ -551,6 +591,7 @@ private fun SessionLauncherCard(
         folderBasename = folderBasename,
         alias = sessionAlias,
         pill = {
+            PriorityStar(priority, onToggle = null)
             ModePillSmall(mode = session.mode)
             badge?.let { Pill(text = it) }
         },
@@ -937,7 +978,13 @@ private fun ServerHealthDot(health: ServerHealth) {
 // ── Remote session card ───────────────────────────────────────────────────────
 
 @Composable
-private fun RemoteSessionCard(remote: RemoteSession, onClick: () -> Unit) {
+private fun RemoteSessionCard(
+    remote: RemoteSession,
+    onClick: () -> Unit,
+    priority: Boolean = false,
+    /** Tapping the ★/☆ marks or unmarks it (a session with no tab here has no context menu). */
+    onTogglePriority: (() -> Unit)? = null,
+) {
     val parsed = TmuxNameParser.parse(remote.tmuxSession.name, remote.server.name)
     val alias = parsed.alias.ifBlank { null }
 
@@ -945,7 +992,10 @@ private fun RemoteSessionCard(remote: RemoteSession, onClick: () -> Unit) {
         serverName = remote.server.name,
         folderBasename = parsed.folder,
         alias = alias,
-        pill = if (parsed.isYolo) { { YoloPillSmall() } } else null,
+        pill = if (parsed.isYolo || priority || onTogglePriority != null) { {
+            PriorityStar(priority, onTogglePriority)
+            if (parsed.isYolo) YoloPillSmall()
+        } } else null,
         statusDot = { mod ->
             StatusIndicator(
                 status = if (remote.tmuxSession.attached) CRStatus.Ready else CRStatus.Idle,

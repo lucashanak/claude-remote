@@ -50,11 +50,22 @@ internal object SessionGrouping {
          * server that doesn't report activity keeps the old alphabetical list.
          */
         val activityAt: Long = 0L,
+        /**
+         * Marked as a priority session (★, shared through the server's `favorites`): hoisted into its own section
+         * below "needs attention", like attention is — a session that is both stays in attention.
+         */
+        val priority: Boolean = false,
     )
 
     sealed interface Row {
         /** "Needs you" — only emitted when something is actually waiting. */
         data class AttentionHeader(val count: Int) : Row
+
+        /**
+         * "Prioritní" — the server's marked sessions that are not waiting for the user; only emitted when there is one.
+         * Per server, like [AttentionHeader] (the lists group by server first; the Launcher has its own global section).
+         */
+        data class PriorityHeader(val count: Int) : Row
 
         /** Heads the loose sessions whose folder has only one of them. */
         data class OtherHeader(val count: Int) : Row
@@ -64,7 +75,7 @@ internal object SessionGrouping {
             val label: String,
             /** Every session in this folder, INCLUDING any hoisted above. */
             val total: Int,
-            /** How many of [total] are currently in the "needs you" section. */
+            /** How many of [total] are currently in the "needs you" or the priority section. */
             val hoisted: Int,
             val collapsed: Boolean,
         ) : Row
@@ -100,6 +111,9 @@ internal object SessionGrouping {
      *    removed from their folder, so a collapsed folder can never swallow the
      *    one session that is waiting for you. The folder header still counts
      *    them ([Row.FolderHeader.total]) so the number never lies.
+     *  - **Priority** sessions ([Entry.priority]) are hoisted the same way into
+     *    the section right below it; one that also needs attention is shown
+     *    once, in attention. A query or [flat] list has neither section.
      *  - The **active** session is always rendered, even inside a collapsed
      *    folder — the list must never hide what is on screen right now.
      *  - Folders are never collapsed automatically; [collapsed] only ever grows
@@ -147,12 +161,17 @@ internal object SessionGrouping {
         if (q.isNotEmpty() || flat) return ordered.map { Row.Item(it, inGroup = false) }
 
         val attention = ordered.filter { it.needsAttention }
-        val rest = ordered.filterNot { it.needsAttention }
+        val priority = ordered.filter { it.priority && !it.needsAttention }
+        val rest = ordered.filterNot { it.needsAttention || it.priority }
 
         val rows = mutableListOf<Row>()
         if (attention.isNotEmpty()) {
             rows += Row.AttentionHeader(attention.size)
             attention.forEach { rows += Row.Item(it, inGroup = false) }
+        }
+        if (priority.isNotEmpty()) {
+            rows += Row.PriorityHeader(priority.size)
+            priority.forEach { rows += Row.Item(it, inGroup = false) }
         }
 
         // Totals come from the FULL list, not `rest`, so a folder whose only

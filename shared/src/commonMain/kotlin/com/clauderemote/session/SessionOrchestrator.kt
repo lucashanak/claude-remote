@@ -56,7 +56,9 @@ data class ReconnectInfo(val attempt: Int, val maxAttempts: Int, val nextRetryAt
 class SessionOrchestrator(
     private val serverStorage: ServerStorage,
     private val tabManager: TabManager,
-    private val sessionStorage: SessionStorage? = null
+    private val sessionStorage: SessionStorage? = null,
+    /** This device's copy of the priority sessions ([favorites]); null = kept in memory only (tests). */
+    favoriteSessionsStorage: com.clauderemote.storage.FavoriteSessionsStorage? = null,
 ) : NetworkCallbackHub.Target {
     internal val connectionRegistry = ConnectionRegistry(serverStorage, tabManager)
 
@@ -1189,6 +1191,9 @@ class SessionOrchestrator(
         val session = try {
             val tmuxName = if (isNewTmuxSession) {
                 createFreshSession(server, tmuxSessionName, folder, mode, model, claudeSessionId, accountSlug, connectionType, hold)
+                    // a NEW session under this name: a ★ the file still holds is an orphan of an earlier one (closed
+                    // elsewhere, killed outside the app) and is not this session's (its own exec, best effort)
+                    .also { favorites.dropForFreshSession(server.id, it) }
             } else tmuxSessionName
             // a slot the creation holds is the tab's own only while nothing else keeps that transport: with another holder
             // (a tab, another launch's creation) it goes back now, so the tab's shell takes it instead of needing one more
@@ -1648,12 +1653,14 @@ class SessionOrchestrator(
     @Volatile internal var tmuxCommandSeam: ((session: ClaudeSession, isNew: Boolean, checkClosedElsewhere: Boolean) -> Boolean)? = null
 
     private suspend fun connectSsh(
-        session: ClaudeSession,
+        requested: ClaudeSession,
         isNewTmuxSession: Boolean,
         checkClosedElsewhere: Boolean = false,
         forceSsh: Boolean = false,
         requireAliveAtEnd: Boolean = false,
     ) {
+        // V5: before the ET dispatch and the tmux decision (sendTmuxCommand)
+        val session = settledForLaunch(requested)
         // Opt-in Eternal Terminal path: a session that prefers ET runs its
         // terminal through the ET client (resumes over TCP) rather than the raw
         // SSH shell. connectEt reuses this same SSH connection as its carrier,
@@ -2275,11 +2282,16 @@ class SessionOrchestrator(
         remoteOps.tmuxPaneMatchesCwd(server, tmuxName, cwd)
 
     internal suspend fun autoReconnect(
-        session: ClaudeSession,
+        lost: ClaudeSession,
         emit: (String) -> Unit,
         maxAttempts: Int = 3
     ) {
         if (released) return
+        // The row a lost shell carries is the one its connect saw. A rename since then changed the tab's tmux name
+        // (renameTmuxSession), and probing or attaching the old name would find it gone: the tab forgotten as "closed
+        // on another device", or relaunched under the old name next to the renamed one. Only the name is taken over —
+        // here and again at every attempt below (a rename can land between two attempts).
+        var session = withCurrentTmuxName(lost)
         synchronized(reconnectingSessionIds) {
             if (!reconnectingSessionIds.add(session.id)) {
                 // C4: already reconnecting — but this loss may be of the shell that reconnect is building: endReconnect
@@ -2332,6 +2344,7 @@ class SessionOrchestrator(
                 if (wait > 0) kotlinx.coroutines.delay(wait)
                 // Tab closed during the backoff — stop reconnecting it.
                 if (tabManager.getTab(session.id) == null) { _reconnectStatus.update { it - session.id }; return }
+                session = withCurrentTmuxName(session)
 
                 val attemptStart = earlyDeathNow()   // R1
                 try {
@@ -2342,6 +2355,8 @@ class SessionOrchestrator(
                     // exec transport first (idempotent), then the shell
                     ensureExecTransport(session.server.id)
                     awaitExecForWave(session.server.id)
+                    // V5: a rename of unknown outcome is settled before this attempt decides anything
+                    session = settledForLaunch(session)
                     val trace = AttachTrace().also { attachTraces[session.id] = it }
                     val shellSeam = reconnectShellSeam
                     val sshManager = shellSeam?.invoke(session)
@@ -2449,7 +2464,30 @@ class SessionOrchestrator(
         }
     }
 
-    private suspend fun connectMosh(session: ClaudeSession, isNewTmuxSession: Boolean, requireAliveAtEnd: Boolean = false) {
+    /** [s] under the tab's tmux name as it is now (a rename since [s] was read); nothing else of the tab is taken. */
+    private fun withCurrentTmuxName(s: ClaudeSession): ClaudeSession =
+        tabManager.getTab(s.id)?.tmuxSessionName?.takeIf { it != s.tmuxSessionName }?.let { s.copy(tmuxSessionName = it) } ?: s
+
+    /**
+     * davka-fav V5 (adv R1): [s] with a rename of unknown outcome settled first ([SessionPersistenceService.settleUncertainRename]),
+     * under the tab's tmux name as it is then. Every path that may decide an attach, a Rebuild or a new launch for a tab
+     * goes through here before it connects: [autoReconnect]'s attempts, [connectSsh] (the reconnect button, the first
+     * connect after a start, the background retry, the network sweep, an attach that exited, an ET tab) and
+     * [connectMosh]. Still no answer: an IOException — the attempt fails and backs off like any failed attempt, and
+     * nothing is decided under the old name (whose probe finds nothing: Rebuild, a second claude next to the renamed one).
+     */
+    private suspend fun settledForLaunch(s: ClaudeSession): ClaudeSession {
+        if (!persistence.hasUncertainRename(s.id)) return s
+        val settled = persistence.settleUncertainRename(s.id) { serverId, oldName, newName, favorites ->
+            this.favorites.afterRename(serverId, oldName, newName, favorites)
+        }
+        if (!settled) throw java.io.IOException("rename of ${s.tmuxSessionName} not settled (no answer) — no launch decision")
+        return withCurrentTmuxName(s)
+    }
+
+    private suspend fun connectMosh(requested: ClaudeSession, isNewTmuxSession: Boolean, requireAliveAtEnd: Boolean = false) {
+        // V5: mosh's startup line is its own `attach || relaunch` decision
+        val session = settledForLaunch(requested)
         if (connectSeam?.invoke("mosh", session, isNewTmuxSession, false) == true) return
         // Mosh needs DIRECT UDP. Over the Tailscale path (effective host=100.x,
         // no CF proxy) the UDP rides the WireGuard tunnel and mosh's roaming
@@ -3246,10 +3284,12 @@ class SessionOrchestrator(
                 // driven by the statusline parse in emit() as soon as output
                 // flows, and by the Stop hook at end of turn.
                 statusService.updateActivity(sessionId, SessionActivity.IDLE)
-                onSessionActive?.invoke(session)
+                // V5: the connect may have settled a rename — the loops below follow the name it attached
+                val connected = withCurrentTmuxName(session)
+                onSessionActive?.invoke(connected)
                 // Restart ALL per-session loops (usage/git/latency pollers included
                 // — they may have died during the outage), not just watcher+refresh.
-                attachSessionRuntime(sessionId, session.tmuxSessionName)
+                attachSessionRuntime(sessionId, connected.tmuxSessionName)
                 FileLogger.log(TAG, "Reconnected: $sessionId")
                 stampReconnected(sessionId, attemptStart)   // kolo 7 (adv N1), R1
                 succeeded = true
@@ -3284,6 +3324,26 @@ class SessionOrchestrator(
         persistence.forgetSession(sessionId, userInitiated)
 
     /**
+     * Priority sessions (★), shared through the server's `~/.claude-remote/favorites` ([FavoriteSessionsStore]): a
+     * toggle is one exec on the server ([connectionRegistry] `execRun`, a counted SHORT permit, on IO), the reconcile
+     * round of each server brings the other devices' marks.
+     */
+    internal val favorites = FavoriteSessionsStore(
+        scope = reconnectScope,
+        write = { serverId, name, add ->
+            val res = connectionRegistry.execRun(serverId, ManifestCommands.favoriteWrite(name, add), totalMs = 5_000)
+            if (res == null) FileLogger.log(TAG, "Priority write on $serverId: no transport")
+            res?.let { ManifestCommands.parseFavoriteAck(it.stdout) }
+        },
+        move = { serverId, oldName, newName ->
+            val res = connectionRegistry.execRun(serverId, ManifestCommands.favoriteMove(oldName, newName), totalMs = 5_000)
+            if (res == null) FileLogger.log(TAG, "Priority move on $serverId: no transport")
+            res?.let { ManifestCommands.parseFavoriteAck(it.stdout) }
+        },
+        storage = favoriteSessionsStorage,
+    )
+
+    /**
      * The user's tab closes, held for the undo window before [forgetSession] runs (Jarvis F0a). Lives here, not in
      * the UI, because the platform has to reach it when the user leaves the app (Android `onStop`, desktop window
      * close) to run the pending closes at once. Its timers run in [reconnectScope]: when [shutdown] cancels that
@@ -3294,8 +3354,11 @@ class SessionOrchestrator(
         // join(): the job behind it is the server side (tombstone, kill); flush() waits on it before an exit.
         forget = { id ->
             // closed here = never adopt the marker this name had (a later open or restore of it writes a new one)
-            tabManager.getTab(id)?.let { suppressAdoption(it.server.id, it.tmuxSessionName) }
+            val tab = tabManager.getTab(id)
+            tab?.let { suppressAdoption(it.server.id, it.tmuxSessionName) }
             persistence.forgetSession(id, userInitiated = true)?.join()
+            // V1 = b': the close really happened, its priority mark goes too (its own exec, best effort, after the close)
+            tab?.let { favorites.removeAfterClose(it.server.id, it.tmuxSessionName) }
         },
         // The server's close facts (R6 = 6d), read the way every read-only command is: exec transport first, a
         // live tab of the server otherwise, null (= close) when neither is there.
@@ -3323,8 +3386,40 @@ class SessionOrchestrator(
         return true
     }
 
-    suspend fun renameTmuxSession(sessionId: String, oldName: String, newName: String) =
-        persistence.renameTmuxSession(sessionId, oldName, newName)
+    /**
+     * The one way the app renames a session's tmux name (the rename dialog, the side panel's ✎, the terminal's dialog):
+     * tmux, the priority mark, the tab's name in memory and the manifest, see [SessionPersistenceService.renameTmuxSession].
+     *
+     * kolo 5 W4: while an earlier rename of the tab is not known, it is settled first — a second rename sent meanwhile
+     * would overwrite its record, and with the old name gone the check finds neither name: "not renamed", a Rebuild
+     * of the old name. Settled: the rename goes out from the name the tab holds then. No answer: refused
+     * ([com.clauderemote.session.service.RenameOutcome.REFUSED_UNSETTLED]; the caller tells the user), the earlier
+     * record stays.
+     *
+     * kolo 6 X4: [alias] (the one the user typed) is applied with the new name only — a rename that did not happen
+     * leaves the tab's alias as it was. An alias that does not change the tmux name is applied at once.
+     */
+    suspend fun renameTmuxSession(
+        sessionId: String,
+        oldName: String,
+        newName: String,
+        alias: String? = null,
+    ): com.clauderemote.session.service.RenameOutcome {
+        var from = oldName
+        if (persistence.hasUncertainRename(sessionId)) {
+            val settled = persistence.settleUncertainRename(sessionId) { serverId, o, n, set -> favorites.afterRename(serverId, o, n, set) }
+            if (!settled) {
+                FileLogger.log(TAG, "Rename of $sessionId to $newName refused: its earlier rename is not settled (no answer)")
+                return com.clauderemote.session.service.RenameOutcome.REFUSED_UNSETTLED
+            }
+            from = tabManager.getTab(sessionId)?.tmuxSessionName ?: return com.clauderemote.session.service.RenameOutcome.FAILED
+        }
+        if (from == newName) {
+            if (alias != null) persistence.applyAlias(sessionId, alias)
+            return com.clauderemote.session.service.RenameOutcome.DONE
+        }
+        return persistence.renameTmuxSession(sessionId, from, newName, alias) { serverId, set -> favorites.afterRename(serverId, from, newName, set) }
+    }
 
     /**
      * Rehydrate persisted sessions on app start. Returns the list of
@@ -4518,7 +4613,10 @@ class SessionOrchestrator(
                 serverName = { serverStorage.getServer(it)?.name ?: it },
             )
         }
-        reg.reconciler = persistence.newExecReconciler(onRound = { serverId, snap -> adoptOpened(serverId, snap) })
+        reg.reconciler = persistence.newExecReconciler(onRound = { serverId, snap, startedAt ->
+            favorites.importFromServer(serverId, snap.favorites, startedAt)
+            adoptOpened(serverId, snap)
+        })
         // withSession (history scan, folder browser, command fetcher, ...) holds a SHORT permit on the exec transport
         com.clauderemote.connection.SshSessionHelper.execChannelsProvider = { serverId -> reg.activeExecChannels(serverId) }
         notificationService.closures = persistence

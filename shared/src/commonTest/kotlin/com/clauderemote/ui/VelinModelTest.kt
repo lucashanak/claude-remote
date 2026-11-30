@@ -307,4 +307,36 @@ class VelinModelTest {
         )
         assertEquals(ApprovalMode.HOLD, Velin.approvalMode(built!!))
     }
+
+    // ------------------------------------------------------------------ priority (davka-fav)
+
+    @Test fun priorityRowLeadsItsProjectButNotAWaitingOne() {
+        val waiting = row("w", VelinState.APPROVAL, since = 5_000)
+        val working = row("k", VelinState.WORKING, since = 1_000)
+        val crashed = row("c", VelinState.CRASHED, since = 1_000)
+        val prioIdle = row("pi", VelinState.IDLE, since = 9_000).copy(priority = true)
+        val prioWorking = row("pw", VelinState.WORKING, since = 8_000).copy(priority = true)
+        val ordered = listOf(working, prioIdle, crashed, waiting, prioWorking).sortedWith(Velin.rowOrder).map { it.key }
+        assertEquals(listOf("w", "pw", "pi", "c", "k"), ordered)
+    }
+
+    /** davka-fav R7 (T8/N20): a resting priority session is not folded into "… N nečinných"; other idle rows are. */
+    @Test fun aRestingPriorityRowStaysInSight() {
+        val idle = row("i", VelinState.IDLE, since = 1_000)
+        val prioIdle = row("pi", VelinState.IDLE, since = 2_000).copy(priority = true)
+        val working = row("k", VelinState.WORKING, since = 1_000)
+        val (resting, inSight) = Velin.splitIdle(listOf(idle, prioIdle, working))
+        assertEquals(listOf("i"), resting.map { it.key })
+        assertEquals(listOf("pi", "k"), inSight.map { it.key })
+    }
+
+    @Test fun rowsCarryThePriorityOfTheirTmuxName() {
+        val rows = Velin.rowsOf(
+            listOf(tab("t1", "/p"), tab("t2", "/p")),
+            listOf(RemoteSession(server, TmuxSession("claude-srv-r", 1, false, "0"))),
+            nowMs = 0, activityOf = { null }, promptKindOf = { null }, endedAtOf = { null }, sinceOf = { null },
+            priorityOf = { srv, name -> srv == "srv" && name in setOf("claude-srv-t2", "claude-srv-r") },
+        )
+        assertEquals(mapOf("t1" to false, "t2" to true, "remote:srv:claude-srv-r" to true), rows.associate { it.key to it.priority })
+    }
 }

@@ -107,13 +107,15 @@ internal fun VelinScreen(
         }
     }
 
-    val rows = remember(tabs, remoteSessions, activities, shown, endedAt, now) {
+    val priorities by sessionOrchestrator.favorites.state.collectAsState()
+    val rows = remember(tabs, remoteSessions, activities, shown, endedAt, now, priorities) {
         Velin.rowsOf(
             tabs, remoteSessions, now,
             activityOf = { activities[it] },
             promptKindOf = { shown[it]?.current?.prompt?.kind },
             endedAtOf = { endedAt[it] },
             sinceOf = { sessionOrchestrator.activitySinceMs(it) },
+            priorityOf = { serverId, name -> name in priorities[serverId].orEmpty() },
         )
     }
     val inbox = remember(rows, shown, now) {
@@ -461,7 +463,7 @@ private fun ProjectBlock(project: VelinProject, now: Long, accountTags: Map<Stri
             },
         )
         if (collapsed) return@Column
-        val (idle, active) = project.rows.partition { it.state == VelinState.IDLE }
+        val (idle, active) = Velin.splitIdle(project.rows)
         active.forEach { SessionLine(it, now, accountTags, onOpen) }
         if (idle.isNotEmpty()) {
             if (idleOpen || active.isEmpty() && idle.size == 1) {
@@ -488,6 +490,7 @@ private fun SessionLine(row: VelinRow, now: Long, accountTags: Map<String, Accou
     ) {
         Text(row.state.glyph, style = CRType.mono, color = color)
         Text(row.title, style = CRType.cardTitle, color = c.text, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+        PriorityStar(row.priority, onToggle = null)
         row.accountKey?.let { accountTags[it] }?.let { AccountTagChip(it) }
         Text(if (row.sessionId == null) "není otevřená" else row.state.label, style = CRType.bodyDim, color = if (row.sessionId == null) c.textDim else color)
         Text(Velin.formatAge(row.sinceMs, now), style = CRType.monoTiny, color = c.textDim, modifier = Modifier.widthIn(min = 44.dp))

@@ -238,6 +238,10 @@ fun TerminalScreen(
     accountTags: Map<String, AccountTag> = emptyMap(),
     /** Sessions whose active model is Fable — they get a small badge in the lists. */
     fableSessionIds: Set<String> = emptySet(),
+    /** Priority sessions (★) per server: serverId → tmux names (shared through the server, FavoriteSessionsStore). */
+    priorities: Map<String, Set<String>> = emptyMap(),
+    /** Mark or unmark (serverId, tmux name) as a priority session; null hides the controls. */
+    onTogglePriority: ((serverId: String, tmuxName: String) -> Unit)? = null,
     onSwitchAccount: ((sessionId: String, accountSlug: String?) -> Unit)? = null,
     /**
      * A physical keyboard is attached. Together with a landscape window this
@@ -613,6 +617,8 @@ fun TerminalScreen(
                     defaultMode = appSettings?.defaultClaudeMode ?: com.clauderemote.model.ClaudeMode.YOLO,
                     accountTags = accountTags,
                     fableSessionIds = fableSessionIds,
+                    priorities = priorities,
+                    onTogglePriority = onTogglePriority,
                     collapsedGroups = collapsedGroups,
                     onToggleGroup = toggleGroup,
                     footer = sidePanelFooter,
@@ -679,6 +685,8 @@ fun TerminalScreen(
                     // SwingPanel-embedded terminal.
                     onMoreMenu = { moreMenu = true },
                     onOpenDrawer = { showSessionDrawer = true },
+                    priority = activeSession != null &&
+                        activeSession.tmuxSessionName in priorities[activeSession.server.id].orEmpty(),
                     slim = keyboardMode,
                     onJarvis = onOpenJarvis,
                     onVelin = onOpenVelin,
@@ -747,6 +755,16 @@ fun TerminalScreen(
                                         if (paletteBlockedByRawView) "Command Palette (switch to Chat first)" else "Command Palette",
                                         color = if (paletteBlockedByRawView) c.textDim else c.text,
                                     )
+                                }
+                                if (activeSession != null && onTogglePriority != null) {
+                                    val isPriority = activeSession.tmuxSessionName in priorities[activeSession.server.id].orEmpty()
+                                    TextButton(
+                                        onClick = {
+                                            moreMenu = false
+                                            onTogglePriority(activeSession.server.id, activeSession.tmuxSessionName)
+                                        },
+                                        modifier = Modifier.fillMaxWidth(),
+                                    ) { Text(if (isPriority) "★ Zrušit prioritu" else "☆ Označit jako prioritní", color = c.text) }
                                 }
                                 // Discoverable without knowing the shortcut that opens it.
                                 TextButton(
@@ -1167,7 +1185,8 @@ fun TerminalScreen(
                         text = {
                             OutlinedTextField(
                                 value = renameText,
-                                onValueChange = { renameText = it },
+                                // kolo 5 W5: an alias carries at most ALIAS_MAX characters into the tmux name
+                                onValueChange = { renameText = it.take(com.clauderemote.model.TmuxNameParser.ALIAS_MAX) },
                                 label = { Text("Alias") },
                                 singleLine = true,
                                 modifier = Modifier.fillMaxWidth()
@@ -1691,6 +1710,8 @@ fun TerminalScreen(
                 appSettings?.collapsedSessionGroups = next
             },
             listState = drawerListState,
+            priorities = priorities,
+            onTogglePriority = onTogglePriority,
             restoreAnchor = drawerAnchor,
             // Written on close rather than on every scroll tick: one prefs write
             // per drawer visit, and the value is only ever read on a cold start.
