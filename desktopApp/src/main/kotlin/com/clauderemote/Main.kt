@@ -1277,8 +1277,9 @@ private fun sendTrayNotification(title: String, body: String) {
  * Pick files for attachment. On Linux the AWT [java.awt.FileDialog] embedded in
  * a Compose/Skiko window is unreliable (it falls back to the ancient Motif peer
  * under many WMs and multi-select comes back empty), so we drive the native
- * desktop-portal picker via `zenity`/`kdialog` and only fall back to AWT when
- * neither is present. Elsewhere (macOS) FileDialog is the native NSOpenPanel and
+ * desktop-portal picker via `zenity`/`kdialog` and fall back to Swing's
+ * JFileChooser when neither is present (the AWT dialog opened empty on KDE).
+ * Elsewhere (macOS) FileDialog is the native NSOpenPanel and
  * works well, so it stays the primary path.
  *
  * [callback] is always invoked exactly once with the selected (bytes, name)
@@ -1297,9 +1298,11 @@ private fun pickFilesForAttach(
                     try { f.readBytes() to f.name } catch (_: Exception) { null }
                 })
             } else {
-                // No portal tool installed — fall back to the AWT dialog.
-                FileLogger.log("Main", "No zenity/kdialog found; using AWT FileDialog")
-                pickFilesViaAwt(title, callback)
+                // No portal tool installed. Not the AWT FileDialog: on KDE Plasma
+                // (Manjaro, 2026-12-01) it opened as an empty dark window with no
+                // way to pick anything. Swing's JFileChooser paints itself in Java.
+                FileLogger.log("Main", "No zenity/kdialog found; using Swing JFileChooser")
+                pickFilesViaSwing(title, callback)
             }
         }.apply { isDaemon = true }.start()
         return
@@ -1319,18 +1322,50 @@ private fun pickFilesViaPortal(title: String): List<File>? {
     )?.let { out ->
         return out.split("\n").map { it.trim() }.filter { it.isNotEmpty() }.map { File(it) }
     }
-    // kdialog (KDE): single file to avoid space-separated multi-path parsing.
+    // kdialog (KDE): --separate-output prints one path per line (robust with spaces).
     runPortal(
         listOf(
             "kdialog", "--title", title,
             "--getopenfilename", System.getProperty("user.home") ?: ".",
+            "--multiple", "--separate-output",
         )
     )
         ?.let { out ->
-            val path = out.trim()
-            return if (path.isEmpty()) emptyList() else listOf(File(path))
+            return out.split("\n").map { it.trim() }.filter { it.isNotEmpty() }.map { File(it) }
         }
     return null
+}
+
+/**
+ * Linux fallback when neither zenity nor kdialog is installed: a Swing
+ * [javax.swing.JFileChooser], which works under any window manager. It is shown
+ * on the EDT; the chosen files are read on a worker thread so a large file does
+ * not freeze the window. [callback] fires exactly once.
+ */
+private fun pickFilesViaSwing(title: String, callback: (List<Pair<ByteArray, String>>) -> Unit) {
+    javax.swing.SwingUtilities.invokeLater {
+        val chosen: List<File> = try {
+            val chooser = javax.swing.JFileChooser(System.getProperty("user.home"))
+            chooser.dialogTitle = title
+            chooser.isMultiSelectionEnabled = true
+            chooser.fileSelectionMode = javax.swing.JFileChooser.FILES_ONLY
+            if (chooser.showOpenDialog(appDialogParent()) == javax.swing.JFileChooser.APPROVE_OPTION) {
+                chooser.selectedFiles.toList().ifEmpty { listOfNotNull(chooser.selectedFile) }
+            } else {
+                emptyList()
+            }
+        } catch (e: Throwable) {
+            FileLogger.error("Main", "JFileChooser failed: ${e.message}", e)
+            emptyList()
+        } finally {
+            termWidget?.let { w -> w.revalidate(); w.repaint() }
+        }
+        Thread {
+            callback(chosen.mapNotNull { f ->
+                try { f.readBytes() to f.name } catch (_: Exception) { null }
+            })
+        }.apply { isDaemon = true }.start()
+    }
 }
 
 /**
