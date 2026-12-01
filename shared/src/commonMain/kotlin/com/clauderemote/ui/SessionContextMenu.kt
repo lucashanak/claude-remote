@@ -11,7 +11,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
@@ -38,8 +37,6 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
 import com.clauderemote.model.SessionActivity
 import com.clauderemote.ui.components.CRCard
 import com.clauderemote.ui.components.StatusIndicator
@@ -81,14 +78,15 @@ fun SessionContextSheet(
     onTogglePriority: (() -> Unit)? = null,
 ) {
     val c = CRTheme.colors
-    Dialog(
-        onDismissRequest = onDismiss,
-        properties = DialogProperties(usePlatformDefaultWidth = false),
-    ) {
+    // A FloatingSheet, not a plain Dialog: on desktop the Dialog's card was drawn below the terminal (see FloatingSheet).
+    com.clauderemote.ui.components.FloatingSheet(
+        onDismiss = onDismiss,
+        theme = com.clauderemote.ui.theme.CRThemeSnapshot.current(),
+        maxWidth = 280.dp,
+        widthFraction = 0.66f,
+    ) { cardModifier ->
         CRCard(
-            modifier = Modifier
-                .fillMaxWidth(0.66f)
-                .widthIn(min = 220.dp, max = 280.dp),
+            modifier = cardModifier,
             padding = androidx.compose.foundation.layout.PaddingValues(0.dp),
         ) {
             Column(Modifier.fillMaxWidth()) {
@@ -157,14 +155,15 @@ fun ServerContextSheet(
     onDismiss: () -> Unit,
 ) {
     val c = CRTheme.colors
-    Dialog(
-        onDismissRequest = onDismiss,
-        properties = DialogProperties(usePlatformDefaultWidth = false),
-    ) {
+    // A FloatingSheet, not a plain Dialog: on desktop the Dialog's card was drawn below the terminal (see FloatingSheet).
+    com.clauderemote.ui.components.FloatingSheet(
+        onDismiss = onDismiss,
+        theme = com.clauderemote.ui.theme.CRThemeSnapshot.current(),
+        maxWidth = 280.dp,
+        widthFraction = 0.66f,
+    ) { cardModifier ->
         CRCard(
-            modifier = Modifier
-                .fillMaxWidth(0.66f)
-                .widthIn(min = 220.dp, max = 280.dp),
+            modifier = cardModifier,
             padding = androidx.compose.foundation.layout.PaddingValues(0.dp),
         ) {
             Column(Modifier.fillMaxWidth()) {
@@ -219,12 +218,14 @@ fun RenameSessionDialog(
 ) {
     val c = CRTheme.colors
     var text by remember { mutableStateOf(initialAlias) }
-    Dialog(
-        onDismissRequest = onDismiss,
-        properties = DialogProperties(usePlatformDefaultWidth = false),
-    ) {
+    com.clauderemote.ui.components.FloatingSheet(
+        onDismiss = onDismiss,
+        theme = com.clauderemote.ui.theme.CRThemeSnapshot.current(),
+        maxWidth = 320.dp,
+        widthFraction = 0.8f,
+    ) { cardModifier ->
         CRCard(
-            modifier = Modifier.fillMaxWidth(0.8f).widthIn(max = 320.dp),
+            modifier = cardModifier,
             padding = androidx.compose.foundation.layout.PaddingValues(16.dp),
         ) {
             Column(Modifier.fillMaxWidth()) {

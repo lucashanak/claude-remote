@@ -2295,8 +2295,8 @@ fun App(
             },
         )
 
-        // Session long-press context menu (mobile). Desktop uses its native
-        // right-click menu instead. Styled to match the CR design system.
+        // Session context menu: long-press on mobile, right-click on desktop (SessionContextSheet is a
+        // FloatingSheet, so it shows above the desktop terminal). Styled to match the CR design system.
         sessionMenuId?.let { id ->
             val session = tabManager.getTab(id)
             SessionContextSheet(
