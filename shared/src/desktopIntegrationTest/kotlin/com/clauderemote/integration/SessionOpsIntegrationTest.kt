@@ -442,4 +442,26 @@ class SessionOpsIntegrationTest {
         // counted once it is older than a statusline run (CloseFactsCommands.PROC_MIN_AGE_S)
         waitUntil(10_000, "the job counted") { cr("facts", "claude-server-job").out.contains("FACT procs 1 sleep") }
     }
+
+    /**
+     * A session started by a `start-claude-<name>.sh` wrapper (run as the pane command, as session tools start them):
+     * the wrapper is claude's launcher, not a foreign process — every close of such a session was refused with
+     * "běží start-claude-se" (2026-12-01). A job next to claude in the same wrapper still counts.
+     */
+    @Test
+    fun theStartClaudeWrapperIsNotAForeignProcess() {
+        val claude = File(fixture.shims, "claude").absolutePath
+        fun wrapped(name: String, body: String) {
+            val w = File(fixture.root, "start-claude-$name.sh")
+            w.writeText("#!/bin/bash\n$body\nexec bash -l\n")
+            assertTrue(w.setExecutable(true))
+            assertEquals(0, fixture.tmux("new-session", "-d", "-s", name, w.absolutePath).exit)
+            waitUntil(10_000, "$name's claude") { cr("facts", name).out.contains(Regex("FACT pid [0-9]+")) }
+        }
+        wrapped("claude-server-wrapped", "$claude --session-id $sidA")
+        wrapped("claude-server-wrapjob", "sleep 3600 & $claude --session-id $sidB")
+        // the job counts once it is older than CloseFactsCommands.PROC_MIN_AGE_S; by then the wrapper would have too
+        waitUntil(10_000, "the job counted") { cr("facts", "claude-server-wrapjob").out.contains("FACT procs 1 sleep") }
+        assertContains(cr("facts", "claude-server-wrapped").out, "FACT procs 0 -")
+    }
 }

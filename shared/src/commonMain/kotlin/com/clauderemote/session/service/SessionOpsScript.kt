@@ -31,7 +31,7 @@ internal object SessionOpsScript {
      * two builds with one version and different scripts would rewrite each other's copy forever. A test binds the
      * script's SHA-256 to this number (`SessionOpsScriptTest`, `golden/cr-session-versions.txt`).
      */
-    const val VERSION = 2
+    const val VERSION = 3
     const val PATH = "~/.claude-remote/bin/cr-session"
     /** How old a `facts` token `close` still accepts. */
     const val TOKEN_MAX_AGE_S = 120

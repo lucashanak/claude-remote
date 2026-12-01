@@ -145,17 +145,20 @@ internal object CloseFactsCommands {
         echo "FACT clients §OTHERS §SELFON"
         # processes in the pane that are not claude, not its MCP servers and not a plain shell: what a shell (the
         # pane's own, or one claude spawned for a tool) runs — a dev server, a build, a background task
-        # (a process younger than @@YOUNG@@ s is not counted: claude's statusline, `sh -c node …`, and hooks come and go)
+        # (a process younger than @@YOUNG@@ s is not counted: claude's statusline, `sh -c node …`, and hooks come and go).
+        # A launcher is not foreign either: a `start-claude-<name>.sh` run as the pane command (its comm is the script's
+        # name, "start-claude-se"), or any pane command that has claude in its tree — every such close was blocked
+        # with "běží start-claude-se" (2026-12-01).
         PR=""
         if [ -n "§PP" ]; then
           PR=§(printf '%s\n' "§PS" | awk -v root="§PP" -v cl="§{CP:-0}" -v young=@@YOUNG@@ '
             { k[§2]=k[§2]" "§1; e[§1]=§3; c[§1]=§4 }
-            function shell(n) { return n ~ /^-?(ba|da|z|k|fi|tc|c)?sh§/ || n == "login" }
+            function shell(n) { return n ~ /^-?(ba|da|z|k|fi|tc|c)?sh§/ || n == "login" || n ~ /^start-claude-/ }
             END {
               h=0; t=0; q[t]=root; z[t]=0; t++
               while (h<t) { p=q[h]; zz=z[h]; h++
                 if (p == cl) zc = 1; else if (zz == 1) zc = (shell(c[p]) ? 3 : 2); else zc = zz
-                if (((zc == 0 && !shell(c[p]) && p != cl) || (zz == 3)) && e[p] + 0 >= young) { n++; if (!(c[p] in seen)) { seen[c[p]]=1; names = names (names==""?"":",") c[p] } }
+                if (((zc == 0 && !shell(c[p]) && p != cl && !(p == root && cl != 0)) || (zz == 3)) && e[p] + 0 >= young) { n++; if (!(c[p] in seen)) { seen[c[p]]=1; names = names (names==""?"":",") c[p] } }
                 m=split(k[p],a," "); for(i=1;i<=m;i++) if (a[i]!="") { q[t]=a[i]; z[t]=zc; t++ } }
               print (n+0), (names==""?"-":names) }')
         fi

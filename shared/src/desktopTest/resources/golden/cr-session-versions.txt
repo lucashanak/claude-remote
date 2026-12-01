@@ -1,3 +1,4 @@
 # cr-session: <SessionOpsScript.VERSION> <SHA-256 of the installed file>, one line per released content.
 # SessionOpsScriptTest.everyScriptContentHasItsOwnVersion: a changed script needs a new VERSION and its line here.
 2 7e724601901df7127eec01d7802907ff802e3459665b1171e19d54be8e04ace9
+3 fc0c3de57c692d8d8afbc57952053b9b0bd3a56d34c636ae177b38fb524a70b6
