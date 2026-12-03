@@ -231,7 +231,58 @@ private class FontReinitTerminalPanel(
     fun applyFontChange() {
         reinitFontAndResize()
     }
+
+    /** Set while [setRepaintPaused] stopped the timer; a paint (the panel is on screen after all) resumes it. */
+    @Volatile private var repaintPaused = false
+
+    override fun paintComponent(g: java.awt.Graphics) {
+        FrameStats.onTermPaint()
+        // A missed de-iconify event must not leave a visible terminal without its repaint timer.
+        if (repaintPaused) javax.swing.SwingUtilities.invokeLater { setRepaintPaused(false) }
+        super.paintComponent(g)
+    }
+
+    /**
+     * Shows the caret now: switched to a steady caret during the hidden half of a blink, jediterm 3.64 would keep it
+     * hidden until the cursor moves (`computeBlinkingState`). Best effort, through the private `myCursor`.
+     */
+    fun showCaretNow() {
+        runCatching {
+            val cursor = com.jediterm.terminal.ui.TerminalPanel::class.java.getDeclaredField("myCursor")
+                .apply { isAccessible = true }.get(this)
+            cursor.javaClass.getMethod("cursorChanged").invoke(cursor)
+        }.onFailure { FileLogger.log("FrameStats", "terminal caret refresh unavailable: ${it.javaClass.simpleName}") }
+    }
+
+    /**
+     * Stops JediTerm's own repaint timer (50 wake-ups a second on the EDT, jediterm 3.64 `myRepaintTimer`, private)
+     * while the window is minimized; the emulator keeps taking output, and the first paint after a restore shows
+     * all of it. Best effort: a jediterm without that field just keeps its timer.
+     */
+    fun setRepaintPaused(paused: Boolean) {
+        val timer = runCatching {
+            com.jediterm.terminal.ui.TerminalPanel::class.java.getDeclaredField("myRepaintTimer")
+                .apply { isAccessible = true }.get(this) as? javax.swing.Timer
+        }.getOrNull()
+        if (timer == null) {
+            if (!repaintTimerMissingLogged) {
+                repaintTimerMissingLogged = true
+                FileLogger.log("FrameStats", "jediterm repaint timer not found — not paused while minimized")
+            }
+            return
+        }
+        repaintPaused = paused
+        if (paused) timer.stop() else if (!timer.isRunning) { timer.start(); repaint() }
+    }
 }
+
+/**
+ * Caret period of the terminal in power saving: never blinks. Not 0 — jediterm 3.64 then toggles the caret on every
+ * repaint-timer tick (`cursorShouldChangeBlinkState` is `now - last > period`), 50 repaints a second.
+ */
+private const val STEADY_CARET_MS = 1_000_000_000
+
+@Volatile private var repaintTimerMissingLogged = false
 
 /**
  * Widget subclass that installs [FontReinitTerminalPanel]. Needed because the
@@ -593,6 +644,9 @@ fun main() = application {
             "java=${System.getProperty("java.runtime.version")}"
     )
     sessionOrchestrator.restoreAndReconnect()
+    FrameStats.startReporting {
+        "focused=$windowFocused minimized=${windowState.isMinimized} present=${DesktopPresence.userPresent}"
+    }
 
     // Leaving the app runs the pending tab closes now (Jarvis R7 = 7b) instead of losing them with the JVM; the
     // join covers a facts check still under way and the server side (tombstone, record, kill: one exec). The window
@@ -636,6 +690,22 @@ fun main() = application {
             window.addWindowFocusListener(listener)
             windowFocused = window.isFocused
             onDispose { window.removeWindowFocusListener(listener) }
+        }
+        // Idle frame counter (FrameStats): skiko's render delegate exists once the window is composed; retry briefly.
+        LaunchedEffect(window) {
+            repeat(20) {
+                if (FrameStats.install(window)) return@LaunchedEffect
+                kotlinx.coroutines.delay(500)
+            }
+            FileLogger.log("FrameStats", "skiko layer not found — compose frames not counted")
+        }
+        // A minimized window shows nothing: the terminal's 50 Hz repaint timer rests until it comes back.
+        LaunchedEffect(windowState.isMinimized) {
+            (termWidget?.terminalPanel as? FontReinitTerminalPanel)?.setRepaintPaused(windowState.isMinimized)
+        }
+        // Power saving switched on during the hidden half of a blink: show the now steady caret at once.
+        LaunchedEffect(com.clauderemote.ui.PowerSaving.enabled) {
+            (termWidget?.terminalPanel as? FontReinitTerminalPanel)?.showCaretNow()
         }
         // Quick access: Ctrl+Shift+J (Jarvis) and Ctrl+Shift+D (Velín) from anywhere in the app, the Raw view's Swing
         // terminal included — Compose's key handlers never see a key the SwingPanel has focus for, so this catches them
@@ -1574,6 +1644,10 @@ private fun DesktopTerminalView(
                         // with userInput = false — the path of the emulator's own answers, which passes the ACTIVE gate;
                         // an arrow up in a bare login shell recalls a command. No wheel-as-arrows (the app sets mouse on).
                         override fun simulateMouseScrollWithArrowKeysInAlternativeScreen(): Boolean = false
+                        // Read live by the panel, so the Settings switch applies at once. A blink is a whole-window
+                        // repaint twice a second through XWayland.
+                        override fun caretBlinkingMs(): Int =
+                            if (com.clauderemote.ui.PowerSaving.enabled) STEADY_CARET_MS else super.caretBlinkingMs()
                     }
 
                     val widget = FontReinitTermWidget(settings)

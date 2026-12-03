@@ -22,8 +22,7 @@ class AppSettings(private val prefs: KeyValueStore) {
     val installId: String
         get() {
             prefs.getString("install_id", "").takeIf { it.isNotBlank() }?.let { return it }
-            val platform = if (System.getProperty("java.vm.name")?.contains("dalvik", ignoreCase = true) == true)
-                "android" else "desktop"
+            val platform = if (isAndroid) "android" else "desktop"
             val id = "$platform-" + java.util.UUID.randomUUID().toString().take(8)
             prefs.putString("install_id", id)
             return id
@@ -160,6 +159,18 @@ class AppSettings(private val prefs: KeyValueStore) {
     var hapticFeedback: Boolean
         get() = prefs.getBoolean("haptic_feedback", false)
         set(value) = prefs.putBoolean("haptic_feedback", value)
+
+    /**
+     * Power saving: steady cursors (prompt field and terminal) and no decorative pulsing. Every frame on Linux is a
+     * full-window redraw through XWayland, so a blinking caret alone kept an idle window drawing twice a second.
+     * On by default on desktop, off on the phone (where animations are cheap and the screen sleeps anyway).
+     */
+    var powerSaving: Boolean
+        get() = prefs.getBoolean("power_saving", !isAndroid)
+        set(value) = prefs.putBoolean("power_saving", value)
+
+    private val isAndroid: Boolean
+        get() = System.getProperty("java.vm.name")?.contains("dalvik", ignoreCase = true) == true
 
     // When Claude is awaiting a choice (AskUserQuestion / permission prompt),
     // transiently switch the active session to the raw terminal so the user can

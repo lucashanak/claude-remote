@@ -54,11 +54,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
-import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.animateFloat
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.lazy.LazyListScope
 import com.clauderemote.model.SessionActivity
 import com.clauderemote.session.status.RemoteSessionStatus
@@ -180,16 +175,7 @@ private fun CopyButton(
 /** Pulsing dot shown while a tool call has no result yet. */
 @Composable
 private fun PendingDot(modifier: Modifier = Modifier) {
-    val t = rememberInfiniteTransition(label = "tool-pending")
-    val pulseAlpha by t.animateFloat(
-        initialValue = 0.35f,
-        targetValue = 1f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(900),
-            repeatMode = RepeatMode.Reverse
-        ),
-        label = "tool-pending-alpha"
-    )
+    val pulseAlpha = pulseAlpha(active = true, from = 0.35f, to = 1f, periodMs = 900, label = "tool-pending")
     Text(
         "●",
         style = CRType.monoTiny,

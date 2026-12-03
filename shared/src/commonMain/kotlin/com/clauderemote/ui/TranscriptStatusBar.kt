@@ -33,11 +33,6 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.animateFloat
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.lazy.LazyListScope
 import com.clauderemote.model.SessionActivity
 import com.clauderemote.session.status.RemoteSessionStatus
@@ -185,18 +180,10 @@ private fun ActivityIndicator(activity: SessionActivity?) {
         SessionActivity.IDLE -> c.idle to "idle"
         null -> return
     }
-    val alpha = if (activity == SessionActivity.WORKING || activity == SessionActivity.APPROVAL_NEEDED) {
-        val t = rememberInfiniteTransition(label = "activity-pulse")
-        t.animateFloat(
-            initialValue = 0.35f,
-            targetValue = 1f,
-            animationSpec = infiniteRepeatable(
-                animation = tween(900),
-                repeatMode = RepeatMode.Reverse
-            ),
-            label = "alpha"
-        ).value
-    } else 1f
+    val alpha = pulseAlpha(
+        active = activity == SessionActivity.WORKING || activity == SessionActivity.APPROVAL_NEEDED,
+        from = 0.35f, to = 1f, periodMs = 900, label = "activity-pulse",
+    )
     Row(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(4.dp)
@@ -219,16 +206,7 @@ private fun ActivityIndicator(activity: SessionActivity?) {
 internal fun WorkingSkeletonCard() {
     val c = CRTheme.colors
     val m = CRTheme.metrics
-    val t = rememberInfiniteTransition(label = "skeleton")
-    val alpha by t.animateFloat(
-        initialValue = 0.3f,
-        targetValue = 0.9f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(700),
-            repeatMode = RepeatMode.Reverse
-        ),
-        label = "skeleton-alpha"
-    )
+    val alpha = pulseAlpha(active = true, from = 0.3f, to = 0.9f, periodMs = 700, steady = 0.6f, label = "skeleton")
     CRCard(
         background = c.surface,
         borderColor = c.border,
@@ -264,16 +242,7 @@ internal fun WorkingSkeletonCard() {
 internal fun AwaitingAnswerCard() {
     val c = CRTheme.colors
     val m = CRTheme.metrics
-    val t = rememberInfiniteTransition(label = "awaiting")
-    val alpha by t.animateFloat(
-        initialValue = 0.4f,
-        targetValue = 1f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(800),
-            repeatMode = RepeatMode.Reverse
-        ),
-        label = "awaiting-alpha"
-    )
+    val alpha = pulseAlpha(active = true, from = 0.4f, to = 1f, periodMs = 800, label = "awaiting")
     CRCard(
         background = c.surface,
         borderColor = c.approval,

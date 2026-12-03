@@ -33,6 +33,15 @@ class AppSettingsTest {
 
     // --- defaults on an empty store ---
 
+    /** Power saving is on by default off Android (tests run on a plain JVM) and the switch persists. */
+    @Test
+    fun powerSaving_defaultsOnOffAndroid_andPersists() {
+        val (s, store) = settings()
+        assertEquals(true, s.powerSaving)
+        s.powerSaving = false
+        assertEquals(false, AppSettings(store).powerSaving)
+    }
+
     @Test
     fun emptyStore_returnsDocumentedDefaults() {
         val (s, _) = settings()

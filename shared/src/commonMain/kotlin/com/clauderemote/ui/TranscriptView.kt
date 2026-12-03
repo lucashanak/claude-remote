@@ -219,13 +219,17 @@ fun TranscriptView(
     }
     LaunchedEffect(contentTick) { lastChangeAt = System.currentTimeMillis() }
     var now by remember { mutableStateOf(System.currentTimeMillis()) }
-    // Tick a clock while the statusline/hook reports WORKING so a stale WORKING
+    // Move the clock while the statusline/hook reports WORKING so a stale WORKING
     // (hook miss after Claude finished) can decay. A pending tool is handled
-    // separately below and does NOT decay.
-    LaunchedEffect(activity == SessionActivity.WORKING) {
-        while (activity == SessionActivity.WORKING) {
+    // separately below and does NOT decay. One wake-up at the decay deadline, not
+    // a tick every second: each tick recomposed and redrew the whole window.
+    LaunchedEffect(activity == SessionActivity.WORKING, lastChangeAt) {
+        if (activity != SessionActivity.WORKING) return@LaunchedEffect
+        now = System.currentTimeMillis()
+        val wait = lastChangeAt + STALE_WORKING_MS + 1 - now
+        if (wait > 0) {
+            kotlinx.coroutines.delay(wait)
             now = System.currentTimeMillis()
-            kotlinx.coroutines.delay(1000)
         }
     }
     // Whether Claude is working, deciding by the most reliable available signal.

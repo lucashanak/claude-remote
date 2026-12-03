@@ -125,6 +125,8 @@ fun App(
     // Which chat-mentioned paths the server confirmed are real files.
     val pathVerifyCache = remember { RemotePathCache() }
 
+    remember { PowerSaving.enabled = appSettings.powerSaving }
+
     // The start screen is a setting (Launcher unless the user chose the Velín), read once here.
     var currentScreen by remember {
         mutableStateOf(if (appSettings.startScreen == AppSettings.START_VELIN) Screen.VELIN else Screen.LAUNCHER)

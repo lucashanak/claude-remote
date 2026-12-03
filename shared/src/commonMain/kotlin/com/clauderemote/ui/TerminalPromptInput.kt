@@ -123,6 +123,10 @@ internal fun PromptInputBar(
     var text by rememberSaveable(stateSaver = TextFieldValue.Saver) {
         mutableStateOf(TextFieldValue(""))
     }
+    // Power saving: a caret that does not blink, one per field (each tracks its own focus).
+    val caretExpanded = rememberSteadyCaret(c.accent)
+    val caretCompact = rememberSteadyCaret(c.accent)
+    val windowFocused = androidx.compose.ui.platform.LocalWindowInfo.current.isWindowFocused
     // Set the field content and move the caret to the end — for every
     // non-typing update (typing goes through onValueChange, which keeps the
     // user's own caret).
@@ -249,8 +253,8 @@ internal fun PromptInputBar(
                 BasicTextField(
                     value = text,
                     onValueChange = { text = it },
-                    modifier = Modifier.fillMaxWidth().heightIn(min = 100.dp, max = 280.dp)
-                        .padding(horizontal = 8.dp)
+                    modifier = caretExpanded.trackFocus(Modifier.fillMaxWidth().heightIn(min = 100.dp, max = 280.dp)
+                        .padding(horizontal = 8.dp))
                         .onPreviewKeyEvent { event ->
                             if (event.type == KeyEventType.KeyDown &&
                                 event.key == Key.Enter &&
@@ -259,11 +263,12 @@ internal fun PromptInputBar(
                             } else false
                         },
                     textStyle = CRType.bodyDim.copy(color = c.text),
-                    cursorBrush = SolidColor(c.accent),
+                    cursorBrush = caretExpanded.brush(SolidColor(c.accent)),
+                    onTextLayout = caretExpanded::onTextLayout,
                     decorationBox = { innerTextField ->
                         OutlinedTextFieldDefaults.DecorationBox(
                             value = text.text,
-                            innerTextField = innerTextField,
+                            innerTextField = { Box(caretExpanded.drawOn(text.selection, windowFocused), propagateMinConstraints = true) { innerTextField() } },
                             enabled = true,
                             singleLine = false,
                             visualTransformation = androidx.compose.ui.text.input.VisualTransformation.None,
@@ -372,7 +377,7 @@ internal fun PromptInputBar(
                 BasicTextField(
                     value = text,
                     onValueChange = { text = it },
-                    modifier = Modifier.weight(1f).padding(horizontal = 4.dp)
+                    modifier = caretCompact.trackFocus(Modifier.weight(1f).padding(horizontal = 4.dp))
                         .then(if (inputFocusRequester != null) Modifier.focusRequester(inputFocusRequester) else Modifier)
                         .onPreviewKeyEvent { event ->
                             if (event.type == KeyEventType.KeyDown &&
@@ -382,13 +387,14 @@ internal fun PromptInputBar(
                             } else false
                         },
                     textStyle = CRType.bodyDim.copy(color = c.text),
-                    cursorBrush = SolidColor(c.accent),
+                    cursorBrush = caretCompact.brush(SolidColor(c.accent)),
+                    onTextLayout = caretCompact::onTextLayout,
                     maxLines = 4,
                     keyboardOptions = KeyboardOptions(imeAction = ImeAction.None),
                     decorationBox = { innerTextField ->
                         OutlinedTextFieldDefaults.DecorationBox(
                             value = text.text,
-                            innerTextField = innerTextField,
+                            innerTextField = { Box(caretCompact.drawOn(text.selection, windowFocused), propagateMinConstraints = true) { innerTextField() } },
                             enabled = true,
                             singleLine = false,
                             visualTransformation = androidx.compose.ui.text.input.VisualTransformation.None,

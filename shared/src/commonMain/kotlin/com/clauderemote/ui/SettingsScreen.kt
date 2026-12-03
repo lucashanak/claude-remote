@@ -179,6 +179,13 @@ fun SettingsScreen(
                         )
                     }
 
+                    // Steady carets and no decorative pulsing: an idle window then draws nothing.
+                    SettingsSwitch(
+                        label = "Power saving (steady cursor, no pulsing)",
+                        checked = PowerSaving.enabled,
+                        onCheckedChange = { PowerSaving.enabled = it; settings.powerSaving = it }
+                    )
+
                     // Which screen the app opens on; Launcher unless chosen otherwise.
                     SettingsRow(label = "Start screen") {
                         Segmented(

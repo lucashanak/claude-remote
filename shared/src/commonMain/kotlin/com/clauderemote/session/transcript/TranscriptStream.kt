@@ -218,10 +218,15 @@ class TranscriptStream(
             lastPushAt = 0L
         }
         var attempt = 0
+        // A (re)started tail has not polled yet: it must not keep saying "connected" from the previous link.
+        if (_status.value == NO_DATA_YET) _status.value = null
         while (scope.isActive) {
             attempt++
             try {
-                if (_entries.value.isEmpty()) _status.value = "connecting…"
+                // Once a poll succeeded the note stays put: flipping it to "connecting…"/"reading…" and back on every
+                // tick recomposed the side panel ~1.4×/s on an idle desktop window (2026-12-03, every frame is a full
+                // XWayland redraw). After an error the note says "retry…", and the next tick may say "connecting…".
+                if (_entries.value.isEmpty() && _status.value != NO_DATA_YET) _status.value = "connecting…"
                 tickSkipped = false
                 doPoll(safeFolder, safeUuid, periodic = true)
                 attempt = 0
@@ -232,7 +237,7 @@ class TranscriptStream(
                 if (!tickSkipped) _status.value = if (_entries.value.isEmpty()) {
                     // Connected & polled fine, but nothing parseable yet (no
                     // transcript written, or wrong folder/uuid).
-                    "connected, no transcript data yet"
+                    NO_DATA_YET
                 } else null
             } catch (t: Throwable) {
                 val msg = t.message?.take(80) ?: t::class.simpleName ?: "unknown error"
@@ -473,7 +478,7 @@ class TranscriptStream(
         safeUuid: String,
         offset: Long,
     ): Pair<List<String>, Long> {
-        if (_entries.value.isEmpty()) _status.value = "reading…"
+        if (_entries.value.isEmpty() && _status.value != NO_DATA_YET) _status.value = "reading…"
         val cmd = buildString {
             // UUID is globally unique — locate the existing transcript by glob
             // first (immune to the lossy cwd->dir encoding). Fall back to the
@@ -628,6 +633,8 @@ class TranscriptStream(
         /** The `src=` of this poller in the channel-budget log lines. */
         private const val SKIP_SOURCE = "transcript"
         private const val TAG = "TranscriptStream"
+        /** Status note of a link that polls fine but has nothing parseable yet; it stays until entries or an error. */
+        internal const val NO_DATA_YET = "connected, no transcript data yet"
         // Cap initial backlog from tail to bound startup time + RAM.
         private const val INITIAL_LINES = 2000
         /** Same rule the parser uses for a queued prompt and its `user` twin. */
