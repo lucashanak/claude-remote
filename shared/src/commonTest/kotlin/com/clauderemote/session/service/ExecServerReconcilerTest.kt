@@ -140,8 +140,8 @@ class ExecServerReconcilerTest {
     }
 
     // Battery: a backgrounded loop sleeps on the signal instead of waking every round to skip it; the skip stays a
-    // skip (no exec, nothing forgotten) and back in front the round runs at once, under the same forget rules.
-    @Test fun inTheBackgroundTheLoopSleepsOnTheSignalAndRunsTheRoundAtOnceWhenTheAppIsBack() = runTest {
+    // skip (no exec, nothing forgotten) and back in front the round runs within 3 s, under the same forget rules.
+    @Test fun inTheBackgroundTheLoopSleepsOnTheSignalAndRunsTheRoundSoonAfterTheAppIsBack() = runTest {
         val host = Host(mapOf("a" to "claude-server-a", "b" to "claude-server-b"), background = true)
         host.signal.value = true
         host.output = closedOutput
@@ -153,8 +153,8 @@ class ExecServerReconcilerTest {
         assertEquals(1, host.backgroundChecks, "one look, then asleep: not ${10 * 60 / 15} wakes")
         host.background = false
         host.signal.value = false
-        runCurrent()
-        assertEquals(1, host.commands.size, "back in front: the round at once, not a period later")
+        advanceTimeBy(3_001)
+        assertEquals(1, host.commands.size, "back in front: the round within the 3 s return jitter, not a period later")
         assertEquals(listOf("a"), host.forgotten, "the same forget rule as any round")
         advanceTimeBy(15_001)
         assertEquals(2, host.commands.size, "then the normal period")

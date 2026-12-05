@@ -359,6 +359,7 @@ internal class NotificationService(
     }
 
     internal companion object {
+        private val UNSET = Any()
         /** CAP=1 ends when the legacy Stop hook fires and no v2 event of the session arrived for this long. */
         const val CAP_STALE_MS = 2L * 60 * 1000
         /** Only an applied event at most this old sets CAP=1: not the hour-old backlog of a watcher's replay. */
@@ -823,21 +824,35 @@ internal class NotificationService(
     internal var watcherNoRouteMaxMs = 60_000L
 
     /**
-     * Up to [maxMs], cut short the moment the link can be back: a tab of [serverId] turns ACTIVE (it reconnected), or
-     * the app comes to the front. Only CHANGES count — a tab that was already ACTIVE without giving the watcher a
-     * channel (no room) does not end the wait, so it never spins.
+     * Up to [maxMs], cut short the moment the link can be back: a tab of [serverId] turns ACTIVE (it reconnected), the
+     * server's exec transport comes up (parked tabs stay DISCONNECTED in the background, and the tail rides the exec
+     * transport anyway), or the app comes to the front. Only EDGES count, each against the previous state seen — an
+     * ACTIVE tab that went CONNECTING and back during the wait wakes it, while a tab or transport that stays up without
+     * giving the watcher a channel (no room) does not end the next wait, so it never spins.
      */
     private suspend fun awaitRouteBack(serverId: String, maxMs: Long) {
         fun activeOn(tabs: List<com.clauderemote.model.ClaudeSession>) =
             tabs.filter { it.server.id == serverId && it.status == com.clauderemote.model.SessionStatus.ACTIVE }.map { it.id }.toSet()
-        val activeBefore = activeOn(tabManager.tabs.value)
         val signalSaysBackground = backgroundSignal.value
+        val exec = (registry.execSessions as? ExecTransportManager)?.state(serverId)
         kotlinx.coroutines.withTimeoutOrNull(maxMs) {
             kotlinx.coroutines.flow.merge(
-                tabManager.tabs.map { activeOn(it) }.filter { (it - activeBefore).isNotEmpty() }.map { },
+                tabManager.tabs.map { activeOn(it) }.zipWithPrevious().filter { (before, now) -> (now - before).isNotEmpty() }.map { },
+                exec?.map { it is LinkState.Up }?.zipWithPrevious()?.filter { (wasUp, isUp) -> isUp && !wasUp }?.map { }
+                    ?: kotlinx.coroutines.flow.emptyFlow(),
                 // the signal only when it says background now: unfed (false) it would end every wait at once
                 if (signalSaysBackground) backgroundSignal.filter { !it }.map { } else kotlinx.coroutines.flow.emptyFlow(),
             ).first()
+        }
+    }
+
+    /** Each value with the one before it (the first value only seeds: a state that holds already is no edge). */
+    private fun <T> kotlinx.coroutines.flow.Flow<T>.zipWithPrevious(): kotlinx.coroutines.flow.Flow<Pair<T, T>> = kotlinx.coroutines.flow.flow {
+        var previous: Any? = UNSET
+        collect { v ->
+            @Suppress("UNCHECKED_CAST")
+            if (previous !== UNSET) emit(previous as T to v)
+            previous = v
         }
     }
 

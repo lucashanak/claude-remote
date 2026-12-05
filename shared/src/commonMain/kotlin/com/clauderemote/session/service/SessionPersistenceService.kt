@@ -1679,8 +1679,8 @@ fi
                 // Skip in background: this is 2 SSH execs every 15s per session
                 // (~104 radio wakeups/min at 13 sessions) and only matters for
                 // UUID/restore correctness, which onResume refreshes anyway.
-                // Asleep until the app is back (then a tick at once), not a wake every 15 s to skip it.
-                if (isBackground()) { backgroundSignal.awaitForeground(15_000); continue }
+                // Asleep until the app is back (then a tick within 0-3 s), not a wake every 15 s to skip it.
+                if (isBackground()) { backgroundSignal.awaitForeground(15_000, com.clauderemote.session.RETURN_JITTER_MS); continue }
                 // The kill switch with shells still packed on the transport: this tick's channels (one at a time) are
                 // counted against it, and a tick without room is skipped.
                 // X1: the tab's name NOW — a rename since the attach leaves a tombstone of the old name, under which this

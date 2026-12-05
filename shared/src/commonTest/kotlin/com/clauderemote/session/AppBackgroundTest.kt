@@ -35,6 +35,16 @@ class AppBackgroundTest {
         assertEquals(true, done)
     }
 
+    @Test fun theFirstRunAfterTheReturnIsSpreadOverTheJitter() = runTest {
+        AppBackground.set(true)
+        var done = false
+        launch { AppBackground.background.awaitForeground(5_000, returnJitterMs = 3_000); done = true }
+        advanceTimeBy(60_000)
+        AppBackground.set(false)
+        advanceTimeBy(3_001)
+        assertEquals(true, done, "within 0..3 s of the return")
+    }
+
     @Test fun resetForTestLeavesItUnfed() {
         AppBackground.set(true)
         AppBackground.resetForTest()

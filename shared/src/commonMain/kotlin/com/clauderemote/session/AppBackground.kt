@@ -29,10 +29,19 @@ object AppBackground {
 
 /**
  * The background turn of a periodic loop that skips its work while the app is in the background: suspends until this
- * signal turns false (the loop then runs its work at once, no wake in between). When the signal does not say background
- * (not fed, or it lags the caller's own `isBackground` lambda) it is one [fallbackMs] delay, as the loop did before —
- * never a spin.
+ * signal turns false (the loop then runs its work, no wake in between). [returnJitterMs] spreads that first run over a
+ * random 0..[returnJitterMs] ms, so the loops of every server do not all hit at the instant the app comes back, when
+ * the exec transports and the dead tabs reconnect. When the signal does not say background (not fed, or it lags the
+ * caller's own `isBackground` lambda) it is one [fallbackMs] delay, as the loop did before — never a spin.
  */
-suspend fun StateFlow<Boolean>.awaitForeground(fallbackMs: Long) {
-    if (value) first { !it } else delay(fallbackMs)
+suspend fun StateFlow<Boolean>.awaitForeground(fallbackMs: Long, returnJitterMs: Long = 0) {
+    if (value) {
+        first { !it }
+        if (returnJitterMs > 0) delay(kotlin.random.Random.nextLong(returnJitterMs + 1))
+    } else {
+        delay(fallbackMs)
+    }
 }
+
+/** The spread of the periodic loops' first run after the return to the foreground ([awaitForeground]). */
+const val RETURN_JITTER_MS = 3_000L

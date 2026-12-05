@@ -51,8 +51,8 @@ internal class GitStatusService(
                 if (!isBackground()) {
                     probeGitStatusOnce(sessionId)
                 } else {
-                    // Asleep until the app is back, then a probe at once (not a wake every 90 s to skip it).
-                    backgroundSignal.awaitForeground(90_000)
+                    // Asleep until the app is back, then a probe within 0-3 s (not a wake every 90 s to skip it).
+                    backgroundSignal.awaitForeground(90_000, com.clauderemote.session.RETURN_JITTER_MS)
                     continue
                 }
                 kotlinx.coroutines.delay(90_000) // poll every 90s

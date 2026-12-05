@@ -149,8 +149,8 @@ internal class ServerHealthService(
                             _latencies.update { it + ids.associateWith { avg } }
                         } catch (_: Exception) {}
                     } else {
-                        // Asleep until the app is back, then a probe at once (not a wake every 15 s to skip it).
-                        backgroundSignal.awaitForeground(15_000)
+                        // Asleep until the app is back, then a probe within 0-3 s (not a wake every 15 s to skip it).
+                        backgroundSignal.awaitForeground(15_000, com.clauderemote.session.RETURN_JITTER_MS)
                         continue
                     }
                     kotlinx.coroutines.delay(15_000) // every 15s

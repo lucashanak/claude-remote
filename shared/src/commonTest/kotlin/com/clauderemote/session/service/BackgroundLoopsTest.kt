@@ -45,13 +45,13 @@ class BackgroundLoopsTest {
         val registry = ConnectionRegistry(storage, tabs)
     }
 
-    /** Asleep in the background (one read of the state), then at once back in front. */
+    /** Asleep in the background (one read of the state), then back in front within the return jitter. */
     private fun TestScope.assertSleepsThenResumes(app: App, what: String) {
         advanceTimeBy(tenMin)
         assertEquals(1, app.checks.get(), "$what: one look, then asleep")
         app.toFront()
-        runCurrent()
-        assertEquals(2, app.checks.get(), "$what: back in front it runs at once")
+        advanceTimeBy(com.clauderemote.session.RETURN_JITTER_MS + 1)
+        assertEquals(2, app.checks.get(), "$what: back in front it runs within ${com.clauderemote.session.RETURN_JITTER_MS} ms")
     }
 
     @Test fun serverLatencySleepsInTheBackground() = runTest {
@@ -157,6 +157,64 @@ class BackgroundLoopsTest {
         app.toFront()
         runCurrent()
         assertEquals(before + 1, app.checks.get(), "a probe at once, not at the end of the wait")
+    }
+
+    private fun tab(id: String, status: SessionStatus) = ClaudeSession(
+        id = id, server = SshServer(id = "srv", name = "srv", host = "127.0.0.1", username = "u"), folder = "/tmp",
+        mode = ClaudeMode.YOLO, model = ClaudeModel.DEFAULT, tmuxSessionName = "claude-server-$id",
+        connectionType = ConnectionType.SSH, status = status,
+    )
+
+    // Review of 4029d7a (MEDIUM): in the background a dead link is noticed late, so the tabs still say ACTIVE when the
+    // wait starts; their reconnect is ACTIVE → CONNECTING → ACTIVE, an edge against the previous state, not the start.
+    @Test fun aTabThatDropsAndReconnectsDuringTheWaitEndsIt() = runTest {
+        val w = Wiring()
+        val app = App(background = true)
+        w.tabs.addTab(tab("s1", SessionStatus.ACTIVE))
+        notificationService(backgroundScope, w, app).startNotifyWatcher("s1", "claude-server-s1", "srv")
+        advanceTimeBy(5 * 60_000L) // deep in the 60 s waits, the tab still says ACTIVE
+        val before = app.checks.get()
+        w.tabs.updateTabStatus("s1", SessionStatus.CONNECTING)
+        runCurrent()
+        assertEquals(before, app.checks.get(), "going down is no reason to probe")
+        w.tabs.updateTabStatus("s1", SessionStatus.ACTIVE)
+        runCurrent()
+        assertEquals(before + 1, app.checks.get(), "back up: a probe at once")
+    }
+
+    /** An exec transport whose state the test moves (only [state] matters here). */
+    private class FakeExec : ExecTransportManager {
+        val link = MutableStateFlow<LinkState>(LinkState.Down)
+        override fun ensure(serverId: String) {}
+        override fun state(serverId: String): kotlinx.coroutines.flow.StateFlow<LinkState> = link
+        override fun close(serverId: String) {}
+        override fun onNetworkLost() {}
+        override fun onNetworkAvailable() {}
+        override fun generation(serverId: String): Long = 0
+        override fun setKeepAlive(ms: Int) {}
+        override fun session(serverId: String): com.jcraft.jsch.Session? = null
+        override suspend fun await(serverId: String, ms: Long): com.jcraft.jsch.Session? = null
+    }
+
+    // Parked tabs stay DISCONNECTED in the background and never turn ACTIVE there: the exec transport coming up is the
+    // link coming back (the tail rides it).
+    @Test fun theExecTransportComingUpEndsTheWaitWhileEveryTabIsParked() = runTest {
+        val w = Wiring()
+        val exec = FakeExec()
+        w.registry.execSessions = exec
+        val app = App(background = true)
+        w.tabs.addTab(tab("s1", SessionStatus.DISCONNECTED))
+        notificationService(backgroundScope, w, app).startNotifyWatcher("s1", "claude-server-s1", "srv")
+        advanceTimeBy(5 * 60_000L)
+        val before = app.checks.get()
+        exec.link.value = LinkState.Connecting
+        runCurrent()
+        assertEquals(before, app.checks.get(), "connecting is not up yet")
+        exec.link.value = LinkState.Up("direct")
+        runCurrent()
+        assertEquals(before + 1, app.checks.get(), "the exec transport is up: a probe at once")
+        advanceTimeBy(30_000)
+        assertEquals(before + 1, app.checks.get(), "a transport that stays up does not end the next wait")
     }
 
     @Test fun theBackedOffWatcherProbesAtOnceWhenATabOfItsServerReconnects() = runTest {

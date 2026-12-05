@@ -143,7 +143,7 @@ internal class ExecServerReconciler(
     private val roundClock: () -> Long = com.clauderemote.session.FavoriteSessionsStore.MONOTONIC_MS,
     /** D6-K: the prefixes whose live session proves the server's tmux is up (`TmuxNameParser.livePrefixes` of its name). */
     private val livePrefixesOf: (serverId: String) -> Set<String> = { setOf(com.clauderemote.model.TmuxNameParser.DEFAULT_PREFIX) },
-    /** [isBackground] as a flow: a backgrounded loop sleeps on it (no round, as before) and runs one the moment it turns false. */
+    /** [isBackground] as a flow: a backgrounded loop sleeps on it (no round, as before) and runs one within 0-3 s after it turns false. */
     private val backgroundSignal: kotlinx.coroutines.flow.StateFlow<Boolean> = com.clauderemote.session.AppBackground.background,
 ) : ServerReconciler {
     private class Round(val at: Long, val names: Set<String>, val snapshot: ReconcileSnapshot)
@@ -182,9 +182,9 @@ internal class ExecServerReconciler(
         delay(firstRoundDelayMs)
         while (true) {
             // Backgrounded: still no round (and so nothing forgotten), but asleep instead of waking every period to
-            // skip it; back in front the round runs at once.
+            // skip it; back in front the round runs within 0-3 s (spread, not at the reconnect instant).
             if (isBackground()) {
-                backgroundSignal.awaitForeground(periodMs)
+                backgroundSignal.awaitForeground(periodMs, com.clauderemote.session.RETURN_JITTER_MS)
                 continue
             }
             try {

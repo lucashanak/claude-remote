@@ -207,8 +207,8 @@ internal class UsageService(
                             if (output != null) parseUsageJson(output)
                         } catch (_: Exception) {}
                     } else {
-                        // Asleep until the app is back, then a poll at once (not a wake every 2 min to skip it).
-                        backgroundSignal.awaitForeground(120_000)
+                        // Asleep until the app is back, then a poll within 0-3 s (not a wake every 2 min to skip it).
+                        backgroundSignal.awaitForeground(120_000, com.clauderemote.session.RETURN_JITTER_MS)
                         continue
                     }
                     kotlinx.coroutines.delay(120_000) // poll every 2 min (was 30s)
@@ -273,9 +273,9 @@ internal class UsageService(
                             }
                         } catch (_: Exception) {}
                     } else {
-                        // Asleep until the app is back, then a poll at once: a 429 backoff already ran out in the
+                        // Asleep until the app is back, then a poll within 0-3 s: a 429 backoff already ran out in the
                         // delay below, before this check.
-                        backgroundSignal.awaitForeground(if (backoffMs > 0L) backoffMs else RATE_LIMIT_POLL_MS)
+                        backgroundSignal.awaitForeground(if (backoffMs > 0L) backoffMs else RATE_LIMIT_POLL_MS, com.clauderemote.session.RETURN_JITTER_MS)
                         continue
                     }
                     kotlinx.coroutines.delay(if (backoffMs > 0L) backoffMs else RATE_LIMIT_POLL_MS)

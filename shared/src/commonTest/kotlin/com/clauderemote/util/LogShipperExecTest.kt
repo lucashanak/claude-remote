@@ -108,6 +108,48 @@ class LogShipperExecTest {
         coroutineContext.cancelChildren()
     }
 
+    // Review of 4029d7a (MEDIUM): the lines that explain a process death, and a burst that would overflow the ring,
+    // do not wait for the 5 min.
+    @Test fun inTheBackgroundAnErrorOrWarningLineShipsAtOnce() = runTest {
+        val sent = mutableListOf<String>()
+        val background = kotlinx.coroutines.flow.MutableStateFlow(true)
+        val shipper = LogShipper("app-7", this, liveSession = { null }, execFlush = { _, bytes -> sent += bytes.decodeToString(); true },
+            background = background)
+        shipper.start()
+        runCurrent()
+        shipper.offer("12:00:00.000 D/Tag: routine\n")
+        advanceTimeBy(60_000); runCurrent()
+        assertEquals(0, sent.size, "a debug line waits")
+        shipper.offer("12:01:00.000 E/Tag: about to die\n")
+        runCurrent()
+        assertEquals(1, sent.size, "an error ships at once")
+        assertTrue(sent[0].endsWith("routine\n12:01:00.000 E/Tag: about to die\n"), sent[0])
+        shipper.offer("12:01:01.000 W/Tag: warned\n")
+        runCurrent()
+        assertEquals(2, sent.size, "so does a warning")
+        shipper.offer("12:01:02.000 D/E/Weird: not a level\n")
+        advanceTimeBy(60_000); runCurrent()
+        assertEquals(2, sent.size, "only the level field counts")
+        coroutineContext.cancelChildren()
+    }
+
+    @Test fun inTheBackgroundABurstShipsBeforeTheRingDrops() = runTest {
+        val sent = mutableListOf<String>()
+        val background = kotlinx.coroutines.flow.MutableStateFlow(true)
+        val shipper = LogShipper("app-8", this, liveSession = { null }, execFlush = { _, bytes -> sent += bytes.decodeToString(); true },
+            background = background)
+        shipper.start()
+        runCurrent()
+        repeat(499) { shipper.offer("12:00:00.000 D/Tag: line $it\n") }
+        runCurrent()
+        assertEquals(0, sent.size, "below half the ring: it waits")
+        shipper.offer("12:00:00.000 D/Tag: line 499\n")
+        runCurrent()
+        assertEquals(1, sent.size, "500 lines: shipped")
+        assertEquals(500, sent[0].lines().count { "D/Tag: line" in it }, "all of them, none dropped")
+        coroutineContext.cancelChildren()
+    }
+
     @Test fun goingToTheBackgroundStillShipsWhatTheForegroundTickHolds() = runTest {
         val sent = mutableListOf<String>()
         val background = kotlinx.coroutines.flow.MutableStateFlow(false)
