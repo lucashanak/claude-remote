@@ -183,8 +183,8 @@ internal fun activityDotColor(
 
 /**
  * Live, self-ticking label for an in-progress reconnect (or null when idle).
- * Re-derives once a second so the "Retrying in Ns" countdown advances without
- * a manual timer at each call site. [compact] yields a short "↻ Ns"/"↻" form
+ * Re-derives once a second while the "Retrying in Ns" countdown runs (no ticking when
+ * there is no countdown), without a manual timer at each call site. [compact] yields a short "↻ Ns"/"↻" form
  * for tight grid-pane pills; the full form is used on the disconnected banner.
  */
 @Composable
@@ -199,9 +199,16 @@ internal fun rememberReconnectLabel(
     ) {
         while (true) {
             value = reconnectLabelOf(info, compact)
+            if (!reconnectLabelTicks(info)) break
             kotlinx.coroutines.delay(1000)
         }
     }.value
+}
+
+/** The label changes with the clock only while a retry countdown still has seconds left; otherwise it is static. */
+internal fun reconnectLabelTicks(info: com.clauderemote.session.ReconnectInfo, nowMillis: Long = System.currentTimeMillis()): Boolean {
+    val next = info.nextRetryAtMillis ?: return false
+    return next - nowMillis > 0
 }
 
 private fun reconnectLabelOf(info: com.clauderemote.session.ReconnectInfo, compact: Boolean): String {
