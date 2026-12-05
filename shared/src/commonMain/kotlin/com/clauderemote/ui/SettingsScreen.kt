@@ -186,6 +186,31 @@ fun SettingsScreen(
                         onCheckedChange = { PowerSaving.enabled = it; settings.powerSaving = it }
                     )
 
+                    // Linux: native Wayland window instead of XWayland (applies after a restart).
+                    if (settings.isLinuxDesktop) {
+                        var nativeWayland by remember { mutableStateOf(settings.nativeWayland) }
+                        SettingsSwitch(
+                            label = "Native Wayland window (after restart)",
+                            checked = nativeWayland,
+                            onCheckedChange = { nativeWayland = it; settings.nativeWayland = it }
+                        )
+                        DesktopRuntime.windowSystem?.let { now ->
+                            Text("Now: $now", style = CRType.monoTiny, color = c.textDim)
+                        }
+                    }
+
+                    // The desktop terminal draws at most this many frames a second while output streams (JediTerm).
+                    if (settings.isDesktop) {
+                        SettingsRow(label = "Terminal frames/s (max)") {
+                            Segmented(
+                                options = AppSettings.TERMINAL_FPS_CHOICES,
+                                selected = PowerSaving.terminalMaxFps,
+                                onSelect = { PowerSaving.terminalMaxFps = it; settings.terminalMaxFps = it },
+                                label = { it.toString() },
+                            )
+                        }
+                    }
+
                     // Which screen the app opens on; Launcher unless chosen otherwise.
                     SettingsRow(label = "Start screen") {
                         Segmented(

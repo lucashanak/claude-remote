@@ -30,16 +30,22 @@ internal object FrameStats {
      * delegate is not there yet (the caller tries again later).
      */
     fun install(window: java.awt.Window): Boolean {
-        val layer = findSkiaLayer(window) ?: return false
-        val inner = layer.renderDelegate ?: return false
-        if (inner is Counting) return true
-        layer.renderDelegate = Counting(inner)
-        return true
+        findSkiaLayer(window)?.let { layer ->
+            val inner = layer.renderDelegate ?: return false
+            if (inner is Counting) return true
+            layer.renderDelegate = Counting(inner)
+            return true
+        }
+        val swingLayer = findSwingLayer(window) ?: return false
+        return wrapSwingLayer(swingLayer)
     }
+
+    /** Runs once, on the first frame a counted layer renders (native Wayland confirms its start with it). */
+    @Volatile var onFirstFrame: (() -> Unit)? = null
 
     private class Counting(val inner: org.jetbrains.skiko.SkikoRenderDelegate) : org.jetbrains.skiko.SkikoRenderDelegate {
         override fun onRender(canvas: org.jetbrains.skia.Canvas, width: Int, height: Int, nanoTime: Long) {
-            composeFrames.incrementAndGet()
+            if (composeFrames.incrementAndGet() == 1L) onFirstFrame?.let { cb -> onFirstFrame = null; cb() }
             inner.onRender(canvas, width, height, nanoTime)
         }
     }
@@ -49,6 +55,35 @@ internal object FrameStats {
         if (c is java.awt.Container) for (child in c.components) findSkiaLayer(child)?.let { return it }
         return null
     }
+
+    private fun findSwingLayer(c: java.awt.Component): org.jetbrains.skiko.swing.SkiaSwingLayer? {
+        if (c is org.jetbrains.skiko.swing.SkiaSwingLayer) return c
+        if (c is java.awt.Container) for (child in c.components) findSwingLayer(child)?.let { return it }
+        return null
+    }
+
+    /**
+     * The Swing-graphics layer (ComposePanel under native Wayland) has no settable delegate: skiko 0.8.18 keeps the
+     * caller's in final fields of its private `renderDelegateWithClipping` (set through reflection, which a final
+     * instance field of an ordinary class allows once accessible). Wrapped there, by reflection; false (frames
+     * not counted, logged by the caller) when that shape is not found.
+     */
+    private fun wrapSwingLayer(layer: org.jetbrains.skiko.swing.SkiaSwingLayer): Boolean = runCatching {
+        val holderField = org.jetbrains.skiko.swing.SkiaSwingLayer::class.java.getDeclaredField("renderDelegateWithClipping")
+            .apply { isAccessible = true }
+        val holder = holderField.get(layer) ?: return false
+        // Both the `by` delegate and the captured one its onRender calls (`$$delegate_0`, `$renderDelegate`) hold it.
+        val fields = holder.javaClass.declaredFields.filter {
+            org.jetbrains.skiko.SkikoRenderDelegate::class.java.isAssignableFrom(it.type)
+        }
+        if (fields.isEmpty()) return false
+        for (f in fields) {
+            f.isAccessible = true
+            val inner = f.get(holder) as? org.jetbrains.skiko.SkikoRenderDelegate ?: continue
+            if (inner !is Counting) f.set(holder, Counting(inner))
+        }
+        true
+    }.getOrDefault(false)
 
     /**
      * Who writes Compose state outside composition — the only thing that can start a frame in an idle window. Counted

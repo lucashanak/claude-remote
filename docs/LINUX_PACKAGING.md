@@ -41,6 +41,14 @@ dist/claude-remote-linux-x64.tar.gz
 The tarball contains a self-contained JVM app-image (bundled runtime, no
 system JVM required on the target machine).
 
+The release build bundles **JetBrains Runtime** (pinned in `build-and-release.yml`, read through `CR_PACKAGING_JDK`)
+so the window can run natively on Wayland (see `docs/platform-specifics.md`, "Linux: native Wayland"). A local build
+without that variable bundles the Gradle JDK and always runs through X11/XWayland; to match the release:
+
+```bash
+CR_PACKAGING_JDK=~/jdks/jbrsdk-25.0.5.1-linux-x64-b635.102 bash scripts/build-linux.sh
+```
+
 ## 2. Transfer to Manjaro
 
 ```bash

@@ -3,6 +3,7 @@ package com.clauderemote
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.awt.SwingPanel
+import androidx.compose.ui.graphics.toAwtImage
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Window
@@ -232,6 +233,19 @@ private class FontReinitTerminalPanel(
         reinitFontAndResize()
     }
 
+    /**
+     * Sets the frame cap of jediterm's repaint timer (`myRepaintTimer`, period 1000/maxRefreshRate ms, read by jediterm
+     * only once in the constructor): a change in Settings applies at once. Best effort, like [setRepaintPaused].
+     */
+    fun setMaxFps(fps: Int) {
+        val timer = runCatching {
+            com.jediterm.terminal.ui.TerminalPanel::class.java.getDeclaredField("myRepaintTimer")
+                .apply { isAccessible = true }.get(this) as? javax.swing.Timer
+        }.getOrNull() ?: return
+        val delay = 1000 / fps.coerceAtLeast(1)
+        if (timer.delay != delay) { timer.delay = delay; timer.initialDelay = delay }
+    }
+
     /** Set while [setRepaintPaused] stopped the timer; a paint (the panel is on screen after all) resumes it. */
     @Volatile private var repaintPaused = false
 
@@ -250,7 +264,8 @@ private class FontReinitTerminalPanel(
         runCatching {
             val cursor = com.jediterm.terminal.ui.TerminalPanel::class.java.getDeclaredField("myCursor")
                 .apply { isAccessible = true }.get(this)
-            cursor.javaClass.getMethod("cursorChanged").invoke(cursor)
+            // TerminalCursor is a private inner class: its public method still needs setAccessible to be invoked.
+            cursor.javaClass.getMethod("cursorChanged").apply { isAccessible = true }.invoke(cursor)
         }.onFailure { FileLogger.log("FrameStats", "terminal caret refresh unavailable: ${it.javaClass.simpleName}") }
     }
 
@@ -281,6 +296,13 @@ private class FontReinitTerminalPanel(
  * repaint-timer tick (`cursorShouldChangeBlinkState` is `now - last > period`), 50 repaints a second.
  */
 private const val STEADY_CARET_MS = 1_000_000_000
+
+/**
+ * The terminal's frame cap: `-Dclauderemote.termFps=N` (a measurement) over the setting. jediterm coalesces every change
+ * between two timer ticks into one paint, so this is the most frames a second the terminal draws while output streams.
+ */
+private fun terminalMaxFps(): Int =
+    System.getProperty("clauderemote.termFps")?.toIntOrNull()?.coerceIn(1, 240) ?: com.clauderemote.ui.PowerSaving.terminalMaxFps
 
 @Volatile private var repaintTimerMissingLogged = false
 
@@ -404,10 +426,18 @@ private object TerminalScroll {
     }
 }
 
+fun main() {
+    // Before anything touches AWT: the window system (native Wayland or not) is fixed when AWT starts.
+    NativeWayland.decide()
+    com.clauderemote.ui.components.DesktopWindowing.inWindowSurfaces = NativeWayland.active
+    com.clauderemote.ui.DesktopRuntime.windowSystem = NativeWayland.settingsNote()
+    runApp()
+}
+
 // LocalWindowExceptionHandlerFactory and friends (used below to log Compose's
 // own render exceptions) are still experimental in Compose 1.7.
 @OptIn(androidx.compose.ui.ExperimentalComposeUiApi::class)
-fun main() = application {
+private fun runApp() = application {
     // Init logging
     val logDir = File(System.getProperty("user.home"), ".claude-remote")
     logDir.mkdirs()
@@ -415,6 +445,7 @@ fun main() = application {
     installCrashLogging()
 
     val prefs = PlatformPreferences()
+    com.clauderemote.ui.DesktopRuntime.openTabOnStart = System.getProperty("clauderemote.openTab")?.takeIf { it.isNotBlank() }
     val serverStorage = ServerStorage(prefs)
     val appSettings = AppSettings(prefs)
     appSettings.publishCommFlags()
@@ -643,6 +674,7 @@ fun main() = application {
             "os=${System.getProperty("os.name")} ${System.getProperty("os.version")} " +
             "java=${System.getProperty("java.runtime.version")}"
     )
+    NativeWayland.log()
     sessionOrchestrator.restoreAndReconnect()
     FrameStats.startReporting {
         "focused=$windowFocused minimized=${windowState.isMinimized} present=${DesktopPresence.userPresent}"
@@ -667,13 +699,8 @@ fun main() = application {
         }
     }
 
-    Window(
-        onCloseRequest = exitAfterPendingCloses,
-        visible = !exiting,
-        title = "Claude Remote",
-        icon = appIcon?.let { androidx.compose.ui.graphics.painter.BitmapPainter(it) },
-        state = windowState
-    ) {
+    // The window's content, the same in both window systems; `window` is the frame it lives in.
+    val mainWindowContent: @androidx.compose.runtime.Composable (javax.swing.JFrame) -> Unit = { window ->
         // Track window focus for the notification-suppression rule above.
         // WindowFocusListener is the direct AWT signal Compose Desktop
         // exposes for this — one listener wired/torn down here rather than
@@ -693,15 +720,21 @@ fun main() = application {
         }
         // Idle frame counter (FrameStats): skiko's render delegate exists once the window is composed; retry briefly.
         LaunchedEffect(window) {
+            FrameStats.onFirstFrame = { NativeWayland.confirmStarted() }
             repeat(20) {
                 if (FrameStats.install(window)) return@LaunchedEffect
                 kotlinx.coroutines.delay(500)
             }
+            // Native Wayland stays unconfirmed then: the next start of this version goes the safe way, X11 (XWayland).
             FileLogger.log("FrameStats", "skiko layer not found — compose frames not counted")
         }
         // A minimized window shows nothing: the terminal's 50 Hz repaint timer rests until it comes back.
         LaunchedEffect(windowState.isMinimized) {
             (termWidget?.terminalPanel as? FontReinitTerminalPanel)?.setRepaintPaused(windowState.isMinimized)
+        }
+        // The terminal's frame cap follows Settings at once (jediterm reads it only when the panel is built).
+        LaunchedEffect(com.clauderemote.ui.PowerSaving.terminalMaxFps) {
+            (termWidget?.terminalPanel as? FontReinitTerminalPanel)?.setMaxFps(terminalMaxFps())
         }
         // Power saving switched on during the hidden half of a blink: show the now steady caret at once.
         LaunchedEffect(com.clauderemote.ui.PowerSaving.enabled) {
@@ -994,6 +1027,27 @@ fun main() = application {
                 }
             )
         }
+        }
+    }
+    if (NativeWayland.active) {
+        // Native Wayland (WLToolkit): a JFrame with a ComposePanel, see NativeWayland.
+        NativeWaylandWindow(
+            onCloseRequest = exitAfterPendingCloses,
+            visible = !exiting,
+            title = "Claude Remote",
+            icon = appIcon?.toAwtImage(),
+            state = windowState,
+            content = mainWindowContent,
+        )
+    } else {
+        Window(
+            onCloseRequest = exitAfterPendingCloses,
+            visible = !exiting,
+            title = "Claude Remote",
+            icon = appIcon?.let { androidx.compose.ui.graphics.painter.BitmapPainter(it) },
+            state = windowState
+        ) {
+            mainWindowContent(window)
         }
     }
 }
@@ -1644,6 +1698,8 @@ private fun DesktopTerminalView(
                         // with userInput = false — the path of the emulator's own answers, which passes the ACTIVE gate;
                         // an arrow up in a bare login shell recalls a command. No wheel-as-arrows (the app sets mouse on).
                         override fun simulateMouseScrollWithArrowKeysInAlternativeScreen(): Boolean = false
+                        // jediterm's repaint timer period (its default is 50 frames a second); see terminalMaxFps.
+                        override fun maxRefreshRate(): Int = terminalMaxFps()
                         // Read live by the panel, so the Settings switch applies at once. A blink is a whole-window
                         // repaint twice a second through XWayland.
                         override fun caretBlinkingMs(): Int =

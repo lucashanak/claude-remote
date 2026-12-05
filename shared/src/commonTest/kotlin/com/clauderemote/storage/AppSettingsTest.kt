@@ -42,6 +42,30 @@ class AppSettingsTest {
         assertEquals(false, AppSettings(store).powerSaving)
     }
 
+    /** The terminal's frame cap is 30 by default, persists, and stays within 10..60 whatever is stored or set. */
+    @Test
+    fun terminalMaxFps_defaults30_persists_andIsClamped() {
+        val (s, store) = settings()
+        assertEquals(30, s.terminalMaxFps)
+        s.terminalMaxFps = 15
+        assertEquals(15, AppSettings(store).terminalMaxFps)
+        s.terminalMaxFps = 500
+        assertEquals(60, AppSettings(store).terminalMaxFps)
+        assertEquals(15, settings("terminal_max_fps" to "1").first.terminalMaxFps)
+        assertEquals(30, settings("terminal_max_fps" to "garbage").first.terminalMaxFps)
+        assertTrue(AppSettings.TERMINAL_FPS_CHOICES.all { it in AppSettings.MIN_TERMINAL_FPS..AppSettings.MAX_TERMINAL_FPS })
+    }
+
+    /** Native Wayland is wanted by default (it still needs Linux, WAYLAND_DISPLAY and JBR) and the switch persists. */
+    @Test
+    fun nativeWayland_defaultsOn_andPersists() {
+        val (s, store) = settings()
+        assertEquals(true, s.nativeWayland)
+        s.nativeWayland = false
+        assertEquals(false, AppSettings(store).nativeWayland)
+        assertEquals("false", store.getString("linux_native_wayland", "?"))
+    }
+
     @Test
     fun emptyStore_returnsDocumentedDefaults() {
         val (s, _) = settings()

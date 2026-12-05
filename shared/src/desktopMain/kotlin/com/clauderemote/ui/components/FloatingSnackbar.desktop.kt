@@ -51,6 +51,26 @@ actual fun FloatingSnackbar(
     content: @Composable () -> Unit,
 ) {
     if (!visible) return
+    if (DesktopWindowing.inWindowSurfaces) {
+        // Native Wayland: a non-focusable popup layer at the window's bottom-left corner (see DesktopWindowing).
+        val margin = with(LocalDensity.current) { MARGIN.dp.roundToPx() }
+        androidx.compose.ui.window.Popup(
+            popupPositionProvider = remember(margin) {
+                object : androidx.compose.ui.window.PopupPositionProvider {
+                    override fun calculatePosition(
+                        anchorBounds: androidx.compose.ui.unit.IntRect,
+                        windowSize: androidx.compose.ui.unit.IntSize,
+                        layoutDirection: androidx.compose.ui.unit.LayoutDirection,
+                        popupContentSize: androidx.compose.ui.unit.IntSize,
+                    ) = androidx.compose.ui.unit.IntOffset(margin, windowSize.height - popupContentSize.height - margin)
+                }
+            },
+            properties = androidx.compose.ui.window.PopupProperties(focusable = false),
+        ) {
+            theme.reprovide { content() }
+        }
+        return
+    }
     var size by remember { mutableStateOf(DpSize(420.dp, 72.dp)) }
     var anchor by remember { mutableStateOf<Pair<java.awt.Rectangle, java.awt.Insets>?>(null) }
     val state = rememberDialogState(size = size)

@@ -125,7 +125,7 @@ fun App(
     // Which chat-mentioned paths the server confirmed are real files.
     val pathVerifyCache = remember { RemotePathCache() }
 
-    remember { PowerSaving.enabled = appSettings.powerSaving }
+    remember { PowerSaving.enabled = appSettings.powerSaving; PowerSaving.terminalMaxFps = appSettings.terminalMaxFps }
 
     // The start screen is a setting (Launcher unless the user chose the Velín), read once here.
     var currentScreen by remember {
@@ -338,6 +338,19 @@ fun App(
         val rest = tabManager.tabs.value.filter { it.id !in hidden }
         if (wasActive) rest.lastOrNull()?.let { switchActiveSession(it.id) }
         if (rest.isEmpty()) currentScreen = Screen.LAUNCHER
+    }
+
+    // Measurement aid (DesktopRuntime.openTabOnStart): open that tab once it has been restored.
+    LaunchedEffect(Unit) {
+        val id = DesktopRuntime.openTabOnStart ?: return@LaunchedEffect
+        repeat(100) {
+            if (tabManager.getTab(id) != null) {
+                switchActiveSession(id)
+                currentScreen = Screen.TERMINAL
+                return@LaunchedEffect
+            }
+            kotlinx.coroutines.delay(100)
+        }
     }
 
     // "Vrátit": the tab is back where it was (it never left tabManager); if it was the one on screen, so is it again.

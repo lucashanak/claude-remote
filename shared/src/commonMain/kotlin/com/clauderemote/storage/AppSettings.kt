@@ -169,6 +169,29 @@ class AppSettings(private val prefs: KeyValueStore) {
         get() = prefs.getBoolean("power_saving", !isAndroid)
         set(value) = prefs.putBoolean("power_saving", value)
 
+    /**
+     * The most frames a second the desktop terminal (JediTerm) draws while output streams; output arriving between two
+     * frames lands in the next one. jediterm's own default is 50, and on Linux every frame is a copy through XWayland
+     * (2026-12-05, N100: 10–25 terminal frames a second during work). Desktop only; the phone's terminal ignores it.
+     */
+    var terminalMaxFps: Int
+        get() = prefs.getInt("terminal_max_fps", DEFAULT_TERMINAL_FPS).coerceIn(MIN_TERMINAL_FPS, MAX_TERMINAL_FPS)
+        set(value) = prefs.putInt("terminal_max_fps", value.coerceIn(MIN_TERMINAL_FPS, MAX_TERMINAL_FPS))
+
+    /**
+     * Linux desktop: run the window natively on Wayland (JetBrains Runtime's WLToolkit) when the session has
+     * `WAYLAND_DISPLAY`, instead of through XWayland. Read once at start (the window system is fixed when AWT starts),
+     * so a change applies after a restart. Key shared with desktopApp `NativeWayland`.
+     */
+    var nativeWayland: Boolean
+        get() = prefs.getBoolean("linux_native_wayland", true)
+        set(value) = prefs.putBoolean("linux_native_wayland", value)
+
+    val isDesktop: Boolean get() = !isAndroid
+
+    val isLinuxDesktop: Boolean
+        get() = !isAndroid && System.getProperty("os.name")?.contains("linux", ignoreCase = true) == true
+
     private val isAndroid: Boolean
         get() = System.getProperty("java.vm.name")?.contains("dalvik", ignoreCase = true) == true
 
@@ -204,6 +227,11 @@ class AppSettings(private val prefs: KeyValueStore) {
     companion object {
         const val START_LAUNCHER = "launcher"
         const val START_VELIN = "velin"
+        const val DEFAULT_TERMINAL_FPS = 30
+        const val MIN_TERMINAL_FPS = 15
+        const val MAX_TERMINAL_FPS = 60
+        /** The choices Settings offers for [terminalMaxFps]. */
+        val TERMINAL_FPS_CHOICES = listOf(15, 30, 60)
     }
 
     // Keep alive (Android)

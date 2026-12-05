@@ -33,6 +33,11 @@ compose.desktop {
         // property from inside main() is too late.
         jvmArgs += listOf("-Dapple.awt.application.appearance=NSAppearanceNameDarkAqua")
 
+        // The runtime bundled into the package. Linux release builds set CR_PACKAGING_JDK to a JetBrains Runtime
+        // (build-and-release.yml): its WLToolkit lets the window run natively on Wayland instead of through XWayland
+        // (NativeWayland.kt). Unset = the Gradle JDK, as before (macOS, Windows, local builds).
+        System.getenv("CR_PACKAGING_JDK")?.takeIf { it.isNotBlank() }?.let { javaHome = it }
+
         nativeDistributions {
             // Per-OS packaged formats. AppImage/Rpm are intentionally NOT listed:
             // Compose validates the whole targetFormats list against the host OS,

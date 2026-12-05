@@ -10,7 +10,9 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -49,6 +51,23 @@ actual fun FloatingDialog(
 ) {
     if (!visible) return
     val c = theme.colors
+    if (DesktopWindowing.inWindowSurfaces) {
+        // Native Wayland: no separate windows (see DesktopWindowing); the same card as a dialog layer in the window.
+        androidx.compose.ui.window.Dialog(onDismissRequest = onDismiss) {
+            theme.reprovide {
+                Box(
+                    modifier = Modifier
+                        .widthIn(max = 400.dp)
+                        .heightIn(max = 560.dp)
+                        .background(c.surface)
+                        .border(1.dp, c.border, RoundedCornerShape(0.dp)),
+                ) {
+                    FloatingDialogColumn(modifier, title, text, dismissButton, confirmButton)
+                }
+            }
+        }
+        return
+    }
     DialogWindow(
         onCloseRequest = onDismiss,
         state = rememberDialogState(
@@ -65,29 +84,40 @@ actual fun FloatingDialog(
                     .background(c.surface)
                     .border(1.dp, c.border, RoundedCornerShape(0.dp)),
             ) {
-                Column(
-                    modifier = modifier
-                        .fillMaxSize()
-                        .verticalScroll(rememberScrollState())
-                        .padding(24.dp),
-                ) {
-                    if (title != null) {
-                        title()
-                        Spacer(Modifier.height(16.dp))
-                    }
-                    if (text != null) {
-                        text()
-                    }
-                    Spacer(Modifier.height(16.dp))
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.End,
-                    ) {
-                        dismissButton?.invoke()
-                        confirmButton()
-                    }
-                }
+                FloatingDialogColumn(modifier.fillMaxSize(), title, text, dismissButton, confirmButton)
             }
+        }
+    }
+}
+
+/** The dialog's title, text and buttons, laid out like Material3's AlertDialog (shared by both window modes). */
+@Composable
+private fun FloatingDialogColumn(
+    modifier: Modifier,
+    title: (@Composable () -> Unit)?,
+    text: (@Composable () -> Unit)?,
+    dismissButton: (@Composable () -> Unit)?,
+    confirmButton: @Composable () -> Unit,
+) {
+    Column(
+        modifier = modifier
+            .verticalScroll(rememberScrollState())
+            .padding(24.dp),
+    ) {
+        if (title != null) {
+            title()
+            Spacer(Modifier.height(16.dp))
+        }
+        if (text != null) {
+            text()
+        }
+        Spacer(Modifier.height(16.dp))
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.End,
+        ) {
+            dismissButton?.invoke()
+            confirmButton()
         }
     }
 }

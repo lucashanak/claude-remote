@@ -28,6 +28,16 @@ actual fun FloatingSheet(
     widthFraction: Float,
     content: @Composable (cardModifier: Modifier) -> Unit,
 ) {
+    if (DesktopWindowing.inWindowSurfaces) {
+        // Native Wayland: a dialog layer in the main window instead of a separate window (see DesktopWindowing).
+        androidx.compose.ui.window.Dialog(
+            onDismissRequest = onDismiss,
+            properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false),
+        ) {
+            theme.reprovide { content(Modifier.width(maxWidth)) }
+        }
+        return
+    }
     DialogWindow(
         onCloseRequest = onDismiss,
         state = rememberDialogState(

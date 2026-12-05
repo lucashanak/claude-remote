@@ -16,6 +16,9 @@ import androidx.compose.ui.unit.dp
  */
 object PowerSaving {
     var enabled: Boolean by mutableStateOf(false)
+
+    /** [com.clauderemote.storage.AppSettings.terminalMaxFps] as snapshot state: the desktop terminal follows a change at once. */
+    var terminalMaxFps: Int by mutableStateOf(com.clauderemote.storage.AppSettings.DEFAULT_TERMINAL_FPS)
 }
 
 /**

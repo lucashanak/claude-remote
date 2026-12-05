@@ -298,6 +298,33 @@ Requires `mosh` to be installed on the user's machine (e.g., `brew install mosh`
 | System keyboard | Always available |
 | File browser | Uses system file dialogs |
 
+### Linux: native Wayland and the frame budget
+
+On a Wayland session every X11 frame goes through XWayland, which on a 5 W laptop (Intel N100, KDE) cost more CPU than
+the app itself while the terminal drew. Three things keep that down:
+
+- **Terminal frame cap** (`AppSettings.terminalMaxFps`, Settings → "Terminal frames/s (max)", 15/30/60, default 30):
+  jediterm already coalesces every change between two ticks of its repaint timer into one paint; the cap sets that
+  timer (`maxRefreshRate`, applied live through `FontReinitTerminalPanel.setMaxFps`). `-Dclauderemote.termFps=N`
+  overrides it for a measurement. Terminal paints never start a Compose frame (FrameStats `compose=` stays 0 while
+  output streams; the laptop log shows ~0.5 Compose frames/s during work).
+- **FrameStats** (`desktopApp/.../FrameStats.kt`): Compose frames and terminal paints per period in the app log
+  (`-Dclauderemote.frameStatsSec=N` for a short period), on both window systems.
+- **Native Wayland** (`desktopApp/.../NativeWayland.kt`): with `WAYLAND_DISPLAY`, a JetBrains Runtime and the setting
+  on (`linux_native_wayland`, default on, applies after a restart), the app runs on JBR's WLToolkit — no XWayland.
+  Compose's `Window {}` cannot run there (skiko's `SkiaLayer` needs an AWT native drawing surface, which WLToolkit
+  lacks), so the main window is a `JFrame` + `ComposePanel` with `compose.swing.render.on.graphics=true`, popups and
+  dialogs are layers on that canvas blended above the Swing terminal (`compose.interop.blending=true`; not
+  `compose.layers.type=COMPONENT`, which fails on the first popup next to a `SwingPanel` in Compose 1.7.3), and
+  `FloatingDialog`/`FloatingSheet`/`FloatingSnackbar` draw in the window (`DesktopWindowing.inWindowSurfaces`).
+  A start in this mode is confirmed only by its first counted frame (`FrameStats.onFirstFrame`); one that never drew
+  (or whose frames could not be counted) leaves `~/.claude-remote/wayland-start.pending`, and the next start of the
+  same version stays on X11. Known limits of this mode: xdg-shell reports no "minimized", so the terminal's repaint
+  timer does not pause then (presence still follows focus); a dialog opened during a close's undo countdown lies
+  above the undo snackbar (same-canvas layers have no `APPLICATION_EXCLUDE`); a SIGTERM logs a harmless
+  "setCurrentState must be called on the main thread" from `WLToolkit-Shutdown-Thread`. `-Dclauderemote.nativeWayland=true|false` forces it either way. The Linux release
+  bundles JBR for this (`CR_PACKAGING_JDK` in `build-and-release.yml`); macOS and Windows keep Temurin.
+
 ## Shared Code Distribution
 
 Approximate code distribution across modules:
