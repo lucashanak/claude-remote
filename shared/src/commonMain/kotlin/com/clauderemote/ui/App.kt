@@ -607,11 +607,20 @@ fun App(
     }
     // Periodically refresh remote sessions while on terminal screen
     // so the side panel stays up-to-date (and the Velín's list of sessions not open here).
-    // Not while the Android app is in the background: the composition outlives the stopped
-    // activity, and nobody sees the list then (back in front the loop starts over).
+    // Not while the Android app is in the background (the signal follows onPause; the
+    // composition outlives the paused and stopped activity, and nobody sees the list then).
+    // Back in front: one scan at once, then the 30 s cadence again.
     val appInBackground by com.clauderemote.session.AppBackground.background.collectAsState()
+    val scanPausedInBackground = remember { booleanArrayOf(false) }
     LaunchedEffect(currentScreen, appInBackground) {
-        if (!appInBackground && (currentScreen == Screen.TERMINAL || currentScreen == Screen.VELIN)) {
+        if (appInBackground) {
+            scanPausedInBackground[0] = true
+            return@LaunchedEffect
+        }
+        val backFromBackground = scanPausedInBackground[0]
+        scanPausedInBackground[0] = false
+        if (currentScreen == Screen.TERMINAL || currentScreen == Screen.VELIN) {
+            if (backFromBackground) scanRemoteSessions()
             while (true) {
                 kotlinx.coroutines.delay(30_000) // every 30s
                 scanRemoteSessions()

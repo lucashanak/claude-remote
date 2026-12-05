@@ -231,8 +231,12 @@ class JarvisAlertHub(private val clock: () -> Long = { System.currentTimeMillis(
         private const val TICK_MS = 20_000L
         /** In the background the ticker sleeps until the next change, never shorter than this… */
         private const val BG_MIN_WAIT_MS = 1_000L
-        /** …and never longer than this (a safety net: every change it could miss is already one of its deadlines). */
-        private const val BG_MAX_WAIT_MS = 5L * 60 * 1000
+        /**
+         * …and never longer than this. The deadlines are wall-clock times, but the wait runs on the monotonic clock,
+         * which stops while Android sleeps deeply: a long wait could end far past its deadline. Every wake recomputes
+         * the gap from the wall clock, so a lapse comes at most one such wait (60 s of awake time) after its deadline.
+         */
+        private const val BG_MAX_WAIT_MS = 60_000L
         private const val TAG = "JarvisAlerts"
     }
 

@@ -20,6 +20,11 @@ object AppBackground {
     fun set(background: Boolean) {
         _background.value = background
     }
+
+    /** Back to the unfed state: a test that set it must not leak it into later tests of the same JVM. */
+    internal fun resetForTest() {
+        _background.value = false
+    }
 }
 
 /**

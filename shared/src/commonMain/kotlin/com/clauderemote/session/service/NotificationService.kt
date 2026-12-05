@@ -328,8 +328,8 @@ internal class NotificationService(
      * may stay silent before the dot drops to ready. An interrupt (Escape) emits no hook event at all,
      * and with the statusline out nothing else would end WORKING until the next `stop`; while Claude
      * works its spinner and elapsed-time counter repaint continuously, so a quiet terminal means it
-     * stopped. Checked every [silenceTickMs]; with the app in the background at the silence deadline, at least
-     * every [silenceBgTickMs].
+     * stopped. Checked every [silenceTickMs]; with the app in the background at the silence deadline, at most
+     * [silenceBgTickMs] apart.
      */
     internal var silenceDropMs = SILENCE_DROP_MS
     internal var silenceTickMs = 1_000L
@@ -337,9 +337,21 @@ internal class NotificationService(
     /**
      * The longest wait between two silence checks while the app is in the background. There the watch sleeps until
      * the moment the silence would reach [silenceDropMs] instead of waking every [silenceTickMs], so the drop comes
-     * as on time as in the foreground; the cap keeps a transport outage between two checks short enough to be seen.
+     * as on time as in the foreground. An outage that falls entirely between two checks is not missed for that: a
+     * reconnect replaces the session's transport ([outputLink]), and a check that finds another one counts the
+     * silence from then on, however long the checks are apart.
      */
     internal var silenceBgTickMs = 5_000L
+
+    /**
+     * The objects that carry the session's output now: every reconnect puts a NEW manager (and the shell a new jsch
+     * session) into the registry, so a change of any of them between two silence checks means the link was down and
+     * back meanwhile, even when both checks found it connected. Compared by identity.
+     */
+    internal var outputLink: (String) -> List<Any?> = { sid ->
+        val ssh = registry.ssh(sid)
+        listOf(registry.et(sid), registry.mosh(sid), ssh, ssh?.getSession())
+    }
 
     /** Whether output of the session can reach this device at all: silence on a dead transport says nothing. */
     internal var outputLive: (String) -> Boolean = { sid ->
@@ -418,6 +430,7 @@ internal class NotificationService(
         var lastTickAt = System.currentTimeMillis()
         // Since when output can reach this device without a break: silence before it says nothing.
         var liveFrom: Long? = lastTickAt
+        var link = outputLink(sessionId)
         try {
             while (true) {
                 kotlinx.coroutines.delay(tick)
@@ -435,8 +448,12 @@ internal class NotificationService(
                     continue
                 }
                 tick = silenceTickMs
+                // A reconnect since the last check (the transport was replaced, whether or not a check saw it down).
+                val linkNow = outputLink(sessionId)
+                val relinked = linkNow.size != link.size || linkNow.indices.any { linkNow[it] !== link[it] }
+                link = linkNow
                 // Back after a reconnect or a freeze: the re-attach repaint has not arrived yet.
-                val from = if (liveFrom == null || woke) now.also { liveFrom = it } else liveFrom!!
+                val from = if (liveFrom == null || woke || relinked) now.also { liveFrom = it } else liveFrom!!
                 val quietFrom = maxOf(promptDetector.lastOutputAtMs(sessionId) ?: 0L, silenceArmedAt[sessionId] ?: 0L, from)
                 val quietMs = now - quietFrom
                 if (quietMs >= silenceDropMs) {

@@ -348,6 +348,27 @@ class HookStateNotifyTest {
         assertTrue(took >= 550, "not before the silence reached the drop: $took ms")
     }
 
+    // Review of ca3f7bf (MEDIUM): with the background's longer sleep a whole outage (drop, reconnect) can fall between
+    // two checks that both find the link connected. The reconnect replaced the transport, so the silence counts from
+    // the check that sees the new one: no drop to ready over output that could not arrive.
+    @Test fun inTheBackgroundAnOutageBetweenTwoChecksIsSeenByTheReplacedTransport() = rig { r ->
+        r.service.silenceDropMs = 1_000
+        r.service.silenceTickMs = 20
+        r.service.silenceBgTickMs = 1_000
+        r.service.outputLive = { true } // both checks find it connected: the outage is never seen as "not live"
+        val transport = java.util.concurrent.atomic.AtomicReference<Any>(Any())
+        r.service.outputLink = { listOf(transport.get()) }
+        r.service.promptDetector.markHookEvents(sid)
+        r.control.sendInput(sid, "\r")
+        Thread.sleep(450)
+        transport.set(Any()) // dropped and reconnected while the watch slept towards its 1 s deadline
+        Thread.sleep(1_050)
+        assertEquals(SessionActivity.WORKING, r.status.currentActivity(sid), "the silence restarted with the new transport")
+        waitUntil(3_000, "the drop 1 s after the check that saw the new transport") {
+            r.status.currentActivity(sid) == SessionActivity.WAITING_FOR_INPUT
+        }
+    }
+
     @Test fun silenceOnADeadTransportOrWithoutHooksDropsNothing() = rig { r ->
         r.service.silenceDropMs = 200
         r.service.silenceTickMs = 20

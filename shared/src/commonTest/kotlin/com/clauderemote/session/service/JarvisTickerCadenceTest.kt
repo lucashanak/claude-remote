@@ -43,12 +43,12 @@ class JarvisTickerCadenceTest {
         assertEquals(31, checks.get(), "one check per 20 s tick (plus the first)")
     }
 
-    @Test fun backgroundWithNothingDueSleepsFiveMinutes() = runTest {
+    @Test fun backgroundWithNothingDueWakesOncePerMinute() = runTest {
         val (hub, _) = hub()
         val checks = AtomicInteger()
         hub.ensureTicker(backgroundScope) { checks.incrementAndGet(); true }
         advanceTimeBy(10 * min + 1)
-        assertEquals(3, checks.get(), "the safety-net wake only, not 30 wakes: ${checks.get()}")
+        assertEquals(11, checks.get(), "the 60 s cap only (Doze: the wall clock is re-read every wake), not 30 wakes")
     }
 
     @Test fun inTheBackgroundTheLeaseLapsesExactlyOnTimeInTheForegroundAtTheNextTick() = runTest {
@@ -64,20 +64,20 @@ class JarvisTickerCadenceTest {
         advanceTimeBy(4 * min)
         assertEquals(listOf(5_000L to true, 185_000L to false), bgRec.edges, "background: the lapse at its deadline")
         assertEquals(listOf(5_000L to true, 200_000L to false), fgRec.edges, "foreground: the lapse at the next 20 s tick")
-        assertTrue(checks.get() <= 3, "background: woke for the deadline, not every 20 s: ${checks.get()}")
+        assertTrue(checks.get() <= 5, "background: woke for the cap and the deadline, not every 20 s: ${checks.get()}")
     }
 
     @Test fun aHeartbeatWhileTheBackgroundTickerSleepsRearmsItsDeadline() = runTest {
         val (hub, rec) = hub()
         val checks = AtomicInteger()
         hub.ensureTicker(backgroundScope) { checks.incrementAndGet(); true }
-        runCurrent() // asleep for the 5 min safety net: nothing is known yet
+        runCurrent() // asleep for the 60 s cap: nothing is known yet
         advanceTimeBy(10_000)
         // the watcher calls ensureTicker on every line it understood
         hub.onLine("s", hb(testScheduler.currentTime), 0)
         hub.ensureTicker(backgroundScope) { checks.incrementAndGet(); true }
         advanceTimeBy(4 * min)
-        assertEquals(listOf(10_000L to true, 190_000L to false), rec.edges, "the lapse 3 min after the heartbeat, not at the 5 min wake")
+        assertEquals(listOf(10_000L to true, 190_000L to false), rec.edges, "the lapse 3 min after the heartbeat, not at a later wake")
     }
 
     @Test fun heartbeatsKeepTheBackgroundTickerAsleepUntilTheyStop() = runTest {
@@ -94,7 +94,7 @@ class JarvisTickerCadenceTest {
         val lastHb = 10 * min
         advanceTimeBy(5 * min)
         assertEquals(listOf(min to true, lastHb + 3 * min to false), rec.edges)
-        assertTrue(checks.get() <= 13, "one recompute per line plus the lapse, no 20 s ticks: ${checks.get()}")
+        assertTrue(checks.get() <= 20, "a recompute per line, the 60 s cap and the lapse; 20 s ticks would be 45: ${checks.get()}")
     }
 
     @Test fun anAlertExpiresInTheBackgroundAtItsTtl() = runTest {
