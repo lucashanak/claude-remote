@@ -7,6 +7,9 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.first
 
 /**
  * Ships the app's [FileLogger] lines to the server, one file per install:
@@ -34,6 +37,11 @@ class LogShipper(
      * outside the per-server channel budget.
      */
     private val execFlush: (suspend (cmd: String, stdin: ByteArray) -> Boolean)? = null,
+    /**
+     * True while the Android app is in the background: then one flush per [BG_FLUSH_MS] at most (an exec every 30 s
+     * kept the radio up for diagnostics nobody reads meanwhile), and the buffer ships the moment the app is back.
+     */
+    private val background: StateFlow<Boolean> = com.clauderemote.session.AppBackground.background,
 ) {
     private val buffer = ArrayDeque<String>()
     private var dropped = 0
@@ -46,7 +54,12 @@ class LogShipper(
         FileLogger.remoteSink = ::offer
         job = scope.launch {
             while (isActive) {
-                delay(FLUSH_MS)
+                if (background.value) {
+                    // asleep up to BG_FLUSH_MS, cut short by the return to the foreground (which then flushes at once)
+                    withTimeoutOrNull(BG_FLUSH_MS) { background.first { !it } }
+                } else {
+                    delay(FLUSH_MS)
+                }
                 try {
                     flush()
                 } catch (_: Exception) {
@@ -158,6 +171,7 @@ class LogShipper(
     companion object {
         private const val TAG = "LogShipper"
         private const val FLUSH_MS = 30_000L
+        private const val BG_FLUSH_MS = 5L * 60 * 1000
         private const val MAX_LINES = 1000
         /**
          * Remote per-device log cap: above [REMOTE_CAP_BYTES] the file is cut back to

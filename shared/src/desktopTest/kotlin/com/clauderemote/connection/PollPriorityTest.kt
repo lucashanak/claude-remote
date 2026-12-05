@@ -95,6 +95,8 @@ class PollPriorityTest {
             p.start()
             assertTrue(waitFor(10_000) { gate.kinds.isNotEmpty() }, "the status poll asked for a permit")
             p.stop()
+            // the poller has really ended before its log is judged (a stop inside the tick's skip delay)
+            scope.coroutineContext[Job]!!.children.forEach { it.join() }
             assertTrue(gate.kinds.all { it == ExecKind.POLL }, "${gate.kinds}")
             assertTrue((com.clauderemote.session.service.PollSkipLog.counts(server.id)["status"] ?: 0) >= 1, "R14: counted")
             assertTrue(lines.none { "status poll error" in it }, "${lines.filter { "error" in it }}")

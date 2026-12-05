@@ -13,6 +13,9 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.flow.filter
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 
 // Preserve the exact log tag the moved bodies used while they lived in
@@ -229,6 +232,8 @@ internal class NotificationService(
     private val onClaudeEnded: (sessionId: String, endedAtMs: Long?) -> Unit = { _, _ -> },
     /** Jarvis' alerts and heartbeat lease, fed from the same tail (F3). */
     internal val jarvis: JarvisAlertHub = JarvisAlertHub(),
+    /** [isBackground] as a flow: a backgrounded watcher retry without a connection is cut short by the return to front. */
+    private val backgroundSignal: kotlinx.coroutines.flow.StateFlow<Boolean> = com.clauderemote.session.AppBackground.background,
 ) {
     // Prompt detection for notifications — quiescence-based, reads rendered screen state.
     internal val promptDetector = InputPromptDetector().apply {
@@ -791,6 +796,34 @@ internal class NotificationService(
         } != null
     }
 
+    /**
+     * The backgrounded watcher's wait after its [n]-th probe in a row found no connection: 5 s, 10 s, 20 s, 40 s, then
+     * 60 s (it was 5 s for good: a phone offline overnight woke every 5 s per server). [awaitRouteBack] keeps the
+     * return prompt.
+     */
+    internal fun watcherNoRouteWaitMs(n: Int): Long = (watcherNoRouteBaseMs shl (n - 1).coerceIn(0, 4)).coerceAtMost(watcherNoRouteMaxMs)
+    internal var watcherNoRouteBaseMs = 5_000L
+    internal var watcherNoRouteMaxMs = 60_000L
+
+    /**
+     * Up to [maxMs], cut short the moment the link can be back: a tab of [serverId] turns ACTIVE (it reconnected), or
+     * the app comes to the front. Only CHANGES count — a tab that was already ACTIVE without giving the watcher a
+     * channel (no room) does not end the wait, so it never spins.
+     */
+    private suspend fun awaitRouteBack(serverId: String, maxMs: Long) {
+        fun activeOn(tabs: List<com.clauderemote.model.ClaudeSession>) =
+            tabs.filter { it.server.id == serverId && it.status == com.clauderemote.model.SessionStatus.ACTIVE }.map { it.id }.toSet()
+        val activeBefore = activeOn(tabManager.tabs.value)
+        val signalSaysBackground = backgroundSignal.value
+        kotlinx.coroutines.withTimeoutOrNull(maxMs) {
+            kotlinx.coroutines.flow.merge(
+                tabManager.tabs.map { activeOn(it) }.filter { (it - activeBefore).isNotEmpty() }.map { },
+                // the signal only when it says background now: unfed (false) it would end every wait at once
+                if (signalSaysBackground) backgroundSignal.filter { !it }.map { } else kotlinx.coroutines.flow.emptyFlow(),
+            ).first()
+        }
+    }
+
     private suspend fun runServerNotifyWatcher(w: ServerNotifyWatcher) = kotlinx.coroutines.coroutineScope {
         // Retry loop: the exec channel can die silently (mobile networks,
         // HyperOS battery management kill the socket without dropping the
@@ -798,6 +831,7 @@ internal class NotificationService(
         // hook-based detection was gone until a FULL transport reconnect —
         // background sessions then had no detection path at all.
         var attempt = 0
+        var noRoute = 0
         while (isActive && w.tmuxToSession.isNotEmpty()) {
             try {
                 // The long-lived tail is ONE stream: it goes through useWatcherChannel (a LONG permit
@@ -916,9 +950,10 @@ internal class NotificationService(
                     // No live connection right now (mid-reconnect). Keep probing
                     // — the shared watcher rides ANY session's connection, so it
                     // resumes as soon as the first tab on this server is back.
-                    kotlinx.coroutines.delay(5_000)
+                    if (isBackground()) awaitRouteBack(w.serverId, watcherNoRouteWaitMs(++noRoute)) else { noRoute = 0; kotlinx.coroutines.delay(5_000) }
                     continue
                 }
+                noRoute = 0
             } catch (e: Exception) {
                 FileLogger.error(TAG, "Notify watcher failed for server ${w.serverId}: ${e.message}", e)
             }

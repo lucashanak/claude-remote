@@ -1,6 +1,7 @@
 package com.clauderemote.session.service
 
 import com.clauderemote.connection.SshManager
+import com.clauderemote.session.awaitForeground
 import com.clauderemote.model.ClaudeSession
 import com.clauderemote.model.SessionActivity
 import com.clauderemote.model.SessionStatus
@@ -91,6 +92,8 @@ internal class SessionPersistenceService(
     private val onForgotten: (serverId: String, tmuxSessionName: String) -> Unit,
     /** Who a user close is recorded as in `closed.jsonl` (`app:<installId>`); a prune is recorded as `prune`. */
     private val closedBy: () -> String = { "app" },
+    /** [isBackground] as a flow: a backgrounded loop sleeps on it instead of waking every tick to skip it. */
+    private val backgroundSignal: kotlinx.coroutines.flow.StateFlow<Boolean> = com.clauderemote.session.AppBackground.background,
 ) : PersistenceClosures {
     // (serverId, tmux name) -> when THIS device closed it (forgetSession). Feeds
     // recentlyClosedLocally; bounded by pruning on every write.
@@ -1676,7 +1679,8 @@ fi
                 // Skip in background: this is 2 SSH execs every 15s per session
                 // (~104 radio wakeups/min at 13 sessions) and only matters for
                 // UUID/restore correctness, which onResume refreshes anyway.
-                if (isBackground()) { kotlinx.coroutines.delay(15_000); continue }
+                // Asleep until the app is back (then a tick at once), not a wake every 15 s to skip it.
+                if (isBackground()) { backgroundSignal.awaitForeground(15_000); continue }
                 // The kill switch with shells still packed on the transport: this tick's channels (one at a time) are
                 // counted against it, and a tick without room is skipped.
                 // X1: the tab's name NOW — a rename since the attach leaves a tombstone of the old name, under which this

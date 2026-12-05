@@ -3,6 +3,7 @@ package com.clauderemote.session.service
 import com.clauderemote.model.ServerHealth
 import com.clauderemote.model.SshServer
 import com.clauderemote.session.TabManager
+import com.clauderemote.session.awaitForeground
 import com.clauderemote.util.FileLogger
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -25,6 +26,9 @@ internal class ServerHealthService(
     private val tabManager: TabManager,
     private val isBackground: () -> Boolean,
 ) {
+    /** [isBackground] as a flow: a backgrounded loop sleeps on it instead of waking every tick to skip it (test seam). */
+    internal var backgroundSignal: kotlinx.coroutines.flow.StateFlow<Boolean> = com.clauderemote.session.AppBackground.background
+
     // Per-session SSH latency (ms)
     private val _latencies = kotlinx.coroutines.flow.MutableStateFlow<Map<String, Long>>(emptyMap())
     val latencies: kotlinx.coroutines.flow.StateFlow<Map<String, Long>> = _latencies
@@ -144,6 +148,10 @@ internal class ServerHealthService(
                             val ids = registry.sessionIdsOnServer(serverId).filter { registry.containsSsh(it) }
                             _latencies.update { it + ids.associateWith { avg } }
                         } catch (_: Exception) {}
+                    } else {
+                        // Asleep until the app is back, then a probe at once (not a wake every 15 s to skip it).
+                        backgroundSignal.awaitForeground(15_000)
+                        continue
                     }
                     kotlinx.coroutines.delay(15_000) // every 15s
                 }

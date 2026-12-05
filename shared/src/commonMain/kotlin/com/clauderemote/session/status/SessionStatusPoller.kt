@@ -1,6 +1,7 @@
 package com.clauderemote.session.status
 
 import com.clauderemote.connection.SshSessionHelper
+import com.clauderemote.session.awaitForeground
 import com.clauderemote.session.service.CommFlags
 import com.clauderemote.session.service.ExecUnavailable
 import com.clauderemote.session.service.ExecUnavailableReason
@@ -11,10 +12,10 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -112,7 +113,7 @@ class SessionStatusPoller(
             if (isBackground()) {
                 // Suspended until the app is back (no wakeup while the phone sleeps); while the signal is not fed
                 // (or lags the lambda) the old one-tick check, never a spin.
-                if (backgroundSignal.value) backgroundSignal.first { !it } else delay(POLL_INTERVAL_MS)
+                backgroundSignal.awaitForeground(POLL_INTERVAL_MS)
                 continue
             }
             attempt++
@@ -173,6 +174,8 @@ class SessionStatusPoller(
                 }
                 _status.value = current
             } catch (t: Throwable) {
+                // stop() during a tick (the skip delay above is inside this try) is no poll error: end quietly
+                kotlin.coroutines.coroutineContext.ensureActive()
                 FileLogger.log(TAG, "status poll error (attempt $attempt): ${t.message}")
             }
             delay(if (attempt == 0) POLL_INTERVAL_MS else (POLL_INTERVAL_MS * attempt).coerceAtMost(30_000L))

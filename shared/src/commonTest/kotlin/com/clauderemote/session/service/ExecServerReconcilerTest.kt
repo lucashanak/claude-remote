@@ -37,6 +37,9 @@ class ExecServerReconcilerTest {
     }
 
     private class Host(val tabs: Map<String, String>, var background: Boolean = false) {
+        /** The background signal as the app feeds it (false = not fed: the loop keeps its old cadence). */
+        val signal = kotlinx.coroutines.flow.MutableStateFlow(false)
+        var backgroundChecks = 0
         val forgotten = mutableListOf<String>()
         val adopted = mutableListOf<Triple<String, String, String>>()
         val uuids = HashMap<String, String?>()
@@ -65,11 +68,12 @@ class ExecServerReconcilerTest {
         tabUuidOf = { host.uuids[it] },
         adoptUuid = { sid, uuid, source -> host.onAdopt(); host.adopted += Triple(sid, uuid, source) },
         forget = { host.onForget(it); host.forgotten += it },
-        isBackground = { host.background },
+        isBackground = { host.backgroundChecks++; host.background },
         periodMs = periodMs,
         clock = clock,
         onRound = onRoundAt ?: { s, snap, _ -> onRound(s, snap) },
         roundClock = roundClock ?: clock,
+        backgroundSignal = host.signal,
     )
 
     private class TestScopeHelper(val scope: kotlinx.coroutines.CoroutineScope, val clock: () -> Long)
@@ -133,6 +137,27 @@ class ExecServerReconcilerTest {
         rec.unregister("a")
         advanceTimeBy(60_000)
         assertEquals(n, host.commands.size, "no round after the last tab of the server left")
+    }
+
+    // Battery: a backgrounded loop sleeps on the signal instead of waking every round to skip it; the skip stays a
+    // skip (no exec, nothing forgotten) and back in front the round runs at once, under the same forget rules.
+    @Test fun inTheBackgroundTheLoopSleepsOnTheSignalAndRunsTheRoundAtOnceWhenTheAppIsBack() = runTest {
+        val host = Host(mapOf("a" to "claude-server-a", "b" to "claude-server-b"), background = true)
+        host.signal.value = true
+        host.output = closedOutput
+        val rec = TestScopeHelper(backgroundScope) { currentTime }.reconciler(host)
+        rec.register("a"); rec.register("b")
+        advanceTimeBy(10 * 60_000L)
+        assertEquals(0, host.commands.size, "no round in the background")
+        assertEquals(emptyList(), host.forgotten, "and so nothing forgotten")
+        assertEquals(1, host.backgroundChecks, "one look, then asleep: not ${10 * 60 / 15} wakes")
+        host.background = false
+        host.signal.value = false
+        runCurrent()
+        assertEquals(1, host.commands.size, "back in front: the round at once, not a period later")
+        assertEquals(listOf("a"), host.forgotten, "the same forget rule as any round")
+        advanceTimeBy(15_001)
+        assertEquals(2, host.commands.size, "then the normal period")
     }
 
     @Test fun adoptsTheLiveUuidOfTheShallowestProcessWithASessionFileElseTheManifest() = runTest {

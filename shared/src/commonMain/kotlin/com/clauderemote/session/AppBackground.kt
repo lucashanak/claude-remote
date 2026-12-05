@@ -1,8 +1,10 @@
 package com.clauderemote.session
 
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
 
 /**
  * Whether the Android app is in the background (its activity paused), as a flow a timer can SUSPEND on instead of
@@ -18,4 +20,14 @@ object AppBackground {
     fun set(background: Boolean) {
         _background.value = background
     }
+}
+
+/**
+ * The background turn of a periodic loop that skips its work while the app is in the background: suspends until this
+ * signal turns false (the loop then runs its work at once, no wake in between). When the signal does not say background
+ * (not fed, or it lags the caller's own `isBackground` lambda) it is one [fallbackMs] delay, as the loop did before —
+ * never a spin.
+ */
+suspend fun StateFlow<Boolean>.awaitForeground(fallbackMs: Long) {
+    if (value) first { !it } else delay(fallbackMs)
 }

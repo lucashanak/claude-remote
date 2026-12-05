@@ -42,6 +42,23 @@ class SessionStatusPollerBackgroundTest {
         p.stop()
     }
 
+    @Test fun aStopDuringASkippedTickIsNoPollError() = runTest {
+        val saved = com.clauderemote.util.FileLogger.platformLog
+        val lines = java.util.concurrent.CopyOnWriteArrayList<String>()
+        com.clauderemote.util.FileLogger.platformLog = { _, tag, message, _ -> lines += "$tag: $message" }
+        try {
+            // exec routing on, no transport: the tick is skipped and waits its 5 s inside the poll's try
+            val p = SessionStatusPoller(server, "/work", { null }, backgroundScope, liveSession = { null }, viaExec = { true })
+            p.start()
+            advanceTimeBy(1_000)
+            p.stop()
+            runCurrent()
+            assertTrue(lines.none { "status poll error" in it }, "${lines.filter { "error" in it }}")
+        } finally {
+            com.clauderemote.util.FileLogger.platformLog = saved
+        }
+    }
+
     @Test fun withoutTheSignalTheBackgroundCheckKeepsItsOldCadence() = runTest {
         val checks = AtomicInteger()
         val polls = AtomicInteger()
