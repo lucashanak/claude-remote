@@ -523,6 +523,13 @@ object WearSync {
         }.also { urgency.note(rows, urgencyNow()) }
     }
 
+    // Only what the watch reads (WatchPayloadProjection); the real rows stay with the urgency edges and summaries.
+    private fun projectForWatch(s: WearSessionInfo) = s.copy(
+        status = com.clauderemote.session.wear.WatchPayloadProjection.status(s.status),
+        activity = com.clauderemote.session.wear.WatchPayloadProjection.activity(s.activity),
+        prompt = com.clauderemote.session.wear.WatchPayloadProjection.prompt(s.activity, s.prompt),
+    )
+
     private suspend fun writeSnapshot(
         ctx: Context,
         prefs: android.content.SharedPreferences,
@@ -566,7 +573,7 @@ object WearSync {
             )
         }
         val payload = json.encodeToString<WearSessionsPayload>(
-            WearSessionsPayload(sessions, sonioxKey, sonioxVoice, ttsSpeedPct, dictationSilenceMs, completionAlerts, jarvis),
+            WearSessionsPayload(sessions.map(::projectForWatch), sonioxKey, sonioxVoice, ttsSpeedPct, dictationSilenceMs, completionAlerts, jarvis),
         )
         // NOTE: the mutex orders the putDataItem ENQUEUE, not the delivery —
         // the Task is not awaited. Play Services processes a client's calls in
