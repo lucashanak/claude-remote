@@ -163,10 +163,12 @@ class AppSettings(private val prefs: KeyValueStore) {
     /**
      * Power saving: steady cursors (prompt field and terminal) and no decorative pulsing. Every frame on Linux is a
      * full-window redraw through XWayland, so a blinking caret alone kept an idle window drawing twice a second.
-     * On by default on desktop, off on the phone (where animations are cheap and the screen sleeps anyway).
+     * On by default everywhere (the phone too: an infinite Compose animation draws at full display refresh and
+     * drains the battery). A user who set the switch explicitly keeps that value; only a never-touched switch
+     * follows the default. Status dots stay visible, just steady instead of pulsing.
      */
     var powerSaving: Boolean
-        get() = prefs.getBoolean("power_saving", !isAndroid)
+        get() = prefs.getBoolean("power_saving", true)
         set(value) = prefs.putBoolean("power_saving", value)
 
     /**

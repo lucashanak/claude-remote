@@ -99,14 +99,15 @@ internal fun VelinScreen(
 
     // Ages, the crash grace and the transcript's last message are read on this tick: none of them
     // is a flow, and a few seconds of lag in "12 min" costs nothing.
-    // Every 5 s while the window has focus, every 60 s while it does not (still visible on another screen, it keeps
+    // Every 5 s while the window has focus (30 s in power saving: ages read in minutes), every 60 s while it does not (still visible on another screen, it keeps
     // ages and crash marks moving, but each tick is a whole-window redraw).
     var now by remember { mutableStateOf(System.currentTimeMillis()) }
     val windowFocused = androidx.compose.ui.platform.LocalWindowInfo.current.isWindowFocused
-    LaunchedEffect(windowFocused) {
+    val powerSaving = PowerSaving.enabled
+    LaunchedEffect(windowFocused, powerSaving) {
         if (windowFocused) now = System.currentTimeMillis()
         while (true) {
-            delay(if (windowFocused) 5_000 else 60_000)
+            delay(if (!windowFocused) 60_000 else if (powerSaving) 30_000 else 5_000)
             now = System.currentTimeMillis()
         }
     }

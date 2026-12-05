@@ -183,8 +183,8 @@ internal fun activityDotColor(
 
 /**
  * Live, self-ticking label for an in-progress reconnect (or null when idle).
- * Re-derives once a second so the "Retrying in Ns" countdown advances without
- * a manual timer at each call site. [compact] yields a short "↻ Ns"/"↻" form
+ * Re-derives once a second while the "Retrying in Ns" countdown runs (no ticking when
+ * there is no countdown), without a manual timer at each call site. [compact] yields a short "↻ Ns"/"↻" form
  * for tight grid-pane pills; the full form is used on the disconnected banner.
  */
 @Composable
@@ -198,17 +198,29 @@ internal fun rememberReconnectLabel(
         info, compact,
     ) {
         while (true) {
-            value = reconnectLabelOf(info, compact)
+            val (label, keepTicking) = nextLabelStep(info, compact, System.currentTimeMillis())
+            value = label
+            if (!keepTicking) break
             kotlinx.coroutines.delay(1000)
         }
     }.value
 }
 
-private fun reconnectLabelOf(info: com.clauderemote.session.ReconnectInfo, compact: Boolean): String {
+/**
+ * One tick of the label loop: the label for [now] and whether another tick can change it (a retry countdown with
+ * seconds left). The clock is read once by the caller, so the label written and the stop decision agree: the tick
+ * at or after the deadline writes "Retrying…" and stops.
+ */
+internal fun nextLabelStep(info: com.clauderemote.session.ReconnectInfo, compact: Boolean, now: Long): Pair<String, Boolean> {
+    val next = info.nextRetryAtMillis
+    return reconnectLabelOf(info, compact, now) to (next != null && next - now > 0)
+}
+
+private fun reconnectLabelOf(info: com.clauderemote.session.ReconnectInfo, compact: Boolean, now: Long = System.currentTimeMillis()): String {
     val next = info.nextRetryAtMillis
     return when {
         next != null -> {
-            val secs = ((next - System.currentTimeMillis() + 999) / 1000).coerceAtLeast(0)
+            val secs = ((next - now + 999) / 1000).coerceAtLeast(0)
             when {
                 secs <= 0L -> if (compact) "↻" else "Retrying…"
                 compact -> "↻ ${secs}s"

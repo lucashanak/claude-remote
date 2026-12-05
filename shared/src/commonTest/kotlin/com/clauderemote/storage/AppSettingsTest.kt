@@ -33,13 +33,20 @@ class AppSettingsTest {
 
     // --- defaults on an empty store ---
 
-    /** Power saving is on by default off Android (tests run on a plain JVM) and the switch persists. */
+    /** Power saving is on by default on every platform and the switch persists. */
     @Test
-    fun powerSaving_defaultsOnOffAndroid_andPersists() {
+    fun powerSaving_defaultsOn_andPersists() {
         val (s, store) = settings()
         assertEquals(true, s.powerSaving)
         s.powerSaving = false
         assertEquals(false, AppSettings(store).powerSaving)
+    }
+
+    /** An explicit "off" stored before the default changed (the old phone default was never stored) is kept. */
+    @Test
+    fun powerSaving_explicitStoredValueWins() {
+        val (s, _) = settings("power_saving" to "false")
+        assertEquals(false, s.powerSaving)
     }
 
     /** The terminal's frame cap is 30 by default, persists, and stays within 10..60 whatever is stored or set. */
