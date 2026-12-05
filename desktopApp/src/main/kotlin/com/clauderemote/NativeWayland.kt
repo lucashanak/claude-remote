@@ -152,6 +152,12 @@ internal fun NativeWaylandWindow(
                     throw t
                 }
                 contentPane.add(panel, java.awt.BorderLayout.CENTER)
+                val layers = com.clauderemote.ui.components.ComposeLayerProbe(panel)
+                javax.swing.RepaintManager.setCurrentManager(
+                    com.clauderemote.ui.components.ComposeOnTopRepaintManager(panel) {
+                        com.clauderemote.ui.TerminalOverlays.open > 0 || layers.anyOpen()
+                    },
+                )
                 panel.setContent { currentContent.value(frame) }
                 val w = state.size.width.value.takeIf { it.isFinite() }?.toInt() ?: 1000
                 val h = state.size.height.value.takeIf { it.isFinite() }?.toInt() ?: 700

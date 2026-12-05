@@ -83,6 +83,8 @@ internal fun JumpToLatestPill(
     modifier: Modifier = Modifier,
 ) {
     if (!visible) return
+    // Drawn over the terminal, and shown exactly while output arrives (see TerminalOverlays).
+    TerminalOverlays.Covering()
     val c = CRTheme.colors
     Pill(
         text = "Jump to latest ↓",

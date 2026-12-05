@@ -187,6 +187,8 @@ fun CommandPaletteDialog(
         }
     }
 
+    // An in-window overlay, over the desktop terminal (see TerminalOverlays).
+    TerminalOverlays.Covering()
     Box(
         modifier = Modifier
             .fillMaxSize()

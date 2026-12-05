@@ -179,6 +179,8 @@ fun SessionDrawer(
             enter = fadeIn(tween(200)),
             exit = fadeOut(tween(200)),
         ) {
+            // Open or still fading out: over the desktop terminal (see TerminalOverlays).
+            TerminalOverlays.Covering()
             Box(
                 Modifier
                     .fillMaxSize()
@@ -197,6 +199,8 @@ fun SessionDrawer(
             enter = slideInHorizontally(tween(250)) { -it } + fadeIn(tween(200)),
             exit  = slideOutHorizontally(tween(250)) { -it } + fadeOut(tween(200)),
         ) {
+            // The panel's exit outlasts the backdrop's: it counts for itself.
+            TerminalOverlays.Covering()
             BoxWithConstraints {
                 val drawerWidth: Dp = (maxWidth * 0.86f).coerceAtMost(320.dp)
 

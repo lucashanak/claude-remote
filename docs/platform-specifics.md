@@ -317,6 +317,12 @@ the app itself while the terminal drew. Three things keep that down:
   dialogs are layers on that canvas blended above the Swing terminal (`compose.interop.blending=true`; not
   `compose.layers.type=COMPONENT`, which fails on the first popup next to a `SwingPanel` in Compose 1.7.3), and
   `FloatingDialog`/`FloatingSheet`/`FloatingSnackbar` draw in the window (`DesktopWindowing.inWindowSurfaces`).
+  Swing paints a terminal repaint on the terminal alone (the `ComposePanel` reports optimized drawing), so while a
+  Compose layer is open (`ComposeLayerProbe`, reflection into Compose 1.7.3) or an in-tree overlay counts itself in
+  `TerminalOverlays` (session drawer, command palette, "Jump to latest"), `ComposeOnTopRepaintManager` paints those
+  repaints from the `ComposePanel` instead, Compose last. Without it menus flashed for one frame while output flowed
+  (v1.0.588–591). Only then: each such paint renders the whole Compose scene (16 % → 27 % of a core while scrolling).
+  A new overlay drawn over the terminal in the layout (not a `Dialog`/`Popup`) must call `TerminalOverlays.Covering()`.
   A start in this mode is confirmed only by its first counted frame (`FrameStats.onFirstFrame`); one that never drew
   (or whose frames could not be counted) leaves `~/.claude-remote/wayland-start.pending`, and the next start of the
   same version stays on X11. Known limits of this mode: xdg-shell reports no "minimized", so the terminal's repaint
