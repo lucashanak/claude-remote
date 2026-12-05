@@ -434,7 +434,8 @@ suspend fun launchSession(
     taken out of the registry, then the shell is closed on IO; its activity is left alone (the hooks keep driving it;
     a DISCONNECTED activity would make the watch skip the next transition). Only an ACTIVE tab over a live shell is
     let go: a launch or connect still building its shell, and a tab that is reconnecting, are left alone, and
-    `endReconnect` lets the shell of a reconnect that ends in a server whose grace is over go too;
+    `endReconnect` lets the shell of a reconnect that ends in a server whose grace is over go too, and parks a tab whose
+    reconnect ended over no live shell;
   - a dead shell is not rebuilt: the loss reports, `autoReconnect` (at its start and before each attempt),
     `reconnectSession`, the network sweep and the retry loop all ask `holdInBackground` first, which parks the tab
     (DISCONNECTED; ERROR stays ERROR) and logs `Background park: <id> is not reconnected in the background (<why>)`
@@ -453,7 +454,8 @@ suspend fun launchSession(
   `setAppHidden(false)` (`onStart`) cancels the timers, ends every park and re-attaches the parked tabs itself — not
   through the onResume sweep, which skips while another sweep runs (the sweep leaves them to this while it runs): the
   reconnect wave opens first (the leases wait for the exec transport, shell cap 8), the tab on screen goes first, the
-  others after it, each through `reconnectSession`'s single-flight. Until such a tab is ACTIVE again a reply still goes
+  others once it is back or after 3 s (`REATTACH_HEAD_START_MS`), each through `reconnectSession`'s single-flight. Until
+  such a tab is ACTIVE again (at most until the re-attach job ends, or the app is hidden again) a reply still goes
   over exec, and its re-attach keeps the activity the hooks set meanwhile (IDLE only if it was DISCONNECTED or
   unknown). What stays up while hidden is the exec transport (hook watcher, streamd, replies) with its own background
   pace. A non-parkable tab keeps everything above as it was.

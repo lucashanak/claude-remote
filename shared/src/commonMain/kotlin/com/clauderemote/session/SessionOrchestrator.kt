@@ -629,6 +629,7 @@ class SessionOrchestrator(
         synchronized(bgParkLock) {
             if (bgHidden == hidden) return
             bgHidden = hidden
+            if (hidden) bgReturning.clear()   // a re-attach still running ends as an ordinary reconnect
         }
         if (hidden) scheduleBackgroundPark() else endBackgroundPark()
     }
@@ -704,8 +705,17 @@ class SessionOrchestrator(
         openReconnectWave()
         val first = tabManager.activeTabId.value?.takeIf { it in parked }
         bgReturnJob = reconnectScope.launch {
-            if (first != null) reattachReturning(first)
-            parked.filter { it != first }.map { async { reattachReturning(it) } }.forEach { it.join() }
+            try {
+                // the tab on screen gets a head start, not the others' whole wait: on a half-up network its reconnect
+                // can take tens of seconds
+                val firstJob = first?.let { launch { reattachReturning(it) } }
+                if (firstJob != null) kotlinx.coroutines.withTimeoutOrNull(REATTACH_HEAD_START_MS) { firstJob.join() }
+                parked.filter { it != first }.map { async { reattachReturning(it) } }.forEach { it.join() }
+                firstJob?.join()
+            } finally {
+                // whatever the outcome: a tab whose re-attach failed is an ordinary dead tab (no exec route of its own)
+                bgReturning.removeAll(parked.toSet())
+            }
         }
     }
 
@@ -791,8 +801,10 @@ class SessionOrchestrator(
             if (bgHidden && tab.server.id in bgParkDue) reconnectScope.launch { parkShellsOf(tab.server.id) }
             return
         }
-        val (session, emit) = lost ?: return
+        // while hidden, a shell that died during the reconnect was parked by its loss report without a record here:
+        // never ACTIVE over it
         if (holdInBackground(sessionId, "lost during its reconnect")) return
+        val (session, emit) = lost ?: return
         FileLogger.log(TAG, "Connection of $sessionId was lost during its reconnect — reconnecting again")
         tabManager.updateTabStatus(sessionId, SessionStatus.DISCONNECTED)
         statusService.updateActivity(sessionId, SessionActivity.DISCONNECTED)
@@ -4160,6 +4172,8 @@ class SessionOrchestrator(
 
     private suspend fun disconnectSessionNow(sessionId: String) {
         reconnectRetryJobs.remove(sessionId)?.cancel()
+        bgParked.remove(sessionId)
+        bgReturning.remove(sessionId)
         _reconnectStatus.update { it - sessionId }
         gitStatusService.stopPolling(sessionId)
         persistence.stopIdRefresh(sessionId)
@@ -4891,6 +4905,8 @@ class SessionOrchestrator(
         internal const val JARVIS_SWITCH_POLL_MS = 30_000L
         /** The same in the background: well inside the request's 10 min, so a switch is still taken while the app sleeps. */
         internal const val JARVIS_SWITCH_POLL_BG_MS = 4L * 60 * 1000
+        /** The tab on screen re-attaches first after the return; the others start once it is back or after this. */
+        internal const val REATTACH_HEAD_START_MS = 3_000L
         /** Foreground re-read of `client-flags.json` per server. */
         internal const val FLAGS_REFRESH_MS = 10L * 60 * 1000
         /** How long a connect waits for the first bootstrap of its server before it goes on (the order hooks -> tmux is kept when it is quick). */
