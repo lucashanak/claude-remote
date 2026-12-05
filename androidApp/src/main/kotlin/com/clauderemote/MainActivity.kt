@@ -373,7 +373,11 @@ class MainActivity : FragmentActivity() {
 
         sessionOrchestrator.onSessionDisconnect = { sessionId ->
             FileLogger.log("MainActivity", "Session disconnected: $sessionId")
-            if (tabManager.tabs.value.none { it.status == com.clauderemote.model.SessionStatus.ACTIVE }) {
+            // A tab parked in the background (no shell, DISCONNECTED) still needs the process: its notifications
+            // and replies ride the exec transport.
+            if (tabManager.tabs.value.none { it.status == com.clauderemote.model.SessionStatus.ACTIVE } &&
+                !sessionOrchestrator.hasParkedTabs()
+            ) {
                 KeepAliveService.stop(this)
             }
         }
@@ -794,8 +798,19 @@ class MainActivity : FragmentActivity() {
         sessionOrchestrator.setBackgroundMode(true)
     }
 
+    override fun onStart() {
+        super.onStart()
+        // On screen again: the tab shells let go in the background re-attach, the visible tab first.
+        if (::sessionOrchestrator.isInitialized) sessionOrchestrator.setAppHidden(false)
+    }
+
     override fun onStop() {
         super.onStop()
+        // Off screen: after a grace the tab shells of servers with live hooks go (battery); not on onPause, which a
+        // split screen or a dialog over the still visible app also fires.
+        if (!isChangingConfigurations && ::sessionOrchestrator.isInitialized) {
+            sessionOrchestrator.setAppHidden(true)
+        }
         // Leaving the app runs the pending tab closes now (Jarvis R7 = 7b): the user who left can no longer press
         // "Vrátit", and a timer in a backgrounded process may never fire. Not on a configuration change — the
         // user is still here, and the recreated activity's new orchestrator restores the tab from storage anyway.

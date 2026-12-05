@@ -106,4 +106,52 @@ class TunnelKeepAliveTest {
         r.runTo(49_000)
         assertTrue(r.dead.isEmpty(), "three intervals from the answer, not from the first keepalive: ${r.dead}")
     }
+
+    // ---- the cadence (battery, 2026-12-05): no 250 ms check for the tunnel's whole life ----------------------------
+
+    @Test fun theNextCheckIsDueOneIntervalAfterTheLaterOfTheLastByteAndTheLastKeepalive() {
+        val r = Rig(intervalMs = 60_000)
+        assertEquals(60_000, r.ka.nextDelayMs(r.now), "armed and idle: the first keepalive is an interval away")
+        r.runTo(30_000); r.answer()
+        assertEquals(60_000, r.ka.nextDelayMs(r.now), "a byte moves it")
+        assertEquals(50_000, r.ka.nextDelayMs(r.now + 10_000_000_000), "10 s later: 50 s to go")
+        r.runTo(90_000)
+        assertEquals(1, r.sent(), "the keepalive went out at +90 s")
+        assertEquals(60_000, r.ka.nextDelayMs(r.now), "the next one (or the count) is an interval after it")
+        assertEquals(250, r.ka.nextDelayMs(r.now + 61_000_000_000), "overdue (a frozen process): at once, never busy")
+        r.session.setServerAliveInterval(10_000)
+        assertEquals(10_000, r.ka.nextDelayMs(r.now), "never longer than the interval of the moment")
+    }
+
+    @Test fun beforeTheArmTheHandshakeLimitIsCheckedEvery250Ms() {
+        val input = KeepAliveInput(PipedInputStream(PipedOutputStream()))
+        val ka = TunnelKeepAlive(input, 10_000) {}
+        assertEquals(250, ka.nextDelayMs())
+    }
+
+    @Test fun anArmedIdleTunnelWakesOncePerIntervalAndAShorterIntervalIsSeenAtOnce() {
+        val input = KeepAliveInput(PipedInputStream(PipedOutputStream()))
+        val dead = java.util.concurrent.CopyOnWriteArrayList<String>()
+        val ka = TunnelKeepAlive(input, 10_000) { dead += it }
+        val session = com.jcraft.jsch.JSch().getSession("u", "127.0.0.1", 1).apply {
+            setServerAliveInterval(3_000); setServerAliveCountMax(2)
+        }
+        ka.start()
+        try {
+            Thread.sleep(400)                                   // the first (handshake) tick ran
+            ka.arm(session)
+            val armedTicks = ka.ticks.get()
+            Thread.sleep(1_500)
+            assertTrue(ka.ticks.get() - armedTicks <= 1, "armed with a 3 s interval: no 250 ms ticking (${ka.ticks.get() - armedTicks} ticks in 1.5 s)")
+            assertEquals(0, ka.sentSinceByte)
+            session.setServerAliveInterval(500)                 // onResume: the interval shortens
+            TunnelKeepAlive.rescheduleAll()
+            val until = System.currentTimeMillis() + 1_000
+            while (ka.sentSinceByte == 0 && System.currentTimeMillis() < until) Thread.sleep(10)
+            assertEquals(1, ka.sentSinceByte, "the tunnel, idle for 1.5 s, sent its keepalive right after the switch")
+            assertTrue(dead.isEmpty(), "$dead")
+        } finally {
+            ka.stop()
+        }
+    }
 }

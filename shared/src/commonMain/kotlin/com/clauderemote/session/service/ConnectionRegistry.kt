@@ -96,6 +96,8 @@ internal class ConnectionRegistry(
         connections.values.forEach { it.setKeepAliveInterval(keepAlive) }
         transportPools.values.forEach { it.setKeepAlive(keepAlive) }
         (execSessions as? ExecTransportManager)?.setKeepAlive(keepAlive)
+        // the Cloudflare tunnels' keepalive sleeps until its next due moment: let it see the new interval now
+        com.clauderemote.connection.TunnelKeepAlive.rescheduleAll()
     }
 
     // --- Mosh transports ---

@@ -1,0 +1,543 @@
+package com.clauderemote.session
+
+import com.clauderemote.connection.SshManager
+import com.clauderemote.connection.SshSessionHelper
+import com.clauderemote.model.ClaudeMode
+import com.clauderemote.model.ClaudeModel
+import com.clauderemote.model.ClaudeSession
+import com.clauderemote.model.ConnectionType
+import com.clauderemote.model.SessionActivity
+import com.clauderemote.model.SessionStatus
+import com.clauderemote.model.SshServer
+import com.clauderemote.session.service.CommFlags
+import com.clauderemote.session.service.ExecKind
+import com.clauderemote.session.service.ExecResult
+import com.clauderemote.session.service.ExecTransportManager
+import com.clauderemote.session.service.HookCommands
+import com.clauderemote.session.service.HookInstallControl
+import com.clauderemote.session.service.LinkState
+import com.clauderemote.session.service.Pace
+import com.clauderemote.session.service.RemoteExec
+import com.clauderemote.session.service.TerminalIOService
+import com.clauderemote.storage.FakeKeyValueStore
+import com.clauderemote.storage.ServerStorage
+import com.clauderemote.storage.SessionStorage
+import com.clauderemote.util.FileLogger
+import com.jcraft.jsch.FakeSession
+import com.jcraft.jsch.Session
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
+import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
+import kotlin.test.AfterTest
+import kotlin.test.BeforeTest
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertNotNull
+import kotlin.test.assertNull
+import kotlin.test.assertTrue
+
+/**
+ * Background park (battery, `.omc/research/android-bg-reconnect.md`): on 2026-12-04 the phone re-attached all 51 tabs
+ * after each of 13 network changes in the background and streamed 0.15-0.9 MB/min of terminal output nobody saw. In
+ * the background (the activity stopped: [SessionOrchestrator.setAppHidden]) a parkable tab's shell goes after the grace,
+ * a dead one is not rebuilt, and the return re-attaches them, the tab on screen first; a server whose notifications
+ * still need the screen keeps today's behaviour.
+ *
+ * Same rig as [ReconnectLivenessTest]: shells from [SessionOrchestrator.reconnectShellSeam], the plain connect of
+ * [SessionOrchestrator.reconnectSession] recorded by [SessionOrchestrator.connectSeam].
+ */
+class BackgroundParkTest {
+    @get:org.junit.Rule val timeout: org.junit.rules.Timeout = org.junit.rules.Timeout.seconds(60)
+
+    private val savedLog = FileLogger.platformLog
+    private val logLines = CopyOnWriteArrayList<String>()
+    private val tabs = TabManager()
+    private val storage = ServerStorage(FakeKeyValueStore())
+    private val sessions = SessionStorage(FakeKeyValueStore())
+    private val server = SshServer(id = "srv-1", name = "box", host = "127.0.0.1", port = 1, username = "u", password = "p")
+    private val server2 = SshServer(id = "srv-2", name = "mac", host = "127.0.0.2", port = 1, username = "u", password = "p")
+    private var orchestrator: SessionOrchestrator? = null
+
+    @BeforeTest fun setUp() {
+        CommFlags.resetForTest()
+        FileLogger.platformLog = { _, tag, message, _ -> logLines += "$tag: $message" }
+    }
+
+    @AfterTest fun tearDown() {
+        orchestrator?.shutdownForTest()
+        FileLogger.platformLog = savedLog
+        SshSessionHelper.execChannelsProvider = null
+        SshSessionHelper.liveSessionProvider = null
+        SshSessionHelper.fallbackRunner = null
+        CommFlags.resetForTest()
+    }
+
+    private object QuietExec : RemoteExec {
+        override suspend fun run(serverId: String, cmd: String, stdin: ByteArray?, totalMs: Long, kind: ExecKind, paceStdin: Pace) =
+            ExecResult("", 0)
+    }
+
+    /** An exec transport that reads Up (the only thing [ConnectionRegistry.execUp] looks at). */
+    private class UpManager(private val up: Session) : ExecTransportManager {
+        override fun ensure(serverId: String) {}
+        override fun session(serverId: String): Session? = up
+        override suspend fun await(serverId: String, ms: Long): Session? = up
+        override fun state(serverId: String): StateFlow<LinkState> = MutableStateFlow(LinkState.Up("test"))
+        override fun close(serverId: String) {}
+        override fun onNetworkLost() {}
+        override fun onNetworkAvailable() {}
+        override fun generation(serverId: String): Long = 1
+        override fun setKeepAlive(ms: Int) {}
+    }
+
+    private val shells = CopyOnWriteArrayList<SshManager>()
+    private val shellCalls = AtomicInteger()
+    private val connects = CopyOnWriteArrayList<String>()
+    private var hooks: HookInstallControl.Status? = HookInstallControl.Status(state = HookCommands.V2State.INSTALLED)
+    /** srv-2: no live hooks unless a test says otherwise. */
+    private var hooks2: HookInstallControl.Status? = HookInstallControl.Status(state = HookCommands.V2State.ABSENT)
+    /** Runs before [SessionOrchestrator.autoReconnect] gets its shell: may throw (a failed attempt) or block. */
+    @Volatile private var beforeShell: (ClaudeSession) -> Unit = {}
+    /** Runs in the plain connect of [SessionOrchestrator.reconnectSession]: may throw or block. */
+    @Volatile private var beforeConnect: (String) -> Unit = {}
+    private val eligibility = MutableStateFlow(0)
+
+    private fun orchestrator(graceMs: Long = 300): SessionOrchestrator {
+        storage.addServer(server)
+        storage.addServer(server2)
+        val o = SessionOrchestrator(storage, tabs, sessions).also { orchestrator = it }
+        o.connectionRegistry.remoteExec = QuietExec
+        o.reconnectShellSeam = { s ->
+            shellCalls.incrementAndGet()
+            beforeShell(s)
+            BudgetFixture.connectedManager(storage, FakeSession()).also { shells += it }
+        }
+        o.connectSeam = { _, s, _, _ -> connects += s.id; beforeConnect(s.id); true }
+        o.tmuxCommandSeam = { _, _, _ -> true }
+        o.hookStatusOf = { if (it == server2.id) hooks2 else hooks }
+        o.bgParkGraceMsOf = { graceMs }
+        o.bgEligibilityChanges = { eligibility }
+        terminalIO(o).resize("view", 96, 50)   // the view size is known: no cold-start wait in the sweep
+        return o
+    }
+
+    private fun tab(id: String, status: SessionStatus, srv: SshServer = server) = ClaudeSession(
+        id = id, server = srv, folder = "/work", mode = ClaudeMode.NORMAL, model = ClaudeModel.DEFAULT,
+        tmuxSessionName = "claude-box-$id", connectionType = ConnectionType.SSH, status = status,
+        claudeSessionId = "0f6c2a4e-1b2c-4d5e-8f90-123456789abc",
+    ).also { tabs.addTab(it); tabs.updateTabStatus(it.id, status) }
+
+    /** An ACTIVE tab with a live shell, as after a connect. */
+    private fun attached(o: SessionOrchestrator, id: String, srv: SshServer = server): ClaudeSession =
+        tab(id, SessionStatus.ACTIVE, srv).also { o.connectionRegistry.putSsh(id, BudgetFixture.connectedManager(storage, FakeSession())) }
+
+    private fun terminalIO(o: SessionOrchestrator): TerminalIOService {
+        val f = o.javaClass.getDeclaredField("terminalIO").also { it.isAccessible = true }
+        return f.get(o) as TerminalIOService
+    }
+
+    @Suppress("UNCHECKED_CAST")
+    private fun reconnecting(o: SessionOrchestrator): MutableSet<String> {
+        val f = o.javaClass.getDeclaredField("reconnectingSessionIds").also { it.isAccessible = true }
+        return f.get(o) as MutableSet<String>
+    }
+
+    private fun status(id: String) = tabs.getTab(id)!!.status
+
+    private fun eventually(what: String, ms: Long = 10_000, cond: () -> Boolean) {
+        val end = System.currentTimeMillis() + ms
+        while (System.currentTimeMillis() < end) { if (cond()) return; Thread.sleep(20) }
+        assertTrue(cond(), "timed out waiting for $what; log: ${logLines.takeLast(25)}")
+    }
+
+    // ---- the policy -------------------------------------------------------------------------------------------------
+
+    @Test fun onlyAPlainSshTabOfAServerWithLiveHooksIsParkable() {
+        val on = CommFlags.resolve(CommFlags.Raw())
+        val installed = HookInstallControl.Status(state = HookCommands.V2State.INSTALLED)
+        assertTrue(BackgroundPark.parkable(ConnectionType.SSH, false, on, installed))
+        assertFalse(BackgroundPark.parkable(ConnectionType.MOSH, false, on, installed), "mosh keeps its own resume")
+        assertFalse(BackgroundPark.parkable(ConnectionType.SSH, true, on, installed), "an ET tab keeps its own resume")
+        assertFalse(BackgroundPark.parkable(ConnectionType.SSH, false, on, null), "no bootstrap answer yet")
+        for (s in HookCommands.V2State.values().filter { it != HookCommands.V2State.INSTALLED }) {
+            assertFalse(BackgroundPark.parkable(ConnectionType.SSH, false, on, HookInstallControl.Status(state = s)), "hooks $s")
+        }
+        assertFalse(BackgroundPark.parkable(ConnectionType.SSH, false, on, installed.copy(offSwitch = true)), "hookev.off")
+        assertFalse(BackgroundPark.parkable(ConnectionType.SSH, false, CommFlags.resolve(CommFlags.Raw(hooks = false)), installed), "comm_hooks off")
+        assertFalse(BackgroundPark.parkable(ConnectionType.SSH, false, CommFlags.resolve(CommFlags.Raw(exec = false)), installed), "comm_exec off")
+        assertEquals(120_000L, BackgroundPark.graceMs(on), "comm_bg_park_grace_s defaults to 120 s")
+        assertEquals(600_000L, BackgroundPark.graceMs(CommFlags.resolve(CommFlags.Raw(bgParkGraceS = 600))))
+    }
+
+    // ---- live shells after the grace -------------------------------------------------------------------------------
+
+    @Test fun aLiveShellGoesAfterTheGraceWhileHiddenAndItsActivityStays() {
+        val o = orchestrator(graceMs = 400)
+        attached(o, "t1")
+        o.statusService.updateActivity("t1", SessionActivity.WORKING)
+        val shell = o.connectionRegistry.ssh("t1")!!
+        o.setAppHidden(true)
+        Thread.sleep(150)
+        assertNotNull(o.connectionRegistry.ssh("t1"), "still attached within the grace")
+        assertEquals(SessionStatus.ACTIVE, status("t1"))
+        eventually("the shell is let go") { o.connectionRegistry.ssh("t1") == null }
+        assertEquals(SessionStatus.DISCONNECTED, status("t1"), "no input goes to a let-go shell")
+        assertFalse(shell.isConnected, "the shell was closed")
+        assertTrue("t1" in o.bgParkedForTest)
+        assertEquals(SessionActivity.WORKING, o.statusService.currentActivity("t1"), "the hooks keep driving the activity")
+        assertTrue(logLines.any { "Background park: letting 1 tab shell(s) of srv-1 go" in it }, "$logLines")
+        Thread.sleep(300)
+        assertTrue(connects.isEmpty() && shells.isEmpty(), "nothing reconnects it in the background")
+    }
+
+    @Test fun pausedButStillOnScreenKeepsTheShells() {
+        val o = orchestrator(graceMs = 100)
+        attached(o, "t1")
+        o.setBackgroundMode(true)   // onPause alone: split screen, a dialog over the app
+        Thread.sleep(500)
+        assertTrue(o.connectionRegistry.ssh("t1")?.isConnected == true, "the visible app keeps its shell")
+        assertEquals(SessionStatus.ACTIVE, status("t1"))
+        assertTrue(o.bgParkedForTest.isEmpty())
+    }
+
+    @Test fun theReturnWithinTheGraceKeepsTheShell() {
+        val o = orchestrator(graceMs = 300)
+        attached(o, "t1")
+        o.setAppHidden(true)
+        Thread.sleep(100)
+        o.setAppHidden(false)
+        Thread.sleep(600)
+        assertTrue(o.connectionRegistry.ssh("t1")?.isConnected == true, "a short trip away does not cost the shell")
+        assertEquals(SessionStatus.ACTIVE, status("t1"))
+        assertTrue(o.bgParkedForTest.isEmpty())
+    }
+
+    @Test fun theReturnReattachesTheParkedTabs() {
+        val o = orchestrator(graceMs = 100)
+        attached(o, "t1")
+        attached(o, "t2")
+        o.setAppHidden(true)
+        eventually("both shells are let go") { o.bgParkedForTest.size == 2 }
+        o.setAppHidden(false)   // no sweep: the return itself re-attaches them
+        eventually("both tabs re-attach") { status("t1") == SessionStatus.ACTIVE && status("t2") == SessionStatus.ACTIVE }
+        assertEquals(setOf("t1", "t2"), connects.toSet())
+        assertTrue(o.bgParkedForTest.isEmpty(), "nothing is parked in the foreground")
+        assertTrue(logLines.any { "back in the foreground, 2 parked tab(s) re-attach" in it }, "$logLines")
+    }
+
+    /** Adversarial review #1: a sweep still running when the user came back made the onResume sweep skip: the parked tab stayed dead. */
+    @Test fun aParkedTabReattachesWhenTheResumeSweepIsSkipped() {
+        val gate = CountDownLatch(1)
+        val o = orchestrator(graceMs = 200)
+        beforeConnect = { id -> if (id == "slow") gate.await(30, TimeUnit.SECONDS) }
+        try {
+            tab("slow", SessionStatus.DISCONNECTED)
+            attached(o, "t2")
+            o.reconnectDeadTabs("onAvailable")                 // a foreground sweep; "slow" hangs in its connect (CF half-up)
+            eventually("slow connecting") { "slow" in connects }
+            o.setAppHidden(true)
+            eventually("t2 parked") { "t2" in o.bgParkedForTest }
+            o.setAppHidden(false)
+            o.reconnectDeadTabs("onResume")
+            eventually("t2 re-attaches while the old sweep still hangs") { status("t2") == SessionStatus.ACTIVE }
+            assertEquals(SessionStatus.CONNECTING, status("slow"))
+        } finally {
+            gate.countDown()
+        }
+        eventually("slow active") { status("slow") == SessionStatus.ACTIVE }
+    }
+
+    /** Adversarial review #3: the tab on screen re-attaches before the others start. */
+    @Test fun theTabOnScreenReattachesFirst() {
+        val gate = CountDownLatch(1)
+        val o = orchestrator(graceMs = 100)
+        beforeConnect = { id -> if (id == "t2") gate.await(30, TimeUnit.SECONDS) }
+        try {
+            attached(o, "t1")
+            attached(o, "t2")
+            attached(o, "t3")
+            assertTrue(tabs.switchTab("t2"))
+            o.setAppHidden(true)
+            eventually("all three let go") { o.bgParkedForTest.size == 3 }
+            o.setAppHidden(false)
+            eventually("the tab on screen connects") { "t2" in connects }
+            Thread.sleep(400)
+            assertEquals(listOf("t2"), connects.toList(), "the others wait for the one on screen")
+        } finally {
+            gate.countDown()
+        }
+        eventually("then the others") { connects.toSet() == setOf("t1", "t2", "t3") }
+        eventually("all ACTIVE") { listOf("t1", "t2", "t3").all { status(it) == SessionStatus.ACTIVE } }
+    }
+
+    /** Adversarial review #3: the re-attach must not reset to IDLE what the hooks said while the tab was parked. */
+    @Test fun theReattachKeepsTheActivityTheHooksSet() {
+        val o = orchestrator(graceMs = 100)
+        attached(o, "t1")
+        attached(o, "t2")
+        o.setAppHidden(true)
+        eventually("both let go") { o.bgParkedForTest.size == 2 }
+        o.statusService.updateActivity("t1", SessionActivity.APPROVAL_NEEDED)   // a hook event while parked
+        o.statusService.updateActivity("t2", SessionActivity.DISCONNECTED)           // nothing known: "Offline" must go
+        o.setAppHidden(false)
+        eventually("both re-attach") { status("t1") == SessionStatus.ACTIVE && status("t2") == SessionStatus.ACTIVE }
+        assertEquals(SessionActivity.APPROVAL_NEEDED, o.statusService.currentActivity("t1"))
+        assertEquals(SessionActivity.IDLE, o.statusService.currentActivity("t2"))
+        // any later reconnect is an ordinary one again: connected, nothing heard yet
+        tabs.updateTabStatus("t1", SessionStatus.DISCONNECTED)
+        runBlocking { withTimeout(10_000) { o.reconnectSession("t1") } }
+        assertEquals(SessionActivity.IDLE, o.statusService.currentActivity("t1"))
+    }
+
+    // ---- dead shells in the background ------------------------------------------------------------------------------
+
+    @Test fun aShellLostWhileHiddenIsNotRebuilt() {
+        val o = orchestrator(graceMs = 60_000)
+        val t = tab("t1", SessionStatus.DISCONNECTED)
+        o.setAppHidden(true)
+        // the loss report of the dead shell (its onConnectionLost launches exactly this)
+        runBlocking { withTimeout(10_000) { o.autoReconnect(t, {}) } }
+        assertTrue(shells.isEmpty(), "no shell was built")
+        assertEquals(SessionStatus.DISCONNECTED, status("t1"))
+        assertTrue("t1" in o.bgParkedForTest)
+        assertTrue(logLines.any { "Background park: t1 is not reconnected in the background (auto-reconnect)" in it }, "$logLines")
+        runBlocking { withTimeout(10_000) { o.reconnectSession("t1") } }
+        assertTrue(connects.isEmpty(), "nor by a reconnect of the tab (the retry loop, an attach that exited)")
+    }
+
+    @Test fun theLossReportOfAShellWhileHiddenParksTheTabAndKeepsItsActivity() {
+        val o = orchestrator(graceMs = 60_000)
+        val t = attached(o, "t1")
+        o.statusService.updateActivity("t1", SessionActivity.WORKING)
+        o.setAppHidden(true)
+        o.onShellLost(t, {})
+        assertEquals(SessionStatus.DISCONNECTED, status("t1"))
+        assertTrue("t1" in o.bgParkedForTest)
+        assertEquals(SessionActivity.WORKING, o.statusService.currentActivity("t1"), "the watch still sees the hooks' state")
+        Thread.sleep(400)
+        assertTrue(shells.isEmpty(), "no reconnect started")
+    }
+
+    @Test fun theRetryLoopStopsWhenItWakesWhileHidden() {
+        val o = orchestrator(graceMs = 60_000)
+        var failNext = true
+        beforeConnect = { if (failNext) { failNext = false; throw java.io.IOException("refused") } }
+        tab("t1", SessionStatus.DISCONNECTED)
+        runBlocking { withTimeout(10_000) { o.reconnectSession("t1") } }   // fails: ERROR + the retry loop (2 s)
+        assertEquals(SessionStatus.ERROR, status("t1"))
+        o.setAppHidden(true)
+        eventually("the loop wakes and parks the tab", ms = 6_000) { logLines.any { "t1 is not reconnected in the background (retry)" in it } }
+        Thread.sleep(200)
+        assertTrue(logLines.none { "Re-arm reconnect attempt" in it }, "the loop ends there: ${logLines.filter { "Re-arm" in it }}")
+        assertNull(o.reconnectStatus.value["t1"], "no countdown for a parked tab")
+        assertEquals(listOf("t1"), connects.toList(), "only the failed foreground attempt connected")
+    }
+
+    @Test fun anAutoReconnectAttemptAfterTheAppHidStopsThere() {
+        val o = orchestrator(graceMs = 60_000)
+        beforeShell = { if (shellCalls.get() == 1) throw java.io.IOException("refused") }
+        val t = tab("t1", SessionStatus.DISCONNECTED)
+        val run = Thread { runBlocking { o.autoReconnect(t, {}) } }.also { it.start() }
+        eventually("attempt 1 failed") { shellCalls.get() == 1 && logLines.any { "Auto-reconnect attempt 1 failed" in it } }
+        o.setAppHidden(true)   // during attempt 2's backoff (2 s)
+        run.join(10_000)
+        assertFalse(run.isAlive)
+        assertEquals(1, shellCalls.get(), "attempt 2 built no shell")
+        assertEquals(SessionStatus.DISCONNECTED, status("t1"))
+        assertTrue("t1" in o.bgParkedForTest)
+        assertTrue(logLines.any { "t1 is not reconnected in the background (auto-reconnect attempt 2)" in it }, "$logLines")
+    }
+
+    @Test fun aReconnectThatEndsAfterTheGraceLetsItsShellGoToo() {
+        val gate = CountDownLatch(1)
+        val o = orchestrator(graceMs = 100)
+        beforeShell = { gate.await(30, TimeUnit.SECONDS) }
+        val t = tab("t1", SessionStatus.DISCONNECTED)
+        val run = Thread { runBlocking { o.autoReconnect(t, {}) } }.also { it.start() }
+        try {
+            eventually("the attempt builds its shell") { shellCalls.get() == 1 }
+            o.setAppHidden(true)
+            Thread.sleep(400)   // the grace ends while the reconnect still runs: it is left to the reconnect
+            assertTrue("t1" !in o.bgParkedForTest)
+        } finally {
+            gate.countDown()
+        }
+        run.join(10_000)
+        eventually("its shell goes when it ends") { o.connectionRegistry.ssh("t1") == null && "t1" in o.bgParkedForTest }
+        assertEquals(SessionStatus.DISCONNECTED, status("t1"))
+        assertFalse(shells.single().isConnected)
+    }
+
+    @Test fun aTabStillInItsReconnectIsLeftToIt() {
+        val o = orchestrator(graceMs = 100)
+        attached(o, "t1")
+        synchronized(reconnecting(o)) { reconnecting(o).add("t1") }   // ACTIVE over its new shell, the reconnect not ended yet
+        o.setAppHidden(true)
+        Thread.sleep(500)
+        assertTrue(o.connectionRegistry.ssh("t1")?.isConnected == true, "endReconnect decides about it")
+        assertTrue(o.bgParkedForTest.isEmpty())
+        synchronized(reconnecting(o)) { reconnecting(o).remove("t1") }
+    }
+
+    @Test fun onlyAnAttachedTabIsParked() {
+        val o = orchestrator(graceMs = 100)
+        attached(o, "live")
+        tab("connecting", SessionStatus.CONNECTING)   // a launch or first connect still building its shell
+        o.connectionRegistry.putSsh("connecting", BudgetFixture.connectedManager(storage, FakeSession()))
+        tab("dead", SessionStatus.ACTIVE)              // ACTIVE over no shell: the sweep's, not the park's
+        o.setAppHidden(true)
+        eventually("the attached tab is let go") { "live" in o.bgParkedForTest }
+        Thread.sleep(200)
+        assertEquals(setOf("live"), o.bgParkedForTest.toSet())
+        assertTrue(o.connectionRegistry.ssh("connecting")?.isConnected == true, "a connect in progress keeps its shell")
+        assertEquals(SessionStatus.CONNECTING, status("connecting"))
+    }
+
+    @Test fun aTabWithAMoshClientIsNotParked() {
+        val o = orchestrator(graceMs = 100)
+        attached(o, "t1")
+        o.connectionRegistry.putMosh("t1", com.clauderemote.connection.MoshManager())
+        o.setAppHidden(true)
+        Thread.sleep(500)
+        assertTrue(o.connectionRegistry.ssh("t1")?.isConnected == true, "mosh keeps its own resume path")
+        assertTrue(o.bgParkedForTest.isEmpty())
+        o.connectionRegistry.removeMosh("t1")
+    }
+
+    @Test fun aNetworkEdgeWhileHiddenReattachesNothingParkable() {
+        val o = orchestrator(graceMs = 60_000)
+        tab("t1", SessionStatus.DISCONNECTED)
+        tab("t2", SessionStatus.ERROR)
+        o.setAppHidden(true)
+        o.reconnectDeadTabs("onAvailable")
+        Thread.sleep(500)
+        assertTrue(connects.isEmpty(), "the 51-tab wave of every network change is gone: $connects")
+        assertTrue(logLines.none { "Reconnect sweep (onAvailable)" in it }, "no sweep at all: ${logLines.filter { "sweep" in it }}")
+        assertEquals(setOf("t1", "t2"), o.bgParkedForTest.toSet())
+        assertEquals(SessionStatus.ERROR, status("t2"), "an ERROR tab stays ERROR (the sweep takes both)")
+    }
+
+    // ---- where the screen is still needed: today's behaviour --------------------------------------------------------
+
+    @Test fun withoutLiveHooksHiddenKeepsTodaysBehaviour() {
+        hooks = HookInstallControl.Status(state = HookCommands.V2State.ABSENT)
+        val o = orchestrator(graceMs = 100)
+        attached(o, "t1")
+        val t2 = tab("t2", SessionStatus.DISCONNECTED)
+        o.setAppHidden(true)
+        runBlocking { withTimeout(30_000) { o.autoReconnect(t2, {}) } }
+        assertEquals(1, shells.size, "a lost shell reconnects as before")
+        assertEquals(SessionStatus.ACTIVE, status("t2"))
+        Thread.sleep(400)
+        assertTrue(o.connectionRegistry.ssh("t1")?.isConnected == true, "and a live one stays attached")
+        assertTrue(o.bgParkedForTest.isEmpty())
+    }
+
+    @Test fun eachServerIsParkedByItsOwnHooks() {
+        val o = orchestrator(graceMs = 100)
+        attached(o, "a1")
+        attached(o, "b1", server2)
+        o.setAppHidden(true)
+        eventually("srv-1's tab is let go") { "a1" in o.bgParkedForTest }
+        Thread.sleep(300)
+        assertTrue(o.connectionRegistry.ssh("b1")?.isConnected == true, "srv-2 has no live hooks: it keeps its shell")
+        assertEquals(SessionStatus.ACTIVE, status("b1"))
+        val b2 = tab("b2", SessionStatus.DISCONNECTED, server2)
+        runBlocking { withTimeout(30_000) { o.autoReconnect(b2, {}) } }
+        assertEquals(SessionStatus.ACTIVE, status("b2"), "and a lost srv-2 shell is rebuilt")
+        assertEquals(setOf("a1"), o.bgParkedForTest.toSet())
+    }
+
+    /** Code review C: hookev.off (or the hooks gone, a flag off) while hidden: the parked tabs come back as before. */
+    @Test fun aServerThatStopsQualifyingWhileHiddenGetsItsTabsBack() {
+        val o = orchestrator(graceMs = 100)
+        attached(o, "t1")
+        o.setAppHidden(true)
+        eventually("let go") { "t1" in o.bgParkedForTest }
+        hooks = hooks!!.copy(offSwitch = true)
+        eligibility.value++
+        eventually("it reconnects while still hidden") { status("t1") == SessionStatus.ACTIVE }
+        assertEquals(listOf("t1"), connects.toList())
+        assertTrue(o.bgParkedForTest.isEmpty())
+        assertTrue(logLines.any { "t1 reconnects — its server no longer qualifies" in it }, "$logLines")
+    }
+
+    @Test fun inTheForegroundALostShellReconnectsAsBefore() {
+        val o = orchestrator()
+        val t = tab("t1", SessionStatus.DISCONNECTED)
+        runBlocking { withTimeout(30_000) { o.autoReconnect(t, {}) } }
+        assertEquals(1, shells.size)
+        assertEquals(SessionStatus.ACTIVE, status("t1"))
+        assertTrue(o.bgParkedForTest.isEmpty())
+    }
+
+    /**
+     * Adversarial review #2: with the parkable tabs DISCONNECTED, the first failure of another tab saw "no tab ACTIVE",
+     * and MainActivity stopped KeepAliveService. MainActivity's rule, as it reads now.
+     */
+    @Test fun aParkedTabKeepsTheServiceAlive() {
+        val o = orchestrator(graceMs = 150)
+        beforeShell = { s -> if (s.server.id == server2.id) throw java.io.IOException("refused") }
+        attached(o, "t1")
+        val t2 = tab("t2", SessionStatus.DISCONNECTED, server2)
+        val stopsTheService = CopyOnWriteArrayList<Boolean>()
+        o.onSessionDisconnect = { _ ->
+            stopsTheService += tabs.tabs.value.none { it.status == SessionStatus.ACTIVE } && !o.hasParkedTabs()
+        }
+        o.setAppHidden(true)
+        eventually("t1 parked") { "t1" in o.bgParkedForTest }
+        runBlocking { withTimeout(60_000) { o.autoReconnect(t2, {}, maxAttempts = 1) } }
+        assertEquals(listOf(false), stopsTheService.toList(), "KeepAliveService would stop")
+        o.setAppHidden(false)
+        eventually("t1 back") { status("t1") == SessionStatus.ACTIVE }
+        assertFalse(o.hasParkedTabs())
+    }
+
+    /** The Jarvis switch watch waits 4 min between polls in the background; the return to the foreground polls at once. */
+    @Test fun theReturnToTheForegroundEndsTheJarvisSwitchWaitAtOnce() {
+        val o = orchestrator()
+        o.setBackgroundMode(true)
+        val done = CountDownLatch(1)
+        val waiter = Thread { runBlocking { o.awaitJarvisSwitchPoll() }; done.countDown() }.also { it.start() }
+        assertFalse(done.await(300, TimeUnit.MILLISECONDS), "the background wait runs")
+        o.setBackgroundMode(false)
+        assertTrue(done.await(2, TimeUnit.SECONDS), "woken by the return, not 4 min later")
+        waiter.join(1_000)
+    }
+
+    // ---- replies from the watch and notifications -------------------------------------------------------------------
+
+    @Test fun aParkedTabTakesRepliesWhileTheExecTransportIsUp() {
+        val gate = CountDownLatch(1)
+        val o = orchestrator(graceMs = 100)
+        beforeConnect = { gate.await(30, TimeUnit.SECONDS) }
+        attached(o, "t1")
+        val control = o.claudeControlForTest
+        assertTrue(control.canDeliverNow("t1"), "attached")
+        o.setAppHidden(true)
+        eventually("the shell is let go") { "t1" in o.bgParkedForTest }
+        assertFalse(control.canDeliverNow("t1"), "without the exec transport the app's view of the session is stale")
+        o.connectionRegistry.execSessions = UpManager(FakeSession())
+        assertTrue(control.canDeliverNow("t1"), "the reply goes over exec and the server checks it against the hook log")
+        hooks = hooks!!.copy(offSwitch = true)
+        assertFalse(control.canDeliverNow("t1"), "hookev.off: the hook log says nothing any more")
+        hooks = hooks!!.copy(offSwitch = false)
+        try {
+            o.setAppHidden(false)
+            eventually("the re-attach runs") { "t1" in connects }
+            assertFalse(o.bgParkedForTest.contains("t1"))
+            assertTrue(control.canDeliverNow("t1"), "adversarial review #3: still over exec until the tab is ACTIVE again")
+        } finally {
+            gate.countDown()
+        }
+        eventually("ACTIVE") { status("t1") == SessionStatus.ACTIVE }
+        // the exec route ends with the return (a live shell delivers from here on; this rig's connect builds none)
+        assertFalse(control.canDeliverNow("t1"))
+    }
+}

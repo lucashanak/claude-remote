@@ -157,7 +157,13 @@ internal class ClaudeControlService(
      * Whether the session's transport is up — the staleness input of `ReplyGuard` for a reply sent over exec, kept as it
      * was (kolo 5: the replies are unchanged; typing into the tab also needs it ACTIVE, see [route]).
      */
-    fun canDeliverNow(sessionId: String): Boolean = transportRoute(sessionId) != null
+    fun canDeliverNow(sessionId: String): Boolean = transportRoute(sessionId) != null || parkedDeliverable(sessionId)
+
+    /**
+     * A tab whose shell the background park let go is deliverable while its server's exec transport is up: the reply
+     * goes over exec either way and the server checks it against the hook event log (wired by the orchestrator).
+     */
+    internal var parkedDeliverable: (String) -> Boolean = { false }
 
     /** Test seam: replaces the exec of [sendCheckedReply] ((serverId, command) -> stdout, null = failed). */
     internal var replyExecOverride: (suspend (String, String) -> String?)? = null

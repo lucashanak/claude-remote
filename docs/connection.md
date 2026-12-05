@@ -421,6 +421,44 @@ suspend fun launchSession(
   at 80x24, and a tab in the background gets no resize until it is shown (none is sent to background tabs on purpose,
   `window-size latest`). `kickRedraw` resizes through `TerminalIOService.resize`, so the tab remembers the size it was
   shown at for its next reconnect.
+- **Background park (Android, battery; `BackgroundPark`).** Measured 2026-12-04 (phone log 706cbd7b, 07:25-21:26 in
+  the background): every default-network change (13 that day, a new Wi-Fi netId each time) re-attached all 51 tabs at
+  once, a second time when the first wave guessed Cloudflare on a half-up network (the WebSockets got no pong and died
+  ~29.5 s later), and the 51 attached terminals streamed 0.15-0.9 MB/min nobody saw (median 508 KB/min of terminal
+  content against 11.6 KB/min of transcripts). While the app is hidden (`setAppHidden(true)` from `onStop`; not
+  `onPause`, which a split screen or a dialog over the visible app also fires) a **parkable** tab
+  (`BackgroundPark.parkable`: plain SSH, not ET or mosh; `exec` and `hooks` effective for the server; hooks v2
+  `INSTALLED` per the bootstrap and no `hookev.off`; an unknown state is "no") is handled so:
+  - its live shell is let go once the server's grace is over (`comm_bg_park_grace_s`, default 120 s, one timer per
+    server): under one lock with the hidden flag the tab is set DISCONNECTED (input only goes to ACTIVE tabs) and
+    taken out of the registry, then the shell is closed on IO; its activity is left alone (the hooks keep driving it;
+    a DISCONNECTED activity would make the watch skip the next transition). Only an ACTIVE tab over a live shell is
+    let go: a launch or connect still building its shell, and a tab that is reconnecting, are left alone, and
+    `endReconnect` lets the shell of a reconnect that ends in a server whose grace is over go too;
+  - a dead shell is not rebuilt: the loss reports, `autoReconnect` (at its start and before each attempt),
+    `reconnectSession`, the network sweep and the retry loop all ask `holdInBackground` first, which parks the tab
+    (DISCONNECTED; ERROR stays ERROR) and logs `Background park: <id> is not reconnected in the background (<why>)`
+    once per tab and stint;
+  - a reply from the watch or a notification still goes in: `ClaudeControlService.canDeliverNow` counts a parked tab
+    as deliverable while its server's exec transport is up (the reply rides exec and the server checks it against the
+    hook event log, as before);
+  - MainActivity does not stop `KeepAliveService` because no tab is ACTIVE while a tab is parked (`hasParkedTabs`):
+    the process carries the exec transport;
+  - a server that stops qualifying while hidden (`hookev.off`, the hooks gone, a flag off; watched on
+    `HookInstallControl.status` and the server's `CommFlags.effectiveFlow`) gets its parked tabs reconnected at once.
+  `setAppHidden(false)` (`onStart`) cancels the timers, ends every park and re-attaches the parked tabs itself — not
+  through the onResume sweep, which skips while another sweep runs (the sweep leaves them to this while it runs): the
+  reconnect wave opens first (the leases wait for the exec transport, shell cap 8), the tab on screen goes first, the
+  others after it, each through `reconnectSession`'s single-flight. Until such a tab is ACTIVE again a reply still goes
+  over exec, and its re-attach keeps the activity the hooks set meanwhile (IDLE only if it was DISCONNECTED or
+  unknown). What stays up while hidden is the exec transport (hook watcher, streamd, replies) with its own background
+  pace. A non-parkable tab keeps everything above as it was.
+  `data/60s parked=` counts the parked tabs. Rollback: `comm_hooks` off on the device, or `{"off":["hooks"]}` in the
+  server's `client-flags.json`, makes no tab parkable. Limits: the grace timers start when the app is hidden,
+  so a server whose bootstrap had not answered by the end of its grace keeps its shells for that stint (the watch
+  above only gives tabs back, it never parks late); the visible-first order is not staggered beyond that;
+  the minute-tick gaps in that log (3-6 min from 08:29, after the 30 min wake lock of `KeepAliveService` lapsed at
+  07:55) are not addressed here.
 - **Limits.** The atomic `endReconnect` has no deterministic test (a race inside one critical section, E1/M5f: it
   would need a hook in production code); the ET carrier path is tested without the ET binary (kolo 4). On the phone
   measured 2026-11-07
@@ -478,7 +516,10 @@ also with `comm_pool` off: the lease is the old one, but a transport connected i
 starts with the background interval. A link that stops carrying data is down after interval x 3 (2 unanswered
 keepalives, then the third timeout): ~30 s in the foreground, ~3 min in the background (60 s). The same holds over
 Cloudflare since C1: `TunnelKeepAlive` sends a keepalive after each interval without an incoming byte, reading
-`serverAliveInterval` on every 250 ms tick (the background switch applies at once), and closes the tunnel once
+`serverAliveInterval` on every tick (before the arm a tick every 250 ms for the handshake's limit; after it the next tick
+is scheduled for the moment one can act, an interval after the later of the last byte and the last keepalive, so an
+idle tunnel wakes once per interval instead of 4 times a second; `ConnectionRegistry.setKeepAliveIntervalAll` calls
+`TunnelKeepAlive.rescheduleAll()`, so the background switch applies at once), and closes the tunnel once
 `serverAliveCountMax` (2) keepalives SENT since the last byte stayed unanswered for one more interval — JSch's own rule
 on a socket, interval x 3 of silence at a steady interval. Kolo 3 (adv N1): death counts sent keepalives, never the
 idle time against the interval of the moment; the old rule closed every idle healthy tunnel 31-59 s after its last byte
@@ -837,7 +878,7 @@ and Settings on every change; code that acts for one server uses
 | `comm_lazy` | lazy attach | **off** |
 | `comm_fg_deadlink` | fast foreground dead-link detection | **off** |
 | `comm_warm_tabs` | warm tab count, clamped to 5-8 (a clamp is logged) | 6 |
-| `comm_bg_park_grace_s` | background park grace, clamped to 10-3600 s (a clamp is logged) | 120 |
+| `comm_bg_park_grace_s` | background park grace (how long tab shells stay attached in the background, see "Background park"), clamped to 10-3600 s (a clamp is logged) | 120 |
 
 **Implications** (an invalid combination is downgraded and logged as
 `CommFlags: <x> forced off because <y>`): `exec => pool`; `hooks => pool and exec`;
@@ -874,8 +915,8 @@ rewrite is the file `~/.claude-remote/hookev.off` on the server.
 
 **Log formats** (`CommLogFormat`): the `data/60s:` line gets
 ` | attached=<n> warm=<n> parked=<n> exec=<n>` appended at the END (prefix
-unchanged; parse `key=value` tolerantly; `warm` and `parked` are 0 until lazy attach
-exists; `exec` is the number of reconcile execs issued in the minute just ended, the
+unchanged; parse `key=value` tolerantly; `warm` is 0 until lazy attach exists, `parked` counts the
+tabs of the background park; `exec` is the number of reconcile execs issued in the minute just ended, the
 load of the per-server reconcile, summed over ALL servers: with several servers expect about 6 per server,
 not 6 in all). The attach line is
 `Attach <sid> kind=cold|warm ms=<n> phase=shell=<ms>,prompt=<ms>,decide=<ms>,attach=<ms>,firstByte=<ms>`
