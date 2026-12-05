@@ -323,10 +323,18 @@ internal class NotificationService(
      * may stay silent before the dot drops to ready. An interrupt (Escape) emits no hook event at all,
      * and with the statusline out nothing else would end WORKING until the next `stop`; while Claude
      * works its spinner and elapsed-time counter repaint continuously, so a quiet terminal means it
-     * stopped. Checked every [silenceTickMs].
+     * stopped. Checked every [silenceTickMs]; with the app in the background at the silence deadline, at least
+     * every [silenceBgTickMs].
      */
     internal var silenceDropMs = SILENCE_DROP_MS
     internal var silenceTickMs = 1_000L
+
+    /**
+     * The longest wait between two silence checks while the app is in the background. There the watch sleeps until
+     * the moment the silence would reach [silenceDropMs] instead of waking every [silenceTickMs], so the drop comes
+     * as on time as in the foreground; the cap keeps a transport outage between two checks short enough to be seen.
+     */
+    internal var silenceBgTickMs = 5_000L
 
     /** Whether output of the session can reach this device at all: silence on a dead transport says nothing. */
     internal var outputLive: (String) -> Boolean = { sid ->
@@ -431,6 +439,9 @@ internal class NotificationService(
                     updateActivity(sessionId, SessionActivity.WAITING_FOR_INPUT)
                     return
                 }
+                // Backgrounded: the next check at the silence deadline (output meanwhile only moves it later), not
+                // every second while nobody looks at the dot.
+                if (isBackground()) tick = (silenceDropMs - quietMs).coerceIn(silenceTickMs, maxOf(silenceTickMs, silenceBgTickMs))
             }
         } finally {
             if (self != null) silenceWatches.remove(sessionId, self)
@@ -883,7 +894,7 @@ internal class NotificationService(
                                     if (!jarvis.onLine(w.serverId, line, clockSkewMs ?: 0L)) {
                                         FileLogger.log(TAG, "Jarvis alert line not understood: ${line.take(120)}")
                                     } else {
-                                        jarvis.ensureTicker(scope)
+                                        jarvis.ensureTicker(scope, isBackground)
                                     }
                                     continue
                                 }
