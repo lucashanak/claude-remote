@@ -407,10 +407,13 @@ internal class DefaultServerBootstrap(
         if (report.complete) applyFlags(serverId, report.flags)
         val sessionOps = if (report.sessionOps == SessionOpsScript.CHECK_NEEDED) installSessionOps(serverId) else report.sessionOps
         val v2 = report.v2
+        // Only a whole answer with a hooks v2 state replaces the last one: a truncated output or a lost section is no
+        // news (read as UNKNOWN it made the background park give every parked tab its shell back).
+        val v2Known = report.complete && v2.state != HookCommands.V2State.UNKNOWN
         control.update(serverId) {
             it.copy(
-                state = report.v2.state,
-                offSwitch = report.v2.offSwitch,
+                state = if (v2Known) v2.state else it.state,
+                offSwitch = if (v2Known) v2.offSwitch else it.offSwitch,
                 lastResult = if (install) v2.result else it.lastResult,
                 atMs = clock(),
                 busy = false,

@@ -323,6 +323,31 @@ class ServerBootstrapTest {
         assertTrue(exec.calls.any { it.second.contains(HookCommands.ENSURE_HOOKS_V2_COMMAND) }, "the install ran in a second pass")
     }
 
+    /** A lost hooks v2 section or a truncated output is no news: read as UNKNOWN it gave every parked tab its shell back. */
+    @Test fun aPartialAnswerKeepsTheLastHooksState() = runTest {
+        var out = ok(v2 = "HOOKS_V2_STATE=INSTALLED\nHOOKEV_OFF=0")
+        val exec = FakeExec { _, _ -> out }
+        val s = newBootstrap(exec)
+        s.bootstrap.ensure("a")
+        assertEquals(HookCommands.V2State.INSTALLED, s.control.status.value.getValue("a").state)
+        out = ok(v2 = "")                                                   // whole, but without a hooks v2 state
+        s.bootstrap.invalidate("a")
+        s.bootstrap.ensure("a")
+        assertEquals(HookCommands.V2State.INSTALLED, s.control.status.value.getValue("a").state)
+        out = ok(v2 = "HOOKS_V2_STATE=ABSENT\nHOOKEV_OFF=1", end = false)  // cut off before its end marker
+        s.bootstrap.invalidate("a")
+        s.bootstrap.ensure("a")
+        assertEquals(HookCommands.V2State.INSTALLED, s.control.status.value.getValue("a").state)
+        assertFalse(s.control.status.value.getValue("a").offSwitch)
+        assertEquals(3, exec.calls.size)
+        out = ok(v2 = "HOOKS_V2_STATE=ABSENT\nHOOKEV_OFF=1")                // a whole answer still lands
+        advanceTimeBy(6L * 3600 * 1000)
+        s.bootstrap.invalidate("a")
+        s.bootstrap.ensure("a")
+        assertEquals(HookCommands.V2State.ABSENT, s.control.status.value.getValue("a").state)
+        assertTrue(s.control.status.value.getValue("a").offSwitch)
+    }
+
     @Test fun theStatusIsPublishedForTheSettingsScreen() = runTest {
         val exec = FakeExec { _, _ -> ok(v2 = "HOOKS_V2_STATE=INSTALLED\nHOOKEV_OFF=1") }
         val s = newBootstrap(exec)
