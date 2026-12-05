@@ -490,6 +490,54 @@ object ClaudeConfig {
             "\\; send-keys $cmd Enter"
 
     /**
+     * Prints `claude|<claude's cwd>|ok` or `…|missing` (whether `$HOME/<tabFolder>` is a directory) for the claude
+     * process under the pane of [tmuxSessionName] (the pane process, its children or grandchildren — after an
+     * in-place restart claude runs under `bash -lc`, which tmux reports as the pane's command); nothing without one.
+     * [folderFromPane] parses it.
+     */
+    fun paneFolderProbe(tmuxSessionName: String, tabFolder: String): String {
+        fun sq(s: String) = "'" + s.replace("'", "'\\''") + "'"
+        val probePane = sq("=" + tmuxSessionName + ":")
+        return "P=$(tmux display-message -p -t $probePane '#{pane_pid}' 2>/dev/null); F=; " +
+            "if [ -n \"\$P\" ]; then for q in \$P $(pgrep -P \"\$P\" 2>/dev/null) " +
+            "$(for c in $(pgrep -P \"\$P\" 2>/dev/null); do pgrep -P \"\$c\" 2>/dev/null; done); do " +
+            "if [ -z \"\$F\" ] && [ \"$(cat /proc/\$q/comm 2>/dev/null)\" = claude ]; then " +
+            "F=$(readlink /proc/\$q/cwd 2>/dev/null); [ -d \"\$F\" ] || F=; fi; done; fi; " +
+            "if [ -n \"\$F\" ]; then if [ -d \"\$HOME\"/${sq(tabFolder)} ]; then D=ok; else D=missing; fi; " +
+            "printf 'claude|%s|%s\\n' \"\$F\" \"\$D\"; fi"
+    }
+
+    /**
+     * The folder an in-place restart should use instead of [tabFolder]: claude's own absolute cwd, when the probe
+     * ([paneFolderProbe]) found claude and the tab holds a relative folder that does not exist under `$HOME`.
+     * Null = keep [tabFolder].
+     *
+     * Why: a tab attached from the server's session list gets its folder from the tmux name, which carries only the
+     * last path segment, and a relative folder is resolved under `$HOME`. A session started in `/home/lucas` is named
+     * `…-lucas-…`, so its tab held `lucas`: every restart ran `cd 'lucas'`, which fails, and claude never started —
+     * an account switch left a bare prompt (HA revize, 2026-12-05, twice). Only that failure is corrected: a relative
+     * folder that resolves, `~`, `~/x` and absolute folders are left alone (claude's physical cwd could differ from
+     * a symlinked folder the transcripts are keyed by). Only claude's own cwd counts: a bare shell sits wherever the
+     * failed `cd` left it.
+     */
+    fun folderFromPane(probeOutput: String?, tabFolder: String): String? {
+        val line = probeOutput?.lineSequence()?.firstOrNull { it.startsWith("claude|") } ?: return null
+        val parts = line.removePrefix("claude|").split('|')
+        if (parts.size != 2 || parts[1] != "missing") return null
+        val path = parts[0].trimEnd('/')
+        if (!path.startsWith("/")) return null
+        if (!folderMayNeedHeal(tabFolder)) return null
+        return path
+    }
+
+    /**
+     * Only a relative tab folder (resolved under the home) can be one that does not exist while claude runs fine
+     * elsewhere; blank, absolute and `~` folders are never healed, so a restart of such a tab sends no probe.
+     */
+    fun folderMayNeedHeal(tabFolder: String): Boolean =
+        tabFolder.isNotBlank() && !tabFolder.startsWith("/") && !tabFolder.startsWith("~")
+
+    /**
      * Restart the Claude Code process IN PLACE while keeping the conversation.
      *
      * `tmux respawn-pane -k` kills whatever is running in the pane (the current

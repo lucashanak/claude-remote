@@ -4372,8 +4372,9 @@ class SessionOrchestrator(
         // probe first only added a round trip and a way to be wrong: when it
         // failed it was taken as "no conversation", and `--session-id` against
         // an existing one is refused ("already in use"), leaving a bare prompt.
+        val folder = folderForRestart(sessionId, tab)
         val cmd = ClaudeConfig.buildRestartCommand(
-            tab.tmuxSessionName, tab.folder, tab.mode, tab.model, uuid, tab.accountSlug,
+            tab.tmuxSessionName, folder, tab.mode, tab.model, uuid, tab.accountSlug,
             resume = null,
         )
         FileLogger.log(TAG, "Restarting Claude Code for $sessionId (server-decided $uuid, account=${tab.accountSlug ?: "default"}) in tmux ${tab.tmuxSessionName}")
@@ -4387,6 +4388,36 @@ class SessionOrchestrator(
             FileLogger.error(TAG, "restartClaude failed for $sessionId", e)
         }
     }
+
+    /**
+     * The folder a restart of [sessionId] cds into: claude's own cwd when the tab's relative folder does not exist on
+     * the server ([ClaudeConfig.folderFromPane]), else the tab's folder. A corrected folder goes into the tab and
+     * storage, so a reconnect and the next push of the manifest (the account switch pushes it right after) carry it.
+     * One short exec; no answer = the tab's folder.
+     */
+    internal suspend fun folderForRestart(sessionId: String, tab: ClaudeSession): String {
+        if (!ClaudeConfig.folderMayNeedHeal(tab.folder)) return tab.folder
+        val probe = ClaudeConfig.paneFolderProbe(tab.tmuxSessionName, tab.folder)
+        val override = folderProbeOverride
+        val out = try {
+            if (override != null) override(probe) else connectionRegistry.execRead(tab.server.id, probe, totalMs = 5_000)
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            FileLogger.log(TAG, "restartClaude: folder probe of $sessionId failed (${e.message}) — keeping '${tab.folder}'")
+            null
+        }
+        val live = ClaudeConfig.folderFromPane(out, tab.folder) ?: return tab.folder
+        val healed = tabManager.updateTab(sessionId) { current ->
+            if (current.folder == tab.folder) current.copy(folder = live) else null
+        } ?: return tabManager.getTab(sessionId)?.folder ?: tab.folder
+        sessionStorage?.upsert(SessionStorage.fromClaudeSession(healed))
+        FileLogger.log(TAG, "restartClaude: $sessionId held folder '${tab.folder}' (missing), claude runs in '$live' — corrected")
+        return live
+    }
+
+    /** Tests: answers the folder probe of [folderForRestart] (given the probe command) instead of an exec. */
+    internal var folderProbeOverride: (suspend (String) -> String?)? = null
 
     /**
      * Restart Claude in EVERY eligible session, one at a time.
