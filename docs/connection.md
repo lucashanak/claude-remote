@@ -444,8 +444,12 @@ suspend fun launchSession(
     hook event log, as before);
   - MainActivity does not stop `KeepAliveService` because no tab is ACTIVE while a tab is parked (`hasParkedTabs`):
     the process carries the exec transport;
-  - a server that stops qualifying while hidden (`hookev.off`, the hooks gone, a flag off; watched on
-    `HookInstallControl.status` and the server's `CommFlags.effectiveFlow`) gets its parked tabs reconnected at once.
+  - a server that says no for sure while hidden (`hookev.off`, hooks v2 ABSENT/PARTIAL/NEWER, a flag off; watched on
+    `HookInstallControl.status` and the server's `CommFlags.effectiveFlow`) gets its parked tabs reconnected at once;
+    a doubt (UNKNOWN, UNREADABLE) frees nothing and a parked tab stays held through it (`BackgroundPark.definitelyNot`).
+    Once such a server qualifies again, its shells are let go again (its grace is over). The bootstrap itself keeps
+    the last hooks v2 state when its output was cut off or lost that section;
+  - a tab closed or forgotten while parked no longer counts as parked (`hasParkedTabs` prunes it).
   `setAppHidden(false)` (`onStart`) cancels the timers, ends every park and re-attaches the parked tabs itself — not
   through the onResume sweep, which skips while another sweep runs (the sweep leaves them to this while it runs): the
   reconnect wave opens first (the leases wait for the exec transport, shell cap 8), the tab on screen goes first, the

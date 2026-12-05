@@ -581,7 +581,12 @@ class SessionOrchestrator(
      * Tabs are parked while the app is hidden: MainActivity must not stop KeepAliveService because no tab is ACTIVE —
      * the process carries the exec transport, and with it the notifications and the replies of the parked tabs.
      */
-    fun hasParkedTabs(): Boolean = bgParked.isNotEmpty()
+    fun hasParkedTabs(): Boolean {
+        // a tab closed or forgotten meanwhile is no reason to keep anything up
+        bgParked.removeIf { tabManager.getTab(it) == null }
+        bgReturning.removeIf { tabManager.getTab(it) == null }
+        return bgParked.isNotEmpty()
+    }
 
     init {
         // A parked tab has no shell, but a reply from the watch or a notification never used it: it goes over exec and
@@ -595,6 +600,11 @@ class SessionOrchestrator(
     private fun bgParkable(tab: ClaudeSession): Boolean =
         BackgroundPark.parkable(tab.connectionType, tab.server.preferEternal, CommFlags.effectiveFor(tab.server.id), hookStatusOf(tab.server.id))
 
+    /** A parked tab stays parked until its server says no for sure ([BackgroundPark.definitelyNot]); a doubt is not a no. */
+    private fun staysParked(tab: ClaudeSession): Boolean =
+        tab.id in bgParked &&
+            !BackgroundPark.definitelyNot(tab.connectionType, tab.server.preferEternal, CommFlags.effectiveFor(tab.server.id), hookStatusOf(tab.server.id))
+
     /**
      * In the background a dead shell of a parkable tab is not rebuilt: the tab is parked (DISCONNECTED, so no input goes
      * anywhere; its activity stays what the hooks say) and the return to the foreground re-attaches it. True = parked,
@@ -604,7 +614,7 @@ class SessionOrchestrator(
     private fun holdInBackground(sessionId: String, why: String): Boolean = synchronized(bgParkLock) {
         if (!bgHidden || released) return false
         val tab = tabManager.getTab(sessionId) ?: return false
-        if (!bgParkable(tab)) return false
+        if (!bgParkable(tab) && !staysParked(tab)) return false
         if (bgParked.add(sessionId)) FileLogger.log(TAG, "Background park: $sessionId is not reconnected in the background ($why)")
         tabManager.updateTab(sessionId) { if (it.status == SessionStatus.ERROR) null else it.copy(status = SessionStatus.DISCONNECTED) }
         _reconnectStatus.update { it - sessionId }
@@ -721,12 +731,18 @@ class SessionOrchestrator(
         if (!kept) statusService.updateActivity(sessionId, SessionActivity.IDLE)
     }
 
-    /** While hidden, a server stopped qualifying (hookev.off, the hooks gone, a flag off): its parked tabs reconnect as before. */
+    /**
+     * While hidden, what a server's park depends on changed. A server that said no for sure (hookev.off, the hooks gone,
+     * a flag off) gets its parked tabs reconnected as before; a doubt (UNKNOWN, UNREADABLE) frees nothing. A server
+     * whose grace is over lets the shells go again that such a no had given back, once it qualifies again.
+     */
     private fun reconnectIneligibleParked() {
         val freed = synchronized(bgParkLock) {
             if (!bgHidden || released) return
-            bgParked.filter { id -> tabManager.getTab(id)?.let { !bgParkable(it) } ?: true }.also { bgParked.removeAll(it.toSet()) }
+            bgParked.filter { id -> tabManager.getTab(id)?.let { !bgParkable(it) && !staysParked(it) } ?: true }
+                .also { bgParked.removeAll(it.toSet()) }
         }
+        for (serverId in bgParkDue.toList()) reconnectScope.launch { parkShellsOf(serverId) }
         for (id in freed) {
             if (tabManager.getTab(id) == null) continue
             FileLogger.log(TAG, "Background park: $id reconnects — its server no longer qualifies")
