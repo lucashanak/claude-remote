@@ -198,24 +198,29 @@ internal fun rememberReconnectLabel(
         info, compact,
     ) {
         while (true) {
-            value = reconnectLabelOf(info, compact)
-            if (!reconnectLabelTicks(info)) break
+            val (label, keepTicking) = nextLabelStep(info, compact, System.currentTimeMillis())
+            value = label
+            if (!keepTicking) break
             kotlinx.coroutines.delay(1000)
         }
     }.value
 }
 
-/** The label changes with the clock only while a retry countdown still has seconds left; otherwise it is static. */
-internal fun reconnectLabelTicks(info: com.clauderemote.session.ReconnectInfo, nowMillis: Long = System.currentTimeMillis()): Boolean {
-    val next = info.nextRetryAtMillis ?: return false
-    return next - nowMillis > 0
+/**
+ * One tick of the label loop: the label for [now] and whether another tick can change it (a retry countdown with
+ * seconds left). The clock is read once by the caller, so the label written and the stop decision agree: the tick
+ * at or after the deadline writes "Retrying…" and stops.
+ */
+internal fun nextLabelStep(info: com.clauderemote.session.ReconnectInfo, compact: Boolean, now: Long): Pair<String, Boolean> {
+    val next = info.nextRetryAtMillis
+    return reconnectLabelOf(info, compact, now) to (next != null && next - now > 0)
 }
 
-private fun reconnectLabelOf(info: com.clauderemote.session.ReconnectInfo, compact: Boolean): String {
+private fun reconnectLabelOf(info: com.clauderemote.session.ReconnectInfo, compact: Boolean, now: Long = System.currentTimeMillis()): String {
     val next = info.nextRetryAtMillis
     return when {
         next != null -> {
-            val secs = ((next - System.currentTimeMillis() + 999) / 1000).coerceAtLeast(0)
+            val secs = ((next - now + 999) / 1000).coerceAtLeast(0)
             when {
                 secs <= 0L -> if (compact) "↻" else "Retrying…"
                 compact -> "↻ ${secs}s"
