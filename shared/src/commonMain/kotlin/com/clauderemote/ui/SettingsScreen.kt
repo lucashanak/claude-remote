@@ -199,6 +199,19 @@ fun SettingsScreen(
                         }
                     }
 
+                    // macOS: Java2D through Metal instead of emulated OpenGL (applies after a restart).
+                    if (settings.isMacDesktop) {
+                        var metal by remember { mutableStateOf(settings.macMetalRendering) }
+                        SettingsSwitch(
+                            label = "Metal rendering for the terminal (after restart)",
+                            checked = metal,
+                            onCheckedChange = { metal = it; settings.macMetalRendering = it }
+                        )
+                        DesktopRuntime.windowSystem?.let { now ->
+                            Text("Now: $now", style = CRType.monoTiny, color = c.textDim)
+                        }
+                    }
+
                     // The desktop terminal draws at most this many frames a second while output streams (JediTerm).
                     if (settings.isDesktop) {
                         SettingsRow(label = "Terminal frames/s (max)") {

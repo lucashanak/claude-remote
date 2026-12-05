@@ -429,6 +429,7 @@ private object TerminalScroll {
 fun main() {
     // Before anything touches AWT: the window system (native Wayland or not) is fixed when AWT starts.
     NativeWayland.decide()
+    MacMetal.decide()
     com.clauderemote.ui.components.DesktopWindowing.inWindowSurfaces = NativeWayland.active
     com.clauderemote.ui.DesktopRuntime.windowSystem = NativeWayland.settingsNote()
     runApp()
@@ -675,6 +676,8 @@ private fun runApp() = application {
             "java=${System.getProperty("java.runtime.version")}"
     )
     NativeWayland.log()
+    MacMetal.log()
+    MacMetal.pipeline()?.let { com.clauderemote.ui.DesktopRuntime.windowSystem = "Java2D $it" }
     sessionOrchestrator.restoreAndReconnect()
     FrameStats.startReporting {
         "focused=$windowFocused minimized=${windowState.isMinimized} present=${DesktopPresence.userPresent}"
@@ -1713,7 +1716,9 @@ private fun DesktopTerminalView(
 
                     TerminalScroll.observe(widget.terminalPanel)
                     installNativeSelectionCopy(widget.terminalPanel)
-                    installSelectionGuard(widget.terminalPanel)
+                    if (System.getProperty("os.name").orEmpty().contains("mac", ignoreCase = true)) {
+                        installSelectionGuard(widget.terminalPanel)
+                    }
                     installDragScroller(widget.terminalPanel)
 
                     panel.add(widget, BorderLayout.CENTER)
@@ -1778,7 +1783,7 @@ private fun DesktopTerminalView(
 }
 
 /**
- * Terminal text selection on macOS Compose SwingPanel is broken because
+ * Installed on macOS only. Terminal text selection on macOS Compose SwingPanel is broken because
  * mySelection is nulled between the last MOUSE_DRAGGED and MOUSE_RELEASED
  * (cause unclear — phantom press, scrollArea from incoming output, a Compose
  * synthetic, etc.). So we can't rely on reading the selection at release time.
@@ -1789,8 +1794,10 @@ private fun DesktopTerminalView(
  * visual restore via reflection so the yellow highlight stays visible.
  */
 private fun installSelectionGuard(termPanel: com.jediterm.terminal.ui.TerminalPanel) {
+    // Declared on jediterm's TerminalPanel, not on our subclass (FontReinitTerminalPanel): looking it up on
+    // termPanel.javaClass failed from 2026-08-17 (d77a6b4) on, and the guard was silently off.
     val selectionField = try {
-        termPanel.javaClass.getDeclaredField("mySelection").apply { isAccessible = true }
+        com.jediterm.terminal.ui.TerminalPanel::class.java.getDeclaredField("mySelection").apply { isAccessible = true }
     } catch (e: Throwable) {
         FileLogger.error("Desktop", "Selection guard: cannot access mySelection", e)
         return

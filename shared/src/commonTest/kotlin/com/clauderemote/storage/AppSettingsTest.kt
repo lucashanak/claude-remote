@@ -67,6 +67,15 @@ class AppSettingsTest {
     }
 
     @Test
+    fun macMetalRendering_defaultsOn_andPersists() {
+        val (s, store) = settings()
+        assertEquals(true, s.macMetalRendering)
+        s.macMetalRendering = false
+        assertEquals(false, AppSettings(store).macMetalRendering)
+        assertEquals("false", store.getString("mac_metal_rendering", "?"))
+    }
+
+    @Test
     fun emptyStore_returnsDocumentedDefaults() {
         val (s, _) = settings()
         assertEquals(14, s.terminalFontSize)

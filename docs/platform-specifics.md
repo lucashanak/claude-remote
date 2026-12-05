@@ -325,6 +325,15 @@ the app itself while the terminal drew. Three things keep that down:
   "setCurrentState must be called on the main thread" from `WLToolkit-Shutdown-Thread`. `-Dclauderemote.nativeWayland=true|false` forces it either way. The Linux release
   bundles JBR for this (`CR_PACKAGING_JDK` in `build-and-release.yml`); macOS and Windows keep Temurin.
 
+## macOS: Java2D through Metal
+
+The bundled JDK 17 defaults Java2D (the Swing terminal) to OpenGL, which macOS only emulates over Metal. On the user's
+Mac (v1.0.587) the terminal at 7–9 frames a second cost ~25 % CPU, nearly all in the `Java2D Queue Flusher` thread
+inside `AppleMetalOpenGLRenderer`. A probe drawing a screen of text 30 times a second into a VolatileImage cost
+296 ms CPU a frame on OpenGL and 16 ms on Metal. So `MacMetal.decide()` sets `sun.java2d.metal=true` before AWT
+starts, unless Settings "Metal rendering for the terminal (after restart)" is off or `-Dsun.java2d.metal` was given.
+The log line `java2d pipeline:` and Settings ("Now: Java2D Metal") show the pipeline that actually runs.
+
 ## Shared Code Distribution
 
 Approximate code distribution across modules:

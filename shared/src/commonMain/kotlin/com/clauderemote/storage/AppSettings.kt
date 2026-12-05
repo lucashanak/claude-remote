@@ -187,7 +187,18 @@ class AppSettings(private val prefs: KeyValueStore) {
         get() = prefs.getBoolean("linux_native_wayland", true)
         set(value) = prefs.putBoolean("linux_native_wayland", value)
 
+    /**
+     * macOS: Java2D (the Swing terminal) renders through Metal instead of the OpenGL pipeline Apple emulates over
+     * Metal. Read once at start, so a change applies after a restart. Key shared with desktopApp `MacMetal`.
+     */
+    var macMetalRendering: Boolean
+        get() = prefs.getBoolean("mac_metal_rendering", true)
+        set(value) = prefs.putBoolean("mac_metal_rendering", value)
+
     val isDesktop: Boolean get() = !isAndroid
+
+    val isMacDesktop: Boolean
+        get() = !isAndroid && System.getProperty("os.name")?.contains("mac", ignoreCase = true) == true
 
     val isLinuxDesktop: Boolean
         get() = !isAndroid && System.getProperty("os.name")?.contains("linux", ignoreCase = true) == true
