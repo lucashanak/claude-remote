@@ -425,27 +425,38 @@ suspend fun launchSession(
   the background): every default-network change (13 that day, a new Wi-Fi netId each time) re-attached all 51 tabs at
   once, a second time when the first wave guessed Cloudflare on a half-up network (the WebSockets got no pong and died
   ~29.5 s later), and the 51 attached terminals streamed 0.15-0.9 MB/min nobody saw (median 508 KB/min of terminal
-  content against 11.6 KB/min of transcripts). In the background (`setBackgroundMode(true)`) a **parkable** tab
+  content against 11.6 KB/min of transcripts). While the app is hidden (`setAppHidden(true)` from `onStop`; not
+  `onPause`, which a split screen or a dialog over the visible app also fires) a **parkable** tab
   (`BackgroundPark.parkable`: plain SSH, not ET or mosh; `exec` and `hooks` effective for the server; hooks v2
   `INSTALLED` per the bootstrap and no `hookev.off`; an unknown state is "no") is handled so:
   - its live shell is let go once the server's grace is over (`comm_bg_park_grace_s`, default 120 s, one timer per
-    server): under one lock with the background flag the tab is set DISCONNECTED (input only goes to ACTIVE tabs) and
+    server): under one lock with the hidden flag the tab is set DISCONNECTED (input only goes to ACTIVE tabs) and
     taken out of the registry, then the shell is closed on IO; its activity is left alone (the hooks keep driving it;
-    a DISCONNECTED activity would make the watch skip the next transition). A tab that is reconnecting at that moment
-    is left to that reconnect, and `endReconnect` lets its shell go when it ends in a server whose grace is over;
+    a DISCONNECTED activity would make the watch skip the next transition). Only an ACTIVE tab over a live shell is
+    let go: a launch or connect still building its shell, and a tab that is reconnecting, are left alone, and
+    `endReconnect` lets the shell of a reconnect that ends in a server whose grace is over go too;
   - a dead shell is not rebuilt: the loss reports, `autoReconnect` (at its start and before each attempt),
     `reconnectSession`, the network sweep and the retry loop all ask `holdInBackground` first, which parks the tab
     (DISCONNECTED; ERROR stays ERROR) and logs `Background park: <id> is not reconnected in the background (<why>)`
     once per tab and stint;
   - a reply from the watch or a notification still goes in: `ClaudeControlService.canDeliverNow` counts a parked tab
     as deliverable while its server's exec transport is up (the reply rides exec and the server checks it against the
-    hook event log, as before).
-  `setBackgroundMode(false)` cancels the timers and ends every park; the onResume sweep (`reconnectDeadTabs`) then
-  re-attaches the parked tabs, which are DISCONNECTED or ERROR. What stays up in the background is the exec transport
-  (hook watcher, streamd, replies) with its own background pace. A non-parkable tab keeps everything above as it was.
+    hook event log, as before);
+  - MainActivity does not stop `KeepAliveService` because no tab is ACTIVE while a tab is parked (`hasParkedTabs`):
+    the process carries the exec transport;
+  - a server that stops qualifying while hidden (`hookev.off`, the hooks gone, a flag off; watched on
+    `HookInstallControl.status` and the server's `CommFlags.effectiveFlow`) gets its parked tabs reconnected at once.
+  `setAppHidden(false)` (`onStart`) cancels the timers, ends every park and re-attaches the parked tabs itself — not
+  through the onResume sweep, which skips while another sweep runs (the sweep leaves them to this while it runs): the
+  reconnect wave opens first (the leases wait for the exec transport, shell cap 8), the tab on screen goes first, the
+  others after it, each through `reconnectSession`'s single-flight. Until such a tab is ACTIVE again a reply still goes
+  over exec, and its re-attach keeps the activity the hooks set meanwhile (IDLE only if it was DISCONNECTED or
+  unknown). What stays up while hidden is the exec transport (hook watcher, streamd, replies) with its own background
+  pace. A non-parkable tab keeps everything above as it was.
   `data/60s parked=` counts the parked tabs. Rollback: `comm_hooks` off on the device, or `{"off":["hooks"]}` in the
-  server's `client-flags.json`, makes no tab parkable. Limits: the grace timers start when the app goes to the
-  background, so a server whose bootstrap had not answered by the end of its grace keeps its shells for that stint;
+  server's `client-flags.json`, makes no tab parkable. Limits: the grace timers start when the app is hidden,
+  so a server whose bootstrap had not answered by the end of its grace keeps its shells for that stint (the watch
+  above only gives tabs back, it never parks late); the visible-first order is not staggered beyond that;
   the minute-tick gaps in that log (3-6 min from 08:29, after the 30 min wake lock of `KeepAliveService` lapsed at
   07:55) are not addressed here.
 - **Limits.** The atomic `endReconnect` has no deterministic test (a race inside one critical section, E1/M5f: it

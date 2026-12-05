@@ -541,8 +541,22 @@ class SessionOrchestrator(
 
     // ---- Background park ([BackgroundPark], battery) ----------------------------------------------------------------
 
-    /** Tabs whose shell was let go, or not rebuilt, in the background; the onResume sweep re-attaches them. */
+    /**
+     * The activity is stopped (Android `onStop`, nothing of the app on screen; [setAppHidden]). Parking follows this,
+     * not [isInBackground] (`onPause`): an app paused but still visible (split screen, a dialog over it) keeps its shells.
+     */
+    @Volatile private var bgHidden = false
+    /** Tabs whose shell was let go, or not rebuilt, while hidden; the return re-attaches them ([endBackgroundPark]). */
     private val bgParked: MutableSet<String> = java.util.concurrent.ConcurrentHashMap.newKeySet()
+    /**
+     * Tabs back from the park that are not ACTIVE again yet: a reply still goes over exec, and the re-attach keeps the
+     * activity the hooks set meanwhile instead of resetting it to IDLE ([activityAfterReattach]).
+     */
+    private val bgReturning: MutableSet<String> = java.util.concurrent.ConcurrentHashMap.newKeySet()
+    /** The re-attach of the parked tabs after the return; the onResume sweep leaves them to it while it runs. */
+    @Volatile private var bgReturnJob: kotlinx.coroutines.Job? = null
+    /** While hidden: a server whose hooks or flags stop qualifying gets its parked tabs reconnected. */
+    @Volatile private var bgEligibilityWatch: kotlinx.coroutines.Job? = null
     /** Per server: the grace timer that lets its tab shells go. */
     private val bgParkTimers = java.util.concurrent.ConcurrentHashMap<String, kotlinx.coroutines.Job>()
     /** Servers whose grace is over in this background stint: a reconnect that ends there is let go too. */
@@ -554,13 +568,27 @@ class SessionOrchestrator(
         { com.clauderemote.session.service.HookInstallControl.shared.status.value[it] }
     /** Test seam: the grace before the tab shells of a server go in the background. */
     internal var bgParkGraceMsOf: (String) -> Long = { BackgroundPark.graceMs(CommFlags.effectiveFor(it)) }
+    /** Test seam: what can change whether the servers [ids] qualify (their hooks status, their flags). */
+    internal var bgEligibilityChanges: (List<String>) -> kotlinx.coroutines.flow.Flow<Any?> = { ids ->
+        kotlinx.coroutines.flow.merge<Any?>(
+            com.clauderemote.session.service.HookInstallControl.shared.status,
+            *ids.map { CommFlags.effectiveFlow(it) }.toTypedArray(),
+        )
+    }
     internal val bgParkedForTest: Set<String> get() = bgParked
+
+    /**
+     * Tabs are parked while the app is hidden: MainActivity must not stop KeepAliveService because no tab is ACTIVE —
+     * the process carries the exec transport, and with it the notifications and the replies of the parked tabs.
+     */
+    fun hasParkedTabs(): Boolean = bgParked.isNotEmpty()
 
     init {
         // A parked tab has no shell, but a reply from the watch or a notification never used it: it goes over exec and
         // the server checks it against the hook event log. Its freshness is the exec transport's.
         claudeControl.parkedDeliverable = { id ->
-            id in bgParked && tabManager.getTab(id)?.let { bgParkable(it) && connectionRegistry.execUp(it.server.id) } == true
+            (id in bgParked || id in bgReturning) &&
+                tabManager.getTab(id)?.let { bgParkable(it) && connectionRegistry.execUp(it.server.id) } == true
         }
     }
 
@@ -574,19 +602,34 @@ class SessionOrchestrator(
      * before each attempt), [reconnectSession], the network sweep and the retry loop.
      */
     private fun holdInBackground(sessionId: String, why: String): Boolean = synchronized(bgParkLock) {
-        if (!isInBackground || released) return false
+        if (!bgHidden || released) return false
         val tab = tabManager.getTab(sessionId) ?: return false
         if (!bgParkable(tab)) return false
         if (bgParked.add(sessionId)) FileLogger.log(TAG, "Background park: $sessionId is not reconnected in the background ($why)")
-        if (tab.status != SessionStatus.ERROR) tabManager.updateTabStatus(sessionId, SessionStatus.DISCONNECTED)
+        tabManager.updateTab(sessionId) { if (it.status == SessionStatus.ERROR) null else it.copy(status = SessionStatus.DISCONNECTED) }
         _reconnectStatus.update { it - sessionId }
         true
+    }
+
+    /**
+     * Android `onStop` (true) / `onStart` (false). Hidden: one grace timer per server, after which the parkable tab
+     * shells go, and no reconnect rebuilds one. Shown again: the parked tabs re-attach ([endBackgroundPark]).
+     */
+    fun setAppHidden(hidden: Boolean) {
+        synchronized(bgParkLock) {
+            if (bgHidden == hidden) return
+            bgHidden = hidden
+        }
+        if (hidden) scheduleBackgroundPark() else endBackgroundPark()
     }
 
     /** Going to the background: one grace timer per server that has a tab ([bgParkGraceMsOf]). */
     private fun scheduleBackgroundPark() {
         if (released) return
-        for (serverId in tabManager.tabs.value.map { it.server.id }.distinct()) {
+        val serverIds = tabManager.tabs.value.map { it.server.id }.distinct()
+        bgEligibilityWatch?.cancel()
+        bgEligibilityWatch = reconnectScope.launch { bgEligibilityChanges(serverIds).collect { reconnectIneligibleParked() } }
+        for (serverId in serverIds) {
             val grace = bgParkGraceMsOf(serverId)
             val job = reconnectScope.launch {
                 kotlinx.coroutines.delay(grace)
@@ -604,16 +647,19 @@ class SessionOrchestrator(
      */
     private suspend fun parkShellsOf(serverId: String) {
         val shells = synchronized(bgParkLock) {
-            if (!isInBackground || released) return
+            if (!bgHidden || released) return
             bgParkDue.add(serverId)
-            val adopted = _parkedTabs.value   // adopted, never opened: no shell and nothing to park
-            tabManager.tabs.value.filter { it.server.id == serverId && it.id !in adopted && bgParkable(it) }.mapNotNull { tab ->
+            tabManager.tabs.value.filter { it.server.id == serverId && bgParkable(it) }.mapNotNull { tab ->
+                // only an attached tab: a launch, a first connect or a reconnect still building its shell is left alone
+                // (it would set ACTIVE over a shell taken from under it); a dead one is parked by the hold of its retry,
+                // and a tab adopted from opened.d has no shell until its first tap
+                if (tab.status != SessionStatus.ACTIVE || !hasLiveTransport(tab.id)) return@mapNotNull null
                 if (synchronized(reconnectingSessionIds) { tab.id in reconnectingSessionIds }) return@mapNotNull null
                 // an ET or mosh terminal (a tab that fell back to SSH is not one) keeps its own resume path
                 if (connectionRegistry.et(tab.id) != null || connectionRegistry.mosh(tab.id) != null ||
                     connectionRegistry.isEtCarrier(tab.id)) return@mapNotNull null
                 bgParked.add(tab.id)
-                if (tab.status == SessionStatus.ACTIVE) tabManager.updateTabStatus(tab.id, SessionStatus.DISCONNECTED)
+                tabManager.updateTab(tab.id) { if (it.status == SessionStatus.ERROR) null else it.copy(status = SessionStatus.DISCONNECTED) }
                 connectionRegistry.removeSsh(tab.id)
             }
         }
@@ -628,15 +674,66 @@ class SessionOrchestrator(
         }
     }
 
-    /** Back in the foreground: no timer runs on, and nothing is parked any more (the onResume sweep re-attaches). */
+    /**
+     * Shown again: no timer runs on, nothing is parked any more, and the parked tabs re-attach here — not left to the
+     * onResume sweep, which skips while another sweep runs. The wave opens first (their leases wait for the exec
+     * transport: shell cap 8, not 3); the tab on screen goes first, the others after it, each through
+     * [reconnectSession]'s single-flight. A failed one is handed to its retry loop there.
+     */
     private fun endBackgroundPark() {
         val parked = synchronized(bgParkLock) {
             bgParkTimers.values.forEach { it.cancel() }
             bgParkTimers.clear()
             bgParkDue.clear()
-            bgParked.size.also { bgParked.clear() }
+            bgEligibilityWatch?.cancel()
+            bgEligibilityWatch = null
+            bgParked.toList().also { bgReturning.addAll(it); bgParked.clear() }
         }
-        if (parked > 0) FileLogger.log(TAG, "Background park: back in the foreground, $parked parked tab(s) re-attach")
+        if (parked.isEmpty() || released) return
+        FileLogger.log(TAG, "Background park: back in the foreground, ${parked.size} parked tab(s) re-attach")
+        openReconnectWave()
+        val first = tabManager.activeTabId.value?.takeIf { it in parked }
+        bgReturnJob = reconnectScope.launch {
+            if (first != null) reattachReturning(first)
+            parked.filter { it != first }.map { async { reattachReturning(it) } }.forEach { it.join() }
+        }
+    }
+
+    private suspend fun reattachReturning(sessionId: String) {
+        val tab = tabManager.getTab(sessionId)
+        if (tab == null || (tab.status == SessionStatus.ACTIVE && hasLiveTransport(sessionId))) {
+            bgReturning.remove(sessionId)
+            return
+        }
+        try {
+            reconnectSession(sessionId)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            // reconnectSession re-arms its own retry loop
+        }
+    }
+
+    /** The activity a reconnect that ended ACTIVE leaves: what the hooks said while the tab was parked, else IDLE. */
+    private fun activityAfterReattach(sessionId: String) {
+        val kept = bgReturning.remove(sessionId) &&
+            statusService.currentActivity(sessionId).let { it != null && it != SessionActivity.DISCONNECTED }
+        if (!kept) statusService.updateActivity(sessionId, SessionActivity.IDLE)
+    }
+
+    /** While hidden, a server stopped qualifying (hookev.off, the hooks gone, a flag off): its parked tabs reconnect as before. */
+    private fun reconnectIneligibleParked() {
+        val freed = synchronized(bgParkLock) {
+            if (!bgHidden || released) return
+            bgParked.filter { id -> tabManager.getTab(id)?.let { !bgParkable(it) } ?: true }.also { bgParked.removeAll(it.toSet()) }
+        }
+        for (id in freed) {
+            if (tabManager.getTab(id) == null) continue
+            FileLogger.log(TAG, "Background park: $id reconnects — its server no longer qualifies")
+            reconnectScope.launch {
+                try { reconnectSession(id) } catch (e: CancellationException) { throw e } catch (_: Exception) {}
+            }
+        }
     }
 
     /**
@@ -667,17 +764,18 @@ class SessionOrchestrator(
      * and backoff start over); a failed one has handed the tab to [armReconnectRetry] already.
      */
     private fun endReconnect(sessionId: String, succeeded: Boolean) {
-        val (session, emit) = synchronized(reconnectingSessionIds) {
+        val lost = synchronized(reconnectingSessionIds) {
             reconnectingSessionIds.remove(sessionId)
             lostDuringReconnect.remove(sessionId)
-        } ?: return
+        }
         if (!succeeded || released) return
         val tab = tabManager.getTab(sessionId) ?: return
         if (hasLiveTransport(sessionId)) {
             // a reconnect that ran across the end of its server's grace: its shell goes like the others
-            if (isInBackground && tab.server.id in bgParkDue) reconnectScope.launch { parkShellsOf(tab.server.id) }
+            if (bgHidden && tab.server.id in bgParkDue) reconnectScope.launch { parkShellsOf(tab.server.id) }
             return
         }
+        val (session, emit) = lost ?: return
         if (holdInBackground(sessionId, "lost during its reconnect")) return
         FileLogger.log(TAG, "Connection of $sessionId was lost during its reconnect — reconnecting again")
         tabManager.updateTabStatus(sessionId, SessionStatus.DISCONNECTED)
@@ -739,8 +837,10 @@ class SessionOrchestrator(
         // A parked tab (adopted from opened.d) waits for the user's first tap: no shell until then.
         // C4: and ACTIVE without a live transport — a reconnect that ended over a shell which died during it left one
         val parked = _parkedTabs.value
+        // the tabs back from the background park are re-attached by their own job (the visible one first)
+        val returning: Set<String> = if (bgReturnJob?.isActive == true) bgReturning else emptySet()
         val dead = tabManager.tabs.value.filter {
-            it.id !in parked && (
+            it.id !in parked && it.id !in returning && (
                 it.status == com.clauderemote.model.SessionStatus.DISCONNECTED ||
                     it.status == com.clauderemote.model.SessionStatus.ERROR ||
                     (it.status == com.clauderemote.model.SessionStatus.ACTIVE && !hasLiveTransport(it.id)))
@@ -1055,7 +1155,8 @@ class SessionOrchestrator(
 
     /** Call from onPause/onResume to pause heavy background work and save battery. */
     fun setBackgroundMode(background: Boolean) {
-        synchronized(bgParkLock) { isInBackground = background }
+        val wasInBackground = isInBackground
+        isInBackground = background
         // Back the SSH keepalive off in the background (10s → 60s). At ~13
         // sessions the 10s keepalive was ~78 radio wakeups/min just to detect
         // dead links; 60s cuts that to ~13/min. Foreground restores 10s for fast
@@ -1064,8 +1165,7 @@ class SessionOrchestrator(
         connectionRegistry.setKeepAliveIntervalAll(keepAlive)
         // The exec transports reconnect at a slower pace in the background (nobody waits, the radio does).
         execManager.background = background
-        // The tab shells go after a grace in the background and come back with the onResume sweep ([BackgroundPark]).
-        if (background) scheduleBackgroundPark() else endBackgroundPark()
+        if (wasInBackground && !background) jarvisSwitchWake.trySend(Unit)
     }
 
     /** Remove a deleted server's health entry so no stale state leaks. */
@@ -1900,19 +2000,7 @@ class SessionOrchestrator(
                 sshManager.connect(
                     sshEffective,
                     onOutput = { data -> emit(data) },
-                    onConnectionLost = {
-                        transportResolver.maybeCountTsEarlyDeath(session)
-                        transportResolver.maybeCountCfEarlyDeath(session)
-                        // In the background a parkable tab is parked instead, its activity left to the hooks
-                        if (!holdInBackground(session.id, "connection lost")) {
-                            // Auto-reconnect with tmux reattach
-                            tabManager.updateTabStatus(session.id, SessionStatus.DISCONNECTED)
-                            statusService.updateActivity(session.id, SessionActivity.DISCONNECTED)
-                            reconnectScope.launch {
-                                autoReconnect(session, ::emit)
-                            }
-                        }
-                    },
+                    onConnectionLost = { onShellLost(session, ::emit) },
                     initialCols = terminalIO.effectiveSize(session.id).first,
                     initialRows = terminalIO.effectiveSize(session.id).second,
                 )
@@ -2491,22 +2579,7 @@ class SessionOrchestrator(
                             sshManager.connect(
                                 reEffective,
                                 onOutput = { data -> emit(data) },
-                                onConnectionLost = {
-                                    transportResolver.maybeCountTsEarlyDeath(session)
-                                    transportResolver.maybeCountCfEarlyDeath(session)
-                                    // In the background a parkable tab is parked instead, its activity left to the hooks
-                                    if (!holdInBackground(session.id, "connection lost")) {
-                                        tabManager.updateTabStatus(session.id, SessionStatus.DISCONNECTED)
-                                        // Activity too, matching the first-connect
-                                        // handler. The watch skips any transition
-                                        // touching DISCONNECTED; without this the
-                                        // session stayed WORKING across the drop and
-                                        // the reconnect read as WORKING -> ready,
-                                        // buzzing the wrist with the pre-drop answer.
-                                        statusService.updateActivity(session.id, SessionActivity.DISCONNECTED)
-                                        reconnectScope.launch { autoReconnect(session, emit) }
-                                    }
-                                },
+                                onConnectionLost = { onShellLost(session, emit) },
                                 initialCols = terminalIO.effectiveSize(session.id).first,
                                 initialRows = terminalIO.effectiveSize(session.id).second,
                             )
@@ -2549,7 +2622,7 @@ class SessionOrchestrator(
                     // on every reconnect with a cached answer up to 30 h old.
                     // The statusline parse in emit() and the Stop hook set the
                     // real state as soon as there is evidence for one.
-                    statusService.updateActivity(session.id, SessionActivity.IDLE)
+                    activityAfterReattach(session.id)   // a tab back from the park keeps what the hooks said
                     onSessionActive?.invoke(session)
                     // Restart ALL per-session loops, not just watcher+refresh —
                     // usage/git/latency pollers may have died during the outage.
@@ -2582,6 +2655,21 @@ class SessionOrchestrator(
         } finally {
             endReconnect(session.id, succeeded)
         }
+    }
+
+    /**
+     * The SSH shell of [session] died (its `onConnectionLost`, from [connectSsh] and from [autoReconnect]'s attempts):
+     * auto-reconnect with tmux reattach. While hidden a parkable tab is parked instead, its activity left to the hooks.
+     */
+    internal fun onShellLost(session: ClaudeSession, emit: (String) -> Unit) {
+        transportResolver.maybeCountTsEarlyDeath(session)
+        transportResolver.maybeCountCfEarlyDeath(session)
+        if (holdInBackground(session.id, "connection lost")) return
+        tabManager.updateTabStatus(session.id, SessionStatus.DISCONNECTED)
+        // Activity too: the watch skips any transition touching DISCONNECTED; without this the session stayed WORKING
+        // across the drop and the reconnect read as WORKING -> ready, buzzing the wrist with the pre-drop answer.
+        statusService.updateActivity(session.id, SessionActivity.DISCONNECTED)
+        reconnectScope.launch { autoReconnect(session, emit) }
     }
 
     /** [s] under the tab's tmux name as it is now (a rename since [s] was read); nothing else of the tab is taken. */
@@ -3405,7 +3493,7 @@ class SessionOrchestrator(
                 // connected, nothing heard yet. The real working/idle state is
                 // driven by the statusline parse in emit() as soon as output
                 // flows, and by the Stop hook at end of turn.
-                statusService.updateActivity(sessionId, SessionActivity.IDLE)
+                activityAfterReattach(sessionId)   // a tab back from the park keeps what the hooks said
                 // V5: the connect may have settled a rename — the loops below follow the name it attached
                 val connected = withCurrentTmuxName(session)
                 onSessionActive?.invoke(connected)
@@ -4599,12 +4687,21 @@ class SessionOrchestrator(
      * In the background every [JARVIS_SWITCH_POLL_BG_MS] (battery: on 2026-12-04 the 30 s poll logged 141 `Unread`
      * rounds and 133 skipped execs in the background, and no switch); a request lives 10 min, so it is still taken.
      */
+    /** Set by the return to the foreground ([setBackgroundMode]): the switch watch polls at once, not up to 4 min later. */
+    private val jarvisSwitchWake = kotlinx.coroutines.channels.Channel<Unit>(kotlinx.coroutines.channels.Channel.CONFLATED)
+
+    /** The wait before the next switch poll; the return to the foreground ends it at once. */
+    internal suspend fun awaitJarvisSwitchPoll() {
+        val ms = if (isInBackground) JARVIS_SWITCH_POLL_BG_MS else JARVIS_SWITCH_POLL_MS
+        kotlinx.coroutines.withTimeoutOrNull(ms) { jarvisSwitchWake.receive() }
+    }
+
     fun startJarvisSwitchWatch() {
         if (jarvisSwitchWatch?.isActive == true) return
         persistence.beforePush = { serverId -> confirmJarvisBeforePush(serverId) }
         jarvisSwitchWatch = reconnectScope.launch {
             while (isActive) {
-                kotlinx.coroutines.delay(if (isInBackground) JARVIS_SWITCH_POLL_BG_MS else JARVIS_SWITCH_POLL_MS)
+                awaitJarvisSwitchPoll()
                 if (deviceKey.isBlank() || jarvisTabIdForWatch() == null) continue
                 try {
                     val o = jarvisSwitchAgent.tick()
