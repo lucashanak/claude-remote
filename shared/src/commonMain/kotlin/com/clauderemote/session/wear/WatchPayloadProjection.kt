@@ -6,6 +6,8 @@ package com.clauderemote.session.wear
  * (kept as is, no cancel), and a row leaving approval or the snapshot (WORKING/IDLE/WAITING only mean "not approval").
  * `status` is never read. While Claude streams, activity and status churn on ~51 rows the watch ignores, and every flip
  * changed the bytes, so the Data Layer synced them; projected, the bytes change only when something the wrist uses does.
+ * Trade-off: a watch build older than 2026-11-08 that drew the full session list would show every non-approval row
+ * as IDLE/ACTIVE; the current wearApp never reads those fields.
  * Applied to the encoded payload only: the phone's urgency edges and summaries keep seeing the real activity.
  */
 object WatchPayloadProjection {

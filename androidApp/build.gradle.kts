@@ -75,4 +75,5 @@ dependencies {
     // reply/approve messages). Version pinned against Google's Maven
     // metadata directly (ground truth), see wearApp/build.gradle.kts.
     implementation("com.google.android.gms:play-services-wearable:20.0.1")
+    testImplementation(kotlin("test-junit"))
 }

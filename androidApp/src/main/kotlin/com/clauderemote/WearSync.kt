@@ -523,7 +523,11 @@ object WearSync {
         }.also { urgency.note(rows, urgencyNow()) }
     }
 
-    // Only what the watch reads (WatchPayloadProjection); the real rows stay with the urgency edges and summaries.
+    /** The one encode step of the write path: rows projected onto what the watch reads (WatchPayloadProjection). */
+    internal fun encodeForWatch(payload: WearSessionsPayload): String =
+        json.encodeToString<WearSessionsPayload>(payload.copy(sessions = payload.sessions.map(::projectForWatch)))
+
+    // The real rows stay with the urgency edges and summaries; only the encoded payload is projected.
     private fun projectForWatch(s: WearSessionInfo) = s.copy(
         status = com.clauderemote.session.wear.WatchPayloadProjection.status(s.status),
         activity = com.clauderemote.session.wear.WatchPayloadProjection.activity(s.activity),
@@ -572,8 +576,8 @@ object WearSync {
                 latestId = com.clauderemote.session.service.JarvisMerged.shown(f.pending).firstOrNull()?.id,
             )
         }
-        val payload = json.encodeToString<WearSessionsPayload>(
-            WearSessionsPayload(sessions.map(::projectForWatch), sonioxKey, sonioxVoice, ttsSpeedPct, dictationSilenceMs, completionAlerts, jarvis),
+        val payload = encodeForWatch(
+            WearSessionsPayload(sessions, sonioxKey, sonioxVoice, ttsSpeedPct, dictationSilenceMs, completionAlerts, jarvis),
         )
         // NOTE: the mutex orders the putDataItem ENQUEUE, not the delivery —
         // the Task is not awaited. Play Services processes a client's calls in
