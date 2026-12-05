@@ -555,6 +555,8 @@ class SessionOrchestrator(
     private val bgReturning: MutableSet<String> = java.util.concurrent.ConcurrentHashMap.newKeySet()
     /** The re-attach of the parked tabs after the return; the onResume sweep leaves them to it while it runs. */
     @Volatile private var bgReturnJob: kotlinx.coroutines.Job? = null
+    /** Which return [bgReturnJob] belongs to: a late job of an earlier return clears nothing of a newer one. */
+    @Volatile private var bgReturnGen = 0L
     /** While hidden: a server whose hooks or flags stop qualifying gets its parked tabs reconnected. */
     @Volatile private var bgEligibilityWatch: kotlinx.coroutines.Job? = null
     /** Per server: the grace timer that lets its tab shells go. */
@@ -692,7 +694,9 @@ class SessionOrchestrator(
      * [reconnectSession]'s single-flight. A failed one is handed to its retry loop there.
      */
     private fun endBackgroundPark() {
+        var gen = 0L
         val parked = synchronized(bgParkLock) {
+            gen = ++bgReturnGen
             bgParkTimers.values.forEach { it.cancel() }
             bgParkTimers.clear()
             bgParkDue.clear()
@@ -714,7 +718,7 @@ class SessionOrchestrator(
                 firstJob?.join()
             } finally {
                 // whatever the outcome: a tab whose re-attach failed is an ordinary dead tab (no exec route of its own)
-                bgReturning.removeAll(parked.toSet())
+                synchronized(bgParkLock) { if (bgReturnGen == gen) bgReturning.removeAll(parked.toSet()) }
             }
         }
     }
