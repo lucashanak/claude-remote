@@ -304,6 +304,71 @@ class HookStateNotifyTest {
         assertEquals(SessionActivity.WORKING, r.status.currentActivity(sid))
     }
 
+    // Battery: in the background the silence watch sleeps until the silence deadline (capped at
+    // silenceBgTickMs) instead of checking every silenceTickMs; the foreground keeps its tick.
+
+    private fun silenceChecksWhileWorking(r: Rig): Int {
+        r.service.silenceDropMs = 1_000
+        r.service.silenceTickMs = 20
+        r.service.silenceBgTickMs = 200
+        val checks = java.util.concurrent.atomic.AtomicInteger()
+        r.service.outputLive = { checks.incrementAndGet(); true }
+        r.service.promptDetector.markHookEvents(sid)
+        r.control.sendInput(sid, "\r")
+        val until = System.currentTimeMillis() + 1_500
+        while (System.currentTimeMillis() < until) {
+            r.service.promptDetector.onOutput(sid, "\u001b[2K✻ Working… (3s · esc to interrupt)")
+            Thread.sleep(50)
+        }
+        assertEquals(SessionActivity.WORKING, r.status.currentActivity(sid), "output flows: still working")
+        return checks.get()
+    }
+
+    @Test fun inTheBackgroundTheSilenceWatchWakesAtMostEveryBgTick() = rig { r ->
+        val checks = silenceChecksWhileWorking(r)
+        assertTrue(checks in 3..12, "1.5 s at a 200 ms cap: ~8 checks, not ~75: $checks")
+    }
+
+    @Test fun inTheForegroundTheSilenceWatchKeepsItsTick() = rig { r ->
+        r.background = false // the app in front (no tab here: the rig's foreground tab is not ACTIVE, so has no route)
+        val checks = silenceChecksWhileWorking(r)
+        assertTrue(checks >= 30, "1.5 s at a 20 ms tick: $checks")
+    }
+
+    @Test fun inTheBackgroundTheDropComesAtTheSilenceDeadlineNotAtTheCap() = rig { r ->
+        r.service.silenceDropMs = 600
+        r.service.silenceTickMs = 20
+        r.service.silenceBgTickMs = 30_000
+        r.service.outputLive = { true }
+        r.service.promptDetector.markHookEvents(sid)
+        r.control.sendInput(sid, "\r")
+        val start = System.currentTimeMillis()
+        waitUntil(3_000, "the drop at the 600 ms deadline") { r.status.currentActivity(sid) == SessionActivity.WAITING_FOR_INPUT }
+        val took = System.currentTimeMillis() - start
+        assertTrue(took >= 550, "not before the silence reached the drop: $took ms")
+    }
+
+    // Review of ca3f7bf (MEDIUM): with the background's longer sleep a whole outage (drop, reconnect) can fall between
+    // two checks that both find the link connected. The reconnect replaced the transport, so the silence counts from
+    // the check that sees the new one: no drop to ready over output that could not arrive.
+    @Test fun inTheBackgroundAnOutageBetweenTwoChecksIsSeenByTheReplacedTransport() = rig { r ->
+        r.service.silenceDropMs = 1_000
+        r.service.silenceTickMs = 20
+        r.service.silenceBgTickMs = 1_000
+        r.service.outputLive = { true } // both checks find it connected: the outage is never seen as "not live"
+        val transport = java.util.concurrent.atomic.AtomicReference<Any>(Any())
+        r.service.outputLink = { listOf(transport.get()) }
+        r.service.promptDetector.markHookEvents(sid)
+        r.control.sendInput(sid, "\r")
+        Thread.sleep(450)
+        transport.set(Any()) // dropped and reconnected while the watch slept towards its 1 s deadline
+        Thread.sleep(1_050)
+        assertEquals(SessionActivity.WORKING, r.status.currentActivity(sid), "the silence restarted with the new transport")
+        waitUntil(3_000, "the drop 1 s after the check that saw the new transport") {
+            r.status.currentActivity(sid) == SessionActivity.WAITING_FOR_INPUT
+        }
+    }
+
     @Test fun silenceOnADeadTransportOrWithoutHooksDropsNothing() = rig { r ->
         r.service.silenceDropMs = 200
         r.service.silenceTickMs = 20

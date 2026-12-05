@@ -82,6 +82,88 @@ class LogShipperExecTest {
         coroutineContext.cancelChildren()
     }
 
+    // Battery: in the background one flush per 5 min at most (it was an exec every 30 s), and the buffer ships the
+    // moment the app is back; nothing is lost on the way.
+    @Test fun inTheBackgroundItShipsAtMostEveryFiveMinutesAndAtOnceWhenTheAppIsBack() = runTest {
+        val sent = mutableListOf<String>()
+        val background = kotlinx.coroutines.flow.MutableStateFlow(true)
+        val shipper = LogShipper("app-5", this, liveSession = { null }, execFlush = { _, bytes -> sent += bytes.decodeToString(); true },
+            background = background)
+        shipper.start()
+        shipper.offer("in the background\n")
+        advanceTimeBy(4 * 60_000L); runCurrent()
+        assertEquals(0, sent.size, "no exec every 30 s in the background")
+        advanceTimeBy(60_001); runCurrent()
+        assertEquals(1, sent.size, "one flush after 5 min")
+        assertTrue(sent[0].endsWith("in the background\n"), sent[0])
+        shipper.offer("before the return\n")
+        advanceTimeBy(60_000); runCurrent()
+        background.value = false
+        runCurrent()
+        assertEquals(2, sent.size, "back in front: shipped at once")
+        assertTrue(sent[1].endsWith("before the return\n"), sent[1])
+        shipper.offer("in front\n")
+        advanceTimeBy(30_001); runCurrent()
+        assertEquals(3, sent.size, "then every 30 s as before")
+        coroutineContext.cancelChildren()
+    }
+
+    // Review of 4029d7a (MEDIUM): the lines that explain a process death, and a burst that would overflow the ring,
+    // do not wait for the 5 min.
+    @Test fun inTheBackgroundAnErrorOrWarningLineShipsAtOnce() = runTest {
+        val sent = mutableListOf<String>()
+        val background = kotlinx.coroutines.flow.MutableStateFlow(true)
+        val shipper = LogShipper("app-7", this, liveSession = { null }, execFlush = { _, bytes -> sent += bytes.decodeToString(); true },
+            background = background)
+        shipper.start()
+        runCurrent()
+        shipper.offer("12:00:00.000 D/Tag: routine\n")
+        advanceTimeBy(60_000); runCurrent()
+        assertEquals(0, sent.size, "a debug line waits")
+        shipper.offer("12:01:00.000 E/Tag: about to die\n")
+        runCurrent()
+        assertEquals(1, sent.size, "an error ships at once")
+        assertTrue(sent[0].endsWith("routine\n12:01:00.000 E/Tag: about to die\n"), sent[0])
+        shipper.offer("12:01:01.000 W/Tag: warned\n")
+        runCurrent()
+        assertEquals(2, sent.size, "so does a warning")
+        shipper.offer("12:01:02.000 D/E/Weird: not a level\n")
+        advanceTimeBy(60_000); runCurrent()
+        assertEquals(2, sent.size, "only the level field counts")
+        coroutineContext.cancelChildren()
+    }
+
+    @Test fun inTheBackgroundABurstShipsBeforeTheRingDrops() = runTest {
+        val sent = mutableListOf<String>()
+        val background = kotlinx.coroutines.flow.MutableStateFlow(true)
+        val shipper = LogShipper("app-8", this, liveSession = { null }, execFlush = { _, bytes -> sent += bytes.decodeToString(); true },
+            background = background)
+        shipper.start()
+        runCurrent()
+        repeat(499) { shipper.offer("12:00:00.000 D/Tag: line $it\n") }
+        runCurrent()
+        assertEquals(0, sent.size, "below half the ring: it waits")
+        shipper.offer("12:00:00.000 D/Tag: line 499\n")
+        runCurrent()
+        assertEquals(1, sent.size, "500 lines: shipped")
+        assertEquals(500, sent[0].lines().count { "D/Tag: line" in it }, "all of them, none dropped")
+        coroutineContext.cancelChildren()
+    }
+
+    @Test fun goingToTheBackgroundStillShipsWhatTheForegroundTickHolds() = runTest {
+        val sent = mutableListOf<String>()
+        val background = kotlinx.coroutines.flow.MutableStateFlow(false)
+        val shipper = LogShipper("app-6", this, liveSession = { null }, execFlush = { _, bytes -> sent += bytes.decodeToString(); true },
+            background = background)
+        shipper.start()
+        shipper.offer("just before leaving\n")
+        advanceTimeBy(10_000)
+        background.value = true
+        advanceTimeBy(20_001); runCurrent()
+        assertEquals(1, sent.size, "the running 30 s tick still flushes")
+        coroutineContext.cancelChildren()
+    }
+
     @Test fun anEmptyBufferCostsNoExec() = runTest {
         var calls = 0
         val shipper = LogShipper("app-4", this, liveSession = { null }, execFlush = { _, _ -> calls++; true })

@@ -1,6 +1,7 @@
 package com.clauderemote.session.status
 
 import com.clauderemote.connection.SshSessionHelper
+import com.clauderemote.session.awaitForeground
 import com.clauderemote.session.service.CommFlags
 import com.clauderemote.session.service.ExecUnavailable
 import com.clauderemote.session.service.ExecUnavailableReason
@@ -11,6 +12,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -56,6 +58,8 @@ class SessionStatusPoller(
     /** True while the app is backgrounded — polls are skipped entirely
      *  (nothing renders this status when the UI isn't visible). */
     private val isBackground: () -> Boolean = { false },
+    /** The same state as a flow: a backgrounded poller sleeps until it turns false instead of waking every tick. */
+    private val backgroundSignal: StateFlow<Boolean> = com.clauderemote.session.AppBackground.background,
     /** True when exec routing is active for this server: poll through the exec transport and never open a connection of our own (a tick without a live transport is skipped). */
     private val viaExec: () -> Boolean = { false },
     /** A poll on the tab's own session (exec transport not up, or exec routing off) is counted and skipped without room: see [com.clauderemote.session.transcript.TranscriptStream]. */
@@ -107,7 +111,9 @@ class SessionStatusPoller(
         var attempt = 0
         while (scope.isActive) {
             if (isBackground()) {
-                delay(POLL_INTERVAL_MS)
+                // Suspended until the app is back (no wakeup while the phone sleeps); while the signal is not fed
+                // (or lags the lambda) the old one-tick check, never a spin.
+                backgroundSignal.awaitForeground(POLL_INTERVAL_MS)
                 continue
             }
             attempt++
@@ -168,6 +174,8 @@ class SessionStatusPoller(
                 }
                 _status.value = current
             } catch (t: Throwable) {
+                // stop() during a tick (the skip delay above is inside this try) is no poll error: end quietly
+                kotlin.coroutines.coroutineContext.ensureActive()
                 FileLogger.log(TAG, "status poll error (attempt $attempt): ${t.message}")
             }
             delay(if (attempt == 0) POLL_INTERVAL_MS else (POLL_INTERVAL_MS * attempt).coerceAtMost(30_000L))

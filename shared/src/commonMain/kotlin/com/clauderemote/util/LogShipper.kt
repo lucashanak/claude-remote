@@ -7,6 +7,12 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.receiveAsFlow
+import kotlinx.coroutines.flow.filter
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
 
 /**
  * Ships the app's [FileLogger] lines to the server, one file per install:
@@ -34,8 +40,15 @@ class LogShipper(
      * outside the per-server channel budget.
      */
     private val execFlush: (suspend (cmd: String, stdin: ByteArray) -> Boolean)? = null,
+    /**
+     * True while the Android app is in the background: then one flush per [BG_FLUSH_MS] at most (an exec every 30 s
+     * kept the radio up for diagnostics nobody reads meanwhile), and the buffer ships the moment the app is back.
+     */
+    private val background: StateFlow<Boolean> = com.clauderemote.session.AppBackground.background,
 ) {
     private val buffer = ArrayDeque<String>()
+    /** A background wait ends early: an error/warning line (what explains a death must not wait 5 min) or a burst. */
+    private val flushSoon = kotlinx.coroutines.channels.Channel<Unit>(kotlinx.coroutines.channels.Channel.CONFLATED)
     private var dropped = 0
     private val lock = Any()
     private var job: Job? = null
@@ -46,7 +59,15 @@ class LogShipper(
         FileLogger.remoteSink = ::offer
         job = scope.launch {
             while (isActive) {
-                delay(FLUSH_MS)
+                if (background.value) {
+                    // asleep up to BG_FLUSH_MS, cut short by the return to the foreground (which then flushes at once),
+                    // an E/W line or a buffer past BG_EARLY_LINES (a burst would overflow MAX_LINES in 5 min)
+                    withTimeoutOrNull(BG_FLUSH_MS) {
+                        kotlinx.coroutines.flow.merge(background.filter { !it }.map { }, flushSoon.receiveAsFlow()).first()
+                    }
+                } else {
+                    delay(FLUSH_MS)
+                }
                 try {
                     flush()
                 } catch (_: Exception) {
@@ -64,7 +85,14 @@ class LogShipper(
                 dropped++
             }
             buffer.addLast(line)
+            if (buffer.size >= BG_EARLY_LINES || isErrorOrWarning(line)) flushSoon.trySend(Unit)
         }
+    }
+
+    /** FileLogger's line is `HH:mm:ss.SSS <level>/<tag>: …`. */
+    private fun isErrorOrWarning(line: String): Boolean {
+        val sp = line.indexOf(' ')
+        return sp >= 0 && sp + 2 < line.length && line[sp + 2] == '/' && (line[sp + 1] == 'E' || line[sp + 1] == 'W')
     }
 
     private suspend fun flush() {
@@ -158,6 +186,9 @@ class LogShipper(
     companion object {
         private const val TAG = "LogShipper"
         private const val FLUSH_MS = 30_000L
+        private const val BG_FLUSH_MS = 5L * 60 * 1000
+        /** Half of [MAX_LINES]: a background burst ships before the ring starts dropping (bursts reach 2495 lines). */
+        private const val BG_EARLY_LINES = 500
         private const val MAX_LINES = 1000
         /**
          * Remote per-device log cap: above [REMOTE_CAP_BYTES] the file is cut back to

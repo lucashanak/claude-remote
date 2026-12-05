@@ -3,10 +3,12 @@ package com.clauderemote.session.service
 import com.clauderemote.util.FileLogger
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 
 /**
  * Jarvis F3: the alerts `jarvis-d` writes for the app, read off the per-server watcher tail that already follows the
@@ -227,6 +229,14 @@ class JarvisAlertHub(private val clock: () -> Long = { System.currentTimeMillis(
         const val ANSWERED_MAX = 100
         private const val SEEN_MAX = 1000
         private const val TICK_MS = 20_000L
+        /** In the background the ticker sleeps until the next change, never shorter than this… */
+        private const val BG_MIN_WAIT_MS = 1_000L
+        /**
+         * …and never longer than this. The deadlines are wall-clock times, but the wait runs on the monotonic clock,
+         * which stops while Android sleeps deeply: a long wait could end far past its deadline. Every wake recomputes
+         * the gap from the wall clock, so a lapse comes at most one such wait (60 s of awake time) after its deadline.
+         */
+        private const val BG_MAX_WAIT_MS = 60_000L
         private const val TAG = "JarvisAlerts"
     }
 
@@ -256,6 +266,8 @@ class JarvisAlertHub(private val clock: () -> Long = { System.currentTimeMillis(
     @Volatile var presence: () -> Boolean = { true }
 
     private var ticker: Job? = null
+    /** A line arrived while the backgrounded ticker sleeps: it recomputes its deadline (a heartbeat moves the lapse). */
+    private val rearm = Channel<Unit>(Channel.CONFLATED)
 
     /** The platform's persistent store of answered questions; what it holds is loaded at once. */
     fun useAnsweredStore(store: JarvisAnsweredStore) {
@@ -405,17 +417,48 @@ class JarvisAlertHub(private val clock: () -> Long = { System.currentTimeMillis(
         if (serverId == null) heartbeats.keys.any { aliveAt(it, now) } else aliveAt(serverId, now)
     }
 
-    /** Keeps the lease honest while no line arrives (a dead jarvis-d writes nothing). Started on the first line. */
-    fun ensureTicker(scope: CoroutineScope) {
+    /**
+     * Keeps the lease honest while no line arrives (a dead jarvis-d writes nothing). Started on the first line, and
+     * called again on every line. In the foreground it ticks every [TICK_MS]; with the app in the [background] it sleeps
+     * until the next moment the feed can change by time alone ([bgWaitMs]: a lease lapsing, an alert expiring), so the
+     * lapse that releases the fail-open alerts comes on time and nothing wakes the phone every 20 s in between.
+     */
+    fun ensureTicker(scope: CoroutineScope, background: () -> Boolean = { false }) {
         synchronized(lock) {
-            if (ticker?.isActive == true) return
+            if (ticker?.isActive == true) {
+                rearm.trySend(Unit)
+                return
+            }
             ticker = scope.launch {
                 while (true) {
-                    delay(TICK_MS)
-                    tick()
+                    if (!background()) {
+                        delay(TICK_MS)
+                        tick()
+                        continue
+                    }
+                    // a line meanwhile only re-arms the wait: the next round computes the deadline again
+                    if (withTimeoutOrNull(bgWaitMs()) { rearm.receive() } == null) tick()
                 }
             }
         }
+    }
+
+    /** How long a backgrounded ticker may sleep: until the earliest lease edge or expiry that time alone brings. */
+    internal fun bgWaitMs(): Long = synchronized(lock) {
+        val now = clock()
+        var next = now + BG_MAX_WAIT_MS
+        fun due(at: Long) { if (at < next) next = at }
+        for ((id, hb) in heartbeats) {
+            when {
+                aliveAt(id, now) != (lastAlive[id] ?: false) -> due(now)
+                now < hb - LEASE_MS -> due(hb - LEASE_MS) // a heartbeat ahead of this clock: live from then
+                now < hb + LEASE_MS -> due(hb + LEASE_MS)
+            }
+        }
+        pending.minOfOrNull { it.atMs }?.let { due(it + PENDING_TTL_MS + 1) }
+        said.minOfOrNull { it.atMs }?.let { due(it + SAID_MAX_AGE_MS + 1) }
+        latest?.let { due(it.atMs + SAID_MAX_AGE_MS + 1) }
+        (next - now).coerceIn(BG_MIN_WAIT_MS, BG_MAX_WAIT_MS)
     }
 
     private fun aliveAt(serverId: String, now: Long): Boolean =

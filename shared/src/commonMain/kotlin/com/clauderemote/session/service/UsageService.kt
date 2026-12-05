@@ -1,6 +1,7 @@
 package com.clauderemote.session.service
 
 import com.clauderemote.model.ClaudeAccount
+import com.clauderemote.session.awaitForeground
 import com.clauderemote.model.UsageBucket
 import com.clauderemote.model.claudeConfigDirFor
 import com.clauderemote.session.CostCalculator
@@ -122,6 +123,8 @@ internal class UsageService(
     private val tabManager: TabManager,
     private val isBackground: () -> Boolean,
     private val onUsageUpdate: (Int?, Int?) -> Unit,
+    /** [isBackground] as a flow: a backgrounded loop sleeps on it instead of waking every tick to skip it. */
+    private val backgroundSignal: kotlinx.coroutines.flow.StateFlow<Boolean> = com.clauderemote.session.AppBackground.background,
 ) {
     // Last parsed usage tokens (for dashboard)
     private val _usageTokens = MutableStateFlow<CostCalculator.UsageTokens?>(null)
@@ -203,6 +206,10 @@ internal class UsageService(
                             )
                             if (output != null) parseUsageJson(output)
                         } catch (_: Exception) {}
+                    } else {
+                        // Asleep until the app is back, then a poll within 0-3 s (not a wake every 2 min to skip it).
+                        backgroundSignal.awaitForeground(120_000, com.clauderemote.session.RETURN_JITTER_MS)
+                        continue
                     }
                     kotlinx.coroutines.delay(120_000) // poll every 2 min (was 30s)
                 }
@@ -265,6 +272,11 @@ internal class UsageService(
                                 }
                             }
                         } catch (_: Exception) {}
+                    } else {
+                        // Asleep until the app is back, then a poll within 0-3 s: a 429 backoff already ran out in the
+                        // delay below, before this check.
+                        backgroundSignal.awaitForeground(if (backoffMs > 0L) backoffMs else RATE_LIMIT_POLL_MS, com.clauderemote.session.RETURN_JITTER_MS)
+                        continue
                     }
                     kotlinx.coroutines.delay(if (backoffMs > 0L) backoffMs else RATE_LIMIT_POLL_MS)
                 }

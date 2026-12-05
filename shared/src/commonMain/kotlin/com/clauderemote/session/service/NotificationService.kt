@@ -13,6 +13,9 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.flow.filter
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 
 // Preserve the exact log tag the moved bodies used while they lived in
@@ -229,6 +232,8 @@ internal class NotificationService(
     private val onClaudeEnded: (sessionId: String, endedAtMs: Long?) -> Unit = { _, _ -> },
     /** Jarvis' alerts and heartbeat lease, fed from the same tail (F3). */
     internal val jarvis: JarvisAlertHub = JarvisAlertHub(),
+    /** [isBackground] as a flow: a backgrounded watcher retry without a connection is cut short by the return to front. */
+    private val backgroundSignal: kotlinx.coroutines.flow.StateFlow<Boolean> = com.clauderemote.session.AppBackground.background,
 ) {
     // Prompt detection for notifications — quiescence-based, reads rendered screen state.
     internal val promptDetector = InputPromptDetector().apply {
@@ -323,10 +328,30 @@ internal class NotificationService(
      * may stay silent before the dot drops to ready. An interrupt (Escape) emits no hook event at all,
      * and with the statusline out nothing else would end WORKING until the next `stop`; while Claude
      * works its spinner and elapsed-time counter repaint continuously, so a quiet terminal means it
-     * stopped. Checked every [silenceTickMs].
+     * stopped. Checked every [silenceTickMs]; with the app in the background at the silence deadline, at most
+     * [silenceBgTickMs] apart.
      */
     internal var silenceDropMs = SILENCE_DROP_MS
     internal var silenceTickMs = 1_000L
+
+    /**
+     * The longest wait between two silence checks while the app is in the background. There the watch sleeps until
+     * the moment the silence would reach [silenceDropMs] instead of waking every [silenceTickMs], so the drop comes
+     * as on time as in the foreground. An outage that falls entirely between two checks is not missed for that: a
+     * reconnect replaces the session's transport ([outputLink]), and a check that finds another one counts the
+     * silence from then on, however long the checks are apart.
+     */
+    internal var silenceBgTickMs = 5_000L
+
+    /**
+     * The objects that carry the session's output now: every reconnect puts a NEW manager (and the shell a new jsch
+     * session) into the registry, so a change of any of them between two silence checks means the link was down and
+     * back meanwhile, even when both checks found it connected. Compared by identity.
+     */
+    internal var outputLink: (String) -> List<Any?> = { sid ->
+        val ssh = registry.ssh(sid)
+        listOf(registry.et(sid), registry.mosh(sid), ssh, ssh?.getSession())
+    }
 
     /** Whether output of the session can reach this device at all: silence on a dead transport says nothing. */
     internal var outputLive: (String) -> Boolean = { sid ->
@@ -334,6 +359,7 @@ internal class NotificationService(
     }
 
     internal companion object {
+        private val UNSET = Any()
         /** CAP=1 ends when the legacy Stop hook fires and no v2 event of the session arrived for this long. */
         const val CAP_STALE_MS = 2L * 60 * 1000
         /** Only an applied event at most this old sets CAP=1: not the hour-old backlog of a watcher's replay. */
@@ -405,6 +431,7 @@ internal class NotificationService(
         var lastTickAt = System.currentTimeMillis()
         // Since when output can reach this device without a break: silence before it says nothing.
         var liveFrom: Long? = lastTickAt
+        var link = outputLink(sessionId)
         try {
             while (true) {
                 kotlinx.coroutines.delay(tick)
@@ -422,8 +449,12 @@ internal class NotificationService(
                     continue
                 }
                 tick = silenceTickMs
+                // A reconnect since the last check (the transport was replaced, whether or not a check saw it down).
+                val linkNow = outputLink(sessionId)
+                val relinked = linkNow.size != link.size || linkNow.indices.any { linkNow[it] !== link[it] }
+                link = linkNow
                 // Back after a reconnect or a freeze: the re-attach repaint has not arrived yet.
-                val from = if (liveFrom == null || woke) now.also { liveFrom = it } else liveFrom!!
+                val from = if (liveFrom == null || woke || relinked) now.also { liveFrom = it } else liveFrom!!
                 val quietFrom = maxOf(promptDetector.lastOutputAtMs(sessionId) ?: 0L, silenceArmedAt[sessionId] ?: 0L, from)
                 val quietMs = now - quietFrom
                 if (quietMs >= silenceDropMs) {
@@ -431,6 +462,9 @@ internal class NotificationService(
                     updateActivity(sessionId, SessionActivity.WAITING_FOR_INPUT)
                     return
                 }
+                // Backgrounded: the next check at the silence deadline (output meanwhile only moves it later), not
+                // every second while nobody looks at the dot.
+                if (isBackground()) tick = (silenceDropMs - quietMs).coerceIn(silenceTickMs, maxOf(silenceTickMs, silenceBgTickMs))
             }
         } finally {
             if (self != null) silenceWatches.remove(sessionId, self)
@@ -780,6 +814,48 @@ internal class NotificationService(
         } != null
     }
 
+    /**
+     * The backgrounded watcher's wait after its [n]-th probe in a row found no connection: 5 s, 10 s, 20 s, 40 s, then
+     * 60 s (it was 5 s for good: a phone offline overnight woke every 5 s per server). [awaitRouteBack] keeps the
+     * return prompt.
+     */
+    internal fun watcherNoRouteWaitMs(n: Int): Long = (watcherNoRouteBaseMs shl (n - 1).coerceIn(0, 4)).coerceAtMost(watcherNoRouteMaxMs)
+    internal var watcherNoRouteBaseMs = 5_000L
+    internal var watcherNoRouteMaxMs = 60_000L
+
+    /**
+     * Up to [maxMs], cut short the moment the link can be back: a tab of [serverId] turns ACTIVE (it reconnected), the
+     * server's exec transport comes up (parked tabs stay DISCONNECTED in the background, and the tail rides the exec
+     * transport anyway), or the app comes to the front. Only EDGES count, each against the previous state seen — an
+     * ACTIVE tab that went CONNECTING and back during the wait wakes it, while a tab or transport that stays up without
+     * giving the watcher a channel (no room) does not end the next wait, so it never spins.
+     */
+    private suspend fun awaitRouteBack(serverId: String, maxMs: Long) {
+        fun activeOn(tabs: List<com.clauderemote.model.ClaudeSession>) =
+            tabs.filter { it.server.id == serverId && it.status == com.clauderemote.model.SessionStatus.ACTIVE }.map { it.id }.toSet()
+        val signalSaysBackground = backgroundSignal.value
+        val exec = (registry.execSessions as? ExecTransportManager)?.state(serverId)
+        kotlinx.coroutines.withTimeoutOrNull(maxMs) {
+            kotlinx.coroutines.flow.merge(
+                tabManager.tabs.map { activeOn(it) }.zipWithPrevious().filter { (before, now) -> (now - before).isNotEmpty() }.map { },
+                exec?.map { it is LinkState.Up }?.zipWithPrevious()?.filter { (wasUp, isUp) -> isUp && !wasUp }?.map { }
+                    ?: kotlinx.coroutines.flow.emptyFlow(),
+                // the signal only when it says background now: unfed (false) it would end every wait at once
+                if (signalSaysBackground) backgroundSignal.filter { !it }.map { } else kotlinx.coroutines.flow.emptyFlow(),
+            ).first()
+        }
+    }
+
+    /** Each value with the one before it (the first value only seeds: a state that holds already is no edge). */
+    private fun <T> kotlinx.coroutines.flow.Flow<T>.zipWithPrevious(): kotlinx.coroutines.flow.Flow<Pair<T, T>> = kotlinx.coroutines.flow.flow {
+        var previous: Any? = UNSET
+        collect { v ->
+            @Suppress("UNCHECKED_CAST")
+            if (previous !== UNSET) emit(previous as T to v)
+            previous = v
+        }
+    }
+
     private suspend fun runServerNotifyWatcher(w: ServerNotifyWatcher) = kotlinx.coroutines.coroutineScope {
         // Retry loop: the exec channel can die silently (mobile networks,
         // HyperOS battery management kill the socket without dropping the
@@ -787,6 +863,7 @@ internal class NotificationService(
         // hook-based detection was gone until a FULL transport reconnect —
         // background sessions then had no detection path at all.
         var attempt = 0
+        var noRoute = 0
         while (isActive && w.tmuxToSession.isNotEmpty()) {
             try {
                 // The long-lived tail is ONE stream: it goes through useWatcherChannel (a LONG permit
@@ -883,7 +960,7 @@ internal class NotificationService(
                                     if (!jarvis.onLine(w.serverId, line, clockSkewMs ?: 0L)) {
                                         FileLogger.log(TAG, "Jarvis alert line not understood: ${line.take(120)}")
                                     } else {
-                                        jarvis.ensureTicker(scope)
+                                        jarvis.ensureTicker(scope, isBackground)
                                     }
                                     continue
                                 }
@@ -905,9 +982,10 @@ internal class NotificationService(
                     // No live connection right now (mid-reconnect). Keep probing
                     // — the shared watcher rides ANY session's connection, so it
                     // resumes as soon as the first tab on this server is back.
-                    kotlinx.coroutines.delay(5_000)
+                    if (isBackground()) awaitRouteBack(w.serverId, watcherNoRouteWaitMs(++noRoute)) else { noRoute = 0; kotlinx.coroutines.delay(5_000) }
                     continue
                 }
+                noRoute = 0
             } catch (e: Exception) {
                 FileLogger.error(TAG, "Notify watcher failed for server ${w.serverId}: ${e.message}", e)
             }

@@ -1,6 +1,7 @@
 package com.clauderemote.session.service
 
 import com.clauderemote.model.GitStatus
+import com.clauderemote.session.awaitForeground
 import com.clauderemote.session.TabManager
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.update
@@ -19,6 +20,9 @@ internal class GitStatusService(
     private val tabManager: TabManager,
     private val isBackground: () -> Boolean,
 ) {
+    /** [isBackground] as a flow: a backgrounded loop sleeps on it instead of waking every tick to skip it (test seam). */
+    internal var backgroundSignal: kotlinx.coroutines.flow.StateFlow<Boolean> = com.clauderemote.session.AppBackground.background
+
     // Per-session git status of the working directory (branch + dirty/ahead/behind).
     // Absence of a sessionId key means "not a git repo" — UI shows no chip.
     private val _gitStatuses = kotlinx.coroutines.flow.MutableStateFlow<Map<String, GitStatus>>(emptyMap())
@@ -46,6 +50,10 @@ internal class GitStatusService(
             while (isActive) {
                 if (!isBackground()) {
                     probeGitStatusOnce(sessionId)
+                } else {
+                    // Asleep until the app is back, then a probe within 0-3 s (not a wake every 90 s to skip it).
+                    backgroundSignal.awaitForeground(90_000, com.clauderemote.session.RETURN_JITTER_MS)
+                    continue
                 }
                 kotlinx.coroutines.delay(90_000) // poll every 90s
             }
