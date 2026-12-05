@@ -1,0 +1,7 @@
+// path: internal/testenv/testenv.go
+// want:
+package testenv
+
+import "path/filepath"
+
+func FakeTmuxListing(dir string) string { return filepath.Join(dir, "tmux") }

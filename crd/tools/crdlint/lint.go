@@ -136,12 +136,16 @@ var allow = map[string][]string{
 	"internal/testenv/testenv.go:StartTmux":                                     {ruleTmuxVerb},
 	"internal/testenv/testenv.go:NewTmuxSession":                                {ruleTmuxVerb},
 	"internal/testenv/testenv.go:NewTmuxSessionArgv0":                           {ruleTmuxVerb},
+	"internal/testenv/testenv.go:NewTmuxGroupedSession":                         {ruleTmuxVerb},
 	"internal/testenv/testenv.go:KillTmuxSession":                               {ruleTmuxVerb},
 	"internal/testenv/testenv.go:KillTmux":                                      {ruleTmuxVerb},
 	"internal/testenv/testenv.go:SafeRemoveAll":                                 {ruleFSLink},
 	"internal/testenv/testenv.go:SafeSymlink":                                   {ruleFSLink},
 	// the sess tests put a fake tmux that prints a fixed listing first on PATH (forged records, long names)
 	"internal/stream/round3_test.go:fakeTmuxListing": {ruleTmuxLit},
+	"internal/testenv/testenv.go:FakeTmuxListing":    {ruleTmuxLit},
+	// its own test looks the fake up on PATH
+	"internal/testenv/testenv_test.go:TestFakeTmuxListing": {ruleTmuxLit},
 }
 
 var tmuxVerbs = []string{"new-session", "start-server", "kill-server", "kill-session", "set-option", "resize-window", "window-size"}

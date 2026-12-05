@@ -25,6 +25,7 @@ type Paths struct {
 	State    string
 	Run      string
 	Lock     string
+	Children string // ~/.claude-remote/crd/state/children (rpc children for the start-up reap, spec §7.2)
 	Sock     string
 	Log      string
 	Off      string // ~/.claude-remote/crd.off
@@ -43,7 +44,9 @@ type Paths struct {
 // MaxSockPath keeps sun_path (108) safe in deep temp dirs (spec §7.1).
 const MaxSockPath = 100
 
-var cgroupUnitRe = regexp.MustCompile(`^claude-remote-crd[^/]*\.service$`)
+// cgroupUnitRe is the unit of every crd generation (spec §7.3.3): claude-remote-crd.service and
+// claude-remote-crd-<n>.service, nothing else (claude-remote-crdX.service is someone else's unit).
+var cgroupUnitRe = regexp.MustCompile(`^claude-remote-crd(-[0-9]+)?\.service$`)
 
 // ErrRefuse is a refusal to start; the caller prints it to stderr and exits 1 before touching the file system.
 type ErrRefuse struct{ Why string }
@@ -53,7 +56,7 @@ func (e *ErrRefuse) Error() string { return "crd: refusing to start: " + e.Why }
 // ResolveServe decides the mode of `crd serve` (D-H1a/b) and derives its paths. CRD_TEST_ROOT set ⇒ test mode,
 // whatever else is set; a failed validation is a refusal, never a fall-through to production. Production needs
 // the unit's own markers: NOTIFY_SOCKET ∧ INVOCATION_ID (spec §7.1) ∧ SYSTEMD_EXEC_PID = own pid ∧ the last
-// cgroup component claude-remote-crd*.service ∧ no TMUX. INVOCATION_ID alone is inherited by every live tmux
+// cgroup component claude-remote-crd(-<n>)?.service below this uid's user@<uid>.service ∧ no TMUX. INVOCATION_ID alone is inherited by every live tmux
 // session on the box (dodatek, H1).
 func ResolveServe(getenv func(string) string) (Paths, error) {
 	if getenv("CRD_TEST_ROOT") != "" {
@@ -67,9 +70,9 @@ func ResolveServe(getenv func(string) string) (Paths, error) {
 	case getenv("SYSTEMD_EXEC_PID") != strconv.Itoa(os.Getpid()):
 		return Paths{}, &ErrRefuse{"SYSTEMD_EXEC_PID is not this process"}
 	}
-	unit, err := ownCgroupUnit()
-	if err != nil || !cgroupUnitRe.MatchString(unit) {
-		return Paths{}, &ErrRefuse{fmt.Sprintf("cgroup %q is not a claude-remote-crd service", unit)}
+	cg, err := CgroupOf(0)
+	if err != nil || !IsCrdCgroup(cg) {
+		return Paths{}, &ErrRefuse{fmt.Sprintf("cgroup %q is not a claude-remote-crd service", cg)}
 	}
 	return resolveProd(getenv)
 }
@@ -160,8 +163,8 @@ func resolveTest(getenv func(string) string) (Paths, error) {
 
 // All is every path of p but Root, in field order (TestAllCoversEveryPath keeps it complete).
 func (p Paths) All() []string {
-	return []string{p.Home, p.CR, p.CRDir, p.State, p.Run, p.Lock, p.Sock, p.Log, p.Off, p.Cache, p.Events, p.Notify,
-		p.Rotated, p.RotLock, p.Legacy, p.Forget, p.Jarvis, p.Projects, p.TmuxSock}
+	return []string{p.Home, p.CR, p.CRDir, p.State, p.Run, p.Lock, p.Children, p.Sock, p.Log, p.Off, p.Cache, p.Events,
+		p.Notify, p.Rotated, p.RotLock, p.Legacy, p.Forget, p.Jarvis, p.Projects, p.TmuxSock}
 }
 
 // allUnderRoot is D-H3 for every derived path (review A-F17): each one, with the existing part of it resolved,
@@ -183,7 +186,7 @@ func derive(home, legacy, tmuxSock string) Paths {
 	return Paths{
 		Home: home, CR: cr, CRDir: crd,
 		State: filepath.Join(crd, "state"), Run: filepath.Join(crd, "run"),
-		Lock: filepath.Join(crd, "state", "crd.lock"), Sock: filepath.Join(crd, "run", "crd.sock"),
+		Lock: filepath.Join(crd, "state", "crd.lock"), Children: filepath.Join(crd, "state", "children"), Sock: filepath.Join(crd, "run", "crd.sock"),
 		Log: filepath.Join(crd, "crd.log"), Off: filepath.Join(cr, "crd.off"),
 		Cache: cache, Events: filepath.Join(cache, "events"), Notify: filepath.Join(cache, "notify"),
 		Rotated: filepath.Join(cache, "events.rotated"), RotLock: filepath.Join(cache, "rotate.lock"),
@@ -226,9 +229,18 @@ func (p Paths) UnderRoot(x string) bool {
 var passwdFile = "/etc/passwd"
 
 func passwdHome() (string, error) {
-	f, err := os.Open(passwdFile)
+	x, err := passwdEntry()
 	if err != nil {
 		return "", err
+	}
+	return x[5], nil
+}
+
+// passwdEntry is this uid's line of passwdFile split into its fields (at least 6).
+func passwdEntry() ([]string, error) {
+	f, err := os.Open(passwdFile)
+	if err != nil {
+		return nil, err
 	}
 	defer f.Close()
 	uid := strconv.Itoa(os.Getuid())
@@ -236,21 +248,69 @@ func passwdHome() (string, error) {
 	for sc.Scan() {
 		x := strings.Split(sc.Text(), ":")
 		if len(x) >= 6 && x[2] == uid {
-			return x[5], nil
+			return x, nil
 		}
 	}
-	return "", errors.New("uid not in /etc/passwd")
+	return nil, errors.New("uid not in /etc/passwd")
 }
 
-func ownCgroupUnit() (string, error) {
-	b, err := os.ReadFile("/proc/self/cgroup")
+// LoginShell is this uid's login shell, field 7 of its passwd line (spec §6.1: rpc runs `<shell> -c <cmd>`, never
+// /bin/sh). Fail-closed: a missing line, a line without field 7, an empty or relative shell, or one that is not an
+// executable regular file is an error, and the caller runs nothing.
+func LoginShell() (string, error) {
+	x, err := passwdEntry()
+	if err != nil {
+		return "", err
+	}
+	if len(x) < 7 || x[6] == "" {
+		return "", errors.New("passwd line has no login shell")
+	}
+	sh := x[6]
+	if !filepath.IsAbs(sh) || filepath.Clean(sh) != sh {
+		return "", fmt.Errorf("login shell %q is not a clean absolute path", sh)
+	}
+	st, err := os.Stat(sh)
+	if err != nil {
+		return "", err
+	}
+	if !st.Mode().IsRegular() || st.Mode().Perm()&0o111 == 0 {
+		return "", fmt.Errorf("login shell %q is not an executable file", sh)
+	}
+	return sh, nil
+}
+
+// CgroupOf is the cgroup v2 path of pid (0 = this process), the part after "0::" in /proc/<pid>/cgroup.
+func CgroupOf(pid int) (string, error) {
+	f := "/proc/self/cgroup"
+	if pid != 0 {
+		f = "/proc/" + strconv.Itoa(pid) + "/cgroup"
+	}
+	b, err := os.ReadFile(f)
 	if err != nil {
 		return "", err
 	}
 	for _, line := range strings.Split(strings.TrimSpace(string(b)), "\n") {
-		if strings.HasPrefix(line, "0::") {
-			return filepath.Base(strings.TrimPrefix(line, "0::")), nil
+		if rest, ok := strings.CutPrefix(line, "0::"); ok {
+			return rest, nil
 		}
 	}
 	return "", errors.New("no cgroup v2 line")
+}
+
+// IsCrdCgroup reports whether a cgroup v2 path is the service cgroup of a crd generation of this uid: the last
+// component matches claude-remote-crd(-[0-9]+)?.service and an earlier component is user@<uid>.service (the user
+// manager of this uid, not the system one and not another user's). Any generation counts (the reap of generation 2
+// owns the orphans of generation 1).
+func IsCrdCgroup(cg string) bool {
+	parts := strings.Split(strings.Trim(cg, "/"), "/")
+	if len(parts) < 2 || !cgroupUnitRe.MatchString(parts[len(parts)-1]) {
+		return false
+	}
+	mgr := "user@" + strconv.Itoa(os.Getuid()) + ".service"
+	for _, c := range parts[:len(parts)-1] {
+		if c == mgr {
+			return true
+		}
+	}
+	return false
 }

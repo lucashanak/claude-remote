@@ -1,0 +1,6 @@
+// path: internal/testenv/testenv.go
+// want: tmux-verb
+package testenv
+
+// FakeTmuxListing may name the binary, never a killing verb
+func FakeTmuxListing(dir string) string { return dir + " kill-server" }

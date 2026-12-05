@@ -1,0 +1,8 @@
+// path: internal/testenv/testenv.go
+// want: tmux-literal
+package testenv
+
+import "path/filepath"
+
+// the fake binary's name is allowed only in FakeTmuxListing
+func SetFakeListing(dir string) string { return filepath.Join(dir, "tmux") }

@@ -230,12 +230,12 @@ func TestAllCoversEveryPath(t *testing.T) {
 	for _, x := range p.All() {
 		got[x] = true
 	}
-	if len(got) != n || n != 19 {
+	if len(got) != n || n != 20 {
 		t.Fatalf("All has %d of %d path fields", len(got), n)
 	}
 }
 
-// P1.6 (A-F17, K-F8): in test mode every one of the 19 paths must lie under the root; one outside refuses.
+// P1.6 (A-F17, K-F8): in test mode every one of the 20 paths must lie under the root; one outside refuses.
 func TestTestModeRefusesAnyPathOutsideTheRoot(t *testing.T) {
 	r := testenv.NewRoot(t)
 	p, err := ResolveServe(env(testEnv(r)))

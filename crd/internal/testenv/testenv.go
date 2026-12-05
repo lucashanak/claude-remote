@@ -17,6 +17,7 @@ import (
 	"encoding/hex"
 	"fmt"
 	"io/fs"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -422,6 +423,63 @@ func NewTmuxSessionArgv0(t testing.TB, sock, name, argv0 string) {
 	cmd := `exec bash -c 'exec -a "$(cat ` + f.Name() + `)" sleep 3600'`
 	if out, err := Tmux(t, sock, "new-session", "-d", "-s", name, cmd); err != nil {
 		t.Fatalf("private tmux new-session %s: %v %s", name, err, out)
+	}
+}
+
+// NewTmuxGroupedSession adds the session name to the group of target on a running private server (`new-session -t`):
+// it shares target's windows, so the same panes are listed under both names (spec §4.5 session groups).
+func NewTmuxGroupedSession(t testing.TB, sock, name, target string) {
+	t.Helper()
+	if out, err := Tmux(t, sock, "new-session", "-d", "-s", name, "-t", "="+target); err != nil {
+		t.Fatalf("private tmux new-session %s -t %s: %v %s", name, target, err, out)
+	}
+}
+
+// FakeTmuxListing puts a fake tmux first on PATH (t.Setenv: never in a parallel test) for listings no real tmux
+// prints, such as forged records: it answers -V with "tmux 3.5a" and prints the file dir/ls for list-sessions and
+// dir/lp for list-panes, with every NONCE in it replaced by the nonce of the call's -F format (its part before the
+// first ':'). It listens on guardedSock, so the socket guard sees a server there; nothing ever connects to it. The
+// files are written with SetFakeListing; it returns dir (under r).
+func FakeTmuxListing(t testing.TB, r *Root, guardedSock string) string {
+	t.Helper()
+	if !Under(r.Dir, pkgRoot) || !Under(guardedSock, pkgRoot) {
+		t.Fatalf("testenv: fake tmux %s / socket %s outside the test root", r.Dir, guardedSock)
+	}
+	dir := filepath.Join(r.Dir, "fake")
+	if err := os.Mkdir(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	script := "#!/bin/sh\n[ \"$1\" = -V ] && { echo 'tmux 3.5a'; exit 0; }\n" +
+		"v=; p=; f=\nfor a in \"$@\"; do case \"$a\" in list-sessions) v=ls;; list-panes) v=lp;; esac; [ \"$p\" = -F ] && f=\"$a\"; p=\"$a\"; done\n" +
+		"[ -n \"$v\" ] || exit 1\n" +
+		"sed \"s/NONCE/${f%%:*}/g\" '" + dir + "'/$v\n"
+	if err := os.WriteFile(filepath.Join(dir, "tmux"), []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir+":"+os.Getenv("PATH"))
+	if err := os.MkdirAll(filepath.Dir(guardedSock), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	ln, err := net.Listen("unix", guardedSock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { ln.Close() })
+	return dir
+}
+
+// SetFakeListing writes the listing FakeTmuxListing prints for verb "ls" (list-sessions) or "lp" (list-panes), one
+// record per line.
+func SetFakeListing(t testing.TB, dir, verb string, lines ...string) {
+	t.Helper()
+	if verb != "ls" && verb != "lp" {
+		t.Fatalf("testenv: fake listing %q is neither ls nor lp", verb)
+	}
+	if !Under(dir, pkgRoot) {
+		t.Fatalf("testenv: fake listing dir %s outside the test root", dir)
+	}
+	if err := os.WriteFile(filepath.Join(dir, verb), []byte(strings.Join(lines, "\n")+"\n"), 0o600); err != nil {
+		t.Fatal(err)
 	}
 }
 

@@ -153,6 +153,12 @@ const (
 	ENotActive   = "E_NOT_ACTIVE"
 	ENoSession   = "E_NO_SESSION"
 	EInUnsupport = "E_IN_UNSUPPORTED"
+	// RPC (spec §3.5, §6.1, vector 40); E_BUSY is also transient for IN and, by erratum, a connection refusal
+	// (BYE{E_BUSY, retryMs}) and a refused SUB (ERR re:"SUB").
+	EDenied  = "E_DENIED"
+	EBusy    = "E_BUSY"
+	EOutput  = "E_OUTPUT"
+	ETimeout = "E_TIMEOUT"
 )
 
 // ProtoError is a receiver-rule violation; Code is E_FRAME, E_PROTO or E_NO_DAEMON.

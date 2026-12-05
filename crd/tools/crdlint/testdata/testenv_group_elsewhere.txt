@@ -1,0 +1,8 @@
+// path: internal/testenv/testenv.go
+// want: tmux-verb
+package testenv
+
+// the permission for the grouped session is the one function's, not the file's
+func NewGroup(sock, name, target string) []string {
+	return []string{"-S", sock, "new-session", "-d", "-s", name, "-t", "=" + target}
+}

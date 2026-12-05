@@ -1,0 +1,7 @@
+// path: internal/testenv/testenv.go
+// want:
+package testenv
+
+func NewTmuxGroupedSession(sock, name, target string) []string {
+	return []string{"-S", sock, "new-session", "-d", "-s", name, "-t", "=" + target}
+}

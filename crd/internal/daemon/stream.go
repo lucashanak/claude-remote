@@ -36,7 +36,8 @@ type Stream interface {
 	// Info is the WELCOME.streams entry {ep, first, last}; ok=false for streams without one (tx).
 	Info() (crp.Obj, bool)
 	// Sub handles SUB, and HELLO.resume as a SUB with that position. It returns WELCOME.resumed's value
-	// ("replay" | "snapshot", "" for tx and new subscriptions); an error is a protocol violation (BYE E_PROTO).
+	// ("replay" | "snapshot", "" for tx and new subscriptions). A *SubRefused refuses this one subscription and the
+	// connection lives on (the daemon answers ERR); any other error is a protocol violation (BYE E_PROTO).
 	Sub(c Conn, h crp.Obj) (string, error)
 	Unsub(c Conn, h crp.Obj)
 	// Ack gets acks[st] (an {ep, seq} object) for ev/sess, the ACK's "tx" map for tx.
@@ -51,6 +52,20 @@ type Stream interface {
 	// Start runs the provider's loops until stop is closed.
 	Start(stop <-chan struct{})
 }
+
+// SubRefused is the error Stream.Sub returns to refuse one subscription without ending the connection (dodatek A3/A4:
+// the tx watch limit, a sess table over the header limit). The daemon answers
+// ERR{code: Code, re: "SUB", st: <SUB.st>, msg: Msg (when not empty, cut at MaxByeMsg), …Extra} and keeps the
+// connection; Extra adds typed keys of spec §3.2 (e.g. "wid") and never replaces code, re, st or a non-empty Msg. For a HELLO.resume entry the ERR goes out
+// after WELCOME and the stream is not in WELCOME.resumed. The provider holds no state of a refused subscription:
+// whatever this connection had of that stream before is gone (an implicit UNSUB), unless the refusal names a part
+// of it (tx: only that wid). Sub returns it as a pointer, &SubRefused{…}.
+type SubRefused struct {
+	Code, Msg string
+	Extra     crp.Obj
+}
+
+func (e *SubRefused) Error() string { return "SUB refused: " + e.Code + " " + e.Msg }
 
 // TmuxPider is implemented by the provider that runs the socket guard (WELCOME.host.tmuxPid, stats tmux_pid).
 type TmuxPider interface {

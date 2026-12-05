@@ -170,3 +170,37 @@ func TestCheckBaseRefusesLiveDirectories(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+// A3 (for the sess tests of celek S): the fake tmux prints the listing with the call's nonce, answers -V, fails any
+// other verb, and listens on the guarded socket.
+func TestFakeTmuxListing(t *testing.T) {
+	r := NewRoot(t)
+	sock := r.GuardedSocket()
+	dir := FakeTmuxListing(t, r, sock)
+	SetFakeListing(t, dir, "ls", "NONCE:100:1:0:claude-server-a", "NONCE:101:0:1:claude-server-b")
+	SetFakeListing(t, dir, "lp", "NONCE:%1:4242:sleep")
+	out, err := Tmux(t, sock, "list-sessions", "-F", "Nq7:#{session_id}:#{session_name}")
+	if err != nil || out != "Nq7:100:1:0:claude-server-a\nNq7:101:0:1:claude-server-b\n" {
+		t.Fatalf("list-sessions %q %v", out, err)
+	}
+	if out, err := Tmux(t, sock, "list-panes", "-a", "-F", "Zz:#{pane_id}"); err != nil || out != "Zz:%1:4242:sleep\n" {
+		t.Fatalf("list-panes %q %v", out, err)
+	}
+	if out, err := Tmux(t, sock, "-V"); err == nil || out != "" {
+		t.Fatalf("-V behind -f/-S is not the version query: %q %v", out, err)
+	}
+	if _, err := Tmux(t, sock, "has-session", "-t", "=x"); err == nil {
+		t.Fatal("a verb without a listing succeeded")
+	}
+	if st, err := os.Lstat(sock); err != nil || st.Mode()&os.ModeSocket == 0 {
+		t.Fatalf("guarded socket %v %v", st, err)
+	}
+	lp, err := exec.LookPath("tmux")
+	if err != nil || lp != filepath.Join(dir, "tmux") {
+		t.Fatalf("tmux on PATH = %q, %v", lp, err)
+	}
+	v, err := Command(t, nil, lp, "-V").Output()
+	if err != nil || string(v) != "tmux 3.5a\n" {
+		t.Fatalf("-V %q %v", v, err)
+	}
+}

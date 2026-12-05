@@ -557,6 +557,7 @@ func (s *Server) handle(nc *net.UnixConn) {
 		names = append(names, st)
 	}
 	sort.Strings(names)
+	var refused []crp.Frame
 	for _, name := range names {
 		st := s.byName[name]
 		if st == nil || !c.feats[name] {
@@ -565,6 +566,11 @@ func (s *Server) handle(nc *net.UnixConn) {
 		pos := c.resume[name]
 		h := crp.Obj{"st": name, "ep": pos["ep"], "seq": pos["seq"]}
 		r, err := st.Sub(c, h)
+		var sr *SubRefused
+		if errors.As(err, &sr) {
+			refused = append(refused, subRefusal(name, sr)) // after WELCOME, never in resumed (dodatek A3)
+			continue
+		}
 		if err != nil {
 			s.closeConn(c)
 			fail(crp.EProto, err.Error())
@@ -588,6 +594,9 @@ func (s *Server) handle(nc *net.UnixConn) {
 		s.Log.Log("welcome-too-big", "conn", id)
 	}
 	c.Send(welcome)
+	for _, f := range refused {
+		c.Send(f) // the same writer class as WELCOME, FIFO within it: behind WELCOME
+	}
 	go c.w.runGuarded(s.Log, id)
 	s.Log.Log("conn-open", "conn", id, "dev", dev, "link", link, "att", att, "superseded", res.Superseded)
 	c.readLoop(rd)
@@ -801,6 +810,11 @@ func (c *conn) dispatch(f crp.Frame) error {
 			return nil
 		}
 		if _, err := s.Sub(c, f.Header); err != nil {
+			var sr *SubRefused
+			if errors.As(err, &sr) {
+				c.Send(subRefusal(st, sr)) // this SUB only: the connection and its other subscriptions live on
+				return nil
+			}
 			return err
 		}
 		c.subs.Store(st, true)
@@ -838,6 +852,19 @@ func (c *conn) dispatch(f crp.Frame) error {
 		return fmt.Errorf("%s from a client", f.Type.Name())
 	}
 	return nil
+}
+
+// subRefusal is the ERR answering a SUB (or a HELLO.resume entry) that its stream refused.
+func subRefusal(st string, sr *SubRefused) crp.Frame {
+	h := crp.Obj{}
+	for k, v := range sr.Extra {
+		h[k] = v
+	}
+	h["code"], h["re"], h["st"] = sr.Code, "SUB", st
+	if sr.Msg != "" {
+		h["msg"] = TruncUTF8(sr.Msg, MaxByeMsg)
+	}
+	return crp.NewFrame(crp.ERR, h, nil)
 }
 
 // offWait bounds how long setOff waits for the providers (review R-1).
