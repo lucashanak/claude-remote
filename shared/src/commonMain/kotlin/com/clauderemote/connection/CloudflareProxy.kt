@@ -302,6 +302,13 @@ internal class KeepAliveInput(private val pipe: PipedInputStream) : InputStream(
  * interval 60 s -> 10 s, and an idle healthy tunnel (31-59 s without a byte, its next keepalive not yet due) was closed
  * at once without a single keepalive. The same holds after a process freeze (the clock ran, no tick did): the first
  * tick after it sends a keepalive instead of declaring the tunnel dead.
+ *
+ * Battery (2026-12-05): the check no longer runs every 250 ms for the tunnel's whole life (4 wake-ups a second per
+ * tunnel, also in the background where a keepalive is due once a minute). Before the arm it does (the handshake's
+ * limit); after it, each tick schedules the next one for the earliest moment [tick] can act ([nextDelayMs]: the
+ * interval after the later of the last byte and the last keepalive), so a tunnel wakes about once per interval. A
+ * byte that arrives meanwhile only makes that tick find nothing to do. A changed interval is looked at at once:
+ * [rescheduleAll] (called by `ConnectionRegistry.setKeepAliveIntervalAll`, i.e. the foreground/background switch).
  */
 internal class TunnelKeepAlive(
     private val input: KeepAliveInput,
@@ -317,9 +324,39 @@ internal class TunnelKeepAlive(
     @Volatile private var task: java.util.concurrent.ScheduledFuture<*>? = null
     @Volatile private var over = false
 
+    /** Ticks run so far (test seam: the cadence). */
+    internal val ticks = java.util.concurrent.atomic.AtomicInteger()
+
     fun start() {
         input.touch()
-        task = TICKER.scheduleWithFixedDelay({ tick() }, TICK_MS, TICK_MS, TimeUnit.MILLISECONDS)
+        LIVE.add(this)
+        schedule(TICK_MS)
+    }
+
+    /** The next tick in [ms], replacing a scheduled one; nothing once stopped. */
+    private fun schedule(ms: Long) = synchronized(this) {
+        if (over) return@synchronized
+        task?.cancel(false)
+        task = TICKER.schedule({ runTick() }, ms, TimeUnit.MILLISECONDS)
+    }
+
+    private fun runTick() {
+        ticks.incrementAndGet()
+        tick()
+        if (!over) schedule(nextDelayMs())
+    }
+
+    /**
+     * How long until [tick] can act: during the handshake [TICK_MS]; once armed, until the interval has passed since
+     * the later of the last byte and the last keepalive (both must be an interval old for a keepalive or a death),
+     * at least [TICK_MS] and at most one interval.
+     */
+    internal fun nextDelayMs(now: Long = System.nanoTime()): Long {
+        val s = session ?: return TICK_MS
+        val interval = try { s.serverAliveInterval } catch (_: Exception) { 0 }.toLong()
+        if (interval <= 0) return IDLE_CHECK_MS
+        val from = maxOf(input.lastByteNanos, lastSentNanos)
+        return (from + interval * 1_000_000 - now + 999_999).div(1_000_000).coerceIn(TICK_MS, maxOf(interval, TICK_MS))
     }
 
     fun arm(s: com.jcraft.jsch.Session) {
@@ -328,8 +365,11 @@ internal class TunnelKeepAlive(
     }
 
     fun stop() {
-        over = true
-        task?.cancel(false)
+        synchronized(this) {
+            over = true
+            task?.cancel(false)
+        }
+        LIVE.remove(this)
     }
 
     internal fun tick(now: Long = System.nanoTime()) {
@@ -364,6 +404,13 @@ internal class TunnelKeepAlive(
 
     companion object {
         private const val TICK_MS = 250L
+        /** Armed without a keepalive interval (0 = off): look again this often in case one is set. */
+        private const val IDLE_CHECK_MS = 10_000L
+        private val LIVE: MutableSet<TunnelKeepAlive> = java.util.concurrent.ConcurrentHashMap.newKeySet()
+
+        /** The keepalive interval changed (foreground/background): every tunnel looks at it now, not at its next tick. */
+        fun rescheduleAll() { LIVE.forEach { it.schedule(0) } }
+
         private val TICKER = java.util.concurrent.Executors.newSingleThreadScheduledExecutor { r ->
             Thread(r, "cf-keepalive").apply { isDaemon = true }
         }

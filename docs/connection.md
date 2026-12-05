@@ -505,7 +505,10 @@ also with `comm_pool` off: the lease is the old one, but a transport connected i
 starts with the background interval. A link that stops carrying data is down after interval x 3 (2 unanswered
 keepalives, then the third timeout): ~30 s in the foreground, ~3 min in the background (60 s). The same holds over
 Cloudflare since C1: `TunnelKeepAlive` sends a keepalive after each interval without an incoming byte, reading
-`serverAliveInterval` on every 250 ms tick (the background switch applies at once), and closes the tunnel once
+`serverAliveInterval` on every tick (before the arm a tick every 250 ms for the handshake's limit; after it the next tick
+is scheduled for the moment one can act, an interval after the later of the last byte and the last keepalive, so an
+idle tunnel wakes once per interval instead of 4 times a second; `ConnectionRegistry.setKeepAliveIntervalAll` calls
+`TunnelKeepAlive.rescheduleAll()`, so the background switch applies at once), and closes the tunnel once
 `serverAliveCountMax` (2) keepalives SENT since the last byte stayed unanswered for one more interval — JSch's own rule
 on a socket, interval x 3 of silence at a steady interval. Kolo 3 (adv N1): death counts sent keepalives, never the
 idle time against the interval of the moment; the old rule closed every idle healthy tunnel 31-59 s after its last byte

@@ -4596,13 +4596,15 @@ class SessionOrchestrator(
     /**
      * Polls Jarvis' server for a switch request every [JARVIS_SWITCH_POLL_MS] while this device holds his tab (a
      * device without it cannot restart his pane, and its read would be wasted). A POLL permit: a busy server skips it.
+     * In the background every [JARVIS_SWITCH_POLL_BG_MS] (battery: on 2026-12-04 the 30 s poll logged 141 `Unread`
+     * rounds and 133 skipped execs in the background, and no switch); a request lives 10 min, so it is still taken.
      */
     fun startJarvisSwitchWatch() {
         if (jarvisSwitchWatch?.isActive == true) return
         persistence.beforePush = { serverId -> confirmJarvisBeforePush(serverId) }
         jarvisSwitchWatch = reconnectScope.launch {
             while (isActive) {
-                kotlinx.coroutines.delay(JARVIS_SWITCH_POLL_MS)
+                kotlinx.coroutines.delay(if (isInBackground) JARVIS_SWITCH_POLL_BG_MS else JARVIS_SWITCH_POLL_MS)
                 if (deviceKey.isBlank() || jarvisTabIdForWatch() == null) continue
                 try {
                     val o = jarvisSwitchAgent.tick()
@@ -4774,6 +4776,8 @@ class SessionOrchestrator(
         private const val TAG = "SessionOrchestrator"
         /** F5d: how often a device holding Jarvis' tab looks for a switch request (it lives 10 min on the server). */
         internal const val JARVIS_SWITCH_POLL_MS = 30_000L
+        /** The same in the background: well inside the request's 10 min, so a switch is still taken while the app sleeps. */
+        internal const val JARVIS_SWITCH_POLL_BG_MS = 4L * 60 * 1000
         /** Foreground re-read of `client-flags.json` per server. */
         internal const val FLAGS_REFRESH_MS = 10L * 60 * 1000
         /** How long a connect waits for the first bootstrap of its server before it goes on (the order hooks -> tmux is kept when it is quick). */
