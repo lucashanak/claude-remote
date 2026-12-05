@@ -202,9 +202,9 @@ class BackgroundParkTest {
         Thread.sleep(150)
         assertNotNull(o.connectionRegistry.ssh("t1"), "still attached within the grace")
         assertEquals(SessionStatus.ACTIVE, status("t1"))
-        eventually("the shell is let go") { o.connectionRegistry.ssh("t1") == null }
+        // marked and taken out of the registry under the lock, closed on IO right after
+        eventually("the shell is let go and closed") { o.connectionRegistry.ssh("t1") == null && !shell.isConnected }
         assertEquals(SessionStatus.DISCONNECTED, status("t1"), "no input goes to a let-go shell")
-        assertFalse(shell.isConnected, "the shell was closed")
         assertTrue("t1" in o.bgParkedForTest)
         assertEquals(SessionActivity.WORKING, o.statusService.currentActivity("t1"), "the hooks keep driving the activity")
         assertTrue(logLines.any { "Background park: letting 1 tab shell(s) of srv-1 go" in it }, "$logLines")
@@ -351,6 +351,42 @@ class BackgroundParkTest {
         }
     }
 
+    /** Final pass 3: the late-ending job of an earlier return must not end the exec route of a newer return's tab. */
+    @Test fun aLateJobOfAnEarlierReturnLeavesTheNewerReturnAlone() {
+        connectBuildsShell = true
+        val gate1 = CountDownLatch(1)
+        val gate2 = CountDownLatch(1)
+        val t1Calls = AtomicInteger()
+        val t2Calls = AtomicInteger()
+        val o = orchestrator(graceMs = 100)
+        beforeConnect = { id ->
+            if (id == "t1" && t1Calls.incrementAndGet() == 1) gate1.await(30, TimeUnit.SECONDS)
+            if (id == "t2" && t2Calls.incrementAndGet() == 2) gate2.await(30, TimeUnit.SECONDS)
+        }
+        attached(o, "t1")
+        attached(o, "t2")
+        assertTrue(tabs.switchTab("t1"))
+        o.connectionRegistry.execSessions = UpManager(FakeSession())
+        try {
+            o.setAppHidden(true)
+            eventually("both parked") { o.bgParkedForTest.size == 2 }
+            o.setAppHidden(false)                                        // return 1: t1 hangs, t2 after the head start
+            eventually("t2 back", ms = 6_000) { status("t2") == SessionStatus.ACTIVE && o.connectionRegistry.ssh("t2") != null }
+            o.setAppHidden(true)
+            eventually("t2 parked again") { "t2" in o.bgParkedForTest }
+            o.setAppHidden(false)                                        // return 2: t2's re-attach hangs
+            eventually("t2 re-attaching") { t2Calls.get() == 2 }
+            gate1.countDown()                                            // return 1's job ends now
+            eventually("t1 back") { status("t1") == SessionStatus.ACTIVE }
+            Thread.sleep(300)
+            assertTrue(o.claudeControlForTest.canDeliverNow("t2"), "t2 still returns: its replies go over exec")
+        } finally {
+            gate1.countDown()
+            gate2.countDown()
+        }
+        eventually("t2 ACTIVE") { status("t2") == SessionStatus.ACTIVE }
+    }
+
     /** Code re-review 3: a reconnect that ends while hidden over no shell (it died on the way) is parked, never ACTIVE. */
     @Test fun aReconnectThatEndsWithoutAShellWhileHiddenIsParked() {
         val gate = CountDownLatch(1)
@@ -449,9 +485,10 @@ class BackgroundParkTest {
             gate.countDown()
         }
         run.join(10_000)
-        eventually("its shell goes when it ends") { o.connectionRegistry.ssh("t1") == null && "t1" in o.bgParkedForTest }
+        eventually("its shell goes when it ends, and is closed") {
+            o.connectionRegistry.ssh("t1") == null && "t1" in o.bgParkedForTest && !shells.single().isConnected
+        }
         assertEquals(SessionStatus.DISCONNECTED, status("t1"))
-        assertFalse(shells.single().isConnected)
     }
 
     @Test fun aTabStillInItsReconnectIsLeftToIt() {

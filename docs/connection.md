@@ -449,7 +449,8 @@ suspend fun launchSession(
     `HookInstallControl.status` and the server's `CommFlags.effectiveFlow`) gets its parked tabs reconnected at once;
     a doubt (UNKNOWN, UNREADABLE) frees nothing and a parked tab stays held through it (`BackgroundPark.definitelyNot`).
     Once such a server qualifies again, its shells are let go again (its grace is over). The bootstrap itself keeps
-    the last hooks v2 state when its output was cut off or lost that section;
+    the last hooks v2 state when its output was cut off or lost that section, except a definite no printed whole
+    before the cut (`HOOKEV_OFF=1`, ABSENT/PARTIAL/NEWER): hookev.off stays the instant off switch;
   - a tab closed or forgotten while parked no longer counts as parked (`hasParkedTabs` prunes it).
   `setAppHidden(false)` (`onStart`) cancels the timers, ends every park and re-attaches the parked tabs itself — not
   through the onResume sweep, which skips while another sweep runs (the sweep leaves them to this while it runs): the

@@ -323,29 +323,54 @@ class ServerBootstrapTest {
         assertTrue(exec.calls.any { it.second.contains(HookCommands.ENSURE_HOOKS_V2_COMMAND) }, "the install ran in a second pass")
     }
 
-    /** A lost hooks v2 section or a truncated output is no news: read as UNKNOWN it gave every parked tab its shell back. */
+    /** A lost hooks v2 section or a cut-off token is no news: read as UNKNOWN it gave every parked tab its shell back. */
     @Test fun aPartialAnswerKeepsTheLastHooksState() = runTest {
         var out = ok(v2 = "HOOKS_V2_STATE=INSTALLED\nHOOKEV_OFF=0")
         val exec = FakeExec { _, _ -> out }
         val s = newBootstrap(exec)
+        suspend fun answer(o: String): HookInstallControl.Status {
+            out = o
+            advanceTimeBy(6L * 3600 * 1000)   // past any failure backoff
+            s.bootstrap.invalidate("a")
+            s.bootstrap.ensure("a")
+            return s.control.status.value.getValue("a")
+        }
         s.bootstrap.ensure("a")
         assertEquals(HookCommands.V2State.INSTALLED, s.control.status.value.getValue("a").state)
-        out = ok(v2 = "")                                                   // whole, but without a hooks v2 state
-        s.bootstrap.invalidate("a")
+        assertEquals(HookCommands.V2State.INSTALLED, answer(ok(v2 = "")).state, "whole, but without a hooks v2 state")
+        val cut = answer(ok(v2 = "HOOKS_V2_STATE=INST", end = false))
+        assertEquals(HookCommands.V2State.INSTALLED, cut.state, "a token cut in two")
+        assertFalse(cut.offSwitch)
+        val notAll = answer(ok(v2 = "HOOKS_V2_STATE=PARTIAL\nHOOKEV_OFF=1"))
+        assertEquals(HookCommands.V2State.PARTIAL to true, notAll.state to notAll.offSwitch)
+        val cutAfterAYes = answer(ok(v2 = "HOOKS_V2_STATE=INSTALLED", end = false))
+        assertEquals(HookCommands.V2State.PARTIAL to true, cutAfterAYes.state to cutAfterAYes.offSwitch,
+            "a yes from a cut-off answer (its HOOKEV_OFF line may be the part that was lost) changes nothing")
+        assertEquals(5, exec.calls.size)
+    }
+
+    /** hookev.off is the instant off switch, and a definite no is real even when the output was cut off after it. */
+    @Test fun aDefiniteNoInACutOffAnswerStillCounts() = runTest {
+        var out = ok(v2 = "HOOKS_V2_STATE=INSTALLED\nHOOKEV_OFF=0")
+        val exec = FakeExec { _, _ -> out }
+        val s = newBootstrap(exec)
+        suspend fun answer(o: String): HookInstallControl.Status {
+            out = o
+            advanceTimeBy(6L * 3600 * 1000)
+            s.bootstrap.invalidate("a")
+            s.bootstrap.ensure("a")
+            return s.control.status.value.getValue("a")
+        }
         s.bootstrap.ensure("a")
-        assertEquals(HookCommands.V2State.INSTALLED, s.control.status.value.getValue("a").state)
-        out = ok(v2 = "HOOKS_V2_STATE=ABSENT\nHOOKEV_OFF=1", end = false)  // cut off before its end marker
-        s.bootstrap.invalidate("a")
-        s.bootstrap.ensure("a")
-        assertEquals(HookCommands.V2State.INSTALLED, s.control.status.value.getValue("a").state)
-        assertFalse(s.control.status.value.getValue("a").offSwitch)
-        assertEquals(3, exec.calls.size)
-        out = ok(v2 = "HOOKS_V2_STATE=ABSENT\nHOOKEV_OFF=1")                // a whole answer still lands
-        advanceTimeBy(6L * 3600 * 1000)
-        s.bootstrap.invalidate("a")
-        s.bootstrap.ensure("a")
-        assertEquals(HookCommands.V2State.ABSENT, s.control.status.value.getValue("a").state)
-        assertTrue(s.control.status.value.getValue("a").offSwitch)
+        val off = answer(ok(v2 = "HOOKS_V2_STATE=INSTALLED\nHOOKEV_OFF=1", end = false))
+        assertTrue(off.offSwitch, "hookev.off")
+        assertEquals(HookCommands.V2State.INSTALLED, off.state)
+        assertEquals(HookCommands.V2State.INSTALLED to false, answer(ok(v2 = "HOOKS_V2_STATE=INSTALLED\nHOOKEV_OFF=0")).let { it.state to it.offSwitch },
+            "a whole answer lifts it again")
+        for (no in listOf(HookCommands.V2State.ABSENT, HookCommands.V2State.PARTIAL, HookCommands.V2State.NEWER)) {
+            answer(ok(v2 = "HOOKS_V2_STATE=INSTALLED\nHOOKEV_OFF=0"))
+            assertEquals(no, answer(ok(v2 = "HOOKS_V2_STATE=$no", end = false)).state, "$no")
+        }
     }
 
     @Test fun theStatusIsPublishedForTheSettingsScreen() = runTest {
