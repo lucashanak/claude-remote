@@ -1157,6 +1157,8 @@ class SessionOrchestrator(
     fun setBackgroundMode(background: Boolean) {
         val wasInBackground = isInBackground
         isInBackground = background
+        // After isInBackground: a timer woken by the signal then reads the same answer from its isBackground lambda.
+        AppBackground.set(background)
         // Back the SSH keepalive off in the background (10s → 60s). At ~13
         // sessions the 10s keepalive was ~78 radio wakeups/min just to detect
         // dead links; 60s cuts that to ~13/min. Foreground restores 10s for fast

@@ -76,6 +76,15 @@ class BackgroundParkTest {
         SshSessionHelper.liveSessionProvider = null
         SshSessionHelper.fallbackRunner = null
         CommFlags.resetForTest()
+        AppBackground.resetForTest()
+    }
+
+    @Test fun backgroundModeFeedsTheAppBackgroundSignal() {
+        val o = orchestrator()
+        o.setBackgroundMode(true)
+        assertTrue(AppBackground.background.value, "the timers' signal follows the background mode")
+        o.setBackgroundMode(false)
+        assertEquals(false, AppBackground.background.value)
     }
 
     private object QuietExec : RemoteExec {
