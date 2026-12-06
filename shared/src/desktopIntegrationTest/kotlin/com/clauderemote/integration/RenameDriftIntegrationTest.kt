@@ -29,7 +29,7 @@ class RenameDriftIntegrationTest {
 
     /** A box with drift v20 and one live session [old] of the app, both manifests holding it; [rename] then runs. */
     private fun renamedThenTicked(rename: DriftWorld.() -> String) = world {
-        installV20(TmuxNameParser.DEFAULT_PREFIX)
+        installCurrent(TmuxNameParser.DEFAULT_PREFIX)
         val proj = folder("proj")
         live(old, claude = listOf("--dangerously-skip-permissions", "--resume", uuid), folder = proj)
         write("sessions.restore.json", "[" + row(old, proj) + "]")
@@ -65,7 +65,7 @@ class RenameDriftIntegrationTest {
 
     /** A box with drift v20 and one live session [old] of the app in both manifests, after one tick. */
     private fun DriftWorld.oneLiveSession(): File {
-        installV20(TmuxNameParser.DEFAULT_PREFIX)
+        installCurrent(TmuxNameParser.DEFAULT_PREFIX)
         val proj = folder("proj")
         live(old, claude = listOf("--dangerously-skip-permissions", "--resume", uuid), folder = proj)
         write("sessions.restore.json", "[" + row(old, proj) + "]")

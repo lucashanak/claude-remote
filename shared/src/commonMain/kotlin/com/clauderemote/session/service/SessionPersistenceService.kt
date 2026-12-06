@@ -373,7 +373,7 @@ cr_folder() {
 # ---- end of the folder of a manifest entry ----"""
 
         /** The marker version [INSTALL_RESTORE_COMMAND] carries: `MARKER` is made of it; `DriftPrefixesTest` holds the compat lines to it. */
-        internal const val MARKER_VERSION = 20
+        internal const val MARKER_VERSION = 21
 
         /**
          * The installer's rollback copy of [name] (in `$`[variable]) as of marker v[ver]: kept once when the script the
@@ -420,7 +420,7 @@ cr_folder() {
         LOCK="${'$'}HOME/.claude-remote/sessions.lock"
         MARKER="claude-remote-restore-v$MARKER_VERSION"
         # An install cut short (set -e, a dropped SSH session) must not leave a temp script behind.
-        trap 'rm -f "${'$'}SCRIPT.tmp.${'$'}${'$'}" "${'$'}DRIFT.tmp.${'$'}${'$'}" "${'$'}SOCKHEAL.tmp.${'$'}${'$'}" "${'$'}SCRIPT.v18.tmp.${'$'}${'$'}" "${'$'}DRIFT.v18.tmp.${'$'}${'$'}" "${'$'}SCRIPT.v19.tmp.${'$'}${'$'}" "${'$'}DRIFT.v19.tmp.${'$'}${'$'}"' EXIT
+        trap 'rm -f "${'$'}SCRIPT.tmp.${'$'}${'$'}" "${'$'}DRIFT.tmp.${'$'}${'$'}" "${'$'}SOCKHEAL.tmp.${'$'}${'$'}" "${'$'}SCRIPT.v18.tmp.${'$'}${'$'}" "${'$'}DRIFT.v18.tmp.${'$'}${'$'}" "${'$'}SCRIPT.v19.tmp.${'$'}${'$'}" "${'$'}DRIFT.v19.tmp.${'$'}${'$'}" "${'$'}SCRIPT.v20.tmp.${'$'}${'$'}" "${'$'}DRIFT.v20.tmp.${'$'}${'$'}"' EXIT
         touch "${'$'}LOCK"
         echo "[${'$'}(date -u +%FT%TZ)] install: invoked by client" >> "${'$'}HOME/.claude-remote/install.log"
         # v20 (H10): each script missing the marker is written to its temp file first; the three renames follow back to
@@ -428,7 +428,8 @@ cr_folder() {
         # script, and a mix of versions is left only by one killed within the window of the three renames.
         # An install killed outright (SIGKILL: no trap) leaves its temp files: ours, older than an hour, go here.
         find "${'$'}HOME/.claude-remote" -maxdepth 1 -type f \( -name 'restore.sh.tmp.[0-9]*' -o -name 'drift.sh.tmp.[0-9]*' \
-            -o -name 'tmux-sockheal.sh.tmp.[0-9]*' -o -name 'restore.sh.v1[89].tmp.[0-9]*' -o -name 'drift.sh.v1[89].tmp.[0-9]*' \) \
+            -o -name 'tmux-sockheal.sh.tmp.[0-9]*' -o -name 'restore.sh.v1[89].tmp.[0-9]*' -o -name 'drift.sh.v1[89].tmp.[0-9]*' \
+            -o -name 'restore.sh.v20.tmp.[0-9]*' -o -name 'drift.sh.v20.tmp.[0-9]*' \) \
             -mmin +60 -delete 2>/dev/null || true
         R_NEW=0; D_NEW=0; S_NEW=0
         if ! grep -q "${'$'}MARKER" "${'$'}SCRIPT" 2>/dev/null; then
@@ -437,7 +438,7 @@ cr_folder() {
             # block by block, which could execute a mix of the old and the new script.
             cat > "${'$'}SCRIPT.tmp.${'$'}${'$'}" <<'RESTORE_EOF'
 #!/usr/bin/env bash
-# marker-compat (do NOT remove): claude-remote-restore-v6 claude-remote-restore-v7 claude-remote-restore-v8 claude-remote-restore-v9 claude-remote-restore-v10 claude-remote-restore-v11 claude-remote-restore-v12 claude-remote-restore-v13 claude-remote-restore-v14 claude-remote-restore-v15 claude-remote-restore-v16 claude-remote-restore-v17 claude-remote-restore-v18 claude-remote-restore-v19 claude-remote-restore-v20
+# marker-compat (do NOT remove): claude-remote-restore-v6 claude-remote-restore-v7 claude-remote-restore-v8 claude-remote-restore-v9 claude-remote-restore-v10 claude-remote-restore-v11 claude-remote-restore-v12 claude-remote-restore-v13 claude-remote-restore-v14 claude-remote-restore-v15 claude-remote-restore-v16 claude-remote-restore-v17 claude-remote-restore-v18 claude-remote-restore-v19 claude-remote-restore-v20 claude-remote-restore-v21
 # Makes any installed client's `grep -q ${'$'}MARKER` find its marker so it takes the
 # PRESENT no-op path and does NOT rewrite this file (reverting the fixes) nor run
 # the daemon-reload/enable reinstall that correlates with the tmux-server death.
@@ -479,17 +480,28 @@ if ! tmux list-sessions >/dev/null 2>&1; then
     # server instead. When the caller was claude-remote-drift.service (oneshot,
     # KillMode=control-group, no RemainAfterExit) the whole fleet died with the
     # tick. Verified: no claude-tmux-server.scope ever existed on this box.
+    # v21: OOMPolicy=continue. systemd's default for a scope is `stop`: when the kernel OOM-killed ONE process in the
+    # server's scope (a claude, a Gradle/Kotlin daemon started from a session) systemd stopped the whole scope — the
+    # server and every session (2026-12-05 19:58). It can be set only at creation; a systemd that does not know it
+    # refuses the call, and the plain scope follows only while there is still no server.
+    cr_anchor() {
+        systemd-run --user --scope --quiet -p OOMPolicy=continue \
+            tmux new-session -d -x 200 -y 50 -s __anchor__ sleep infinity >/dev/null 2>&1 ||
+            tmux list-sessions >/dev/null 2>&1 || {
+            echo "systemd-run refused OOMPolicy=continue — creating the tmux server in a plain scope"
+            systemd-run --user --scope --quiet \
+                tmux new-session -d -x 200 -y 50 -s __anchor__ sleep infinity >/dev/null 2>&1
+        }
+    }
     if [ -e "${'$'}SG_OFF" ]; then
-        systemd-run --user --scope --quiet \
-            tmux new-session -d -x 200 -y 50 -s __anchor__ sleep infinity >/dev/null 2>&1 || true
+        cr_anchor || true
     else
         # Under the shared lock, and only while still nothing listens on the path (a concurrent heal or
         # creator wins). `8>&-`: the daemonizing server must not inherit the lock fd and hold it forever.
         (
             flock -w 2 8 || { echo "could not take ${'$'}SG_LOCK within 2 s — not creating a tmux server now"; exit 0; }
             [ "${'$'}(sg_count "${'$'}(sg_listeners)")" -eq 0 ] || { echo "a tmux server appeared on ${'$'}SG_SOCK meanwhile — not creating another"; exit 0; }
-            systemd-run --user --scope --quiet \
-                tmux new-session -d -x 200 -y 50 -s __anchor__ sleep infinity >/dev/null 2>&1 8>&- || true
+            cr_anchor 8>&- || true
         ) 8>>"${'$'}SG_LOCK"
     fi
     for _ in ${'$'}(seq 1 25); do tmux list-sessions >/dev/null 2>&1 && break; sleep 0.2; done
@@ -738,13 +750,14 @@ RESTORE_EOF
             chmod +x "${'$'}SCRIPT.tmp.${'$'}${'$'}"
 ${rollbackCopy("SCRIPT", "restore.sh", 18)}
 ${rollbackCopy("SCRIPT", "restore.sh", 19)}
+${rollbackCopy("SCRIPT", "restore.sh", 20)}
             R_NEW=1
         fi
         if ! grep -q "${'$'}MARKER" "${'$'}DRIFT" 2>/dev/null; then
             echo "[${'$'}(date -u +%FT%TZ)] install: drift.sh missing ${'$'}MARKER — rewriting; prior marker line: ${'$'}(grep -m1 'claude-remote-restore-v' "${'$'}DRIFT" 2>/dev/null || echo '<none/new file>')" >> "${'$'}HOME/.claude-remote/install.log"
             cat > "${'$'}DRIFT.tmp.${'$'}${'$'}" <<'DRIFT_EOF'
 #!/usr/bin/env bash
-# marker-compat (do NOT remove): claude-remote-restore-v6 claude-remote-restore-v7 claude-remote-restore-v8 claude-remote-restore-v9 claude-remote-restore-v10 claude-remote-restore-v11 claude-remote-restore-v12 claude-remote-restore-v13 claude-remote-restore-v14 claude-remote-restore-v15 claude-remote-restore-v16 claude-remote-restore-v17 claude-remote-restore-v18 claude-remote-restore-v19 claude-remote-restore-v20
+# marker-compat (do NOT remove): claude-remote-restore-v6 claude-remote-restore-v7 claude-remote-restore-v8 claude-remote-restore-v9 claude-remote-restore-v10 claude-remote-restore-v11 claude-remote-restore-v12 claude-remote-restore-v13 claude-remote-restore-v14 claude-remote-restore-v15 claude-remote-restore-v16 claude-remote-restore-v17 claude-remote-restore-v18 claude-remote-restore-v19 claude-remote-restore-v20 claude-remote-restore-v21
 # Makes any installed client's `grep -q ${'$'}MARKER` find its marker so it takes the
 # PRESENT no-op path and does NOT rewrite this file (reverting the fixes) nor run
 # the daemon-reload/enable reinstall that correlates with the tmux-server death.
@@ -1366,6 +1379,7 @@ DRIFT_EOF
             chmod +x "${'$'}DRIFT.tmp.${'$'}${'$'}"
 ${rollbackCopy("DRIFT", "drift.sh", 18)}
 ${rollbackCopy("DRIFT", "drift.sh", 19)}
+${rollbackCopy("DRIFT", "drift.sh", 20)}
             D_NEW=1
         fi
         # The app's tmux anchor (ClaudeConfig.buildTmuxRunCommand) runs this before it may create a server.
@@ -1373,7 +1387,7 @@ ${rollbackCopy("DRIFT", "drift.sh", 19)}
             echo "[${'$'}(date -u +%FT%TZ)] install: tmux-sockheal.sh missing ${'$'}MARKER — rewriting; prior marker line: ${'$'}(grep -m1 'claude-remote-restore-v' "${'$'}SOCKHEAL" 2>/dev/null || echo '<none/new file>')" >> "${'$'}HOME/.claude-remote/install.log"
             cat > "${'$'}SOCKHEAL.tmp.${'$'}${'$'}" <<'SOCKHEAL_EOF'
 #!/usr/bin/env bash
-# marker-compat (do NOT remove): claude-remote-restore-v6 claude-remote-restore-v7 claude-remote-restore-v8 claude-remote-restore-v9 claude-remote-restore-v10 claude-remote-restore-v11 claude-remote-restore-v12 claude-remote-restore-v13 claude-remote-restore-v14 claude-remote-restore-v15 claude-remote-restore-v16 claude-remote-restore-v17 claude-remote-restore-v18 claude-remote-restore-v19 claude-remote-restore-v20
+# marker-compat (do NOT remove): claude-remote-restore-v6 claude-remote-restore-v7 claude-remote-restore-v8 claude-remote-restore-v9 claude-remote-restore-v10 claude-remote-restore-v11 claude-remote-restore-v12 claude-remote-restore-v13 claude-remote-restore-v14 claude-remote-restore-v15 claude-remote-restore-v16 claude-remote-restore-v17 claude-remote-restore-v18 claude-remote-restore-v19 claude-remote-restore-v20 claude-remote-restore-v21
 # claude-remote-restore-v18 — tmux socket guard for the app's own tmux anchor. The app runs it before any command
 # that may create a tmux server (a second server next to a live one is how 51 sessions got duplicated on 2026-11-02):
 #   exit 0  nothing listens on the default socket path, or the socket answers: the app goes on as before

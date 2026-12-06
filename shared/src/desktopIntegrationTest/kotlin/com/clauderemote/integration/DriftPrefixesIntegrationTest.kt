@@ -166,7 +166,7 @@ class DriftPrefixesIntegrationTest {
         val v19 = world {
             installCurrent(TmuxNameParser.DEFAULT_PREFIX)
             assertFalse(File(crDir(), "prefixes").exists(), "the box `server` gets no file")
-            assertContains(File(crDir(), "drift.sh").readText(), "claude-remote-restore-v20")
+            assertContains(File(crDir(), "drift.sh").readText(), "claude-remote-restore-v${SessionPersistenceService.MARKER_VERSION}")
             seedBC(); tickTwice()
         }
         assertEquals(v18, v19, "B: v19 on `server` without the file")
@@ -383,11 +383,11 @@ class DriftPrefixesIntegrationTest {
         assertFalse("DRIFT_TIMER_INSTALLED" in out || "RESTORE_UNIT_INSTALLED" in out, "the units stay: no daemon-reload\n$out")
         files.forEachIndexed { i, f ->
             assertTrue(before[i] != inode(f), "${f.name} rewritten in place")
-            assertContains(f.readText(), "claude-remote-restore-v20", message = f.name)
+            assertContains(f.readText(), "claude-remote-restore-v${SessionPersistenceService.MARKER_VERSION}", message = f.name)
         }
         val log = File(crDir(), "install.log").readText().substring(logBefore)
         for (f in files) {
-            assertContains(log, "${f.name} missing claude-remote-restore-v20 — rewriting; prior marker line: # marker-compat (do NOT remove): " +
+            assertContains(log, "${f.name} missing claude-remote-restore-v${SessionPersistenceService.MARKER_VERSION} — rewriting; prior marker line: # marker-compat (do NOT remove): " +
                 (6..18).joinToString(" ") { "claude-remote-restore-v$it" } + "\n", message = log)
         }
         // D6S-zaloha: the replaced v18 restore.sh and drift.sh are kept next to them, byte for byte; the guard script

@@ -57,7 +57,7 @@ class DriftV20IntegrationTest {
      * know yet (adopted from a tick without locale: kills a loop without `-u`).
      */
     @Test fun aNameWithASpaceIsOneNameAndNothingIsRelaunched() = world {
-        installV20(TmuxNameParser.DEFAULT_PREFIX)
+        installCurrent(TmuxNameParser.DEFAULT_PREFIX)
         val names = listOf("claude-server-My Project", "claude-server-ok", "claude-server-čaj")
         live("claude-server-My Project", claude = listOf("--dangerously-skip-permissions", "--resume", uuid1))
         live("claude-server-ok")
@@ -77,7 +77,7 @@ class DriftV20IntegrationTest {
      * E1 (c), KK1: both are adoptions the manifest does not know, so each must get its own folder, never `""`.
      */
     @Test fun aSessionWhoseNameIsAPrefixOfAnotherIsAdoptedOnceEachWithItsFolder() = world {
-        installV20(TmuxNameParser.DEFAULT_PREFIX)
+        installCurrent(TmuxNameParser.DEFAULT_PREFIX)
         live("claude-server-My")
         live("claude-server-My Project", claude = listOf("--allow-dangerously-skip-permissions", "--session-id", uuid2))
         live("claude-server-ok")
@@ -95,7 +95,7 @@ class DriftV20IntegrationTest {
      * list expanded the session `claude-server-a*b` to that file name and never adopted the session.
      */
     @Test fun aGlobCharacterInANameIsNeverExpandedToAFileName() = world {
-        installV20(TmuxNameParser.DEFAULT_PREFIX)
+        installCurrent(TmuxNameParser.DEFAULT_PREFIX)
         File(cr, "cores").mkdirs()
         File(cr, "cores/claude-server-aZZb").writeText("")
         live("claude-server-a*b")
@@ -113,7 +113,7 @@ class DriftV20IntegrationTest {
      * split both names into words and lost them.
      */
     @Test fun onABoxWithPrefixesNamesWithASpaceAreAdoptedWhole() = world {
-        installV20(TmuxNameParser.prefixFor("box"))
+        installCurrent(TmuxNameParser.prefixFor("box"))
         live("claude-box-My Project", claude = listOf("--model", "sonnet", "--allow-dangerously-skip-permissions", "--resume", uuid1))
         live("claude-box-Our App")
         live("claude-box-plain", claude = listOf("--dangerously-skip-permissions"))
@@ -136,7 +136,7 @@ class DriftV20IntegrationTest {
      * the flag as its own argument first, in the middle or last is (live claude never has it last: kritika 3.1).
      */
     @Test fun theAppsSignatureIsAWholeArgumentBeforeDashDash() = world {
-        installV20(TmuxNameParser.prefixFor("box"))
+        installCurrent(TmuxNameParser.prefixFor("box"))
         live("claude-box-prompt", claude = listOf("-p", "please run with --dangerously-skip-permissions here"))
         live("claude-box-dashdash", claude = listOf("-p", "--", "--dangerously-skip-permissions"))
         live("claude-box-path", claude = listOf("--add-dir", "/tmp/a --allow-dangerously-skip-permissions b", "-p", "x"))
@@ -162,7 +162,7 @@ class DriftV20IntegrationTest {
      * `--resume flag` with `f`; a prompt saying `--model opus` gave a new adoption OPUS.
      */
     @Test fun modelModeAndSessionIdAreTheArgumentsNotPiecesOfAPrompt() = world {
-        installV20(TmuxNameParser.DEFAULT_PREFIX)
+        installCurrent(TmuxNameParser.DEFAULT_PREFIX)
         live("claude-server-sid", claude = listOf("--dangerously-skip-permissions", "--session-id", uuid1, "please run --session-id deadbeef now"))
         live("claude-server-word", claude = listOf("--dangerously-skip-permissions", "--resume", uuid2, "fix the --resume flag"))
         live("claude-server-model", claude = listOf("--model", "haiku", "--dangerously-skip-permissions", "--session-id", uuid3, "use --model opus and --permission-mode auto"))
@@ -190,7 +190,7 @@ class DriftV20IntegrationTest {
      * alone and its mirror dropped the rest from `sessions.json`.
      */
     @Test fun theFirstManifestOfABoxStartsFromTheAppsEntriesOfItsPrefix() = world {
-        installV20(TmuxNameParser.prefixFor("box"))
+        installCurrent(TmuxNameParser.prefixFor("box"))
         live("claude-box-live", claude = listOf("--dangerously-skip-permissions", "--resume", uuid1))
         folder("claude-box-dead")
         File(cr, "forgotten.d").mkdirs(); File(cr, "forgotten.d/claude-box-tomb").writeText("")
@@ -227,14 +227,14 @@ class DriftV20IntegrationTest {
 
     /** E3: with a manifest there already (the box `server` always has one) the app's entries are never taken. */
     @Test fun aManifestThatIsThereIsNeverSeededAgain() = world {
-        installV20(TmuxNameParser.prefixFor("box"))
+        installCurrent(TmuxNameParser.prefixFor("box"))
         live("claude-box-live", claude = listOf("--dangerously-skip-permissions"))
         folder("claude-box-dead")
         manifest(entry("claude-box-live"))
         write("sessions.json", "[" + entry("claude-box-live") + "," + entry("claude-box-dead") + "]")
         // first prove the seed exists at all (D18: fails on v19), in a world of its own
         val seeded = world {
-            installV20(TmuxNameParser.prefixFor("box"))
+            installCurrent(TmuxNameParser.prefixFor("box"))
             folder("claude-box-dead")
             live("claude-box-live", claude = listOf("--dangerously-skip-permissions"))
             write("sessions.json", "[" + entry("claude-box-live") + "," + entry("claude-box-dead") + "]")
@@ -254,7 +254,7 @@ class DriftV20IntegrationTest {
      * entry of the live `claude-box-new` was gone. The jq of the overlay fails through a wrapper first on the unit's PATH.
      */
     @Test fun theMirrorSkipsATickWhoseOverlayOfTheAppsEntriesFailed() = world {
-        installV20(TmuxNameParser.prefixFor("box"))
+        installCurrent(TmuxNameParser.prefixFor("box"))
         live("claude-box-a", claude = listOf("--dangerously-skip-permissions"))
         live("claude-box-new")
         manifest(entry("claude-box-a"))
@@ -274,7 +274,7 @@ class DriftV20IntegrationTest {
 
     /** KK21/H13: the mirror is a new file renamed into place (never `cp` over the file the app reads), no temp left. */
     @Test fun theMirrorIsRenamedIntoPlace() = world {
-        installV20(TmuxNameParser.DEFAULT_PREFIX)
+        installCurrent(TmuxNameParser.DEFAULT_PREFIX)
         live("claude-server-a")
         manifest(entry("claude-server-a"))
         write("sessions.json", "[]")
@@ -294,7 +294,7 @@ class DriftV20IntegrationTest {
      * HOME). Beside them a healthy dead entry is relaunched. When the missing folder appears (a mount), it is relaunched.
      */
     @Test fun anEntryWhoseFolderIsMissingIsLeftOutOnceAndRelaunchedWhenItIsBack() = world {
-        installV20(TmuxNameParser.DEFAULT_PREFIX)
+        installCurrent(TmuxNameParser.DEFAULT_PREFIX)
         // drift's cwd as on the box (it cds into ~/.claude-remote/cores): a relative folder is read under HOME, not there
         File(cr, "cores").mkdirs()
         live("claude-server-ok")
@@ -343,7 +343,7 @@ class DriftV20IntegrationTest {
      * `drift-heal.off` is no brake: with it self-heal still relaunches (it only turns the socket guard off).
      */
     @Test fun driftOffStopsEverythingAndDriftHealOffIsNoBrake() = world {
-        installV20(TmuxNameParser.DEFAULT_PREFIX)
+        installCurrent(TmuxNameParser.DEFAULT_PREFIX)
         live("claude-server-a"); live("__anchor__")
         folder("claude-server-dead")
         manifest(entry("claude-server-a"), entry("claude-server-dead"))
@@ -377,12 +377,12 @@ class DriftV20IntegrationTest {
     @Test fun theStepFromV19KeepsTheV19ScriptsAndOlderClientsLeaveV20Alone() = world {
         installV19(TmuxNameParser.DEFAULT_PREFIX)
         val logBefore = read("install.log").length
-        val out = installV20(TmuxNameParser.DEFAULT_PREFIX)
+        val out = installCurrent(TmuxNameParser.DEFAULT_PREFIX)
         for (tag in listOf("RESTORE_SCRIPT_INSTALLED", "DRIFT_SCRIPT_INSTALLED", "SOCKHEAL_SCRIPT_INSTALLED", "RESTORE_UNIT_PRESENT")) assertTrue(tag in out.lines(), "$tag:\n$out")
         assertFalse("DRIFT_TIMER_INSTALLED" in out || "RESTORE_UNIT_INSTALLED" in out, "the units stay: no daemon-reload\n$out")
         val log = read("install.log").substring(logBefore)
         val compat19 = "# marker-compat (do NOT remove): " + (6..19).joinToString(" ") { "claude-remote-restore-v$it" }
-        for ((name, _) in scripts) assertContains(log, "$name missing claude-remote-restore-v20 — rewriting; prior marker line: $compat19\n")
+        for ((name, _) in scripts) assertContains(log, "$name missing claude-remote-restore-v${com.clauderemote.session.service.SessionPersistenceService.MARKER_VERSION} — rewriting; prior marker line: $compat19\n")
         for ((name, eof) in scripts.take(2)) {
             assertEquals(Goldens.heredoc(Goldens.v19, eof), read("$name.v19"), "$name.v19 is the v19 script")
             assertContains(log, "install: the v19 $name kept as $name.v19 (rollback)")
@@ -391,7 +391,7 @@ class DriftV20IntegrationTest {
         assertFalse(File(cr, "tmux-sockheal.sh.v19").exists())
         val now = scripts.map { script(it.first) }
         assertEquals(scripts.map { Goldens.heredoc(v20Installer, it.second) }, now)
-        for (old in listOf({ installV19(TmuxNameParser.DEFAULT_PREFIX) }, { installV18() }, { installV20(TmuxNameParser.DEFAULT_PREFIX) })) {
+        for (old in listOf({ installV19(TmuxNameParser.DEFAULT_PREFIX) }, { installV18() }, { installCurrent(TmuxNameParser.DEFAULT_PREFIX) })) {
             val o = old()
             assertTrue("RESTORE_SCRIPT_PRESENT" in o.lines() && o.lines().none { it.endsWith("_SCRIPT_INSTALLED") }, "an install rewrote v20:\n$o")
         }
@@ -400,10 +400,48 @@ class DriftV20IntegrationTest {
         assertTrue(cr.list()!!.none { ".tmp." in it }, "temp files left")
     }
 
+    /**
+     * The step on the live box, v20 → v21 (OOMPolicy hotfix, 2026-12-06): the three scripts rewritten (install.log
+     * names v20's compat line), the units stay, the replaced v20 restore.sh and drift.sh kept as `.v20` byte for byte
+     * (no `.v19`, no copy of tmux-sockheal.sh), a v20 client after it finds its marker in the compat line and rewrites
+     * nothing, and the drift ticks over the state v20 left without starting or rewriting anything.
+     */
+    @Test fun theStepFromV20KeepsTheV20ScriptsAndAV20ClientLeavesV21Alone() = world {
+        installGoldenV20(TmuxNameParser.DEFAULT_PREFIX)
+        live("claude-server-a", claude = listOf("--dangerously-skip-permissions", "--resume", uuid1))
+        manifest(entry("claude-server-a", sid = uuid1))
+        repeat(2) { tick() }
+        val sf = read("sessions.restore.json")
+        val panes = panes()
+        val logBefore = read("install.log").length
+        val out = installCurrent(TmuxNameParser.DEFAULT_PREFIX)
+        for (tag in listOf("RESTORE_SCRIPT_INSTALLED", "DRIFT_SCRIPT_INSTALLED", "SOCKHEAL_SCRIPT_INSTALLED", "RESTORE_UNIT_PRESENT")) assertTrue(tag in out.lines(), "$tag:\n$out")
+        assertFalse("DRIFT_TIMER_INSTALLED" in out || "RESTORE_UNIT_INSTALLED" in out, "the units stay: no daemon-reload\n$out")
+        val log = read("install.log").substring(logBefore)
+        val compat20 = "# marker-compat (do NOT remove): " + (6..20).joinToString(" ") { "claude-remote-restore-v$it" }
+        for ((name, _) in scripts) assertContains(log, "$name missing claude-remote-restore-v21 — rewriting; prior marker line: $compat20\n")
+        for ((name, eof) in scripts.take(2)) {
+            assertEquals(Goldens.heredoc(Goldens.v20, eof), read("$name.v20"), "$name.v20 is the v20 script")
+            assertContains(log, "install: the v20 $name kept as $name.v20 (rollback)")
+            assertFalse(File(cr, "$name.v19").exists() || File(cr, "$name.v18").exists(), "an older copy of a v20 script")
+        }
+        assertFalse(File(cr, "tmux-sockheal.sh.v20").exists())
+        val now = scripts.map { script(it.first) }
+        assertEquals(scripts.map { Goldens.heredoc(v20Installer, it.second) }, now)
+        val o = installGoldenV20(TmuxNameParser.DEFAULT_PREFIX)
+        assertTrue("RESTORE_SCRIPT_PRESENT" in o.lines() && o.lines().none { it.endsWith("_SCRIPT_INSTALLED") }, "a v20 client rewrote v21:\n$o")
+        assertEquals(now, scripts.map { script(it.first) }, "nothing rewritten after v21")
+        repeat(2) { tick() }
+        assertEquals(sf, read("sessions.restore.json"), "v21 rewrote the manifest v20 left")
+        assertEquals(panes, panes(), "v21 restarted a session")
+        assertEquals(emptyList(), launches())
+        assertTrue(cr.list()!!.none { ".tmp." in it }, "temp files left")
+    }
+
     /** A box that skips v19 (still v18) gets the `.v18` copies, and no `.v19`. */
     @Test fun aBoxStraightFromV18KeepsTheV18Scripts() = world {
         installV18()
-        installV20(TmuxNameParser.DEFAULT_PREFIX)
+        installCurrent(TmuxNameParser.DEFAULT_PREFIX)
         for ((name, eof) in scripts.take(2)) {
             assertEquals(Goldens.heredoc(Goldens.v18, eof), read("$name.v18"), "$name.v18")
             assertFalse(File(cr, "$name.v19").exists(), "$name.v19 of a v18 script")
@@ -420,7 +458,7 @@ class DriftV20IntegrationTest {
      */
     @Test fun theWayBackToV19AndForthAgainKeepsTheCopyAndTheState() = world {
         installV19(TmuxNameParser.DEFAULT_PREFIX)
-        installV20(TmuxNameParser.DEFAULT_PREFIX)
+        installCurrent(TmuxNameParser.DEFAULT_PREFIX)
         val copies = scripts.take(2).map { read("${it.first}.v19") }
         live("claude-server-a", claude = listOf("--dangerously-skip-permissions", "--resume", uuid1))
         live("claude-server-b")
@@ -439,7 +477,7 @@ class DriftV20IntegrationTest {
         assertEquals(mirror, read("sessions.json"))
         assertEquals(panes, panes(), "v19 restarted a session")
         assertEquals(emptyList(), launches())
-        installV20(TmuxNameParser.DEFAULT_PREFIX)
+        installCurrent(TmuxNameParser.DEFAULT_PREFIX)
         assertEquals(copies, scripts.take(2).map { read("${it.first}.v19") }, "the new .v19 is the first one byte for byte")
         tick()
         assertEquals(sf, read("sessions.restore.json"))
@@ -461,7 +499,7 @@ class DriftV20IntegrationTest {
         repeat(3) { round ->
             scripts.forEachIndexed { i, (name, _) -> File(cr, name).writeText(v18[i]); File(cr, "$name.v18").delete(); File(cr, "$name.v19").delete() }
             val errors = java.util.concurrent.ConcurrentLinkedQueue<Throwable>()
-            val threads = listOf({ installV19(TmuxNameParser.DEFAULT_PREFIX) }, { installV20(TmuxNameParser.DEFAULT_PREFIX) }).map { f ->
+            val threads = listOf({ installV19(TmuxNameParser.DEFAULT_PREFIX) }, { installCurrent(TmuxNameParser.DEFAULT_PREFIX) }).map { f ->
                 Thread { runCatching { f() }.onFailure { errors += it } }.apply { start() }
             }
             threads.forEach { it.join(120_000) }
@@ -476,7 +514,7 @@ class DriftV20IntegrationTest {
             }
             assertTrue(cr.list()!!.none { ".tmp." in it }, "round $round: temp files left: ${cr.list()!!.toList()}")
         }
-        installV20(TmuxNameParser.DEFAULT_PREFIX)
+        installCurrent(TmuxNameParser.DEFAULT_PREFIX)
         assertEquals(v20, scripts.map { script(it.first) })
     }
 
@@ -496,7 +534,7 @@ class DriftV20IntegrationTest {
      * the mirror never brings `.plus` back. E-D-1 seeded `.plus`, started it as `_plus` and restarted it after its close.
      */
     @Test fun aNameTmuxDoesNotHoldAsWrittenIsNeverSeeded() = world {
-        installV20(TmuxNameParser.prefixFor("box"))
+        installCurrent(TmuxNameParser.prefixFor("box"))
         live("claude-box-ok", claude = listOf("--dangerously-skip-permissions"))
         for (n in listOf("nekrachni.plus", "a:b", "claude-box-dead")) folder(n)
         val odd = listOf("claude-box-nekrachni.plus", "claude-box-a:b", "claude-box-x\nl")
@@ -526,7 +564,7 @@ class DriftV20IntegrationTest {
      * it is relaunched once. On the box `server` such a name never reaches the manifest (only live names do).
      */
     @Test fun aNameTmuxCannotHoldInTheManifestIsNeverMissing() = world {
-        installV20(TmuxNameParser.DEFAULT_PREFIX)
+        installCurrent(TmuxNameParser.DEFAULT_PREFIX)
         live("claude-server-ok")
         folder("claude-server-a.b"); folder("claude-server-dead")
         manifest(entry("claude-server-ok"), entry("claude-server-a.b"), entry("claude-server-dead"))
@@ -546,7 +584,7 @@ class DriftV20IntegrationTest {
      * `pwned` file appears. A slug as the app makes it (`someone@example.cz`) stays.
      */
     @Test fun aSeedNeverCarriesASlugOrAnIdThatIsCode() = world {
-        installV20(TmuxNameParser.prefixFor("box"))
+        installCurrent(TmuxNameParser.prefixFor("box"))
         live("claude-box-ok", claude = listOf("--dangerously-skip-permissions"))
         folder("claude-box-inj"); folder("claude-box-acct"); folder("claude-box-dots")
         File(cr, "accounts/someone@example.cz").mkdirs()
@@ -573,7 +611,7 @@ class DriftV20IntegrationTest {
      * id that are code: nulled; after the session dies, self-heal relaunches it without either and nothing runs.
      */
     @Test fun theOverlayOfTheAppsEntryNeverCarriesASlugOrAnIdThatIsCode() = world {
-        installV20(TmuxNameParser.prefixFor("box"))
+        installCurrent(TmuxNameParser.prefixFor("box"))
         manifest()
         live("claude-box-ov")
         live("claude-box-dd"); live("claude-box-d")
@@ -609,7 +647,7 @@ class DriftV20IntegrationTest {
      * `/`) starts without an account instead (T-ED13, logged). On the box `server`.
      */
     @Test fun restoreTakesASlugOrAnIdOfTheManifestAsAValueNeverAsCode() = world {
-        installV20(TmuxNameParser.DEFAULT_PREFIX)
+        installCurrent(TmuxNameParser.DEFAULT_PREFIX)
         live("claude-server-ok")
         folder("claude-server-inj"); folder("claude-server-inj2")
         val codeSlug = "a\" ; touch pwned-acct ; : \""   // code, but no path
@@ -632,7 +670,7 @@ class DriftV20IntegrationTest {
      * the healthy dead entry is relaunched each time; a directory in its place gets no line in drift.log and no file.
      */
     @Test fun aBrokenStateFileNeverHoldsBackSelfHeal() = world {
-        installV20(TmuxNameParser.DEFAULT_PREFIX)
+        installCurrent(TmuxNameParser.DEFAULT_PREFIX)
         live("claude-server-ok")
         folder("claude-server-dead")
         manifest(entry("claude-server-ok"), entry("claude-server-dead"), entry("claude-server-gone", folder = File(home, "w/not-there").absolutePath))
@@ -664,7 +702,7 @@ class DriftV20IntegrationTest {
      * broken for longer than two minutes is no write in progress: the manifest goes on without the app's entries.
      */
     @Test fun aHalfWrittenAppFilePostponesTheFirstManifest() = world {
-        installV20(TmuxNameParser.prefixFor("box"))
+        installCurrent(TmuxNameParser.prefixFor("box"))
         live("claude-box-live", claude = listOf("--dangerously-skip-permissions"))
         folder("claude-box-dead")
         val whole = "[" + entry("claude-box-live") + "," + entry("claude-box-dead") + "]"
@@ -679,7 +717,7 @@ class DriftV20IntegrationTest {
         assertEquals(listOf("claude-box-live", "claude-box-dead"), restoreRows().map { it.str("tmuxSessionName") })
         // a broken file of long ago holds nothing back
         val stale = world {
-            installV20(TmuxNameParser.prefixFor("box"))
+            installCurrent(TmuxNameParser.prefixFor("box"))
             live("claude-box-live", claude = listOf("--dangerously-skip-permissions"))
             write("sessions.json", "[{\"broken")
             File(cr, "sessions.json").setLastModified(System.currentTimeMillis() - 10 * 60_000)
@@ -695,7 +733,7 @@ class DriftV20IntegrationTest {
      * "first manifest" logged once, when the manifest is written.
      */
     @Test fun aFirstManifestOver128KBIsWritten() = world {
-        installV20(TmuxNameParser.prefixFor("box"))
+        installCurrent(TmuxNameParser.prefixFor("box"))
         live("claude-box-live", claude = listOf("--dangerously-skip-permissions"))
         folder("claude-box-dead")
         // few entries, each long: restore.sh reads every entry with jq, so 700 of them made one tick slower than 90 s
@@ -717,7 +755,7 @@ class DriftV20IntegrationTest {
      * first pane (claude's id there), never from both.
      */
     @Test fun aNameEndingInASpaceAndASessionOfTwoPanes() = world {
-        installV20(TmuxNameParser.DEFAULT_PREFIX)
+        installCurrent(TmuxNameParser.DEFAULT_PREFIX)
         // tmux keeps the space; the fixture's listing trims names, so this one is checked by has-session
         fixture.tmux("new-session", "-d", "-s", "claude-server-tail ", "-c", folder("claude-server-tail ").absolutePath, "sleep", "86400")
         waitUntil(10_000, "the session with a space at its end") { fixture.tmux("has-session", "-t", "=claude-server-tail ").exit == 0 }
@@ -742,7 +780,7 @@ class DriftV20IntegrationTest {
      * without them, and three more ticks run restore.sh no more.
      */
     @Test fun aSeedKeepsOnlyAUuidAndASlugOfAtMost64Characters() = world {
-        installV20(TmuxNameParser.prefixFor("box"))
+        installCurrent(TmuxNameParser.prefixFor("box"))
         live("claude-box-ok", claude = listOf("--dangerously-skip-permissions"))
         val odd = listOf("claude-box-long", "claude-box-nl", "claude-box-wide", "claude-box-semi", "claude-box-space", "claude-box-tail")
         for (n in odd) folder(n)
@@ -773,7 +811,7 @@ class DriftV20IntegrationTest {
      * first tick writes the manifest from the live sessions and says so once (E-D-2 postponed it for a year, silently).
      */
     @Test fun anAppFileFromTheFutureDoesNotPostponeTheFirstManifest() = world {
-        installV20(TmuxNameParser.prefixFor("box"))
+        installCurrent(TmuxNameParser.prefixFor("box"))
         live("claude-box-live", claude = listOf("--dangerously-skip-permissions"))
         brokenApp()
         File(cr, "sessions.json").setLastModified(System.currentTimeMillis() + 365L * 24 * 3600_000)
@@ -788,7 +826,7 @@ class DriftV20IntegrationTest {
      * drift.seedhold goes with the manifest.
      */
     @Test fun aPostponementOfTheFirstManifestEndsAfterFiveTicks() = world {
-        installV20(TmuxNameParser.prefixFor("box"))
+        installCurrent(TmuxNameParser.prefixFor("box"))
         live("claude-box-live", claude = listOf("--dangerously-skip-permissions"))
         repeat(5) {
             brokenApp()
@@ -810,7 +848,7 @@ class DriftV20IntegrationTest {
      * (no state: the manifest comes at once), says nothing per tick and gets nothing written into it.
      */
     @Test fun aBrokenPostponementStateNeverPostponesForEver() = world {
-        installV20(TmuxNameParser.prefixFor("box"))
+        installCurrent(TmuxNameParser.prefixFor("box"))
         live("claude-box-live", claude = listOf("--dangerously-skip-permissions"))
         File(cr, "drift.seedhold").mkdirs()
         brokenApp()
@@ -818,7 +856,7 @@ class DriftV20IntegrationTest {
         assertEquals(listOf("claude-box-live"), restoreRows().map { it.str("tmuxSessionName") }, read("drift.log"))
         assertEquals(emptyList(), File(cr, "drift.seedhold").list()!!.toList())
         val garbled = world {
-            installV20(TmuxNameParser.prefixFor("box"))
+            installCurrent(TmuxNameParser.prefixFor("box"))
             live("claude-box-live", claude = listOf("--dangerously-skip-permissions"))
             write("drift.seedhold", "garbage\n")
             var ticks = 0
@@ -830,7 +868,7 @@ class DriftV20IntegrationTest {
 
     /** A-ED9 (R16): a directory in place of sessions.json gets no mirror and no file inside; the manifest is written. */
     @Test fun theMirrorNeverWritesIntoADirectory() = world {
-        installV20(TmuxNameParser.prefixFor("box"))
+        installCurrent(TmuxNameParser.prefixFor("box"))
         live("claude-box-live", claude = listOf("--dangerously-skip-permissions"))
         File(cr, "sessions.json").mkdirs()
         repeat(2) { tick() }
@@ -847,7 +885,7 @@ class DriftV20IntegrationTest {
      * the next tick would seed the closed session and relaunch it.)
      */
     @Test fun aPostponedTickConsumesNoTombstone() = world {
-        installV20(TmuxNameParser.prefixFor("box"))
+        installCurrent(TmuxNameParser.prefixFor("box"))
         live("claude-box-live", claude = listOf("--dangerously-skip-permissions"))
         folder("claude-box-closed")
         write("forgotten", "claude-box-closed\n")

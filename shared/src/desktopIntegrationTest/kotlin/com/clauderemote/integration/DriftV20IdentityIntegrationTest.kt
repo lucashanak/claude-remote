@@ -60,7 +60,7 @@ class DriftV20IdentityIntegrationTest {
      */
     private fun run(version: Int, q: Boolean, healOff: Boolean, extra: Boolean = false, mix: String? = null): Outcome = world {
         val prefix = if (q) TmuxNameParser.prefixFor("box") else TmuxNameParser.DEFAULT_PREFIX
-        if (version == 19) installV19(prefix) else installV20(prefix)
+        if (version == 19) installV19(prefix) else installCurrent(prefix)
         if (mix != null) {
             val other = if (version == 19) String(SessionPersistenceService.installRestoreStdin(prefix)) else Goldens.v19
             val (file, eof) = if (mix == "drift") "drift.sh" to "DRIFT_EOF" else "restore.sh" to "RESTORE_EOF"

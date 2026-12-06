@@ -301,8 +301,8 @@ restore.sh without jq reads the folder the same way. The names left out are logg
 `~/.claude-remote/drift.skipped`, which decides only whether to log: missing or garbled it costs one more line, never
 a relaunch decision.
 
-**The way back (v18, v19).** When the installer replaces a v18 or a v19 `restore.sh` or `drift.sh` it first keeps it
-next to it as `restore.sh.v18` / `drift.sh.v18` or `restore.sh.v19` / `drift.sh.v19` (one generator,
+**The way back (v18, v19, v20).** When the installer replaces a v18, v19 or v20 `restore.sh` or `drift.sh` it first keeps
+it next to it as `restore.sh.v18` / `drift.sh.v18`, `restore.sh.v19` / `drift.sh.v19` or `restore.sh.v20` / `drift.sh.v20` (one generator,
 `SessionPersistenceService.rollbackCopy`: copied to a temp file, which must not carry a newer marker — a newer compat
 line names every older marker, so a script a second installer has just replaced also "is v18" — then published with
 `ln`, which never replaces a copy that is there; logged to install.log). A box that comes straight from v19 gets no
@@ -310,7 +310,7 @@ line names every older marker, so a script a second installer has just replaced 
 line and the corrected comment on `drift-heal.off` (`DriftPrefixesTest` holds it to that). Moving the two copies back
 is the rollback — an exception to "never edit drift/restore by hand" that only the lead may use, and only with Lukáš's
 explicit consent that day. It holds only until a client of the newer marker launches a session on that box (its next
-install rewrites both again and keeps a new copy, byte for byte the old one); a lasting way back is a hotfix (v21).
+install rewrites both again and keeps a new copy, byte for byte the old one); a lasting way back is a hotfix with the next marker.
 There is deliberately no pin file: a pin is state that can freeze old scripts on a box silently for good. For the way
 back to work, v20 changes no format a v19 reads — `prefixes`, `sessions.json`, `sessions.restore.json`, `forgotten`,
 `forgotten.d/`, `manifests/highwater.json` — and keeps its own state only in files v19 ignores (`drift.skipped`,

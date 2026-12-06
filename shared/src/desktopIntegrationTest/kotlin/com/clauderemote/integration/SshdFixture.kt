@@ -679,7 +679,8 @@ internal class SshdFixture private constructor(
             File(shims, "systemd-run").writeText(
                 """
                 #!/usr/bin/env bash
-                while [ ${'$'}# -gt 0 ]; do case "${'$'}1" in --*) shift;; *) break;; esac; done
+                # `-p NAME=VALUE` (the anchor's OOMPolicy=continue, v21) takes its value along; logged, so a test sees it
+                while [ ${'$'}# -gt 0 ]; do case "${'$'}1" in -p) echo "${'$'}2" >> "${'$'}HOME/systemd-run.props"; shift 2;; --*) shift;; *) break;; esac; done
                 exec "${'$'}@"
 
                 """.trimIndent(),

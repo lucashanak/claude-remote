@@ -99,14 +99,19 @@ Details live in `docs/`; this file only points at the places of truth and at the
 - Debug builds hide release-only compile errors: always also run `:shared:compileReleaseKotlinAndroid :androidApp:compileReleaseKotlin`.
 - Other sessions work on `main` in this same checkout: unpushed work belongs on a branch, or it may be pushed by someone else.
 - The restore installer is marker-driven (`MARKER` in `SessionPersistenceService`): a generator change without a marker bump never
-  reaches a box that has the marker, and a bump rewrites the live scripts on the next launch of any client. The live box runs v19
-  since 2026-11-10 (installed under supervision by the lead). The v19 installer kept `drift.sh.v18`/`restore.sh.v18` next to them;
-  moving them back is the second exception to "never edit drift/restore" and only with Lukáš's explicit consent that day (a v19
-  client launching later rewrites them again — then the way back is a v20 hotfix).
-  - **The code carries v20** (batch E, `davka-E/predavka-E.md`); its installer keeps the v19 scripts as `.v19`. Pushing it to `main`
-    is a release, and the next client launch installs v20 on the live box: only after Lukáš's consent that day and a supervised
-    install with pre/post checks (marker via `sort -V`, `pane_pid`/`session_created` unchanged, 3 ticks `Result=success`).
-    v20 changes no shared file format; its own state lives in `drift.skipped`, `drift.seedhold` and `drift.off`, which v19 ignores.
+  reaches a box that has the marker, and a bump rewrites the live scripts on the next launch of any client: only after Lukáš's
+  consent that day and a supervised install with pre/post checks (marker via `sort -V`, `pane_pid`/`session_created` unchanged,
+  3 ticks `Result=success`). Each installer keeps the scripts it replaces as `.v<old>` (`rollbackCopy`); moving them back is
+  the second exception to "never edit drift/restore", only with Lukáš's explicit consent that day, and lasts until the next
+  client launch of the newer marker (a lasting way back is a hotfix with the next marker).
+  - The live box ran v19 from 2026-11-10 and v20 (batch E) from 2026-11-12. **The code carries v21** (2026-12-06, OOMPolicy
+    hotfix: restore.sh's tmux anchor asks for `OOMPolicy=continue`; drift.sh and tmux-sockheal.sh change only in their compat
+    line); its installer keeps the v20 scripts as `.v20`. The v20 → v21 diff is pinned in `golden/restore-installer-v20-to-v21.diff`
+    (`DriftPrefixesTest`), the step itself in `DriftV20IntegrationTest.theStepFromV20…`. v21 changes no shared file format.
+- **OOM and the tmux scope**: systemd's default `OOMPolicy=stop` stops a whole scope when the kernel OOM-kills one process in it;
+  for the tmux server's scope that is every session (2026-12-05 19:58). Every anchor (client prelude, `cr-session`, restore.sh)
+  asks for `OOMPolicy=continue` and falls back to the plain scope only while there is still no server. A running scope cannot
+  be changed (systemd 252 refuses it in `set-property`): a server created before that keeps `stop` until it is created again.
 - Drift before v20 (`for s in $(tmux list-sessions …)`) splits names with a space: `claude-server-My Project` is adopted as
   `claude-server-My` and self-heal starts a duplicate claude. v20 reads names with `while IFS= read -r` and targets a session as
   `-t "=$s"` but a pane or window as `-t "=$s:"` (`display-message -p -t "=$s"` prints nothing with rc 0). The live box keeps the

@@ -74,7 +74,9 @@ class DriftPrefixesTest {
     @Test fun forServerV20ChangedOnlyItsNamedBlocksAndTheseLines() {
         val old = (golden19() + "\n" + SessionPersistenceService.prefixWrite(TmuxNameParser.DEFAULT_PREFIX) + "\n" +
             SessionPersistenceService.INSTALL_RESTORE_END + "\n").lines()
-        val new = String(SessionPersistenceService.installRestoreStdin(TmuxNameParser.DEFAULT_PREFIX), Charsets.UTF_8).lines()
+        // v21: the installer v20 shipped is the golden v20 (today's is v21, held to it by its own diff below)
+        val new = String(SessionPersistenceService.installRestoreStdin(TmuxNameParser.DEFAULT_PREFIX), Charsets.UTF_8)
+            .replace(SessionPersistenceService.INSTALL_RESTORE_COMMAND, golden20()).lines()
         val (removed, addedAt) = lineDiffAt(old, new)
         assertEquals(REMOVED_V19, removed, "removed lines")
         val start = Regex("""^\s*# ---- .*\bv20\b.* ----$""")
@@ -96,6 +98,42 @@ class DriftPrefixesTest {
     }
 
     /**
+     * `golden/restore-installer-v20.sh` is the installer e06acc5 generated: the scripts the live box runs since
+     * 2026-11-12 (v20; its restore.sh, drift.sh and tmux-sockheal.sh were compared with the live files byte for byte
+     * when the golden was made, 2026-12-06). The base of the v21 diff below.
+     */
+    @Test fun theGoldenV20IsTheInstallerE06acc5Generated() {
+        val golden = golden20()
+        assertEquals(GOLDEN_V20_SHA256, sha256(golden.toByteArray(Charsets.UTF_8)), "the golden changed")
+        assertTrue("MARKER=\"claude-remote-restore-v20\"" in golden)
+        val base = gitShow("$BASE_V20:shared/$SPS")
+        if (base == null) {
+            println("$BASE_V20 is not in this clone (a shallow checkout): the golden is checked by its SHA-256 only")
+            return
+        }
+        assertEquals(golden, installerOf(base), "the golden is not what e06acc5 generated")
+        assertEquals(prefixWriteOf(base), prefixWriteOf(File(SPS).readText()), "the prefix write changed since v20")
+    }
+
+    /**
+     * v21 (OOMPolicy hotfix, 2026-12-06): the installer differs from v20's in exactly the reviewed lines of
+     * `golden/restore-installer-v20-to-v21.diff` — the marker, the compat lines, the rollback copies as of v20 (and the
+     * older copies counting v21 as newer), and the tmux server's anchor in restore.sh, which asks for
+     * OOMPolicy=continue and falls back to the plain scope only while there is still no server. drift.sh changes in
+     * nothing but its compat line, tmux-sockheal.sh likewise.
+     */
+    @Test fun v21ChangedOnlyTheMarkerTheAnchorAndTheRollbackOfV20() {
+        val (removed, added) = lineDiff(golden20().lines(), SessionPersistenceService.INSTALL_RESTORE_COMMAND.lines())
+        val expected = goldenFile("restore-installer-v20-to-v21.diff")
+        assertEquals(expected, "REMOVED\n" + removed.joinToString("\n") + "\nADDED\n" + added.joinToString("\n") + "\n")
+        for (eof in listOf("DRIFT_EOF", "SOCKHEAL_EOF")) {
+            val (r, a) = lineDiff(heredoc(golden20(), eof).lines(), heredoc(SessionPersistenceService.INSTALL_RESTORE_COMMAND, eof).lines())
+            assertEquals(listOf(compatLine(20)), r, eof)
+            assertEquals(listOf(compatLine(21)), a, eof)
+        }
+    }
+
+    /**
      * Review D2 kód K2 / adv N4, dodatek E "záloha": a script's compat line names every older marker, so "the replaced
      * script is v<ver>" also holds for a newer one (a second installer may have put it there in between). The copy
      * must then carry no newer marker: no copy from it and no temp file left. A script of that very marker is copied
@@ -104,12 +142,12 @@ class DriftPrefixesTest {
      */
     @Test fun theRollbackCopyIsOnlyOfItsOwnMarkerAndOnlyOnce() {
         fun compat(upTo: Int) = "# marker-compat (do NOT remove): " + (6..upTo).joinToString(" ") { "claude-remote-restore-v$it" }
-        for ((name, variable) in listOf("restore.sh" to "SCRIPT", "drift.sh" to "DRIFT")) for (ver in listOf(18, 19)) {
+        for ((name, variable) in listOf("restore.sh" to "SCRIPT", "drift.sh" to "DRIFT")) for (ver in listOf(18, 19, 20)) {
             val rollback = block(SessionPersistenceService.INSTALL_RESTORE_COMMAND,
                 "            # ---- rollback copy of $name as of v$ver (D6-S, v20) ----", "            # ---- end of the rollback copy of $name as of v$ver ----")
             assertTrue(rollback.any { "ln \"\$$variable.v$ver.tmp.\$\$\" \"\$$variable.v$ver\"" in it } && rollback.none { "mv -f" in it },
                 "$name v$ver: published by ln, never mv -f")
-            for (scriptVer in 17..20) {
+            for (scriptVer in 17..SessionPersistenceService.MARKER_VERSION) {
                 val script = "#!/usr/bin/env bash\n${compat(scriptVer)}\nexit 0\n"
                 val copied = scriptVer == ver
                 for (existing in listOf(false, true)) {
@@ -144,15 +182,16 @@ class DriftPrefixesTest {
     @Test fun theCompatLineNamesEveryMarkerAndSockhealIsV19ButForItsMarkerAndOneComment() {
         val cmd = SessionPersistenceService.INSTALL_RESTORE_COMMAND
         // one source for the marker (review E-D K-ED5): MARKER is made of MARKER_VERSION, the compat lines are held to it
-        assertEquals(20, SessionPersistenceService.MARKER_VERSION)
+        assertEquals(21, SessionPersistenceService.MARKER_VERSION)
         assertTrue("        MARKER=\"claude-remote-restore-v${SessionPersistenceService.MARKER_VERSION}\"" in cmd.lines())
         val compat = "# marker-compat (do NOT remove): " + (6..SessionPersistenceService.MARKER_VERSION).joinToString(" ") { "claude-remote-restore-v$it" }
         for (eof in listOf("RESTORE_EOF", "DRIFT_EOF", "SOCKHEAL_EOF")) assertEquals(compat, heredoc(cmd, eof).lines()[1], eof)
-        val (removed, added) = lineDiff(heredoc(golden19(), "SOCKHEAL_EOF").lines(), heredoc(cmd, "SOCKHEAL_EOF").lines())
-        assertEquals(listOf(compat.removeSuffix(" claude-remote-restore-v20"),
+        // v19 -> v20 over the goldens (v20 -> v21 changes only the compat line: v21ChangedOnlyTheMarkerTheAnchorAndTheRollbackOfV20)
+        val (removed, added) = lineDiff(heredoc(golden19(), "SOCKHEAL_EOF").lines(), heredoc(golden20(), "SOCKHEAL_EOF").lines())
+        assertEquals(listOf(compatLine(19),
             "# ~/.claude-remote/drift-heal.off switches all of this off: the only rollback, since an older client never",
             "# rewrites a v18 script."), removed)
-        assertEquals(listOf(compat,
+        assertEquals(listOf(compatLine(20),
             "# ~/.claude-remote/drift-heal.off switches this guard off, and only the guard: it is no brake on drift's relaunch",
             "# (self-heal then runs without it). The brakes for drift are ~/.claude-remote/drift.off and stopping its timer."), added)
     }
@@ -660,7 +699,14 @@ class DriftPrefixesTest {
 
         fun golden19(): String = goldenFile("restore-installer-v19.sh")
 
-        private fun goldenFile(name: String): String {
+        fun golden20(): String = goldenFile("restore-installer-v20.sh")
+
+        const val GOLDEN_V20_SHA256 = "fd5587478bbe22c820f7cd5dca1ec91ecf2bf6a91f6cb8efa4b82e71e6f46c08"
+        const val BASE_V20 = "e06acc5511aef558a68c6e68aa8f50322df5cc41"
+
+        fun compatLine(upTo: Int) = "# marker-compat (do NOT remove): " + (6..upTo).joinToString(" ") { "claude-remote-restore-v$it" }
+
+        fun goldenFile(name: String): String {
             val rel = "src/desktopTest/resources/golden/$name"
             return (listOf(File(rel), File("shared/$rel")).firstOrNull { it.isFile } ?: File(rel)).readText()
         }

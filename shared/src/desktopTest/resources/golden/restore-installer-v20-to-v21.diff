@@ -1,0 +1,58 @@
+REMOVED
+        MARKER="claude-remote-restore-v20"
+        trap 'rm -f "$SCRIPT.tmp.$$" "$DRIFT.tmp.$$" "$SOCKHEAL.tmp.$$" "$SCRIPT.v18.tmp.$$" "$DRIFT.v18.tmp.$$" "$SCRIPT.v19.tmp.$$" "$DRIFT.v19.tmp.$$"' EXIT
+            -o -name 'tmux-sockheal.sh.tmp.[0-9]*' -o -name 'restore.sh.v1[89].tmp.[0-9]*' -o -name 'drift.sh.v1[89].tmp.[0-9]*' \) \
+# marker-compat (do NOT remove): claude-remote-restore-v6 claude-remote-restore-v7 claude-remote-restore-v8 claude-remote-restore-v9 claude-remote-restore-v10 claude-remote-restore-v11 claude-remote-restore-v12 claude-remote-restore-v13 claude-remote-restore-v14 claude-remote-restore-v15 claude-remote-restore-v16 claude-remote-restore-v17 claude-remote-restore-v18 claude-remote-restore-v19 claude-remote-restore-v20
+        systemd-run --user --scope --quiet \
+            tmux new-session -d -x 200 -y 50 -s __anchor__ sleep infinity >/dev/null 2>&1 || true
+            systemd-run --user --scope --quiet \
+                tmux new-session -d -x 200 -y 50 -s __anchor__ sleep infinity >/dev/null 2>&1 8>&- || true
+                { cp -p "$SCRIPT" "$SCRIPT.v18.tmp.$$" && ! grep -qE 'claude-remote-restore-v(19|20)( |$)' "$SCRIPT.v18.tmp.$$" \
+                { cp -p "$SCRIPT" "$SCRIPT.v19.tmp.$$" && ! grep -qE 'claude-remote-restore-v(20)( |$)' "$SCRIPT.v19.tmp.$$" \
+# marker-compat (do NOT remove): claude-remote-restore-v6 claude-remote-restore-v7 claude-remote-restore-v8 claude-remote-restore-v9 claude-remote-restore-v10 claude-remote-restore-v11 claude-remote-restore-v12 claude-remote-restore-v13 claude-remote-restore-v14 claude-remote-restore-v15 claude-remote-restore-v16 claude-remote-restore-v17 claude-remote-restore-v18 claude-remote-restore-v19 claude-remote-restore-v20
+                { cp -p "$DRIFT" "$DRIFT.v18.tmp.$$" && ! grep -qE 'claude-remote-restore-v(19|20)( |$)' "$DRIFT.v18.tmp.$$" \
+                { cp -p "$DRIFT" "$DRIFT.v19.tmp.$$" && ! grep -qE 'claude-remote-restore-v(20)( |$)' "$DRIFT.v19.tmp.$$" \
+# marker-compat (do NOT remove): claude-remote-restore-v6 claude-remote-restore-v7 claude-remote-restore-v8 claude-remote-restore-v9 claude-remote-restore-v10 claude-remote-restore-v11 claude-remote-restore-v12 claude-remote-restore-v13 claude-remote-restore-v14 claude-remote-restore-v15 claude-remote-restore-v16 claude-remote-restore-v17 claude-remote-restore-v18 claude-remote-restore-v19 claude-remote-restore-v20
+ADDED
+        MARKER="claude-remote-restore-v21"
+        trap 'rm -f "$SCRIPT.tmp.$$" "$DRIFT.tmp.$$" "$SOCKHEAL.tmp.$$" "$SCRIPT.v18.tmp.$$" "$DRIFT.v18.tmp.$$" "$SCRIPT.v19.tmp.$$" "$DRIFT.v19.tmp.$$" "$SCRIPT.v20.tmp.$$" "$DRIFT.v20.tmp.$$"' EXIT
+            -o -name 'tmux-sockheal.sh.tmp.[0-9]*' -o -name 'restore.sh.v1[89].tmp.[0-9]*' -o -name 'drift.sh.v1[89].tmp.[0-9]*' \
+            -o -name 'restore.sh.v20.tmp.[0-9]*' -o -name 'drift.sh.v20.tmp.[0-9]*' \) \
+# marker-compat (do NOT remove): claude-remote-restore-v6 claude-remote-restore-v7 claude-remote-restore-v8 claude-remote-restore-v9 claude-remote-restore-v10 claude-remote-restore-v11 claude-remote-restore-v12 claude-remote-restore-v13 claude-remote-restore-v14 claude-remote-restore-v15 claude-remote-restore-v16 claude-remote-restore-v17 claude-remote-restore-v18 claude-remote-restore-v19 claude-remote-restore-v20 claude-remote-restore-v21
+    # v21: OOMPolicy=continue. systemd's default for a scope is `stop`: when the kernel OOM-killed ONE process in the
+    # server's scope (a claude, a Gradle/Kotlin daemon started from a session) systemd stopped the whole scope — the
+    # server and every session (2026-12-05 19:58). It can be set only at creation; a systemd that does not know it
+    # refuses the call, and the plain scope follows only while there is still no server.
+    cr_anchor() {
+        systemd-run --user --scope --quiet -p OOMPolicy=continue \
+            tmux new-session -d -x 200 -y 50 -s __anchor__ sleep infinity >/dev/null 2>&1 ||
+            tmux list-sessions >/dev/null 2>&1 || {
+            echo "systemd-run refused OOMPolicy=continue — creating the tmux server in a plain scope"
+            systemd-run --user --scope --quiet \
+                tmux new-session -d -x 200 -y 50 -s __anchor__ sleep infinity >/dev/null 2>&1
+        }
+    }
+        cr_anchor || true
+            cr_anchor 8>&- || true
+                { cp -p "$SCRIPT" "$SCRIPT.v18.tmp.$$" && ! grep -qE 'claude-remote-restore-v(19|20|21)( |$)' "$SCRIPT.v18.tmp.$$" \
+                { cp -p "$SCRIPT" "$SCRIPT.v19.tmp.$$" && ! grep -qE 'claude-remote-restore-v(20|21)( |$)' "$SCRIPT.v19.tmp.$$" \
+            # ---- rollback copy of restore.sh as of v20 (D6-S, v20) ----
+            if grep -qE 'claude-remote-restore-v20( |$)' "$SCRIPT" 2>/dev/null && [ ! -e "$SCRIPT.v20" ]; then
+                { cp -p "$SCRIPT" "$SCRIPT.v20.tmp.$$" && ! grep -qE 'claude-remote-restore-v(21)( |$)' "$SCRIPT.v20.tmp.$$" \
+                    && ln "$SCRIPT.v20.tmp.$$" "$SCRIPT.v20" \
+                    && echo "[$(date -u +%FT%TZ)] install: the v20 restore.sh kept as restore.sh.v20 (rollback)" >> "$HOME/.claude-remote/install.log"; } 2>/dev/null || :
+                rm -f "$SCRIPT.v20.tmp.$$"
+            fi
+            # ---- end of the rollback copy of restore.sh as of v20 ----
+# marker-compat (do NOT remove): claude-remote-restore-v6 claude-remote-restore-v7 claude-remote-restore-v8 claude-remote-restore-v9 claude-remote-restore-v10 claude-remote-restore-v11 claude-remote-restore-v12 claude-remote-restore-v13 claude-remote-restore-v14 claude-remote-restore-v15 claude-remote-restore-v16 claude-remote-restore-v17 claude-remote-restore-v18 claude-remote-restore-v19 claude-remote-restore-v20 claude-remote-restore-v21
+                { cp -p "$DRIFT" "$DRIFT.v18.tmp.$$" && ! grep -qE 'claude-remote-restore-v(19|20|21)( |$)' "$DRIFT.v18.tmp.$$" \
+                { cp -p "$DRIFT" "$DRIFT.v19.tmp.$$" && ! grep -qE 'claude-remote-restore-v(20|21)( |$)' "$DRIFT.v19.tmp.$$" \
+            # ---- rollback copy of drift.sh as of v20 (D6-S, v20) ----
+            if grep -qE 'claude-remote-restore-v20( |$)' "$DRIFT" 2>/dev/null && [ ! -e "$DRIFT.v20" ]; then
+                { cp -p "$DRIFT" "$DRIFT.v20.tmp.$$" && ! grep -qE 'claude-remote-restore-v(21)( |$)' "$DRIFT.v20.tmp.$$" \
+                    && ln "$DRIFT.v20.tmp.$$" "$DRIFT.v20" \
+                    && echo "[$(date -u +%FT%TZ)] install: the v20 drift.sh kept as drift.sh.v20 (rollback)" >> "$HOME/.claude-remote/install.log"; } 2>/dev/null || :
+                rm -f "$DRIFT.v20.tmp.$$"
+            fi
+            # ---- end of the rollback copy of drift.sh as of v20 ----
+# marker-compat (do NOT remove): claude-remote-restore-v6 claude-remote-restore-v7 claude-remote-restore-v8 claude-remote-restore-v9 claude-remote-restore-v10 claude-remote-restore-v11 claude-remote-restore-v12 claude-remote-restore-v13 claude-remote-restore-v14 claude-remote-restore-v15 claude-remote-restore-v16 claude-remote-restore-v17 claude-remote-restore-v18 claude-remote-restore-v19 claude-remote-restore-v20 claude-remote-restore-v21
