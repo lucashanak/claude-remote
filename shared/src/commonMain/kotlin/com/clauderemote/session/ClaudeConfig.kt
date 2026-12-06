@@ -443,7 +443,13 @@ object ClaudeConfig {
         // systemd-run fail, and a leftover unit of a fixed name makes it
         // fail silently too — either way `|| true` then let the CALLER
         // create the server in its own (possibly short-lived) cgroup.
-        "tmux list-sessions >/dev/null 2>&1 || systemd-run --user --scope --quiet tmux new-session -d -x 200 -y 50 -s __anchor__ sleep infinity >/dev/null 2>&1 || true; " +
+        // OOMPolicy=continue: systemd's default for a scope is `stop` — when the kernel OOM-kills ANY process in it (one
+        // claude, a Gradle/Kotlin daemon started from a session) systemd stops the whole scope, and with it the tmux
+        // server and every session (2026-12-05 19:58, all ~50). With `continue` only the victim dies. It can be set
+        // only at creation (systemd 252 refuses it in set-property); a systemd that does not know it refuses the
+        // whole call, so the plain scope follows, under the same "still no server" check.
+        "tmux list-sessions >/dev/null 2>&1 || systemd-run --user --scope --quiet -p OOMPolicy=continue tmux new-session -d -x 200 -y 50 -s __anchor__ sleep infinity >/dev/null 2>&1 || " +
+            "tmux list-sessions >/dev/null 2>&1 || systemd-run --user --scope --quiet tmux new-session -d -x 200 -y 50 -s __anchor__ sleep infinity >/dev/null 2>&1 || true; " +
             // exit-empty off: keep the server alive when a kill-session/recreate
             // momentarily drops it to 0 sessions (else the whole server exits).
             "tmux set-option -g exit-empty off 2>/dev/null || true; " +

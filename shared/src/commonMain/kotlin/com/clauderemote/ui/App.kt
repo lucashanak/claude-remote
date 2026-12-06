@@ -689,16 +689,7 @@ fun App(
         scope.launch {
             try {
                 connectionError = null
-                val parsed = TmuxNameParser.parse(remote.tmuxSession.name, remote.server.name)
-                sessionOrchestrator.launchSession(
-                    server = remote.server,
-                    folder = parsed.folder,
-                    mode = if (parsed.isYolo) ClaudeMode.YOLO else remote.server.defaultClaudeMode,
-                    model = remote.server.defaultClaudeModel,
-                    connectionType = ConnectionType.SSH,
-                    tmuxSessionName = remote.tmuxSession.name,
-                    isNewTmuxSession = false
-                )
+                sessionOrchestrator.attachRemoteSession(remote)
                 currentScreen = Screen.TERMINAL
             } catch (e: Exception) {
                 connectionError = e.message
@@ -1298,19 +1289,7 @@ fun App(
                                     .filter { it.tmuxSession.name !in openTmux }
                                     .forEach { remote ->
                                         try {
-                                            val parsed = TmuxNameParser.parse(
-                                                remote.tmuxSession.name, remote.server.name
-                                            )
-                                            sessionOrchestrator.launchSession(
-                                                server = remote.server,
-                                                folder = parsed.folder,
-                                                mode = if (parsed.isYolo) ClaudeMode.YOLO
-                                                    else remote.server.defaultClaudeMode,
-                                                model = remote.server.defaultClaudeModel,
-                                                connectionType = ConnectionType.SSH,
-                                                tmuxSessionName = remote.tmuxSession.name,
-                                                isNewTmuxSession = false,
-                                            )
+                                            sessionOrchestrator.attachRemoteSession(remote)
                                         } catch (_: Exception) {}
                                     }
                             }
@@ -1867,15 +1846,7 @@ fun App(
                         onAttachRemote = { remote ->
                             scope.launch {
                                 try {
-                                    val parsed = TmuxNameParser.parse(remote.tmuxSession.name, remote.server.name)
-                                    sessionOrchestrator.launchSession(
-                                        server = remote.server, folder = parsed.folder,
-                                        mode = if (parsed.isYolo) ClaudeMode.YOLO else remote.server.defaultClaudeMode,
-                                        model = remote.server.defaultClaudeModel,
-                                        connectionType = ConnectionType.SSH,
-                                        tmuxSessionName = remote.tmuxSession.name,
-                                        isNewTmuxSession = false
-                                    )
+                                    sessionOrchestrator.attachRemoteSession(remote)
                                 } catch (_: Exception) {}
                             }
                         },

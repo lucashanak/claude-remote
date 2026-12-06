@@ -1393,6 +1393,70 @@ class SessionOrchestrator(
         }
     }
 
+    /**
+     * Opens a tab for a tmux session the server runs but no tab of this device shows (the server list, Velín, "connect
+     * all"). Folder, mode, model, account and conversation come from the server's manifest entry, as for a parked tab
+     * ([adoptParked]). The name alone holds only the folder's last segment (`lucas` for /home/lucas: the in-place
+     * restart then cd'd into a folder that does not exist, HA revize 2026-12-05) and no conversation (the tab minted a
+     * new UUID), and the next manifest push — incoming wins — wrote both guesses over the server's truth. No entry or
+     * no answer = the name's guess, as before.
+     */
+    suspend fun attachRemoteSession(remote: com.clauderemote.model.RemoteSession): ClaudeSession {
+        val server = remote.server
+        val name = remote.tmuxSession.name
+        val entry = manifestEntryFor(server, name)
+        if (entry != null) {
+            FileLogger.log(TAG, "attach of '$name' on ${server.name}: from the server's manifest (folder '${entry.folder}', account=${entry.accountSlug ?: "default"})")
+            return launchSession(
+                server = server, folder = entry.folder, mode = entry.mode, model = entry.model,
+                connectionType = ConnectionType.SSH, tmuxSessionName = name, isNewTmuxSession = false,
+                resumeClaudeSessionId = entry.claudeSessionId, accountSlug = entry.accountSlug,
+            )
+        }
+        val parsed = TmuxNameParser.parse(name, server.name)
+        FileLogger.log(TAG, "attach of '$name' on ${server.name}: no manifest entry — folder '${parsed.folder}' from the name")
+        return launchSession(
+            server = server, folder = parsed.folder,
+            mode = if (parsed.isYolo) ClaudeMode.YOLO else server.defaultClaudeMode, model = server.defaultClaudeModel,
+            connectionType = ConnectionType.SSH, tmuxSessionName = name, isNewTmuxSession = false,
+        )
+    }
+
+    /**
+     * The manifest entry of [tmuxName] on [server], or null: no answer, no entry, an entry without a folder. One short
+     * read of [ManifestCommands.serverSnapshot] over the exec transport, or — a server without a tab has none, and the
+     * first session opened from its list is the case this is for — over any transport the server has, a fresh one
+     * only when none ([manifestFallbackRead]). A read is reused [MANIFEST_READ_TTL_MS] ("connect all" opens many in
+     * a row); a name the reused read lacks (launched or renamed meanwhile) reads again.
+     */
+    internal suspend fun manifestEntryFor(server: SshServer, tmuxName: String): com.clauderemote.storage.PersistedSession? {
+        fun find(list: List<com.clauderemote.storage.PersistedSession>) =
+            list.firstOrNull { it.tmuxSessionName == tmuxName }?.takeIf { it.folder.isNotBlank() }
+        manifestReads[server.id]?.takeIf { System.currentTimeMillis() - it.first < MANIFEST_READ_TTL_MS }?.second
+            ?.let { cached -> find(cached)?.let { return it } }
+        val raw = try {
+            connectionRegistry.execRead(server.id, ManifestCommands.serverSnapshot(), totalMs = 5_000)
+                ?: manifestFallbackRead(server)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            FileLogger.log(TAG, "manifest read on ${server.name} failed (${e.message})")
+            null
+        }
+        val sessions = raw?.let { com.clauderemote.session.service.SessionPersistenceService.parseServerSnapshot(it, manifestJson) }
+            ?.sessions ?: return null
+        if (sessions.isNotEmpty()) manifestReads[server.id] = System.currentTimeMillis() to sessions
+        return find(sessions)
+    }
+
+    private val manifestReads =
+        java.util.concurrent.ConcurrentHashMap<String, Pair<Long, List<com.clauderemote.storage.PersistedSession>>>()
+    private val manifestJson = kotlinx.serialization.json.Json { ignoreUnknownKeys = true; coerceInputValues = true }
+
+    /** The manifest read of a server whose exec transport gave no answer (the Jarvis CLI path); a seam for tests. */
+    internal var manifestFallbackRead: suspend (SshServer) -> String? =
+        { jarvisRun(it, ManifestCommands.serverSnapshot(), totalMs = 5_000) }
+
     /** R6-1: launches of a NEW session under way, by (server id, requested name); see [launchSession]. */
     private val launchesInFlight =
         java.util.concurrent.ConcurrentHashMap<Pair<String, String>, kotlinx.coroutines.CompletableDeferred<ClaudeSession>>()
@@ -4938,6 +5002,8 @@ class SessionOrchestrator(
 
     companion object {
         private const val TAG = "SessionOrchestrator"
+        /** How long [manifestEntryFor] reuses one read of a server's manifest ("connect all" opens many in a row). */
+        internal const val MANIFEST_READ_TTL_MS = 10_000L
         /** F5d: how often a device holding Jarvis' tab looks for a switch request (it lives 10 min on the server). */
         internal const val JARVIS_SWITCH_POLL_MS = 30_000L
         /** The same in the background: well inside the request's 10 min, so a switch is still taken while the app sleeps. */
