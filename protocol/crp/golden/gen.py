@@ -562,6 +562,8 @@ KEYWORDS_NONCMD = {"case", "for", "select"}
 SCROLL_KEYS = {"page-up", "page-down", "halfpage-up", "halfpage-down", "scroll-up", "scroll-down", "cancel"}
 ASSIGN = re.compile(r"[A-Za-z_][A-Za-z0-9_]*=")
 REDIR = re.compile(r"[0-9]*(?:>>|<>|>&|<&|>|<)")
+# KK-01: a redirection operator at the start of a word's unquoted lead, at command position (`done <"$F"`).
+REDIR_OP = re.compile(r"[0-9]*(?:<<<|<<-|<<|>>|<>|>&|<&|>\||>|<)")
 FLAG_CLUSTER = re.compile(r"-[A-Za-z]+")
 
 
@@ -570,16 +572,23 @@ class Denied(Exception):
 
 
 def sh_tokens(s):
-    """ASCII shell-ish tokenizer. Yields ("w", text, [(quote, content), ...]) and ("op", op).
-    Blanks: space and tab only. Operators: newline ; & | ( ) ` and `$(`. Quotes and backslashes are resolved."""
+    """ASCII shell-ish tokenizer. Yields ("w", text, [(quote, content), ...], lead) and ("op", op).
+    Blanks: space and tab only. Operators: newline ; & | ( ) ` and `$(`. Quotes and backslashes are resolved.
+    lead = the word's plain prefix before its first quote or backslash (KK-01: only an unquoted `>` redirects)."""
     out, i, n = [], 0, len(s)
-    cur, parts, inword = [], [], False
+    cur, parts, inword, lead = [], [], False, None
 
     def end():
-        nonlocal cur, parts, inword
+        nonlocal cur, parts, inword, lead
         if inword:
-            out.append(("w", "".join(cur), parts))
-        cur, parts, inword = [], [], False
+            text = "".join(cur)
+            out.append(("w", text, parts, text if lead is None else lead))
+        cur, parts, inword, lead = [], [], False, None
+
+    def plain_end():
+        nonlocal lead
+        if lead is None:
+            lead = "".join(cur)
 
     while i < n:
         c = s[i]
@@ -590,11 +599,13 @@ def sh_tokens(s):
         elif c in "\n;&|()`":
             end(); out.append(("op", c)); i += 1
         elif c == "'":
+            plain_end()
             j = s.find("'", i + 1)
             j = n if j < 0 else j
             content = s[i + 1:j]
             cur.append(content); parts.append(("'", content)); inword = True; i = j + 1
         elif c == '"':
+            plain_end()
             j, buf = i + 1, []
             while j < n and s[j] != '"':
                 if s[j] == "\\" and j + 1 < n and s[j + 1] in '"\\$`':
@@ -604,6 +615,7 @@ def sh_tokens(s):
             content = "".join(buf)
             cur.append(content); parts.append(('"', content)); inword = True; i = j + 1
         elif c == "\\":
+            plain_end()
             if i + 1 < n and s[i + 1] == "\n":
                 i += 2
             else:
@@ -671,6 +683,7 @@ def _scan(cmd, tag, full, depth):
         raise Denied("depth")
     toks = sh_tokens(cmd)
     cmd_pos = True
+    target = False  # KK-01: the next word is the target of a bare redirection operator
     simple = []  # words of the current simple command
     idx = 0
     while idx <= len(toks):
@@ -681,8 +694,18 @@ def _scan(cmd, tag, full, depth):
                 _check_simple(simple, tag, full, depth)
             simple = []
             cmd_pos = tok[1] != ")"
+            target = False
             continue
-        text, parts = tok[1], tok[2]
+        text, parts, lead = tok[1], tok[2], tok[3]
+        if target:
+            simple.append((text, parts, False))
+            target = False
+            continue
+        m = REDIR_OP.match(lead) if cmd_pos else None
+        if m:  # a redirection and its target never take the command position (`done <"$F"`, `} >"$F"`)
+            simple.append((text, parts, False))
+            target = not parts and m.end() == len(text)  # `>''` names its (empty) target itself
+            continue
         simple.append((text, parts, cmd_pos))
         if cmd_pos:
             if ASSIGN.match(text) or text in KEYWORDS_CMD:
@@ -761,13 +784,14 @@ def size_owner(events):
 
 
 # --------------------------------------------------------------------------------------------------
-# Real command shapes of the tagged sites (2841e18), for the allow table. B2's test renders the builders instead.
+# Real command shapes of the tagged sites (B2, f58cdb1), for the allow table. B2's test renders the builders instead.
+# KK-01: the redraw shape (`done <"$CR_F"`) was refused as cmdvar before the redirection fix.
 # --------------------------------------------------------------------------------------------------
 RECONCILE_CMD = r"""set +e
 D="$HOME/.claude-remote"; mkdir -p "$D"; LOCK="$D/sessions.lock"; touch "$LOCK"
 ( flock -s 9
 cat "$D/forgotten" 2>/dev/null
-find "$D/forgotten.d" -maxdepth 1 -type f -mtime -30 -printf '%f\n' 2>/dev/null
+find "$D/forgotten.d" -maxdepth 1 -type f -mtime -14 -printf '%f\n' 2>/dev/null
 echo ---
 cat "$D/sessions.json" 2>/dev/null || :
 echo
@@ -789,7 +813,9 @@ if [ "$D1" = 1 ] || [ "$D2" = 1 ]; then X=1; elif [ "$D1" = - ] || [ "$D2" = - ]
 echo "CAPF $p $M $X $OFF"
 f="$C/sessions/$p.json"
 if [ -f "$f" ]; then v=$(jq -r '.sessionId // empty' "$f" 2>/dev/null); ok=-; [ -n "$v" ] && { ls "$HOME"/.claude/projects/*/"$v".jsonl >/dev/null 2>&1 || ls "$C"/projects/*/"$v".jsonl >/dev/null 2>&1; } && ok=$v; echo "SID $p $ok"; fi
-done; true; echo "__END_claude__ rc=$?""" + '"'
+done; true; echo "__END_claude__ rc=$?"
+ONOW=$(date +%s); for f in "$D"/opened.d/*; do [ -f "$f" ] || continue; OM=$(stat -c %Y "$f" 2>/dev/null || echo 0); [ $(( ONOW - OM )) -lt 86400 ] || continue; printf 'OPENED %s %s ' "$OM" "$(printf '%s' "${f##*/}" | base64 -w0)"; head -c 2048 "$f" 2>/dev/null | tr '\n\r\t' '   '; echo; done; echo "__END_opened__ rc=0"
+R=0; FV="$D/favorites"; if [ -e "$FV" ] || [ -L "$FV" ]; then if [ -f "$FV" ] && [ ! -L "$FV" ]; then awk '{ gsub(/\r/, ""); print "FAV " $0 }' "$FV" || R=$?; else R=1; fi; fi; echo "__END_fav__ rc=$R""" + '"'
 GIT_STATUS_CMD = """F='~/claude-remote'
 E="${F/#~/$HOME}"
 case "$E" in /*) ;; *) E="$HOME/$E";; esac
@@ -806,21 +832,35 @@ case "$E" in /*) ;; *) E="$HOME/$E";; esac
 # globbable path.
 ENC=$(echo "$E" | sed 's|[^a-zA-Z0-9]|-|g')
 if ls "$HOME/.claude/projects/"*/"0f8e2c1a-1111-4222-8333-944455556666.jsonl" >/dev/null 2>&1 || [ -f "$HOME/.claude/projects/$ENC/0f8e2c1a-1111-4222-8333-944455556666.jsonl" ]; then echo YES; else echo NO; fi"""
+TMUX_OUT_FILE = "CR_F=$(mktemp) || exit 1; trap 'rm -f \"${CR_F:?}\"' EXIT; trap 'exit 1' HUP PIPE TERM;"
+NO_SESSION_RE = "can't find session|no server running|error connecting to .*\\(No such file or directory\\)"
+
+
+def bounded_tmux(args, env=""):
+    return f"if command -v timeout >/dev/null 2>&1; then {env}timeout 3 tmux {args}; else {env}tmux {args}; fi"
+
+
+HAS_SESSION_CMD = (TMUX_OUT_FILE + " " + bounded_tmux("has-session -t '=claude-server-cashy' </dev/null >/dev/null 2>\"$CR_F\"",
+                                                      env="LC_ALL=C ")
+                   + "; CR_R=$?; if [ $CR_R -eq 0 ]; then echo YES; elif [ $CR_R -eq 1 ] && grep -qE \"" + NO_SESSION_RE
+                   + "\" \"$CR_F\"; then echo NO; fi")
+REFRESH_CMD = (TMUX_OUT_FILE + " " + bounded_tmux("list-clients -t '=claude-server-cashy' -F '#{client_name}' </dev/null >\"$CR_F\" 2>/dev/null")
+               + "; while IFS= read -r c; do " + bounded_tmux("refresh-client -t \"$c\" </dev/null >/dev/null 2>&1")
+               + " && echo OK; done <\"$CR_F\"")
 ALLOW_TABLE = [
-    ("reconcile", RECONCILE_CMD, "ManifestCommands.kt:190 RECONCILE_ALL (@@TD@@=30, two names)"),
-    ("git.status", GIT_STATUS_CMD, "GitStatusService.kt:73-80"),
-    ("probe.transcript", PROBE_TRANSCRIPT_CMD, "TmuxProbes.kt:243-256"),
-    ("probe.has-session", "tmux has-session -t '=claude-server-cashy' 2>/dev/null && echo YES || echo NO", "TmuxProbes.kt:236"),
-    ("redraw", "tmux list-clients -t '=claude-server-cashy' -F '#{client_name}' 2>/dev/null | while IFS= read -r c; do "
-               "tmux refresh-client -t \"$c\" 2>/dev/null && echo OK; done", "TmuxProbes.kt:155-156"),
+    ("reconcile", RECONCILE_CMD, "ManifestCommands.kt:640-668 RECONCILE_ALL (@@TD@@=14, @@OPENED_S@@=86400, two names)"),
+    ("git.status", GIT_STATUS_CMD, "GitStatusService.kt:81-89"),
+    ("probe.transcript", PROBE_TRANSCRIPT_CMD, "TmuxProbes.kt:328-342"),
+    ("probe.has-session", HAS_SESSION_CMD, "TmuxProbes.kt:300-304 hasSessionCmd"),
+    ("redraw", REFRESH_CMD, "TmuxProbes.kt:311-317 refreshCmd"),
     ("remote.scroll", "tmux copy-mode -e -t '=claude-server-cashy:'; tmux send-keys -t '=claude-server-cashy:' -X page-up",
-     "RemoteOpsService.kt:53"),
-    ("health", "echo pong", "ServerHealthService.kt:126"),
+     "RemoteOpsService.kt:54"),
+    ("health", "echo pong", "ServerHealthService.kt:130"),
     ("logship", "D=\"$HOME/.claude-remote/logs\"; mkdir -p \"$D\"; F=\"$D/android-706cbd7b.log\"; if [ -f \"$F\" ] && "
                 "[ \"$(wc -c < \"$F\")\" -gt 41943040 ]; then tail -c 37748736 \"$F\" | tail -n +2 > \"$F.tmp\" && "
-                "mv \"$F.tmp\" \"$F\"; fi; cat >> \"$F\"", "LogShipper.kt:180-185"),
+                "mv \"$F.tmp\" \"$F\"; fi; cat >> \"$F\"", "LogShipper.kt:211-216"),
     ("flags", "echo '===CRB flags==='; CF=\"$HOME/.claude-remote/client-flags.json\"; [ -f \"$CF\" ] && head -c 4096 \"$CF\"; echo",
-     "ServerBootstrap.kt:135"),
+     "ServerBootstrap.kt:135-136"),
     ("reconcile", "timeout 2 sh -c \"tmux list-sessions -F '#{session_name}|#{session_created}'\"", "vector 17 shape"),
 ]
 DENY_TABLE = [

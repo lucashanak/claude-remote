@@ -57,57 +57,57 @@
     "cases": [
       {
         "tag": "reconcile",
-        "cmd": "set +e\nD=\"$HOME/.claude-remote\"; mkdir -p \"$D\"; LOCK=\"$D/sessions.lock\"; touch \"$LOCK\"\n( flock -s 9\ncat \"$D/forgotten\" 2>/dev/null\nfind \"$D/forgotten.d\" -maxdepth 1 -type f -mtime -30 -printf '%f\\n' 2>/dev/null\necho ---\ncat \"$D/sessions.json\" 2>/dev/null || :\necho\n) 9<>\"$LOCK\"; echo \"__END_snap__ rc=$?\"\ntmux -u list-sessions -F '#{session_name}' 2>/dev/null; echo \"__END_tmux__ rc=$?\"\nNAMES=$(printf '%s\\n' 'claude-server-a' 'claude-server-b')\nPANES=$(tmux -u list-panes -a -F '#{session_name} #{pane_pid}' 2>/dev/null); R=$?\nprintf '%s\\n' \"$PANES\" | while IFS= read -r l; do n=\"${l% *}\"; printf '%s\\n' \"$NAMES\" | grep -qxF -- \"$n\" && printf '%s\\n' \"$l\"; done\necho \"__END_panes__ rc=$R\"\nPS=$(ps -eo pid=,ppid=,comm= 2>/dev/null); R=$?; printf '%s\\n' \"$PS\"; echo \"__END_ps__ rc=$R\"\ndis() { f=\"$1\"; if [ -r \"$f\" ]; then if grep -Eq '\"disableAllHooks\"[[:space:]]*:[[:space:]]*true' \"$f\" 2>/dev/null; then echo 1; else echo 0; fi; elif [ -e \"$f\" ]; then echo -; else echo 0; fi; }\nif [ -e \"$D/hookev.off\" ]; then OFF=1; else OFF=0; fi\nfor p in $(printf '%s\\n' \"$PS\" | awk '$3==\"claude\" || $3 ~ /^[0-9]+(\\.[0-9]+)+$/ {print $1}'); do\nE=$(readlink /proc/$p/exe 2>/dev/null); echo \"EXE $p ${E:--}\"\nCFG=$(tr '\\0' '\\n' < /proc/$p/environ 2>/dev/null | sed -n 's|^CLAUDE_CONFIG_DIR=||p' | head -1); C=\"${CFG:-$HOME/.claude}\"\nif [ -r \"$C/settings.json\" ]; then if grep -q 'claude-remote-ev v' \"$C/settings.json\" 2>/dev/null; then M=1; else M=0; fi; elif [ -e \"$C/settings.json\" ]; then M=-; else M=0; fi\nD1=$(dis \"$C/settings.json\"); D2=$(dis \"$C/settings.local.json\")\nif [ \"$D1\" = 1 ] || [ \"$D2\" = 1 ]; then X=1; elif [ \"$D1\" = - ] || [ \"$D2\" = - ]; then X=-; else X=0; fi\necho \"CAPF $p $M $X $OFF\"\nf=\"$C/sessions/$p.json\"\nif [ -f \"$f\" ]; then v=$(jq -r '.sessionId // empty' \"$f\" 2>/dev/null); ok=-; [ -n \"$v\" ] && { ls \"$HOME\"/.claude/projects/*/\"$v\".jsonl >/dev/null 2>&1 || ls \"$C\"/projects/*/\"$v\".jsonl >/dev/null 2>&1; } && ok=$v; echo \"SID $p $ok\"; fi\ndone; true; echo \"__END_claude__ rc=$?\"",
+        "cmd": "set +e\nD=\"$HOME/.claude-remote\"; mkdir -p \"$D\"; LOCK=\"$D/sessions.lock\"; touch \"$LOCK\"\n( flock -s 9\ncat \"$D/forgotten\" 2>/dev/null\nfind \"$D/forgotten.d\" -maxdepth 1 -type f -mtime -14 -printf '%f\\n' 2>/dev/null\necho ---\ncat \"$D/sessions.json\" 2>/dev/null || :\necho\n) 9<>\"$LOCK\"; echo \"__END_snap__ rc=$?\"\ntmux -u list-sessions -F '#{session_name}' 2>/dev/null; echo \"__END_tmux__ rc=$?\"\nNAMES=$(printf '%s\\n' 'claude-server-a' 'claude-server-b')\nPANES=$(tmux -u list-panes -a -F '#{session_name} #{pane_pid}' 2>/dev/null); R=$?\nprintf '%s\\n' \"$PANES\" | while IFS= read -r l; do n=\"${l% *}\"; printf '%s\\n' \"$NAMES\" | grep -qxF -- \"$n\" && printf '%s\\n' \"$l\"; done\necho \"__END_panes__ rc=$R\"\nPS=$(ps -eo pid=,ppid=,comm= 2>/dev/null); R=$?; printf '%s\\n' \"$PS\"; echo \"__END_ps__ rc=$R\"\ndis() { f=\"$1\"; if [ -r \"$f\" ]; then if grep -Eq '\"disableAllHooks\"[[:space:]]*:[[:space:]]*true' \"$f\" 2>/dev/null; then echo 1; else echo 0; fi; elif [ -e \"$f\" ]; then echo -; else echo 0; fi; }\nif [ -e \"$D/hookev.off\" ]; then OFF=1; else OFF=0; fi\nfor p in $(printf '%s\\n' \"$PS\" | awk '$3==\"claude\" || $3 ~ /^[0-9]+(\\.[0-9]+)+$/ {print $1}'); do\nE=$(readlink /proc/$p/exe 2>/dev/null); echo \"EXE $p ${E:--}\"\nCFG=$(tr '\\0' '\\n' < /proc/$p/environ 2>/dev/null | sed -n 's|^CLAUDE_CONFIG_DIR=||p' | head -1); C=\"${CFG:-$HOME/.claude}\"\nif [ -r \"$C/settings.json\" ]; then if grep -q 'claude-remote-ev v' \"$C/settings.json\" 2>/dev/null; then M=1; else M=0; fi; elif [ -e \"$C/settings.json\" ]; then M=-; else M=0; fi\nD1=$(dis \"$C/settings.json\"); D2=$(dis \"$C/settings.local.json\")\nif [ \"$D1\" = 1 ] || [ \"$D2\" = 1 ]; then X=1; elif [ \"$D1\" = - ] || [ \"$D2\" = - ]; then X=-; else X=0; fi\necho \"CAPF $p $M $X $OFF\"\nf=\"$C/sessions/$p.json\"\nif [ -f \"$f\" ]; then v=$(jq -r '.sessionId // empty' \"$f\" 2>/dev/null); ok=-; [ -n \"$v\" ] && { ls \"$HOME\"/.claude/projects/*/\"$v\".jsonl >/dev/null 2>&1 || ls \"$C\"/projects/*/\"$v\".jsonl >/dev/null 2>&1; } && ok=$v; echo \"SID $p $ok\"; fi\ndone; true; echo \"__END_claude__ rc=$?\"\nONOW=$(date +%s); for f in \"$D\"/opened.d/*; do [ -f \"$f\" ] || continue; OM=$(stat -c %Y \"$f\" 2>/dev/null || echo 0); [ $(( ONOW - OM )) -lt 86400 ] || continue; printf 'OPENED %s %s ' \"$OM\" \"$(printf '%s' \"${f##*/}\" | base64 -w0)\"; head -c 2048 \"$f\" 2>/dev/null | tr '\\n\\r\\t' '   '; echo; done; echo \"__END_opened__ rc=0\"\nR=0; FV=\"$D/favorites\"; if [ -e \"$FV\" ] || [ -L \"$FV\" ]; then if [ -f \"$FV\" ] && [ ! -L \"$FV\" ]; then awk '{ gsub(/\\r/, \"\"); print \"FAV \" $0 }' \"$FV\" || R=$?; else R=1; fi; fi; echo \"__END_fav__ rc=$R\"",
         "rule": null,
-        "site": "ManifestCommands.kt:190 RECONCILE_ALL (@@TD@@=30, two names)"
+        "site": "ManifestCommands.kt:640-668 RECONCILE_ALL (@@TD@@=14, @@OPENED_S@@=86400, two names)"
       },
       {
         "tag": "git.status",
         "cmd": "F='~/claude-remote'\nE=\"${F/#~/$HOME}\"\ncase \"$E\" in /*) ;; *) E=\"$HOME/$E\";; esac\ncd \"$E\" 2>/dev/null || exit 0\ngit rev-parse --abbrev-ref HEAD 2>/dev/null\ngit status --porcelain 2>/dev/null | head -1\ngit rev-list --left-right --count @{u}...HEAD 2>/dev/null",
         "rule": null,
-        "site": "GitStatusService.kt:73-80"
+        "site": "GitStatusService.kt:81-89"
       },
       {
         "tag": "probe.transcript",
         "cmd": "F='~/claude-remote'\nE=\"${F/#~/$HOME}\"\ncase \"$E\" in /*) ;; *) E=\"$HOME/$E\";; esac\n# UUID is globally unique — a transcript matching it anywhere means\n# it exists, immune to the lossy cwd->dir encoding. Fall back to the\n# corrected encoding (every non-alphanumeric -> '-') for a not-yet-\n# globbable path.\nENC=$(echo \"$E\" | sed 's|[^a-zA-Z0-9]|-|g')\nif ls \"$HOME/.claude/projects/\"*/\"0f8e2c1a-1111-4222-8333-944455556666.jsonl\" >/dev/null 2>&1 || [ -f \"$HOME/.claude/projects/$ENC/0f8e2c1a-1111-4222-8333-944455556666.jsonl\" ]; then echo YES; else echo NO; fi",
         "rule": null,
-        "site": "TmuxProbes.kt:243-256"
+        "site": "TmuxProbes.kt:328-342"
       },
       {
         "tag": "probe.has-session",
-        "cmd": "tmux has-session -t '=claude-server-cashy' 2>/dev/null && echo YES || echo NO",
+        "cmd": "CR_F=$(mktemp) || exit 1; trap 'rm -f \"${CR_F:?}\"' EXIT; trap 'exit 1' HUP PIPE TERM; if command -v timeout >/dev/null 2>&1; then LC_ALL=C timeout 3 tmux has-session -t '=claude-server-cashy' </dev/null >/dev/null 2>\"$CR_F\"; else LC_ALL=C tmux has-session -t '=claude-server-cashy' </dev/null >/dev/null 2>\"$CR_F\"; fi; CR_R=$?; if [ $CR_R -eq 0 ]; then echo YES; elif [ $CR_R -eq 1 ] && grep -qE \"can't find session|no server running|error connecting to .*\\(No such file or directory\\)\" \"$CR_F\"; then echo NO; fi",
         "rule": null,
-        "site": "TmuxProbes.kt:236"
+        "site": "TmuxProbes.kt:300-304 hasSessionCmd"
       },
       {
         "tag": "redraw",
-        "cmd": "tmux list-clients -t '=claude-server-cashy' -F '#{client_name}' 2>/dev/null | while IFS= read -r c; do tmux refresh-client -t \"$c\" 2>/dev/null && echo OK; done",
+        "cmd": "CR_F=$(mktemp) || exit 1; trap 'rm -f \"${CR_F:?}\"' EXIT; trap 'exit 1' HUP PIPE TERM; if command -v timeout >/dev/null 2>&1; then timeout 3 tmux list-clients -t '=claude-server-cashy' -F '#{client_name}' </dev/null >\"$CR_F\" 2>/dev/null; else tmux list-clients -t '=claude-server-cashy' -F '#{client_name}' </dev/null >\"$CR_F\" 2>/dev/null; fi; while IFS= read -r c; do if command -v timeout >/dev/null 2>&1; then timeout 3 tmux refresh-client -t \"$c\" </dev/null >/dev/null 2>&1; else tmux refresh-client -t \"$c\" </dev/null >/dev/null 2>&1; fi && echo OK; done <\"$CR_F\"",
         "rule": null,
-        "site": "TmuxProbes.kt:155-156"
+        "site": "TmuxProbes.kt:311-317 refreshCmd"
       },
       {
         "tag": "remote.scroll",
         "cmd": "tmux copy-mode -e -t '=claude-server-cashy:'; tmux send-keys -t '=claude-server-cashy:' -X page-up",
         "rule": null,
-        "site": "RemoteOpsService.kt:53"
+        "site": "RemoteOpsService.kt:54"
       },
       {
         "tag": "health",
         "cmd": "echo pong",
         "rule": null,
-        "site": "ServerHealthService.kt:126"
+        "site": "ServerHealthService.kt:130"
       },
       {
         "tag": "logship",
         "cmd": "D=\"$HOME/.claude-remote/logs\"; mkdir -p \"$D\"; F=\"$D/android-706cbd7b.log\"; if [ -f \"$F\" ] && [ \"$(wc -c < \"$F\")\" -gt 41943040 ]; then tail -c 37748736 \"$F\" | tail -n +2 > \"$F.tmp\" && mv \"$F.tmp\" \"$F\"; fi; cat >> \"$F\"",
         "rule": null,
-        "site": "LogShipper.kt:180-185"
+        "site": "LogShipper.kt:211-216"
       },
       {
         "tag": "flags",
         "cmd": "echo '===CRB flags==='; CF=\"$HOME/.claude-remote/client-flags.json\"; [ -f \"$CF\" ] && head -c 4096 \"$CF\"; echo",
         "rule": null,
-        "site": "ServerBootstrap.kt:135"
+        "site": "ServerBootstrap.kt:135-136"
       },
       {
         "tag": "reconcile",
