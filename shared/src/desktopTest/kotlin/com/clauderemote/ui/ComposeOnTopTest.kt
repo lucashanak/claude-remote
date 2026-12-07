@@ -63,7 +63,7 @@ class ComposeOnTopTest {
     private fun panelOf(vararg children: java.awt.Component) = JPanel(null).apply { children.forEach { add(it) } }
 
     @Test fun aTerminalInFrontOfTheComposeCanvasIsPutBehindIt() {
-        // Compose 1.7.3 after the SwingPanel is created again: [invisible, terminal, canvas] — the terminal in front
+        // Compose 1.7.3 after a SwingPanel is newly inserted: [invisible, terminal, canvas] — the terminal in front
         val invisible = Class.forName(ComposeOnTopRepaintManager.INVISIBLE_COMPONENT).getDeclaredConstructor()
             .apply { isAccessible = true }.newInstance() as java.awt.Component
         val canvas = Canvas()
@@ -73,8 +73,62 @@ class ComposeOnTopTest {
         assertNull(ComposeOnTopRepaintManager.bringComposeToFront(panel) { it is Canvas }, "already in front")
     }
 
+    @Test fun severalInsertsInOneBatchStillEndBehindTheCanvas() {
+        // two SwingPanels placed in one batch: [B, invisible, A, canvas]
+        val a = JPanel(null); val b = JPanel(null); val canvas = Canvas()
+        val panel = panelOf(b, invisible(), a, canvas)
+        assertEquals(3, ComposeOnTopRepaintManager.bringComposeToFront(panel) { it is Canvas })
+        assertEquals(canvas, panel.getComponent(0))
+    }
+
+    @Test fun aPopupLayerAboveTheCanvasStaysAbove() {
+        // JLayeredPane (the ComposePanel is one): only the canvas's own layer counts
+        val canvas = Canvas(); val popup = JPanel(null); val terminal = JPanel(null)
+        val panel = javax.swing.JLayeredPane()
+        panel.add(canvas, javax.swing.JLayeredPane.DEFAULT_LAYER as Any)
+        panel.add(popup, javax.swing.JLayeredPane.POPUP_LAYER as Any)
+        assertNull(ComposeOnTopRepaintManager.bringComposeToFront(panel) { it is Canvas }, "only a higher layer in front")
+        panel.add(terminal, javax.swing.JLayeredPane.DEFAULT_LAYER as Any)
+        panel.setPosition(terminal, 0)
+        assertEquals(listOf<java.awt.Component>(popup, terminal, canvas), panel.components.toList())
+        assertEquals(2, ComposeOnTopRepaintManager.bringComposeToFront(panel) { it is Canvas })
+        assertEquals(listOf<java.awt.Component>(popup, canvas, terminal), panel.components.toList())
+    }
+
+    @Test fun thePanelsOwnRepaintPutsTheCanvasBackInFront() {
+        // the wiring: Compose's root.repaint() after an interop update reaches addDirtyRegion(root) on the EDT
+        val canvas = Canvas(); val terminal = JPanel(null)
+        val panel = javax.swing.JLayeredPane().apply { setBounds(0, 0, 100, 100) }
+        panel.add(canvas, javax.swing.JLayeredPane.DEFAULT_LAYER as Any)
+        panel.add(terminal, javax.swing.JLayeredPane.DEFAULT_LAYER as Any)
+        panel.setPosition(terminal, 0)
+        assertEquals(terminal, panel.getComponent(0))
+        val manager = ComposeOnTopRepaintManager(panel, isCompose = { it is Canvas }) { false }
+        javax.swing.SwingUtilities.invokeAndWait {
+            manager.addDirtyRegion(terminal, 0, 0, 10, 10)
+            assertEquals(terminal, panel.getComponent(0), "a terminal repaint reorders nothing")
+            manager.addDirtyRegion(panel, 0, 0, 100, 100)
+            assertEquals(canvas, panel.getComponent(0))
+        }
+        // off the EDT nothing is moved (the next EDT repaint does it)
+        panel.setPosition(terminal, 0)
+        manager.addDirtyRegion(panel, 0, 0, 100, 100)
+        assertEquals(terminal, panel.getComponent(0))
+    }
+
+    @Test fun composesCanvasOnGraphicsIsASkiaSwingLayer() {
+        // the default predicate: if a Compose/skiko upgrade changes the canvas type, the reorder silently stops
+        assertEquals(
+            org.jetbrains.skiko.swing.SkiaSwingLayer::class.java,
+            Class.forName("androidx.compose.ui.scene.skia.SwingSkiaLayerComponent").getDeclaredMethod("getContentComponent").returnType,
+        )
+    }
+
+    private fun invisible() = Class.forName(ComposeOnTopRepaintManager.INVISIBLE_COMPONENT).getDeclaredConstructor()
+        .apply { isAccessible = true }.newInstance() as java.awt.Component
+
     @Test fun composesOwnOrderIsLeftAlone() {
-        // the order Compose builds at the start: its invisible focus helper, the canvas, then the interop views
+        // the order after Compose's own correcting re-place at the start: its invisible focus helper, the canvas, then the interop views
         val invisible = Class.forName(ComposeOnTopRepaintManager.INVISIBLE_COMPONENT).getDeclaredConstructor()
             .apply { isAccessible = true }.newInstance() as java.awt.Component
         val canvas = Canvas()

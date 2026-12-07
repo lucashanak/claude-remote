@@ -23,14 +23,20 @@ import com.clauderemote.util.FileLogger
  */
 class ComposeOnTopRepaintManager(
     private val root: javax.swing.JComponent,
+    private val isCompose: (java.awt.Component) -> Boolean = { it is org.jetbrains.skiko.swing.SkiaSwingLayer },
     private val covered: () -> Boolean,
 ) : javax.swing.RepaintManager() {
     override fun addDirtyRegion(c: javax.swing.JComponent, x: Int, y: Int, w: Int, h: Int) {
         // Compose repaints the root after every interop update (SwingInteropContainer.executeScheduledUpdates): the
-        // moment a recreated terminal panel may have landed above the Compose layer.
+        // moment a newly inserted terminal panel may have landed in front of the Compose canvas. That can be in the
+        // middle of the root's paintChildren (Compose runs its updates from its own paint): the canvas may then render
+        // twice in that pass; deferring the reorder instead would show the terminal over a menu for a frame.
         if (c === root && javax.swing.SwingUtilities.isEventDispatchThread()) {
-            bringComposeToFront(root)?.let { from ->
-                FileLogger.log("Desktop", "native Wayland: the terminal was above the Compose layer (Compose at index $from) — Compose brought to the front")
+            bringComposeToFront(root, isCompose)?.let { from ->
+                // the log writes a file: not inside a paint that holds the tree lock
+                javax.swing.SwingUtilities.invokeLater {
+                    FileLogger.log("Desktop", "native Wayland: the terminal was in front of the Compose canvas (canvas at index $from) — canvas brought to the front")
+                }
                 root.repaint()
             }
         }
@@ -47,22 +53,29 @@ class ComposeOnTopRepaintManager(
          * helper aside) and returns its old index; null when it already is in front, or [root] holds none.
          *
          * Why: Compose 1.7.3 places an interop view (the terminal's SwingPanel) with an index computed from a child
-         * count that does not yet include the view's own pending insert, so a SwingPanel created again (Raw → Chat →
-         * Raw, back from Settings) lands one place too high, in front of the canvas. With interop blending the
-         * canvas must be in front: from then on the terminal covered every menu, dialog and the session drawer —
-         * only the parts outside the terminal darkened, and a right-click reached the terminal (reproduced in a
-         * nested Weston, v1.0.594). Moving a lightweight child within its own container keeps its peer (no
-         * removeNotify), as Compose's own `changeInteropViewIndex` does. EDT only.
+         * count that does not yet include the view's own pending insert, so every newly inserted SwingPanel lands one
+         * place too high, in front of the canvas. At startup a second placement usually corrects it (this still logs
+         * once per run); after Raw → Chat → Raw or back from Settings nothing did. With interop blending the canvas
+         * must be in front: from then on the terminal covered every menu, dialog and the session drawer — only the
+         * parts outside the terminal darkened, and a right-click reached the terminal (reproduced in a nested
+         * Weston, v1.0.594). Only children of the canvas's own JLayeredPane layer count (a popup layer above stays
+         * above). Moving a lightweight child within its own container keeps its peer (no removeNotify), as Compose's
+         * own `changeInteropViewIndex` does. EDT only.
          */
         internal fun bringComposeToFront(
             root: java.awt.Container,
             isCompose: (java.awt.Component) -> Boolean = { it is org.jetbrains.skiko.swing.SkiaSwingLayer },
         ): Int? {
-            val children = root.components
-            val at = children.indexOfFirst(isCompose)
-            if (at <= 0) return null
-            if ((0 until at).all { children[it].javaClass.name == INVISIBLE_COMPONENT }) return null
-            root.setComponentZOrder(children[at], 0)
+            val n = root.componentCount
+            val at = (0 until n).firstOrNull { isCompose(root.getComponent(it)) } ?: return null
+            if (at == 0) return null
+            val canvas = root.getComponent(at)
+            val layered = root as? javax.swing.JLayeredPane
+            fun layerOf(c: java.awt.Component) = layered?.getLayer(c) ?: 0
+            val inFront = (0 until at).map(root::getComponent)
+                .filter { layerOf(it) == layerOf(canvas) && it.javaClass.name != INVISIBLE_COMPONENT }
+            if (inFront.isEmpty()) return null
+            if (layered != null) layered.setPosition(canvas, 0) else root.setComponentZOrder(canvas, 0)
             return at
         }
 
