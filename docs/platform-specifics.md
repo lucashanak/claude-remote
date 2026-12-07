@@ -323,6 +323,13 @@ the app itself while the terminal drew. Three things keep that down:
   repaints from the `ComposePanel` instead, Compose last. Without it menus flashed for one frame while output flowed
   (v1.0.588–591). Only then: each such paint renders the whole Compose scene (16 % → 27 % of a core while scrolling).
   A new overlay drawn over the terminal in the layout (not a `Dialog`/`Popup`) must call `TerminalOverlays.Covering()`.
+  Blending needs Compose's canvas in front of the terminal in the `ComposePanel`'s z-order, but Compose 1.7.3 puts a
+  `SwingPanel` that is created again (Raw → Chat → Raw, back from Settings) one place too high, in front of it: from
+  then on every menu, dialog and the session drawer lay under the terminal, only the parts beside it darkened, and a
+  right-click reached the terminal (v1.0.588–594, reproduced in a nested Weston). On every repaint of the panel itself
+  (Compose repaints it after each interop update), `ComposeOnTopRepaintManager.bringComposeToFront` moves the canvas
+  back in front and logs "the terminal was above the Compose layer". Clicks still reach the terminal: Compose forwards
+  them to an interop view below it.
   A start in this mode is confirmed only by its first counted frame (`FrameStats.onFirstFrame`); one that never drew
   (or whose frames could not be counted) leaves `~/.claude-remote/wayland-start.pending`, and the next start of the
   same version stays on X11. Known limits of this mode: xdg-shell reports no "minimized", so the terminal's repaint

@@ -57,6 +57,33 @@ class ComposeOnTopTest {
         Class.forName("androidx.compose.ui.scene.CanvasLayersComposeSceneImpl").getDeclaredField("layers")
     }
 
+    /** Stand-in for Compose's canvas (a SkiaSwingLayer needs a display). */
+    private class Canvas : JPanel(null)
+
+    private fun panelOf(vararg children: java.awt.Component) = JPanel(null).apply { children.forEach { add(it) } }
+
+    @Test fun aTerminalInFrontOfTheComposeCanvasIsPutBehindIt() {
+        // Compose 1.7.3 after the SwingPanel is created again: [invisible, terminal, canvas] — the terminal in front
+        val invisible = Class.forName(ComposeOnTopRepaintManager.INVISIBLE_COMPONENT).getDeclaredConstructor()
+            .apply { isAccessible = true }.newInstance() as java.awt.Component
+        val canvas = Canvas()
+        val panel = panelOf(invisible, holder, canvas)
+        assertEquals(2, ComposeOnTopRepaintManager.bringComposeToFront(panel) { it is Canvas })
+        assertEquals(listOf<java.awt.Component>(canvas, invisible, holder), panel.components.toList())
+        assertNull(ComposeOnTopRepaintManager.bringComposeToFront(panel) { it is Canvas }, "already in front")
+    }
+
+    @Test fun composesOwnOrderIsLeftAlone() {
+        // the order Compose builds at the start: its invisible focus helper, the canvas, then the interop views
+        val invisible = Class.forName(ComposeOnTopRepaintManager.INVISIBLE_COMPONENT).getDeclaredConstructor()
+            .apply { isAccessible = true }.newInstance() as java.awt.Component
+        val canvas = Canvas()
+        val panel = panelOf(invisible, canvas, holder)
+        assertNull(ComposeOnTopRepaintManager.bringComposeToFront(panel) { it is Canvas })
+        assertEquals(listOf<java.awt.Component>(invisible, canvas, holder), panel.components.toList())
+        assertNull(ComposeOnTopRepaintManager.bringComposeToFront(panelOf(holder)) { it is Canvas }, "no canvas")
+    }
+
     @Test fun aPanelThatWasNeverShownHasNoOpenLayer() {
         var open: Boolean? = null
         javax.swing.SwingUtilities.invokeAndWait {

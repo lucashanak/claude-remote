@@ -26,11 +26,46 @@ class ComposeOnTopRepaintManager(
     private val covered: () -> Boolean,
 ) : javax.swing.RepaintManager() {
     override fun addDirtyRegion(c: javax.swing.JComponent, x: Int, y: Int, w: Int, h: Int) {
+        // Compose repaints the root after every interop update (SwingInteropContainer.executeScheduledUpdates): the
+        // moment a recreated terminal panel may have landed above the Compose layer.
+        if (c === root && javax.swing.SwingUtilities.isEventDispatchThread()) {
+            bringComposeToFront(root)?.let { from ->
+                FileLogger.log("Desktop", "native Wayland: the terminal was above the Compose layer (Compose at index $from) — Compose brought to the front")
+                root.repaint()
+            }
+        }
         val r = redirect(root, c, x, y, w, h, covered)
         if (r != null) super.addDirtyRegion(root, r.x, r.y, r.width, r.height) else super.addDirtyRegion(c, x, y, w, h)
     }
 
     companion object {
+        /** Compose's own focus helper in the panel; never drawn, so its place in the z-order does not matter. */
+        internal const val INVISIBLE_COMPONENT = "androidx.compose.ui.scene.ComposeSceneMediator\$InvisibleComponent"
+
+        /**
+         * Puts Compose's canvas ([isCompose]) in front of every other child of [root] (Compose's invisible focus
+         * helper aside) and returns its old index; null when it already is in front, or [root] holds none.
+         *
+         * Why: Compose 1.7.3 places an interop view (the terminal's SwingPanel) with an index computed from a child
+         * count that does not yet include the view's own pending insert, so a SwingPanel created again (Raw → Chat →
+         * Raw, back from Settings) lands one place too high, in front of the canvas. With interop blending the
+         * canvas must be in front: from then on the terminal covered every menu, dialog and the session drawer —
+         * only the parts outside the terminal darkened, and a right-click reached the terminal (reproduced in a
+         * nested Weston, v1.0.594). Moving a lightweight child within its own container keeps its peer (no
+         * removeNotify), as Compose's own `changeInteropViewIndex` does. EDT only.
+         */
+        internal fun bringComposeToFront(
+            root: java.awt.Container,
+            isCompose: (java.awt.Component) -> Boolean = { it is org.jetbrains.skiko.swing.SkiaSwingLayer },
+        ): Int? {
+            val children = root.components
+            val at = children.indexOfFirst(isCompose)
+            if (at <= 0) return null
+            if ((0 until at).all { children[it].javaClass.name == INVISIBLE_COMPONENT }) return null
+            root.setComponentZOrder(children[at], 0)
+            return at
+        }
+
         /** [c]'s dirty rectangle in [root]'s coordinates when it is painted from [root]; null to keep it on [c]. */
         internal fun redirect(
             root: javax.swing.JComponent,
