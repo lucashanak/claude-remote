@@ -1818,7 +1818,7 @@ fi
         onRound: (serverId: String, snapshot: ReconcileSnapshot, startedAtMs: Long) -> Unit = { _, _, _ -> },
     ): ServerReconciler = ExecServerReconciler(
         scope = scope,
-        run = { serverId, cmd, totalMs -> registry.execRead(serverId, cmd, totalMs) },
+        run = { serverId, cmd, totalMs, periodic -> registry.execRead(serverId, cmd, totalMs, periodic = periodic) },
         serverIdOf = { registry.serverIdOf(it) },
         tmuxNameOf = { tabManager.getTab(it)?.tmuxSessionName },
         tabUuidOf = { tabManager.getTab(it)?.claudeSessionId },

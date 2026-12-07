@@ -229,6 +229,9 @@ class FallbackSettleWaitTest {
         assertTrue("execRead(serverId, cmd, totalMs = 10_000, periodic = true)" in usage, "the rate-limit poll")
         assertTrue("execRead(serverId, rateLimitCmd(serverConfigDir(accountSlug)), totalMs = 10_000)\n" in usage,
             "the usage page's one-shot refresh (a user waits for it) keeps the default")
+        // dávka F, N3-2: the reconciler's runs pass on whether they are the loop's (periodic) or a one-off
+        assertTrue("run = { serverId, cmd, totalMs, periodic -> registry.execRead(serverId, cmd, totalMs, periodic = periodic) }" in
+            src("SessionPersistenceService.kt"), "the reconcile rounds")
     }
     // ---- kolo 4 ---------------------------------------------------------------------------------------------------------
 
@@ -284,6 +287,117 @@ class FallbackSettleWaitTest {
             val e = assertFailsWith<ExecUnavailable> { o.connectionRegistry.useChannel(server.id, ExecKind.SHORT, acquireTimeoutMs = 400) { "ran" } }
             assertEquals(ExecUnavailableReason.NOT_UP, e.reason)
             assertTrue(ms(t0) in 350..1_500, "its 400 ms, not the 61 s bound: ${ms(t0)}ms")
+        }
+    }
+
+    // ---- dávka F ----------------------------------------------------------------------------------------------------
+
+    /** A command's exec on a transport that answers [label] (which transport ran the command). */
+    private class AnswersWith(private val label: String) : ChannelExec() {
+        override fun connect(connectTimeout: Int) {}
+        override fun setCommand(command: String) {}
+        override fun setInputStream(`in`: java.io.InputStream?) {}
+        override fun getInputStream(): java.io.InputStream = "$label\n".byteInputStream()
+        override fun getExitStatus(): Int = 0
+        override fun isConnected(): Boolean = false
+        override fun disconnect() {}
+    }
+
+    /** One slot of [session]'s transport was taken by a poll that read its output to EOF and gave it back: it settles. */
+    private fun settlingSlotOn(o: SessionOrchestrator, session: Session): Ended = runBlocking {
+        val pool = o.connectionRegistry.transportPool(server.id)
+        assertTrue(pool.reserveFallbackChannel(session, short = true), "fixture: the poll takes the one slot")
+        val ch = Ended(session)
+        ChannelOpen.disconnect(ch)
+        pool.releaseChannel(session)
+        assertTrue(!pool.fallbackHeadroom(session, short = true), "fixture: the slot still settles")
+        ch
+    }
+
+    /**
+     * N-EK16 / N4-1: TWO transports of the server, A and B, 8 shells each, one tab on each (`ta` on A, `tb` on B), each
+     * with a slot that still settles. [cfOnA]: A rides Cloudflare and B is LAN, else the other way round — both
+     * assignments run, so the test does not hang on the order in which the registry's map hands out its tabs.
+     */
+    private fun twoTransports(cfOnA: Boolean): Triple<SessionOrchestrator, Pair<Session, Ended>, Pair<Session, Ended>> {
+        CommFlags.set(CommFlags.Raw(exec = false))
+        val o = SessionOrchestrator(storage, tabs, null).also { orchestrator = it }
+        val pool = o.connectionRegistry.transportPool(server.id)
+        val a = FakeSession { _ -> AnswersWith("A") }
+        val b = FakeSession { _ -> AnswersWith("B") }
+        BudgetFixture.injectTransport(pool, a, 8)
+        BudgetFixture.injectTransport(pool, b, 8)
+        ChannelOpen.markCloudflare(if (cfOnA) a else b)
+        for ((id, sess) in listOf("ta" to a, "tb" to b)) {
+            tabs.addTab(ClaudeSession(id = id, server = server, folder = "/work", mode = ClaudeMode.NORMAL, model = ClaudeModel.DEFAULT,
+                tmuxSessionName = "claude-server-$id", connectionType = ConnectionType.SSH))
+            o.connectionRegistry.putSsh(id, BudgetFixture.connectedManager(storage, sess, pool))
+        }
+        return Triple(o, a to settlingSlotOn(o, a), b to settlingSlotOn(o, b))
+    }
+
+    /**
+     * N4-1 (D18): the budget of 1.5 s leaves nothing to wait for on the Cloudflare transport (its floor is 1.5 s) but
+     * 1.2 s on the LAN one: the one-off waits for the LAN transport's slot and runs there. On e5351d8 the first tab's
+     * transport was taken: Cloudflare first = null at once.
+     */
+    private fun aMixedPoolWaitsOnTheLanTransport(cfOnA: Boolean) = runBlocking {
+        val (o, a, b) = twoTransports(cfOnA)
+        val (lan, cf) = if (cfOnA) b to a else a to b
+        val label = if (cfOnA) "B" else "A"
+        val read = async(Dispatchers.IO) { o.connectionRegistry.execRead(server.id, "echo ok", totalMs = 1_500) }
+        delay(300)
+        assertTrue(!read.isCompleted, "cfOnA=$cfOnA: it waits for the LAN transport's settling slot (got ${if (read.isCompleted) read.await() else ""})")
+        lan.second.serverClose()
+        assertEquals(label, withTimeout(3_000) { read.await() }?.trim(), "cfOnA=$cfOnA: it ran on the LAN transport")
+        cf.second.serverClose()
+    }
+
+    @Test fun aMixedPoolWaitsOnTheLanTransport_cfOnA() = aMixedPoolWaitsOnTheLanTransport(cfOnA = true)
+
+    @Test fun aMixedPoolWaitsOnTheLanTransport_cfOnB() = aMixedPoolWaitsOnTheLanTransport(cfOnA = false)
+
+    /**
+     * N-EK15: `execOnTab` (the bootstrap's fallback) waits for a settling slot within its own budget — what is left of
+     * `totalMs` after the LAN floor — never the settle bound (61 s here). Green on e5351d8 too: a guard against an
+     * `execOnTab` that forgets its budget.
+     */
+    @Test fun execOnTabWaitsForASettlingSlotOnlyWithinItsBudget() = runBlocking {
+        ChannelOpen.tuning = ChannelOpen.Tuning(closeWaitMs = 60_000)
+        val o = setup()
+        settlingSlot(o)
+        withTimeout(10_000) {
+            val t0 = System.nanoTime()
+            assertNull(o.connectionRegistry.execOnTab(server.id, "true", totalMs = 2_000))
+            assertTrue(ms(t0) in 1_600..2_500, "2 s minus the LAN floor of 0.3 s, not the 61 s bound: ${ms(t0)}ms")
+        }
+    }
+
+    /**
+     * N3-2 (D18), at the level of the real persistence service and registry: the reconciler's loop round skips its turn
+     * when the only room is a slot that still settles (one line in the log), while a `checkClosed` — a one-off — waits
+     * for it. On e5351d8 the loop round waited too (up to the 20 s budget).
+     */
+    @Test fun theReconcileLoopSkipsASettlingSlotWhileCheckClosedWaitsForIt() = runBlocking {
+        ChannelOpen.tuning = ChannelOpen.Tuning(closeWaitMs = 60_000)
+        val lines = java.util.concurrent.CopyOnWriteArrayList<String>()
+        val saved = com.clauderemote.util.FileLogger.platformLog
+        com.clauderemote.util.FileLogger.platformLog = { _, tag, message, _ -> lines += "$tag: $message" }
+        try {
+            val o = setup(exec = true)
+            val ch = settlingSlot(o)
+            val rec = o.persistence.newExecReconciler()
+            rec.register("t1")
+            // the loop's first round starts 1 s after the register
+            withTimeout(3_000) { while (lines.none { "reconcile round skipped" in it }) delay(20) }
+            val closed = async(Dispatchers.IO) { rec.checkClosed("t1", delayMs = 0) }
+            delay(400)
+            assertTrue(!closed.isCompleted, "checkClosed (a one-off) waits for the settling slot")
+            ch.serverClose()
+            withTimeout(5_000) { closed.await() }
+            rec.unregister("t1")
+        } finally {
+            com.clauderemote.util.FileLogger.platformLog = saved
         }
     }
 }

@@ -143,7 +143,7 @@ class ExecRoutingIntegrationTest {
         try {
             val rec = ExecServerReconciler(
                 scope = scope,
-                run = { sid, cmd, ms -> registry.execRead(sid, cmd, ms) },
+                run = { sid, cmd, ms, periodic -> registry.execRead(sid, cmd, ms, periodic = periodic) },
                 serverIdOf = { if (it in tabNames) serverId else null },
                 tmuxNameOf = { tabNames[it] }, tabUuidOf = { null },
                 adoptUuid = { _, _, _ -> }, forget = { forgotten += it }, isBackground = { false },

@@ -44,6 +44,8 @@ class ExecServerReconcilerTest {
         val adopted = mutableListOf<Triple<String, String, String>>()
         val uuids = HashMap<String, String?>()
         val commands = mutableListOf<String>()
+        /** Whether each exec was asked as periodic (the loop) or as a one-off, in the order of [commands]. */
+        val periodic = mutableListOf<Boolean>()
         var output: String? = ""
         /** What the teardown behind a forget does (runs before the id is recorded in [forgotten]). */
         var onForget: suspend (String) -> Unit = {}
@@ -62,7 +64,7 @@ class ExecServerReconcilerTest {
         onRound: (String, ReconcileSnapshot) -> Unit = { _, _ -> },
     ) = ExecServerReconciler(
         scope = scope,
-        run = { _, cmd, _ -> host.commands += cmd; host.onRun(); host.output },
+        run = { _, cmd, _, periodic -> host.commands += cmd; host.periodic += periodic; host.onRun(); host.output },
         serverIdOf = { if (it in host.tabs) "srv" else null },
         tmuxNameOf = { host.tabs[it] },
         tabUuidOf = { host.uuids[it] },
@@ -507,5 +509,70 @@ class ExecServerReconcilerTest {
         advanceTimeBy(2_000)
         assertTrue(host.commands.isNotEmpty(), "a round ran")
         assertEquals(mapOf("srv" to setOf("other device's")), store.state.value, "the round after the answer is the server's truth")
+    }
+
+    // ---- dávka F (N3-2) ---------------------------------------------------------------------------------------------
+
+    /**
+     * The loop's round says it is periodic (its fallback skips a slot that still settles instead of waiting for it); the
+     * rounds asked for — `checkClosed`, `checkUuid`, `capability` — are one-offs and wait.
+     */
+    @Test fun theLoopsRoundIsPeriodicAndTheRoundsAskedForAreOneOffs() = runTest {
+        val host = Host(mapOf("a" to "claude-server-a"))
+        host.output = out(tmux = listOf("claude-server-a"))
+        val rec = TestScopeHelper(backgroundScope) { currentTime }.reconciler(host)
+        rec.register("a")
+        advanceTimeBy(1_001)
+        assertEquals(listOf(true), host.periodic, "the loop's round")
+        rec.checkClosed("a", delayMs = 0)
+        assertEquals(false, host.periodic.drop(1).firstOrNull(), "checkClosed: ${host.periodic}")
+        host.periodic.clear()
+        rec.checkUuid("a")
+        rec.capability("srv", "claude-server-new")
+        assertTrue(host.periodic.isNotEmpty() && host.periodic.none { it }, "checkUuid and capability: ${host.periodic}")
+        advanceTimeBy(15_000)
+        assertEquals(true, host.periodic.last(), "the next loop round: ${host.periodic}")
+    }
+
+    /** A skipped loop round (no transport with room) stores no round: the next `capability` runs its own exec. */
+    @Test fun aSkippedLoopRoundStoresNothing() = runTest {
+        val host = Host(mapOf("a" to "claude-server-a"))
+        host.output = null
+        val rec = TestScopeHelper(backgroundScope) { currentTime }.reconciler(host)
+        rec.register("a")
+        advanceTimeBy(1_001)
+        assertEquals(1, host.commands.size)
+        host.output = out(tmux = listOf("claude-server-a"))
+        rec.capability("srv", "claude-server-a")
+        assertEquals(2, host.commands.size, "nothing was stored by the skipped round")
+    }
+
+    /** Skipped loop rounds are visible in the log: the first at once, then one line a minute with the count. */
+    @Test fun skippedLoopRoundsLogOneLineAMinute() = runTest {
+        val lines = mutableListOf<String>()
+        val saved = com.clauderemote.util.FileLogger.platformLog
+        com.clauderemote.util.FileLogger.platformLog = { _, _, message, _ -> if ("reconcile round skipped" in message) lines += message }
+        try {
+            val host = Host(mapOf("a" to "claude-server-a"))
+            host.output = null
+            val rec = TestScopeHelper(backgroundScope) { currentTime }.reconciler(host)
+            rec.register("a")
+            advanceTimeBy(1_001)
+            assertEquals(listOf("reconcile round skipped (no transport, or none with room) server=srv n=1"), lines)
+            advanceTimeBy(45_000)
+            assertEquals(4, host.commands.size)
+            assertEquals(1, lines.size, "three more skips within the minute: no line ($lines)")
+            advanceTimeBy(15_000)
+            assertEquals(2, lines.size, "a minute after the first line: $lines")
+            assertTrue(lines.last().endsWith("n=4"), "the skips since the last line: $lines")
+            rec.checkClosed("a", delayMs = 0)
+            assertEquals(2, lines.size, "a one-off that found no transport is no skipped loop round: $lines")
+            // RT-5: the one-off must not be counted either — the next minute's line counts the loop's four rounds only
+            advanceTimeBy(60_000)
+            assertEquals(3, lines.size, "the next minute: $lines")
+            assertTrue(lines.last().endsWith("n=4"), "the one-off is not among the skips: $lines")
+        } finally {
+            com.clauderemote.util.FileLogger.platformLog = saved
+        }
     }
 }

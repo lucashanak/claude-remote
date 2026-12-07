@@ -823,9 +823,18 @@ sessions whose slots the client had freed). Now:
   8 shells and a LONG channel, a transfer that never fits) "no room" comes at once, as on 1bdcbd5. A periodic caller
   skips its turn and never waits: `ExecKind.POLL` (transcript tick, status, refresh-client), `periodic = true` on
   `execRead`/`execRun` (`ServerHealthService` ping, `UsageService` ccusage and rate-limit polls, `GitStatusService`),
-  the tab pollers' `reserveTabChannel`/`withTabChannel`, and `withSession`'s pooled fallback (`ConnectionRegistry.run`).
-  Not changed (a forbidden file in this batch): the reconcile loop of `SessionPersistenceService.newExecReconciler`
-  reads with the default and so waits within its budget. On the exec transport a SHORT caller of the gate waits for a
+  the tab pollers' `reserveTabChannel`/`withTabChannel`, `withSession`'s pooled fallback (`ConnectionRegistry.run`), and
+  the reconcile loop's round (`ExecServerReconciler` passes `periodic` to its `run`: true for the loop, false for the
+  rounds asked for — `checkClosed`, `checkUuid`, `capability`; dávka F, N3-2). `periodic` means only that the fallback
+  does not wait for a settling slot: over the exec transport the round still runs as `SHORT` and waits for a permit
+  like any one-off. A skipped loop round stores nothing and logs `reconcile round skipped (no transport, or none with
+  room) server=<id> n=<k>` (the first at once, then one line a minute; `run`'s null does not tell the two apart).
+  When several tab transports of the server have slots that would make room, the one-off waits on the transport that
+  leaves it the longest wait — its budget minus the floor
+  of that transport's route, each transport once (dávka F, N4-1: the first in tab order was a Cloudflare transport whose
+  1.5 s floor ate a 1.5 s budget while a LAN transport could still have been waited for). It prefers the lower floor
+  whichever slot settles first; with the budgets callers really have (>= 3 s) that changes only which transport it
+  waits on, never the result; waiting on all candidates at once is not done. On the exec transport a SHORT caller of the gate waits for a
   permit (up to its acquire timeout) as it always did, a POLL skips. (Without the wait, two `ExecWiringIntegrationTest`
   cases failed: a second one-off right after a first on a packed transport got "no room"; `ChannelBudgetIntegrationTest.n7`:
   six one-offs at once behind a settling slot on 8 packed shells with the polls running all ran, one after another,
@@ -1293,7 +1302,8 @@ server through the server's exec transport instead of borrowing a tab's shell:
 
 One `ServerReconciler` loop per server (every 15 s, foreground only; on-demand rounds
 for `checkClosed` / `checkUuid` / `capability`) runs ONE exec for all tabs of the server
-(`ManifestCommands.reconcileAll`). The output is a list of sections, each closed by
+(`ManifestCommands.reconcileAll`). The loop's round is periodic (its fallback to a tab transport skips a slot that
+still settles, see "Who waits for a settling slot"); the on-demand rounds are one-offs and wait for it. The output is a list of sections, each closed by
 `__END_<section>__ rc=<status>`; a section that is missing (output cut off) or failed is
 UNKNOWN and unknown never forgets anything. Sections: the tombstones and manifest under
 the shared lock, `tmux list-sessions`, ONE `list-panes -a` (restricted to the tabs' names

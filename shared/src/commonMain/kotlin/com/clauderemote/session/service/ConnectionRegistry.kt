@@ -230,7 +230,11 @@ internal class ConnectionRegistry(
         // suspending, until its deadline — and takes the slot under the same lock that saw it free (N2-1: a poll must not
         // take it in between). Nothing settling there: no room at once, as before the deferral.
         if (pool == null || kind == ExecKind.POLL) return null
-        val s = tabSessionsOf(serverId).firstOrNull { pool.roomOnceSettled(it, short) } ?: return null
+        // N4-1 (dávka F): of the transports whose settling slots would make room, the one this caller may wait for the
+        // longest — the budget minus the floor of ITS route. The first one in tab order was a Cloudflare transport whose
+        // 1.5 s floor ate the whole budget, while a LAN transport of the same server could still have been waited for.
+        // It prefers the lower floor whichever slot settles first; with real budgets (>= 3 s) only the transport changes.
+        val s = tabSessionsOf(serverId).distinct().filter { pool.roomOnceSettled(it, short) }.maxByOrNull { maxWaitMs(it) } ?: return null
         val waitMs = maxWaitMs(s)
         if (waitMs <= 0) return null
         val deadline = System.nanoTime() + minOf(waitMs, com.clauderemote.connection.ChannelOpen.settleBoundMs()) * 1_000_000

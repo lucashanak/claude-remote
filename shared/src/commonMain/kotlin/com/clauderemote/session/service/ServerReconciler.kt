@@ -116,8 +116,12 @@ internal class LegacyServerReconciler(
  */
 internal class ExecServerReconciler(
     private val scope: CoroutineScope,
-    /** Run [cmd] on the server; null = no usable transport. Throws on any other failure. */
-    private val run: suspend (serverId: String, cmd: String, totalMs: Long) -> String?,
+    /**
+     * Run [cmd] on the server; null = no usable transport (or, for a [periodic] round, none with room now: the round is
+     * skipped). Throws on any other failure. [periodic]: the round of the loop, whose fallback never waits for a slot
+     * that still settles (N3-2); the rounds asked for ([checkClosed], [checkUuid], [capability]) are one-offs.
+     */
+    private val run: suspend (serverId: String, cmd: String, totalMs: Long, periodic: Boolean) -> String?,
     private val serverIdOf: (sessionId: String) -> String?,
     private val tmuxNameOf: (sessionId: String) -> String?,
     private val tabUuidOf: (sessionId: String) -> String?,
@@ -189,7 +193,7 @@ internal class ExecServerReconciler(
             }
             try {
                 if (!isBackground()) {
-                    val round = round(serverId, maxAgeMs = 0)
+                    val round = round(serverId, maxAgeMs = 0, periodic = true)
                     if (round != null) apply(round.snapshot, registered.filterValues { it == serverId }.keys.toList())
                 }
             } catch (e: CancellationException) {
@@ -201,8 +205,11 @@ internal class ExecServerReconciler(
         }
     }
 
-    /** One round (single-flight per server); a round younger than [maxAgeMs] is reused (0 = always run one). Null = no transport. */
-    private suspend fun round(serverId: String, maxAgeMs: Long): Round? {
+    /**
+     * One round (single-flight per server); a round younger than [maxAgeMs] is reused (0 = always run one). Null = no
+     * transport. [periodic]: the loop's round (see [run]); a skipped one stores nothing.
+     */
+    private suspend fun round(serverId: String, maxAgeMs: Long, periodic: Boolean = false): Round? {
         last[serverId]?.let { if (clock() - it.at < maxAgeMs) return it }
         val mutex = mutexes.getOrPut(serverId) { kotlinx.coroutines.sync.Mutex() }
         return mutex.withLock {
@@ -214,13 +221,17 @@ internal class ExecServerReconciler(
             // A failed exec (timeout, refused channel, io) is "no answer", not an exception for whoever asked:
             // the callers run in fire-and-forget coroutines of the app, where it would end the process.
             val out = try {
-                run(serverId, ManifestCommands.reconcileAll(names.sorted()), 20_000)
+                run(serverId, ManifestCommands.reconcileAll(names.sorted()), 20_000, periodic)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
                 FileLogger.log(TAG, "reconcile exec for $serverId failed: ${e.javaClass.simpleName}: ${e.message}")
-                null
-            } ?: return@withLock null
+                return@withLock null
+            }
+            if (out == null) {
+                if (periodic) noteSkipped(serverId)
+                return@withLock null
+            }
             val snapshot = ReconcileParse.parse(out, json)
             // Names that tmux no longer has (renamed or closed tabs) would otherwise stay in the pane filter forever.
             snapshot.tmuxNames?.let { present -> extraNames[serverId]?.retainAll { it in present } }
@@ -233,6 +244,25 @@ internal class ExecServerReconciler(
                 }
             }
         }
+    }
+
+    private class SkipCount { var since = Long.MIN_VALUE; var count = 0 }
+    private val skips = java.util.concurrent.ConcurrentHashMap<String, SkipCount>()
+
+    /**
+     * A round of the loop found no transport (or none with room: `run`'s null does not tell them apart): the first at
+     * once, then one line a minute with the count.
+     */
+    private fun noteSkipped(serverId: String) {
+        val c = skips.computeIfAbsent(serverId) { SkipCount() }
+        val n = synchronized(c) {
+            c.count++
+            val now = clock()
+            if (c.since != Long.MIN_VALUE && now - c.since < SKIP_LOG_EVERY_MS) return
+            c.since = now
+            c.count.also { c.count = 0 }
+        }
+        FileLogger.log(TAG, "reconcile round skipped (no transport, or none with room) server=$serverId n=$n")
     }
 
     /**
@@ -334,5 +364,8 @@ internal class ExecServerReconciler(
         return r.snapshot.capability(tmux)
     }
 
-    private companion object { const val TAG = "ServerReconciler" }
+    private companion object {
+        const val TAG = "ServerReconciler"
+        const val SKIP_LOG_EVERY_MS = 60_000L
+    }
 }
