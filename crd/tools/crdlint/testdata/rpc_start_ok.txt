@@ -1,0 +1,14 @@
+// path: internal/rpc/exec.go
+// want:
+package rpc
+
+import (
+	"os"
+	"syscall"
+)
+
+func start(argv []string) (*os.Process, error) {
+	return os.StartProcess(argv[0], argv, &os.ProcAttr{Sys: &syscall.SysProcAttr{Setpgid: true}})
+}
+
+func (h *Handler) signal(pid int) error { return nil }

@@ -24,7 +24,25 @@ type TxSpec struct {
 	Gzip           bool
 }
 
-// ProbeOpts configure `crd probe` (B1a scope: handshake, SUB ev/sess/tx, ACK, output lines; the rpc mix is B1b).
+// RPCCall is one rpc of the probe's mix.
+type RPCCall struct{ Tag, Cmd string }
+
+// DefaultRPCMix is the B2 rpc mix of the soak (spec §7.7): command shapes of golden vector 39, byte for byte
+// (goldentest checks it). It reads the live box (tmux sessions, a git checkout), so tests on the host never run it:
+// they pass synthetic allowed commands with -rpc (dodatek 1 bod 16).
+var DefaultRPCMix = []RPCCall{
+	{"reconcile", `timeout 2 sh -c "tmux list-sessions -F '#{session_name}|#{session_created}'"`},
+	{"health", "echo pong"},
+	{"git.status", "F='~/claude-remote'\nE=\"${F/#~/$HOME}\"\ncase \"$E\" in /*) ;; *) E=\"$HOME/$E\";; esac\ncd \"$E\" 2>/dev/null || exit 0\n" +
+		"git rev-parse --abbrev-ref HEAD 2>/dev/null\ngit status --porcelain 2>/dev/null | head -1\n" +
+		"git rev-list --left-right --count @{u}...HEAD 2>/dev/null"},
+	{"probe.has-session", `CR_F=$(mktemp) || exit 1; trap 'rm -f "${CR_F:?}"' EXIT; trap 'exit 1' HUP PIPE TERM; ` +
+		`if command -v timeout >/dev/null 2>&1; then LC_ALL=C timeout 3 tmux has-session -t '=claude-server-cashy' </dev/null >/dev/null 2>"$CR_F"; ` +
+		`else LC_ALL=C tmux has-session -t '=claude-server-cashy' </dev/null >/dev/null 2>"$CR_F"; fi; CR_R=$?; ` +
+		`if [ $CR_R -eq 0 ]; then echo YES; elif [ $CR_R -eq 1 ] && grep -qE "can't find session|no server running|error connecting to .*\(No such file or directory\)" "$CR_F"; then echo NO; fi`},
+}
+
+// ProbeOpts configure `crd probe`: handshake, SUB ev/sess/tx, ACK, output lines, and the rpc mix (B1b).
 type ProbeOpts struct {
 	Socket    string // "" = run "<this binary> --stdio" and talk over its stdin/stdout, like the app's exec channel
 	Subs      []string
@@ -35,7 +53,10 @@ type ProbeOpts struct {
 	Att       int64
 	For       time.Duration
 	Items     int
-	PingMs    int64 // HELLO.pingMs and the PING interval (spec §2.4); 0 = DefaultPingMs
+	PingMs    int64         // HELLO.pingMs and the PING interval (spec §2.4); 0 = DefaultPingMs
+	RPCEvery  time.Duration // 0 = no rpc; else the whole RPCMix is sent every RPCEvery (first right after WELCOME)
+	RPCMix    []RPCCall     // nil = DefaultRPCMix
+	RPCMs     int64         // RPC.ms of each call; 0 = 10000
 }
 
 // Exit codes of the probe.
@@ -89,6 +110,8 @@ func startShim() (io.ReadWriteCloser, error) {
 //	snap <st> <ep> <seq> <from> <reason>      (sess also: sesstable <canonical sessions>)
 //	tx <wid> <f> <o> reset=<bool> more=<bool> (bytes appended to <TxOut>/<wid> at f - base of the last reset)
 //	gap <st> <ep> <seq> <step>
+//	rpc <tag> rc=<rc> ms=<round trip> parts=<pieces>
+//	rpcerr <tag> <code> <rule or ->
 //	bye <code> <msg>
 func Probe(o ProbeOpts, stdout io.Writer) int {
 	out := &lineWriter{w: bufio.NewWriter(stdout)}
@@ -106,6 +129,9 @@ func Probe(o ProbeOpts, stdout io.Writer) int {
 	}
 	defer conn.Close()
 	feats := []string{"ev", "sess", "tx", "gzip"}
+	if o.RPCEvery > 0 {
+		feats = append(feats, "rpc.exec")
+	}
 	if o.PingMs <= 0 {
 		o.PingMs = DefaultPingMs
 	}
@@ -155,6 +181,16 @@ func Probe(o ProbeOpts, stdout io.Writer) int {
 	// spec §2.4: the client pings when nothing has been received for pingMs; the probe pings every pingMs, which is
 	// at least that often, so the daemon's idle limit max(45 s, 3 × pingMs) never closes a quiet probe (review K-F3).
 	go pinger(c, time.Duration(o.PingMs)*time.Millisecond, stop)
+	rpcs := &rpcMix{c: c, sent: map[int64]rpcSent{}}
+	if o.RPCEvery > 0 {
+		if o.RPCMix == nil {
+			o.RPCMix = DefaultRPCMix
+		}
+		if o.RPCMs <= 0 {
+			o.RPCMs = 10000
+		}
+		go rpcs.loop(o.RPCMix, o.RPCMs, o.RPCEvery, stop)
+	}
 	if o.For > 0 {
 		if d, ok := conn.(interface{ SetReadDeadline(time.Time) error }); ok {
 			_ = d.SetReadDeadline(time.Now().Add(o.For))
@@ -220,6 +256,8 @@ func Probe(o ProbeOpts, stdout io.Writer) int {
 				acks.flush()
 				return ProbeGap
 			}
+		case crp.RPCRES:
+			out.line(rpcs.result(f.Header))
 		case crp.TX:
 			wid, _ := crp.Str(f.Header, "wid")
 			fo, _ := crp.Int(f.Header, "f")
@@ -252,6 +290,64 @@ func Probe(o ProbeOpts, stdout io.Writer) int {
 	}
 	acks.flush()
 	return ProbeOK
+}
+
+type rpcSent struct {
+	tag string
+	at  time.Time
+}
+
+// rpcMix sends the mix and matches each RPCRES to its call by id (RPCPART pieces are only counted by RPCRES.part).
+type rpcMix struct {
+	mu   sync.Mutex
+	c    *Client
+	id   int64
+	sent map[int64]rpcSent
+}
+
+func (r *rpcMix) loop(mix []RPCCall, ms int64, every time.Duration, stop <-chan struct{}) {
+	t := time.NewTicker(every)
+	defer t.Stop()
+	for {
+		for _, call := range mix {
+			r.mu.Lock()
+			r.id++
+			id := r.id
+			r.sent[id] = rpcSent{call.Tag, time.Now()}
+			r.mu.Unlock()
+			h := crp.Obj{"id": id, "m": "exec", "tag": call.Tag, "cmd": call.Cmd, "ms": ms, "kind": "short"}
+			if r.c.Send(crp.NewFrame(crp.RPC, h, nil)) != nil {
+				return
+			}
+		}
+		select {
+		case <-stop:
+			return
+		case <-t.C:
+		}
+	}
+}
+
+func (r *rpcMix) result(h crp.Obj) string {
+	id, _ := crp.Int(h, "id")
+	r.mu.Lock()
+	s, ok := r.sent[id]
+	delete(r.sent, id)
+	r.mu.Unlock()
+	if !ok {
+		s.tag = "?"
+	}
+	if okv, _ := crp.Bool(h, "ok"); !okv {
+		code, _ := crp.Str(h, "code")
+		rule, _ := crp.Str(h, "rule")
+		if rule == "" {
+			rule = "-"
+		}
+		return fmt.Sprintf("rpcerr %s %s %s", s.tag, code, rule)
+	}
+	rc, _ := crp.Int(h, "rc")
+	part, _ := crp.Int(h, "part")
+	return fmt.Sprintf("rpc %s rc=%d ms=%d parts=%d", s.tag, rc, time.Since(s.at).Milliseconds(), part+1)
 }
 
 // canon is the canonical JSON of a received value (always encodable: it was decoded under the same rules).

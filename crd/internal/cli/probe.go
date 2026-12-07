@@ -21,13 +21,14 @@ func (m *multi) String() string     { return strings.Join(*m, ",") }
 func (m *multi) Set(s string) error { *m = append(*m, s); return nil }
 
 // runProbe: crd probe [-socket P] [-sub ev,sess] [-tx wid:uuid:off[:gzip][:cwd]]... [-tx-out DIR]
-// [-resume st=ep:seq]... [-dev D] [-link L] [-att N] [-for 10s] [-items N]
+// [-resume st=ep:seq]... [-dev D] [-link L] [-att N] [-for 10s] [-items N] [-rpc-every 15s [-rpc tag=cmd]... [-rpc-ms N]]
+// Without -rpc the mix is client.DefaultRPCMix (the soak's; it reads the live box).
 func runProbe(args []string, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("probe", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	o := client.ProbeOpts{}
 	var subs string
-	var txs, resumes multi
+	var txs, resumes, rpcs multi
 	fs.StringVar(&o.Socket, "socket", "", "talk to this daemon socket instead of running --stdio")
 	fs.StringVar(&subs, "sub", "ev", "comma-separated durable streams")
 	fs.Var(&txs, "tx", "transcript watch wid:uuid:off[:gzip][:cwd]")
@@ -39,6 +40,9 @@ func runProbe(args []string, stdout, stderr io.Writer) int {
 	fs.DurationVar(&o.For, "for", 0, "stop after this long (0 = until EOF)")
 	fs.IntVar(&o.Items, "items", 0, "stop after this many items (0 = no limit)")
 	fs.Int64Var(&o.PingMs, "ping-ms", client.DefaultPingMs, "HELLO.pingMs and the PING interval")
+	fs.DurationVar(&o.RPCEvery, "rpc-every", 0, "send the rpc mix this often (0 = no rpc)")
+	fs.Var(&rpcs, "rpc", "rpc of the mix tag=cmd (repeatable; default the soak mix)")
+	fs.Int64Var(&o.RPCMs, "rpc-ms", 10000, "RPC.ms of each call")
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}
@@ -66,6 +70,14 @@ func runProbe(args []string, stdout, stderr io.Writer) int {
 			ts.Cwd = p[4]
 		}
 		o.Tx = append(o.Tx, ts)
+	}
+	for _, r := range rpcs {
+		tag, cmd, ok := strings.Cut(r, "=")
+		if !ok || tag == "" {
+			fmt.Fprintln(stderr, "crd probe: -rpc tag=cmd")
+			return 2
+		}
+		o.RPCMix = append(o.RPCMix, client.RPCCall{Tag: tag, Cmd: cmd})
 	}
 	if len(resumes) > 0 {
 		o.Resume = crp.Obj{}

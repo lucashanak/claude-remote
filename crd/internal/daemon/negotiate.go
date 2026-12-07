@@ -17,9 +17,9 @@ const (
 	ProtoMax = 1
 )
 
-// ProductFeats is what B1a may offer, in daemon order (zadání celek 2: ev sess tx gzip; term, in, rpc.exec not).
-// The daemon offers the subset whose stream is registered (stream.go).
-var ProductFeats = []string{"ev", "sess", "tx", "gzip"}
+// ProductFeats is what crd may offer, in daemon order (spec §2.3 order; term and in are B3). The daemon offers the
+// subset whose stream is registered (stream.go), and rpc.exec when package rpc is linked in (rpc.go).
+var ProductFeats = []string{"ev", "sess", "tx", "rpc.exec", "gzip"}
 
 // Negotiation is the result of negotiate (gen.py negotiate).
 type Negotiation struct {
@@ -117,16 +117,32 @@ func ShutdownBye() crp.Frame {
 	return crp.NewFrame(crp.BYE, crp.Obj{"code": crp.EShutdown, "retryMs": int64(3000)}, nil)
 }
 
-// BusyBye refuses a connection over MaxConnsHost (review R-3). Not E_PROTO: that is a `proto` strike (spec §1.4) and
-// three of them switch CRP off for the server until the app restarts, so a short flood would end CRP on the device.
-// CRP/1 has no connection-level E_BUSY (§3.5); E_SHUTDOWN{retryMs} is the connection code the client takes as
-// transient (§1.4 cause `shutdown`: retry after retryMs, no backoff, no strike). Erratum: E_BUSY for B2.
-func BusyBye() crp.Frame {
-	return crp.NewFrame(crp.BYE, crp.Obj{"code": crp.EShutdown, "retryMs": int64(BusyRetryMs), "msg": MsgConnLimit}, nil)
+// BusyBye refuses a connection over a cap (handshake slots, per-dev, the host's 64; review R-3, S-5): BYE{E_BUSY,
+// retryMs}, the connection-level E_BUSY agreed with B2 (erratum §3.5). Never E_PROTO (a `proto` strike, §1.4) and no
+// longer E_SHUTDOWN: the client tells a full host from a stopping daemon and backs off by retryMs.
+func BusyBye(retryMs int64) crp.Frame {
+	return crp.NewFrame(crp.BYE, crp.Obj{"code": crp.EBusy, "retryMs": retryMs, "msg": MsgConnLimit}, nil)
 }
 
-// BusyRetryMs is BusyBye's retryMs: a slot frees when a connection ends, so a few seconds.
-const BusyRetryMs = 5000
+// Busy retry bounds (S-5): retryMs grows with the refusals of the last BusyWindow and gets ±20 % jitter, never over
+// BusyRetryMax.
+const (
+	BusyRetryMin = 2000
+	BusyRetryMax = 60000
+	BusyWindow   = 10 * time.Second
+)
+
+// BusyRetry is retryMs after n refusals within BusyWindow (n ≥ 1, j in [0,1)): a base of 2 s doubling, capped at
+// BusyRetryMax/1.2 = 50 s, then ±20 % jitter. The jitter comes after the cap (review 1 K11): at the cap the values
+// still spread over 40–60 s instead of piling up at exactly 60 s, and none passes BusyRetryMax.
+func BusyRetry(n int, j float64) int64 {
+	const capMs = BusyRetryMax / 1.2
+	ms := float64(BusyRetryMin)
+	for i := 1; i < n && ms < capMs; i++ {
+		ms *= 2
+	}
+	return int64(min(ms, capMs) * (0.8 + 0.4*min(max(j, 0), 0.999999)))
+}
 
 // Pong answers PING{t} at once (spec §2.4).
 func Pong(t, now int64) crp.Frame {

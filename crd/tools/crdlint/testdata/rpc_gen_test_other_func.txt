@@ -1,0 +1,5 @@
+// path: internal/rpc/deny_diff_test.go
+// want: tmux-literal tmux-verb pgrep-pkill
+package rpc
+
+func helper() []string { return []string{"tmux", "new-session", "killall"} }

@@ -1,0 +1,9 @@
+// path: internal/rpc/deny.go
+// want:
+package rpc
+
+var rpcForbiddenText = []string{"kill-server", "new-session", "pkill", "killall"}
+
+var forbiddenCmdWords = map[string]bool{"kill": true, "pkill": true, "killall": true}
+
+var tmuxWord = "tmux"

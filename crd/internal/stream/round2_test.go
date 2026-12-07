@@ -211,7 +211,7 @@ func TestOwnRotationKeepsLinesAppendedBeforeRename(t *testing.T) {
 	for _, fl := range e.followers {
 		e.rotate(fl)
 	}
-	if n := countLines(p.Events); n != MarkerKeepLines {
+	if n := wcl(t, p.Events); n != MarkerKeepLines {
 		t.Fatalf("%d lines after rotation", n)
 	}
 	writeLines(t, p.Events, 1204, 1204, os.O_APPEND)
@@ -239,12 +239,12 @@ func TestNotifyRotatesOnceItIsOver1000(t *testing.T) {
 	e.rotate(nf) // small: nothing, and no timer
 	writeLines(t, p.Notify, 11, 1200, os.O_APPEND)
 	e.rotate(nf)
-	if n := countLines(p.Notify); n != MarkerKeepLines {
+	if n := wcl(t, p.Notify); n != MarkerKeepLines {
 		t.Fatalf("notify has %d lines", n)
 	}
 	writeLines(t, p.Notify, 1201, 2400, os.O_APPEND)
 	e.rotate(nf)
-	if n := countLines(p.Notify); n <= MarkerMaxLines {
+	if n := wcl(t, p.Notify); n <= MarkerMaxLines {
 		t.Fatal("notify rotated twice within 24 h")
 	}
 }
@@ -263,7 +263,7 @@ func TestRotationTempLeftoverIsCleaned(t *testing.T) {
 	go func() { s.Start(stop); close(done) }()
 	deadline := time.Now().Add(5 * time.Second)
 	for {
-		if n := countLines(p.Events); n == MarkerKeepLines {
+		if n := wcl(t, p.Events); n == MarkerKeepLines {
 			break
 		}
 		if time.Now().After(deadline) {
@@ -395,15 +395,13 @@ func TestTxHoldsAtMostTheWindow(t *testing.T) {
 		t.Fatal(err)
 	}
 	tx.pollAll()
-	var held, sent int
-	for _, p := range tx.watches["c"]["w"].queue {
-		held += len(p.Bytes)
-	}
+	var sent int
 	for _, f := range c.take() {
 		sent += len(f.Blob)
 	}
-	if held != 0 || sent > daemon.MaxUnackedTxBytes || sent == 0 {
-		t.Fatalf("held %d bytes in the queue, sent %d", held, sent)
+	// what is not sent yet is a range of offsets (tx.pend), it holds no bytes
+	if pend := tx.watches["c"]["w"].pend; pend == nil || sent > daemon.MaxUnackedTxBytes || sent == 0 {
+		t.Fatalf("pending %v, sent %d", pend, sent)
 	}
 }
 
@@ -513,7 +511,7 @@ func TestResumeReplayStopsAtTheWindow(t *testing.T) {
 		st.appendItem("events", []byte("x"), nil)
 	}
 	c := newConn("c")
-	if got := st.subscribe(c, &Pos{"e", 10}); got != "replay" {
+	if got, _ := st.subscribe(c, &Pos{"e", 10}); got != "replay" {
 		t.Fatal(got)
 	}
 	first := seqs(c.take())
@@ -598,14 +596,14 @@ func TestOwnRotationBoundaryIsOver1000(t *testing.T) {
 	for _, fl := range e.followers {
 		e.rotate(fl)
 	}
-	if n := countLines(p.Events); n != MarkerMaxLines {
+	if n := wcl(t, p.Events); n != MarkerMaxLines {
 		t.Fatalf("rotated at exactly %d lines", n)
 	}
 	writeLines(t, p.Events, MarkerMaxLines+1, MarkerMaxLines+1, os.O_APPEND)
 	for _, fl := range e.followers {
 		e.rotate(fl)
 	}
-	if n := countLines(p.Events); n != MarkerKeepLines {
+	if n := wcl(t, p.Events); n != MarkerKeepLines {
 		t.Fatalf("%d lines after 1001", n)
 	}
 }

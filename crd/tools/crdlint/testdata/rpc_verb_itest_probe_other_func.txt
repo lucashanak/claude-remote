@@ -1,0 +1,8 @@
+// path: internal/itest/rpc_exec_test.go
+// want: tmux-verb
+package itest
+
+// the allowance covers TestProbeRPCMix only, not another test of the same file
+func TestProbeRPCMix() { _ = []string{"-rpc", "redraw=tmux kill-server"} }
+
+func TestProbeRPCMixLater() { _ = []string{"-rpc", "redraw=tmux kill-server"} }

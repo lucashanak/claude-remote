@@ -106,7 +106,7 @@ func rawAnswer(t *testing.T, r *testenv.Root, h crp.Obj) (crp.Frame, error) {
 	}
 	t.Cleanup(func() { nc.Close() })
 	_ = nc.SetDeadline(time.Now().Add(5 * time.Second))
-	_, _ = nc.Write(client.Prelude(os.Getenv))
+	_, _ = nc.Write(client.Prelude(os.Environ()))
 	if h != nil {
 		b, err := crp.Encode(crp.NewFrame(crp.HELLO, h, nil))
 		if err != nil {

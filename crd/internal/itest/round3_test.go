@@ -7,7 +7,9 @@ package itest
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
+	"net"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -86,18 +88,19 @@ func TestEvCacheDirLinkedAfterStartStaysInTheRoot(t *testing.T) {
 	}
 }
 
-// N-2 (a): at most 64 connections per host: one more is answered before its handshake and closed; when one goes away
-// the next one is served. The answer is BYE E_SHUTDOWN{retryMs} (review R-3: E_PROTO is a client strike, spec §1.4).
+// N-2 (a), R-3, S-5: at most 64 connections per host (16 devs × 4 links here, under the per-dev cap): one more is
+// answered before its handshake with BYE E_BUSY{retryMs} (not a strike, not E_SHUTDOWN) and closed; when one goes
+// away the next one is served.
 func TestConnectionLimitPerHost(t *testing.T) {
 	r := testenv.NewRoot(t)
 	d := startDaemon(t, r)
 	var cs []*tconn
 	for i := 0; i < 64; i++ {
-		cs = append(cs, dial(t, r, hello(fmt.Sprintf("dev-cl-%d", i), link1, 1, nil)))
+		cs = append(cs, dial(t, r, hello(fmt.Sprintf("dev-cl-%d", i/4), fmt.Sprintf("%016x", i%4+1), 1, nil)))
 	}
 	f, err := rawAnswer(t, r, hello("dev-cl-over", link1, 1, nil))
 	ms, _ := crp.Int(f.Header, "retryMs")
-	if err != nil || f.Type != crp.BYE || f.Header["code"] != crp.EShutdown || ms != 5000 || f.Header["msg"] != "connection limit reached" {
+	if err != nil || f.Type != crp.BYE || f.Header["code"] != crp.EBusy || ms < 1000 || ms > 60000 || f.Header["msg"] != "connection limit reached" {
 		t.Fatalf("connection 65: %s %v %v", f.Type.Name(), f.Header, err)
 	}
 	if !strings.Contains(d.log(), "ev=conn-limit conns=64") {
@@ -110,20 +113,96 @@ func TestConnectionLimitPerHost(t *testing.T) {
 	})
 }
 
-// N-2 (a): connections still in their handshake count too (each holds a reader buffer and a goroutine).
-func TestHandshakesCountAgainstTheConnectionLimit(t *testing.T) {
+// R-3: handshakes have 16 slots of their own. A 17th within the guard of 3 s gets BYE E_BUSY; once the oldest
+// handshake is older than the guard, a newcomer evicts it and completes its handshake.
+func TestHandshakeSlots(t *testing.T) {
 	r := testenv.NewRoot(t)
-	startDaemon(t, r)
-	for i := 0; i < 64; i++ {
+	d := startDaemon(t, r)
+	var hs []net.Conn
+	for i := 0; i < 16; i++ {
 		nc := dialRaw(t, r) // prelude sent, no HELLO: in the handshake for HelloTimeout
 		_ = nc.SetReadDeadline(time.Now().Add(5 * time.Second))
-		if _, err := crp.SkipJunk(nc); err != nil { // the daemon's magic: this one is registered as a handshake
+		if _, err := crp.SkipJunk(nc); err != nil {
+			t.Fatalf("handshake %d: %v", i, err)
+		}
+		hs = append(hs, nc)
+		time.Sleep(20 * time.Millisecond) // distinct accept times: "the oldest" is one handshake
+	}
+	t0 := time.Now()
+	f, err := rawAnswer(t, r, hello("dev-hs-over", link1, 1, nil))
+	if err != nil || f.Type != crp.BYE || f.Header["code"] != crp.EBusy {
+		t.Fatalf("handshake 17 within the guard: %s %v %v", f.Type.Name(), f.Header, err)
+	}
+	if time.Since(t0) > 2*time.Second {
+		t.Fatal("the guard check took too long to be meaningful")
+	}
+	time.Sleep(3200*time.Millisecond - time.Since(t0))
+	f, err = rawAnswer(t, r, hello("dev-hs-late", link1, 1, nil))
+	if err != nil || f.Type != crp.WELCOME {
+		t.Fatalf("handshake after the guard: %s %v %v", f.Type.Name(), f.Header, err)
+	}
+	if !strings.Contains(d.log(), "ev=hs-evicted") {
+		t.Fatal("no hs-evicted in the log")
+	}
+	// the oldest is closed (EOF or reset, not a read deadline: review 1 X07, reviewer probe rev_probe_hs_test.go),
+	// the newest is still in its handshake (HelloTimeout is 10 s)
+	_ = hs[0].SetReadDeadline(time.Now().Add(time.Second))
+	if _, err := hs[0].Read(make([]byte, 1)); err == nil || errors.Is(err, os.ErrDeadlineExceeded) {
+		t.Fatalf("the oldest handshake is still open: %v", err)
+	}
+	_ = hs[15].SetReadDeadline(time.Now().Add(300 * time.Millisecond))
+	if _, err := hs[15].Read(make([]byte, 1)); !errors.Is(err, os.ErrDeadlineExceeded) {
+		t.Fatalf("the newest handshake was closed: %v", err)
+	}
+}
+
+// S-5: with crd.off at a full cap the answer is E_OFF, not E_BUSY (the client stops instead of retrying).
+func TestOffBeatsBusyAtTheCap(t *testing.T) {
+	r := testenv.NewRoot(t)
+	startDaemon(t, r)
+	t0 := time.Now()
+	for i := 0; i < 16; i++ {
+		nc := dialRaw(t, r) // in the handshake, inside the 3 s guard
+		_ = nc.SetReadDeadline(time.Now().Add(5 * time.Second))
+		if _, err := crp.SkipJunk(nc); err != nil {
 			t.Fatalf("handshake %d: %v", i, err)
 		}
 	}
-	f, err := rawAnswer(t, r, hello("dev-hs-over", link1, 1, nil))
-	if err != nil || f.Type != crp.BYE || f.Header["code"] != crp.EShutdown {
-		t.Fatalf("connection 65 next to 64 handshakes: %s %v %v", f.Type.Name(), f.Header, err)
+	must(t, os.WriteFile(filepath.Join(r.Home, ".claude-remote", "crd.off"), nil, 0o600))
+	var code any
+	for time.Since(t0) < 2500*time.Millisecond {
+		f, err := rawAnswer(t, r, hello("dev-off-cap", link1, 1, nil))
+		if err != nil || f.Type != crp.BYE {
+			t.Fatalf("at the cap: %s %v %v", f.Type.Name(), f.Header, err)
+		}
+		if code = f.Header["code"]; code == crp.EOff {
+			return
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	t.Fatalf("crd.off at a full cap answered %v, want E_OFF", code)
+}
+
+// R-3: at most 4 registered connections per dev, counted after SUPERSEDED: a fifth link gets BYE E_BUSY, a new HELLO
+// on a link that is already open supersedes it and is served.
+func TestPerDevLimitAfterSuperseded(t *testing.T) {
+	r := testenv.NewRoot(t)
+	startDaemon(t, r)
+	var cs []*tconn
+	for i := 0; i < 4; i++ {
+		cs = append(cs, dial(t, r, hello("dev-pd", fmt.Sprintf("%016x", i+1), 1, nil)))
+	}
+	f, err := rawAnswer(t, r, hello("dev-pd", fmt.Sprintf("%016x", 5), 1, nil))
+	if err != nil || f.Type != crp.BYE || f.Header["code"] != crp.EBusy {
+		t.Fatalf("fifth link: %s %v %v", f.Type.Name(), f.Header, err)
+	}
+	again := dial(t, r, hello("dev-pd", fmt.Sprintf("%016x", 1), 2, nil))
+	if again.c.First.Type != crp.WELCOME {
+		t.Fatalf("reconnect of link 1: %s", again.c.First.Type.Name())
+	}
+	bye := cs[0].expect(crp.BYE, 3*time.Second)
+	if bye.Header["code"] != crp.Superseded {
+		t.Fatalf("old link 1: %v", bye.Header)
 	}
 }
 

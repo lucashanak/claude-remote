@@ -9,20 +9,41 @@ import (
 	"io"
 	"net"
 	"os"
+	"strings"
 	"sync"
 	"time"
 
 	"github.com/lucashanak/claude-remote/crd/internal/crp"
 )
 
-// PreludeEnv lists the variables the shim forwards (spec §2.2); TMUX and TMUX_PANE never.
-var PreludeEnv = []string{"PATH", "LANG", "LC_ALL", "LC_CTYPE", "TZ", "XDG_RUNTIME_DIR", "SSH_CONNECTION", "SSH_CLIENT"}
+// PreludeEnv lists the variables the shim forwards (spec §2.2) besides every LC_* (dodatek 1 A8); TMUX and TMUX_PANE
+// never.
+var PreludeEnv = []string{"PATH", "LANG", "TZ", "XDG_RUNTIME_DIR", "SSH_CONNECTION", "SSH_CLIENT"}
 
-// Prelude is the shim's first line on the unix socket: `crd-shim 1 <json>\n`.
-func Prelude(getenv func(string) string) []byte {
+// preludeVar reports a variable the shim forwards: one of PreludeEnv or any LC_<NAME>.
+func preludeVar(k string) bool {
+	for _, p := range PreludeEnv {
+		if k == p {
+			return true
+		}
+	}
+	if len(k) <= 3 || k[:3] != "LC_" {
+		return false
+	}
+	for i := 3; i < len(k); i++ {
+		if c := k[i]; (c < 'A' || c > 'Z') && c != '_' {
+			return false
+		}
+	}
+	return true
+}
+
+// Prelude is the shim's first line on the unix socket: `crd-shim 1 <json>\n`, from an environment list (os.Environ()).
+func Prelude(environ []string) []byte {
 	env := map[string]string{}
-	for _, k := range PreludeEnv {
-		if v := getenv(k); v != "" {
+	for _, kv := range environ {
+		k, v, ok := strings.Cut(kv, "=")
+		if ok && v != "" && preludeVar(k) {
 			env[k] = v
 		}
 	}
@@ -39,7 +60,7 @@ func DialSocket(sock string) (net.Conn, error) {
 	if err != nil {
 		return nil, err
 	}
-	if _, err := c.Write(Prelude(os.Getenv)); err != nil {
+	if _, err := c.Write(Prelude(os.Environ())); err != nil {
 		c.Close()
 		return nil, err
 	}

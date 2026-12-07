@@ -332,7 +332,7 @@ func testServer(t *testing.T, st Stream) *Server {
 		t.Fatal(err)
 	}
 	t.Cleanup(lg.Close)
-	s := &Server{Log: lg, table: NewConnTable(), conns: map[string]*conn{}, hs: map[*net.UnixConn]bool{},
+	s := &Server{Log: lg, table: NewConnTable(), conns: map[string]*conn{}, hs: map[*net.UnixConn]time.Time{},
 		byName: map[string]Stream{}, stop: make(chan struct{}), started: time.Now(), minIdle: IdleFloor, writeTO: WriteTimeout}
 	if st != nil {
 		s.streams, s.byName[st.Name()], s.feats = []Stream{st}, st, []string{st.Name()}
@@ -410,7 +410,7 @@ func TestSendOverMaxFrameEndsTheConnectionWithEFrame(t *testing.T) {
 func TestPreludeOfAnotherUidIsRefused(t *testing.T) {
 	for uid, ok := range map[int]bool{os.Getuid(): true, os.Getuid() + 1: false} {
 		line := "crd-shim 1 {\"uid\":" + strconv.Itoa(uid) + ",\"env\":{}}\n"
-		err := readPrelude(bufio.NewReader(strings.NewReader(line)))
+		_, err := readPrelude(bufio.NewReader(strings.NewReader(line)))
 		if (err == nil) != ok {
 			t.Fatalf("uid %d: %v", uid, err)
 		}

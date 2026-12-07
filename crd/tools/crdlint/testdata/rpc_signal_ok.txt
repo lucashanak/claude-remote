@@ -1,0 +1,9 @@
+// path: internal/rpc/signal.go
+// want:
+package rpc
+
+import "syscall"
+
+type Handler struct{}
+
+func (h *Handler) signal(pid int, sig syscall.Signal) error { return syscall.Kill(-pid, sig) }

@@ -6,6 +6,7 @@ package stream
 
 import (
 	"bytes"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -133,11 +134,11 @@ func TestEvSourceOfAnotherOwnerIsNotRead(t *testing.T) {
 	if len(r.all()) != 0 || len(logged) != 1 {
 		t.Fatalf("emitted %v, logged %v", r.all(), logged)
 	}
-	if n := countLines(p.Events); n != 0 {
+	if n := countLines(p, p.Events, 1<<30, nil); n != 0 {
 		t.Fatalf("countLines read a file of another owner: %d", n)
 	}
-	if _, err := tailOf(p.Events, 1); err == nil {
-		t.Fatal("tailOf read a file of another owner")
+	if _, err := regularBeneath(p, p.Events); !errors.Is(err, errNotRegular) {
+		t.Fatalf("the rotation's opener took a file of another owner: %v", err)
 	}
 	srcUID = old
 	fl.check()
@@ -159,7 +160,7 @@ func TestRotatedStampFifoNeverBlocks(t *testing.T) {
 	s, _ := newEv(env)
 	e := s.(*evProvider)
 	within(t, 3*time.Second, "a rotation with a FIFO at events.rotated", func() { e.rotate(e.followers[0]) })
-	if n := countLines(p.Events); n != MarkerKeepLines {
+	if n := wcl(t, p.Events); n != MarkerKeepLines {
 		t.Fatalf("events not rotated: %d lines", n)
 	}
 	if st, err := os.Lstat(p.Rotated); err != nil || st.Mode()&os.ModeNamedPipe == 0 {
@@ -213,7 +214,8 @@ func TestSessName257IsLeftOut(t *testing.T) {
 	p256 := "claude-server-" + strings.Repeat("P", 256-len("claude-server-"))
 	p257 := "claude-server-" + strings.Repeat("Q", 257-len("claude-server-"))
 	setListing(t, dir, "ls", "NONCE:100:1:0:"+p256, "NONCE:100:1:0:"+p257)
-	setListing(t, dir, "lp", "NONCE:1:1:%1:201:0:"+p256+":a", "NONCE:1:1:%2:202:0:"+p257+":b")
+	setListing(t, dir, "lp", "NONCE:1:1:%1:201:0:"+p256, "NONCE:1:1:%2:202:0:"+p257)
+	sp.cmdFn = fakeCmds(map[int64]string{201: "a", 202: "b"})
 	c := newConn("c")
 	if _, err := sp.Sub(c, crp.Obj{"st": "sess"}); err != nil {
 		t.Fatal(err)

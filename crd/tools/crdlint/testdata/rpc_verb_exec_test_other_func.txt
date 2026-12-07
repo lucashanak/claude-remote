@@ -1,0 +1,8 @@
+// path: internal/rpc/exec_test.go
+// want: tmux-verb
+package rpc
+
+// the allowance covers TestPrechecksAndDuplicateID only; the same verb in another function of the file is flagged
+func TestPrechecksAndDuplicateID() { _ = "tmux kill-server" }
+
+func TestOther() { _ = "tmux kill-server" }

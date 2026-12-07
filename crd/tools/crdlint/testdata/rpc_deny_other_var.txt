@@ -1,0 +1,7 @@
+// path: internal/rpc/deny.go
+// want: tmux-verb pgrep-pkill tmux-literal
+package rpc
+
+var extra = []string{"kill-server", "pkill"}
+
+func run() string { return "tmux" }

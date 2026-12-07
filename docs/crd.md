@@ -2,14 +2,15 @@
 
 `crd` is one Go daemon per host under `systemd --user`. The app talks to it through **one counted exec channel**
 running `crd --stdio` (the shim), which relays CRP/1 frames to the daemon's unix socket. It replaces the notify
-watcher (`tail -F`) and streamd with durable, resumable streams; later stages add `rpc exec` (B1b) and the terminal
-and input (B3). The normative spec is B0 revision 2 (`.omc/research/relay-design/stage-b/B0-spec.md`, kept outside
+watcher (`tail -F`) and streamd with durable, resumable streams (B1a) and runs the app's tagged one-off commands
+(`rpc exec`, B1b); the terminal and input come with B3. The normative spec is B0 revision 2 (`.omc/research/relay-design/stage-b/B0-spec.md`, kept outside
 the repo); the golden vectors in `protocol/crp/golden/` are the source of truth for the wire format since B1a.
 
-**Nothing of this runs on the dev box.** B1a is code, CI and private fixtures only (owner decision D-B0-1): no unit
-is installed, no `crd serve` runs against the live tmux socket, `~/.claude-remote`, `~/.cache/claude-remote` or
-`/tmp/claude-notify`. Installation comes after the §9 gate, by the owner's explicit action (B1b ships the unit
-template and the installer).
+**Nothing of this runs on the dev box until the owner switches it on.** B1a/B1b are code, CI and private fixtures
+(D-B0-1): no lane or test installs the unit or runs `crd serve` against the live tmux socket, `~/.claude-remote`,
+`~/.cache/claude-remote` or `/tmp/claude-notify`. After B2 the install is opt-in per server (Settings), supervised the
+first time ("Live install" below), and `crd.off` switches it off at once (owner decision 2026-12-05, replacing the §9
+gate).
 
 ## Layout
 
@@ -20,9 +21,14 @@ template and the installer).
 | `crd/internal/daemon` | modes and paths, socket, handshake, connection table, priority writer, liveness, `crd.off`, graceful stop, sd_notify, log and stats |
 | `crd/internal/stream` | durable streams: resume ring and ack guard, `ev` sources with seeding and rotation, `sess`, `tx` |
 | `crd/internal/tmuxgate` | the only tmux caller (argv gate, `-N -S <guarded>`) and the socket guard |
+| `crd/internal/rpc` | `rpc exec`: checks and `deny_scan`, the child, the one signalling function, `state/children` and the reap |
 | `crd/internal/client` | client side: shim prelude, handshake, client stream state machine, `crd probe` |
+| `crd/internal/cli` | the modes of the binary (`serve`, `--stdio`, `version`, `selftest`, `probe`) |
 | `crd/internal/testenv` | the Go test harness (imported only by `_test.go` files) |
 | `crd/tools/crdlint` | CI gate over the Go syntax tree |
+| `crd/install` | installer script, unit template, CI gate (`verify-unit.sh`), systemd 252 container |
+| `crd/build.sh`, `crd/VERSION` | reproducible release build; the crd semver |
+| `crd/internal/installtest` | installer tests against `systemctl`/`curl` doubles |
 | `protocol/crp/golden` | 55 golden vectors, `index.json`, `gen.py` (reference models) |
 
 ## Modes
@@ -31,7 +37,7 @@ template and the installer).
 |---|---|---|
 | `crd serve` | the daemon; refuses (exit 1, stderr only) unless it is the systemd unit or in test mode | yes, under `~/.claude-remote/crd/` |
 | `crd --stdio` | the shim: answers `E_OFF` / `E_DAEMON_DOWN` itself, else relays bytes both ways | no |
-| `crd version` | `crd <semver> app <version>` | no |
+| `crd version` | `crd <semver>`, the semver of `crd/VERSION` (constant `cli.Version`, a test keeps them equal) | no |
 | `crd selftest` | environment, path lengths, `/proc/net/unix`, inotify, a bind in a fresh temp dir | only that temp dir |
 | `crd probe` | CRP client: handshake, `SUB ev/sess/tx`, ACKs, one output line per item, transcripts rebuilt into `-tx-out` | only `-tx-out` |
 
@@ -54,12 +60,13 @@ are never used. `~/.claude-remote` is created if missing but its mode is left al
 | Path | Use |
 |---|---|
 | `~/.claude-remote/crd/state/crd.lock` | singleton `flock` |
+| `~/.claude-remote/crd/state/children` | the running rpc children, for the reap of the next start ("rpc exec" below) |
 | `~/.claude-remote/crd/run/crd.sock` | daemon socket (dir 0700, socket 0600, own uid only via `SO_PEERCRED`) |
 | `~/.claude-remote/crd/crd.log` | `key=value` log, cut to 16 MB at 20 MB, never content bytes; `crd stats …` every 60 s |
 | `~/.claude-remote/crd.off` | instant off switch (inotify + 1 s stat): `BYE E_OFF` to every connection within 1 s, and instead of WELCOME to one that was still in its handshake; no `ev` source is read, no polling, watches or rotation; afterwards every follower goes on from its offset. The providers are told first (a round in flight ends before a client hears `E_OFF`), but for at most 1 s: a provider that hangs never holds up the `BYE` or the way back (log `crd-off-slow`) |
-| `~/.cache/claude-remote/{events,notify,jarvis-alerts}`, `/tmp/claude-notify`, `~/.claude-remote/forget.log` | `ev` sources (seeding order events, notify, legacy, forget, jarvis). Opened with `O_NONBLOCK|O_NOFOLLOW` in every mode, then `fstat`: only a regular file owned by the daemon's uid is read; a FIFO, device, link or another owner's file (e.g. a FIFO someone put at `/tmp/claude-notify`) is closed unread, logged once per streak (`ev-not-regular … why="ev source not a regular file"`) and tried again every round |
-| `~/.cache/claude-remote/rotate.lock`, `events.rotated` | rotation lock and stamp shared with the Stage A watchers (the stamp is opened with `O_NONBLOCK`: a FIFO there fails instead of stopping the round) |
-| `~/.claude/projects/*/<uuid>.jsonl` | `tx` transcripts (streamd v4 semantics); opened with `O_NONBLOCK`, read only when `fstat` shows a regular file of the daemon's uid (else log `tx-not-regular wid=…` once, the watch stays) |
+| `~/.cache/claude-remote/{events,notify,jarvis-alerts}`, `/tmp/claude-notify`, `~/.claude-remote/forget.log` | `ev` sources (seeding order events, notify, legacy, forget, jarvis). Opened through `daemon.OpenBeneath` (`O_NONBLOCK|O_NOFOLLOW`, in test mode below the test root with no link on the way out), then `fstat`: only a regular file owned by the daemon's uid is read; a FIFO, device, link or another owner's file (e.g. a FIFO someone put at `/tmp/claude-notify`) is closed unread, logged once per streak (`ev-not-regular … why="ev source not a regular file"`) and tried again every round |
+| `~/.cache/claude-remote/rotate.lock`, `events.rotated` | rotation lock and stamp shared with the Stage A watchers, both opened through `daemon.OpenBeneath` (the stamp's times are set on the descriptor; a FIFO there fails instead of stopping the round) |
+| `~/.claude/projects/*/<uuid>.jsonl` | `tx` transcripts (streamd v4 semantics); opened with `O_NONBLOCK` (in test mode through `daemon.OpenBeneath`), read only when `fstat` shows a regular file of the daemon's uid (else log `tx-not-regular wid=…` once per path and streak, the watch stays) |
 | `realpath(${TMUX_TMPDIR:-/tmp})/tmux-<uid>/default` | the guarded tmux socket: exactly one listener, accepts `connect()`, else no tmux call at all |
 
 ## Test mode
@@ -75,32 +82,35 @@ its temp file, renames and touches `events.rotated`, the log's cut before it rea
 every transcript before it is opened. A path that leads out of the root by then (a directory replaced by a link after
 the start) is neither read nor written; the source logs `ev=ev-outside-root … why="ev source outside test root"` once
 and goes on from its offset when the path is back. Sources, transcripts, the log, the lock and `events.rotated` are
-opened with `O_NOFOLLOW`, new files with `O_EXCL`. What is left is the window between a check and the `open` that
-follows it (a directory swapped in those microseconds): `openat2(RESOLVE_BENEATH)` would close it, but needs
-`golang.org/x/sys` or a raw syscall, which crdlint forbids. The legacy marker moves to
-`$CRD_TEST_ROOT/tmp/claude-notify`. Only in test mode the knobs `CRD_TEST_MIN_IDLE_MS`, `CRD_TEST_STATS_MS`,
-`CRD_TEST_ROTATE_MS`, `CRD_TEST_SESS_MS`, `CRD_TEST_WRITE_MS` shorten timers; outside it every `CRD_*` variable is
-ignored and logged. The gate and the socket guard check again that the guarded path is under the root.
+opened with `O_NOFOLLOW`, new files with `O_EXCL`. The window between a check and the `open` that follows it (a
+directory swapped in those microseconds) is closed since B1b (R-4): every such open goes through `daemon.OpenBeneath`,
+which resolves the directory part inside an `os.Root` on the test root and opens the last component with `openat(2)`
+and `O_NOFOLLOW`; the rotation's rename and the removal of its temp file run inside that root too. The legacy marker
+moves to `$CRD_TEST_ROOT/tmp/claude-notify`. Only in test mode the knobs `CRD_TEST_MIN_IDLE_MS`, `CRD_TEST_STATS_MS`,
+`CRD_TEST_ROTATE_MS`, `CRD_TEST_SESS_MS`, `CRD_TEST_WRITE_MS` shorten timers and `CRD_TEST_MEM_LIMIT_MB` gives the
+runtime a memory limit (test mode has none, see Limits); outside it every `CRD_*` variable is ignored and logged. The gate and the socket guard check again that the guarded path is under the root.
 
 ## Limits (what a client or a session can make the daemon hold)
 
 | Limit | Value | When exceeded |
 |---|---|---|
 | frame the daemon sends | negotiated `maxFrame`, header ≤ 65535 B | that connection only: `BYE E_FRAME` + log `frame-refused`; never a panic |
-| connections per host | 64, registered or still in their handshake | one more gets `BYE E_SHUTDOWN{retryMs:5000} "connection limit reached"` before its handshake (log `conn-limit`): the client retries after `retryMs` without a strike (§1.4 cause `shutdown`) |
+| connections per host | 64 registered or in their handshake; at most 16 handshakes at once (a new one evicts the oldest only when it is ≥ 3 s old, log `hs-evicted`); 4 registered per `dev`, counted after a SUPERSEDED of the same `dev`+`link` | one more gets `BYE E_BUSY{retryMs}` "connection limit reached" before its handshake (log `conn-limit`); `retryMs` has a base of 2 s that doubles with the refusals of the last 10 s up to 50 s, then ±20 % jitter (1.6–60 s; at the cap 40–60 s); the client retries after `retryMs` without a strike. With `crd.off` the answer is `E_OFF` |
 | writer queue per connection | 32 MiB or 16384 frames (any type, PONG and SNAP included) | connection closed without BYE (`conn-overflow`); the client sees `hung`/EOF and resumes |
-| writer queues of the host together | 128 MiB | the connection with the largest queue is closed without BYE (`conn-overflow … scope=host`), the others go on |
-| one socket write | 10 s (`WriteTimeout`) for a whole frame | connection closed, log `cause=write-timeout`: a client that stops reading never pins a goroutine, fd or queue. A link slower than ~6 KB/s never gets a 60 KiB frame through (the deadline is per frame, not per piece) and loops through close and resume |
+| writer queues of the host together | 64 MiB (R-6: queues + 32 MiB rpc buffers + 32 MiB baseline < the runtime's soft limit of 160 MiB ≤ `MemoryMax` 256 MiB − 64 MiB reserve; `crd stats mem_limit_kb`) | the connection that has gone longest without write progress is closed without BYE (`conn-overflow … scope=host stalled_ms=…`), as many as needed, ties to the larger queue; then `debug.FreeOSMemory`. "Without progress" counts from its last written 64 KiB piece, or from the moment its queue filled while no write was in flight: a frame queued behind a write that hangs does not make the connection look fresh |
+| one socket write | 10 s (`WriteTimeout`) per 64 KiB piece of a frame | connection closed, log `cause=write-timeout`: a client that stops reading never pins a goroutine, fd or queue. A slow link gets a large frame through as long as every 64 KiB moves within 10 s |
 | `SUB` of `ev`/`sess` the connection already follows | — | ignored: no second SNAP or backlog, the flow-control window stays (a client that lost its place reconnects with `resume`) |
 | `pingMs` (HELLO, STATE) | ≤ 300 000 | capped: the idle limit is at most 15 min |
 | `ev` source line | ≤ 60 KiB | the line never enters the ring or the backlog; log `ev-oversize src=… len=…`, stats `ev_dropped` |
 | `ev` seeding | last 2 MiB of each source | older bytes are not read at start |
-| `ev` rotation | lines counted and the kept tail read in 64 KiB blocks | memory is one block plus the kept 200 lines, whatever the size of the source |
-| `sess` row | `cmd` cut to 256 B at a UTF-8 boundary; `name` never cut | a session whose name is over 256 B is left out of the table (log `sess-name-too-long … why="sess name too long"`); ≈ 100 sessions of maximal rows fill a 64 KiB header: then `BYE E_FRAME` |
-| `sess` records | `list-panes` carries `#{pane_id}` | a `pane_id` seen twice in one listing drops every record with it, a session with more than one active record takes none: such a session keeps its previous row (a pane process that reads the nonce from `/proc` can print a whole record) |
+| `ev` read | at most 4 096 lines per read of a source, read in a chunk of 64 KiB first, of 1 MiB only when that holds fewer than 4 096 lines (on up to 8 MiB only when the chunk holds no newline) | the rest follows in the next round, which the loop starts at once (the heartbeat in between); memory is one batch of lines, whatever the burst (8 MiB of empty lines: the live heap grows by one batch, the chunk and its lines, not with the burst) |
+| `ev` rotation | count up to 1 001 lines, holes skipped, at most 64 MiB of data read (more counts as over); the kept tail (200 lines, at most the whole lines in its last 16 MiB) is copied in 64 KiB blocks; what the old inode held at the rename is read to its end, one batch per round, at most 64 MiB of it, then for 2 s what is appended to it, and when the 2 s end, what it holds then (again at most 64 MiB); at most 32 old inodes per source, the oldest closed first; what a bound leaves unread is logged (`ev-old-dropped src=… why=count\|debt unread=…`) | memory is a few blocks, whatever the source; a sparse 1 TiB file renamed over every source every round keeps at most 32 descriptors per source, closed within seconds after the renames stop |
+| `sess` row | `cmd` cut to 256 B at a UTF-8 boundary; `name` never cut | a session whose name is over 256 B is left out of the table (log `sess-name-too-long … why="sess name too long"`); a table whose SNAP header passes 65 532 B refuses the SUB with `ERR{E_OUTPUT, re:"SUB", st:"sess"}` (also mid-connection: an implicit UNSUB); diffs go out as EVs of ≤ 16 KiB |
+| `sess` records | `list-panes` carries only tmux's own fields; `cmd` is read from `/proc` | no pane process can print a record; a session group gives every session its row |
 | `tx` `wid` | 1–128 of `[A-Za-z0-9._-]` | `BYE E_PROTO` |
-| `tx` watches | 64 per connection, 256 per host (a SUB of a known `wid` replaces it and takes over its unacknowledged window; a replaced or removed watch never sends again, also when the poll had already picked it up) | `BYE E_PROTO` |
-| `tx` reads | pieces of 48 KiB read when they are sent, within the 2 MiB window | — |
+| `tx` watches | 64 per connection, 256 per host (a SUB of a known `wid` replaces it and takes over its unacknowledged window; a replaced or removed watch never sends again, also when the poll had already picked it up) | `ERR{E_BUSY, re:"SUB", st:"tx", wid}` for that SUB only |
+| `tx` scan | one poll scans at most 8 MiB per direction for the last newline | the delta is cut short; the rest follows in later polls |
+| `tx` reads | pieces of 48 KiB, each cut from the watch's pending range and read when it is sent, within the 2 MiB window | a watch holds the range, never a list of its pieces: a resume into a sparse 128 GiB transcript costs no memory |
 | `BYE.msg` | 256 B | cut |
 
 A panic in a connection's goroutine (reader or writer) closes that connection and logs `CRITICAL`; the daemon goes on.
@@ -122,8 +132,13 @@ CGO_ENABLED=0 go build -trimpath -o /tmp/crd ./cmd/crd && file /tmp/crd
   `XDG_RUNTIME_DIR` into it, puts `scripts/test-shims/tmux` first on `PATH`, removes `TMUX`, `TMUX_PANE`, `CLAUDE*`,
   systemd and D-Bus variables, tags every child with `CRD_TEST_TAG`, sweeps tagged orphans afterwards, removes the
   root without following links and compares a read-only canary of the live box (tmux socket and directory inode,
-  server identity and pane processes, `~/.claude-remote/crd` and `rotate.lock` absent, `/tmp/claude-notify`
-  unchanged). Never `pgrep`/`pkill`; a signal goes only to a pid that carries the run's tag.
+  server identity and pane processes, `/tmp/claude-notify` unchanged, and the test wrote nothing to crd's live paths:
+  dev+inode, size and mtime of everything under `~/.claude-remote/crd` and of `crd.off` before and after; an
+  installed crd may write its `crd.log`, `crd.log.cut`, `run/` and `state/`, but a new `crd.log` line of a test-mode
+  daemon (`test=true`), with the run's tag or with `pid=` of a process of the run, and a new `state/children` record of
+  such a process fail (a log cut between the canary's stat and its read: the whole new log and the cut file past the
+  old size count as new); a `.rot.crd.<pid>` that appeared counts when its pid is dead or of this run). Never
+  `pgrep`/`pkill`; a signal goes only to a pid that carries the run's tag.
 - Tests with a real tmux start a private server (`tmux -f /dev/null -S <root>/… new-session … 'sleep 3600'`) and
   take `~/.cache/crit-integration.lock` in-process, like the Kotlin integration tests, so they wait while another
   session runs those. Without a tmux binary they skip; with `CRD_REQUIRE_TMUX=1` (CI) a skip is a failure. The
@@ -132,59 +147,146 @@ CGO_ENABLED=0 go build -trimpath -o /tmp/crd ./cmd/crd && file /tmp/crd
 - `GOTMPDIR` (≤ 40 bytes, 0700, own uid) is the base of the test roots; the harness refuses one inside
   `/tmp/tmux-<uid>`, `~/.claude-remote`, `~/.cache/claude-remote` or `~/.claude`.
 - The integration tests run the test binary itself as `crd` (`CRD_TEST_EXEC=1`), so `-race` covers the daemon too.
+- `internal/installtest` gives its children SIGHUP's default disposition even when the test binary was started with
+  SIGHUP ignored (`nohup`: bash cannot take back an ignore it inherited, and the hang-up test failed there), and
+  bounds every run that may block on a FIFO lock by its own limit (20 s): a hang fails that test instead of running
+  into the package timeout, which left the processes it started behind.
 - CI: job `crd` in `.github/workflows/tests.yml` (vet, crdlint, `-race`, `CGO_ENABLED=0` tests, golden check,
   static build, `scripts/ci/test-tests-gate.sh`). A failed `crd` job fails the Tests run the release gate reads.
 
-## What B1a does and does not
+## What B1a and B1b do and do not
 
-Does: the codec and every golden vector (decode, re-encode, and the models it implements: negotiation, connection
-table, ring with resume/SNAP/seeding, ack guard, client stream, tx watch and pieces); the daemon core of spec §2 and
-§7 (handshake, supersede/STALE, ping, priority writer, flow control, `crd.off`, SIGTERM, sd_notify, log, stats);
-`ev` with five sources, seeding, rotation and its tail skip; `sess` over the gate with the guard, mass-drop hold and
-`SNAP{tmux-restart}`; `tx` with streamd v4 semantics, 48 KiB pieces, pending reset and gzip; `crd probe`.
+Does (B1a): the codec and every golden vector (decode, re-encode, and the models it implements: negotiation,
+connection table, ring with resume/SNAP/seeding, ack guard, client stream, tx watch and pieces); the daemon core of spec
+§2 and §7 (handshake, supersede/STALE, ping, priority writer, flow control, `crd.off`, SIGTERM, sd_notify, log,
+stats); `ev` with five sources, seeding, rotation and its tail skip; `sess` over the gate with the guard, mass-drop hold
+and `SNAP{tmux-restart}`; `tx` with streamd v4 semantics, 48 KiB pieces, pending reset and gzip; `crd probe`.
 
-Does not (later stages): `rpc exec`, the allowlist and deny scan, children and their reaping, the unit template and
-installer, the release asset (B1b); `term`, `IN` and the daemon-held attaches (B3); the Kotlin client (B2). B1a never
-offers `term`, `in` or `rpc.exec`; a frame that needs them is `BYE E_PROTO`.
+Does (B1b): `rpc exec` (below) and `rpc.exec` in WELCOME; the streams fixes of B1a's verification ("Streams in B1b");
+the connection limits of R-3/R-5/R-6/S-5 (Limits); the installer, the unit template and the reproducible release
+build; `crd version` from `crd/VERSION`.
+
+Does not (later stages): `term`, `IN` and the daemon-held attaches (B3); the Kotlin client, the release job and the
+Settings action that installs (B2). crd never offers `term` or `in`; a frame that needs them is `BYE E_PROTO`, and so
+is an `RPC` on a connection that did not negotiate `rpc.exec` (also when the rpc side failed to start, "rpc exec").
 
 Known limits: two identical consecutive lines can make the tail skip after a foreign rotation swallow a line (the
 reducer's content dedup is the backstop); a trailing partial line of an inode that is rotated away is not emitted
 from the old inode, and a kept tail that ends in a partial line is glued to the next appended line (Stage A's `tail`
-does the same); the watchdog heartbeat covers the accept loop and the stream loops, not the writers (a writer blocked
-on a slow client ends at the 10 s write deadline); crdlint sees call names built from literals, not from named
-constants or at run time; the rotation holds the kept 200 lines in memory (a tail of oversize lines is that big);
-tmux session groups (a pane listed under two sessions) would lose their rows to the `pane_id` rule (the app creates
-none); a session killed between `list-sessions` and `list-panes` can still take a forged record for that one poll. A
-round of `ev` that takes longer than 1 s when `crd.off` appears (a rotation counting a very large source) is no longer
-waited for: its last reads can come after the `BYE E_OFF` (logged `crd-off-slow`).
+does the same); the watchdog heartbeat covers the accept loop, the stream loops and the rpc dispatcher, not the
+writers (a writer blocked on a slow client ends at the 10 s write deadline); crdlint sees call names built from
+literals, not from named constants or at run time. A round of `ev` that takes longer than 1 s when `crd.off` appears
+(a rotation counting a very large source) is no longer waited for: its last reads can come after the `BYE E_OFF`
+(logged `crd-off-slow`), never a rename of a rotation.
 
-Left for later stages (verification of round 2, LOW): the host limit of 256 `tx` watches can refuse a SUB of another
-device, and the refusal ends that device's whole connection (B1b/B2: a limit per `dev` and an `ERR` for one SUB, which
-CRP/1 does not have); a sparse transcript or a giant last line keeps `tx` scanning under its lock in O(file size)
-(B1b: a scan budget per poll and lazy pieces); a `sess` table over the 64 KiB header ends the connection and its
-resume (B2: SNAP/EV `sess` in pages); `crd.off` is followed by inotify with a 1 s stat behind it, and no test tells
-the two apart.
+**What B1b closed** (the lists "left for later stages" and "left for B1b" of B1a's verification): the `tx` watch limit
+refuses one SUB with an `ERR` instead of ending the connection; a `tx` poll scans a bounded window without the
+provider's lock; a `sess` table over the 64 KiB header refuses the SUB with an `ERR` (the connection and its resume
+stay); R-2 (records carry only tmux's own fields, `cmd` comes from `/proc`; the one-active-record and `pane_id` rules
+are gone, so session groups keep their rows); R-3 (handshake slots of their own, a limit per `dev`); R-4 (opens below
+the test root, see Test mode); R-5 (the host shed picks the connection without write progress the longest, not the
+largest queue); R-6 (64 MiB queue budget and a soft memory limit under `MemoryMax`); the TOCTOU checks inside the
+rotation and the log cut (seams in the tests). A file of another owner at a source is refused by the same `fstat`
+comparison the tests reach by changing the expected uid (one user cannot create such a file).
 
-Left for B1b (verification of round 3; required input of B1b): R-2 (a process in any session that reads the nonce can
-hide or freeze another session's row through the one-active-record rule: read `cmd` outside the record format;
-MEDIUM before B3), R-3 rest (handshake slots apart with a shorter timeout, a limit per `dev`: 64 slow or registered
-connections of one uid still keep a legitimate client out), R-4 (`os.Root` instead of the check before each use in
-test mode: a link switched in and out as fast as possible still wins the window, see above), R-5 (the host shed picks
-the largest queue in bytes: a slow legitimate client can be the one), R-6 (128 MiB bound the queues, not the RSS), and
-the TOCTOU checks inside the rotation and the log cut that no test can tell apart without a seam. A file of another
-owner at a source is refused by the same `fstat` comparison the tests reach by changing the expected uid (one user
-cannot create such a file).
+**Still left:** a `sess` table over 64 KiB stays on Stage A for sessions (B2: SNAP/EV `sess` in pages); `crd.off` is
+followed by inotify with a 1 s stat behind it, and no test tells the two apart; the hardening of `deny_scan` against
+wrappers ("Known out of purpose" under "rpc exec", for B2/spec).
 
 **Before B3** (the terminal and input decide by `name`, `panePid` and `dead`): N-7 (names cut to one row) and N-8
-(forged pane records) are fixed since round 3 — names are never cut, and records are dropped by `pane_id` and by the
-one-active-record rule above.
+(forged pane records) are fixed — names are never cut, records carry only tmux's own fields and `cmd` comes from
+`/proc` (B1b).
 
-## Spec errata found in B1a
+## Streams in B1b
+
+What changed in `ev`, `sess` and `tx` after B1a (the findings of its verification rounds; their spec errata are in
+"Spec errata" below).
+
+- **`sess` rows come only from tmux's own fields.** `list-panes` prints `window_active`, `pane_active`, `pane_id`,
+  `pane_pid`, `pane_dead` and `session_name`, none of which a pane process can write; `cmd` is read from `/proc`
+  instead of `#{pane_current_command}`: the foreground process group of the pane's terminal (`tpgid` in
+  `/proc/<pane_pid>/stat`), argv[0] of its leader up to the first NUL (`/proc/<tpgid>/cmdline`, at most 128 KiB read),
+  then tmux's own `parse_window_name` (quotes, `exec `, leading spaces and dashes, first word, trailing non-printing
+  bytes, basename of a path), cut to 256 B. That is what `pane_current_command` shows; a dead pane, a pane without a
+  foreground group or a process that is gone gives `""` (tmux shows its default shell there). With a UTF-8 client
+  locale tmux prints a newline of `pane_current_command` as it is (3.3a and 3.5a; with `LANG=C` it prints `_`), so a
+  pane process that read the poll's nonce could print whole records into B1a's listing; now it has no field to print
+  into. A pane listed under several sessions (a session group) gives each of them its row; should a listing ever
+  hold two active records for one session, the first counts.
+- **`sess` frames stay under the smallest `maxFrame`.** A `SUB` (or resume) of a table whose `SNAP` header would pass
+  65 532 B is refused with `ERR{code:"E_OUTPUT", re:"SUB", st:"sess", msg:"sess table over 64 KiB"}`; the connection
+  and its other streams go on, and the client stays on Stage A for sessions. A subscriber that waited for the first
+  table, or that needs a new `SNAP` mid-connection (`tmux-restart`, overflow), gets the same `ERR` and loses the
+  subscription (an implicit `UNSUB`). The ops of one poll go out as several `EV` items, each header at most 16 KiB,
+  each with its own `seq`.
+- **`tx` watch limit refuses one `SUB`.** A new `wid` over 64 per connection or 256 per host is
+  `ERR{code:"E_BUSY", re:"SUB", st:"tx", wid, msg:"watch limit"}`; the connection and its watches go on, the client
+  keeps that `wid` on streamd.
+- **`tx` polls are bounded and never hold the provider.** One poll scans at most 8 MiB backwards from the end for the
+  last newline; when none is there it delivers up to the last newline within 8 MiB after the offset (a delta cut
+  short; the rest follows in later polls), so a giant line being written or a hole of many GiB costs a poll a bounded
+  read. The scan runs on a copy of the watch's state without the provider's lock; its result is used only when the
+  watch is still the current one for its `wid` and unchanged, else the next poll scans again. `tx-not-regular` is
+  logged once per path and streak, whichever watch or re-`SUB` polls it; a poll that finds a regular file or nothing
+  there ends the streak.
+- **Files are opened below the root.** Every `ev` source, the stamp, `rotate.lock`, the temp file of a rotation and
+  (in test mode) every transcript is opened through `daemon.OpenBeneath`; in test mode the rotation's rename and the
+  removal of its temp file run inside an `os.Root` on the test root, so a link switched in after a check leads
+  nowhere. What is at a source path is learned by opening it (`fstat` of the descriptor), never by a `stat` of the
+  path. In production a transcript's final link is followed, like streamd.
+- **Rotation is streamed and bounded.** The count runs before the rotation takes the round lock and skips holes
+  (`SEEK_DATA`/`SEEK_HOLE`); it stops at 1 001 lines, and a source with more than 64 MiB of data and still no more
+  lines counts as over (it is rotated). The kept tail (the last 200 lines, at most the whole lines that start in its
+  last 16 MiB, possibly none) is copied in blocks into the temp file while the window of the follower is built from
+  it, so a giant or sparse last line is never held. `crd.off` ends a running count, and a rotation checks it again
+  right before the rename, which happens under the same lock `SetOff` takes: once the daemon is off, no rotation
+  renames anything (the temp file is removed). `SetOff` waits for a round in flight at most 1 s (log `ev-off-slow`);
+  toggling `crd.off` leaves no goroutine behind.
+- **`ev` reads are bounded in lines.** One read of a source hands over at most 4 096 lines, taken from a chunk of
+  64 KiB first and of 1 MiB only when that holds fewer than 4 096 lines (8 MiB of `\n` read the way a follower reads
+  them allocated 2.6 GB in 2 048 reads of 1 MiB, now 0.3 GB), on up to 8 MiB only when the chunk holds no newline
+  (so a long line is still found or skipped as before),
+  and the offset moves only past the last line handed over. A burst of short lines (a hook in a loop, `cat` into
+  `events`: 8 MiB of `\n` were 8 million slices, 613 MiB of live heap, an OOM under `MemoryMax`) costs one batch per
+  round; a round that stopped at the bound makes the loop go on at once, with the heartbeat stored in between.
+- **The ring takes an item without copying itself.** Trimming the front moves the start of the ring in its array
+  (the dropped entries cleared); only the next growth of the array copies the live items. A full ring took a copy
+  of all its items per appended line (256 KiB of empty lines: one round of 52 s, no `WATCHDOG=1`); now 65 536
+  appends to a full ring cost about 37 MiB and 0.1 s. The ring's behaviour (golden vectors) is unchanged.
+- **The old inode is read on after a rotation.** A writer that opened a source before the rename (crd's own
+  rotation, or the Stage A rotator's `mv`) and writes after it reaches only the old inode. The follower reads one
+  batch of that descriptor in the round that sees the rotation and keeps it open: every later round reads one batch
+  more, until what the inode held at the rename is read, and from then on for 2 s what is appended to it; when the 2 s
+  end, what the inode holds then is read to its end and the descriptor closed (in five runs of three hook-like writers
+  under 31–32 rotations each: no line lost, none doubled). The 2 s used to count from the rename: an old inode with
+  4 MiB of `\n` unread took longer than that to read, and all 1 000 lines its writer appended 100 ms after the rename
+  were lost (2/4/8/16 MiB now: none). Each source keeps at most 32 old inodes (the oldest is closed) and reads at
+  most 64 MiB of one beyond its offset at the rename and again at the linger's end; both bounds log `ev-old-dropped`
+  once, when the descriptor is closed, with only what is never read as `unread` (logged at the rename, a backlog
+  that the second bound then read was counted as lost).
+  Unbounded, a sparse 1 TiB file renamed over a source every round kept every replaced inode open for its 1 TiB of
+  NULs: 450 descriptors on five sources after a minute, rounds of 1–2 s that went on after the renames stopped. The final read used to
+  take up to 8 MiB in one round under the round lock: five sources with 8 MiB of `\n` each, renamed away, held one
+  round for 40 s and the heartbeat for 32 s (no `WATCHDOG=1`); now no round of that takes over 15 ms and every line
+  arrives once. When more than one batch is left, the window the kept tail is skipped against is the old inode's end
+  (read once from the end, at most 8 MiB), and lines of the new file can arrive before the rest of the old inode's.
+  An inode that comes back to the path within the 2 s (renamed away and back) is read on where its old descriptor
+  stands, never again from 0 (each line once). A line written to the old inode more than 2 s after its rotation's content was
+  read is still lost, like in Stage A.
+- **`tx` pieces are cut lazily.** A watch keeps the part of a delta still to send as a range of offsets; each
+  piece (48 KiB, `more` on all but the last, `reset` only on the first) is cut and read when it is sent. A resume
+  with `off > 0` into a transcript grown to a sparse 128 GiB listed 2.8 million pieces (416 MiB); it now holds the
+  range. The pieces of such a hole still carry its zero bytes as transcript text, as streamd would.
+
+## Spec errata
+
+Where crd departs from B0 revision 2, and why (B1a, then B1b). Each goes into the spec with B2.
+
+B1a:
 
 - §1.3/§4.1/§4.4/§4.7: the Stage A watcher tails **five** files since 2026-11-08 (Jarvis alerts); crd follows
   `~/.cache/claude-remote/jarvis-alerts` as source `jarvis`, seeded after `forget`, never rotated by crd.
 - §2.3/§5.4: `inGen` is per daemon start in B1a (no input state yet); B3 has to keep it with `input.log`.
-- §7.8/§8.2: systemd 252 ends a start-limit trip with `Result=exit-code`, not `start-limit-hit` (B1b).
 - §4.7 tail skip "the last lines emitted": lines appended between the rotator's `tail` and `mv` make the kept tail a
   contiguous run inside the emitted window, not its suffix; crd skips the longest prefix of the new file that equals
   such a run.
@@ -199,14 +301,342 @@ one-active-record rule above.
   a tmux server change gets `SNAP{reason:"tmux-restart"}`; a `resume.sess` before the first table is announced as
   `resumed.sess = "snapshot"`.
 - §2.4 (round 2): `pingMs` is capped at 300 000 (HELLO and STATE).
-- §2.6/§3.5 (round 3, changed in round 4): the host takes at most 64 connections. CRP/1 has no connection-level
-  `E_BUSY` (§3.5 lists it for RPC and IN only); `E_PROTO` would be a `proto` strike, and three of them in 10 min switch
-  CRP off for the server until the app restarts (§1.4), so a short flood of connections would end CRP on the device.
-  One more connection therefore gets `BYE E_SHUTDOWN{retryMs:5000, msg:"connection limit reached"}`, the only
-  connection code the client takes as transient without a strike (§1.4 cause `shutdown`: retry after `retryMs`, no
-  backoff; §3.5 lists `E_SHUTDOWN` as transient for IN too). Proposal for B2: a connection-level `E_BUSY{retryMs}`
-  in §3.5 and a row `busy` in the §1.4 table (backoff, no strike), so the client can tell a full host from a stopping
-  daemon in its log.
+- §2.6/§3.5 (round 3, changed in B1b): the host takes at most 64 connections. `E_PROTO` would be a `proto` strike,
+  and three of them in 10 min switch CRP off for the server until the app restarts (§1.4), so a refusal over a cap is
+  `BYE E_BUSY{retryMs, msg:"connection limit reached"}` — a connection-level `E_BUSY` agreed with B2 (no new code:
+  §6 has `E_BUSY`); B2 adds the row `busy` to the §1.4 table (retry after `retryMs`, no strike), so the client tells a
+  full host from a stopping daemon (`E_SHUTDOWN`). `E_OFF` beats `E_BUSY`. B1a sent `E_SHUTDOWN{retryMs:5000}` here.
 - §2.3/§4.3 (round 3): a durable `SUB` of a stream the connection already follows is ignored (the spec does not say);
   §2.6 "unacked TX bytes per watch" is per `wid`: a SUB of a known `wid` keeps what is unacknowledged.
 - Vector 01 (round 2): its login junk names `192.0.2.1` (RFC 5737) instead of a LAN address.
+
+B1b:
+- §6.2 (KK-01): `deny_scan` decides the command position by the unquoted prefix (`lead`); a redirection operator and
+  its target are never at command position. Fixed in gen.py, vectors 38/39 regenerated.
+- §6.1/§6.4 (review 1): parity with the exec channel — the child runs with umask 0022 while the daemon keeps 0077,
+  its fd 2 is `/dev/null` open for writing (never a closed fd), and what a leader leaves in its process group ends with
+  the rpc (TERM, 1 s, KILL); only a process that left the group outlives it (`setsid`, or a job of a shell under `set -m`,
+  which gets a group of its own). Never `ok:true` with a partial stdout: an `E_BUSY` of the host
+  buffer after the leader ended wins over the result.
+- §6.4: in test mode the child also carries `CRD_TEST_TAG` (the harness finds the run's processes by it).
+- §7.1 (KK-05): `crd version` prints `crd <semver>` (the semver in `crd/VERSION`), no app version; the release binary
+  depends only on the sources under `crd/` and the pinned Go (`crd/build.sh`), so its SHA-256 changes only when `crd/`
+  changes. The installer's `CRD_VER` is that semver.
+- §7.2: `After=default.target claude-remote-restore.service` (without `default.target` there is an ordering cycle
+  `default.target → crd → restore → default.target` at boot; checked on 252 offline and in the container).
+- §7.2 (kontrakt R0, review 1): a failed start of the rpc side (the login shell fail-closed) costs `rpc.exec` only:
+  the daemon logs `CRITICAL rpc-init-failed` and serves its streams without offering it, instead of exiting into a
+  restart loop.
+- §7.3.2: `start` → `restart --no-block` and the script's own polling (a blocking `start` of a `Type=notify` unit
+  waits for READY until its timeout).
+- §7.3.3: generation change = stop old → start new → check ≤ 15 s → move the wants entry; failure = stop new,
+  `reset-failed`, start old, `CRD_ROLLED_BACK unit`.
+- §7.3 tokens: also `CRD_END` (the last token), `CRD_UNIT=`, `CRD_RECOVERED …`, `CRD_PENDING …`, `CRD_LAST …` and the list
+  of reasons ("Installer").
+- §7.8/§8.2: systemd 252 ends a start-limit trip with `Result=exit-code`, not `start-limit-hit`: a crash loop is
+  `ActiveState=failed`, `Result=exit-code`; `reset-failed` sets `NRestarts` back to 0 (9 → 0 on 252).
+- §4.5: the `sess` row's `cmd` is not `#{pane_current_command}` of the listing but the same computed from `/proc`
+  (`tpgid` → argv[0] → `parse_window_name`); the listing carries only tmux's fields; a session group gives every session
+  its row. A table whose SNAP header would pass 65 532 B is `ERR{E_OUTPUT, re:"SUB", st:"sess", msg}` (an implicit
+  UNSUB), also mid-connection; the ops of one poll go out as several EVs of ≤ 16 KiB. For B2: `ERR re:SUB st:sess` = sessions
+  stay on Stage A, also after `resumed.sess="snapshot"`.
+- §4.6: the watch limit is `ERR{E_BUSY, re:"SUB", st:"tx", wid, msg:"watch limit"}` instead of `BYE E_PROTO`; one poll scans
+  at most 8 MiB per direction (a delta cut short, the rest in later polls), where streamd reads the rest at once. For B2:
+  `ERR E_BUSY st:tx` = that `wid` stays on streamd.
+- §4.7: the rotation counts up to 1 001 lines within 64 MiB of data (more = rotate), skips holes, keeps at most 16 MiB of
+  whole lines; after `crd.off` no rotation renames anything. A follower reads at most 4 096 lines per read of a source
+  (the rest in the next round, at once), and reads the old descriptor of a rotated source one batch per round, to the end
+  of what it held at the rename and on for 2 s (where §4.7 reads it to EOF once and closes it); an inode back at the
+  path within the 2 s is read on from its old descriptor's position.
+
+## rpc exec (B1b)
+
+`RPC{id, m:"exec", tag, cmd, ms, kind}` runs one allowed shell command for the app and answers `RPCRES` (spec §6). The
+code is `crd/internal/rpc`; the daemon only routes frames to it (`daemon.RegisterRPC`). When the rpc side cannot start
+(the login shell is fail-closed: no passwd line, no field 7, not an executable file) the daemon logs `CRITICAL
+rpc-init-failed`, does not offer `rpc.exec` in WELCOME (an `RPC` frame is then `BYE E_PROTO`) and serves its streams;
+the app stays on the exec channel for its commands. The start-up reap (below) runs also then: what an earlier start
+left behind ends without a working login shell.
+
+**Order of checks** (each refusal is `RPCRES{ok:false, code:"E_DENIED", rule}`, nothing starts): `m` other than
+`exec` (`rule=m:<m>`), header canonical > 32 KiB or stdin blob > 256 KiB (`size`), NUL in `cmd` (`nul`), then
+`deny_scan(tag, cmd)`. `deny_scan` is an exact port of `protocol/crp/golden/gen.py` (vectors 19–23, 38, 39 and a
+differential test against gen.py itself): no rule of its own, no "improvement" — a change goes into gen.py first
+and reaches Go and Kotlin through the vectors. A running `id` sent again is a protocol error (`BYE E_PROTO`); `ms` is
+clipped to 1…120 000 (log `rpc-ms-clipped`), never refused.
+
+**Known out of purpose.** The allowlist is a net against a client bug, not against a hostile client (spec §6.2): a
+command that is refused by the app's pre-scan goes over Stage A untagged anyway. These pass `deny_scan` by design and
+stay passing (each is in gen.py's verdicts):
+- `echo x | xargs $'\x74mux' kill-ser`, `/usr/bin/tm?x kill-ser`, `{tmux,} kill-ser`, `tm[u]x kill-ser`;
+- `echo tmux_kill-ser | tr _ ' ' | xargs`, `bash -c "$(printf '\x74mux kill-ser')"`;
+- interpreters (`python3 -c …`, `awk 'BEGIN{system(…)}'`), `builtin source /tmp/x`;
+- `busctl --user call … Manager Reload`, `dbus-send … Manager.Reload`, `rm -rf ~/.claude-remote`;
+- data in an unquoted expansion inside tmux arguments (`tmux has-session -t =$N`, `… | xargs -n1 tmux has-session -t`):
+  a session name with a blank and `;` selects a tmux verb. The scan cannot see data; the app's builders quote names.
+- forbidden words behind a wrapper (review 1, advA 6): the spec checks `tmux` anywhere but `kill` and `eval` only at
+  command position, so `T=tmux; env $T kill-ser`, `tmux list-panes -a -F '#{pane_pid}' | xargs kill`,
+  `command eval …`, `builtin eval …`, `nohup kill 1`, `… | base64 -d | bash`, `>|x eval y` and a redirection after
+  `send-keys` (`> Enter` creates a file) pass, and some of them end a tmux server. The Go port agrees with gen.py on all
+  of them (120/120 adversarial inputs): the hole is in the spec, not in the port. Left to B2/spec: either the
+  forbidden words also behind wrappers (`env`, `xargs`, `nohup`, `nice`, `timeout`, `command`, `builtin`, `exec`,
+  `coproc`, `time`), or templates per tag (D-B0-14). Until then the reap at least never ends a tmux server an rpc
+  child started, nor its panes (below).
+
+Also out of B1b, recorded for B2/spec: an id reused by a client that breaks §6.1 before its `RPCRES` arrived could
+interleave two rpcs' `RPCPART` (advA 10, not shown); a pane can hold the same window tmux has (advB S1); `build.sh`
+calls `"$GO"` as the command (not generated shell) and `lockBeneath` exists twice (`daemon/sys.go`, `stream/rotate.go`).
+
+**Child.** `/usr/bin/choom -n 1000 -- <login shell from passwd> -c $'umask 022\n<cmd>'` (if choom is missing,
+`oom_score_adj` is written right after the start), started with `os.StartProcess` in a process group of its own (no
+`os/exec`, no `Pdeathsig`: crdlint allows a start only in `rpc/exec.go:start`). The first line of the script gives the
+child the exec channel's umask 0022 while the daemon keeps 0077 for its own files (a line of the child's shell, not a
+process-wide umask around the fork). stdin is the RPC blob, stdout a pipe, fd 2 `/dev/null` open for writing (the RPC
+result is stdout only, like the exec channel; never a closed fd 2, which a program's first open would take).
+Environment: the unit's minus `TMUX TMUX_PANE
+NOTIFY_SOCKET WATCHDOG_* INVOCATION_ID SYSTEMD_EXEC_PID JOURNAL_STREAM MANAGERPID GOMEMLIMIT SHLVL CRD_*`, plus `HOME
+USER LOGNAME SHELL` from passwd, plus `PATH LANG TZ XDG_RUNTIME_DIR SSH_CONNECTION SSH_CLIENT` and every `LC_*` from
+the connection's prelude, plus `CRD_RPC_TAG=<tag>` and the marker `CRD_CHILD=<instance nonce>` (test mode adds
+`CRD_TEST_ROOT` and `CRD_TEST_TAG`).
+
+**End of a child.** The leader is not reaped until its rpc is done: its zombie keeps the process group, so a group
+signal never reaches a reused pid. When the rpc must end before its leader does (`ms`, `crd.off`, SIGTERM,
+connection gone, host buffer) the group gets TERM, then KILL after 1 s (also when the leader died on TERM: a member
+that ignores TERM ends by the KILL). When the leader exits by itself, stdout is read until EOF, at most 200 ms more (a
+grandchild that keeps stdout open does not hold the answer); then, while the leader is still an unreaped zombie, what
+it left in its group (`cmd &`, `nohup cmd &`, `(cmd &)`) gets TERM, up to 1 s while a member lives, then KILL, and only
+then the answer goes out (the wait looks at the members it saw, one stat each every 20 ms, and scans `/proc` again
+only when they are gone: a scan of `/proc` per poll cost 6.7 CPU-s for 16 rpcs whose member ignored TERM). No member:
+no signal and no wait. Only a process that left the group (`setsid cmd &`, a job of
+a shell under `set -m`) outlives the rpc; it carries the marker, so the next start's reap reaches it (there is no periodic cleanup, dodatek 1 A7). None of
+the tagged builders (vector 39 and their sources in `shared/`) leaves a background process behind: no `&` without
+`&&`, no `setsid`, `nohup` or `disown`. An end requested after the leader ended (the host buffer on the last pieces, the
+connection gone, SIGTERM/`crd.off`) wins over the result: never `ok:true` with a partial stdout.
+
+Every signal goes through one function (`rpc/signal.go:signal`), which refuses — and logs `CRITICAL
+signal-refused=<why>` — pid ≤ 1, crd itself or its group, a process that is gone or has another start time, a group
+signal to a non-leader, a process named `tmux: server`, the tmux pid, the holder of the guarded socket, a process
+without the crd marker and, in production, a process outside crd's cgroup. The name check and the last two are skipped
+for crd's own child (any process can name itself `tmux: server`; the guarded server is never crd's child, and its pid
+and the socket's holder stay refused): a process whose parent is crd, whose start time matches and which leads a running job. crd has not reaped it, so its pid
+cannot have been reused, whatever its environment says now: a leader that exec'd with an empty environment (`env -i`),
+a non-dumpable one (setuid/setgid/file caps, `PR_SET_DUMPABLE` 0) whose environ cannot be read, a zombie, one
+still inside an exec, or one named `tmux: server` all end at `ms`, `crd.off` and SIGTERM like any other. The marker stays the rule for the reap and
+the fugitives, which are not crd's children.
+
+**Children file and reap.** `~/.claude-remote/crd/state/children`, rewritten whole through `os.Root` (temp + rename)
+whenever a child starts or ends:
+```
+crd-children 1
+boot <boot_id>
+<pid> <pgid> <start time> <nonce>
+```
+At start the daemon TERMs every recorded group whose pid, start time and marker still match, then every process of
+this uid that carries a crd marker (in production only inside crd's cgroup) and was not reached as a group, and
+KILLs the ones still there after 1 s (log `reap records=… targets=… signalled=… skipped=…`, stats `orphans`). A tmux
+server and everything below one (its ppid chain, up to crd itself, reaches a process named `tmux: server` whose
+executable is `tmux`, or the guarded server's pid) is never a target, marker or not, and is counted as `skipped`: a server an rpc child started passes the marker (and,
+in production, the crd cgroup) to every pane, and the reap must not end those sessions. A name alone hides nothing
+(`prctl(PR_SET_NAME)`, a copy of `sleep`): a marked process below a fake `tmux: server` is reaped, and the fake itself,
+when it carries the marker, is refused by its name (`CRITICAL signal-refused=tmux-server`). A record whose process is
+gone (the normal case after a crash) is info (`reap-gone pid=…`), not CRITICAL. Records of another boot are dropped
+without a signal; a file of another version or unreadable is moved to `children.bad.<unix time>`. `crd selftest`
+only reads the file (a bad one is a warning, never moved).
+
+**Limits.** 6 running per connection, 16 per host, and none while the cgroup's `pids.current` is above 192 (75 % of
+`TasksMax=256`, which also holds ~50 B3 attaches and Go's threads): `E_BUSY`, no `rc`. stdout over 8 MiB:
+`E_OUTPUT` with the child's `rc` (read on and dropped until the child ends or `ms`). Buffered stdout of all running
+rpcs over 32 MiB: the rpc whose next piece would pass it gets `E_BUSY` and its group ends. `ms` passed: `E_TIMEOUT`,
+`rc:-1`. A result is cut into `RPCPART` pieces of 48 KiB, the last one rides on `RPCRES`; empty stdout = `RPCRES`
+without a blob.
+
+**Stop.** SIGTERM and `crd.off` end every running group (TERM, 1 s, KILL, at most 3 s together) before `BYE
+E_SHUTDOWN`/`E_OFF`; the rpcs that were running get no `RPCRES`. An `RPC` whose checks were still running when the
+stop (or the end of its connection) came starts nothing: the admission checks again under the lock that admits the
+job. `crd.off` removed: rpc runs again.
+
+**Log and stats.** One line per rpc, without its output: `ev=rpc conn id tag cmd=<first 8 hex of sha256> rc ms rule`.
+Stats: `rpc` (count), `rpc_p50_ms`, `rpc_p90_ms` (last 256), `denied`, `pids` (−1 when unknown, always in test mode),
+`orphans`; the daemon's line also has `mem_limit_kb` (the runtime's soft limit, 163840 in production, 0 = none). The
+daemon counts as unhealthy when the rpc heartbeat (1 s) stalls.
+
+**Probe.** `crd probe -rpc-every 15s` sends the soak's mix (vector 39's `reconcile`, `health`, `git.status`,
+`probe.has-session`, byte for byte; goldentest checks it) every interval and prints `rpc <tag> rc=… ms=… parts=…` or
+`rpcerr <tag> <code> <rule>`; `-rpc tag=cmd` replaces the mix (tests on the host use only synthetic commands).
+
+**Closes without BYE** (normative, dodatek 2 KH-1). A connection ends without a BYE in exactly these cases, and the
+client treats them as a lost link (`hung`/EOF → reconnect with `resume`):
+1. idle: nothing received for `max(45 s, 3 × pingMs)`;
+2. overflow: its writer queue passed 32 MiB or 16384 frames, or it was shed because the host's queues passed 64 MiB
+   (the connection that has gone longest without write progress goes first, see Limits);
+3. write timeout: one 64 KiB piece of a write did not go out within 10 s;
+4. crash: a panic in that connection's reader or writer (log `CRITICAL panic`, the daemon goes on), or the daemon
+   process died (SIGKILL, OOM, a panic elsewhere) — the next start reaps its rpc children;
+5. in the handshake, before any frame of the daemon's: a peer of another uid (`peer-refused`); a handshake evicted by a
+   newcomer once it is ≥ 3 s old (`hs-evicted`); a prelude that is not `crd-shim 1 …`, over 16 KiB or not complete
+   within 5 s (`prelude-refused`); after the magic, no HELLO within 10 s or a read that fails without a protocol error
+   (a HELLO that breaks the protocol gets its `BYE E_PROTO`/`E_FRAME`).
+
+Every other end of a connection sends a BYE with an existing code (`BYE E_BUSY{retryMs}` at the connection limit is
+dodatek 1 bod 10, see the spec errata); this list adds none.
+
+## Installer
+
+`crd/install/crd-install.sh` installs, upgrades, rolls back, removes and reports the unit; `crd/install/claude-remote-crd.service`
+is the unit template (spec §7.2 with the erratum `After=default.target claude-remote-restore.service`), and the script carries
+the same bytes as a heredoc (a test and a CI step compare them). The app (B2) sends the script as the body of one `StdinScript`
+exec (`docs/connection.md`), only on the explicit per-server Settings action, never on connect.
+
+**Interface (normative).** The body is the script with one line in front of it, written by the app:
+
+    CRD_MODE='<install|upgrade|rollback|remove|status>' CRD_VER='<x.y.z>' CRD_SHA='<64 hex>' CRD_SRC='<upload|https://…>'
+
+- Values single-quoted by the app (`'` as `'\''`); the script validates them before it touches the disk or the manager:
+  `CRD_VER` `^(0|[1-9][0-9]{0,8})(\.(0|[1-9][0-9]{0,8})){2}$`, `CRD_SHA` `^[0-9a-f]{64}$`, `CRD_SRC` `upload` or
+  `^https://[A-Za-z0-9._~:/?=&%+@-]+$` up to 2048 bytes. `install`/`upgrade` need all three; `rollback`/`remove`/`status`
+  take each empty or valid. Anything else: `CRD_FAILED args`, nothing runs.
+- **`CRD_VER` is the crd semver** (`crd/VERSION`), not the app version: the binary depends only on the sources under `crd/`
+  (`crd/build.sh`, below), `crd version` prints exactly `crd <semver>`, and the installer refuses a binary that prints
+  anything else for the requested version. The file is `bin/crd-<semver>`. Two binaries with the same semver and other bytes
+  are possible (sources changed without a new `crd/VERSION`): the pinned SHA decides, never the name, so an installed
+  `crd-<ver>` with another SHA is downloaded again and restarted (`CRD_UPGRADED`).
+- `CRD_SRC=upload`: the binary was copied before (SFTP) to `~/.claude-remote/crd/bin/.upload-<ver>`; it must be a regular file
+  of our uid, it is copied to a temp file of the script's own and checked there, and removed after a good install.
+  Otherwise `curl -q --proto =https --proto-redir =https -L --fail --connect-timeout 20 --max-time 600 --max-filesize 64 MiB`
+  into a temp file. Nothing of a binary runs before its SHA-256 matches; then `crd-<ver> version` and `crd-<ver> selftest`.
+- The lines before the bash part are POSIX (`trap '' PIPE HUP`, `export` of the four values, the body read from a heredoc and
+  handed to `bash --noprofile --norc -c`): the body works from an eval in bash, dash or zsh, a lost channel (SIGPIPE) or
+  hangup never stops a run halfway.
+- Output: tokens only, one per line, all printed at the end; the last one is `CRD_END`. The launcher prints `__CR_END__<rc>`
+  after it: no marker ⇒ the client never takes success (the result is then read with `status`, never by a repeated install;
+  a `CRD_PENDING` there is finished by the next `install`, `upgrade`, `rollback` or `remove`).
+  rc 0 = `CRD_INSTALLED | CRD_UPGRADED | CRD_OK | CRD_NEWER`, rc 1 = `CRD_ROLLED_BACK | CRD_FAILED`.
+
+| Token | Meaning |
+|---|---|
+| `CRD_INSTALLED` | first install, or install again after `remove` (a unit file equal to the template is reused) |
+| `CRD_UPGRADED` | the unit runs another binary than before (upgrade, `rollback`, same version with other bytes) |
+| `CRD_OK` | nothing to do: the unit already runs `crd-<ver>` with the pinned SHA (no restart) |
+| `CRD_NEWER` | the running (else installed) version is higher, numerically per field; nothing changed (only `rollback` goes down) |
+| `CRD_ROLLED_BACK <why>` | the new binary or unit did not hold for 15 s; the previous one runs again. `why` = `restarts` (NRestarts grew), `failed` (ActiveState=failed), `timeout`, `start`, `manager`, `unit` (a new generation failed) |
+| `CRD_UNIT_NEW <name>` | the template changed: the next generation runs (before the result token) |
+| `CRD_RECOVERED committed\|rolled-back\|stopped` | an earlier run was cut off (`install.txn`); finished first (`install`, `upgrade`, `rollback`, `remove` only) |
+| `CRD_PENDING bin\|gen\|unknown` | `status` only: an earlier run was cut off and its transaction is still open (the first word of `install.txn`; anything else = `unknown`); `status` leaves it, the next change finishes it |
+| `CRD_FAILED <why>` | `args`, `home`, `fs`, `locked` (another run holds the lock 5 s), `needs-reload` (the manager has a changed file loaded: nothing is started, a reload is the owner's call), `not-installed` (`upgrade`/`rollback` without an install), `no-prev`, `upload`, `download`, `sha`, `version`, `selftest`, `start`, `rollback` (the way back failed too), `unit-conflict`, `manager`, `no-binary`, `test-guard` |
+| `CRD_VERSION=<v>` `CRD_ACTIVE=0\|1` `CRD_RESTARTS=<n>` `CRD_UNIT=<name>` | the report after every run from the lock on: the version read from `/proc/<MainPID>/exe` (never the symlink), `active`+`running`, NRestarts, the current generation |
+| `CRD_LAST <line>` | `status` only: the lines of `install.last` (the last run that changed something, with `CRD_AT=<epoch>`) |
+
+**Modes.** `install` converges from any state (first install, after `remove`, upgrade). `upgrade` is the same but needs an
+install. `rollback` goes to `crd.prev` only (an optional `CRD_VER`/`CRD_SHA` must name it). `remove` stops every generation
+and removes the wants entries; unit files and binaries stay (removing a loaded unit's file would need a reload). `status`
+reports, repeats `install.last` and names an open transaction (`CRD_PENDING`). **`status` never changes anything:** no file
+under `~/.claude-remote/crd` (not `install.last`, not a temp file, not the transaction), no unit file or wants entry, and
+`systemctl` only `show`. It takes the lock only when `install.lock` is a regular file there, opened read-only (a symlink there is never
+followed: `CRD_FAILED fs`); it creates
+nothing, neither the lock nor `bin/` (where no run ever took the lock, nothing is installed; a `bin/` removed after a
+`remove` stays removed). Until the next change finishes a transaction, `crd` may point at a binary
+the unit does not run yet; that binary passed its SHA, `version` and `selftest`.
+
+**How a change runs.**
+- One run at a time: `flock -w 5` on `~/.claude-remote/crd/install.lock` (opened read-write, created when missing). A
+  lock that is a symlink (the open would follow it; a dangling one would create its target) or exists and is no
+  regular file (a FIFO there blocked the open itself, before `flock`'s timeout, with no end) ends the run with
+  `CRD_FAILED fs` before it is opened; `status` then reports without the lock, except at a symlink (`CRD_FAILED fs`). Then (every mode but `status`) temp files of a
+  cut-off run are removed and the transaction an earlier run left is finished (`install.txn`, one line
+  `bin <unit> <from> <to> <prev>` or `gen <old> <new> <ver>`): the target running stable ⇒ commit, else the way back.
+- `systemctl` only `--user` and only `show`, `restart --no-block`, `stop`, `reset-failed`; never a reload, `enable`, `link`
+  or `mask` (CI grep of `crd/install/forbidden-words.txt` and a test). A unit file is written once (temp + rename) under a
+  name the manager never loaded (`LoadState=not-found`), so it loads on demand; the wants entry is made by hand (temp + rename).
+  Before every start: `NeedDaemonReload=yes` ⇒ `CRD_FAILED needs-reload`.
+- Binary switch: `txn`, `crd.prev` → old target, `crd` → `crd-<to>`, `reset-failed`, NRestarts base read after it,
+  `restart --no-block`, then polls every 0.5 s for at most 15 s until five polls in a row show `active`/`running`, the same
+  new MainPID running `crd-<to>` and NRestarts unchanged. Failure ⇒ links back, restart, `CRD_ROLLED_BACK <why>`. A crash
+  loop is `ActiveState=failed` (systemd 252 reports `Result=exit-code`, never `start-limit-hit`); `reset-failed` sets
+  NRestarts back to 0 (seen on 252).
+- Changed template (generation, spec §7.3.3 with the erratum): next name `claude-remote-crd-<n>.service` (a file equal to the
+  template is reused, a foreign file is never written over), **stop old → start new → 15 s check → move the wants entry**;
+  failure ⇒ stop new, `reset-failed`, start old, `CRD_ROLLED_BACK unit`. The daemon does not wait for its lock (a second
+  instance exits 0), hence stop first.
+- At most three binaries stay; never the target of `crd` or `crd.prev`, nor what a unit of ours runs.
+
+**Tests.** `crd/internal/installtest` runs the script exactly as the app does (the `StdinScript` launcher, body on stdin) in a
+private `HOME` and `XDG_RUNTIME_DIR` with `CRD_TEST_ROOT`, a `systemctl` double (user manager model: load snapshot,
+NeedDaemonReload, `--no-block` jobs, auto-restart and start limit, `reset-failed`) and a `curl` double first on `PATH`, and
+`DBUS_SESSION_BUS_ADDRESS` on a missing socket. **Test guard (KH-7):** with `CRD_TEST_ROOT` set, the `systemctl` found on
+`PATH` (a regular file, no symlink) and `XDG_RUNTIME_DIR` must lie under it, else `CRD_FAILED test-guard` before anything is
+called; `XDG_RUNTIME_DIR` is only filled in (`/run/user/<uid>`) when the environment has none (empty, or not set at
+all), and then exported, so `systemctl --user` gets it (a test runs the installer with the variable removed from the
+environment). The interruption tests kill
+the installer's process group after every traced call of a reference run, then run `status` (it must call `systemctl` only
+to ask, leave the installer's directories equal to the byte and the mtime, and print `CRD_PENDING <kind>` exactly when
+`install.txn` is there) and check that the next run finishes the transaction (`CRD_RECOVERED`) and ends consistent.
+`crd/install/verify-unit.sh` is the CI gate: `systemd-analyze --user verify --man=no` of the template and of
+`default.target` in a private tree with the restore unit fixture (`crd/install/testdata/claude-remote-restore.service`, a
+byte copy of the live file); it fails on rc ≠ 0 or any `Unknown|ignoring|Failed|ordering cycle|not executable|Invalid`, and
+CI checks that it fails on two mutants. `crd/install/testdata/Dockerfile` is the systemd 252 container for end-to-end
+checks (`--network none`, only a scratch directory mounted).
+
+**Build.** `crd/build.sh [outdir]` (no version argument) writes `crd-linux-amd64` and `crd-linux-amd64.sha256`:
+`CGO_ENABLED=0 GOOS=linux GOARCH=amd64 GOAMD64=v1 GOTOOLCHAIN=local GOFLAGS=-mod=readonly GOENV=off GOFIPS140=off GOWORK=off`, `GOEXPERIMENT`
+unset, Go must be `go$(cat crd/go.version)`, `-trimpath -buildvcs=false -ldflags -buildid=`. `GOENV=off`: the user's
+`go env -w` file sets nothing (a `GOEXPERIMENT=arenas` there changed the bytes). `GOFIPS140=off`: the FIPS module
+setting, read from the environment only (Go 1.24+), changed the bytes too (`GOFIPS140=latest`: another SHA). `GOWORK=off`:
+a workspace file, named by `GOWORK` or a `go.work` in a directory above `crd/`, is no input (its `godebug fips140=on`
+changed the binary's default `GODEBUG` and the SHA). The bytes depend only on `crd/` and the Go
+version: a test builds two commits that differ outside `crd/`, a copy without VCS data elsewhere, the checkout and the
+copy with a go env file that sets `GOEXPERIMENT`, with `GOFIPS140=latest` in the environment and with a workspace file
+(through `GOWORK` and as a `go.work` above `crd/`) that sets `godebug fips140=on`, and gets one SHA (a change inside `crd/` changes it). The version's source of truth is `crd/VERSION`: the release job (B2) reads the
+version from `crd/VERSION`, checks that the binary it built prints exactly `crd <VERSION>` and fails otherwise (the CI step
+"Release build is reproducible" makes the same check), then pins the SHA and uses that version as `CRD_VER`. `build.sh`
+itself does not read `crd/VERSION`.
+
+## Live install
+
+The first install on the dev box runs under supervision, only after B2 and only with the owner's consent that day. Nothing
+of this is done by a lane or a test. On the live box: no crash loop, rollback or generation change is ever tried (those are
+proven in the container); `crd.off` is the instant off.
+
+**Before (read-only, write the values down):**
+1. No unit of ours yet: `ls ~/.config/systemd/user/ | grep claude-remote-crd` and
+   `ls ~/.config/systemd/user/default.target.wants/` show no `claude-remote-crd*`; `systemctl --user show -p LoadState
+   claude-remote-crd.service` = `not-found`.
+2. `systemctl --user is-system-running` (expect `running`), `systemctl --user show -p NeedDaemonReload
+   claude-remote-restore.service` = `no`.
+3. tmux server pid (from `ss -xlp` on the guarded socket, not from a tmux call), `pane_pid` and `session_created` of every
+   session (`tmux list-panes -a -F …` once, by the lead), inode of `/tmp/tmux-<uid>/default`.
+4. md5 of `~/.claude/settings.json`, `~/.claude-remote/drift.sh`, `~/.claude-remote/restore.sh`, the unit files under
+   `~/.config/systemd/user/`; line count of `~/.cache/claude-remote/events` and today's `events-archive` file.
+5. `journalctl --user --since today | grep -ci 'reloading\|daemon-reload'` (write the number down).
+6. `~/.bashrc` (read by `rpc exec` children like by every exec channel): no command that daemonizes or stays in the
+   foreground for a non-interactive shell.
+7. The release asset is reachable from the box (`curl -sI` on the release URL and on the redirect target) or the binary is
+   uploaded as `~/.claude-remote/crd/bin/.upload-<ver>`.
+
+**Install:** the Settings action of one server (B2). By hand, the same bytes:
+
+    { printf "CRD_MODE='install' CRD_VER='<ver>' CRD_SHA='<sha>' CRD_SRC='<url|upload>'\n"; cat crd/install/crd-install.sh;
+      printf '\n# claude-remote-stdin-end\n'; } | ssh <box> "bash -c '<the StdinScript launcher>'"
+
+Expect `CRD_INSTALLED`, `CRD_ACTIVE=1`, `CRD_RESTARTS=0`, `CRD_UNIT=claude-remote-crd.service`, `CRD_END`, `__CR_END__0`.
+
+**After (at once, after 10 min and after 1 h):**
+- `systemctl --user show -p NeedDaemonReload claude-remote-crd.service claude-remote-restore.service` = `no`,
+  `is-system-running` unchanged, the reload count from step 5 unchanged.
+- tmux server pid, every `pane_pid`/`session_created`, the socket inode, the md5s of step 4: unchanged.
+- `systemctl --user show -p ActiveState,SubState,NRestarts,MainPID claude-remote-crd.service`: `active`/`running`, 0,
+  `/proc/<MainPID>/exe` = `~/.claude-remote/crd/bin/crd-<ver>`; `crd.log` has `test=false` and no `CRITICAL`.
+- `pids.current` and `memory.current` of the unit's cgroup (`/sys/fs/cgroup/user.slice/user-<uid>.slice/user@<uid>.service/app.slice/claude-remote-crd.service/`,
+  or the path `/proc/<MainPID>/cgroup` names) well under `TasksMax=256` / `MemoryMax=256M`.
+- `events` and the `events-archive` keep growing (jarvis-d continuity); three drift ticks `Result=success`.
+- Before any reboot: `journalctl --user -b | grep -i 'ordering cycle'` empty.
+
+**If it goes wrong:**
+- `CRD_ROLLED_BACK <why>`: the previous binary runs again; nothing else to do now; read `crd.log`, keep the box as it is.
+- `CRD_FAILED <why>`: nothing was started (`needs-reload`: the manager holds a changed file; a reload is the owner's call,
+  never part of this runbook); `locked`: another device runs an install, read the result with `status`.
+- No marker (channel lost): run `status` once; it changes nothing and repeats `install.last`. `CRD_PENDING <kind>` there
+  means the cut-off run's transaction is still open: run the same install again, which finishes or reverts it first
+  (`CRD_RECOVERED …`) and then converges.
+- Off at once: `touch ~/.claude-remote/crd.off` (every connection `BYE E_OFF` within 1 s, apps on Stage A). Second lever,
+  owner by hand: `systemctl --user stop claude-remote-crd.service` (`KillMode=process`, tmux untouched).
+- Remove: the `remove` mode (stops every generation, removes the wants entry; unit file and binaries stay).

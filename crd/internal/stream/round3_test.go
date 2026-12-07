@@ -126,7 +126,7 @@ func TestRotatedStampThroughALinkIsNotCreated(t *testing.T) {
 	s, _ := newEv(env)
 	e := s.(*evProvider)
 	e.rotate(e.followers[0])
-	if n := countLines(p.Events); n != MarkerKeepLines {
+	if n := wcl(t, p.Events); n != MarkerKeepLines {
 		t.Fatalf("events not rotated: %d lines", n)
 	}
 	if _, err := os.Lstat(target); !os.IsNotExist(err) {
@@ -179,10 +179,12 @@ func TestEvLineMaxIs60KiB(t *testing.T) {
 	}
 }
 
-// N-5: countLines and tailOf read in blocks and give exactly what one read of the whole file gives (wc -l, tail -n).
+// N-5: the count and the kept tail read in blocks and give what one read of the whole file gives (wc -l up to
+// max+1, tail -n), and the window built while the tail is copied is lastLines of the tail (review S-1).
 func TestCountLinesAndTailOfMatchTheWholeFile(t *testing.T) {
 	root := testenv.NewRoot(t)
-	p := filepath.Join(root.Dir, "f")
+	env := evEnv(t, root)
+	p := filepath.Join(env.Paths.Cache, "f")
 	rng := rand.New(rand.NewSource(7))
 	shapes := [][]byte{nil, []byte("\n"), []byte("a"), []byte("a\n"), []byte("\n\n\n"), bytes.Repeat([]byte("x"), 3*countBlock),
 		append(bytes.Repeat([]byte("y"), countBlock-1), '\n'), append(bytes.Repeat([]byte("z"), countBlock), '\n')}
@@ -205,13 +207,35 @@ func TestCountLinesAndTailOfMatchTheWholeFile(t *testing.T) {
 		if err := os.WriteFile(p, data, 0o600); err != nil {
 			t.Fatal(err)
 		}
-		if got, want := countLines(p), bytes.Count(data, []byte{'\n'}); got != want {
+		want := bytes.Count(data, []byte{'\n'})
+		if got := countLines(env.Paths, p, 1<<30, nil); got != want {
 			t.Fatalf("shape %d: countLines %d, want %d", i, got, want)
 		}
+		if got := countLines(env.Paths, p, 3, nil); (want <= 3 && got != want) || (want > 3 && got <= 3) {
+			t.Fatalf("shape %d: countLines up to 3 gave %d of %d", i, got, want)
+		}
 		for _, n := range []int{1, 2, 3, MarkerKeepLines} {
-			got, err := tailOf(p, n)
-			if err != nil || !bytes.Equal(got, tailKeep(data, n)) {
-				t.Fatalf("shape %d n %d: tailOf %d bytes, tailKeep %d bytes (%v)", i, n, len(got), len(tailKeep(data, n)), err)
+			start, err := keptStart(bytes.NewReader(data), int64(len(data)), n, rotKeepMax)
+			if err != nil || !bytes.Equal(data[start:], tailKeep(data, n)) {
+				t.Fatalf("shape %d n %d: kept %d bytes, tailKeep %d bytes (%v)", i, n, int64(len(data))-start, len(tailKeep(data, n)), err)
+			}
+			wb := &windowBuilder{n: skipWindow}
+			for rest := data[start:]; len(rest) > 0; { // in uneven pieces, like io.Copy may hand them over
+				k := 1 + rng.Intn(3*countBlock)
+				if k > len(rest) {
+					k = len(rest)
+				}
+				_, _ = wb.Write(rest[:k])
+				rest = rest[k:]
+			}
+			win, off := lastLines(data[start:], skipWindow)
+			if wb.done != off || len(wb.lines) != len(win) {
+				t.Fatalf("shape %d n %d: window %d lines to %d, lastLines %d lines to %d", i, n, len(wb.lines), wb.done, len(win), off)
+			}
+			for j := range win {
+				if !bytes.Equal(wb.lines[j], win[j]) {
+					t.Fatalf("shape %d n %d: window line %d differs", i, n, j)
+				}
 			}
 		}
 	}
@@ -327,8 +351,9 @@ func TestSessNameIsNeverCut(t *testing.T) {
 	p256 := "claude-server-" + strings.Repeat("P", 256-len("claude-server-"))
 	setListing(t, dir, "ls", "NONCE:100:1:0:claude-server-base", "NONCE:100:1:0:"+p256, "NONCE:100:1:0:"+p256+"AAAAAAAAAA",
 		"NONCE:100:1:0:"+p256+"BBBBBBBBBB")
-	setListing(t, dir, "lp", "NONCE:1:1:%0:200:0:claude-server-base:sleep", "NONCE:1:1:%1:201:0:"+p256+":exact",
-		"NONCE:1:1:%2:202:0:"+p256+"AAAAAAAAAA:longer-A", "NONCE:1:1:%3:203:0:"+p256+"BBBBBBBBBB:longer-B")
+	setListing(t, dir, "lp", "NONCE:1:1:%0:200:0:claude-server-base", "NONCE:1:1:%1:201:0:"+p256,
+		"NONCE:1:1:%2:202:0:"+p256+"AAAAAAAAAA", "NONCE:1:1:%3:203:0:"+p256+"BBBBBBBBBB")
+	sp.cmdFn = fakeCmds(map[int64]string{200: "sleep", 201: "exact", 202: "longer-A", 203: "longer-B"})
 	c := newConn("c")
 	if _, err := sp.Sub(c, crp.Obj{"st": "sess"}); err != nil {
 		t.Fatal(err)
@@ -359,47 +384,49 @@ func TestSessNameIsNeverCut(t *testing.T) {
 	}
 }
 
-// N-8: a pane process that learns the nonce can print a whole record. A pane_id seen twice in one listing drops every
-// record with it, and a session with more than one active record takes none: the victim's row never becomes the
-// forged one, and a real change of the victim still arrives when the forgery only duplicates another pane's id.
-func TestSessForgedPaneRecordChangesNoOtherRow(t *testing.T) {
+// R-2 (B1b): the listing holds only tmux's own fields, so no pane can print a record; the rows are keyed by the pair
+// (session, pane_id). A pane listed under two sessions (a session group) gives each of them its row and their changes
+// arrive; a listing with two active records for one session (tmux prints one; a forgery of B1a's format printed two)
+// takes the first, so the session is never hidden or frozen by the second.
+func TestSessRowsAreKeyedBySessionAndPane(t *testing.T) {
 	root := testenv.NewRoot(t)
 	env := evEnv(t, root)
 	dir := fakeTmuxListing(t, root, env)
 	s, _ := newSess(env)
 	sp := s.(*sessProvider)
-	setListing(t, dir, "ls", "NONCE:100:1:0:claude-server-base", "NONCE:100:2:0:claude-server-victim", "NONCE:100:3:0:claude-server-zzz")
-	base := "NONCE:1:1:%0:200:0:claude-server-base:sleep"
-	victim := func(cmd string) string { return "NONCE:1:1:%1:300:0:claude-server-victim:" + cmd }
-	evil := "NONCE:1:1:%2:400:0:claude-server-zzz:evil"
-	row := func() Row {
+	cmds := map[int64]string{200: "sleep", 300: "sleep", 301: "vi", 400: "evil", 4242: "forged"}
+	sp.cmdFn = fakeCmds(cmds)
+	setListing(t, dir, "ls", "NONCE:100:1:0:claude-server-base", "NONCE:100:2:0:claude-server-grp", "NONCE:100:3:0:claude-server-victim",
+		"NONCE:100:4:0:claude-server-zzz")
+	row := func(n string) Row {
 		sp.mu.Lock()
 		defer sp.mu.Unlock()
-		return sp.table["claude-server-victim"]
+		return sp.table[n]
 	}
 	steps := []struct {
-		name string
-		lp   []string
-		cmd  string
-		pid  int64
+		name     string
+		lp       []string
+		pid, grp int64
+		cmd      string
 	}{
-		{"clean", []string{base, victim("sleep"), evil}, "sleep", 300},
-		{"forged with the attacker's own pane id", []string{base, victim("vi"), evil, "NONCE:1:1:%2:4242:1:claude-server-victim:forged"}, "vi", 300},
-		{"forged with the victim's pane id", []string{base, victim("top"), evil, "NONCE:1:1:%1:4242:1:claude-server-victim:forged"}, "vi", 300},
-		{"forged with a fresh pane id", []string{base, victim("top"), evil, "NONCE:1:1:%99:4242:1:claude-server-victim:forged"}, "vi", 300},
-		{"clean again", []string{base, victim("top"), evil}, "top", 300},
+		{"group shares the victim's pane", []string{"NONCE:1:1:%0:200:0:claude-server-base", "NONCE:1:1:%1:300:0:claude-server-grp",
+			"NONCE:1:1:%1:300:0:claude-server-victim", "NONCE:1:1:%2:400:0:claude-server-zzz"}, 300, 300, "sleep"},
+		{"the shared pane changes", []string{"NONCE:1:1:%0:200:0:claude-server-base", "NONCE:1:1:%1:301:0:claude-server-grp",
+			"NONCE:1:1:%1:301:0:claude-server-victim", "NONCE:1:1:%2:400:0:claude-server-zzz"}, 301, 301, "vi"},
+		{"a second active record after the first", []string{"NONCE:1:1:%0:200:0:claude-server-base", "NONCE:1:1:%1:300:0:claude-server-grp",
+			"NONCE:1:1:%1:300:0:claude-server-victim", "NONCE:1:1:%2:4242:1:claude-server-victim", "NONCE:1:1:%2:400:0:claude-server-zzz"}, 300, 300, "sleep"},
 	}
 	for _, st := range steps {
 		setListing(t, dir, "lp", st.lp...)
 		sp.poll()
-		if r := row(); r.Cmd != st.cmd || r.PanePid != st.pid || r.Dead {
+		if r := row("claude-server-victim"); r.PanePid != st.pid || r.Cmd != st.cmd || r.Dead {
 			t.Fatalf("%s: victim row %+v", st.name, r)
 		}
-		sp.mu.Lock()
-		z, ok := sp.table["claude-server-zzz"]
-		sp.mu.Unlock()
-		if !ok || z.Cmd != "evil" || z.PanePid != 400 {
-			t.Fatalf("%s: attacker row %+v %v", st.name, z, ok)
+		if r := row("claude-server-grp"); r.PanePid != st.grp || r.Cmd != st.cmd {
+			t.Fatalf("%s: group row %+v", st.name, r)
+		}
+		if r := row("claude-server-zzz"); r.PanePid != 400 || r.Cmd != "evil" {
+			t.Fatalf("%s: attacker row %+v", st.name, r)
 		}
 	}
 }

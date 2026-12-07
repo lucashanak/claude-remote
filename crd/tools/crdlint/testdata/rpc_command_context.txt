@@ -1,0 +1,11 @@
+// path: internal/rpc/exec.go
+// want: exec-import
+// CommandContext even inside the allowed starter: os/exec may not be imported in package rpc at all.
+package rpc
+
+import (
+	"context"
+	"os/exec"
+)
+
+func start(argv []string) error { return exec.CommandContext(context.Background(), argv[0]).Start() }

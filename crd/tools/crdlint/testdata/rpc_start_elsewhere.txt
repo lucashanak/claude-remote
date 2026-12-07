@@ -1,0 +1,10 @@
+// path: internal/rpc/exec.go
+// want: exec signal
+package rpc
+
+import (
+	"os"
+	"syscall"
+)
+
+func run(argv []string) { _, _ = os.StartProcess(argv[0], argv, nil); _ = syscall.Kill(1, 0) }

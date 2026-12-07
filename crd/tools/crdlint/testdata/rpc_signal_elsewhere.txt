@@ -1,0 +1,12 @@
+// path: internal/rpc/signal.go
+// want: signal signal
+package rpc
+
+import (
+	"os"
+	"syscall"
+)
+
+func endGroup(pid int) { _ = syscall.Kill(-pid, syscall.SIGKILL) }
+
+func endProc(p *os.Process) { _ = p.Kill() }

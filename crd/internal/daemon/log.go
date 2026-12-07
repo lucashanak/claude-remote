@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"fmt"
 	"os"
+	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -28,6 +30,65 @@ type Logger struct {
 	// (review N-1); the log then goes on into the open file.
 	under       func(string) bool
 	afterRename func() // test seam: between the rename of a cut and the reopen
+	// beneath is set by OpenLogBeneath in test mode (R-4): the cut reads, creates, renames and reopens through an
+	// os.Root on the test root, so no link swapped in on the way leads it out.
+	beneath *Paths
+}
+
+// OpenLogBeneath opens p.Log through OpenBeneath (R-4): in test mode never through a link out of the root.
+func OpenLogBeneath(p Paths) (*Logger, error) {
+	f, err := OpenBeneath(p, p.Log, os.O_WRONLY|os.O_APPEND|os.O_CREATE, 0o600)
+	if err != nil {
+		return nil, err
+	}
+	st, _ := f.Stat()
+	l := &Logger{path: p.Log, f: f, size: st.Size()}
+	if p.Test {
+		l.beneath = &p
+	}
+	return l, nil
+}
+
+// cutBeneath is cut inside an os.Root on the test root (R-4).
+func (l *Logger) cutBeneath() {
+	p := *l.beneath
+	rel, err := filepath.Rel(p.Root, l.path)
+	if err != nil {
+		return
+	}
+	root, err := os.OpenRoot(p.Root)
+	if err != nil {
+		return
+	}
+	defer root.Close()
+	b, err := root.ReadFile(rel)
+	if err != nil {
+		return
+	}
+	kept := CutLog(b, LogKeep)
+	tmp := rel + ".cut"
+	_ = root.Remove(tmp)
+	tf, err := root.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_EXCL|syscall.O_NOFOLLOW, 0o600)
+	if err != nil {
+		return
+	}
+	_, werr := tf.Write(kept)
+	if cerr := tf.Close(); werr != nil || cerr != nil {
+		_ = root.Remove(tmp)
+		return
+	}
+	if err := root.Rename(tmp, rel); err != nil {
+		_ = root.Remove(tmp)
+		return
+	}
+	if l.afterRename != nil {
+		l.afterRename()
+	}
+	if f, err := OpenBeneath(p, l.path, os.O_WRONLY|os.O_APPEND, 0o600); err == nil {
+		l.f.Close()
+		l.f = f
+		l.size = int64(len(kept))
+	}
 }
 
 // OpenLog opens (creating 0600) the log at path.
@@ -80,9 +141,22 @@ func (l *Logger) Line(s string) {
 	}
 }
 
+// maxLogValue caps one logged value (A11): a client-chosen tag or rule cannot make a line of megabytes.
+const maxLogValue = 256
+
+// logValue quotes a value that is empty or holds a blank, '=', '"', a byte below 0x20 or 0x7f (A11: a control byte
+// from a client cannot forge a line or a field), after cutting it to maxLogValue bytes.
 func logValue(s string) string {
-	if s == "" || strings.ContainsAny(s, " =\"\n\t") {
-		return fmt.Sprintf("%q", s)
+	if len(s) > maxLogValue {
+		s = TruncUTF8(s, maxLogValue) + "…"
+	}
+	need := s == ""
+	for i := 0; i < len(s) && !need; i++ {
+		c := s[i]
+		need = c <= ' ' || c == '=' || c == '"' || c == 0x7f
+	}
+	if need {
+		return strconv.Quote(s)
 	}
 	return s
 }
@@ -98,6 +172,10 @@ func (l *Logger) allowed(ps ...string) bool {
 
 // cut keeps the last LogKeep bytes starting after a newline, via temp + rename.
 func (l *Logger) cut() {
+	if l.beneath != nil {
+		l.cutBeneath()
+		return
+	}
 	tmp := l.path + ".cut"
 	if !l.allowed(l.path, tmp) {
 		return

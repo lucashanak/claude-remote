@@ -1,0 +1,215 @@
+#!/bin/bash
+# Test double of `systemctl --user` for the crd installer tests (crd/internal/installtest). A small model of the
+# user manager lives in $SHIM_STATE/u/<unit>/:
+# - a unit is loaded from $HOME/.config/systemd/user on first use and keeps that content (a later change of the
+#   file = NeedDaemonReload=yes, and a start still runs the loaded content);
+# - a start spawns the ExecStart command for real in its own session, so /proc/<MainPID>/exe is the binary;
+# - a dead main process of an active unit is restarted on the next query (Restart=always, NRestarts+1); the tenth
+#   start within 300 s makes the unit failed (Result=exit-code, as systemd 252 reports it);
+# - a --no-block job runs on the first query at least 0.3 s later (the old main process is still seen before);
+# - reset-failed clears the failed state, the start counter and NRestarts ($SHIM_STATE/reset-fails-once: the next
+#   one fails and changes nothing, like a manager that timed out).
+# Every call is recorded; anything the installer must never do is written to $SHIM_STATE/violations.
+S=${SHIM_STATE:?}
+. "${SHIM_LIB:?}"
+printf '%s\n' "$*" >>"$S/calls"
+trace systemctl "$*"
+viol() {
+	printf 'systemctl: %s\n' "$*" >>"$S/violations"
+	exit 99
+}
+[ "${1-}" = --user ] || viol "without --user: $*"
+shift
+verb=${1-}
+shift
+case "$verb" in show | start | stop | restart | reset-failed | is-active) ;; *) viol "verb $verb" ;; esac
+[ -e /proc/$$/fd/9 ] && viol "fd 9 (the install lock) reached systemctl"
+printf '%s\n' "${XDG_RUNTIME_DIR-}" >"$S/xdg"
+[ -f "$S/warn" ] && echo "Warning: test double asked to write to stderr" >&2
+props=() noblock=0 unit=
+while [ $# -gt 0 ]; do
+	case "$1" in
+	-p)
+		props+=("$2")
+		shift 2
+		;;
+	--no-block)
+		noblock=1
+		shift
+		;;
+	--) shift ;;
+	-*) viol "option $1" ;;
+	*)
+		[ -z "$unit" ] || viol "second unit $1"
+		unit=$1
+		shift
+		;;
+	esac
+done
+[ -n "$unit" ] || viol "no unit"
+case "$unit" in */* | .*) viol "unit name $unit" ;; esac
+U=$S/u/$unit
+UF=$HOME/.config/systemd/user/$unit
+
+get() { cat "$U/$1" 2>/dev/null || echo "$2"; }
+put() { printf '%s\n' "$2" >"$U/$1"; }
+now() { date +%s.%N; }
+alive() {
+	local p=$1 st
+	[ "$p" -gt 0 ] 2>/dev/null || return 1
+	st=$(cat "/proc/$p/stat" 2>/dev/null) || return 1
+	st=${st##*) }
+	[ "${st:0:1}" != Z ]
+}
+ours() { tr '\0' '\n' <"/proc/$1/environ" 2>/dev/null | grep -qx "CRD_TEST_TAG=${CRD_TEST_TAG:?}"; }
+load() {
+	[ -f "$U/unit" ] && return 0
+	[ -f "$UF" ] || return 1
+	mkdir -p "$U" && cp "$UF" "$U/unit"
+}
+needreload() { [ -f "$U/unit" ] && ! cmp -s "$U/unit" "$UF"; }
+terminate() {
+	local p i
+	p=$(get pid 0)
+	if alive "$p" && ours "$p"; then
+		kill -TERM "$p"
+		for i in $(seq 60); do
+			alive "$p" || break
+			sleep 0.05
+		done
+		alive "$p" && kill -KILL "$p"
+		for i in $(seq 60); do
+			alive "$p" || break
+			sleep 0.05
+		done
+	fi
+	put pid 0
+}
+limit_ok() {
+	local t
+	t=$(date +%s)
+	touch "$U/starts"
+	awk -v t="$t" '$1 > t-300' "$U/starts" >"$U/starts.n"
+	cat "$U/starts.n" >"$U/starts"
+	[ "$(wc -l <"$U/starts")" -lt 10 ] || return 1
+	echo "$t" >>"$U/starts"
+}
+spawn() {
+	local cmd argv
+	cmd=$(sed -n 's/^ExecStart=//p' "$U/unit" | head -n1)
+	cmd=${cmd//%h/$HOME}
+	read -r -a argv <<<"$cmd"
+	(exec setsid "${argv[@]}" </dev/null >/dev/null 2>&1 9>&-) &
+	put pid $!
+	echo $! >>"$S/spawned"
+	put active active
+}
+fail_unit() {
+	put active failed
+	put result exit-code
+	put pid 0
+}
+do_start() {
+	[ "$(get active inactive)" = active ] && return 0
+	limit_ok || {
+		fail_unit
+		echo "Job for $unit failed: start request repeated too quickly." >&2
+		return 1
+	}
+	put result success
+	spawn
+}
+do_restart() {
+	terminate
+	put active inactive
+	do_start
+}
+tick() {
+	local jt jverb
+	if [ -f "$U/job" ]; then
+		read -r jt jverb <"$U/job"
+		if awk -v n="$(now)" -v j="$jt" 'BEGIN { exit !(n - j >= 0.3) }'; then
+			rm -f "$U/job"
+			if [ "$jverb" = restart ]; then do_restart; else do_start; fi
+		fi
+	fi
+	if [ "$(get active inactive)" = active ] && ! alive "$(get pid 0)"; then
+		if limit_ok; then
+			put nrestarts $(($(get nrestarts 0) + 1))
+			spawn
+		else
+			fail_unit
+		fi
+	fi
+}
+
+mkdir -p "$S/u"
+case "$verb" in
+show)
+	load && tick
+	out=()
+	for p in "${props[@]}"; do
+		case "$p" in
+		LoadState) if load; then v=loaded; else v=not-found; fi ;;
+		NeedDaemonReload) if needreload; then v=yes; else v=no; fi ;;
+		ActiveState) v=$(get active inactive) ;;
+		SubState)
+			case "$(get active inactive)" in
+			active) v=running ;;
+			failed) v=failed ;;
+			*) v=dead ;;
+			esac
+			;;
+		MainPID)
+			v=0
+			[ "$(get active inactive)" = active ] && v=$(get pid 0)
+			;;
+		NRestarts) v=$(get nrestarts 0) ;;
+		Result) v=$(get result success) ;;
+		*) viol "property $p" ;;
+		esac
+		out+=("$p=$v")
+	done
+	# systemd prints properties in its own order: the installer must read them by key
+	printf '%s\n' "${out[@]}" | sort -r
+	;;
+start | restart)
+	load || {
+		echo "Failed to $verb $unit: Unit $unit not found." >&2
+		exit 5
+	}
+	needreload && echo "Warning: the unit file of $unit changed on disk (test double)." >&2
+	tick
+	if [ "$noblock" = 1 ]; then
+		echo "$(now) $verb" >"$U/job"
+		exit 0
+	fi
+	if [ "$verb" = restart ]; then do_restart; else do_start; fi
+	;;
+stop)
+	load || exit 5
+	rm -f "$U/job"
+	terminate
+	[ "$(get active inactive)" = failed ] || put active inactive
+	;;
+reset-failed)
+	if [ -f "$S/reset-fails-once" ]; then
+		rm -f "${S:?}/reset-fails-once"
+		echo "Failed to reset failed state of unit $unit: Connection timed out (test double)" >&2
+		exit 1
+	fi
+	[ -f "$U/unit" ] || {
+		echo "Failed to reset failed state of unit $unit: Unit $unit not loaded." >&2
+		exit 1
+	}
+	tick
+	[ "$(get active inactive)" = failed ] && put active inactive
+	: >"$U/starts"
+	put nrestarts 0
+	;;
+is-active)
+	load && tick
+	get active inactive
+	[ "$(get active inactive)" = active ]
+	;;
+esac

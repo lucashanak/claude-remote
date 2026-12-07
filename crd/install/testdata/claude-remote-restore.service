@@ -1,0 +1,12 @@
+[Unit]
+Description=Claude Remote — restore tmux+claude sessions on boot
+After=default.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+Environment=PATH=%h/.local/bin:%h/.npm-global/bin:/usr/local/bin:/usr/bin:/bin
+ExecStart=/usr/bin/env bash %h/.claude-remote/restore.sh
+
+[Install]
+WantedBy=default.target

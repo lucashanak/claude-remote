@@ -203,3 +203,34 @@ jobs:
           file crd-linux-amd64 | grep -q 'statically linked'
           if ldd crd-linux-amd64; then echo "crd is not static"; exit 1; fi
           ./crd-linux-amd64 version
+
+      # crd/install (docs/crd.md "Installer"): the script's go tests run in the go test steps above; these keep the
+      # checks that need no Go and the gates that must fail loudly on GHA's own systemd.
+      - name: Installer script (forbidden words, no sandboxing in the unit, the unit template inside it is the file)
+        run: |
+          bash -n install/crd-install.sh
+          sed -n "/^CRD_BODY=\$(cat <<'CRD_BASH'\$/,/^CRD_BASH\$/p" install/crd-install.sh | sed '1d;$d' > "$RUNNER_TEMP/body.sh"
+          test -s "$RUNNER_TEMP/body.sh" && bash -n "$RUNNER_TEMP/body.sh"
+          if grep -nwF -f install/forbidden-words.txt install/crd-install.sh; then echo "forbidden word in crd-install.sh"; exit 1; fi
+          if grep -nE 'PrivateTmp|ProtectHome|ProtectSystem|InaccessiblePaths|TemporaryFileSystem|PrivateUsers|ReadOnlyPaths' install/claude-remote-crd.service install/crd-install.sh; then echo "sandboxing in the crd unit (it must see /tmp, HOME and the tmux sockets)"; exit 1; fi
+          sed -n "/<<'CRD_UNIT'/,/^CRD_UNIT\$/p" install/crd-install.sh | sed '1d;$d' | cmp - install/claude-remote-crd.service
+
+      - name: Unit template gate (systemd-analyze verify) and its self-test
+        run: |
+          bash install/verify-unit.sh install/claude-remote-crd.service
+          sed 's/^\[Service\]$/[Service]\nStartLimitIntervalSec=300/' install/claude-remote-crd.service > "$RUNNER_TEMP/m1.service"
+          sed 's/^After=default.target /After=/' install/claude-remote-crd.service > "$RUNNER_TEMP/m2.service"
+          for m in m1 m2; do
+            if cmp -s install/claude-remote-crd.service "$RUNNER_TEMP/$m.service"; then echo "self-test mutant $m did not apply"; exit 1; fi
+            if bash install/verify-unit.sh "$RUNNER_TEMP/$m.service"; then echo "the gate passed mutant $m"; exit 1; fi
+          done
+
+      - name: Release build is reproducible (crd/build.sh from the checkout and from git archive, crd/ only)
+        run: |
+          bash build.sh "$RUNNER_TEMP/a"
+          mkdir "$RUNNER_TEMP/arch"
+          git -C .. archive HEAD crd | tar -x -C "$RUNNER_TEMP/arch"
+          bash "$RUNNER_TEMP/arch/crd/build.sh" "$RUNNER_TEMP/b"
+          cmp "$RUNNER_TEMP/a/crd-linux-amd64" "$RUNNER_TEMP/b/crd-linux-amd64"
+          v=$("$RUNNER_TEMP/a/crd-linux-amd64" version); echo "$v"
+          if [ -f VERSION ]; then test "$v" = "crd $(cat VERSION)"; else echo "$v" | grep -Eq '^crd [0-9]+\.[0-9]+\.[0-9]+'; fi

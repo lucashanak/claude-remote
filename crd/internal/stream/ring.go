@@ -106,8 +106,16 @@ func (r *Ring) Trim() {
 		r.bytes -= it.size
 		cut++
 	}
+	r.drop(cut)
+}
+
+// drop removes the first cut items without copying the rest (review advB F3: a copy of the whole ring per Append
+// made a burst quadratic): the slice start moves on in its array, the dropped entries are cleared so their lines can
+// be collected, and the next growth of the array copies only the live items (the compaction).
+func (r *Ring) drop(cut int) {
 	if cut > 0 {
-		r.items = append([]Item(nil), r.items[cut:]...)
+		clear(r.items[:cut])
+		r.items = r.items[cut:]
 	}
 }
 
@@ -118,7 +126,7 @@ func (r *Ring) TrimBefore(seq int64) {
 		r.bytes -= r.items[cut].size
 		cut++
 	}
-	r.items = append([]Item(nil), r.items[cut:]...)
+	r.drop(cut)
 }
 
 // Clear empties the ring and bumps the counter once (sess after a tmux server change): every old position is then

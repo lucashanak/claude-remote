@@ -548,10 +548,14 @@ func sweep() []string {
 		}
 		cmdline, _ := os.ReadFile(fmt.Sprintf("/proc/%d/cmdline", pid))
 		found = append(found, fmt.Sprintf("%d %s", pid, strings.ReplaceAll(string(cmdline), "\x00", " ")))
+		swept[pid] = true
 		_ = syscall.Kill(pid, syscall.SIGKILL)
 	}
 	return found
 }
+
+// swept are the pids the sweep killed: the canary, which runs after it, still knows them as this run's (K10).
+var swept = map[int]bool{}
 
 // Orphans lists live processes with this run's tag except the ones in keep (for tests that check "no crd child").
 func Orphans(keep ...int) []int {

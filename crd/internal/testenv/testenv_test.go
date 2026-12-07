@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestMain(m *testing.M) { Main(m, Options{}) }
@@ -203,4 +204,162 @@ func TestFakeTmuxListing(t *testing.T) {
 	if err != nil || string(v) != "tmux 3.5a\n" {
 		t.Fatalf("-V %q %v", v, err)
 	}
+}
+
+// dodatek 2 KH-6: the canary asks "did the test write?", not "does crd exist?": an installed live crd (its log,
+// run/ and state/) passes; a new file, a changed file (also mtime only), crd.off or a rotation temp of ours fails.
+func TestCanaryLiveFilesTestWroteNothing(t *testing.T) {
+	r := NewRoot(t)
+	home := r.Home
+	cr := filepath.Join(home, ".claude-remote")
+	crd := filepath.Join(cr, "crd")
+	write := func(rel, s string) {
+		t.Helper()
+		p := filepath.Join(crd, rel)
+		if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(s), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	check := func(name string, b liveFiles, want string) {
+		t.Helper()
+		d := compareLive(b, takeLive(home), tag)
+		got := strings.Join(d, "\n")
+		if want == "" && len(d) != 0 || want != "" && !strings.Contains(got, want) {
+			t.Fatalf("%s: diffs %q, want %q", name, got, want)
+		}
+	}
+	// no live crd: the directory appearing at all is a test that wrote there, even only its log
+	b := takeLive(home)
+	write("crd.log", "x\n")
+	check("crd appeared", b, "new file under ~/.claude-remote/crd during the run: crd.log")
+	// an installed crd: it may append its log, cut it, and rewrite run/ and state/
+	write("bin/crd", "binary")
+	write("run/crd.sock", "")
+	write("state/children", "crd-children 1\n")
+	b = takeLive(home)
+	write("crd.log", "x\ny\n")
+	write("crd.log.cut", "x\n")
+	write("state/children", "crd-children 1\nboot b\n")
+	write("state/new", "")
+	check("live crd at work", b, "")
+	// a file of the install changed with the same size: mtime alone is enough
+	b = takeLive(home)
+	old := time.Now().Add(-time.Hour)
+	if err := os.Chtimes(filepath.Join(crd, "bin", "crd"), old, old); err != nil {
+		t.Fatal(err)
+	}
+	check("mtime only", b, "bin/crd changed during the run")
+	b = takeLive(home)
+	write("bin/crd.new", "")
+	check("new file", b, "new file under ~/.claude-remote/crd during the run: bin/crd.new")
+	b = takeLive(home)
+	if err := os.WriteFile(filepath.Join(cr, "crd.off"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	check("crd.off", b, "crd.off changed")
+	// rotation temps: a live process's that is not of this run is tolerated; ours or a dead pid's is not
+	b = takeLive(home)
+	foreign := filepath.Join(cr, "events.rot.crd."+strconv.Itoa(os.Getppid()))
+	if err := os.WriteFile(foreign, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	check("foreign rotation in flight", b, "")
+	child := Command(t, nil, "sleep", "30") // a process of this run (its environ carries CRD_TEST_TAG)
+	if err := child.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { Signal(t, child.Process.Pid, 9); _ = child.Wait() }()
+	own := filepath.Join(cr, "events.rot.crd."+strconv.Itoa(child.Process.Pid))
+	if err := os.WriteFile(own, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	check("our rotation temp", b, own)
+	cmd := Command(t, nil, "true")
+	if err := cmd.Run(); err != nil {
+		t.Fatal(err)
+	}
+	b = takeLive(home)
+	dead := filepath.Join(cr, "events.rot.crd."+strconv.Itoa(cmd.Process.Pid))
+	if err := os.WriteFile(dead, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	check("dead pid's rotation temp", b, dead)
+}
+
+// Review 1 K10 (dodatek 4 bod 20): with an installed crd its log and state/children may change, but what they gain
+// is read: a line of a test-mode daemon, with this run's tag or with the pid of a process of this run, and a record
+// of such a process, fail; the live daemon's own lines (stats, rpc, a foreign pid) do not.
+func TestCanaryReadsWhatTheLiveDaemonWrote(t *testing.T) {
+	r := NewRoot(t)
+	home := r.Home
+	crd := filepath.Join(home, ".claude-remote", "crd")
+	appendTo := func(rel, s string) {
+		t.Helper()
+		p := filepath.Join(crd, rel)
+		if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		f, err := os.OpenFile(p, os.O_WRONLY|os.O_CREATE|os.O_APPEND, 0o600)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, werr := f.WriteString(s)
+		if cerr := f.Close(); werr != nil || cerr != nil {
+			t.Fatal(werr, cerr)
+		}
+	}
+	check := func(name string, b liveFiles, want string) {
+		t.Helper()
+		got := strings.Join(compareLive(b, takeLive(home), tag), "\n")
+		if want == "" && got != "" || want != "" && !strings.Contains(got, want) {
+			t.Fatalf("%s: diffs %q, want %q", name, got, want)
+		}
+	}
+	appendTo("bin/crd", "binary")
+	appendTo("crd.log", "ts=1 ev=start ep=a feats=ev test=false pid=1\n")
+	appendTo("state/children", "crd-children 1\nboot b\n")
+	child := Command(t, nil, "sleep", "30") // a process of this run
+	if err := child.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { Signal(t, child.Process.Pid, 9); _ = child.Wait() }()
+	ours, foreign := strconv.Itoa(child.Process.Pid), strconv.Itoa(os.Getppid())
+	b := takeLive(home)
+	appendTo("crd.log", "ts=2 ev=crd stats conns=1 devs=1 rss_kb=1 up_s=9\nts=3 ev=rpc conn=c-1 id=1 tag=health rc=0\n"+
+		"ts=4 ev=CRITICAL signal-refused=no-marker pid="+foreign+" sig=15\n")
+	appendTo("state/children", foreign+" "+foreign+" 1 0123456789abcdef\n")
+	check("the live daemon at work", b, "")
+	for _, x := range []struct{ name, line string }{
+		{"test-mode daemon", "ts=5 ev=start ep=b feats=ev test=true pid=77\n"},
+		{"pid of this run", "ts=5 ev=second-instance lock=/x test=false pid=" + ours + "\n"},
+		{"tag of this run", "ts=5 ev=x note=" + tag + "\n"},
+	} {
+		b = takeLive(home)
+		appendTo("crd.log", x.line)
+		check(x.name, b, "live crd.log got a line of this run")
+	}
+	b = takeLive(home)
+	appendTo("state/children", ours+" "+ours+" 1 0123456789abcdef\n")
+	check("record of this run", b, "live state/children got a record of this run: "+ours)
+	// the log cut during the run: the old log's tail lives on in crd.log.cut
+	b = takeLive(home)
+	if err := os.Rename(filepath.Join(crd, "crd.log"), filepath.Join(crd, "crd.log.cut")); err != nil {
+		t.Fatal(err)
+	}
+	appendTo("crd.log.cut", "ts=6 ev=start ep=c feats=ev test=true pid=78\n")
+	appendTo("crd.log", "ts=7 ev=crd stats conns=0 devs=0 rss_kb=1 up_s=1\n")
+	check("cut log", b, "test=true pid=78")
+	// a process the sweep killed is still this run's
+	cmd := Command(t, nil, "true")
+	if err := cmd.Run(); err != nil {
+		t.Fatal(err)
+	}
+	swept[cmd.Process.Pid] = true
+	defer delete(swept, cmd.Process.Pid)
+	b = takeLive(home)
+	appendTo("crd.log", "ts=8 ev=reap-gone pid="+strconv.Itoa(cmd.Process.Pid)+" sig=15\n")
+	check("swept pid", b, "live crd.log got a line of this run")
 }

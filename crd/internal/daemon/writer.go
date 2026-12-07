@@ -23,12 +23,12 @@ const (
 	MaxQueueBytes  = 32 << 20
 	MaxQueueFrames = 16384
 	WriteTimeout   = 10 * time.Second
-	// MaxHostQueueBytes bounds the sum of all writer queues of the host (review N-2): over it the connection with the
-	// largest queue is closed without BYE (log conn-overflow scope=host), so many connections that do not read never
-	// hold more than this together.
-	MaxHostQueueBytes = 128 << 20
+	// MaxHostQueueBytes bounds the sum of all writer queues of the host (review N-2): over it the connection whose
+	// queue stood still the longest is closed without BYE (log conn-overflow scope=host, R-5), so many connections
+	// that do not read never hold more than this together. 64 MiB, not 128: the memory inequality of memory.go (R-6).
+	MaxHostQueueBytes = 64 << 20
 	// MaxConnsHost bounds the connections of the host, registered or still in their handshake (review N-2); one more
-	// is answered BusyBye (E_SHUTDOWN with retryMs, never a strike; review R-3) and closed.
+	// is answered BusyBye (E_BUSY with retryMs, never a strike; review R-3, S-5) and closed.
 	MaxConnsHost = 64
 )
 
@@ -72,7 +72,24 @@ type writer struct {
 	sent     func(t crp.Type) // test seam: order of written types
 	failed   func(err error)  // a socket write failed (the connection logs the cause, review N-6)
 	host     *atomic.Int64    // the host's sum of queued bytes (nil: a writer of its own in tests)
+	since    time.Time        // last write progress, or when the queue became non-empty with no write in flight (R-5)
+	writing  bool             // a frame taken off the queue is being written
 }
+
+// stalled is how long the queue has waited without write progress (0 when empty). A frame queued while an earlier
+// write still hangs does not reset it (review 1 K4): the age is that of the hanging write.
+func (w *writer) stalled(now time.Time) time.Duration {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.qFrames == 0 {
+		return 0
+	}
+	return now.Sub(w.since)
+}
+
+// writeChunk is the unit of the write deadline (N-6): every 64 KiB written renews it, so a client that reads at
+// least 64 KiB per WriteTimeout is never cut, one that stops reading for WriteTimeout is.
+const writeChunk = 64 << 10
 
 // addHost moves the host's sum of queued bytes by n.
 func (w *writer) addHost(n int) {
@@ -135,6 +152,9 @@ func (w *writer) send(f crp.Frame) error {
 		}
 		return errOverflow
 	}
+	if w.qFrames == 0 && !w.writing {
+		w.since = time.Now()
+	}
 	w.q[prio(f.Type)] = append(w.q[prio(f.Type)], b)
 	w.qBytes += len(b)
 	w.qFrames++
@@ -187,11 +207,20 @@ func (w *writer) queued() int {
 }
 
 func (w *writer) write(b []byte) error {
-	if w.deadline != nil {
-		_ = w.deadline(time.Now().Add(w.timeout))
+	for len(b) > 0 {
+		n := min(len(b), writeChunk)
+		if w.deadline != nil {
+			_ = w.deadline(time.Now().Add(w.timeout))
+		}
+		if _, err := w.w.Write(b[:n]); err != nil {
+			return err
+		}
+		b = b[n:]
+		w.mu.Lock()
+		w.since = time.Now()
+		w.mu.Unlock()
 	}
-	_, err := w.w.Write(b)
-	return err
+	return nil
 }
 
 func (w *writer) run() {
@@ -222,11 +251,16 @@ func (w *writer) run() {
 		w.qBytes -= len(b)
 		w.qFrames--
 		w.addHost(-len(b))
+		w.writing = true
 		w.mu.Unlock()
 		if w.sent != nil {
 			w.sent(crp.Type(b[4]))
 		}
-		if err := w.write(b); err != nil {
+		err := w.write(b)
+		w.mu.Lock()
+		w.writing = false
+		w.mu.Unlock()
+		if err != nil {
 			if w.failed != nil {
 				w.failed(err)
 			}

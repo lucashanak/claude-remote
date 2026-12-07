@@ -1,0 +1,22 @@
+[Unit]
+Description=claude-remote relay daemon (crd)
+After=default.target claude-remote-restore.service
+StartLimitIntervalSec=300
+StartLimitBurst=10
+[Service]
+Type=notify
+ExecStart=%h/.claude-remote/crd/bin/crd serve
+EnvironmentFile=-%h/.claude-remote/crd/crd.env
+Restart=always
+RestartSec=2
+WatchdogSec=30
+KillMode=process
+TimeoutStopSec=15
+OOMPolicy=continue
+Nice=5
+MemoryMax=256M
+TasksMax=256
+Environment=PATH=%h/.local/bin:%h/.npm-global/bin:/usr/local/bin:/usr/bin:/bin
+UnsetEnvironment=TMUX TMUX_PANE
+[Install]
+WantedBy=default.target

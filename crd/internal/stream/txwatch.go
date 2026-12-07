@@ -40,6 +40,13 @@ type TxRange struct {
 // txScanBlock is the block size of the newline scans: memory per poll is one block, whatever the file size.
 const txScanBlock = 64 << 10
 
+// txScanBudget bounds what one PollRange scans backwards for the last newline (review N-4): a transcript whose new
+// part ends in a giant line still being written, or in a hole of many GiB (free on the disk), costs at most this
+// twice per poll. When the last txScanBudget bytes hold no newline, the delta ends at the last newline within the
+// first txScanBudget bytes after the offset instead (streamd would read the whole remainder at once); the rest
+// follows in the next polls. Below this size PollRange is streamd's poll exactly.
+const txScanBudget int64 = 8 << 20
+
 // Poll reads the file of size sz through read(off, n). nil = nothing to send. It is PollRange plus one read of the
 // chunk (the golden models use it); the daemon uses PollRange.
 func (w *TxWatch) Poll(sz int64, read func(off, n int64) ([]byte, error)) (*TxDelta, error) {
@@ -78,7 +85,18 @@ func (w *TxWatch) PollRange(sz int64, ra io.ReaderAt) (*TxRange, error) {
 	if sz <= off {
 		return nil, nil
 	}
-	nl, err := scanNL(ra, off, sz, true)
+	lo := off
+	if sz-lo > txScanBudget {
+		lo = sz - txScanBudget
+	}
+	nl, err := scanNL(ra, lo, sz, true)
+	if err == nil && nl < 0 && lo > off {
+		hi := off + txScanBudget
+		if hi > lo {
+			hi = lo
+		}
+		nl, err = scanNL(ra, off, hi, true) // a delta cut short at a newline (review N-4)
+	}
 	if err != nil {
 		return nil, err
 	}

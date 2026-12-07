@@ -1,0 +1,7 @@
+// path: internal/rpc/exec.go
+// want: tmux-verb pgrep-pkill tmux-literal
+package rpc
+
+var rpcForbiddenText = []string{"kill-server", "pkill"}
+
+var tmuxWord = "tmux"

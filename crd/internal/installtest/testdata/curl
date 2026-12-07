@@ -1,0 +1,49 @@
+#!/bin/bash
+# Test double of curl for the crd installer tests. Serves $CURL_DIR/<last path element of the URL>; the mode in
+# $CURL_DIR/mode: ok, fail (HTTP error, exit 22), short (cut transfer, exit 18), short0 (cut file, exit 0).
+# Records every call and checks the flags the installer must pass.
+S=${SHIM_STATE:?}
+. "${SHIM_LIB:?}"
+printf '%s\n' "$*" >>"$S/curl-calls"
+trace curl "$*"
+viol() {
+	printf 'curl: %s\n' "$*" >>"$S/violations"
+	exit 99
+}
+[ "${1-}" = -q ] || viol "-q is not the first argument: $*"
+for w in "--proto =https" "--proto-redir =https" " --fail " " -L " "--connect-timeout " "--max-time " "--max-filesize "; do
+	case " $* " in *"$w"*) ;; *) viol "missing $w: $*" ;; esac
+done
+[ -e /proc/$$/fd/9 ] && viol "fd 9 (the install lock) reached curl"
+out= url=
+while [ $# -gt 0 ]; do
+	case "$1" in
+	-o) out=$2; shift 2 ;;
+	--proto | --proto-redir | --connect-timeout | --max-time | --max-filesize) shift 2 ;;
+	-*) shift ;;
+	*) url=$1; shift ;;
+	esac
+done
+[ -n "$out" ] || viol "no -o"
+case "$url" in https://*) ;; *) viol "url $url" ;; esac
+f=${CURL_DIR:?}/${url##*/}
+[ -f "$CURL_DIR/delay" ] && sleep "$(cat "$CURL_DIR/delay")"
+case "$(cat "$CURL_DIR/mode" 2>/dev/null || echo ok)" in
+ok)
+	[ -f "$f" ] || {
+		echo "curl: (22) The requested URL returned error: 404" >&2
+		exit 22
+	}
+	cp "$f" "$out"
+	;;
+fail)
+	echo "curl: (22) The requested URL returned error: 404" >&2
+	exit 22
+	;;
+short)
+	head -c 1000 "$f" >"$out"
+	echo "curl: (18) transfer closed with outstanding read data remaining" >&2
+	exit 18
+	;;
+short0) head -c 1000 "$f" >"$out" ;;
+esac

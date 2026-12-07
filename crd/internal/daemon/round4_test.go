@@ -65,16 +65,40 @@ func TestSetOffNeverWaitsLongerThanOffWait(t *testing.T) {
 	}
 }
 
-// R-3: the refusal over the connection cap is E_SHUTDOWN with retryMs (spec §1.4 cause `shutdown`: retry after
-// retryMs, no strike), never E_PROTO or E_FRAME (cause `proto`, a strike).
+// R-3, S-5: the refusal over a cap is BYE E_BUSY{retryMs} (erratum §3.5 with B2), never E_PROTO (a strike) nor
+// E_SHUTDOWN; retryMs grows with the refusals of the window, carries jitter and never passes 60 s.
 func TestBusyByeIsNotAStrike(t *testing.T) {
-	f := BusyBye()
+	f := BusyBye(2000)
 	ms, ok := crp.Int(f.Header, "retryMs")
-	if f.Type != crp.BYE || f.Header["code"] != crp.EShutdown || !ok || ms != BusyRetryMs || f.Header["msg"] != MsgConnLimit {
+	if f.Type != crp.BYE || f.Header["code"] != crp.EBusy || !ok || ms != 2000 || f.Header["msg"] != MsgConnLimit {
 		t.Fatalf("%s %v", f.Type.Name(), f.Header)
 	}
 	if b, err := crp.Encode(f); err != nil || len(b) > 200 {
 		t.Fatalf("encode %d %v", len(b), err)
+	}
+	prev := int64(0)
+	for n := 1; n <= 6; n++ {
+		lo, hi := BusyRetry(n, 0), BusyRetry(n, 0.999)
+		if lo >= hi || lo <= prev {
+			t.Fatalf("n=%d: retry %d..%d after %d (no growth or no jitter)", n, lo, hi, prev)
+		}
+		prev = lo
+	}
+	for n := 1; n <= 100; n++ {
+		for _, j := range []float64{0, 0.5, 0.999} {
+			if ms := BusyRetry(n, j); ms > BusyRetryMax || ms < BusyRetryMin/2 {
+				t.Fatalf("n=%d j=%v: retry %d out of bounds", n, j, ms)
+			}
+		}
+	}
+	s := testServer(t, nil)
+	first, _ := crp.Int(s.busyBye().Header, "retryMs")
+	var last int64
+	for i := 0; i < 10; i++ {
+		last, _ = crp.Int(s.busyBye().Header, "retryMs")
+	}
+	if first > 2400 || last < 40000 {
+		t.Fatalf("pressure: first %d, after 11 refusals %d", first, last)
 	}
 }
 
@@ -106,10 +130,16 @@ func (r *shedRig) conn(id string, frames int) (*conn, *int) {
 	return c, &killed
 }
 
-// V2c: among eight connections with queues of 1..8 frames, the shed closes the one with 8, whatever the order of the
-// map: 32 rounds, each with a new map; picking any other one ends the round with the wrong connection closed (a pick
-// in map order would survive all rounds with a chance of 8^-32).
-func TestHostShedPicksTheLargestOfMany(t *testing.T) {
+// stall sets how long c's queue has stood still.
+func stall(c *conn, d time.Duration) {
+	c.w.mu.Lock()
+	c.w.since = time.Now().Add(-d)
+	c.w.mu.Unlock()
+}
+
+// V2c, R-5: among eight connections the shed closes the one whose queue stood still the longest, even when it is
+// the smallest (sizes 1..8 frames, stalls 8..1 s), whatever the order of the map (32 rounds).
+func TestHostShedPicksTheLongestStalled(t *testing.T) {
 	r := newShedRig(t)
 	old := hostQueueBudget
 	defer func() { hostQueueBudget = old }()
@@ -121,31 +151,60 @@ func TestHostShedPicksTheLargestOfMany(t *testing.T) {
 		ks := make([]*int, 9)
 		for k := 1; k <= 8; k++ {
 			cs[k], ks[k] = r.conn("c-"+strconv.Itoa(round)+"-"+strconv.Itoa(k), k)
+			stall(cs[k], time.Duration(9-k)*time.Second)
 		}
 		hostQueueBudget = int64(36*r.fs + r.fs/2) // 1+..+8 = 36 frames fit
-		cs[1].Send(r.frame)                       // 37: one over, sent by the smallest queue
+		cs[8].Send(r.frame)                       // 37: one over, sent by the freshest (and largest) queue
 		for k := 1; k <= 8; k++ {
-			if want := k == 8; (*ks[k] == 1) != want {
+			if want := k == 1; (*ks[k] == 1) != want {
 				t.Fatalf("round %d: queue of %d frames killed %d times", round, k, *ks[k])
 			}
 		}
-		if r.s.qTotal.Load() != int64(29*r.fs) {
-			t.Fatalf("round %d: sum %d, want %d", round, r.s.qTotal.Load(), 29*r.fs)
+		if r.s.qTotal.Load() != int64(36*r.fs) {
+			t.Fatalf("round %d: sum %d, want %d", round, r.s.qTotal.Load(), 36*r.fs)
 		}
 	}
 }
 
-// V2d: when closing the largest queue is not enough, the shed goes on with the next largest until the sum is under
-// the budget (a lowered budget stands in for queues that grew while the budget was full).
+// R-5 (verification 3: 47 holders, a victim reading at 200 KB/s): the victim has the largest queue but keeps making
+// progress; the holders, each smaller, never read. The shed takes holders until the sum fits; the victim stays.
+func TestHostShedSparesTheSteadyReader(t *testing.T) {
+	r := newShedRig(t)
+	old := hostQueueBudget
+	defer func() { hostQueueBudget = old }()
+	victim, kv := r.conn("c-victim", 10)
+	var kh []*int
+	for i := 0; i < 5; i++ {
+		c, k := r.conn("c-holder-"+strconv.Itoa(i), 3)
+		stall(c, time.Duration(30+i)*time.Second)
+		kh = append(kh, k)
+	}
+	stall(victim, 50*time.Millisecond)
+	hostQueueBudget = int64(20*r.fs + r.fs/2) // 25 frames queued: 5 over
+	victim.Send(r.frame)                      // 26
+	shed := 0
+	for _, k := range kh {
+		shed += *k
+	}
+	if *kv != 0 || shed != 2 {
+		t.Fatalf("victim killed %d, holders shed %d", *kv, shed)
+	}
+}
+
+// V2d: when closing one queue is not enough, the shed goes on with the next stalled one until the sum is under the
+// budget (a lowered budget stands in for queues that grew while the budget was full).
 func TestHostShedClosesAsManyAsNeeded(t *testing.T) {
 	r := newShedRig(t)
 	old := hostQueueBudget
 	defer func() { hostQueueBudget = old }()
-	_, ka := r.conn("c-a", 4)
-	_, kb := r.conn("c-b", 3)
+	a, ka := r.conn("c-a", 4)
+	b, kb := r.conn("c-b", 3)
 	c, kc := r.conn("c-c", 1)
+	stall(a, 3*time.Second)
+	stall(b, 2*time.Second)
+	stall(c, time.Second)
 	hostQueueBudget = int64(2*r.fs + r.fs/2)
-	c.Send(r.frame) // 4+3+2 = 9 frames: a (4) and b (3) must go, c (2) stays
+	c.Send(r.frame) // 4+3+2 = 9 frames: a and b must go, c (2) stays
 	if *ka != 1 || *kb != 1 || *kc != 0 || r.s.qTotal.Load() != int64(2*r.fs) {
 		t.Fatalf("killed a %d b %d c %d, sum %d", *ka, *kb, *kc, r.s.qTotal.Load())
 	}

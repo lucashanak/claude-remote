@@ -172,7 +172,7 @@ func TestPausedStreamOverflowsIntoSnap(t *testing.T) {
 	st.itemFrame = func(it Item) crp.Frame { return EvFrame(r.Ep, it) }
 	st.snapFrames = func(reason string, back []Item) []crp.Frame { return EvSnap(r, reason, back) }
 	c := newConn("c1")
-	if got := st.subscribe(c, nil); got != "" {
+	if got, _ := st.subscribe(c, nil); got != "" {
 		t.Fatalf("new subscription resumed=%q", got)
 	}
 	c.take()
@@ -213,7 +213,7 @@ func TestReplayInsideRingIsExact(t *testing.T) {
 		st.appendItem("events", []byte("x"), nil)
 	}
 	c := newConn("c")
-	if got := st.subscribe(c, &Pos{"e", 43}); got != "replay" {
+	if got, _ := st.subscribe(c, &Pos{"e", 43}); got != "replay" {
 		t.Fatal(got)
 	}
 	if g := seqs(c.take()); len(g) != 2 || g[0] != 44 || g[1] != 45 {
@@ -466,7 +466,7 @@ func TestOwnRotation(t *testing.T) {
 	for _, fl := range e.followers {
 		e.rotate(fl)
 	}
-	if n := countLines(p.Events); n != 1200 {
+	if n := wcl(t, p.Events); n != 1200 {
 		t.Fatal("rotated although rotate.lock was held")
 	}
 	lk.Close()
@@ -474,18 +474,18 @@ func TestOwnRotation(t *testing.T) {
 	for _, fl := range e.followers {
 		e.rotate(fl)
 	}
-	if n := countLines(p.Events); n != 1200 {
+	if n := wcl(t, p.Events); n != 1200 {
 		t.Fatal("rotated under crd.off")
 	}
 	e.SetOff(false)
 	for _, fl := range e.followers {
 		e.rotate(fl)
 	}
-	if n := countLines(p.Events); n != MarkerKeepLines {
+	if n := wcl(t, p.Events); n != MarkerKeepLines {
 		t.Fatalf("events has %d lines after rotation", n)
 	}
 	for _, x := range []string{p.Legacy, p.Forget, p.Jarvis} {
-		if n := countLines(x); n != 1200 {
+		if n := wcl(t, x); n != 1200 {
 			t.Fatalf("%s rotated", x)
 		}
 	}
@@ -510,7 +510,7 @@ func TestOwnRotation(t *testing.T) {
 	for _, fl := range e.followers {
 		e.rotate(fl)
 	}
-	if n := countLines(p.Events); n <= MarkerMaxLines {
+	if n := wcl(t, p.Events); n <= MarkerMaxLines {
 		t.Fatal("rotated again within 24 h")
 	}
 }

@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/lucashanak/claude-remote/crd/internal/client"
 	"github.com/lucashanak/claude-remote/crd/internal/crp"
 	"github.com/lucashanak/claude-remote/crd/internal/testenv"
 )
@@ -69,10 +70,15 @@ func TestHandshakePingAndPermissions(t *testing.T) {
 	if c.c.First.Type != crp.WELCOME {
 		t.Fatalf("first frame %s", c.c.First.Type.Name())
 	}
+	rpcOffered := false
 	for _, f := range featsOf(c.c.First) {
-		if f == "term" || f == "in" || f == "rpc.exec" {
+		if f == "term" || f == "in" {
 			t.Fatalf("offered %s", f)
 		}
+		rpcOffered = rpcOffered || f == "rpc.exec"
+	}
+	if !rpcOffered {
+		t.Fatalf("rpc.exec not offered: %v", featsOf(c.c.First))
 	}
 	if _, ok := c.c.First.Header["inHi"]; ok {
 		t.Fatal("inHi sent")
@@ -173,7 +179,6 @@ func TestFeatureNotOfferedIsProtoError(t *testing.T) {
 		{"IN", crp.IN, crp.Obj{"sid": "s", "iseq": int64(1), "exp": int64(1)}, []byte("x")},
 		{"INSKIP", crp.INSKIP, crp.Obj{"sid": "s", "to": int64(1)}, nil},
 		{"TSIZE", crp.TSIZE, crp.Obj{"sid": "s", "cols": int64(80), "rows": int64(24)}, nil},
-		{"RPC", crp.RPC, crp.Obj{"id": int64(1), "m": "exec", "tag": "health", "cmd": "echo", "ms": int64(100)}, nil},
 		{"SUB term", crp.SUB, crp.Obj{"st": "term", "sid": "s"}, nil},
 		{"SUB unknown", crp.SUB, crp.Obj{"st": "zz"}, nil},
 		{"UNSUB term", crp.UNSUB, crp.Obj{"st": "term", "sid": "s"}, nil},
@@ -187,6 +192,10 @@ func TestFeatureNotOfferedIsProtoError(t *testing.T) {
 			t.Fatalf("%s: connection not closed", tc.name)
 		}
 	}
+	// B1b offers rpc.exec: RPC is a protocol error only on a connection that did not take the feature
+	c := dial(t, r, client.Hello("dev-r4", link1, 30, []string{"ev", "sess"}, nil))
+	c.send(crp.RPC, crp.Obj{"id": int64(1), "m": "exec", "tag": "health", "cmd": "echo", "ms": int64(100)}, nil)
+	c.expectBye(crp.EProto, 2*time.Second)
 }
 
 // spec §1.4, vector 44, R8: crd.off mid-connection ⇒ BYE E_OFF within 1 s; while it exists new connections and the
@@ -335,8 +344,16 @@ func TestStatsLineInLog(t *testing.T) {
 	dial(t, r, hello("dev-st", link1, 1, nil))
 	waitFor(t, 3*time.Second, "stats line", func() bool { return strings.Contains(d.log(), "crd stats conns=1 devs=1") })
 	for _, l := range strings.Split(d.log(), "\n") {
-		if strings.HasPrefix(l, "crd stats") && (strings.Contains(l, "rpc") || strings.Contains(l, "in_") || strings.Contains(l, "attaches")) {
-			t.Fatalf("field B1a does not have: %q", l)
+		if !strings.HasPrefix(l, "crd stats") {
+			continue
+		}
+		if strings.Contains(l, "in_") || strings.Contains(l, "attaches") {
+			t.Fatalf("field B1b does not have: %q", l)
+		}
+		for _, f := range []string{" rpc=", " denied=", " pids=", " orphans="} { // B1b: rpc exec fields
+			if !strings.Contains(l, f) {
+				t.Fatalf("rpc field %q missing: %q", f, l)
+			}
 		}
 	}
 }

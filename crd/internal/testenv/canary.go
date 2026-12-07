@@ -21,8 +21,7 @@ type canary struct {
 	serverPid   int
 	serverStart string
 	children    map[int]string
-	absent      map[string]bool // paths that must not exist (crd never touched the live tree)
-	rotTemps    []string
+	live        liveFiles
 	legacy      fileID
 	events      fileID
 	notify      fileID
@@ -33,6 +32,7 @@ type canary struct {
 
 type fileID struct {
 	ok    bool
+	dev   uint64
 	ino   uint64
 	size  int64
 	mtime int64
@@ -43,13 +43,240 @@ func statID(p string) fileID {
 	if err := syscall.Lstat(p, &st); err != nil {
 		return fileID{}
 	}
-	return fileID{ok: true, ino: st.Ino, size: st.Size, mtime: st.Mtim.Sec*1e9 + st.Mtim.Nsec}
+	return fileID{ok: true, dev: uint64(st.Dev), ino: st.Ino, size: st.Size, mtime: st.Mtim.Sec*1e9 + st.Mtim.Nsec}
+}
+
+// liveFiles is "the test wrote nothing" for crd's live paths (dodatek 2 KH-6): an installed crd on the box is no
+// reason to fail, a test that wrote there is. dev+inode, size and mtime of every entry under ~/.claude-remote/crd
+// (lstat only, never followed) and of crd.off are compared before and after the package.
+type liveFiles struct {
+	crdDir   bool
+	root     string            // ~/.claude-remote/crd
+	tree     map[string]fileID // relative to ~/.claude-remote/crd
+	off      fileID
+	rotTemps map[string]bool
+	children map[string]bool // record lines of state/children
+}
+
+// daemonOwned are the paths an installed live crd itself rewrites while tests run: they may change or appear,
+// but only when ~/.claude-remote/crd existed at the start (no live crd = nobody may write there). What they gain is
+// still read (review 1 K10): a new crd.log line of a test-mode daemon (test=true), with this run's tag, or with
+// pid=<a process of this run>, and a new state/children record whose pid is a process of this run, fail the canary.
+func daemonOwned(rel string) bool {
+	switch {
+	case rel == "crd.log", rel == "crd.log.cut", rel == "run", rel == "state":
+		return true
+	case strings.HasPrefix(rel, "run/"), strings.HasPrefix(rel, "state/"):
+		return true
+	}
+	return false
+}
+
+func takeLive(home string) liveFiles {
+	cr := filepath.Join(home, ".claude-remote")
+	root := filepath.Join(cr, "crd")
+	l := liveFiles{root: root, tree: map[string]fileID{}, rotTemps: map[string]bool{}, children: map[string]bool{},
+		off: statID(filepath.Join(cr, "crd.off"))}
+	if fi, err := os.Lstat(root); err == nil && fi.IsDir() {
+		l.crdDir = true
+		if lines := strings.Split(string(readRegular(filepath.Join(root, "state", "children"), 1<<20)), "\n"); len(lines) > 2 {
+			for _, ln := range lines[2:] {
+				if ln != "" {
+					l.children[ln] = true
+				}
+			}
+		}
+		_ = filepath.WalkDir(root, func(p string, _ os.DirEntry, err error) error {
+			if err != nil || p == root {
+				return nil
+			}
+			rel, _ := filepath.Rel(root, p)
+			l.tree[rel] = statID(p)
+			return nil
+		})
+	} else if err == nil {
+		l.tree["."] = statID(root) // a file or link in its place
+	}
+	for _, d := range []string{cr, filepath.Join(home, ".cache", "claude-remote")} {
+		ents, _ := os.ReadDir(d)
+		for _, e := range ents {
+			if strings.Contains(e.Name(), ".rot.crd.") {
+				l.rotTemps[filepath.Join(d, e.Name())] = true
+			}
+		}
+	}
+	return l
+}
+
+// compareLive lists what a test wrote. A rotation temp `.rot.crd.<pid>` that appeared counts only when its pid is
+// gone (a leftover) or carries this run's CRD_TEST_TAG: the live crd's own rotation in flight is not ours.
+// rotate.lock is not compared (the live app and crd take it).
+func compareLive(b, a liveFiles, runTag string) []string {
+	var d []string
+	if b.off != a.off {
+		d = append(d, "~/.claude-remote/crd.off changed during the run")
+	}
+	var keys []string
+	for k := range a.tree {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	for _, rel := range keys {
+		was, ok := b.tree[rel]
+		switch {
+		case b.crdDir && daemonOwned(rel):
+		case !ok:
+			d = append(d, "new file under ~/.claude-remote/crd during the run: "+rel)
+		case was != a.tree[rel]:
+			d = append(d, "~/.claude-remote/crd/"+rel+" changed during the run (dev/inode, size or mtime)")
+		}
+	}
+	for rel := range b.tree {
+		if _, ok := a.tree[rel]; !ok && !(b.crdDir && daemonOwned(rel)) {
+			d = append(d, "~/.claude-remote/crd/"+rel+" vanished during the run")
+		}
+	}
+	var rots []string
+	for p := range a.rotTemps {
+		if !b.rotTemps[p] && rotTempOurs(p, runTag) {
+			rots = append(rots, p)
+		}
+	}
+	if len(rots) > 0 {
+		sort.Strings(rots)
+		d = append(d, "crd rotation temp files appeared: "+strings.Join(rots, ","))
+	}
+	if b.crdDir {
+		for _, ln := range newLogLines(b, a) {
+			if logLineOurs(ln, runTag) {
+				d = append(d, "live crd.log got a line of this run: "+truncLine(ln))
+			}
+		}
+		var recs []string
+		for ln := range a.children {
+			if f := strings.Fields(ln); !b.children[ln] && len(f) > 0 && pidOurs(f[0], runTag) {
+				recs = append(recs, ln)
+			}
+		}
+		if len(recs) > 0 {
+			sort.Strings(recs)
+			d = append(d, "live state/children got a record of this run: "+strings.Join(recs, "; "))
+		}
+	}
+	return d
+}
+
+// readRegular reads at most max bytes of p when p is a regular file (never a FIFO or a link: the canary must not
+// block or follow).
+func readRegular(p string, max int64) []byte {
+	fi, err := os.Lstat(p)
+	if err != nil || !fi.Mode().IsRegular() {
+		return nil
+	}
+	f, err := os.Open(p)
+	if err != nil {
+		return nil
+	}
+	defer f.Close()
+	b := make([]byte, min(fi.Size(), max))
+	n, _ := f.ReadAt(b, 0)
+	return b[:n]
+}
+
+// newLogLines is what crd.log gained between b and a: the bytes past the old size when it is the same file, else
+// the tail of crd.log.cut past the old size (the old log cut away) and the whole new crd.log.
+func newLogLines(b, a liveFiles) []string {
+	was, now := b.tree["crd.log"], a.tree["crd.log"]
+	log := filepath.Join(a.root, "crd.log")
+	var tail []byte
+	switch {
+	case !now.ok:
+	case was.ok && was.dev == now.dev && was.ino == now.ino:
+		if now.size > was.size {
+			b := readRegular(log, 64<<20)
+			if int64(len(b)) >= was.size {
+				tail = b[was.size:]
+			} else {
+				// cut between the stat and the read (or unreadable): the old bytes are in crd.log.cut now, every line
+				// of the new crd.log is new; fail-closed, never a slice past the buffer
+				tail = append(past(readRegular(filepath.Join(a.root, "crd.log.cut"), 64<<20), was.size), b...)
+			}
+		}
+	default:
+		if cut := a.tree["crd.log.cut"]; was.ok && cut.ok && cut.dev == was.dev && cut.ino == was.ino && cut.size > was.size {
+			tail = past(readRegular(filepath.Join(a.root, "crd.log.cut"), 64<<20), was.size)
+		}
+		tail = append(tail, readRegular(log, 64<<20)...)
+	}
+	var out []string
+	for _, ln := range strings.Split(string(tail), "\n") {
+		if ln != "" {
+			out = append(out, ln)
+		}
+	}
+	return out
+}
+
+// past is b after its first off bytes (nil when b is not longer: a file read shorter than its stat said).
+func past(b []byte, off int64) []byte {
+	if int64(len(b)) <= off {
+		return nil
+	}
+	return b[off:]
+}
+
+// logLineOurs: a line a test-mode daemon wrote (test=true), one with this run's tag, or one naming the pid of a
+// process of this run.
+func logLineOurs(ln, runTag string) bool {
+	if strings.Contains(ln, " test=true") || runTag != "" && strings.Contains(ln, runTag) {
+		return true
+	}
+	for _, f := range strings.Fields(ln) {
+		if v, ok := strings.CutPrefix(f, "pid="); ok && pidOurs(v, runTag) {
+			return true
+		}
+	}
+	return false
+}
+
+// pidOurs: the pid is a process of this run, alive with its CRD_TEST_TAG or killed by the sweep.
+func pidOurs(s, runTag string) bool {
+	pid, err := strconv.Atoi(s)
+	if err != nil || pid <= 1 {
+		return false
+	}
+	if swept[pid] {
+		return true
+	}
+	env, err := os.ReadFile(fmt.Sprintf("/proc/%d/environ", pid))
+	return err == nil && runTag != "" && bytes.Contains(append([]byte{0}, env...), []byte("\x00CRD_TEST_TAG="+runTag+"\x00"))
+}
+
+func truncLine(s string) string {
+	if len(s) > 200 {
+		return s[:200] + "…"
+	}
+	return s
+}
+
+// rotTempOurs: the pid after ".rot.crd." is dead, or it is a process of this test run.
+func rotTempOurs(p, runTag string) bool {
+	_, after, _ := strings.Cut(filepath.Base(p), ".rot.crd.")
+	pid, err := strconv.Atoi(strings.SplitN(after, ".", 2)[0])
+	if err != nil || pid <= 0 {
+		return true
+	}
+	env, err := os.ReadFile(fmt.Sprintf("/proc/%d/environ", pid))
+	if err != nil {
+		return true // gone (or not readable: not ours to tolerate)
+	}
+	return runTag != "" && bytes.Contains(append([]byte{0}, env...), []byte("\x00CRD_TEST_TAG="+runTag+"\x00"))
 }
 
 func liveDir() string { return filepath.Join(realTmp(), "tmux-"+strconv.Itoa(os.Getuid())) }
 
 func takeCanary() *canary {
-	c := &canary{ci: os.Getenv("CI") == "true", children: map[int]string{}, absent: map[string]bool{}}
+	c := &canary{ci: os.Getenv("CI") == "true", children: map[int]string{}}
 	c.dir = statID(liveDir())
 	c.sock = statID(filepath.Join(liveDir(), "default"))
 	if c.sock.ok {
@@ -59,20 +286,8 @@ func takeCanary() *canary {
 			c.children = childrenOf(c.serverPid)
 		}
 	}
-	cr := filepath.Join(realHome, ".claude-remote")
 	cache := filepath.Join(realHome, ".cache", "claude-remote")
-	for _, p := range []string{filepath.Join(cr, "crd"), filepath.Join(cache, "rotate.lock"), filepath.Join(cr, "crd.off")} {
-		_, err := os.Lstat(p)
-		c.absent[p] = os.IsNotExist(err)
-	}
-	for _, d := range []string{cr, cache} {
-		ents, _ := os.ReadDir(d)
-		for _, e := range ents {
-			if strings.Contains(e.Name(), ".rot.crd.") {
-				c.rotTemps = append(c.rotTemps, filepath.Join(d, e.Name()))
-			}
-		}
-	}
+	c.live = takeLive(realHome)
 	c.legacy = statID("/tmp/claude-notify")
 	c.events = statID(filepath.Join(cache, "events"))
 	c.notify = statID(filepath.Join(cache, "notify"))
@@ -109,17 +324,7 @@ func (b *canary) compare(a *canary) []string {
 			d = append(d, "pane processes of the live server gone: "+strings.Join(gone, ",")+" (the user may have closed a session; check before blaming the test)")
 		}
 	}
-	for p, was := range b.absent {
-		if !a.absent[p] && was {
-			d = append(d, p+" appeared (crd touched the live tree)")
-		}
-		if !was {
-			d = append(d, p+" existed at start (cannot guard it)")
-		}
-	}
-	if len(a.rotTemps) > len(b.rotTemps) {
-		d = append(d, "crd rotation temp files appeared: "+strings.Join(a.rotTemps, ","))
-	}
+	d = append(d, compareLive(b.live, a.live, tag)...)
 	if b.legacy != a.legacy {
 		d = append(d, "/tmp/claude-notify changed")
 	}

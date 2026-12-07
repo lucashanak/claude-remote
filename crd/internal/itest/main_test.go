@@ -18,11 +18,18 @@ import (
 	"github.com/lucashanak/claude-remote/crd/internal/cli"
 	"github.com/lucashanak/claude-remote/crd/internal/client"
 	"github.com/lucashanak/claude-remote/crd/internal/crp"
+	"github.com/lucashanak/claude-remote/crd/internal/daemon"
 	"github.com/lucashanak/claude-remote/crd/internal/testenv"
 )
 
 func TestMain(m *testing.M) {
 	if os.Getenv("CRD_TEST_EXEC") == "1" {
+		if os.Getenv("ITEST_RPC_INIT_FAILS") == "1" {
+			// the rpc side fails at start like a fail-closed login shell (TestRPCInitFailureOverTheSocket)
+			daemon.RegisterRPC(func(*daemon.RPCEnv) (daemon.RPCHandler, error) {
+				return nil, errors.New("login shell fails (itest)")
+			})
+		}
 		os.Exit(cli.Main(os.Args[1:]))
 	}
 	testenv.Main(m, testenv.Options{TmuxLock: needTmuxLock})

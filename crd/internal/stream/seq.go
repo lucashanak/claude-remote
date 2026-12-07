@@ -16,9 +16,12 @@ type seqStream struct {
 	mu   sync.Mutex
 	ring *Ring
 	subs map[string]*seqSub
-	// itemFrame renders one item; snapFrames renders SNAP (and its backlog EVs) for reason, under mu.
+	// itemFrame renders one item; snapFrames renders SNAP (and its backlog EVs) for reason, under mu, or nil when the
+	// stream cannot render one (sess: a table over the header limit, review N-9). refused tells a subscriber that
+	// lost its subscription that way mid-connection (sess: ERR re:"SUB"); nil for a stream that always renders.
 	itemFrame  func(it Item) crp.Frame
 	snapFrames func(reason string, back []Item) []crp.Frame
+	refused    func(c daemon.Conn)
 }
 
 type seqSub struct {
@@ -65,19 +68,20 @@ func posOf(c daemon.Conn, st string, h crp.Obj) *Pos {
 
 // subscribe registers c and returns WELCOME.resumed's value. A SUB of a stream c already follows changes nothing (no
 // second SNAP or backlog, the flow-control window stays): a client re-subscribing in a loop never multiplies what the
-// daemon queues (review N-2); a client that lost its place reconnects with resume (spec §4.2).
-func (st *seqStream) subscribe(c daemon.Conn, p *Pos) string {
+// daemon queues (review N-2); a client that lost its place reconnects with resume (spec §4.2). ok=false: the SNAP
+// the subscription needs cannot be rendered; nothing was sent and nothing of c stays registered.
+func (st *seqStream) subscribe(c daemon.Conn, p *Pos) (string, bool) {
 	st.mu.Lock()
 	defer st.mu.Unlock()
 	// A connection that already ended is never registered: its Gone ran or runs after this (daemon closes Done
 	// before Gone), so a registration now would stay forever (review K-F4/A-F12).
 	select {
 	case <-c.Done():
-		return ""
+		return "", true
 	default:
 	}
 	if _, again := st.subs[c.ID()]; again {
-		return ""
+		return "", true
 	}
 	d := st.ring.Resume(p)
 	sub := &seqSub{c: c}
@@ -98,18 +102,25 @@ func (st *seqStream) subscribe(c daemon.Conn, p *Pos) string {
 			sub.sent = it.Seq
 			sub.guard.Sent(it.Seq)
 		}
-		return "replay"
+		return "replay", true
 	}
-	st.snapshot(sub, d.Reason, d.Items)
+	if !st.snapshot(sub, d.Reason, d.Items) {
+		delete(st.subs, c.ID())
+		return "", false
+	}
 	if p == nil {
-		return ""
+		return "", true
 	}
-	return "snapshot"
+	return "snapshot", true
 }
 
-// snapshot sends SNAP + backlog; the position becomes S = last.
-func (st *seqStream) snapshot(sub *seqSub, reason string, back []Item) {
+// snapshot sends SNAP + backlog; the position becomes S = last. false: no SNAP could be rendered, nothing was sent
+// (the caller drops the subscriber).
+func (st *seqStream) snapshot(sub *seqSub, reason string, back []Item) bool {
 	fs := st.snapFrames(reason, back)
+	if len(fs) == 0 {
+		return false
+	}
 	sub.c.Send(fs[0])
 	for i, f := range fs[1:] {
 		sub.push(f, back[i].Seq)
@@ -117,6 +128,7 @@ func (st *seqStream) snapshot(sub *seqSub, reason string, back []Item) {
 	sub.sent = st.ring.Last()
 	sub.guard.Sent(sub.sent)
 	sub.paused = false
+	return true
 }
 
 // appendItem adds an item and hands it to every live subscriber that is caught up and has room.
@@ -181,7 +193,13 @@ func (st *seqStream) drain(sub *seqSub) {
 		case "idle":
 			sub.paused = false
 		case "snapshot":
-			st.snapshot(sub, "overflow", back)
+			if !st.snapshot(sub, "overflow", back) {
+				delete(st.subs, sub.c.ID()) // an implicit UNSUB, told by ERR (review N-9)
+				if st.refused != nil {
+					st.refused(sub.c)
+				}
+				return
+			}
 		default:
 			sub.push(st.itemFrame(it), it.Seq)
 			sub.sent = it.Seq

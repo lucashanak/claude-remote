@@ -1,0 +1,5 @@
+#!/bin/bash
+# Traced stand-in for one coreutils command (installed as ln and mv): numbered, then the real one.
+. "${SHIM_LIB:?}"
+trace "${0##*/}" "$*"
+exec "/usr/bin/${0##*/}" "$@"

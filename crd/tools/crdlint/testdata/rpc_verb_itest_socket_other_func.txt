@@ -1,0 +1,8 @@
+// path: internal/itest/rpc_exec_test.go
+// want: tmux-verb
+package itest
+
+// the allowance covers TestRPCOverTheSocket only
+func TestRPCOverTheSocket() { _ = "tmux kill-server" }
+
+func helper() string { return "tmux new-session -d" }

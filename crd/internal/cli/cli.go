@@ -9,11 +9,9 @@ import (
 	"sort"
 )
 
-// Version is the crd semver; AppVersion is set at release build time (-ldflags -X …/cli.AppVersion=…).
-var (
-	Version    = "0.1.0"
-	AppVersion = "dev"
-)
+// Version is the crd semver, the same string as crd/VERSION (TestVersionMatchesVersionFile). It is a constant, not an
+// -ldflags value: the binary depends only on the sources under crd/, never on the app version (dodatek 2 bod 4).
+const Version = "0.2.0"
 
 // Srv is WELCOME.srv (spec §2.3: app version + crd semver; B1a sends the crd part only, the app part is in `version`).
 func Srv() string { return "crd " + Version }
@@ -23,7 +21,7 @@ type Mode func(args []string, stdout, stderr io.Writer) int
 
 var modes = map[string]Mode{
 	"version": func(_ []string, stdout, _ io.Writer) int {
-		fmt.Fprintf(stdout, "crd %s app %s\n", Version, AppVersion)
+		fmt.Fprintf(stdout, "crd %s\n", Version)
 		return 0
 	},
 }

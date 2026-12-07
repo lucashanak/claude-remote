@@ -161,6 +161,19 @@ func flockNB(path string) (*os.File, error) {
 	return f, nil
 }
 
+// lockBeneath is flockNB on p.Lock opened through OpenBeneath (R-4).
+func lockBeneath(p Paths) (*os.File, error) {
+	f, err := OpenBeneath(p, p.Lock, os.O_RDWR|os.O_CREATE, 0o600)
+	if err != nil {
+		return nil, err
+	}
+	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+		f.Close()
+		return nil, err
+	}
+	return f, nil
+}
+
 // FlockNB is flockNB for the stream package (rotate.lock).
 func FlockNB(path string) (*os.File, error) { return flockNB(path) }
 

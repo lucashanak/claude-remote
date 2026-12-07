@@ -6,9 +6,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math/rand/v2"
 	"net"
 	"os"
 	"os/signal"
+	"runtime/debug"
 	"sort"
 	"strconv"
 	"strings"
@@ -26,6 +28,12 @@ const (
 	HelloTimeout   = 10 * time.Second
 	preludeMax     = 16 << 10
 	healthyWithin  = 10 * time.Second // watchdog: every heartbeat younger than this (spec §7.2)
+	// R-3: handshakes have slots of their own; when they are full, the oldest one that has had HandshakeGuard is
+	// closed for the newcomer (a slow but honest client gets that long; the 5/10 s prelude/HELLO timeouts stay).
+	MaxHandshakes  = 16
+	HandshakeGuard = 3 * time.Second
+	// MaxConnsPerDev bounds the registered connections of one dev (links other than the one being superseded).
+	MaxConnsPerDev = 4
 )
 
 // Server is one `crd serve`.
@@ -41,6 +49,7 @@ type Server struct {
 	table   *ConnTable
 	streams []Stream
 	byName  map[string]Stream
+	rpc     RPCHandler // nil when package rpc is not linked in
 	feats   []string
 	ep      string
 	inGen   string
@@ -53,19 +62,26 @@ type Server struct {
 
 	mu       sync.Mutex
 	conns    map[string]*conn
-	hs       map[*net.UnixConn]bool // connections still in the handshake (shutdown answers them too)
+	hs       map[*net.UnixConn]time.Time // connections still in the handshake, with their accept time
 	hsWG     sync.WaitGroup
 	off      bool
 	stopping bool
 	stop     chan struct{}
 	stopOnce sync.Once
+	busyMu   sync.Mutex
+	busyAt   []time.Time // E_BUSY refusals within BusyWindow (S-5)
+	freeing  atomic.Bool // a FreeOSMemory after a host shed is running (R-6)
 }
+
+// notifyStop routes SIGTERM/SIGINT to Serve's stop channel (a test seam: an in-process Serve is stopped through the
+// channel, never by a signal to the test process).
+var notifyStop = func(c chan<- os.Signal) { signal.Notify(c, syscall.SIGTERM, syscall.SIGINT) }
 
 // Serve runs the daemon until SIGTERM/SIGINT. It returns the exit code.
 func Serve(p Paths, stderr io.Writer) int {
 	// SIGTERM during seeding is a graceful stop too, not the default exit (review K-F12).
 	sig := make(chan os.Signal, 2)
-	signal.Notify(sig, syscall.SIGTERM, syscall.SIGINT)
+	notifyStop(sig)
 	syscall.Umask(0o077)
 	// spec §6.3: TMUX/TMUX_PANE would override the socket choice of every tmux child.
 	os.Unsetenv("TMUX")
@@ -82,7 +98,7 @@ func Serve(p Paths, stderr io.Writer) int {
 			return 1
 		}
 	}
-	lg, err := OpenLog(p.Log)
+	lg, err := OpenLogBeneath(p)
 	if err != nil {
 		fmt.Fprintln(stderr, "crd: log:", err)
 		return 1
@@ -91,13 +107,16 @@ func Serve(p Paths, stderr io.Writer) int {
 	if p.Test {
 		lg.under = p.UnderRoot
 	}
-	lockF, err := flockNB(p.Lock)
+	lockF, err := lockBeneath(p)
 	if err != nil {
-		lg.Log("second-instance", "lock", p.Lock)
+		lg.Log("second-instance", "lock", p.Lock, "test", p.Test, "pid", os.Getpid())
 		return 0
 	}
 	defer lockF.Close()
-	s := &Server{P: p, Log: lg, lockF: lockF, table: NewConnTable(), conns: map[string]*conn{}, hs: map[*net.UnixConn]bool{},
+	if lim := memoryLimit(p, os.Getenv); lim > 0 {
+		debug.SetMemoryLimit(lim) // R-6: the GC works to stay under it before the unit's MemoryMax kills the daemon
+	}
+	s := &Server{P: p, Log: lg, lockF: lockF, table: NewConnTable(), conns: map[string]*conn{}, hs: map[*net.UnixConn]time.Time{},
 		byName: map[string]Stream{}, stop: make(chan struct{}), started: time.Now(), minIdle: IdleFloor,
 		statsEvery: 60 * time.Second, writeTO: WriteTimeout}
 	if p.Test {
@@ -129,7 +148,16 @@ func Serve(p Paths, stderr io.Writer) int {
 		s.streams = append(s.streams, st)
 		s.byName[st.Name()] = st
 	}
-	s.feats = offered(s.streams)
+	if rpcFactory != nil {
+		// a failed rpc start (the login shell fail-closed, kontrakt R0) costs rpc.exec only: the daemon serves its
+		// streams without it, the WELCOME does not offer it and the clients stay on the exec channel
+		if h, err := rpcFactory(&RPCEnv{Paths: p, Log: lg, User: passwdUser(), TmuxPid: s.tmuxPid}); err != nil {
+			lg.Log("CRITICAL", "rpc-init-failed", TruncUTF8(err.Error(), 200))
+		} else {
+			s.rpc = h
+		}
+	}
+	s.feats = offeredAll(s.streams, s.rpc != nil)
 	if s.ln, err = listen(p.Sock); err != nil {
 		lg.Log("listen-failed", "err", err)
 		return 1
@@ -169,6 +197,9 @@ func (s *Server) shutdown() {
 	s.mu.Unlock()
 	_ = sdNotify("STOPPING=1")
 	s.ln.Close()
+	if s.rpc != nil {
+		s.rpc.Stop() // running children end first (TERM, 1 s, KILL), then only BYE E_SHUTDOWN (dodatek 1 A6)
+	}
 	bye := ShutdownBye()
 	for _, c := range conns {
 		c.terminate(&bye, "shutdown")
@@ -225,7 +256,39 @@ func (s *Server) Healthy() bool {
 			return false
 		}
 	}
+	if s.rpc != nil && now.Sub(s.rpc.Heartbeat()) > healthyWithin {
+		return false
+	}
 	return true
+}
+
+// tmuxPid is host.tmuxPid now, from the provider that knows it.
+func (s *Server) tmuxPid() (int64, bool) {
+	for _, st := range s.streams {
+		if tp, ok := st.(TmuxPider); ok {
+			return tp.TmuxPid()
+		}
+	}
+	return 0, false
+}
+
+// offeredAll is offered plus rpc.exec when the rpc handler is linked in, in ProductFeats order.
+func offeredAll(ss []Stream, rpc bool) []string {
+	base := offered(ss)
+	if !rpc {
+		return base
+	}
+	have := map[string]bool{"rpc.exec": true}
+	for _, f := range base {
+		have[f] = true
+	}
+	var out []string
+	for _, f := range ProductFeats {
+		if have[f] {
+			out = append(out, f)
+		}
+	}
+	return out
 }
 
 func (s *Server) watchdog() {
@@ -262,7 +325,7 @@ func (s *Server) watchOff() {
 			}
 		})
 	}
-	t := time.NewTicker(time.Second)
+	t := time.NewTicker(offPoll)
 	defer t.Stop()
 	for {
 		_, err := os.Stat(s.P.Off)
@@ -304,6 +367,13 @@ func (s *Server) setOff(off bool) {
 	case <-time.After(offWait):
 		s.Log.Log("crd-off-slow", "on", off, "waited_ms", offWait.Milliseconds())
 	}
+	if s.rpc != nil {
+		if off {
+			s.rpc.Stop() // TERM, 1 s, KILL to every running group, then only BYE E_OFF (dodatek 1 A6)
+		} else {
+			s.rpc.Resume()
+		}
+	}
 	if off {
 		bye := Bye(crp.EOff, MsgOff)
 		for _, c := range conns {
@@ -332,7 +402,7 @@ func (s *Server) statsLoop() {
 	}
 }
 
-// StatsLine is `crd stats …` with the fields B1a has, in spec order (§7.6); rpc/in/attach fields are left out.
+// StatsLine is `crd stats …` with the fields crd has, in spec order (§7.6); in/attach fields are left out.
 func (s *Server) StatsLine() string {
 	s.mu.Lock()
 	n := len(s.conns)
@@ -343,12 +413,16 @@ func (s *Server) StatsLine() string {
 	}
 	var b strings.Builder
 	fmt.Fprintf(&b, "crd stats conns=%d devs=%d", n, s.table.Devs())
-	for _, k := range []string{"ev_seq", "ring_bytes", "ev_dropped", "tx_watches", "tmux_pid"} {
+	if s.rpc != nil {
+		s.rpc.Stats(func(k, v string) { vals[k] = v })
+	}
+	for _, k := range []string{"ev_seq", "ring_bytes", "ev_dropped", "tx_watches", "tmux_pid", "rpc", "rpc_p50_ms",
+		"rpc_p90_ms", "denied", "pids", "orphans"} {
 		if v, ok := vals[k]; ok {
 			fmt.Fprintf(&b, " %s=%s", k, v)
 		}
 	}
-	fmt.Fprintf(&b, " rss_kb=%d up_s=%d", rssKB(), int64(time.Since(s.started).Seconds()))
+	fmt.Fprintf(&b, " rss_kb=%d mem_limit_kb=%d up_s=%d", rssKB(), memLimitKB(), int64(time.Since(s.started).Seconds()))
 	return b.String()
 }
 
@@ -410,20 +484,42 @@ func (s *Server) handle(nc *net.UnixConn) {
 		writeRaw(nc, ShutdownBye())
 		return
 	}
-	if n := len(s.conns) + len(s.hs); n >= MaxConnsHost {
+	full := func() bool { return len(s.hs) >= MaxHandshakes || len(s.conns)+len(s.hs) >= MaxConnsHost }
+	if full() && len(s.hs) > 0 {
+		var oldest *net.UnixConn
+		var at time.Time
+		for h, t := range s.hs {
+			if oldest == nil || t.Before(at) {
+				oldest, at = h, t
+			}
+		}
+		if time.Since(at) >= HandshakeGuard {
+			delete(s.hs, oldest) // its goroutine fails on the closed socket and ends its handshake (hsWG) itself
+			_ = oldest.Close()
+			s.Log.Log("hs-evicted", "age_ms", time.Since(at).Milliseconds())
+		}
+	}
+	if full() && s.off {
 		s.mu.Unlock()
-		s.Log.Log("conn-limit", "conns", n)
-		writeRaw(nc, BusyBye())
+		writeRaw(nc, Bye(crp.EOff, MsgOff)) // E_OFF before E_BUSY (S-5): the client stops instead of retrying
 		return
 	}
-	s.hs[nc] = true
+	if full() {
+		n, h := len(s.conns), len(s.hs)
+		s.mu.Unlock()
+		s.Log.Log("conn-limit", "conns", n, "hs", h)
+		writeRaw(nc, s.busyBye())
+		return
+	}
+	s.hs[nc] = time.Now()
 	s.hsWG.Add(1)
 	s.mu.Unlock()
 	hsDone := false
 	defer s.endHandshake(nc, &hsDone)
 	_ = nc.SetDeadline(time.Now().Add(PreludeTimeout))
 	br := bufio.NewReaderSize(nc, 64<<10)
-	if err := readPrelude(br); err != nil {
+	penv, err := readPrelude(br)
+	if err != nil {
 		if s.stoppingNow() {
 			writeRaw(nc, ShutdownBye())
 			return
@@ -490,7 +586,7 @@ func (s *Server) handle(nc *net.UnixConn) {
 	rd.MaxFrame = int(neg.MaxFrame)
 	id := fmt.Sprintf("c-%04d", s.nconn.Add(1))
 	c = &conn{s: s, nc: nc, id: id, dev: dev, link: link, att: att, feats: map[string]bool{}, done: make(chan struct{}),
-		wdone: make(chan struct{}), resume: map[string]crp.Obj{}}
+		wdone: make(chan struct{}), resume: map[string]crp.Obj{}, env: penv}
 	for _, f := range neg.Feats {
 		c.feats[f] = true
 	}
@@ -525,6 +621,20 @@ func (s *Server) handle(nc *net.UnixConn) {
 			_, _ = nc.Write(encodeBye(ShutdownBye()))
 			nc.Close()
 		}
+		return
+	}
+	// per-dev cap after SUPERSEDED is resolved: a connection on the same (dev, link) is replaced, not counted
+	devConns := 0
+	for _, o := range s.conns {
+		if o.dev == dev && o.link != link {
+			devConns++
+		}
+	}
+	if devConns >= MaxConnsPerDev {
+		s.mu.Unlock()
+		s.Log.Log("conn-limit", "dev", dev, "conns", devConns)
+		_, _ = nc.Write(encodeBye(s.busyBye()))
+		nc.Close()
 		return
 	}
 	res := s.table.Hello(id, dev, link, att)
@@ -608,29 +718,30 @@ var SrvString = "crd"
 
 func cliSrv() string { return SrvString }
 
-func readPrelude(br *bufio.Reader) error {
+// readPrelude reads `crd-shim 1 {uid, env}`; env is kept per connection for the rpc children (spec §6.4).
+func readPrelude(br *bufio.Reader) (map[string]string, error) {
 	line, err := br.ReadSlice('\n')
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if len(line) > preludeMax {
-		return errors.New("prelude too long")
+		return nil, errors.New("prelude too long")
 	}
 	rest, ok := strings.CutPrefix(string(line), "crd-shim 1 ")
 	if !ok {
-		return errors.New("not a crd-shim 1 prelude")
+		return nil, errors.New("not a crd-shim 1 prelude")
 	}
 	var p struct {
 		UID int               `json:"uid"`
 		Env map[string]string `json:"env"`
 	}
 	if err := json.Unmarshal([]byte(rest), &p); err != nil {
-		return err
+		return nil, err
 	}
 	if p.UID != os.Getuid() {
-		return errors.New("prelude uid differs")
+		return nil, errors.New("prelude uid differs")
 	}
-	return nil
+	return p.Env, nil
 }
 
 func (s *Server) closeConn(c *conn) {
@@ -646,6 +757,9 @@ func (s *Server) closeConn(c *conn) {
 		for _, st := range s.streams {
 			st.Gone(c)
 		}
+		if s.rpc != nil {
+			s.rpc.Gone(c)
+		}
 		c.w.terminate(nil)
 		s.Log.Log("conn-close", "conn", c.id, "dev", c.dev, "link", c.link, "att", c.att, "cause", c.cause())
 	})
@@ -659,6 +773,7 @@ type conn struct {
 	att           int64
 	feats         map[string]bool
 	resume        map[string]crp.Obj
+	env           map[string]string // the shim prelude's environment (spec §6.4)
 	w             *writer
 	pingMs        atomic.Int64
 	done, wdone   chan struct{}
@@ -843,6 +958,11 @@ func (c *conn) dispatch(f crp.Frame) error {
 				return err
 			}
 		}
+	case crp.RPC:
+		if c.s.rpc == nil || !c.feats["rpc.exec"] {
+			return errors.New("RPC without feature rpc.exec")
+		}
+		return c.s.rpc.Exec(c, f)
 	case crp.HELLO:
 		return errors.New("HELLO after the handshake")
 	default:
@@ -867,35 +987,71 @@ func subRefusal(st string, sr *SubRefused) crp.Frame {
 	return crp.NewFrame(crp.ERR, h, nil)
 }
 
-// offWait bounds how long setOff waits for the providers (review R-1).
+// offWait bounds how long setOff waits for the providers (review R-1); production value pinned by a test (D-3).
 var offWait = time.Second
+
+// offPoll is the stat backstop of watchOff next to inotify (a test raises it to tell the two apart, R22).
+var offPoll = time.Second
+
+// busyBye is BusyBye with retryMs from the refusals of the last BusyWindow (S-5).
+func (s *Server) busyBye() crp.Frame {
+	now := time.Now()
+	s.busyMu.Lock()
+	keep := s.busyAt[:0]
+	for _, t := range s.busyAt {
+		if now.Sub(t) < BusyWindow {
+			keep = append(keep, t)
+		}
+	}
+	if len(keep) < 64 {
+		keep = append(keep, now)
+	}
+	s.busyAt = keep
+	n := len(keep)
+	s.busyMu.Unlock()
+	return BusyBye(BusyRetry(n, rand.Float64()))
+}
 
 // hostQueueBudget is MaxHostQueueBytes (a test lowers it).
 var hostQueueBudget int64 = MaxHostQueueBytes
 
-// shedQueues closes the connection with the largest writer queue while the sum of all queues is over the host's
-// budget (review N-2): connections that do not read never hold more than the budget together. The closed one sees
-// EOF and resumes from its positions like after its own overflow.
+// shedQueues closes connections while the sum of all writer queues is over the host's budget (review N-2), the one
+// whose queue has stood still the longest first (R-5): a client that reads slowly but steadily keeps its head fresh
+// and outlives connections that hold their queue and never read, whatever their sizes. Ties go to the larger queue.
+// The closed one sees EOF and resumes from its positions like after its own overflow. After a shed the heap goes
+// back to the OS (R-6).
 func (s *Server) shedQueues() {
 	s.shedMu.Lock()
 	defer s.shedMu.Unlock()
+	shed := false
 	for tries := 0; s.qTotal.Load() > hostQueueBudget && tries < MaxConnsHost; tries++ {
-		var big *conn
+		var pick *conn
+		var age time.Duration
 		most := 0
+		now := time.Now()
 		s.mu.Lock()
 		for _, c := range s.conns {
-			if q := c.w.queued(); q > most {
-				big, most = c, q
+			q := c.w.queued()
+			if q == 0 {
+				continue
+			}
+			a := c.w.stalled(now)
+			if pick == nil || a > age || (a == age && q > most) {
+				pick, age, most = c, a, q
 			}
 		}
 		s.mu.Unlock()
-		if big == nil {
-			return
+		if pick == nil {
+			break
 		}
-		s.Log.Log("conn-overflow", "conn", big.id, "scope", "host", "queued", most)
-		big.setCause("overflow-host")
-		big.dead.Store(true)
-		big.w.abort()
+		s.Log.Log("conn-overflow", "conn", pick.id, "scope", "host", "queued", most, "stalled_ms", age.Milliseconds())
+		pick.setCause("overflow-host")
+		pick.dead.Store(true)
+		pick.w.abort()
+		shed = true
+	}
+	if shed && s.freeing.CompareAndSwap(false, true) {
+		go func() { debug.FreeOSMemory(); s.freeing.Store(false) }()
 	}
 }
 

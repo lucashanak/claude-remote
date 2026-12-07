@@ -1,0 +1,8 @@
+// path: internal/itest/rpc_exec_test.go
+// want: tmux-verb
+package itest
+
+// the allowance covers TestRandomOpsWithRPCLeaveTmuxAlone only
+func TestRandomOpsWithRPCLeaveTmuxAlone() { _ = []string{"tmux kill-server; touch x"} }
+
+var refused = []string{"tmux kill-session -t x"}

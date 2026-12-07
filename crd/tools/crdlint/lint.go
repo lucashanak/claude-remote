@@ -146,6 +146,22 @@ var allow = map[string][]string{
 	"internal/testenv/testenv.go:FakeTmuxListing":    {ruleTmuxLit},
 	// its own test looks the fake up on PATH
 	"internal/testenv/testenv_test.go:TestFakeTmuxListing": {ruleTmuxLit},
+	// rpc deny_scan (spec §6.2): its word lists are the refusal table itself, like the gate's denied list; the
+	// differential test's generator must produce the refused words to reach the refusal (dodatek 1 A7, A9)
+	"internal/rpc/deny.go:var:rpcForbiddenText":  {ruleTmuxVerb, ruleProcKill},
+	"internal/rpc/deny.go:var:forbiddenCmdWords": {ruleProcKill},
+	"internal/rpc/deny.go:var:tmuxWord":          {ruleTmuxLit},
+	"internal/rpc/deny_diff_test.go:var:gTmux":   {ruleTmuxLit},
+	"internal/rpc/deny_diff_test.go:var:gArgs":   {ruleTmuxVerb},
+	"internal/rpc/deny_diff_test.go:var:gText":   {ruleTmuxVerb, ruleProcKill},
+	// rpc exec (dodatek 1 A7): the one starter of package rpc and the one function that signals a child or orphan
+	"internal/rpc/exec.go:start":    {ruleExec},
+	"internal/rpc/signal.go:signal": {ruleSignal},
+	// negative rpc tests: a forbidden command is sent to prove it is refused and never runs
+	"internal/rpc/exec_test.go:TestPrechecksAndDuplicateID":              {ruleTmuxVerb},
+	"internal/itest/rpc_exec_test.go:TestRPCOverTheSocket":               {ruleTmuxVerb},
+	"internal/itest/rpc_exec_test.go:TestRandomOpsWithRPCLeaveTmuxAlone": {ruleTmuxVerb},
+	"internal/itest/rpc_exec_test.go:TestProbeRPCMix":                    {ruleTmuxVerb},
 }
 
 var tmuxVerbs = []string{"new-session", "start-server", "kill-server", "kill-session", "set-option", "resize-window", "window-size"}

@@ -25,11 +25,18 @@ func helloAll() crp.Obj {
 // dodatek B2: the product set is [ev sess tx gzip] in daemon order, whatever the client asks for (mutant 22).
 func TestProductFeatsNeverOfferTermInRpc(t *testing.T) {
 	n := Negotiate(helloAll(), ProtoMin, ProtoMax, ProductFeats, crp.DefaultMaxFrame)
-	if !n.OK || strings.Join(n.Feats, " ") != "ev sess tx gzip" {
+	if !n.OK || strings.Join(n.Feats, " ") != "ev sess tx rpc.exec gzip" {
 		t.Fatalf("feats %v", n.Feats)
 	}
 	if got := offered(nil); len(got) != 0 {
 		t.Fatalf("no provider registered, offered %v", got)
+	}
+	// rpc.exec only with the rpc handler linked in; term and in never (B3)
+	if got := offeredAll(nil, false); len(got) != 0 {
+		t.Fatalf("no rpc handler, offered %v", got)
+	}
+	if got := strings.Join(offeredAll(nil, true), " "); got != "rpc.exec" {
+		t.Fatalf("rpc handler only, offered %q", got)
 	}
 }
 

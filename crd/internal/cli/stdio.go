@@ -36,7 +36,7 @@ func runStdio(_ []string, stdout, _ io.Writer) int {
 		return refuse(crp.EDaemonDown, "daemon socket does not answer")
 	}
 	defer c.Close()
-	if _, err := c.Write(client.Prelude(os.Getenv)); err != nil {
+	if _, err := c.Write(client.Prelude(os.Environ())); err != nil {
 		return refuse(crp.EDaemonDown, "daemon socket does not answer")
 	}
 	// stdin EOF (the exec channel's EOF, or `printf … | crd --stdio`) half-closes the socket and the daemon's answer
