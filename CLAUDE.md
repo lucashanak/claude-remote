@@ -13,15 +13,21 @@ Details live in `docs/`; this file only points at the places of truth and at the
   with channel headroom (sshd default `MaxSessions 10`; the dev box has 30). Every tab-side channel is counted against its transport
   (`withTabChannel`/`onServerTabChannel`, `TabChannels`); never let sshd refuse. No room = a poll (`ExecKind.POLL`) or a
   `periodic = true` caller skips its turn; a one-off waits only for a slot that is still settling, within its own budget minus the
-  route's open floor, and gets "no room" at once when nothing settles (`docs/connection.md` "Who waits for a settling slot"). A new
-  periodic caller must pass `periodic = true`. One reserve slot for short channels only; transfers never take it. A new channel
+  route's open floor, and gets "no room" at once when nothing settles (`docs/connection.md` "Who waits for a settling slot"); with
+  several tab transports it waits on the one that leaves the longest wait. A new periodic caller must pass `periodic = true` (the
+  reconcile loop does since dávka F). One reserve slot for short channels only; transfers never take it. A new channel
   site without a token is a budget leak.
 - **Channel opening** — every SSH channel open goes through `connection/ChannelOpen.kt`: floor `MIN_OPEN_MS` (cf 1.5 s / lan 0.3 s),
   the open keeps running detached until confirmed or `OPEN_DEAD_MS`, a late confirmation is closed. JSch 0.2.21 never sends
   CHANNEL_CLOSE for an open that timed out, so a bare `ch.connect(t)` leaks an sshd slot. sshd counts a channel against
   MaxSessions until it reaped the command, so a counted slot comes back only once the channel settled (sshd's CLOSE, ≤ 3 s) plus
   a 200 ms grace (`afterSettled`, `ServerTransportPool.releaseChannel`); giving it back at our own CLOSE was the n3 refusal. A transport is replaced after 3
-  serially-started unanswered full-budget opens or 2 refusals with headroom; health swaps are spaced 30 s → 300 s. Pollers take
+  serially-started unanswered full-budget opens or 2 refusals with headroom; health swaps are spaced 30 s → 300 s. A refusal the
+  channels we closed ourselves can explain (suspects: closed before sshd's CLOSE, no exit status, kept 30 s) is not counted while
+  `sessionChannels + suspects < MaxSessions` — a sum, not "any suspect". A shell transport sshd refused on is `full`: only one short
+  counted probe per 15 s gets on it, `full` ends when a channel sshd confirmed after the latest refusal has settled, and new shells
+  stay below the refused occupancy until proofs raise that limit one step each. Known limit: a probe taken by a token that opens
+  no channel through `ChannelOpen` proves nothing (`full` ~1 min on average). `docs/connection.md` "Channel budget". Pollers take
   `ExecKind.POLL` permits (no wait, silent skip, counted in the `poll skipped` line); 2 of 6 SHORT permits stay for interactive work.
 - **Keepalive over Cloudflare** — JSch's keepalive never fires through `CloudflareProxy` (no socket); `TunnelKeepAlive` sends
   `sendKeepAliveMsg` itself and counts unanswered keepalives, not idle time (the interval switches 60 s ↔ 10 s with foreground state).
