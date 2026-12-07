@@ -71,6 +71,7 @@ class ChannelBudgetIntegrationTest {
         SshSessionHelper.execChannelsProvider = savedExecChannels
         SshSessionHelper.liveSessionProvider = savedLiveSession
         CommFlags.resetForTest()
+        com.clauderemote.connection.ChannelOpen.tuning = com.clauderemote.connection.ChannelOpen.Tuning()
         fixture?.close()
     }
 
@@ -497,5 +498,153 @@ class ChannelBudgetIntegrationTest {
         } finally {
             java.io.File("/tmp/claude-uploads", name).delete()
         }
+    }
+
+    // ---- dávka F (H17, A-EK2, A-EK3): refusals our own closes explain do not replace the exec transport ----------------
+
+    private fun execTransport() = orchestrator.execManager.session(serverId)
+    private fun notCountedLines() = logLines.count { it.contains("not counted:") }
+    private fun swapLines() = logLines.count { it.contains("— replacing it") }
+
+    /** [n] one-offs at once on the exec transport, the production way (`withSession`: a SHORT permit of the gate). */
+    private fun oneOffs(n: Int, cmd: String, totalMs: Long): List<Result<String>> = runBlocking {
+        (1..n).map {
+            async(Dispatchers.IO) {
+                runCatching {
+                    SshSessionHelper.withSession(fixture!!.server, timeout = 10_000, allowFresh = false) { sess ->
+                        com.clauderemote.session.service.execReadWithWatchdog(sess, cmd, totalMs = totalMs).trim()
+                    }
+                }
+            }
+        }.awaitAll()
+    }
+
+    /**
+     * [n] real orphans on the exec transport: execs sshd runs and JSch has forgotten (taken out of its channel table, as
+     * an open given up without CLOSE leaves them, probe P1), so they are no channel of ours.
+     */
+    private fun orphansOnExec(n: Int, cmd: String) {
+        val sess = assertNotNull(execTransport(), "exec transport")
+        @Suppress("UNCHECKED_CAST")
+        val table = com.jcraft.jsch.Channel::class.java.getDeclaredField("pool").apply { isAccessible = true }.get(null) as java.util.Vector<com.jcraft.jsch.Channel>
+        repeat(n) {
+            val ch = sess.openChannel("exec") as com.jcraft.jsch.ChannelExec
+            ch.setCommand(cmd)
+            ch.connect(5_000)
+            synchronized(table) { table.remove(ch) }
+        }
+    }
+
+    /** One-offs one after another until the exec transport is replaced or [ms] passed; the ms it took, null = never. */
+    private fun oneOffsUntilReplaced(ms: Long): Long? {
+        val t0 = System.nanoTime()
+        while ((System.nanoTime() - t0) / 1_000_000 < ms) {
+            if (swapLines() > 0) return (System.nanoTime() - t0) / 1_000_000
+            oneOffs(1, "echo x", 3_000)
+            Thread.sleep(200)
+        }
+        return if (swapLines() > 0) (System.nanoTime() - t0) / 1_000_000 else null
+    }
+
+    /**
+     * A-EK3 (D18, advB as a test): sshd reaps every command 3.8 s after its output ended — longer than the 3 s we wait for
+     * its CLOSE. We close the execs ourselves, their slots come back, the next wave is partly refused while sshd still
+     * holds the old ones. On e5351d8 those refusals counted as orphans and the exec transport was replaced (refused=2,
+     * 14 of 24 one-offs failed); now the channels we closed explain them.
+     */
+    @Test fun f5a_aReapLongerThanTheCloseWaitDoesNotReplaceTheExecTransport() {
+        val f = boot(reapDelayMs = 3_800)
+        addTabs(f, 1)
+        orchestrator.ensureExecTransport(serverId)
+        execUp()
+        val exec0 = execTransport()
+        val r0 = f.refusedChannelOpens()
+        val res = mutableListOf<Result<String>>()
+        var waves = 0
+        while (waves < 6 && (waves < 3 || f.refusedChannelOpens() == r0)) { res += oneOffs(6, "echo x", 10_000); waves++ }
+        Thread.sleep(500)
+        val refused = f.refusedChannelOpens() - r0
+        val ran = res.count { it.getOrNull() == "x" }
+        println("MEASURED f5a refused=$refused ran=$ran of ${res.size} waves=$waves sameExecTransport=${execTransport() === exec0} " +
+            "swapLines=${swapLines()} notCountedLines=${notCountedLines()}")
+        assertTrue(refused > 0, "control: sshd refused channels while it still reaped the ones we closed")
+        assertEquals(0, swapLines(), "the exec transport was not replaced")
+        assertTrue(execTransport() === exec0, "the same exec transport")
+        assertTrue(notCountedLines() > 0, "the refusals are logged as not counted")
+    }
+
+    /**
+     * A-EK2 (D18, probe 10 as a test): the watchdog closes six execs whose command still runs (`sleep 20`, a stuck tmux);
+     * sshd keeps their sessions until the command ends. The one-offs after them are partly refused. On e5351d8 the
+     * refusals counted as orphans (refused=4, 6 orphan lines, the exec transport replaced).
+     */
+    @Test fun f5b_theWatchdogOverARunningCommandDoesNotReplaceTheExecTransport() {
+        val f = boot()
+        addTabs(f, 1)
+        orchestrator.ensureExecTransport(serverId)
+        execUp()
+        val exec0 = execTransport()
+        val r0 = f.refusedChannelOpens()
+        val killed = oneOffs(6, "sleep 20", 1_500)
+        val res = (1..3).flatMap { oneOffs(6, "sleep 1; echo x", 10_000) }
+        Thread.sleep(500)
+        val refused = f.refusedChannelOpens() - r0
+        println("MEASURED f5b killed=${killed.count { it.isSuccess }} refused=$refused ran=${res.count { it.getOrNull() == "x" }} of ${res.size} " +
+            "sameExecTransport=${execTransport() === exec0} swapLines=${swapLines()} notCountedLines=${notCountedLines()}")
+        assertTrue(refused > 0, "control: sshd refused channels while the killed commands still ran")
+        assertEquals(0, swapLines(), "the exec transport was not replaced")
+        assertTrue(execTransport() === exec0, "the same exec transport")
+        assertTrue(notCountedLines() > 0, "the refusals are logged as not counted")
+    }
+
+    /** The regression guard: real orphans (P1) fill sshd's MaxSessions, nothing of ours explains it: replaced as before. */
+    @Test fun f5c_realOrphansStillReplaceTheExecTransport() {
+        val f = boot()
+        addTabs(f, 1)
+        orchestrator.ensureExecTransport(serverId)
+        execUp()
+        orphansOnExec(10, "sleep 40")
+        val took = oneOffsUntilReplaced(15_000)
+        println("MEASURED f5c replacedAfterMs=$took refused=${f.refusedChannelOpens()} notCountedLines=${notCountedLines()}")
+        assertNotNull(took, "the exec transport full of orphans was replaced")
+    }
+
+    /**
+     * HF-1/KF14 (D24): ONE channel we closed (a killed `sleep`) beside nine real orphans: the suspect explains one session,
+     * not the refusals — the transport is replaced at once, not only after the window of 30 s ("any suspect" would hide them).
+     */
+    @Test fun f5d_oneSuspectBesideRealOrphansDoesNotDelayTheReplacement() {
+        val f = boot()
+        addTabs(f, 1)
+        orchestrator.ensureExecTransport(serverId)
+        execUp()
+        oneOffs(1, "sleep 20", 1_500)
+        orphansOnExec(9, "sleep 40")
+        val took = oneOffsUntilReplaced(12_000)
+        println("MEASURED f5d replacedAfterMs=$took refused=${f.refusedChannelOpens()} notCountedLines=${notCountedLines()}")
+        assertNotNull(took, "replaced well before the 30 s window of the suspect")
+    }
+
+    /**
+     * The window: ten channels we closed (killed `sleep 40`) fill sshd's MaxSessions by themselves. Their refusals are not
+     * counted while they are suspects; once the window (shortened to 8 s here) is over they count again and the exec
+     * transport is replaced — a real orphan stays hidden no longer than the window.
+     */
+    @Test fun f5e_suspectsThatFillMaxSessionsHideRefusalsOnlyForTheirWindow() {
+        com.clauderemote.connection.ChannelOpen.tuning = com.clauderemote.connection.ChannelOpen.tuning.copy(suspectMs = 8_000)
+        val f = boot()
+        addTabs(f, 1)
+        orchestrator.ensureExecTransport(serverId)
+        execUp()
+        val first = System.nanoTime()
+        oneOffs(6, "sleep 40", 1_500)
+        oneOffs(4, "sleep 40", 1_500)
+        val sinceFirst = (System.nanoTime() - first) / 1_000_000
+        val took = oneOffsUntilReplaced(20_000)
+        println("MEASURED f5e suspectsMarkedWithinMs=$sinceFirst replacedAfterMs=$took refused=${f.refusedChannelOpens()} " +
+            "notCountedLines=${notCountedLines()}")
+        assertTrue(notCountedLines() > 0, "refusals inside the window are not counted")
+        assertNotNull(took, "after the window the refusals count again: replaced")
+        assertTrue(took + sinceFirst >= 8_000 - 1_500, "not before the first suspects aged out (${took + sinceFirst} ms after them)")
     }
 }

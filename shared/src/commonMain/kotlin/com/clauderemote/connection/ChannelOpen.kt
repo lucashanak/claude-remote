@@ -44,7 +44,8 @@ import java.util.concurrent.TimeUnit
  *    unanswered until its dead limit, make [Watch.dead]; a confirmed open resets the count. A refusal (exit status 1/2)
  *    while the session channels JSch has on the transport stay below sshd's `MaxSessions` ([Tuning.maxSessions],
  *    [Slots.headroom]) is evidence of orphans: [Tuning.refusedAfter] of them (over the transport's life) make
- *    [Watch.dead] too.
+ *    [Watch.dead] too — unless the channels we closed ourselves while sshd may still run their command (suspects, see
+ *    below) explain it: our channels + suspects of the last [Tuning.suspectMs] >= `MaxSessions` (dávka F).
  *
  * And the END of a channel as sshd counts it (dávka E, H1): sshd frees the session behind a channel (what `MaxSessions`
  * counts) only once it has reaped the command, not when our CLOSE arrives. An exec whose output ended ([Channel.isEOF])
@@ -54,6 +55,17 @@ import java.util.concurrent.TimeUnit
  * channel lingers on its transport; a counted slot of the transport is given back only after the channels lingering at
  * that moment settled ([afterSettled]). Without that the client gave a slot back while sshd still held the session, and
  * the next open was refused (`ChannelBudgetIntegrationTest.n3`, refused 9 with a 400 ms reap delay).
+ *
+ * A SUSPECT (dávka F, A-EK2/A-EK3): a channel sshd confirmed and that we close (or count as settled) before sshd closed
+ * it — for an exec, without its exit status (`exitStatus < 0`: the command still runs, or we cannot know): the watchdog
+ * over a running command, an exec whose reap took longer than [Tuning.closeWaitMs], a closer stuck in a write, a block
+ * that closed its channel with a bare `disconnect()` before [disconnect]. sshd may hold its session for a while still, so
+ * a refusal it explains is not counted as orphans; the suspicion ends after [Tuning.suspectMs] (a real orphan stays
+ * hidden no longer than that). A refused or never confirmed open, and a channel sshd closed itself with its exit status,
+ * is no suspect. Falsely suspect (kolo 2, RA-6; the same in docs/connection.md): an exec whose command sshd ended with a
+ * signal (`exit-signal`, no exit status) even when sshd closed it itself, and every SFTP channel we close (a subsystem
+ * has no exit status). Harmless under the sum: they hide at most as many orphans as there are false suspects, for
+ * [Tuning.suspectMs].
  */
 internal object ChannelOpen {
     data class Tuning(
@@ -71,6 +83,12 @@ internal object ChannelOpen {
         val closeWaitMs: Long = 3_000,
         /** After the CLOSE: sshd frees the session in its next loop. A counted slot comes back this long after it. */
         val settleGraceMs: Long = 200,
+        /**
+         * How long a channel we closed while sshd may still run its command stays a suspect (dávka F): the longest a
+         * refusal it explains is kept out of the orphan rule. The spacing of the exec transport's health swaps
+         * (`ExecTransportPolicy.HEALTH_SWAP_SPACING_MS`): no swap would come sooner anyway.
+         */
+        val suspectMs: Long = 30_000,
     )
 
     /** The limits; a seam for tests (reset with [resetForTest]). */
@@ -101,6 +119,11 @@ internal object ChannelOpen {
         var lastCountedNanos = Long.MIN_VALUE
         /** The aggregated refusal line (review C1-1 adv 3: one line per refusal flooded the log). */
         var refusedLogNanos = Long.MIN_VALUE
+        /** When sshd last refused a channel here (any channel opened through [connect]; the pool's `full`, dávka F). */
+        var lastRefusedNanos = Long.MIN_VALUE
+        /** Refusals the suspects explained since the last `not counted` line, and when that line was written. */
+        var notCounted = 0
+        var notCountedLogNanos = Long.MIN_VALUE
     }
 
     private val cloudflare = java.util.Collections.synchronizedMap(java.util.WeakHashMap<Session, Boolean>())
@@ -121,6 +144,21 @@ internal object ChannelOpen {
 
     /** Per transport, the channels that linger (guarded by itself). */
     private val lingering = java.util.WeakHashMap<Session, MutableList<Linger>>()
+
+    /**
+     * Per transport, when each of its suspects began (guarded by itself; only time stamps, no channel). Kept apart from
+     * [lingering] on purpose: a suspect that stayed there would defer every later release of the transport ([afterSettled]).
+     */
+    private val suspects = java.util.WeakHashMap<Session, ArrayDeque<Long>>()
+
+    /**
+     * What [connect] knows of a channel it opened ([OPENING] until sshd confirmed it, then [CONFIRMED]), and [JUDGED] once
+     * its close was looked at for suspicion (once per channel). Weak keys: JSch's `Channel` keeps identity equality.
+     */
+    private val opened = java.util.Collections.synchronizedMap(java.util.WeakHashMap<Channel, Int>())
+    private const val OPENING = 0
+    private const val CONFIRMED = 1
+    private const val JUDGED = 2
     private var closedByUs = 0
     private var closedByUsLogNanos = Long.MIN_VALUE
 
@@ -161,6 +199,52 @@ internal object ChannelOpen {
     fun lastConfirmedNanos(session: Session): Long? =
         synchronized(health) { health[session]?.lastConfirmedNanos?.takeIf { it != Long.MIN_VALUE } }
 
+    /** When sshd last refused a channel opened through [connect] on [session] (nanoTime), or null: never (the pool's `full`). */
+    fun lastRefusedNanos(session: Session): Long? =
+        synchronized(health) { health[session]?.lastRefusedNanos?.takeIf { it != Long.MIN_VALUE } }
+
+    /** Suspects of [session] younger than [Tuning.suspectMs] (see the class doc). */
+    fun suspectCount(session: Session): Int = synchronized(suspects) {
+        val q = suspects[session] ?: return 0
+        pruneSuspects(session, q, System.nanoTime())
+        q.size
+    }
+
+    private fun pruneSuspects(session: Session, q: ArrayDeque<Long>, now: Long) {
+        val w = tuning.suspectMs * 1_000_000
+        while (q.isNotEmpty() && now - q.first() >= w) q.removeFirst()
+        if (q.isEmpty()) suspects.remove(session)
+    }
+
+    /**
+     * We close [ch] of [session] (or count it settled) ourselves: a suspect when sshd had confirmed it and has not sent its
+     * exit status — read before our close, which changes neither. Confirmed: what [connect] saw; for a channel opened
+     * elsewhere (a bare `connect` in a block under `use`) JSch's own word [wasOpen] — a refused open is no suspect all the
+     * same, sshd's reason code is its exit status (JSch writes the code sshd sent, >= 1). At most once per channel.
+     */
+    private fun judgeOurClose(session: Session, ch: Channel, wasOpen: Boolean) {
+        val state = synchronized(opened) {
+            val st = opened[ch]
+            if (st == JUDGED) return
+            opened[ch] = JUDGED
+            st
+        }
+        val confirmed = when (state) {
+            CONFIRMED -> true
+            OPENING -> false
+            else -> wasOpen
+        }
+        if (!confirmed) return
+        val status = try { ch.exitStatus } catch (_: Exception) { 0 }
+        if (status >= 0) return
+        val now = System.nanoTime()
+        synchronized(suspects) {
+            val q = suspects[session]?.also { pruneSuspects(session, it, now) } ?: ArrayDeque()
+            q.addLast(now)
+            suspects[session] = q
+        }
+    }
+
     /**
      * Session channels (exec, shell, sftp, subsystem — what sshd's `MaxSessions` counts; not port forwards) JSch has on
      * [session] right now, opens still pending included; null when JSch's channel table cannot be read.
@@ -193,12 +277,14 @@ internal object ChannelOpen {
         val session = try { ch.session } catch (_: Exception) { null }
         if (session != null && ch is ChannelExec && outputEnded(ch)) {
             val l = linger(session, ch) ?: return   // its closer already runs
-            closer.launch { closeWhenSshdDid(ch, l) }
+            closer.launch { closeWhenSshdDid(session, ch, l) }
             return
         }
         // a channel sshd never confirmed has no session there: nothing lingers (JSch's own CLOSE flag says whether it
         // was ever open — set when sshd closed it, or by our own disconnect of an open channel)
         val wasOpen = try { ch.isConnected || ch.isClosed } catch (_: Exception) { false }
+        // dávka F: judged before our own close (it changes neither what sshd confirmed nor the exit status)
+        if (session != null && wasOpen) judgeOurClose(session, ch, wasOpen)
         try { ch.disconnect() } catch (_: Exception) {}
         // closed without waiting (its command may still run, or sshd closed it already): only the grace protects it
         if (session != null && wasOpen) linger(session, ch)?.let { it.settledNanos = System.nanoTime() }
@@ -214,14 +300,14 @@ internal object ChannelOpen {
         val open = try { ch is ChannelExec && ch.isConnected && !ch.isClosed } catch (_: Exception) { false }
         if (session == null || !open) return disconnect(ch)
         val l = linger(session, ch) ?: return
-        closer.launch { closeWhenSshdDid(ch, l) }
+        closer.launch { closeWhenSshdDid(session, ch, l) }
     }
 
     /** The command's output ended and sshd has not closed the channel yet (it will once it reaped the command). */
     private fun outputEnded(ch: ChannelExec): Boolean =
         try { ch.isConnected && !ch.isClosed && ch.isEOF } catch (_: Exception) { false }
 
-    private suspend fun closeWhenSshdDid(ch: Channel, l: Linger) {
+    private suspend fun closeWhenSshdDid(session: Session, ch: Channel, l: Linger) {
         val t0 = System.nanoTime()
         val deadline = t0 + tuning.closeWaitMs * 1_000_000
         try {
@@ -230,6 +316,9 @@ internal object ChannelOpen {
         } finally {
             val byUs = try { ch.isConnected } catch (_: Exception) { false }
             try { ch.disconnect() } catch (_: Exception) {}
+            // sshd has not closed it within the wait: it may still hold the session (the reap takes longer) — a suspect.
+            // After our close: a close stuck in its write leaves the judgement to the settle cap ([settledAt])
+            if (byUs) judgeOurClose(session, ch, true)
             l.settledNanos = System.nanoTime()
             if (byUs) noteClosedByUs((l.settledNanos - t0) / 1_000_000)
         }
@@ -287,6 +376,12 @@ internal object ChannelOpen {
         if (System.nanoTime() < cap) return 0L
         synchronized(l) {
             if (l.settledNanos == 0L) {
+                // counted as settled while sshd may still hold it (its closer is stuck, in its wait or in our own close):
+                // a suspect unless sshd sent its exit status (a lingering channel was open when it began to linger)
+                l.ref.get()?.let { ch ->
+                    val session = try { ch.session } catch (_: Exception) { null }
+                    if (session != null) runCatching { judgeOurClose(session, ch, true) }
+                }
                 l.settledNanos = cap
                 runCatching { FileLogger.log(TAG, "a lingering channel did not settle within ${tuning.closeWaitMs}ms: counted as settled") }
             }
@@ -343,6 +438,7 @@ internal object ChannelOpen {
         val openMs = maxOf(if (onCf) t.openDeadCfMs else t.openDeadLanMs, budgetMs)
         val open = Open(ch, session, onCf, openMs)
         val startedNanos = System.nanoTime()
+        opened[ch] = OPENING
         synchronized(pending) { pending.add(ch) }
         try {
             opener.execute { open.run() }
@@ -467,18 +563,31 @@ internal object ChannelOpen {
     private fun noteResolved(session: Session, onCf: Boolean, ch: Channel, err: Throwable?, ranOut: Boolean, tookMs: Long) {
         val notOpened = err is JSchException && err.message?.contains("channel is not opened") == true
         val status = try { ch.exitStatus } catch (_: Exception) { -1 }
+        if (notOpened && status in 1..2) {
+            val now = System.nanoTime()
+            synchronized(health) { health.getOrPut(session) { Health() }.lastRefusedNanos = now }
+        }
         when {
             // confirmed (a later `channel request: timeout` included: the open itself was answered)
-            err == null || (err is JSchException && err.message?.contains("channel request") == true) ->
+            err == null || (err is JSchException && err.message?.contains("channel request") == true) -> {
+                synchronized(opened) { if (opened[ch] == OPENING) opened[ch] = CONFIRMED }
                 synchronized(health) {
                     val h = health.getOrPut(session) { Health() }
                     h.noAnswer = 0
                     h.lastConfirmedNanos = System.nanoTime()
                 }
+            }
             notOpened && status == -1 && ranOut ->
                 reportDead(session, "no answer to a channel open on ${route(onCf)} within ${tookMs}ms")
             notOpened && status in 1..2 && slots[session]?.headroom() == true -> {
                 val now = System.nanoTime()
+                // dávka F: the channels we closed while sshd may still run them can explain it (a sum, not "any suspect":
+                // one suspect must not hide real orphans beside it)
+                val k = suspectCount(session)
+                if (k > 0 && (sessionChannels(session) ?: 0) + k >= tuning.maxSessions) {
+                    noteNotCounted(session, onCf, status, k, now)
+                    return
+                }
                 val (n, log) = synchronized(health) {
                     val h = health.getOrPut(session) { Health() }
                     h.refused++
@@ -494,6 +603,19 @@ internal object ChannelOpen {
         }
     }
 
+    /** A refusal the suspects explain: one line a minute, with the count since the last one. */
+    private fun noteNotCounted(session: Session, onCf: Boolean, status: Int, suspectsNow: Int, now: Long) {
+        val m = synchronized(health) {
+            val h = health.getOrPut(session) { Health() }
+            h.notCounted++
+            if (h.notCountedLogNanos != Long.MIN_VALUE && now - h.notCountedLogNanos < REFUSED_LOG_EVERY_NS) return
+            h.notCountedLogNanos = now
+            h.notCounted.also { h.notCounted = 0 }
+        }
+        FileLogger.log(TAG, "channel refused on ${route(onCf)} (exitStatus=$status), not counted: $suspectsNow channel(s) we " +
+            "closed may still run on the server ($m since the last line)")
+    }
+
     private fun reportDead(session: Session, why: String) {
         val w = watches[session] ?: return
         if (w.dead(session, why)) synchronized(health) { health.remove(session) }
@@ -507,6 +629,8 @@ internal object ChannelOpen {
         cloudflare.clear()
         synchronized(health) { health.clear() }
         synchronized(lingering) { lingering.clear(); closedByUs = 0; closedByUsLogNanos = Long.MIN_VALUE }
+        synchronized(suspects) { suspects.clear() }
+        opened.clear()
     }
 
     private const val TAG = "ChannelOpen"

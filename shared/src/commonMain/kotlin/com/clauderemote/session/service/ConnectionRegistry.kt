@@ -225,35 +225,41 @@ internal class ConnectionRegistry(
     ): Fallback<T>? {
         val pool = transportPools[serverId]
         val short = kind != ExecKind.LONG && !transfer
-        onFallbackTabOnce(serverId, kind, transfer, block)?.let { return it }
+        onFallbackTabOnce(serverId, kind, transfer, probe = false, block)?.let { return it }
         // a one-off that found no room only because slots given back on a tab transport still settle waits for them —
         // suspending, until its deadline — and takes the slot under the same lock that saw it free (N2-1: a poll must not
         // take it in between). Nothing settling there: no room at once, as before the deferral.
-        if (pool == null || kind == ExecKind.POLL) return null
-        // N4-1 (dávka F): of the transports whose settling slots would make room, the one this caller may wait for the
-        // longest — the budget minus the floor of ITS route. The first one in tab order was a Cloudflare transport whose
-        // 1.5 s floor ate the whole budget, while a LAN transport of the same server could still have been waited for.
-        // It prefers the lower floor whichever slot settles first; with real budgets (>= 3 s) only the transport changes.
-        val s = tabSessionsOf(serverId).distinct().filter { pool.roomOnceSettled(it, short) }.maxByOrNull { maxWaitMs(it) } ?: return null
-        val waitMs = maxWaitMs(s)
-        if (waitMs <= 0) return null
-        val deadline = System.nanoTime() + minOf(waitMs, com.clauderemote.connection.ChannelOpen.settleBoundMs()) * 1_000_000
-        if (!pool.awaitSettlingRoomAndClaim(s, short, deadline)) return null
-        return runClaimed(serverId, kind, transfer, pool, s, block)
+        if (pool == null) return null
+        if (kind != ExecKind.POLL) {
+            // N4-1 (dávka F): of the transports whose settling slots would make room, the one this caller may wait for the
+            // longest — the budget minus the floor of ITS route. The first one in tab order was a Cloudflare transport whose
+            // 1.5 s floor ate the whole budget, while a LAN transport of the same server could still have been waited for.
+            // It prefers the lower floor whichever slot settles first; with real budgets (>= 3 s) only the transport changes.
+            val s = tabSessionsOf(serverId).distinct().filter { pool.roomOnceSettled(it, short) }.maxByOrNull { maxWaitMs(it) }
+            val waitMs = s?.let(maxWaitMs) ?: 0
+            if (s != null && waitMs > 0) {
+                val deadline = System.nanoTime() + minOf(waitMs, com.clauderemote.connection.ChannelOpen.settleBoundMs()) * 1_000_000
+                return if (pool.awaitSettlingRoomAndClaim(s, short, deadline)) runClaimed(serverId, kind, transfer, pool, s, block) else null
+            }
+        }
+        // RA-3 (dávka F): only when no transport that is not full has room, now or once settled within the budget, may a
+        // short channel be the probe of a full one (it may well be refused: the transport is full)
+        return if (short) onFallbackTabOnce(serverId, kind, transfer, probe = true, block) else null
     }
 
     /** The connected tab sessions of [serverId] (each transport once per tab riding it). */
     private fun tabSessionsOf(serverId: String): List<Session> =
         connections.entries.filter { (sid, m) -> tabManager.getTab(sid)?.server?.id == serverId && m.isConnected }.mapNotNull { it.value.getSession() }
 
-    private suspend fun <T> onFallbackTabOnce(serverId: String, kind: ExecKind, transfer: Boolean, block: suspend (Session) -> T): Fallback<T>? {
+    /** The first tab transport of [serverId] with room; [probe]: the first FULL one whose probe is free instead. */
+    private suspend fun <T> onFallbackTabOnce(serverId: String, kind: ExecKind, transfer: Boolean, probe: Boolean, block: suspend (Session) -> T): Fallback<T>? {
         val pool = transportPools[serverId]
         val short = kind != ExecKind.LONG && !transfer
         for ((sid, mgr) in connections) {
             if (tabManager.getTab(sid)?.server?.id != serverId || !mgr.isConnected) continue
             val s = mgr.getSession() ?: continue
-            if (pool != null && !pool.reserveFallbackChannel(s, short = short)) continue
-            return runClaimed(serverId, kind, transfer, pool, s, block)
+            if (pool != null && !pool.reserveFallbackChannel(s, short = short, probe = probe)) continue
+            return runClaimed(serverId, kind, transfer, pool, s, block, probe)
         }
         return null
     }
@@ -266,6 +272,7 @@ internal class ConnectionRegistry(
         pool: ServerTransportPool?,
         s: Session,
         block: suspend (Session) -> T,
+        probe: Boolean = false,
     ): Fallback<T> {
         // K4-3: a LONG channel (the notify watcher's tail) holds its slot for good; transferMayFindRoom counts it
         val held = if (pool != null && kind == ExecKind.LONG && !transfer) longChannels.computeIfAbsent(s) { java.util.concurrent.atomic.AtomicInteger() } else null
@@ -277,7 +284,7 @@ internal class ConnectionRegistry(
             throw e
         } finally {
             held?.decrementAndGet()
-            if (pool != null) withContext(NonCancellable) { pool.releaseChannel(s) }
+            if (pool != null) withContext(NonCancellable) { pool.releaseChannel(s, probe) }
         }
     }
 
@@ -348,8 +355,13 @@ internal class ConnectionRegistry(
      */
     suspend fun reserveTabChannel(serverId: String, session: Session, short: Boolean = true): TabChannel? {
         val pool = if (needsRoom(serverId)) transportPools[serverId] else null
-        if (pool != null && !pool.reserveFallbackChannel(session, short = short)) return null
-        val token = if (pool == null) TabChannel(session) else TabChannel(session) { pool.releaseChannel(it) }
+        // a full transport: the tab's own channel may be its probe (dávka F, H16; the tab has no other transport)
+        var probe = false
+        if (pool != null && !pool.reserveFallbackChannel(session, short = short)) {
+            if (!pool.reserveFallbackChannel(session, short = short, probe = true)) return null
+            probe = true
+        }
+        val token = if (pool == null) TabChannel(session) else TabChannel(session) { pool.releaseChannel(it, probe) }
         // only now that the token exists: a logger that throws must not leak the slot just claimed
         runCatching { flushSkipped(serverId) }
         return token

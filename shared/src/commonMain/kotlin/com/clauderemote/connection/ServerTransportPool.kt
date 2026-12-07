@@ -127,7 +127,9 @@ internal object RouteKind {
  *    remote shell) must NOT report the transport dead: the siblings riding it
  *    are healthy, and killing it would cascade a reconnect across all of them.
  *  - [reportFull] marks a transport that REFUSED a channel (`MaxSessions`) as
- *    full: no new shell is leased on it, the ones already there are untouched.
+ *    full: no new shell is leased on it, and no counted channel but one short probe at a time, at most every
+ *    [fullProbeEveryMs] (the tabs' polls on it pause meanwhile). `full` ends once a channel sshd confirmed after the
+ *    refusal has settled ([releaseChannel]); a lease then still needs the occupancy to stay below the one sshd refused.
  */
 class ServerTransportPool(
     private val serverStorage: ServerStorage,
@@ -161,12 +163,43 @@ class ServerTransportPool(
         var reserved = 0
         /** Of [extraChannels], the ones already given back whose channel still lingers in sshd (dávka E, H1). Under the mutex. */
         var settling = 0
-        /** The server refused a channel here (MaxSessions) — see [reportFull]. */
-        @Volatile var full = false
+        /** The server refused a channel here (MaxSessions) — see [reportFull]; null = not full. Changed only by CAS. */
+        val fullState = java.util.concurrent.atomic.AtomicReference<Full?>(null)
+        val full: Boolean get() = fullState.get() != null
+        /** Of the counted occupancy (shells + reserved + borrowed channels), a lease must stay below this (dávka F, D-F4-3). */
+        @Volatile var leaseBelow = Int.MAX_VALUE
+        /** The latest refusal ([ChannelOpen.lastRefusedNanos]) already taken into [fullState]. */
+        @Volatile var refusalSeenNanos = Long.MIN_VALUE
+        /** A probe of the full transport runs (claimed, not given back yet): at most one at a time (RA-1). Under the mutex. */
+        var probeOut = false
+        /**
+         * Since when the counted occupancy has stayed at [leaseBelow] or above; null = it is below now (RA-2: an open sshd
+         * confirmed after this was confirmed at that occupancy, which raises [leaseBelow] one step). Under the mutex.
+         */
+        var proofSinceNanos: Long? = null
+        val occupancy: Int get() = lessees.size + reserved + extraChannels
         /** Write-timeout zombie flag — see [reportDead]. */
         @Volatile var reportedDead = false
         val usable: Boolean get() = !reportedDead && session.isConnected
     }
+
+    /**
+     * A refusal of sshd on a transport (dávka F, H16): when ([sinceNanos], nanoTime), the counted occupancy then
+     * ([occupancy], the refused channel included) and when the pace of the probes started ([lastProbeNanos]: the last
+     * probe, or the refusal). RA-4: a probe sshd did not refuse gives the pace back once ([paceBeforeNanos], the start
+     * before it); the probe after that ([retry]) cannot give it back again ([nextIsRetry] carries it to that probe).
+     */
+    private data class Full(
+        val sinceNanos: Long,
+        val occupancy: Int,
+        val lastProbeNanos: Long,
+        val paceBeforeNanos: Long = lastProbeNanos,
+        val retry: Boolean = false,
+        val nextIsRetry: Boolean = false,
+    )
+
+    /** How often a full transport lets one short counted channel try (the probe whose settling ends `full`). A seam for tests. */
+    @Volatile internal var fullProbeEveryMs = FULL_PROBE_EVERY_MS
 
     private data class Key(val host: String, val port: Int, val viaProxy: Boolean, val role: TransportRole)
 
@@ -220,15 +253,39 @@ class ServerTransportPool(
     internal suspend fun reserveChannel(session: Session): Boolean = mutex.withLock {
         val t = transports.firstOrNull { it.session === session && it.role == TransportRole.SHELL } ?: return@withLock false
         t.extraChannels++
+        t.noteClaimed()
         true
+    }
+
+    /** A counted channel was just claimed on this transport: the occupancy may have reached [Transport.leaseBelow]. Under [mutex]. */
+    private fun Transport.noteClaimed() {
+        if (proofSinceNanos == null && occupancy >= leaseBelow) proofSinceNanos = System.nanoTime()
+    }
+
+    /** The occupancy went down: below [Transport.leaseBelow] the proof has to start over. Under [mutex]. */
+    private fun Transport.noteDropped() {
+        if (occupancy < leaseBelow) proofSinceNanos = null
     }
 
     /**
      * Give back a channel taken with [reserveChannel] or [reserveFallbackChannel] — once sshd has freed it too (dávka E,
      * H1): sshd frees a session only after it reaped the command, so the slot comes back when the channels lingering on
      * [session] now have settled ([ChannelOpen.afterSettled]); at once when none lingers. The caller never waits for it.
+     * [probe]: the channel was claimed as the probe of a full transport (`reserveFallbackChannel(…, probe = true)`).
      */
-    internal suspend fun releaseChannel(session: Session) {
+    internal suspend fun releaseChannel(session: Session, probe: Boolean = false) {
+        // D-F4-2 (dávka F): a channel sshd refused here since the last look (the one given back now, or any other opened
+        // through ChannelOpen) makes the transport full, exactly like a refused shell: one refusal per settling at most.
+        // Under the mutex: the occupancy kept with it is read there (RA-7)
+        mutex.withLock {
+            transports.firstOrNull { it.session === session && it.role == TransportRole.SHELL }?.let { t ->
+                val r = ChannelOpen.lastRefusedNanos(session)
+                if (r != null && r > t.refusalSeenNanos) {
+                    t.refusalSeenNanos = r
+                    markFull(t, r)
+                }
+            }
+        }
         var deferred = false
         ChannelOpen.afterSettled(session, onDeferred = {
             deferred = true
@@ -236,12 +293,81 @@ class ServerTransportPool(
         }) {
             mutex.withLock {
                 transports.firstOrNull { it.session === session }?.let {
+                    liftLeaseBelowIfProven(it)
                     if (it.extraChannels > 0) it.extraChannels--
                     if (deferred && it.settling > 0) it.settling--
+                    it.noteDropped()
+                    endFullIfSettled(it)
+                    if (probe) endProbe(it)
                 }
             }
             // every slot given back wakes the one-offs waiting for room, deferred or not (N2-1)
             settled.update { it + 1 }
+        }
+    }
+
+    /**
+     * H16 (dávka F): `full` ends when a counted channel came back settled and sshd confirmed an open on the transport
+     * AFTER its last refusal — sshd surely had a free session then, and the channel's own one is freed now. A refused
+     * probe proves nothing (it comes back here at once, but nothing was confirmed). New leases from then on keep the
+     * occupancy below the one sshd refused (a reconnect wave must not spill into the same refusal again). The refusal
+     * the end was measured against is taken in with it (V2T-1): the next release does not fold it in again. Under [mutex].
+     */
+    private fun endFullIfSettled(t: Transport) {
+        val f = t.fullState.get() ?: return
+        val confirmed = ChannelOpen.lastConfirmedNanos(t.session) ?: return
+        // RA-5: also a refusal ChannelOpen saw and no release has folded in yet: the proof must come after it
+        val since = maxOf(f.sinceNanos, ChannelOpen.lastRefusedNanos(t.session) ?: Long.MIN_VALUE)
+        if (confirmed <= since || !t.fullState.compareAndSet(f, null)) return
+        t.refusalSeenNanos = maxOf(t.refusalSeenNanos, since)
+        t.leaseBelow = minOf(t.leaseBelow, f.occupancy)
+        t.proofSinceNanos = null
+        t.noteClaimed()
+        FileLogger.log(TAG, "Transport to ${t.host} no longer full: a channel sshd opened after its refusal has settled " +
+            "(new shells only below ${f.occupancy} counted)")
+    }
+
+    /**
+     * RA-2 (dávka F): sshd confirmed an open on [t] while its counted occupancy (that channel included) stayed at
+     * [Transport.leaseBelow] or above, and refused nothing since: that occupancy is proven, the limit goes up ONE step
+     * (V2A-1). The counted occupancy may hold tokens that open no channel (a session-id tick that hit its cache), so a
+     * proof can be false; a step is all it costs, and real proofs raise the limit again, step by step. The pool does not
+     * know at which occupancy above the limit the open was confirmed, only that it was at least the limit. Run while
+     * the slot given back is still counted. Under [mutex].
+     */
+    private fun liftLeaseBelowIfProven(t: Transport) {
+        val since = t.proofSinceNanos ?: return
+        if (t.full) return
+        val confirmed = ChannelOpen.lastConfirmedNanos(t.session) ?: return
+        if (confirmed <= since || (ChannelOpen.lastRefusedNanos(t.session) ?: Long.MIN_VALUE) >= since) return
+        FileLogger.log(TAG, "Transport to ${t.host}: sshd confirmed a channel at ${t.leaseBelow}+ counted, new shells " +
+            "below ${t.leaseBelow + 1} now")
+        t.leaseBelow = t.leaseBelow + 1
+        t.proofSinceNanos = null
+    }
+
+    /**
+     * The probe of [t] came back (RA-1: the next one may start). RA-4: one sshd did not refuse but that did not end
+     * `full` either (opened with a bare `connect`, ChannelOpen saw nothing, or no channel at all) proved nothing: it gives
+     * the pace back, once — the probe after it keeps the pace whatever it does. Under [mutex].
+     */
+    private fun endProbe(t: Transport) {
+        t.probeOut = false
+        val f = t.fullState.get() ?: return
+        if (f.retry || (ChannelOpen.lastRefusedNanos(t.session) ?: Long.MIN_VALUE) >= f.lastProbeNanos) return
+        t.fullState.compareAndSet(f, f.copy(lastProbeNanos = f.paceBeforeNanos, nextIsRetry = true))
+    }
+
+    /**
+     * [t] is full from [sinceNanos] on (a later refusal moves the start: the proof must come after it). The refusal counts
+     * as the first probe: the next one comes a pace later (one refusal per pace, not two in a row); an existing pace stays.
+     * Under [mutex] (RA-7: the occupancy kept is read there).
+     */
+    private fun markFull(t: Transport, sinceNanos: Long) {
+        while (true) {
+            val f = t.fullState.get()
+            val next = f?.copy(sinceNanos = maxOf(sinceNanos, f.sinceNanos)) ?: Full(sinceNanos, t.occupancy, sinceNanos)
+            if (t.fullState.compareAndSet(f, next)) return
         }
     }
 
@@ -266,6 +392,7 @@ class ServerTransportPool(
                 if (!t.usable || t.full) return false
                 if (t.hasFallbackHeadroom(short)) {
                     t.extraChannels++
+                    t.noteClaimed()
                     return true
                 }
                 !first || (t.settling > 0 && t.hasFallbackHeadroom(short, settledToo = true))
@@ -315,12 +442,34 @@ class ServerTransportPool(
      * the cap like [reserveChannel], decided under the mutex so two callers cannot both take the last slot).
      * [short]: a poll or one-off command, which may take one slot of the reserve; a long stream may not.
      * Pair with [releaseChannel]. True for a session this pool does not know (nothing to count).
+     * [probe] (dávka F): take the one probe of a FULL transport instead ([claimProbe]; false on a transport that is not
+     * full, and for a session this pool does not know) — release it with `releaseChannel(session, probe = true)`. Without
+     * it a full transport gives nothing: a caller that has another transport tries that first (RA-3).
      */
-    internal suspend fun reserveFallbackChannel(session: Session, short: Boolean = false): Boolean = mutex.withLock {
-        val t = transports.firstOrNull { it.session === session && it.role == TransportRole.SHELL } ?: return@withLock true
-        if (!t.usable || t.full || !t.hasFallbackHeadroom(short)) return@withLock false
+    internal suspend fun reserveFallbackChannel(session: Session, short: Boolean = false, probe: Boolean = false): Boolean = mutex.withLock {
+        val t = transports.firstOrNull { it.session === session && it.role == TransportRole.SHELL } ?: return@withLock !probe
+        if (!t.usable || !t.hasFallbackHeadroom(short)) return@withLock false
+        val claimed = if (probe) t.claimProbe(short) else !t.full
+        if (!claimed) return@withLock false
         t.extraChannels++
+        t.noteClaimed()
         true
+    }
+
+    /**
+     * H16 (dávka F): a full transport lets ONE short counted channel through — the probe — when no other probe runs there
+     * (RA-1: a LONG channel or an older poll still running does not stop it) and the last probe started [fullProbeEveryMs]
+     * ago. Without it nothing counted could ever start there, and `full` (which only a settled channel sshd confirmed can
+     * end) stayed for the transport's life. Only a full transport has a probe. Under [mutex].
+     */
+    private fun Transport.claimProbe(short: Boolean): Boolean {
+        if (!short || probeOut) return false
+        val f = fullState.get() ?: return false
+        val now = System.nanoTime()
+        if (now - f.lastProbeNanos < fullProbeEveryMs * 1_000_000) return false
+        if (!fullState.compareAndSet(f, f.copy(lastProbeNanos = now, paceBeforeNanos = f.lastProbeNanos, retry = f.nextIsRetry, nextIsRetry = false))) return false
+        probeOut = true
+        return true
     }
 
     /**
@@ -380,7 +529,7 @@ class ServerTransportPool(
         val existing = transports.firstOrNull {
             it.usable && it.host == server.host && it.port == server.port &&
                 it.viaProxy == server.useCloudflareProxy && it.role == TransportRole.SHELL && !it.full &&
-                it.lessees.size + it.reserved + it.extraChannels < SHELLS_PER_TRANSPORT
+                it.lessees.size + it.reserved + it.extraChannels < SHELLS_PER_TRANSPORT && it.occupancy + 1 < it.leaseBelow
         }
         if (existing != null) {
             existing.lessees.add(lessee)
@@ -423,7 +572,8 @@ class ServerTransportPool(
             val step = mutex.withLock {
                 prune()
                 val t = transports.firstOrNull {
-                    it.usable && !it.full && it.key() == key && it.lessees.size + it.reserved + it.extraChannels < cap
+                    it.usable && !it.full && it.key() == key && it.lessees.size + it.reserved + it.extraChannels < cap &&
+                        it.occupancy + 1 < it.leaseBelow
                 }
                 if (t != null) {
                     t.lessees.add(lessee)
@@ -503,6 +653,7 @@ class ServerTransportPool(
         } else if (flight.claims > 0) {
             flight.value?.let { t ->
                 t.reserved--
+                t.noteDropped()
                 dropIfIdle(t)
             }
         }
@@ -514,6 +665,7 @@ class ServerTransportPool(
     private fun releaseLocked(lessee: Any) {
         val t = transports.firstOrNull { lessee in it.lessees } ?: return
         t.lessees.remove(lessee)
+        t.noteDropped()
         if (t.lessees.isEmpty() && t.reserved == 0) {
             transports.remove(t)
             t.end.closingLocally("drained")
@@ -543,12 +695,17 @@ class ServerTransportPool(
 
     /**
      * The server refused to open a shell channel on [session]'s transport
-     * (`MaxSessions`): stop leasing it. Siblings already on it are untouched; the
-     * caller retries [lease] and lands on another transport.
+     * (`MaxSessions`): stop leasing it, and pause its counted channels but one probe (see [reserveFallbackChannel]);
+     * the caller retries [lease] and lands on another transport. Called before the refused lessee is released: the
+     * occupancy kept includes it.
      */
-    internal fun reportFull(session: Session) {
-        transports.forEach { if (it.session === session) it.full = true }
+    internal suspend fun reportFull(session: Session) = mutex.withLock {
+        val now = System.nanoTime()
+        transports.forEach { if (it.session === session) markFull(it, now) }
     }
+
+    /** Whether [session]'s transport is full now (tests, diagnostics). */
+    internal fun isFull(session: Session): Boolean = transports.any { it.session === session && it.full }
 
     /**
      * Kill every transport NOW. For the Android network-lost event: the
@@ -689,6 +846,8 @@ class ServerTransportPool(
          * packed shells run one at a time instead of not at all, while a long stream (the watcher) still keeps off it.
          */
         internal const val SHORT_RESERVE_SLOTS = 1
+        /** A full transport lets one short counted channel try at most this often (dávka F, H16). */
+        internal const val FULL_PROBE_EVERY_MS = 15_000L
     }
 }
 

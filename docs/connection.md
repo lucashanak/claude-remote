@@ -513,8 +513,50 @@ A transport has a **role** and the pool key is `(host, port, viaProxy, role)`:
   every waiter at once and is forgotten.
 - **Spill**: when the server refuses a shell channel (`MaxSessions`: jsch reports
   `JSchException("channel is not opened.")` with `exitStatus` 1 or 2), `SshManager` marks the
-  transport full (`reportFull`) and leases once more, which lands on another transport. Siblings
-  on the full transport are untouched.
+  transport full (`reportFull`) and leases once more, which lands on another transport. A counted channel sshd
+  refuses on a shell transport (a poll, a fallback; seen through `ChannelOpen.lastRefusedNanos` when its slot is given
+  back, `releaseChannel`) marks it full the same way (dávka F, D-F4-2). The siblings on a full transport keep their
+  shells, but with a room check their polls pause: a full transport takes no shell lease, no LONG channel, no transfer
+  and no fallback that looks for room first (`fallbackHeadroom`), and of the counted channels only ONE short one at a
+  time — the probe (`reserveFallbackChannel(…, probe = true)`, given back with `releaseChannel(…, probe = true)`) —
+  when no other probe runs there and the last probe (or the refusal itself) was `FULL_PROBE_EVERY_MS` (15 s) ago. A
+  LONG channel or an older poll still running there does not stop it (kolo 2, RA-1: a watcher on the tab transport
+  blocked every probe and `full` for as long as it lived). The probe is usually the next poll of a tab on it
+  (`reserveTabChannel`); a fallback of the server (`onFallbackTab`) probes a full transport only when no transport
+  that is not full has room, now or once its settling slots came back within the caller's budget (RA-3: a one-off went
+  into the full transport's refusal while another had room); meanwhile a tick is skipped as before. A probe that sshd
+  did not refuse but that did not end `full` either (its channel opened with a bare `connect`, which `ChannelOpen` never
+  sees, or no channel at all) gives the pace back once, so the next probe may start at once; the one after it keeps
+  the pace whatever it does (RA-4: at most two probes per pace, and a session-id tick or a stop-hook that grabbed the
+  probe no longer delays the end of `full` by 15 s). Limit (kolo 3, V2A-2, what is left of RA-4): the probe is often
+  taken by a token that opens no channel through `ChannelOpen` — the session-id tick (mostly a hit of its 12 s cache,
+  else a bare `connect`), the stop-hook, scroll, SFTP stat. With 8 tabs on a full transport and the exec transport up,
+  their session-id ticks (8 per 15 s) outnumber git (8 per 90 s, through `ChannelOpen`) for the two probes of a pace:
+  a rough estimate is a proof in ~26 % of paces, so `full` lasts ~1 min on average with a geometric tail, and
+  meanwhile those tabs skip status, git, session-id and stop-hook. It never sticks (every pace is a new chance). Left
+  for a later batch: move those four sites onto `ChannelOpen.connect`, or let no token that opens no channel be the
+  probe. `full` ends (H16, one line `no longer full`) when a counted slot
+  comes back settled (`releaseChannel` → `afterSettled`) and sshd confirmed an open on the transport after its last
+  refusal — the one folded into `full` and the latest one `ChannelOpen` saw (`lastConfirmedNanos` > both; RA-5: a
+  refusal after the proof that no release had folded in yet): sshd surely had a free session then. The end takes that
+  latest refusal in (kolo 3, V2T-1): the next release does not fold it in again (it made the transport full once more,
+  with a limit from the occupancy of that moment). A refused probe
+  proves nothing (it comes back at once, nothing was confirmed), and neither does a shell's `release` (it runs before
+  sshd reaped the `tmux attach`). From then on a new shell is leased there only while the occupancy it makes (shells +
+  reserved + borrowed channels) stays below the one sshd refused, so a reconnect wave does not spill into the same
+  refusal again; polls and fallbacks are free at once. That limit goes up one step (one line `new shells below <n>
+  now`) each time sshd confirmed an open while the counted occupancy, that channel included, stayed at the limit or
+  above since before the open, with no refusal since (RA-2: one refusal, even of an uncounted channel, capped the
+  transport for its life). One step, not away (kolo 3, V2A-1): the counted occupancy may hold a token that opens no
+  channel (a session-id tick that hit its cache), so such a proof can be false — it costs one step at most, at worst
+  one refused shell, which makes the transport full again; real proofs keep raising the limit step by step. The price: each probe on a transport that is really full is one `channel open failed` line
+  per 15 s (two at most when the first was not seen); after the end of `full` at most one refusal (a lease's or a
+  poll's), which makes it full again. `full` and its stamps are swapped atomically (`AtomicReference`, CAS) and read
+  and changed under the pool's mutex, the occupancy kept with a refusal too (RA-7); `ChannelOpen` never calls back into
+  the pool. A shell transport is never replaced for orphans (the orphan rule has only the exec transport, see "Channel
+  budget"): orphans there end with the transport. Without a room check (`needsRoom` false: exec routing off and no
+  packed transport) nothing is counted, `releaseChannel` never runs and `full` after a spill never ends — as before
+  dávka F; it only keeps new leases off the transport, no poll waits for it (RT-7).
 
 **Keepalive**: `setKeepAlive(ms)` on the pool (also reached through
 `SshManager.setKeepAliveInterval` for a leased session and `ExecTransportManager.setKeepAlive`)
@@ -746,10 +788,27 @@ channels refused). `ChannelOpen.connect(ch, budgetMs)` is now the one way the ex
 - the transport is reported dead (`ChannelOpen.Watch`, registered by the exec transport manager only) after 3 opens
   IN A ROW unanswered within a full budget (waited >= 5 s, `exitStatus = -1`; each started after the transport last
   answered and after the previous counted open was given up — opens in flight together during one pause count once),
-  or one open unanswered until its dead limit, or 2 refusals (exit status 1/2) while the session channels JSch has on
+  or one open unanswered until its dead limit, or 2 refusals (exit status 1/2: sshd refuses a session it cannot open
+  — `MaxSessions` — with 2, CONNECT_FAILED, probe P1, and 1 is ADMINISTRATIVELY_PROHIBITED; 3/4, an unknown channel type
+  and resource shortage, are not what sshd sends for a session, so the rule and `full` leave them out — kolo 2, RT-8)
+  while the session channels JSch has on
   the transport (pending opens included, port forwards not) stay below sshd's `MaxSessions` (assumed 10; unreadable =
-  no claim): orphans we do not know of. Not counted: probes with a small budget, an interrupted wait, `channel request:
-  timeout` (the OPEN was answered), refusals at the limit. A confirmed open (also a late one) resets the count. The
+  no claim): orphans we do not know of — unless the channels we closed ourselves explain it (dávka F, H17/A-EK2/A-EK3):
+  a refusal is evidence of orphans only while `sessionChannels + suspects < MaxSessions`. A suspect is a channel sshd
+  confirmed (what `ChannelOpen.connect` saw; for a channel a block opened itself, JSch's flags) that we close, or count
+  as settled, before sshd closed it — for any channel, without its exit status (`exitStatus < 0`; a refused open has
+  sshd's reason code there — JSch writes whatever code sshd sent, RFC 4254 defines 1–4 — so it is none): the watchdog
+  over a running command, an exec whose reap outlasts `closeWaitMs`, the settle cap of a stuck closer, a block that
+  closed its channel with a bare `disconnect()` before
+  `use` called `ChannelOpen.disconnect`. Judged once per channel, from values our own close does not change; kept as
+  time stamps per transport apart from the lingering channels (so no release is deferred by them) for
+  `Tuning.suspectMs` (30 s, the spacing of the health swaps: no swap would come sooner anyway). A refusal they explain
+  logs `channel refused on <route> (exitStatus=N), not counted: K channel(s) we closed may still run on the server (M
+  since the last line)`, at most one line a minute. A sum, not "any suspect": one suspect beside real orphans explains
+  one session, not the refusals, and the swap comes as before (`ChannelBudgetIntegrationTest.f5d`). The rule exists on
+  the exec transport only (`Watch` and `Slots` are registered there); a shell transport is never replaced for orphans.
+  Not counted: probes with a small budget, an interrupted wait, `channel request: timeout` (the OPEN was answered),
+  refusals at the limit. A confirmed open (also a late one) resets the count. The
   refusal line is aggregated (the first ones, then one per minute). Limit (kolo 3, review LOW): on the exec transport
   the gate lets at most 8 channels open, against the assumed `MaxSessions` 10, so the refusal rule practically always
   has "room left": a server with `MaxSessions` below 9 refuses legitimately and two such refusals replace the transport
@@ -844,14 +903,25 @@ sessions whose slots the client had freed). Now:
   with the fix, without the delay and with it (≈ 10 runs of the author and the test review); one run of 1bdcbd5 polled
   67 times, then with the refusals above.
 - Limits: a channel closed while its command still runs (a watchdog firing on a stuck tmux, a `tail -f`) gets only the
-  grace — sshd keeps its session until the command dies, and nothing tells us when; the test review's probe (`sleep 40`,
-  watchdog 1.5 s) saw 4 refusals and an exec-transport swap. Signalling the command (`sendSignal("KILL")`) and waiting
-  for sshd's CLOSE would close that, but it changes what a watchdog does: handed over. A reap slower than `closeWaitMs`
-  (probe: 3.8 s) brings the refusals back, on the exec transport with a swap (shell transports degrade to fewer polls).
-  The grace itself is not observable on the loopback fixture (sshd's next loop always comes before our next OPEN there;
+  grace — sshd keeps its session until the command dies, and nothing tells us when; so does a reap slower than
+  `closeWaitMs` (probe: 3.8 s). What is left of that since dávka F: a one-off that opens in that window may be REFUSED
+  (one retry after 200 ms, `PooledRemoteExec`), and shell transports degrade to fewer polls. The exec transport is no
+  longer replaced for it: those channels are suspects, and their refusals are not counted as orphans
+  (`ChannelBudgetIntegrationTest.f5a`: reap 3.8 s, refused 4, no swap; `f5b`: `sleep 20` under a 1.5 s watchdog, refused
+  6, no swap; on e5351d8 both swapped). The price: real orphans that coincide with enough suspects to explain the
+  refusals stay hidden for at most `suspectMs` (30 s) after the last suspect (`f5e`); with `MaxSessions` 30 (the dev box)
+  the sum is still taken against the assumed 10, so up to 20 orphans beside 10 suspects go unseen for that window; the
+  window counts awake time only (`System.nanoTime`, an Android in deep sleep stops it). Falsely suspect, both (kolo 2,
+  RA-6; the same in `ChannelOpen`'s class doc): an exec whose command sshd ended with a signal (`exit-signal`, no exit
+  status) even when sshd closed it itself, and every SFTP channel we close (a subsystem has no exit status) — on the
+  exec transport each transfer adds a suspect for 30 s. Harmless under the sum: they hide at most as many orphans as
+  there are false suspects, for that window. Signalling the command (`sendSignal("KILL")`) is not
+  done (it changes what a watchdog does). The grace itself is not observable on the loopback fixture (sshd's next loop always comes before our next OPEN there;
   only `ChannelSettleTest` holds it), and it was not measured over Cloudflare. A slot given back by `afterSettled` waits
   for every channel lingering on the transport at that moment, never less than its own (bounded as above).
-  Channels closed with a bare `disconnect()` instead of `ChannelOpen.disconnect` linger not at all. Counted ones (their
+  Channels closed with a bare `disconnect()` instead of `ChannelOpen.disconnect` linger not at all (one closed that way
+  inside `use`, whose `finally` then calls `ChannelOpen.disconnect`, is still a suspect by its exit status, see the
+  orphan rule above). Counted ones (their
   slot comes back too early under slow reaping): `SessionPersistenceService:1586,1628,1689,1824` (session-id tick,
   install, push), `RemoteOpsService:70,119,266,281,384,395` (scroll, the session/folder check, SFTP download and stat),
   `NotificationService:688,778` (Stop hook, the watcher's tail). Streams ended on purpose, whose `use` then lingers
@@ -1150,7 +1220,8 @@ that fails to
 open logs `channel open failed src=<who> exitStatus=<n|n/a> route=… usable=… shells=… headroom=…` (tag
 `ChannelBudget`; -1 = the server never answered, a dying transport; 1/2 = refused by sshd). Short
 fallbacks, `useChannel` fallbacks and the bootstrap's hold ONE counted channel for the whole call
-(`reserveFallbackChannel`, decided under the pool mutex so two callers cannot take the last slot) and give
+(`reserveFallbackChannel`, decided under the pool mutex so two callers cannot take the last slot; on a transport
+sshd refused a channel on, `full`, only the one short probe every 15 s, see "Spill") and give
 it back in `finally` (the slot itself is free again only once sshd freed the channel's session: see "When a counted
 slot comes back" under the exec channel budget); the LONG fallback of `GatedExecChannels` counts its channel the same way through the
 gate's `reserveFallback` hooks. Chosen over "back to cap 3 after exec has been down for X s" because it

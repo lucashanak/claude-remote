@@ -400,4 +400,99 @@ class FallbackSettleWaitTest {
             com.clauderemote.util.FileLogger.platformLog = saved
         }
     }
+
+    // ---- dávka F, kolo 2 --------------------------------------------------------------------------------------------
+
+    /**
+     * Two transports of the server, A ([shellsA] shells) and B ([shellsB] shells), one tab on each (`ta` on A, `tb` on
+     * B), the commands answer "A"/"B". The registry's pool paces probes every 300 ms.
+     */
+    private fun twoPlainTransports(shellsA: Int, shellsB: Int): Triple<SessionOrchestrator, Session, Session> {
+        CommFlags.set(CommFlags.Raw(exec = false))
+        val o = SessionOrchestrator(storage, tabs, null).also { orchestrator = it }
+        val pool = o.connectionRegistry.transportPool(server.id)
+        pool.fullProbeEveryMs = 300
+        val a = FakeSession { _ -> AnswersWith("A") }
+        val b = FakeSession { _ -> AnswersWith("B") }
+        BudgetFixture.injectTransport(pool, a, shellsA)
+        BudgetFixture.injectTransport(pool, b, shellsB)
+        for ((id, sess) in listOf("ta" to a, "tb" to b)) {
+            tabs.addTab(ClaudeSession(id = id, server = server, folder = "/work", mode = ClaudeMode.NORMAL, model = ClaudeModel.DEFAULT,
+                tmuxSessionName = "claude-server-$id", connectionType = ConnectionType.SSH))
+            o.connectionRegistry.putSsh(id, BudgetFixture.connectedManager(storage, sess, pool))
+        }
+        return Triple(o, a, b)
+    }
+
+    /**
+     * RA-3: a full transport (8 shells, its probe free) and one that is not full with room: a one-off runs on the one with
+     * room and the full one's probe stays free. Both assignments run (the registry hands out its tabs in hash order); on
+     * the tree of round 1 the assignment whose full transport came first ran there as its probe.
+     */
+    private fun aOneOffRunsOnTheTransportThatIsNotFull(fullOnA: Boolean) = runBlocking {
+        val (o, a, b) = if (fullOnA) twoPlainTransports(8, 2) else twoPlainTransports(2, 8)
+        val pool = o.connectionRegistry.transportPool(server.id)
+        val full = if (fullOnA) a else b
+        pool.reportFull(full)
+        delay(350)                                                  // the probe of the full transport is free now
+        assertEquals(if (fullOnA) "B" else "A", o.connectionRegistry.execRead(server.id, "echo ok", totalMs = 3_000)?.trim(),
+            "fullOnA=$fullOnA: it ran on the transport that is not full")
+        assertTrue(pool.reserveFallbackChannel(full, short = true, probe = true), "fullOnA=$fullOnA: the probe was not spent")
+        pool.releaseChannel(full, probe = true)
+    }
+
+    @Test fun aOneOffRunsOnTheTransportThatIsNotFull_fullOnA() = aOneOffRunsOnTheTransportThatIsNotFull(fullOnA = true)
+
+    @Test fun aOneOffRunsOnTheTransportThatIsNotFull_fullOnB() = aOneOffRunsOnTheTransportThatIsNotFull(fullOnA = false)
+
+    /** RA-3, the other side: no transport that is not full has room (B's one slot is held): the one-off is A's probe. */
+    @Test fun withNoRoomElsewhereAOneOffIsTheProbeOfTheFullTransport() = runBlocking {
+        val (o, a, b) = twoPlainTransports(8, 8)
+        val pool = o.connectionRegistry.transportPool(server.id)
+        assertTrue(pool.reserveFallbackChannel(b, short = true), "fixture: B's one slot is held (nothing settles)")
+        pool.reportFull(a)
+        delay(350)
+        assertEquals("A", o.connectionRegistry.execRead(server.id, "echo ok", totalMs = 3_000)?.trim(), "it ran as A's probe")
+        // it was given back as the probe: the next one can follow (RA-4: its answer was not seen by ChannelOpen, so at once)
+        withTimeout(3_000) { while (!pool.reserveFallbackChannel(a, short = true, probe = true)) delay(20) }
+        pool.releaseChannel(a, probe = true)
+        pool.releaseChannel(b)
+    }
+
+    /**
+     * H16 through the registry: on a full transport a tab's own channel (`reserveTabChannel`, its polls) is the probe —
+     * one at a time — and its token gives it back as the probe, so the next one can follow.
+     */
+    @Test fun aTabsOwnChannelIsTheProbeOfItsFullTransport() = runBlocking {
+        val (o, a, _) = twoPlainTransports(8, 2)
+        val reg = o.connectionRegistry
+        reg.transportPool(server.id).reportFull(a)
+        delay(350)
+        val first = reg.reserveTabChannel(server.id, a)
+        assertTrue(first != null && first.counted, "the probe")
+        assertNull(reg.reserveTabChannel(server.id, a), "one probe at a time")
+        first.release()
+        var next: com.clauderemote.session.service.TabChannel? = null
+        withTimeout(3_000) { while (next == null) { next = reg.reserveTabChannel(server.id, a); if (next == null) delay(20) } }
+        next!!.release()
+    }
+
+    /**
+     * RT-4 (F1): only the Cloudflare transport has a settling slot; the LAN one has none and no room (its slot is held). A
+     * one-off with 3 s waits for the Cloudflare slot and runs there: a candidate whose slots would not make room is not
+     * one, even with the longer wait.
+     */
+    @Test fun onlyATransportWithASettlingSlotIsACandidate() = runBlocking {
+        val (o, a, b) = twoPlainTransports(8, 8)
+        val pool = o.connectionRegistry.transportPool(server.id)
+        ChannelOpen.markCloudflare(a)
+        assertTrue(pool.reserveFallbackChannel(b, short = true), "fixture: the LAN transport's one slot is held, nothing settles there")
+        val ch = settlingSlotOn(o, a)
+        val read = async(Dispatchers.IO) { o.connectionRegistry.execRead(server.id, "echo ok", totalMs = 3_000) }
+        delay(300)
+        assertTrue(!read.isCompleted, "it waits for the Cloudflare transport's settling slot (got ${if (read.isCompleted) read.await() else ""})")
+        ch.serverClose()
+        assertEquals("A", withTimeout(3_000) { read.await() }?.trim(), "and runs there")
+        pool.releaseChannel(b)
+    }
 }
