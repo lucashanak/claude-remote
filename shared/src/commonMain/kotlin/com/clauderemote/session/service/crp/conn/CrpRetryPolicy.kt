@@ -1,0 +1,105 @@
+package com.clauderemote.session.service.crp.conn
+
+import kotlin.random.Random
+
+/**
+ * What a CRP connection does after an attempt ended (B0-spec §1.4 table, errata E1, dodatek D3 KH-1/KH-4/KH-17).
+ * Pure and clock-driven, so every rule is tested in isolation:
+ *
+ * - backoff 5, 10, 20, 40, 60 s in the foreground; in the background from 10 s doubling up to 300 s;
+ *   the step resets after a connection that stayed up ≥ [healthyUpMs];
+ * - `hung`/`proto` are strikes: [strikeLimit] within [windowMs] ⇒ off until the app restarts;
+ * - `absent`/`version`/`off` park until the next bootstrap or app start;
+ * - `shutdown`: after `retryMs` (jittered, never shorter); a second one within [shutdownRepeatMs] takes the backoff;
+ *   a `retryMs` above [capDelayMs] counts as [capDelayMs] and the wait never exceeds it (dodatek 2 P5, RA-3: a daemon's
+ *   2^53 must not switch CRP off silently for the life of the app);
+ * - `busy`: after `retryMs` (jittered), and the step advances, so a repeated failure continues on the backoff;
+ * - `superseded`: nothing for [supersedeQuietMs]; [supersedeLimit] within [windowMs] ⇒ off (restored phone, same `dev`);
+ * - `stale`, `eof`, `timeout`, `daemon-down`, `no-channel`: backoff, no strike;
+ * - cap: at most [reconnectCap] attempts within [windowMs], else the next waits at least [capDelayMs].
+ */
+internal class CrpRetryPolicy(
+    private val random: Random = Random.Default,
+    private val fgSteps: LongArray = longArrayOf(5_000, 10_000, 20_000, 40_000, 60_000),
+    private val bgFirstMs: Long = 10_000,
+    private val bgMaxMs: Long = 300_000,
+    private val strikeLimit: Int = 3,
+    private val supersedeLimit: Int = 2,
+    private val windowMs: Long = 600_000,
+    private val reconnectCap: Int = 6,
+    private val capDelayMs: Long = 300_000,
+    private val supersedeQuietMs: Long = 60_000,
+    private val shutdownRepeatMs: Long = 60_000,
+    private val healthyUpMs: Long = 60_000,
+) {
+    sealed interface Decision {
+        data class Retry(val delayMs: Long) : Decision
+        /** Wait for the next bootstrap or app start. */
+        data object Park : Decision
+        data class Off(val reason: String) : Decision
+    }
+
+    private var step = 0
+    private val strikes = ArrayDeque<Long>()
+    private val supersedes = ArrayDeque<Long>()
+    private val attempts = ArrayDeque<Long>()
+    private var lastShutdownAt: Long? = null
+
+    /** Strikes counted within the window at [now] (tests, diagnostics). */
+    fun strikes(now: Long): Int { trim(strikes, now); return strikes.size }
+
+    /** An attempt (a HELLO) starts at [now]. */
+    fun onAttempt(now: Long) { attempts.addLast(now); trim(attempts, now) }
+
+    /** A connection reached Up and stayed for [upMs] before it ended. */
+    private fun onUpLasted(upMs: Long) { if (upMs >= healthyUpMs) step = 0 }
+
+    fun decide(cause: CrpCause, retryMs: Long?, now: Long, foreground: Boolean, upMs: Long = 0): Decision {
+        onUpLasted(upMs)
+        val base: Long = when (cause) {
+            CrpCause.ABSENT, CrpCause.VERSION, CrpCause.OFF -> return Decision.Park
+            CrpCause.HUNG, CrpCause.PROTO -> {
+                strikes.addLast(now); trim(strikes, now)
+                if (strikes.size >= strikeLimit) return Decision.Off("strikes")
+                backoff(foreground)
+            }
+            CrpCause.SUPERSEDED -> {
+                supersedes.addLast(now); trim(supersedes, now)
+                if (supersedes.size >= supersedeLimit) return Decision.Off("superseded")
+                step++
+                supersedeQuietMs
+            }
+            CrpCause.SHUTDOWN -> {
+                val again = lastShutdownAt?.let { now - it < shutdownRepeatMs } == true
+                lastShutdownAt = now
+                if (again || retryMs == null) backoff(foreground) else jitter(retryMs)
+            }
+            CrpCause.BUSY -> if (retryMs == null) backoff(foreground) else { step++; jitter(retryMs) }
+            CrpCause.GAP -> 0
+            CrpCause.STALE, CrpCause.EOF, CrpCause.TIMEOUT, CrpCause.DAEMON_DOWN, CrpCause.NO_CHANNEL, CrpCause.IDLE ->
+                backoff(foreground)
+        }
+        trim(attempts, now)
+        val capped = if (attempts.size >= reconnectCap) maxOf(base, capDelayMs) else base
+        return Decision.Retry(capped)
+    }
+
+    private fun backoff(foreground: Boolean): Long {
+        val i = step++
+        return if (foreground) fgSteps[minOf(i, fgSteps.size - 1)]
+        else minOf(bgMaxMs, bgFirstMs shl minOf(i, 20))
+    }
+
+    /**
+     * [ms] (at most [capDelayMs]) plus up to half of it, the whole at most [capDelayMs]: never shorter than the daemon
+     * asked for below the cap, spread so devices do not return together.
+     */
+    private fun jitter(ms: Long): Long {
+        val base = ms.coerceIn(0, capDelayMs)
+        return (base + random.nextLong(0, base / 2 + 1)).coerceAtMost(capDelayMs)
+    }
+
+    private fun trim(q: ArrayDeque<Long>, now: Long) {
+        while (q.isNotEmpty() && now - q.first() >= windowMs) q.removeFirst()
+    }
+}

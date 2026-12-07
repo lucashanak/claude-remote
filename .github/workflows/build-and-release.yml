@@ -44,6 +44,77 @@ jobs:
           echo "code=$CODE" >> "$GITHUB_OUTPUT"
           echo "Version: $VER (code: $CODE, tag: $TAG)"
 
+  # crd relay daemon (crd release, B2 I): the release binary of crd/ built by `crd/build.sh <outdir>` (B1b, docs/crd.md
+  # "Installer" > "Build": no version argument, writes crd-linux-amd64 and crd-linux-amd64.sha256 into <outdir>; the
+  # version's source of truth is crd/VERSION and the binary must print exactly `crd <VERSION>`) and the pin every app build compiles in
+  # (CrdRelease: crd version, SHA-256, URL of THIS release's asset). Required by the app builds and by the release, with
+  # no continue-on-error, so no release can carry a pin without its asset and no app build can carry an empty pin
+  # (dodatek B2 D6). crd/VERSION is not the app version: the binary and its SHA change only when crd/ changes, so the
+  # app offers "Aktualizovat crd" only for a real change; every release uploads the same bytes again.
+  build-crd:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    needs: [version]
+    outputs:
+      crd_version: ${{ steps.pin.outputs.crd_version }}
+      crd_sha256: ${{ steps.pin.outputs.crd_sha256 }}
+      crd_url: ${{ steps.pin.outputs.crd_url }}
+    env:
+      GOTOOLCHAIN: local
+      GOFLAGS: -mod=readonly
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Go (pinned in crd/go.version)
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: crd/go.version
+          check-latest: false
+          cache: false
+
+      - name: Build crd (crd/build.sh into an explicit outdir)
+        run: |
+          set -euo pipefail
+          test -f crd/build.sh || { echo "crd/build.sh is missing (it comes with B1b)"; exit 1; }
+          test -f crd/VERSION || { echo "crd/VERSION is missing (it comes with B1b)"; exit 1; }
+          bash crd/build.sh "$RUNNER_TEMP/crd-build"
+
+      - name: Pin (crd version, SHA-256, asset URL)
+        id: pin
+        env:
+          REPO: ${{ github.repository }}
+          TAG: ${{ needs.version.outputs.tag }}
+        run: |
+          set -euo pipefail
+          # the binary and its .sha256 from the outdir the build step gave crd/build.sh (never a search of the tree)
+          BIN="$RUNNER_TEMP/crd-build/crd-linux-amd64"
+          [ -f "$BIN" ] || { echo "crd/build.sh wrote no $BIN"; exit 1; }
+          [ -f "$BIN.sha256" ] || { echo "missing $BIN.sha256"; exit 1; }
+          # crd/VERSION is the version (one line x.y.z, no leading zeros, at most 9 digits a part: the installer's CRD_VER)
+          VER=$(cat crd/VERSION)
+          [[ $VER =~ ^(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})$ ]] || { echo "crd/VERSION '$VER' is not x.y.z"; exit 1; }
+          SHA=$(sha256sum "$BIN" | cut -d' ' -f1)
+          [ "$(cut -d' ' -f1 < "$BIN.sha256")" = "$SHA" ] || { echo "$BIN.sha256 does not match the binary"; exit 1; }
+          file "$BIN" | grep -q 'statically linked' || { echo "crd is not statically linked"; exit 1; }
+          # the binary built must print exactly `crd <VERSION>`, else the job fails (no pin, no app build, no release)
+          SAYS=$("$BIN" version)
+          [ "$SAYS" = "crd $VER" ] || { echo "crd version says '$SAYS', crd/VERSION says $VER: refusing to pin it"; exit 1; }
+          mkdir -p crd-out
+          cp "$BIN" crd-out/crd-linux-amd64
+          (cd crd-out && sha256sum crd-linux-amd64 > crd-linux-amd64.sha256)
+          URL="https://github.com/$REPO/releases/download/$TAG/crd-linux-amd64"
+          echo "crd_version=$VER" >> "$GITHUB_OUTPUT"
+          echo "crd_sha256=$SHA" >> "$GITHUB_OUTPUT"
+          echo "crd_url=$URL" >> "$GITHUB_OUTPUT"
+          echo "crd $VER sha256 $SHA -> $URL"
+
+      - name: Upload crd binary
+        uses: actions/upload-artifact@v4
+        with:
+          name: crd-linux
+          path: crd-out/*
+          if-no-files-found: error
+
   build-mosh:
     runs-on: ubuntu-latest
     steps:
@@ -240,7 +311,13 @@ jobs:
 
   build-android:
     runs-on: ubuntu-latest
-    needs: [version, build-mosh, build-et]
+    needs: [version, build-mosh, build-et, build-crd]
+    # crd pin (crd release, B2 I): compiled into CrdRelease by :shared:generateCrdRelease; required, never empty here.
+    env:
+      ORG_GRADLE_PROJECT_crdVer: ${{ needs.build-crd.outputs.crd_version }}
+      ORG_GRADLE_PROJECT_crdSha: ${{ needs.build-crd.outputs.crd_sha256 }}
+      ORG_GRADLE_PROJECT_crdUrl: ${{ needs.build-crd.outputs.crd_url }}
+      ORG_GRADLE_PROJECT_crdPinRequired: 'true'
     outputs:
       sha256: ${{ steps.hash.outputs.sha256 }}
       patch_files: ${{ steps.patch.outputs.patch_files }}
@@ -411,7 +488,13 @@ jobs:
 
   build-macos:
     runs-on: macos-latest
-    needs: [version, build-et-macos]
+    needs: [version, build-et-macos, build-crd]
+    # crd pin (crd release, B2 I): compiled into CrdRelease by :shared:generateCrdRelease; required, never empty here.
+    env:
+      ORG_GRADLE_PROJECT_crdVer: ${{ needs.build-crd.outputs.crd_version }}
+      ORG_GRADLE_PROJECT_crdSha: ${{ needs.build-crd.outputs.crd_sha256 }}
+      ORG_GRADLE_PROJECT_crdUrl: ${{ needs.build-crd.outputs.crd_url }}
+      ORG_GRADLE_PROJECT_crdPinRequired: 'true'
     steps:
       - uses: actions/checkout@v4
         with:
@@ -472,7 +555,13 @@ jobs:
 
   build-linux:
     runs-on: ubuntu-latest
-    needs: [version, build-et-linux]
+    needs: [version, build-et-linux, build-crd]
+    # crd pin (crd release, B2 I): compiled into CrdRelease by :shared:generateCrdRelease; required, never empty here.
+    env:
+      ORG_GRADLE_PROJECT_crdVer: ${{ needs.build-crd.outputs.crd_version }}
+      ORG_GRADLE_PROJECT_crdSha: ${{ needs.build-crd.outputs.crd_sha256 }}
+      ORG_GRADLE_PROJECT_crdUrl: ${{ needs.build-crd.outputs.crd_url }}
+      ORG_GRADLE_PROJECT_crdPinRequired: 'true'
     steps:
       - uses: actions/checkout@v4
         with:
@@ -606,7 +695,7 @@ jobs:
     # (It cannot cancel the run of main: the concurrency group is per ref.)
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
-    needs: [version, tests-passed, build-android, build-macos, build-linux, package-manjaro, build-etserver-linux]
+    needs: [version, tests-passed, build-android, build-macos, build-linux, package-manjaro, build-etserver-linux, build-crd]
     steps:
       - name: Download APK
         uses: actions/download-artifact@v4
@@ -639,6 +728,12 @@ jobs:
         with:
           name: manjaro-pkg
 
+      # crd is required, never "may be absent" (dodatek B2 D6): the apps of this release carry its pin.
+      - name: Download crd binary
+        uses: actions/download-artifact@v4
+        with:
+          name: crd-linux
+
       - name: Download etserver binaries (server-side, may be absent)
         continue-on-error: true
         uses: actions/download-artifact@v4
@@ -648,9 +743,15 @@ jobs:
       - name: Create release with all artifacts
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          CRD_PIN: ${{ needs.build-crd.outputs.crd_sha256 }}
         run: |
           TAG="${{ needs.version.outputs.tag }}"
           SHA="${{ needs.build-android.outputs.sha256 }}"
+
+          # crd: the artifact must be the pinned bytes; the asset goes first and is never replaced by other bytes.
+          [ -n "$CRD_PIN" ] || { echo "empty crd pin"; exit 1; }
+          [ "$(sha256sum crd-linux-amd64 | cut -d' ' -f1)" = "$CRD_PIN" ] || { echo "crd artifact does not match the pin $CRD_PIN"; exit 1; }
+          CRD="crd-linux-amd64 crd-linux-amd64.sha256"
 
           # Use the authoritative list the build job computed, existence-guarded
           # (more robust than re-globbing the runner's cwd).
@@ -674,13 +775,39 @@ jobs:
 
           if gh release view "$TAG" --repo "${{ github.repository }}" &>/dev/null; then
             echo "Release $TAG exists, uploading assets..."
+            # crd without --clobber: an asset already there must be the pinned bytes, else this run fails
+            rm -rf /tmp/crd-old && mkdir -p /tmp/crd-old
+            if gh release download "$TAG" --pattern crd-linux-amd64 --dir /tmp/crd-old --repo "${{ github.repository }}" 2>/dev/null; then
+              OLD=$(sha256sum /tmp/crd-old/crd-linux-amd64 | cut -d' ' -f1)
+              [ "$OLD" = "$CRD_PIN" ] || { echo "release $TAG already has crd-linux-amd64 with SHA $OLD, the pin is $CRD_PIN: not replacing it"; exit 1; }
+              echo "crd asset already there with the pinned SHA"
+            else
+              gh release upload "$TAG" $CRD --repo "${{ github.repository }}"
+            fi
             gh release upload "$TAG" $ASSETS --clobber --repo "${{ github.repository }}"
             gh release edit "$TAG" --notes "sha256:$SHA" --repo "${{ github.repository }}"
           else
             echo "Creating release $TAG..."
-            gh release create "$TAG" $ASSETS \
+            gh release create "$TAG" $CRD $ASSETS \
               --target "${{ github.sha }}" \
               --title "$TAG" \
               --notes "sha256:$SHA" \
               --repo "${{ github.repository }}"
           fi
+
+      # The pin the apps carry must download: the public asset URL, fetched like the box fetches it, against the pin.
+      - name: Verify the published crd asset (download + sha256sum against the pin)
+        env:
+          CRD_PIN: ${{ needs.build-crd.outputs.crd_sha256 }}
+          CRD_URL: ${{ needs.build-crd.outputs.crd_url }}
+        run: |
+          set -euo pipefail
+          rm -f /tmp/crd-published
+          for i in 1 2 3 4 5 6; do
+            if curl -q --proto '=https' --proto-redir '=https' -fsSL --connect-timeout 20 --max-time 300 -o /tmp/crd-published "$CRD_URL"; then break; fi
+            echo "download attempt $i failed"; rm -f /tmp/crd-published; sleep 10
+          done
+          [ -f /tmp/crd-published ] || { echo "the published crd asset $CRD_URL does not download"; exit 1; }
+          GOT=$(sha256sum /tmp/crd-published | cut -d' ' -f1)
+          [ "$GOT" = "$CRD_PIN" ] || { echo "published crd SHA $GOT, pin $CRD_PIN"; exit 1; }
+          echo "published crd asset matches the pin $CRD_PIN"

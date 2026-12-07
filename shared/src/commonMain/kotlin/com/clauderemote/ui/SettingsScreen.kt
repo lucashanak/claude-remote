@@ -20,6 +20,10 @@ import com.clauderemote.model.ConnectionType
 import com.clauderemote.session.service.CommFlags
 import com.clauderemote.session.service.HookCommands
 import com.clauderemote.session.service.HookInstallControl
+import com.clauderemote.session.service.crp.install.CrdInstallService
+import com.clauderemote.session.service.crp.install.CrdInstaller
+import com.clauderemote.session.service.crp.install.CrdRelease
+import com.clauderemote.session.service.crp.install.CrdUi
 import com.clauderemote.storage.AppSettings
 import com.clauderemote.voice.WakeWordSettingsCard
 import com.clauderemote.ui.components.CRCard
@@ -71,6 +75,8 @@ fun SettingsScreen(
     hookServers: List<Pair<String, String>> = emptyList(),
     /** Jarvis F5d: the "Účty pro Jarvise" card (it needs the orchestrator); null hides the Jarvis section. */
     jarvisAccounts: (@Composable () -> Unit)? = null,
+    /** crd per server ([CrdServersBlock], it needs the connection layer); null hides the crd section. */
+    crdServers: (@Composable () -> Unit)? = null,
 ) {
     val c = CRTheme.colors
 
@@ -525,6 +531,7 @@ fun SettingsScreen(
                         onValueChangeFinished = { settings.commWarmTabs = warmTabs; settings.publishCommFlags() },
                     )
                     if (hookServers.isNotEmpty()) HookServersBlock(hookServers)
+                    crdServers?.invoke()
                 }
             }
 
@@ -917,4 +924,100 @@ private fun hookStatusText(st: HookInstallControl.Status): String {
         else -> ""
     }
     return base + off + last + if (st.busy) " - working..." else ""
+}
+
+/**
+ * crd per server (B2, celek 1I): install / update / roll back the relay daemon with its status, and the opt-in switch
+ * "Používat crd". Nothing runs on a server unless the user taps an action here (and confirms it); opening Settings asks
+ * each server for its status once — a read-only `status`, kept as a report only: it never replaces the result of the
+ * user's last action and says nothing for a server it could not reach. A failed or unknown run is shown, never
+ * repeated. The switch is stored per server but has no effect in this build; it can be turned on only while a report
+ * of this opening says the daemon is installed and active there, independently of the pin of this build ([CrdUi]).
+ */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+internal fun CrdServersBlock(servers: List<Pair<String, String>>, service: CrdInstallService, settings: AppSettings) {
+    if (servers.isEmpty()) return
+    val c = CRTheme.colors
+    val pin = CrdRelease.current
+    val states by service.states.collectAsState()
+    var crdOn by remember { mutableStateOf(settings.commCrdServers) }
+    var confirm by remember { mutableStateOf<Triple<String, String, CrdInstaller.Mode>?>(null) }
+    var notice by remember { mutableStateOf<String?>(null) }
+
+    // One report-only status per server each time Settings opens; never periodic. The number of this opening gates
+    // the switch (RA-8; a count, not the device's clock, which may be set back: VA-6).
+    var opening by remember { mutableStateOf<Long?>(null) }
+    LaunchedEffect(servers.map { it.first }) { opening = service.settingsOpened(servers.map { it.first }) }
+
+    HorizontalDivider(color = c.border, modifier = Modifier.padding(vertical = 4.dp))
+    Text("Relay crd na serveru", style = CRType.monoTiny, color = c.textDim)
+    Text(
+        "crd je démon na serveru, přes který aplikace později pošle krátké příkazy jedním kanálem. Instalace běží jen " +
+            "na tlačítko: stáhne ověřenou binárku z vydání aplikace, zapíše uživatelskou jednotku systemd a spustí ji " +
+            "(nikdy daemon-reload). Okamžité vypnutí na serveru: soubor ~/.claude-remote/crd.off." +
+            if (pin.available) " Tato verze aplikace nabízí crd ${pin.version}." else " Tato verze aplikace crd k instalaci nenabízí.",
+        style = CRType.monoTiny, color = c.textDim,
+    )
+    servers.forEach { (id, name) ->
+        val st = states[id] ?: CrdInstallService.ServerState()
+        val on = id in crdOn
+        val m = CrdUi.model(st, pin, on, nowEpochS = System.currentTimeMillis() / 1000, opening = opening)
+        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Text(name, style = CRType.monoTiny, color = c.text)
+            Text(m.status, style = CRType.monoTiny, color = c.textDim)
+            m.result?.let { Text(it, style = CRType.monoTiny, color = c.textDim) }
+            m.lastRun?.let { Text(it, style = CRType.monoTiny, color = c.textDim) }
+            m.pending?.let { Text(it, style = CRType.monoTiny, color = c.textDim) }
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (m.canInstall) OutlinedButton(onClick = { confirm = Triple(id, name, CrdInstaller.Mode.INSTALL) }) { Text("Instalovat crd") }
+                if (m.canUpdate) OutlinedButton(onClick = { confirm = Triple(id, name, CrdInstaller.Mode.UPGRADE) }) { Text("Aktualizovat crd na ${pin.version}") }
+                if (m.canRollback) OutlinedButton(onClick = { confirm = Triple(id, name, CrdInstaller.Mode.ROLLBACK) }) { Text("Vrátit předchozí verzi") }
+                OutlinedButton(enabled = m.canCheck, onClick = {
+                    notice = if (service.request(id, CrdInstaller.Mode.STATUS)) null else "Na $name právě něco běží."
+                }) { Text("Zjistit stav") }
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    "Používat crd (zatím bez účinku)" + if (!m.toggleEnabled) " - nejdřív nainstalovaný a běžící crd (stav z tohoto otevření)" else "",
+                    style = CRType.bodyDim, color = if (m.toggleEnabled) c.text else c.textDim, modifier = Modifier.weight(1f),
+                )
+                Switch(
+                    checked = on,
+                    enabled = m.toggleEnabled,
+                    onCheckedChange = { v -> settings.setCommCrd(id, v); crdOn = settings.commCrdServers },
+                )
+            }
+        }
+    }
+    notice?.let { Text(it, style = CRType.monoTiny, color = c.textDim) }
+
+    confirm?.let { (id, name, mode) ->
+        val (title, body) = when (mode) {
+            CrdInstaller.Mode.INSTALL -> "Instalovat crd ${pin.version} na $name?" to
+                "Stáhne binárku z vydání aplikace, ověří SHA-256, zapíše jednotku claude-remote-crd.service do " +
+                "~/.config/systemd/user a spustí ji. tmux ani běžící sezení Claude se to nedotkne."
+            CrdInstaller.Mode.UPGRADE -> "Aktualizovat crd na $name na ${pin.version}?" to
+                "Démon se restartuje; spojení obou zařízení na crd na pár sekund spadnou a vrátí se samy. Když nová " +
+                "verze nenaběhne, instalátor vrátí předchozí."
+            else -> "Vrátit předchozí verzi crd na $name?" to
+                "Démon se restartuje na předchozí verzi. Novější zařízení pak může mít méně funkcí, dokud crd zase neaktualizujete."
+        }
+        AlertDialog(
+            onDismissRequest = { confirm = null },
+            title = { Text(title) },
+            text = { Text(body) },
+            confirmButton = {
+                TextButton(onClick = {
+                    notice = if (service.request(id, mode)) null else "Nespuštěno: na $name právě něco běží nebo akce není k dispozici."
+                    confirm = null
+                }) { Text("Provést") }
+            },
+            dismissButton = { TextButton(onClick = { confirm = null }) { Text("Zrušit", color = c.textDim) } },
+        )
+    }
 }

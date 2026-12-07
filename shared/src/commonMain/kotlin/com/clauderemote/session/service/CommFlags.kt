@@ -29,7 +29,12 @@ object CommFlags {
     const val HOOKS = "hooks"
     const val LAZY = "lazy"
     const val FG_DEADLINK = "fg_deadlink"
-    val ALL_GROUPS: Set<String> = linkedSetOf(POOL, EXEC, HOOKS, LAZY, FG_DEADLINK)
+    /**
+     * crd relay daemon (CRP, B2): opt-in PER SERVER ([Raw.crdServers]), never a device-wide default. Implies pool ∧ exec;
+     * a server switches it off with `{"off":["crd"]}` in client-flags.json. In this build nothing acts on it yet.
+     */
+    const val CRD = "crd"
+    val ALL_GROUPS: Set<String> = linkedSetOf(POOL, EXEC, HOOKS, LAZY, FG_DEADLINK, CRD)
 
     const val WARM_TABS_MIN = 5
     const val WARM_TABS_MAX = 8
@@ -53,6 +58,8 @@ object CommFlags {
         val bgParkGraceS: Int = BG_PARK_GRACE_DEFAULT_S,
         /** Servers for which every group is OFF. Wins over everything. */
         val legacyServers: Set<String> = emptySet(),
+        /** Servers on which the user switched "Používat crd" on (opt-in; empty = crd off everywhere). */
+        val crdServers: Set<String> = emptySet(),
     )
 
     /** What the code may actually act on. */
@@ -64,12 +71,14 @@ object CommFlags {
         val fgDeadlink: Boolean,
         val warmTabs: Int,
         val bgParkGraceS: Int,
+        /** crd for this server: opted in, not forced off, pool ∧ exec on. Always false without a server id. */
+        val crd: Boolean = false,
         /** `CommFlags: <x> forced off because <y>` / clamp notes — logged on change. */
         val notes: List<String> = emptyList(),
     ) {
         val shellCap: Int get() = if (pool && exec) SHELL_CAP_V2 else SHELL_CAP_LEGACY
         fun isOn(group: String): Boolean = when (group) {
-            POOL -> pool; EXEC -> exec; HOOKS -> hooks; LAZY -> lazy; FG_DEADLINK -> fgDeadlink
+            POOL -> pool; EXEC -> exec; HOOKS -> hooks; LAZY -> lazy; FG_DEADLINK -> fgDeadlink; CRD -> crd
             else -> false
         }
     }
@@ -81,6 +90,7 @@ object CommFlags {
      *  - hooks ⇒ pool ∧ exec        (stated explicitly, not only via lazy)
      *  - lazy ⇒ pool ∧ exec ∧ hooks
      *  - fg_deadlink ⇒ pool
+     *  - crd ⇒ pool ∧ exec          (crd itself only for a server in [Raw.crdServers])
      * A group that fails an implication is downgraded and a note is produced.
      */
     fun resolve(raw: Raw, serverId: String? = null, serverOff: Set<String> = emptySet()): Effective {
@@ -97,9 +107,10 @@ object CommFlags {
         var hooks = raw.hooks
         var lazy = raw.lazy
         var fg = raw.fgDeadlink
+        var crd = serverId != null && serverId in raw.crdServers
 
         if (legacy) {
-            pool = false; exec = false; hooks = false; lazy = false; fg = false
+            pool = false; exec = false; hooks = false; lazy = false; fg = false; crd = false
             notes += "CommFlags: all groups forced off because server $serverId is in the legacy set"
         } else {
             if (pool && POOL in srvOff) { pool = false; off(POOL, "server-side force-off") }
@@ -107,6 +118,7 @@ object CommFlags {
             if (hooks && HOOKS in srvOff) { hooks = false; off(HOOKS, "server-side force-off") }
             if (lazy && LAZY in srvOff) { lazy = false; off(LAZY, "server-side force-off") }
             if (fg && FG_DEADLINK in srvOff) { fg = false; off(FG_DEADLINK, "server-side force-off") }
+            if (crd && CRD in srvOff) { crd = false; off(CRD, "server-side force-off") }
         }
 
         if (exec && !pool) { exec = false; off(EXEC, "$POOL is off") }
@@ -119,6 +131,10 @@ object CommFlags {
             off(LAZY, if (!pool) "$POOL is off" else if (!exec) "$EXEC is off" else "$HOOKS is off")
         }
         if (fg && !pool) { fg = false; off(FG_DEADLINK, "$POOL is off") }
+        if (crd && !(pool && exec)) {
+            crd = false
+            off(CRD, if (!pool) "$POOL is off" else "$EXEC is off")
+        }
 
         val warm = raw.warmTabs.coerceIn(WARM_TABS_MIN, WARM_TABS_MAX)
         if (warm != raw.warmTabs) {
@@ -128,7 +144,7 @@ object CommFlags {
         if (grace != raw.bgParkGraceS) {
             notes += "CommFlags: comm_bg_park_grace_s ${raw.bgParkGraceS} clamped to $grace (range $BG_PARK_GRACE_MIN_S-$BG_PARK_GRACE_MAX_S)"
         }
-        return Effective(pool, exec, hooks, lazy, fg, warm, grace, notes)
+        return Effective(pool, exec, hooks, lazy, fg, warm, grace, crd, notes)
     }
 
     // ---- process-wide holder (platform entry points set it) ----
@@ -212,9 +228,9 @@ object CommFlags {
         _deviceDefaults.value = next
         for (n in next.notes) if (n !in prev.notes) FileLogger.log(TAG, n)
 
-        // Servers that are visible somewhere (a flow, a force-off, the legacy set):
+        // Servers that are visible somewhere (a flow, a force-off, the legacy set, a crd opt-in):
         // refresh their flow and log what is forced off for them, once per change.
-        val ids = serverFlows.keys + serverOff.keys + raw.legacyServers + loggedServerNotes.keys
+        val ids = serverFlows.keys + serverOff.keys + raw.legacyServers + raw.crdServers + loggedServerNotes.keys
         for (id in ids) {
             val eff = resolve(raw, id, serverOff[id].orEmpty())
             serverFlows[id]?.value = eff

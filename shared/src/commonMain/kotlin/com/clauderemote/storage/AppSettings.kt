@@ -141,11 +141,26 @@ class AppSettings(private val prefs: KeyValueStore) {
         get() = decodeIdSet(prefs.getString("comm_legacy_servers", ""))
         set(value) = prefs.putString("comm_legacy_servers", encodeIdSet(value))
 
+    /**
+     * Server ids on which the user switched "Používat crd" on (opt-in per server, default none). Same encoding as
+     * [commLegacyServers]. Stored even while nothing acts on it; CommFlags resolves it per server.
+     */
+    var commCrdServers: Set<String>
+        get() = decodeIdSet(prefs.getString("comm_crd_servers", ""))
+        set(value) = prefs.putString("comm_crd_servers", encodeIdSet(value))
+
+    /** Opt [serverId] in or out of crd and publish the switches. */
+    fun setCommCrd(serverId: String, on: Boolean) {
+        val now = commCrdServers
+        commCrdServers = if (on) now + serverId else now - serverId
+        publishCommFlags()
+    }
+
     fun commFlagsRaw(): com.clauderemote.session.service.CommFlags.Raw =
         com.clauderemote.session.service.CommFlags.Raw(
             pool = commPool, exec = commExec, hooks = commHooks, lazy = commLazy,
             fgDeadlink = commFgDeadlink, warmTabs = commWarmTabs, bgParkGraceS = commBgParkGraceS,
-            legacyServers = commLegacyServers,
+            legacyServers = commLegacyServers, crdServers = commCrdServers,
         )
 
     /** Push the current switches into [com.clauderemote.session.service.CommFlags] (device defaults + per-server views). */

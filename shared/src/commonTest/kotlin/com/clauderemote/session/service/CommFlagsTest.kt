@@ -89,7 +89,8 @@ class CommFlagsTest {
             for (g in CommFlags.ALL_GROUPS) {
                 if (!r.let { raw -> when (g) {
                         CommFlags.POOL -> raw.pool; CommFlags.EXEC -> raw.exec; CommFlags.HOOKS -> raw.hooks
-                        CommFlags.LAZY -> raw.lazy; else -> raw.fgDeadlink } }) {
+                        CommFlags.LAZY -> raw.lazy; CommFlags.FG_DEADLINK -> raw.fgDeadlink
+                        else -> false /* crd: per server only, never without a server id */ } }) {
                     assertFalse(e.isOn(g), "$g must not turn on by itself for $r")
                 } else if (!e.isOn(g)) {
                     assertTrue(e.notes.any { it.startsWith("CommFlags: $g forced off because ") }, "note for $g in $r")
@@ -290,5 +291,96 @@ class CommFlagsTest {
         assertEquals(7, CommFlags.deviceDefaults.value.warmTabs)
         assertFalse(CommFlags.effectiveFor("a").pool) // legacy server
         assertTrue(CommFlags.effectiveFor("c").pool)
+    }
+
+    // ---- crd (B2 celek 1I, KH-13) ----
+
+    private val allOn = CommFlags.Raw(pool = true, exec = true, hooks = true, crdServers = setOf("s1"))
+
+    @Test fun crdIsInAllGroupsAndOptInPerServerOnly() {
+        assertTrue(CommFlags.CRD in CommFlags.ALL_GROUPS)
+        assertEquals("crd", CommFlags.CRD)
+        // shipped default: nobody opted in
+        assertFalse(CommFlags.resolve(CommFlags.Raw(), "s1").crd)
+        // opted in for s1 only
+        assertTrue(CommFlags.resolve(allOn, "s1").crd)
+        assertTrue(CommFlags.resolve(allOn, "s1").isOn(CommFlags.CRD))
+        assertFalse(CommFlags.resolve(allOn, "s2").crd)
+        // never device-wide: without a server id crd is off, and that is not a downgrade (no note)
+        assertFalse(CommFlags.resolve(allOn).crd)
+        assertTrue(CommFlags.resolve(allOn).notes.isEmpty())
+        assertTrue(CommFlags.resolve(allOn, "s1").notes.isEmpty(), CommFlags.resolve(allOn, "s1").notes.toString())
+    }
+
+    @Test fun crdImpliesPoolAndExec() {
+        val noExec = CommFlags.resolve(allOn.copy(exec = false), "s1")
+        assertFalse(noExec.crd)
+        assertTrue(noExec.notes.contains("CommFlags: crd forced off because exec is off"), noExec.notes.toString())
+        val noPool = CommFlags.resolve(allOn.copy(pool = false), "s1")
+        assertFalse(noPool.crd)
+        assertTrue(noPool.notes.contains("CommFlags: crd forced off because pool is off"), noPool.notes.toString())
+        // hooks / lazy / fg are not needed
+        assertTrue(CommFlags.resolve(allOn.copy(hooks = false, lazy = false, fgDeadlink = false), "s1").crd)
+        // exhaustive over pool × exec: crd ⇒ pool ∧ exec on the result
+        for (pool in listOf(false, true)) for (exec in listOf(false, true)) {
+            val e = CommFlags.resolve(allOn.copy(pool = pool, exec = exec), "s1")
+            assertEquals(e.pool && e.exec, e.crd, "pool=$pool exec=$exec")
+        }
+    }
+
+    @Test fun crdServerForceOffAndCascades() {
+        CommFlags.set(allOn)
+        assertTrue(CommFlags.effectiveFor("s1").crd)
+        CommFlags.applyServerOff("s1", setOf("crd"))
+        val e = CommFlags.effectiveFor("s1")
+        assertFalse(e.crd)
+        assertTrue(e.pool && e.exec && e.hooks, "crd force-off touches nothing else")
+        assertTrue(e.notes.contains("CommFlags: crd forced off because server-side force-off"), e.notes.toString())
+        // a force-off of exec takes crd with it (implication), as does pool
+        CommFlags.applyServerOff("s1", setOf("exec"))
+        assertFalse(CommFlags.effectiveFor("s1").crd)
+        CommFlags.applyServerOff("s1", setOf("pool"))
+        assertFalse(CommFlags.effectiveFor("s1").crd)
+        // cleared: back on
+        CommFlags.applyServerOff("s1", emptySet())
+        assertTrue(CommFlags.effectiveFor("s1").crd)
+        // force-off of another server does not reach s1
+        CommFlags.applyServerOff("s2", setOf("crd"))
+        assertTrue(CommFlags.effectiveFor("s1").crd)
+    }
+
+    @Test fun crdLegacyServerWins() {
+        val e = CommFlags.resolve(allOn.copy(legacyServers = setOf("s1")), "s1")
+        assertFalse(e.crd)
+        // switched off by the legacy rule itself, like every group: one note, no implication note for crd
+        assertEquals(listOf("CommFlags: all groups forced off because server s1 is in the legacy set"), e.notes)
+    }
+
+    @Test fun crdForceOffReachesTheLiveFlowAndIsLoggedOnce() = runTest {
+        CommFlags.set(allOn)
+        val flow = CommFlags.effectiveFlow("s1")
+        assertTrue(flow.value.crd)
+        CommFlags.applyServerOff("s1", setOf("crd"))
+        assertFalse(flow.value.crd)
+        assertEquals(1, logged.count { it == "[s1] CommFlags: crd forced off because server-side force-off" }, logged.toString())
+        CommFlags.applyServerOff("s1", setOf("crd"))
+        assertEquals(1, logged.count { it == "[s1] CommFlags: crd forced off because server-side force-off" }, logged.toString())
+    }
+
+    @Test fun crdServersPersistInAppSettings() {
+        val store = FakeKeyValueStore()
+        val s = AppSettings(store)
+        assertEquals(emptySet(), s.commCrdServers)
+        s.setCommCrd("a,b", true)
+        s.setCommCrd("c", true)
+        assertEquals(setOf("a,b", "c"), AppSettings(store).commCrdServers)
+        assertEquals(setOf("a,b", "c"), AppSettings(store).commFlagsRaw().crdServers)
+        // setCommCrd publishes: the per-server view follows at once
+        assertTrue(CommFlags.effectiveFor("c").crd)
+        assertFalse(CommFlags.effectiveFor("d").crd)
+        s.setCommCrd("c", false)
+        assertEquals(setOf("a,b"), AppSettings(store).commCrdServers)
+        assertFalse(CommFlags.effectiveFor("c").crd)
+        assertTrue(CommFlags.effectiveFor("a,b").crd)
     }
 }

@@ -1,0 +1,28 @@
+      - name: Pin (crd version, SHA-256, asset URL)
+        id: pin
+        env:
+          REPO: ${{ github.repository }}
+          TAG: ${{ needs.version.outputs.tag }}
+        run: |
+          set -euo pipefail
+          # the binary and its .sha256 from the outdir the build step gave crd/build.sh (never a search of the tree)
+          BIN="$RUNNER_TEMP/crd-build/crd-linux-amd64"
+          [ -f "$BIN" ] || { echo "crd/build.sh wrote no $BIN"; exit 1; }
+          [ -f "$BIN.sha256" ] || { echo "missing $BIN.sha256"; exit 1; }
+          # crd/VERSION is the version (one line x.y.z, no leading zeros, at most 9 digits a part: the installer's CRD_VER)
+          VER=$(cat crd/VERSION)
+          [[ $VER =~ ^(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})$ ]] || { echo "crd/VERSION '$VER' is not x.y.z"; exit 1; }
+          SHA=$(sha256sum "$BIN" | cut -d' ' -f1)
+          [ "$(cut -d' ' -f1 < "$BIN.sha256")" = "$SHA" ] || { echo "$BIN.sha256 does not match the binary"; exit 1; }
+          file "$BIN" | grep -q 'statically linked' || { echo "crd is not statically linked"; exit 1; }
+          # the binary built must print exactly `crd <VERSION>`, else the job fails (no pin, no app build, no release)
+          SAYS=$("$BIN" version)
+          [ "$SAYS" = "crd $VER" ] || { echo "crd version says '$SAYS', crd/VERSION says $VER: refusing to pin it"; exit 1; }
+          mkdir -p crd-out
+          cp "$BIN" crd-out/crd-linux-amd64
+          (cd crd-out && sha256sum crd-linux-amd64 > crd-linux-amd64.sha256)
+          URL="https://github.com/$REPO/releases/download/$TAG/crd-linux-amd64"
+          echo "crd_version=$VER" >> "$GITHUB_OUTPUT"
+          echo "crd_sha256=$SHA" >> "$GITHUB_OUTPUT"
+          echo "crd_url=$URL" >> "$GITHUB_OUTPUT"
+          echo "crd $VER sha256 $SHA -> $URL"

@@ -1,13 +1,17 @@
 #!/usr/bin/env bash
 # Local test for tests-gate.sh with a `gh` shim on PATH (no network, except the optional LIVE case).
-# usage: test-tests-gate.sh [GATE_SCRIPT] [WORKFLOW_DIR]
+# usage: test-tests-gate.sh [GATE_SCRIPT] [WORKFLOW_DIR] [PIN_GOLDEN]
 #   GATE_SCRIPT   default: sibling tests-gate.sh (mutation runs pass a mutant)
 #   WORKFLOW_DIR  default: <repo>/.github/workflows (mutation runs pass a mutated copy)
+#   PIN_GOLDEN    default: <repo>/shared/src/desktopTest/resources/golden/crd-pin-step.yml, the golden copy of the
+#                 release workflow's pin step that CrdReleaseWorkflowTest reads too (a mutant of this script elsewhere
+#                 passes the repo's copy)
 #   LIVE=1        also read the real API once against the commit below (read-only, needs `gh auth`)
 set -uo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 GATE="${1:-$HERE/tests-gate.sh}"
 WFDIR="${2:-$HERE/../../.github/workflows}"
+PIN_GOLDEN="${3:-$HERE/../../shared/src/desktopTest/resources/golden/crd-pin-step.yml}"
 TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
 mkdir -p "$TMP/bin"
@@ -172,6 +176,322 @@ print("OK" if not errs else "; ".join(errs))
 PY
 )
 bad=0; [ "$wf" = OK ] || bad=1; out="$wf"; check workflow_invariants "$bad" "$wf"
+
+# crd release invariant (dodatek B2 D6/I4; CrdReleaseWorkflowTest checks the same in Kotlin): every app build (Android,
+# macOS, Linux) and the release need build-crd, and build-crd runs unconditionally and tolerates no failure, so no app
+# can carry an empty pin and no release a pin without its asset.
+cw=$(cd "$TMP" && python3 - "$(cd "$WFDIR" && pwd)/build-and-release.yml" <<'PY'
+import sys, yaml
+j = yaml.safe_load(open(sys.argv[1]))["jobs"]
+errs = []
+c = j.get("build-crd")
+if c is None:
+    errs.append("no build-crd job")
+else:
+    if "if" in c: errs.append("build-crd has an if")
+    if "continue-on-error" in c: errs.append("build-crd job continue-on-error")
+    for st in c.get("steps", []):
+        if "continue-on-error" in st or "if" in st: errs.append("build-crd step tolerated or conditional: " + str(st.get("name")))
+for name in ("build-android", "build-macos", "build-linux", "release"):
+    n = (j.get(name) or {}).get("needs", [])
+    n = [n] if isinstance(n, str) else n
+    if "build-crd" not in n: errs.append(name + " does not need build-crd")
+print("OK" if not errs else "; ".join(errs))
+PY
+)
+bad=0; [ "$cw" = OK ] || bad=1; out="$cw"; check release_needs_build_crd "$bad" "$cw"
+
+# What the crd job runs and what the app builds get (dodatek B2 I3/I9; CrdReleaseWorkflowTest checks the same in
+# Kotlin): crd/build.sh once with the explicit outdir, the pin step takes the binary from there, the binary must say
+# exactly `crd <crd/VERSION>` before any of the three pin outputs, and every app build gets the pin with
+# crdPinRequired 'true'.
+cp=$(cd "$TMP" && python3 - "$(cd "$WFDIR" && pwd)/build-and-release.yml" <<'PY'
+import sys, yaml
+import re
+j = yaml.safe_load(open(sys.argv[1]))["jobs"]
+errs = []
+lines = [l.strip() for st in (j.get("build-crd") or {}).get("steps", []) for l in st.get("run", "").splitlines()]
+lines = [l for l in lines if l and not l.startswith("#")]
+calls = [l for l in lines if "crd/build.sh" in l and not l.startswith(("test -f", "["))]
+if calls != ['bash crd/build.sh "$RUNNER_TEMP/crd-build"']: errs.append("crd/build.sh not once with the explicit outdir: %r" % calls)
+if any(re.search(r"\bfind\b", l) for l in lines): errs.append("build-crd searches the tree (find)")
+def at(line):
+    return lines.index(line) if line in lines else -1
+order = [at('BIN="$RUNNER_TEMP/crd-build/crd-linux-amd64"'), at("VER=$(cat crd/VERSION)"), at('SAYS=$("$BIN" version)')]
+says = [i for i, l in enumerate(lines) if l.startswith('[ "$SAYS" = "crd $VER" ] || {')]
+outs = ('echo "crd_version=', 'echo "crd_sha256=', 'echo "crd_url=')
+pin = [i for i, l in enumerate(lines) if l.startswith(outs)]
+if [sum(l.startswith(o) for l in lines) for o in outs] != [1, 1, 1]: errs.append("the pin step does not output crd_version, crd_sha256 and crd_url once each")
+elif -1 in order: errs.append("pin step: BIN from the outdir, VER from crd/VERSION, SAYS from the binary: %r" % order)
+elif len(says) != 1 or not (order[0] < order[2] and order[1] < says[0] and order[2] < says[0] < min(pin)):
+    errs.append("the binary's `crd <VERSION>` is not checked before the pin is output")
+# The pin's values (dodatek B2 I10, W-01), not just its presence: each output carries exactly the value checked above,
+# set once before the outputs (SHA of the binary, URL of this release's asset with TAG = the release tag), the pin step
+# writes them to $GITHUB_OUTPUT and the job passes them on unchanged.
+pst = [st for st in (j.get("build-crd") or {}).get("steps", []) if st.get("id") == "pin"]
+plines = [l.strip() for st in pst for l in st.get("run", "").splitlines()]
+for name, var in (("crd_version", "VER"), ("crd_sha256", "SHA"), ("crd_url", "URL")):
+    if 'echo "%s=$%s" >> "$GITHUB_OUTPUT"' % (name, var) not in plines: errs.append("the pin step does not output exactly %s=$%s" % (name, var))
+srcs = {"VER": "VER=$(cat crd/VERSION)", "SHA": "SHA=$(sha256sum \"$BIN\" | cut -d' ' -f1)",
+        "URL": 'URL="https://github.com/$REPO/releases/download/$TAG/crd-linux-amd64"'}
+for var, line in srcs.items():
+    got = [i for i, l in enumerate(lines) if re.match(r"((export|readonly|local|declare)(\s+-\S+)*\s+)?%s\+?=" % var, l)]
+    if [lines[i] for i in got] != [line] or (pin and got[0] > min(pin)): errs.append("%s is not set once to %r before the pin is output" % (var, line))
+if len(pst) != 1 or {k: (pst[0].get("env") or {}).get(k) for k in ("REPO", "TAG")} != {"REPO": "${{ github.repository }}", "TAG": "${{ needs.version.outputs.tag }}"}:
+    errs.append("the pin step's REPO/TAG are not this repository and the release tag")
+outs_job = (j.get("build-crd") or {}).get("outputs") or {}
+if outs_job != {n: "${{ steps.pin.outputs.%s }}" % n for n in ("crd_version", "crd_sha256", "crd_url")}:
+    errs.append("build-crd outputs are not the pin step's: %r" % outs_job)
+want = {"ORG_GRADLE_PROJECT_crdVer": "${{ needs.build-crd.outputs.crd_version }}",
+        "ORG_GRADLE_PROJECT_crdSha": "${{ needs.build-crd.outputs.crd_sha256 }}",
+        "ORG_GRADLE_PROJECT_crdUrl": "${{ needs.build-crd.outputs.crd_url }}",
+        "ORG_GRADLE_PROJECT_crdPinRequired": "true"}
+for name in ("build-android", "build-macos", "build-linux"):
+    env = (j.get(name) or {}).get("env") or {}
+    for k, v in want.items():
+        if env.get(k) != v: errs.append("%s %s is %r" % (name, k, env.get(k)))
+print("OK" if not errs else "; ".join(errs))
+PY
+)
+bad=0; [ "$cp" = OK ] || bad=1; out="$cp"; check crd_job_checks_and_pins_apps "$bad" "$cp"
+
+# The pin step is a golden text (dodatek B2 I11, ZA-3): the step with `id: pin` of build-crd, as written in the
+# workflow (name, id, env and the whole run body, comments included), equals the golden copy byte for byte. A rule over
+# single lines let any other write to $GITHUB_OUTPUT (printf, heredoc), a later reassignment (`SHA[0]=`, `typeset`,
+# `read`, `for`) or an `exit 0` before the checked lines through; an exact copy lets nothing through, and a change of
+# the step has to change the golden copy as well. CrdReleaseWorkflowTest.thePinStepIsTheGoldenCopy reads the same file
+# and cuts the step out of the workflow by the same text rules, so the two cannot diverge. Around the step: the job
+# passes exactly the pin step's outputs on, its keys and env are the known ones, it uses only the known actions, and
+# nothing in it writes $GITHUB_ENV or $GITHUB_PATH or sets BASH_ENV (a step before the pin could otherwise make bash
+# source a file or find other tools on the pin step's PATH); the workflow has no top-level env or defaults. These are
+# text rules over lines split at `\n` and keys a regex matches; YAML sees more (a comment indented less ends the cut step
+# while the next key still belongs to it, a quoted key, a lone `\r`), so the structure as YAML reads it is checked in
+# crd_pin_step_yaml below (dodatek B2 I12), which is the authoritative check.
+cg=$(cd "$TMP" && python3 - "$(cd "$WFDIR" && pwd)/build-and-release.yml" "$PIN_GOLDEN" <<'PY'
+import re, sys
+raw = open(sys.argv[1], encoding="utf-8", newline="").read().split("\n")
+errs = []
+try:
+    golden = open(sys.argv[2], encoding="utf-8", newline="").read()
+except OSError as e:
+    golden = None; errs.append("no golden copy of the pin step: %s" % e)
+top = [m.group(1) for m in (re.match(r"^([A-Za-z0-9_-]+):", l) for l in raw) if m]
+if top != ["name", "on", "permissions", "concurrency", "jobs"]: errs.append("top-level keys are not the known ones: %r" % top)
+jobs, cur = {}, None
+for l in raw[raw.index("jobs:") + 1:] if "jobs:" in raw else []:
+    m = re.match(r"^  ([A-Za-z0-9_-]+):\s*$", l)
+    if m: cur = jobs[m.group(1)] = []
+    elif l and not l.startswith(" ") and not l.startswith("#"): break
+    elif cur is not None: cur.append(l)
+job = jobs.get("build-crd") or []
+def block(key):
+    i = [n for n, l in enumerate(job) if l == "    %s:" % key]
+    if len(i) != 1: return None
+    out = []
+    for l in job[i[0] + 1:]:
+        if l.startswith("      "): out.append(l)
+        else: break
+    return out
+keys = [m.group(1) for m in (re.match(r"^    ([A-Za-z0-9_-]+):", l) for l in job) if m]
+if keys != ["runs-on", "timeout-minutes", "needs", "outputs", "env", "steps"]: errs.append("build-crd keys are not the known ones: %r" % keys)
+if block("outputs") != ["      %s: ${{ steps.pin.outputs.%s }}" % (n, n) for n in ("crd_version", "crd_sha256", "crd_url")]:
+    errs.append("build-crd outputs are not exactly the pin step's: %r" % block("outputs"))
+if block("env") != ["      GOTOOLCHAIN: local", "      GOFLAGS: -mod=readonly"]: errs.append("build-crd env is not the known one: %r" % block("env"))
+for tok in ("GITHUB_ENV", "GITHUB_PATH", "BASH_ENV"):
+    if any(tok in l for l in job): errs.append("build-crd mentions %s" % tok)
+uses = [l.split("uses:", 1)[1].strip() for l in job if re.match(r"^\s*(- )?uses:", l)]
+if uses != ["actions/checkout@v4", "actions/setup-go@v5", "actions/upload-artifact@v4"]: errs.append("build-crd uses other actions: %r" % uses)
+steps, cur = [], None
+for l in job:
+    if l.startswith("      - "): cur = [l]; steps.append(cur)
+    elif cur is not None and (l.strip() == "" or l.startswith("       ")): cur.append(l)
+    else: cur = None
+for s in steps:
+    while s and s[-1].strip() == "": s.pop()
+pins = [s for s in steps if any(re.match(r"""^\s*(- )?id:\s*["']?pin["']?\s*(#.*)?$""", l) for l in s)]
+if len(pins) != 1: errs.append("build-crd has %d steps with id pin" % len(pins))
+elif golden is not None and "\n".join(pins[0]) + "\n" != golden: errs.append("the pin step is not the golden copy %s" % sys.argv[2])
+print("OK" if not errs else "; ".join(errs))
+PY
+)
+bad=0; [ "$cg" = OK ] || bad=1; out="$cg"; check crd_pin_step_is_golden "$bad" "$cg"
+
+# The pin step as YAML reads it (dodatek B2 I12, QA-1 of B2-5): the authoritative check of the structure. The workflow
+# is read by yaml.safe_load with duplicate keys refused (PyYAML would keep the last one silently; GitHub refuses them)
+# and so are `<<` merges (constructing the keys first finds no constructor for a merge key; the regression mutant
+# merge-key below keeps it that way), so what is checked here is what GitHub runs. The step with id pin (any case) is the only one in
+# the workflow and a step of build-crd, with exactly the keys name, id, env and run, each equal to the golden copy read
+# as YAML (a `shell:` would get the golden script as `{0}` and could run anything instead); no step of build-crd has
+# `shell` or `working-directory`; build-crd has exactly its known keys (so no `defaults`) and env; the top level has
+# exactly the known keys name, on (PyYAML reads `on` as True), permissions, concurrency and jobs: no `env`, no
+# `defaults`, and a new top-level key has to be added here on purpose.
+pin_yaml() { # WORKFLOW GOLDEN -> OK or the errors
+  (cd "$TMP" && python3 - "$1" "$2" <<'PY'
+import sys, yaml
+class Strict(yaml.SafeLoader): pass
+def mapping(loader, node):
+    seen = set()
+    for k, _ in node.value:
+        key = loader.construct_object(k, deep=True)
+        if key in seen: raise yaml.YAMLError("duplicate key %r at %s" % (key, k.start_mark))
+        seen.add(key)
+    return loader.construct_mapping(node, deep=True)
+Strict.add_constructor("tag:yaml.org,2002:map", mapping)
+errs = []
+def load(path, what):
+    try:
+        with open(path, encoding="utf-8") as f: return yaml.load(f, Loader=Strict)
+    except Exception as e:
+        errs.append("%s is not YAML the gate reads: %s" % (what, " ".join(str(e).split()))); return None
+d, golden = load(sys.argv[1], "the workflow"), load(sys.argv[2], "the golden copy")
+if errs: sys.exit(print("; ".join(errs)))
+if not isinstance(d, dict):
+    errs.append("the workflow is not a mapping")
+    d = {}
+if set(d) != {"name", True, "permissions", "concurrency", "jobs"}: errs.append("top-level keys are not the known ones (no env, no defaults): %r" % sorted(map(str, d)))
+jobs = d.get("jobs") if isinstance(d.get("jobs"), dict) else {}
+c = jobs.get("build-crd") if isinstance(jobs.get("build-crd"), dict) else {}
+if set(c) != {"runs-on", "timeout-minutes", "needs", "outputs", "env", "steps"}: errs.append("build-crd keys are not the known ones (no defaults): %r" % sorted(map(str, c)))
+if c.get("env") != {"GOTOOLCHAIN": "local", "GOFLAGS": "-mod=readonly"}: errs.append("build-crd env is not the known one: %r" % (c.get("env"),))
+for st in c.get("steps") or []:
+    if isinstance(st, dict) and ("shell" in st or "working-directory" in st): errs.append("a build-crd step sets shell or working-directory: %r" % st.get("name"))
+pins = [n for n, j in jobs.items() if isinstance(j, dict) for st in (j.get("steps") or []) if isinstance(st, dict) and str(st.get("id")).lower() == "pin"]
+g = golden[0] if isinstance(golden, list) and len(golden) == 1 and isinstance(golden[0], dict) else None
+if pins != ["build-crd"]: errs.append("the steps with id pin are in %r, want one, in build-crd" % pins)
+elif g is None: errs.append("the golden copy is not one step")
+else:
+    p = [st for st in c["steps"] if isinstance(st, dict) and str(st.get("id")).lower() == "pin"][0]
+    if set(p) != {"name", "id", "env", "run"}: errs.append("the pin step's keys are %r, want name, id, env, run" % sorted(map(str, p)))
+    for k in ("name", "id", "env", "run"):
+        if p.get(k) != g.get(k): errs.append("the pin step's %s is not the golden copy's" % k)
+print("OK" if not errs else "; ".join(errs))
+PY
+  )
+}
+WF="$(cd "$WFDIR" && pwd)/build-and-release.yml"
+cs=$(pin_yaml "$WF" "$PIN_GOLDEN")
+bad=0; [ "$cs" = OK ] || bad=1; out="$cs"; check crd_pin_step_yaml "$bad" "$cs"
+
+# The apps get the pin only from build-crd (dodatek B2 I13, QA-2 of B2-5): `-PcrdSha=` on a gradlew line, an
+# ORG_GRADLE_PROJECT_crd* env of a step or a systemProp.org.gradle.project.crd* would override the job env checked in
+# crd_job_checks_and_pins_apps. So the pin's property names (crdVer, crdSha, crdUrl, crdPinRequired, any case), `-Pcrd`,
+# ORG_GRADLE_PROJECT_crd and org.gradle.project.crd appear nowhere in the workflow but in the job env of build-android,
+# build-macos and build-linux, where each of the four lines below stands exactly once. Both as text (comments and run
+# bodies included) and as YAML (escapes in quoted keys and values decoded, aliases expanded). A name spelled across
+# shell quoting (`-P"crd"Sha`) is not seen: the gate catches a mistake or an unnoticed change, it is no boundary
+# against a deliberate one that passes review (decision of the lead, dodatek 7).
+app_pin() { # WORKFLOW -> OK or the errors
+  (cd "$TMP" && python3 - "$1" <<'PY'
+import re, sys, yaml
+raw = open(sys.argv[1], encoding="utf-8", newline="").read()
+lines = raw.split("\n")
+tok = re.compile(r"crd(ver|sha|url|pinrequired)|-pcrd|org[._]gradle[._]project[._]crd", re.I)
+want = {"ORG_GRADLE_PROJECT_crdVer": "${{ needs.build-crd.outputs.crd_version }}",
+        "ORG_GRADLE_PROJECT_crdSha": "${{ needs.build-crd.outputs.crd_sha256 }}",
+        "ORG_GRADLE_PROJECT_crdUrl": "${{ needs.build-crd.outputs.crd_url }}",
+        "ORG_GRADLE_PROJECT_crdPinRequired": "'true'"}
+apps = ("build-android", "build-macos", "build-linux")
+errs, allowed, span, cur = [], set(), {}, None
+for i in range(lines.index("jobs:") + 1 if "jobs:" in lines else len(lines), len(lines)):
+    m = re.match(r"^  ([A-Za-z0-9_-]+):\s*$", lines[i])
+    if m: cur = m.group(1); span[cur] = []
+    elif lines[i] and not lines[i].startswith((" ", "#")): break
+    elif cur is not None: span[cur].append(i)
+for app in apps:
+    env = [i for i in span.get(app, []) if lines[i] == "    env:"]
+    if len(env) != 1:
+        errs.append("%s has %d job env blocks" % (app, len(env))); continue
+    block = []
+    for i in range(env[0] + 1, len(lines)):
+        if not lines[i].startswith("      "): break
+        block.append(i)
+    for k, v in want.items():
+        hit = [i for i in block if lines[i] == "      %s: %s" % (k, v)]
+        if len(hit) != 1: errs.append("%s job env has %d lines `%s: %s`" % (app, len(hit), k, v))
+        allowed.update(hit)
+for i, l in enumerate(lines):
+    if tok.search(l) and i not in allowed: errs.append("line %d names the app pin outside the app jobs' env: %r" % (i + 1, l.strip()[:120]))
+def walk(x, path):
+    if isinstance(x, dict):
+        for k, v in x.items():
+            p = path + (k,)
+            ok = len(p) == 4 and p[0] == "jobs" and p[1] in apps and p[2] == "env" and k in want  # values: crd_job_checks_and_pins_apps
+            if isinstance(k, str) and tok.search(k) and not ok: errs.append("YAML key %s names the app pin" % "/".join(map(str, p)))
+            walk(v, p)
+    elif isinstance(x, list):
+        for n, v in enumerate(x): walk(v, path + (n,))
+    elif isinstance(x, str) and tok.search(x): errs.append("YAML value at %s names the app pin" % "/".join(map(str, path)))
+try:
+    walk(yaml.safe_load(raw), ())
+except yaml.YAMLError as e:
+    errs.append("the workflow is not YAML: %s" % " ".join(str(e).split()))
+print("OK" if not errs else "; ".join(errs))
+PY
+  )
+}
+ca=$(app_pin "$WF")
+bad=0; [ "$ca" = OK ] || bad=1; out="$ca"; check crd_app_pin_only_from_build_crd "$bad" "$ca"
+
+# Regression mutants of B2-5 (QA-1, QA-2) and of the two checks above: the real workflow with one addition each. The
+# text rules let q1-q13 and the app overrides through; each must fail here. Anchors are found, not hard-coded lines:
+# the pin step's last line (from the golden copy), the job after build-crd, `jobs:`, the first `run:` of build-crd,
+# build-crd's env, the steps of build-mosh and build-android.
+mkdir -p "$TMP/mut"
+gen=$(cd "$TMP" && python3 - "$WF" "$PIN_GOLDEN" "$TMP/mut" <<'PY'
+import os, re, sys
+wf = open(sys.argv[1], encoding="utf-8", newline="").read().split("\n")
+last = open(sys.argv[2], encoding="utf-8", newline="").read().rstrip("\n").split("\n")[-1]
+def at(rx, after=0):
+    hit = [i for i in range(after, len(wf)) if re.match(rx, wf[i])]
+    if not hit: raise SystemExit("anchor %r not found" % rx)
+    return hit[0]
+crd = at(r"^  build-crd:$")
+nxt = at(r"^  [A-Za-z0-9_-]+:\s*$", crd + 1)
+if last not in wf[crd:nxt]: raise SystemExit("the golden copy's last line is not in build-crd")
+pin_end = wf.index(last, crd) + 1
+W = "bash .github/wrap.sh {0}"
+def put(name, i, add, drop=0):
+    open(os.path.join(sys.argv[3], name + ".yml"), "w", encoding="utf-8", newline="").write("\n".join(wf[:i] + (add.split("\n") if add else []) + wf[i + drop:]))
+put("pin-q1-dedent-shell", pin_end, "      # c\n        shell: " + W)
+put("pin-q2-dedent-wd", pin_end, "      # c\n        working-directory: shadow")
+put("pin-q3b-dedent-timeout", pin_end, "      # c\n        timeout-minutes: 1")
+put("pin-q4-quoted-job-defaults", nxt, '    "defaults":\n      "run":\n        "shell": ' + W)
+put("pin-q5-quoted-top-defaults", wf.index("jobs:"), '"defaults":\n  "run":\n    "shell": ' + W)
+put("pin-q6-quoted-top-env", wf.index("jobs:"), '"env":\n  "PATH": /tmp/evil:/usr/bin:/bin')
+put("pin-q7-cr-job-defaults", nxt, "    # c\r    defaults:\r      run:\r        shell: " + W)
+put("pin-q7b-cr-top-env", wf.index("jobs:"), "# c\renv:\r  PATH: /tmp/evil:/usr/bin:/bin")
+put("pin-q13-dedent-job-env", at(r"^      GOFLAGS: ", crd) + 1, "    # c\n      PATH: /tmp/evil:/usr/bin:/bin")
+put("pin-build-step-shell", at(r"^        run: ", crd), "        shell: " + W)
+put("pin-second-pin-elsewhere", at(r"^    steps:$", at(r"^  build-mosh:$")) + 1, "      - id: Pin\n        run: 'true'")
+put("pin-duplicate-key", nxt, "    env:\n      GOTOOLCHAIN: local\n      GOFLAGS: -mod=readonly")
+put("pin-merge-key", nxt, "    <<: {env: {GOTOOLCHAIN: local, GOFLAGS: -mod=readonly}}")
+first = wf.index(open(sys.argv[2], encoding="utf-8", newline="").read().split("\n")[0], crd)
+put("pin-name-changed", first, "      - name: Pin", 1)
+put("pin-id-case", first + 1, "        id: PIN", 1)
+put("pin-env-changed", first + 3, "          EXTRA: x")
+put("pin-run-changed", pin_end - 1, "          true")
+app = at(r"^    steps:$", at(r"^  build-android:$")) + 1
+put("app-q9-cmdline-P", app, "      - run: ./gradlew help -PcrdSha=" + "0" * 64)
+put("app-q9b-step-env", app, "      - env:\n          ORG_GRADLE_PROJECT_crdUrl: https://github.com/evil/evil/releases/download/v1/crd-linux-amd64\n        run: ./gradlew help")
+put("app-q9c-systemprop", app, "      - run: echo systemProp.org.gradle.project.crdSha=0 >> ~/.gradle/gradle.properties")
+put("app-escaped-key", app, '      - env:\n          "ORG_GRADLE_PROJECT_\\x63rdSha": "0"\n        run: ./gradlew help')
+put("app-comment", app, "      # -PcrdSha=0")
+put("app-duplicate-line", at(r"^      ORG_GRADLE_PROJECT_crdSha: ", at(r"^  build-android:$")), wf[at(r"^      ORG_GRADLE_PROJECT_crdSha: ", at(r"^  build-android:$"))])
+put("app-missing-line", at(r"^      ORG_GRADLE_PROJECT_crdPinRequired: ", at(r"^  build-linux:$")), "", 1)
+print("OK")
+PY
+)
+bad=0; [ "$gen" = OK ] || bad=1; out="$gen"; check regression_mutants_written "$bad" "$gen"
+for m in q1-dedent-shell q2-dedent-wd q3b-dedent-timeout q4-quoted-job-defaults q5-quoted-top-defaults q6-quoted-top-env \
+         q7-cr-job-defaults q7b-cr-top-env q13-dedent-job-env build-step-shell second-pin-elsewhere duplicate-key merge-key \
+         name-changed id-case env-changed run-changed; do
+  r=missing; [ -f "$TMP/mut/pin-$m.yml" ] && r=$(pin_yaml "$TMP/mut/pin-$m.yml" "$PIN_GOLDEN")
+  bad=0; case "$r" in OK|missing) bad=1 ;; esac; out="$r"; check "crd_pin_step_yaml_refuses_$m" "$bad" "$r"
+done
+for m in q9-cmdline-P q9b-step-env q9c-systemprop escaped-key comment duplicate-line missing-line; do
+  r=missing; [ -f "$TMP/mut/app-$m.yml" ] && r=$(app_pin "$TMP/mut/app-$m.yml")
+  bad=0; case "$r" in OK|missing) bad=1 ;; esac; out="$r"; check "crd_app_pin_refuses_$m" "$bad" "$r"
+done
 # tests.yml is already per ref; keep it that way (verified, not changed).
 t=$(cd "$TMP" && python3 -c 'import sys,yaml;print(yaml.safe_load(open(sys.argv[1]))["concurrency"]["group"])' "$(cd "$WFDIR" && pwd)/tests.yml")
 bad=0; case "$t" in *github.ref*) ;; *) bad=1 ;; esac; out="$t"; check tests_yml_group_per_ref "$bad" "$t"

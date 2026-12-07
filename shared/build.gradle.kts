@@ -118,6 +118,132 @@ tasks.named<Test>("desktopTest") {
         .ignoreEmptyDirectories()
 }
 
+// crp golden (B2 P): CrpGoldenVectorsTest and the other crp tests read the CRP/1 golden vectors straight from
+// protocol/crp/golden/ (the same directory the Go tests read), so a regenerated vector must invalidate the task.
+tasks.named<Test>("desktopTest") {
+    val crpGolden = rootProject.layout.projectDirectory.dir("protocol/crp/golden")
+    systemProperty("crp.golden", crpGolden.asFile.absolutePath)
+    inputs.dir(crpGolden)
+        .withPropertyName("crpGoldenVectors")
+        .withPathSensitivity(PathSensitivity.RELATIVE)
+}
+// end crp golden (B2 P)
+
+// ---- crd release (B2 I) ------------------------------------------------------------------------------------
+// CrdReleaseGenerated.kt (commonMain, generated): the crd pin of this build and the installer script.
+//  - Pin from Gradle properties `-PcrdVer=<x.y.z> -PcrdSha=<64 hex> -PcrdUrl=<release asset URL>` (or the
+//    ORG_GRADLE_PROJECT_crd* environment variables the release workflow sets). None of them = a local build:
+//    CrdRelease.available is false and Settings offers no install. Some of them, or a malformed one, fails the build;
+//    `-PcrdPinRequired=true` (the release workflow) fails it when the pin is missing.
+//    The rules are GenerateCrdRelease.pinProblem, byte-identical to CrdPinRules.pinProblem in commonMain between the
+//    two "crd pin rules" marker lines: a build script cannot call the module it builds, so
+//    CrdPinRulesTest tests the rules there and checks that this copy is the same text and that generate() throws on it.
+//  - The installer: the bytes of crd/install/crd-install.sh (B1b) as a string constant, null while the file does not
+//    exist; CrdInstallScriptFilesTest stays red until it does.
+// The script, the unit template and the release workflow are desktopTest inputs too, so a change of any of them can
+// never let the tests that read them come back FROM-CACHE.
+abstract class GenerateCrdRelease : DefaultTask() {
+    @get:Input abstract val crdVer: Property<String>
+    @get:Input abstract val crdSha: Property<String>
+    @get:Input abstract val crdUrl: Property<String>
+    @get:Input abstract val pinRequired: Property<Boolean>
+    @get:InputFiles @get:PathSensitive(PathSensitivity.NONE) abstract val installScript: ConfigurableFileCollection
+    @get:OutputDirectory abstract val outDir: DirectoryProperty
+
+    // >>> crd pin rules (byte-identical in shared/build.gradle.kts and CrdPinRules.kt; CrdPinRulesTest)
+    fun pinProblem(ver: String, sha: String, url: String, required: Boolean): String? {
+        val given = listOf(ver, sha, url).count { it.isNotEmpty() }
+        if (given == 0) return if (required) "crd pin required (-PcrdPinRequired=true) but -PcrdVer/-PcrdSha/-PcrdUrl are missing" else null
+        if (given != 3) return "crd pin: give all of -PcrdVer, -PcrdSha and -PcrdUrl, or none"
+        if (!Regex("(0|[1-9][0-9]{0,8})\\.(0|[1-9][0-9]{0,8})\\.(0|[1-9][0-9]{0,8})").matches(ver)) return "crd pin: crdVer '$ver' is not x.y.z"
+        if (!Regex("[0-9a-f]{64}").matches(sha)) return "crd pin: crdSha is not 64 lowercase hex"
+        if (!Regex("https://github\\.com/[A-Za-z0-9._-]+/[A-Za-z0-9._-]+/releases/download/[A-Za-z0-9._-]+/crd-linux-amd64").matches(url)) {
+            return "crd pin: crdUrl '$url' is not a GitHub release asset crd-linux-amd64"
+        }
+        if (url.length > 2048) return "crd pin: crdUrl is longer than 2048 bytes"
+        return null
+    }
+    // <<< crd pin rules
+
+    @TaskAction
+    fun generate() {
+        val ver = crdVer.get().trim()
+        val sha = crdSha.get().trim()
+        val url = crdUrl.get().trim()
+        pinProblem(ver, sha, url, pinRequired.get())?.let { throw GradleException(it) }
+        val file = installScript.files.single()
+        val script: String? = if (file.isFile) {
+            val bytes = file.readBytes()
+            val text = String(bytes, Charsets.UTF_8)
+            // a byte that is not UTF-8 would be replaced on decoding: the constant would no longer be the file
+            if (!text.toByteArray(Charsets.UTF_8).contentEquals(bytes)) throw GradleException("crd installer ${file.name} is not valid UTF-8")
+            text
+        } else null
+        fun lit(s: String): String = buildString {
+            append('"')
+            for (ch in s) when {
+                ch == '\\' -> append("\\\\")
+                ch == '"' -> append("\\\"")
+                ch == '$' -> append("\\$")
+                ch in ' '..'~' -> append(ch)
+                else -> append("\\u").append("%04x".format(ch.code))
+            }
+            append('"')
+        }
+        val scriptExpr = if (script == null) "null" else
+            script.chunked(4000).joinToString(",\n            ", "listOf(\n            ", ",\n        ).joinToString(\"\")") { lit(it) }
+        val dir = outDir.get().asFile.resolve("com/clauderemote/session/service/crp/install")
+        dir.mkdirs()
+        dir.resolve("CrdReleaseGenerated.kt").writeText(
+            """
+            |// Generated by :shared:generateCrdRelease (shared/build.gradle.kts, "crd release (B2 I)"). Do not edit.
+            |package com.clauderemote.session.service.crp.install
+            |
+            |internal object CrdReleaseGenerated {
+            |    const val VERSION: String = ${lit(ver)}
+            |    const val SHA256: String = ${lit(sha)}
+            |    const val URL: String = ${lit(url)}
+            |
+            |    /** crd/install/crd-install.sh at build time, byte for byte (UTF-8); null when the file did not exist. */
+            |    val INSTALL_SCRIPT: String? = $scriptExpr
+            |}
+            |""".trimMargin()
+        )
+    }
+}
+
+val generateCrdRelease = tasks.register<GenerateCrdRelease>("generateCrdRelease") {
+    crdVer.set(providers.gradleProperty("crdVer").orElse(""))
+    crdSha.set(providers.gradleProperty("crdSha").orElse(""))
+    crdUrl.set(providers.gradleProperty("crdUrl").orElse(""))
+    pinRequired.set(providers.gradleProperty("crdPinRequired").map { it.toBoolean() }.orElse(false))
+    installScript.from(rootProject.layout.projectDirectory.file("crd/install/crd-install.sh"))
+    outDir.set(layout.buildDirectory.dir("generated/crdRelease/commonMain/kotlin"))
+}
+kotlin.sourceSets.getByName("commonMain").kotlin.srcDir(generateCrdRelease.map { it.outDir })
+
+tasks.named<Test>("desktopTest") {
+    val crdInstallDir = rootProject.layout.projectDirectory.dir("crd/install")
+    val releaseWorkflow = rootProject.layout.projectDirectory.file(".github/workflows/build-and-release.yml")
+    val crdDir = rootProject.layout.projectDirectory.dir("crd")
+    val crdDocs = rootProject.layout.projectDirectory.file("docs/crd.md")
+    // B1b's files the tests read (crd/build.sh and crd/VERSION: the release job runs them), the docs that define the
+    // installer's tokens, this build script (CrdPinRulesTest compares its pin rules) and the release workflow
+    inputs.files(
+        crdInstallDir.file("crd-install.sh"), crdInstallDir.file("claude-remote-crd.service"), releaseWorkflow,
+        crdDir.file("build.sh"), crdDir.file("VERSION"), crdDocs, layout.projectDirectory.file("build.gradle.kts"),
+    )
+        .withPropertyName("crdInstallSources")
+        .withPathSensitivity(PathSensitivity.RELATIVE)
+    systemProperty("clauderemote.crd.installDir", crdInstallDir.asFile.absolutePath)
+    systemProperty("clauderemote.crd.dir", crdDir.asFile.absolutePath)
+    systemProperty("clauderemote.crd.docs", crdDocs.asFile.absolutePath)
+    systemProperty("clauderemote.crd.releaseWorkflow", releaseWorkflow.asFile.absolutePath)
+    systemProperty("clauderemote.crd.buildScript", layout.projectDirectory.file("build.gradle.kts").asFile.absolutePath)
+    systemProperty("clauderemote.crd.pinRulesSource", layout.projectDirectory.file("src/commonMain/kotlin/com/clauderemote/session/service/crp/install/CrdPinRules.kt").asFile.absolutePath)
+}
+// ---- end crd release (B2 I) --------------------------------------------------------------------------------
+
 // HARD SAFETY INVARIANT for EVERY Test task (TMUX/TMUX_PANE stripped, private TMUX_TMPDIR, PATH shim
 // for `tmux`, sandbox HOME/user.home): configured once for ALL modules in the ROOT build.gradle.kts
 // (`subprojects { tasks.withType<Test>() }`), not here, so no module can be left out. A fixture that

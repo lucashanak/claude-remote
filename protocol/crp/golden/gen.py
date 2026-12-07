@@ -1741,10 +1741,10 @@ def build_vectors():
     V.append(dict(
         id="43-state-fg", spec="2.4",
         title="Foreground/background change mid-connection: STATE{fg, pingMs}",
-        description="The client tells the daemon its ping interval (15 s foreground, 60 s background, 5 s with an active "
-                    "term SUB). The daemon never pings on its own and closes a connection only after 3 x pingMs (min 45 s) "
-                    "without any frame. The client declares the connection dead after 2 x pingMs + 5 s without any frame "
-                    "RECEIVED, counted from the last received frame, not from its own last send.",
+        description="The client tells the daemon its ping interval (15 s foreground, in the background the client picks it, "
+                    "<= 300 s, 5 s with an active term SUB). The daemon never pings on its own and closes a connection only "
+                    "after 3 x pingMs (min 45 s) without any frame. The client declares the connection dead after 2 x pingMs "
+                    "+ 5 s without any frame RECEIVED, counted from the last received frame, not from its own last send.",
         excerpt=True,
         frames=[fr("c2s", "STATE", {"fg": False, "pingMs": 60000}),
                 fr("c2s", "PING", {"t": 900}), fr("s2c", "PONG", {"t": 900, "now": NOW})],

@@ -195,6 +195,10 @@ fun App(
             }
 
     // Collect new StateFlows from orchestrator
+    // crd installer per server (Settings): app-wide, so a run and its state outlive the Settings screen.
+    val crdInstall = remember(sessionOrchestrator) {
+        com.clauderemote.session.service.crp.install.CrdInstallService.forRegistry(sessionOrchestrator.connectionRegistry)
+    }
     val sessionActivities by sessionOrchestrator.sessionActivities.collectAsState()
     val connectionLabels by sessionOrchestrator.connectionLabels.collectAsState()
     val hookActiveSessions by sessionOrchestrator.hookActiveSessions.collectAsState()
@@ -2052,6 +2056,8 @@ fun App(
                         hookServers = serverList.map { it.id to it.name },
                         // F5d: which accounts Jarvis may run on (written to his server's jarvis/accounts)
                         jarvisAccounts = { JarvisAccountsCard(sessionOrchestrator, tabs) },
+                        // crd per server: install / update / roll back with status, and the "Používat crd" switch
+                        crdServers = { CrdServersBlock(serverList.map { it.id to it.name }, crdInstall, appSettings) },
                     )
                 }
 
