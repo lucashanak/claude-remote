@@ -1437,6 +1437,11 @@ class SessionOrchestrator(
             list.firstOrNull { it.tmuxSessionName == tmuxName }?.takeIf { it.folder.isNotBlank() }
         manifestReads[server.id]?.takeIf { System.currentTimeMillis() - it.first < MANIFEST_READ_TTL_MS }?.second
             ?.let { cached -> find(cached)?.let { return it } }
+        return readServerSnapshot(server)?.sessions?.let(::find)
+    }
+
+    /** One fresh read of [server]'s manifest and tombstones (see [manifestEntryFor] for the route); null = no answer. */
+    private suspend fun readServerSnapshot(server: SshServer): com.clauderemote.session.service.ServerSnapshot? {
         val raw = try {
             connectionRegistry.execRead(server.id, ManifestCommands.serverSnapshot(), totalMs = 5_000)
                 ?: manifestFallbackRead(server)
@@ -1446,11 +1451,84 @@ class SessionOrchestrator(
             FileLogger.log(TAG, "manifest read on ${server.name} failed (${e.message})")
             null
         }
-        val sessions = raw?.let { com.clauderemote.session.service.SessionPersistenceService.parseServerSnapshot(it, manifestJson) }
-            ?.sessions ?: return null
-        if (sessions.isNotEmpty()) manifestReads[server.id] = System.currentTimeMillis() to sessions
-        return find(sessions)
+        val snap = raw?.let { com.clauderemote.session.service.SessionPersistenceService.parseServerSnapshot(it, manifestJson) }
+            ?: return null
+        if (snap.sessions.isNotEmpty()) manifestReads[server.id] = System.currentTimeMillis() to snap.sessions
+        return snap
     }
+
+    /**
+     * Whether drift starts [tmuxName] again by itself, from one [snapshot] of the server: the manifest holds it and no
+     * device closed it (tombstone). Null = the snapshot says nothing (a manifest without any entry: a box whose sessions
+     * run never has one, so it is a cut-off read).
+     *
+     * Why: after the tmux server died (OOM stop of its scope, 2026-12-08 02:00) drift relaunched the ~70 sessions one by
+     * one for over a minute. The launcher's scan saw the first ones back, so the whole-server outage guard let it prune,
+     * and a tab whose session was still in the queue got its two strikes: it was forgotten — tombstoned and dropped from
+     * the manifest — and drift then skipped it as closed by the user (PR-reviews).
+     */
+    internal fun pendingSelfHeal(snapshot: com.clauderemote.session.service.ServerSnapshot, tmuxName: String): Boolean? {
+        if (snapshot.sessions.isEmpty()) return null
+        return snapshot.sessions.any { it.tmuxSessionName == tmuxName } && tmuxName !in snapshot.tombstoned
+    }
+
+    /**
+     * The launcher's prune of [candidates] — tabs of [server] its scans missed twice in a row. ONE read of the server's
+     * manifest and tombstones per call, as a poll (no wait for a slot, no handshake of its own: no exec transport or no
+     * room = nothing pruned this round). A tab drift is about to start again ([pendingSelfHeal]) is kept for
+     * [SELF_HEAL_GRACE_MS] from the first time it was held; still missing after that, drift is not relaunching it (folder
+     * gone, drift off) and it goes as before. Right before forgetting, the tab must still be there under the same name
+     * and neither ACTIVE nor CONNECTING: the read takes seconds, and a tap meanwhile starts a Rebuild that the forget's
+     * kill-session would undo. Returns how many tabs it forgot.
+     */
+    suspend fun pruneStaleTabs(server: SshServer, candidates: List<ClaudeSession>): Int {
+        if (candidates.isEmpty()) return 0
+        val raw = try {
+            connectionRegistry.execRead(server.id, ManifestCommands.serverSnapshot(), totalMs = 5_000, kind = com.clauderemote.session.service.ExecKind.POLL, periodic = true)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            null
+        }
+        val snap = raw?.let { com.clauderemote.session.service.SessionPersistenceService.parseServerSnapshot(it, manifestJson) }
+        if (snap == null || snap.sessions.isEmpty()) {
+            FileLogger.log(TAG, "stale tabs on ${server.name} kept (${candidates.size}): no manifest answer this round")
+            return 0
+        }
+        var forgotten = 0
+        val now = pruneClock()
+        for (tab in candidates) {
+            if (pendingSelfHeal(snap, tab.tmuxSessionName) == true) {
+                val since = pruneHolds.getOrPut(tab.id) {
+                    FileLogger.log(TAG, "Stale tab ${tab.id} (tmux ${tab.tmuxSessionName}) kept: the manifest holds it and nobody closed it — drift starts it again")
+                    now
+                }
+                if (now - since < SELF_HEAL_GRACE_MS) continue
+                FileLogger.log(TAG, "Stale tab ${tab.id} (tmux ${tab.tmuxSessionName}): still missing ${(now - since) / 1000} s after drift should have started it")
+            }
+            pruneHolds.remove(tab.id)
+            val current = tabManager.getTab(tab.id)
+            if (current == null || current.tmuxSessionName != tab.tmuxSessionName ||
+                current.status == SessionStatus.ACTIVE || current.status == SessionStatus.CONNECTING
+            ) {
+                FileLogger.log(TAG, "Stale tab ${tab.id}: not pruned — it changed meanwhile (${current?.status ?: "closed"})")
+                continue
+            }
+            FileLogger.log(TAG, "Pruning stale tab ${tab.id} (tmux ${tab.tmuxSessionName})")
+            forgetForPrune(tab.id)
+            forgotten++
+        }
+        return forgotten
+    }
+
+    /** Drops the self-heal holds of tabs that are no longer missing ([pruneStaleTabs]); the launcher passes the missing ones. */
+    fun retainPruneHolds(stillMissing: Set<String>) { pruneHolds.keys.retainAll(stillMissing) }
+
+    /** Tab id → when [pruneStaleTabs] first kept it for drift's relaunch. */
+    private val pruneHolds = java.util.concurrent.ConcurrentHashMap<String, Long>()
+    /** Tests: the prune's clock and its forget. */
+    internal var pruneClock: () -> Long = { System.currentTimeMillis() }
+    internal var forgetForPrune: suspend (String) -> Unit = { forgetSession(it) }
 
     private val manifestReads =
         java.util.concurrent.ConcurrentHashMap<String, Pair<Long, List<com.clauderemote.storage.PersistedSession>>>()
@@ -2448,6 +2526,10 @@ class SessionOrchestrator(
         // tab, where typed input would run as commands. Only here: buildTmuxLaunchCommand also feeds `cr-session` and the
         // detached create, which must not exit their shell. A tmux client that ends with status 0 (a detach) is not covered.
         fun orExit(cmd: String) = "{ $cmd; } || exit 1"
+        // A relaunch cds into the manifest's folder when the tab holds a relative one of the same last segment
+        // ([folderForRebuild]): the HA revize tab held `lucas`, and after the tmux death of 2026-12-08 this device
+        // created the session itself with `cd 'lucas'`, which failed and left a bare prompt.
+        val rebuildFolder = if (decision is TmuxLaunchDecision.Rebuild) folderForRebuild(session) else session.folder
         val command = when (decision) {
             is TmuxLaunchDecision.ForgetClosedElsewhere -> return // unreachable: threw above
             // V14: a fresh launch never kills and never adopts a session that holds its name — the anchor refuses.
@@ -2475,7 +2557,7 @@ class SessionOrchestrator(
                     FileLogger.log(TAG, "Tmux '${session.tmuxSessionName}' missing and no claudeSessionId — fresh launch")
                     orExit(ClaudeConfig.buildTmuxLaunchCommand(
                         tmuxSessionName = session.tmuxSessionName,
-                        folder = session.folder,
+                        folder = rebuildFolder,
                         mode = session.mode,
                         model = session.model,
                         accountSlug = session.accountSlug,
@@ -2487,7 +2569,7 @@ class SessionOrchestrator(
                     FileLogger.log(TAG, "Tmux '${session.tmuxSessionName}' missing — rebuilding with $how ${session.claudeSessionId}")
                     orExit(ClaudeConfig.buildTmuxLaunchCommand(
                         tmuxSessionName = session.tmuxSessionName,
-                        folder = session.folder,
+                        folder = rebuildFolder,
                         mode = session.mode,
                         model = session.model,
                         claudeSessionId = session.claudeSessionId,
@@ -2503,7 +2585,7 @@ class SessionOrchestrator(
                     FileLogger.log(TAG, "Tmux '${session.tmuxSessionName}' missing and no transcript for ${session.claudeSessionId} — fresh launch with same --session-id")
                     orExit(ClaudeConfig.buildTmuxLaunchCommand(
                         tmuxSessionName = session.tmuxSessionName,
-                        folder = session.folder,
+                        folder = rebuildFolder,
                         mode = session.mode,
                         model = session.model,
                         claudeSessionId = session.claudeSessionId,
@@ -4500,6 +4582,27 @@ class SessionOrchestrator(
         return live
     }
 
+    /**
+     * The folder a relaunch of [session] (Rebuild) cds into: the server's manifest entry's absolute folder when the tab
+     * holds a relative folder with the same last segment ([ClaudeConfig.folderFromManifest]), else the tab's folder. A
+     * tab attached from the server list before 1.0.594 holds the name's last segment (`lucas` for /home/lucas), and the
+     * in-place restart heal ([folderForRestart]) needs a running claude, which a relaunch does not have. A corrected
+     * folder goes into the tab and storage. No answer = the tab's folder.
+     */
+    internal suspend fun folderForRebuild(session: ClaudeSession): String {
+        if (!ClaudeConfig.folderMayNeedHeal(session.folder)) return session.folder
+        val entry = manifestEntryFor(session.server, session.tmuxSessionName)
+        val fixed = ClaudeConfig.folderFromManifest(session.folder, entry?.folder) ?: return session.folder
+        val healed = tabManager.updateTab(session.id) { current ->
+            if (current.folder == session.folder) current.copy(folder = fixed) else null
+        }
+        if (healed != null) {
+            sessionStorage?.upsert(SessionStorage.fromClaudeSession(healed))
+            FileLogger.log(TAG, "relaunch of ${session.id}: tab folder '${session.folder}' → '$fixed' from the server's manifest")
+        }
+        return fixed
+    }
+
     /** Tests: answers the folder probe of [folderForRestart] (given the probe command) instead of an exec. */
     internal var folderProbeOverride: (suspend (String) -> String?)? = null
 
@@ -5200,6 +5303,8 @@ class SessionOrchestrator(
 
     companion object {
         private const val TAG = "SessionOrchestrator"
+        /** How long [SessionOrchestrator.pruneStaleTabs] keeps a missing tab that drift should start again (a full relaunch takes ~2 min). */
+        const val SELF_HEAL_GRACE_MS = 10 * 60_000L
         /** How long [manifestEntryFor] reuses one read of a server's manifest ("connect all" opens many in a row). */
         internal const val MANIFEST_READ_TTL_MS = 10_000L
         /** F5d: how often a device holding Jarvis' tab looks for a switch request (it lives 10 min on the server). */

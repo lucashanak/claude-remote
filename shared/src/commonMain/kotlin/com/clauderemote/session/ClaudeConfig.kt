@@ -385,7 +385,7 @@ object ClaudeConfig {
                 "else " +
                 optionsPreludeBody() +
                 (if (onExisting is OnExisting.Refuse) "" else killExistingBody(target)) +
-                createBody(sq(tmuxSessionName), sq(claudeCmd), detached, launchNonce) +
+                createBody(sq(tmuxSessionName), sq(claudeCmd), detached, launchNonce, paneTarget = sq("=$tmuxSessionName:")) +
                 "; fi"
     }
 
@@ -401,6 +401,8 @@ object ClaudeConfig {
     internal const val NAME_WORD = "\"\$NAME\""
     /** `"=$NAME"`: exact-match target of [NAME_WORD]. */
     internal const val TARGET_WORD = "\"=\$NAME\""
+    /** `"=$NAME:"`: exact-match pane target of [NAME_WORD] (its first window's active pane). */
+    internal const val PANE_WORD = "\"=\$NAME:\""
     /** `"$CMD"`: the pane's launch command as `cr-session` holds it. */
     internal const val CMD_WORD = "\"\$CMD\""
 
@@ -487,13 +489,21 @@ object ClaudeConfig {
      * into its pane. [detached] for an exec channel (no TTY); [launchNonce] sets [LAUNCH_ENV] (V16). A taken name
      * makes `new-session` fail atomically.
      */
-    internal fun createBody(name: String = NAME_WORD, cmd: String = CMD_WORD, detached: Boolean = true, launchNonce: String? = null): String =
+    internal fun createBody(
+        name: String = NAME_WORD,
+        cmd: String = CMD_WORD,
+        detached: Boolean = true,
+        launchNonce: String? = null,
+        paneTarget: String = PANE_WORD,
+    ): String =
         "tmux set-option -g history-limit 100000 2>/dev/null; " +
             "tmux new-session ${if (detached) "-d " else ""}-x 200 -y 50 -s $name " +
             (if (launchNonce != null) "-e $LAUNCH_ENV=$launchNonce " else "") +
             "\\; set-option -g mouse on " +
             "\\; set-option -g history-limit 100000 " +
-            "\\; send-keys $cmd Enter"
+            // `-t`: run from inside a tmux pane ($TMUX set: Jarvis, a session calling cr-session), a bare send-keys
+            // typed the command into the CALLER's pane and left the new session at a bare prompt (2026-12-08).
+            "\\; send-keys -t $paneTarget $cmd Enter"
 
     /**
      * Prints `claude|<claude's cwd>|ok` or `…|missing` (whether `$HOME/<tabFolder>` is a directory) for the claude
@@ -534,6 +544,19 @@ object ClaudeConfig {
         if (!path.startsWith("/")) return null
         if (!folderMayNeedHeal(tabFolder)) return null
         return path
+    }
+
+    /**
+     * The manifest's folder a relaunch should use instead of [tabFolder], or null (keep it): only when the tab holds a
+     * relative folder ([folderMayNeedHeal]) and the manifest an absolute one ending in that path — `lucas` and
+     * `/home/lucas`, `a/b` and `/srv/a/b`. The manifest is what drift relaunches from; the tab's relative folder came from the tmux name.
+     */
+    fun folderFromManifest(tabFolder: String, manifestFolder: String?): String? {
+        if (!folderMayNeedHeal(tabFolder) || manifestFolder == null || !manifestFolder.startsWith("/")) return null
+        val rel = tabFolder.trim('/')
+        val abs = manifestFolder.trimEnd('/')
+        if (rel.isEmpty() || abs.isEmpty() || !abs.endsWith("/$rel")) return null
+        return abs
     }
 
     /**

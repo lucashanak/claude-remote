@@ -208,7 +208,7 @@ class ClaudeConfigTest {
         // claudeCmd itself contains a single-quoted 'cd ...' — sq() must
         // re-escape those embedded quotes when wrapping the whole thing for
         // send-keys, per the '\'' idiom documented at ClaudeConfig.kt:92-97.
-        val expectedSendKeys = "send-keys 'cd '\\''/proj'\\'' && claude --allow-dangerously-skip-permissions' Enter"
+        val expectedSendKeys = "send-keys -t '=sess:' 'cd '\\''/proj'\\'' && claude --allow-dangerously-skip-permissions' Enter"
         assertTrue(claudeCmd == "cd '/proj' && claude --allow-dangerously-skip-permissions")
         // `; fi` closes the socket guard's else-branch (see buildTmuxLaunchCommand_socketGuardRunsBeforeAnythingThatCanCreateAServer)
         assertTrue(cmd.endsWith("$expectedSendKeys; fi"), "actual tail: ${cmd.takeLast(120)}")

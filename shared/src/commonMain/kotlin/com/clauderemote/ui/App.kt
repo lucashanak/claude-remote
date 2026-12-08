@@ -564,17 +564,19 @@ fun App(
                 // Any tab NOT confirmed absent this round (present again, or
                 // its server failed to scan) loses its accumulated strikes.
                 stalePruneStrikes.keys.retainAll(confirmedAbsent.map { it.id }.toSet())
-                confirmedAbsent.forEach { tab ->
+                sessionOrchestrator.retainPruneHolds(confirmedAbsent.map { it.id }.toSet())
+                val due = confirmedAbsent.filter { tab ->
                     val strikes = (stalePruneStrikes[tab.id] ?: 0) + 1
                     stalePruneStrikes[tab.id] = strikes
-                    if (strikes >= 2) {
-                        FileLogger.log("App", "Pruning stale tab ${tab.id} (tmux ${tab.tmuxSessionName}, $strikes strikes)")
-                        stalePruneStrikes.remove(tab.id)
-                        // forgetSession removes from SessionStorage and re-syncs the
-                        // server-side sessions.json so the systemd restore service
-                        // doesn't try to re-materialise this tab on next reboot.
-                        scope.launch { sessionOrchestrator.forgetSession(tab.id) }
-                    }
+                    (strikes >= 2).also { if (it) stalePruneStrikes.remove(tab.id) }
+                }
+                // pruneStaleTabs forgets them (SessionStorage, the server-side sessions.json, so the restore service
+                // doesn't re-materialise them) after ONE manifest read per server, and keeps for a while those drift
+                // is about to start again: during a relaunch after a whole tmux death the first sessions are back
+                // while the rest still queue.
+                due.groupBy { it.server.id }.forEach { (_, tabs) ->
+                    FileLogger.log("App", "Stale tabs on ${tabs.first().server.name}: ${tabs.joinToString { it.tmuxSessionName }} — checking the server's manifest")
+                    scope.launch { sessionOrchestrator.pruneStaleTabs(tabs.first().server, tabs) }
                 }
             } catch (_: Exception) {
                 // Keep the last-known remoteSessions — never blank on failure.
