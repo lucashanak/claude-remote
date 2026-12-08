@@ -219,6 +219,19 @@ class ExecArgumentSizeTest {
             try { e.etServerInstallCommand } finally { e.shutdownForTest() }
         }
         sentOnStdin().forEach { (what, s) -> out[what] = s.cmd }
+        // F5f kontrakt A: the poll, the claim, the give-back and the result, with the longest name and `ops` a request
+        // may carry in their worst bytes (3-byte letters; the result's error at its 300-char cap)
+        val sw = com.clauderemote.session.service.SessionSwitchRequest(
+            "sw-20261207T070200-3f9a", 1L, 2L, "„".repeat(TmuxNameParser.NAME_MAX), "573641f8-f3de-48dc-9a85-51df9bceeb9f",
+            "default", "lukas-kontexta-cz", "x".repeat(300), "x-" + "a".repeat(80),
+        )
+        out["session switch poll (SessionSwitch.POLL)"] = com.clauderemote.session.service.SessionSwitch.POLL
+        out["session switch claim (claimCommand)"] = com.clauderemote.session.service.SessionSwitch.claimCommand(sw)
+        out["session switch process probe (probeCommand)"] = com.clauderemote.session.service.SessionSwitch.probeCommand(sw.tmux)
+        out["session switch give back (returnCommand)"] = com.clauderemote.session.service.SessionSwitch.returnCommand(sw.id)
+        out["session switch result (resultCommand)"] = com.clauderemote.session.service.SessionSwitch.resultCommand(
+            sw.id, com.clauderemote.session.service.SessionSwitch.resultJson(sw, "i".repeat(64), 1L, false, "„".repeat(300)),
+        )
         // Jarvis' conversation mode (F5a): the longest spoken prompt in its worst forms — 3-byte typography, and
         // apostrophes, which the shell quoting turns into 4 bytes each
         for ((what, unit) in listOf("3-byte" to "„“…", "apostrophes" to "a'", "2-byte, ending in ;" to "ěščř;")) {

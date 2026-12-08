@@ -234,6 +234,10 @@ internal class UsageService(
      * remove()+cancel(), and a missing live session (mid-reconnect) skips the tick
      * rather than breaking the loop.
      */
+    /** Whether the rate-limit poller of [accountSlug] on [serverId] runs (tests: F5f B6 starts the target's). */
+    internal fun isRateLimitPolling(serverId: String, accountSlug: String?): Boolean =
+        rateLimitPollingJobs[RateKey(serverId, accountSlug)]?.isActive == true
+
     fun startServerRateLimitPolling(serverId: String, accountSlug: String? = null) {
         val cmd = rateLimitCmd(serverConfigDir(accountSlug))
         val key = usageKey(serverId, accountSlug)

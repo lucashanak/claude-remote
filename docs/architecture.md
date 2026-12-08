@@ -552,6 +552,122 @@ is likewise taken from the current tab, not from the launch's snapshot; a tab
 closed during the launch gets no bookkeeping at all (no record, tombstone clear
 or push).
 
+Three limits of that check matter to anyone who moves a session without the UI
+(F5f, 2026-12-07):
+- `resolveSessionAccount` runs **only when a tab becomes active** (`App.kt`,
+  `LaunchedEffect(activeTabId)`). A background tab of another device keeps the old
+  account until the user opens it; its push (`pushMerge`: the client's record wins
+  whole, `accountSlug` included) puts the old account back into `sessions.json`,
+  and its `restartClaude`/restart-all relaunches the session on the old login.
+- **drift repairs the manifest only for a target ≠ `default`**: every tick it reads
+  `CLAUDE_CONFIG_DIR` from `/proc/<claude pid>/environ` and overwrites `accountSlug`
+  when that value is non-null (`drift.sh` ~403-412, merge ~637). A move TO `default`
+  (null) is never written by drift — a stale push keeps the old account for good.
+- So there are two writers of `sessions.json` besides the UI's own switch: drift
+  (above) and every device's push of its tabs. A switch made outside the UI must
+  reach every device's tab model, not only the manifest.
+
+### Jarvis moves another session to another account (F5f, kontrakt A)
+
+Jarvis (the server) decides, the app executes — the F5d contract (`JarvisSwitch`,
+Jarvis moving himself) generalised to any session (`session/service/SessionSwitch.kt`).
+- **Directory** `~/.claude-remote/jarvis/session-switch/` (700, files 600, tmp +
+  rename). A request `<id>.json`, id `sw-<UTC YYYYMMDDTHHMMSS>-<4hex>` (never F5d's
+  `s-`, a wake's `w-`, a proposal's `x-`):
+  `{"v":1,"id","at","expires":at+10min,"tmux","claudeSessionId","from","to","why","ops"}`;
+  `ops` is the action's id in `jarvis/ops/ledger.jsonl`. Golden fixtures:
+  `shared/src/commonTest/resources/session-switch/` (the server keeps the same in
+  `tools/jarvis/fixtures/session-switch/`).
+- **Poll** (`SessionSwitchAgent`, `startSessionSwitchWatch`): every device with at
+  least one tab on a server reads the directory with ONE periodic exec per server
+  and tick (30 s, 4 min in the background, a POLL permit) — the requests and the
+  `ok:true` results of the last 24 h, cut at 16 KB. A request for a tmux this device
+  has no tab of is another device's.
+- **Before any claim** the device refuses (and leaves the request): Jarvis' own tab
+  (`jarvis/self` or his fixed name, never a substring), a tab with the user's own
+  pending switch, in the undo window of a close or with an unsettled rename, a
+  `claudeSessionId` other than the tab's, 20 switches done today on this device,
+  a request it gave back less than 60 s ago. The daily cap of 20 and the 60 s
+  pause live in the device's memory only: an app restart resets both (a restart
+  loop could take more than 20 a day; the server's own cap of 20 a day still holds).
+- **Claim, in two steps.** First one shell: `now < expires` on the server's clock,
+  the action approved or started in the ledger, then `mv <id>.json <id>.taken`
+  (whoever's `mv` fails does nothing); the same shell prints `folder-policies.json`
+  and the account dirs. Second, inside the switch's own shell as its last step
+  before `respawn-pane` (after every check below): `mv -n <id>.taken <id>.running`,
+  and `.running` must be there with `.taken` gone — else nothing runs (`REVOKED`:
+  refused, no result, log "revoked (claim gone)"). Why: a device frozen (Doze, a
+  slow exec) between the two steps may come back after jarvis-d deleted the
+  `.taken` (expires + its verify time) and told the user the session stayed; the
+  late run must not move it then. `.running` is never deleted by the app (jarvis-d
+  removes it with the result or once it decided by the process); a `.running`
+  without a result means the app started the respawn.
+- **Bars in the app** (the second layer; `cr-sessions` in Python is the first):
+  I7 names (`prod|db-|deploy|proxmox`, the rule of `jarvismail.HIGH_IMPACT`), a
+  local-model tab, a target outside the folder's allowed accounts — final
+  `ok:false notallowed`. The policy fails closed: a file that is there but empty
+  or unreadable, not a JSON object, with a value that is not an object, or a rule
+  the app's decoder refuses, and a folder whose allowed accounts none exists on the
+  server (`default` always does), give the request back; no file = no policy.
+  App-side only "no dialog announced" (never `voiceCheck`: a session on the limit
+  is WORKING to the app).
+- **The switch** is one shell on stdin (`StdinScript`, the exec transport, never the
+  tab's shell — a mosh tab moves too): the target has a login; ReplyGuard's
+  `IdleOrLimited` — `stop` (without `bg`) or `start`, or `work`/`stop bg` while the
+  transcript's tail ends at an assistant record with `"error":"rate_limit"` and no
+  user/assistant record after it (the Stop hook never fires on a limit) and whose
+  `timestamp` is later than the session's newest `work` event (an older limit is
+  answered: the session works again) — and an empty input box; `perm`/`ask`/`end`
+  never. Then: exactly one pane (else `mismatch: panes`); claude's pid under it,
+  its cwd and from `/proc/<pid>/cmdline` its permission flags, `--model` and
+  conversation (`--resume`/`--session-id`): the tab's mode must give the same class
+  (never NORMAL→YOLO or back), `--allow-dangerously-skip-permissions` exactly as
+  the builder gives it for that mode, the conversation the request's — else
+  `mismatch: mode|flags|model|conversation`; the transcript must be where the
+  target loads it (`<config dir>/projects/*/<uuid>.jsonl`, `~/.claude` for
+  `default`), else `transcript` — a switch never starts a new conversation; the
+  hook event read again right before the respawn (changed = busy). Then
+  `respawn-pane -k` and the launch line of the app's builder with `--resume`, `cd`
+  into the process' cwd, the tab's mode and model, `unset CLAUDE_CONFIG_DIR` for
+  `default`. Limit: `/clear` or `/resume` inside a running claude changes the
+  conversation but not its cmdline, so the conversation check reads the one it was
+  started with; the tab's `claudeSessionId` (from the registry) is the other half.
+- **Busy is no result:** busy and every refusal before the respawn put the request
+  back (`mv -n`, only before `expires`) and write no `<id>.result.json`; this device
+  tries it again no sooner than in 60 s. So does a stdin that did not arrive whole
+  (`__CR_TRUNCATED__`: nothing ran). Final are only `ok:true`, `ok:false` and
+  `ok:null` (the run's end not seen). `error` is `<code>` or `<code>: <detail>`, the
+  codes `nologin`, `mismatch` (`mode <class>`, `model <m>`, `conversation`, `panes`,
+  `flags`), `notallowed`, `respawnfail`, `typefail`, `transcript`, `unknown`. After
+  `ok:null` the device probes the process once (periodic): running on the target
+  with this conversation, the tab follows as after `ok:true` (the result stays
+  null). A `.taken` or `.running` without a result is jarvis-d's to decide from the
+  process.
+- **Known limit:** the user's own account switch in the UI started while the exec
+  of a move runs is not seen by it (the check is before the claim): both respawn,
+  the tab keeps the user's account (`updateTab` declines), the process ends on
+  whichever ran last.
+- **After `ok:true`** the claimer writes the tab's account on the current row
+  (`updateTab`, only while it holds the account the switch started from), storage
+  from that row, pushes `sessions.json` over exec only, starts the target's usage
+  poller — and never writes `pendingAccountSwitches` (the process already runs on
+  the target).
+- **Every other device** aligns from the `ok:true` results (kept 24 h): its tab of
+  that tmux takes the new account (account field only, no restart) once per newer
+  id, and only when a process probe (`SessionSwitch.probeCommand`: the claude
+  process' own `CLAUDE_CONFIG_DIR`, a periodic exec) reads it on the target — an
+  old result after an app restart never overrides a later choice. A probe answered
+  without the process on a slug (no claude, an answer that says nothing) is retried
+  after 1 min, then 2 min; after 3 the result is settled and the tab stays. A probe
+  with no answer at all (the periodic exec skipped for want of a POLL permit, no
+  route) is no try and is asked again next tick; 30 min after the first wanted
+  probe the result is settled all the same. An aligned tab is pushed at once (over exec only). Before every
+  manifest push of a server the device reads the results once (no time window: a
+  result written after its last read cannot be known otherwise), plus a probe only
+  for a new result of a tab on another account. The pre-push checks are a composition
+  (`SessionPersistenceService.addBeforePush`: F5d's `jarvis-account` and F5f's
+  `session-switch`), never one slot.
+
 ## Priority sessions (★ „Prioritní“)
 
 The user marks the sessions they work on first; the mark only orders and highlights rows. Notifications, the watch,

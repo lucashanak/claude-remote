@@ -1199,7 +1199,10 @@ class SessionOrchestrator(
         connectionRegistry.setKeepAliveIntervalAll(keepAlive)
         // The exec transports reconnect at a slower pace in the background (nobody waits, the radio does).
         execManager.background = background
-        if (wasInBackground && !background) jarvisSwitchWake.trySend(Unit)
+        if (wasInBackground && !background) {
+            jarvisSwitchWake.trySend(Unit)
+            sessionSwitchWake.trySend(Unit)
+        }
     }
 
     /** Remove a deleted server's health entry so no stale state leaks. */
@@ -3775,10 +3778,27 @@ class SessionOrchestrator(
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                FileLogger.log(TAG, "Jarvis CLI on ${server.name} failed: ${e.javaClass.simpleName}: ${e.message}")
+                if (logJarvisRunFailure(server.id, periodic, System.currentTimeMillis())) {
+                    FileLogger.log(TAG, "Jarvis CLI on ${server.name} failed: ${e.javaClass.simpleName}: ${e.message}")
+                }
                 null
             }
         }
+
+    /** Server id → when a periodic [jarvisRun]'s failure was last logged. */
+    private val jarvisRunFailLoggedAt = java.util.concurrent.ConcurrentHashMap<String, Long>()
+
+    /**
+     * Whether a failed [jarvisRun] is logged: a one-off always; a periodic one (the switch polls fail every tick while
+     * a server is unreachable, on every device) once per server per [JARVIS_RUN_FAIL_LOG_MS] (dodatek A11).
+     */
+    internal fun logJarvisRunFailure(serverId: String, periodic: Boolean, nowMs: Long): Boolean {
+        if (!periodic) return true
+        val last = jarvisRunFailLoggedAt[serverId]
+        if (last != null && nowMs - last < JARVIS_RUN_FAIL_LOG_MS) return false
+        jarvisRunFailLoggedAt[serverId] = nowMs
+        return true
+    }
 
     // ── Jarvis on the watch (2026-11-08): the wrist's Čeká and Jarvis pages, through the Velín's CLI paths ────────
 
@@ -4743,7 +4763,11 @@ class SessionOrchestrator(
         FileLogger.log(TAG, "Jarvis switch of $sessionId to $slot: $run")
         if (run != com.clauderemote.session.service.JarvisSwitch.SwitchRun.Ok) return run
         val target = com.clauderemote.session.service.JarvisSwitch.accountSlugOf(slot)
-        setTabModel(sessionId, tab.copy(accountSlug = target, mode = com.clauderemote.model.ClaudeMode.NORMAL, model = com.clauderemote.model.ClaudeModel.OPUS))
+        // F5f B8: only the fields the switch decides, on the CURRENT row (the exec above suspended: status, alias, …
+        // changed meanwhile stay) — and only while it still holds the account the switch started from
+        setTabModel(sessionId, tab.accountSlug) {
+            it.copy(accountSlug = target, mode = com.clauderemote.model.ClaudeMode.NORMAL, model = com.clauderemote.model.ClaudeModel.OPUS)
+        }
         if (connectionRegistry.execActive(tab.server.id)) {
             persistence.pushSessionsToServer(tab.server.id)
         } else connectionRegistry.ssh(sessionId)?.let { conn ->
@@ -4759,15 +4783,22 @@ class SessionOrchestrator(
     /** Another client moved Jarvis: this device's model follows, no restart, no push (switch contract). */
     internal fun alignJarvisAccountModel(sessionId: String, slot: String) {
         val tab = tabManager.getTab(sessionId) ?: return
-        setTabModel(sessionId, tab.copy(accountSlug = com.clauderemote.session.service.JarvisSwitch.accountSlugOf(slot)))
+        setTabModel(sessionId, tab.accountSlug) { it.copy(accountSlug = com.clauderemote.session.service.JarvisSwitch.accountSlugOf(slot)) }
     }
 
-    /** Tab + SessionStorage in place, without yanking the user's view to it (as [switchSessionAccount] does). */
-    private fun setTabModel(sessionId: String, updated: ClaudeSession) {
-        val previouslyActive = tabManager.activeTabId.value
-        tabManager.addTab(updated)
-        if (previouslyActive != null && previouslyActive != sessionId) tabManager.switchTab(previouslyActive)
+    /**
+     * Tab + SessionStorage in place (F5f B8): [change] applies to the CURRENT row through [TabManager.updateTab] and only
+     * while it still holds [expectedSlug] — a row read before a suspend point and written back whole (`addTab(tab.copy…)`)
+     * put a live tab back to CONNECTING (2026-11-11). The active tab is never touched. Null = nothing written.
+     */
+    private fun setTabModel(sessionId: String, expectedSlug: String?, change: (ClaudeSession) -> ClaudeSession): ClaudeSession? {
+        val updated = tabManager.updateTab(sessionId) { current -> if (current.accountSlug == expectedSlug) change(current) else null }
+        if (updated == null) {
+            FileLogger.log(TAG, "Account model of $sessionId not written: the tab is closed or its account changed meanwhile")
+            return null
+        }
         sessionStorage?.upsert(SessionStorage.fromClaudeSession(updated))
+        return updated
     }
 
     internal val jarvisSwitchAgent: com.clauderemote.session.service.JarvisSwitchAgent by lazy {
@@ -4829,7 +4860,7 @@ class SessionOrchestrator(
 
     fun startJarvisSwitchWatch() {
         if (jarvisSwitchWatch?.isActive == true) return
-        persistence.beforePush = { serverId -> confirmJarvisBeforePush(serverId) }
+        persistence.addBeforePush("jarvis-account") { serverId -> confirmJarvisBeforePush(serverId) }
         jarvisSwitchWatch = reconnectScope.launch {
             while (isActive) {
                 awaitJarvisSwitchPoll()
@@ -4841,6 +4872,173 @@ class SessionOrchestrator(
                     throw e
                 } catch (e: Exception) {
                     FileLogger.log(TAG, "Jarvis switch watch failed: ${e::class.simpleName}: ${e.message}")
+                }
+            }
+        }
+    }
+
+    // ── Jarvis F5f: Jarvis moves ANOTHER session to another account (kontrakt A, `jarvis/session-switch/`) ──────────
+
+    /** This device's tabs as the session switch sees them (dodatek B2: Jarvis, the user's own switch, a close, a rename). */
+    internal fun sessionSwitchTabs(): List<com.clauderemote.session.service.SessionSwitchTab> {
+        val jarvisId = jarvisTabIdForWatch()
+        val self = jarvisSelf
+        val closing = pendingCloses.state.value.hiddenIds
+        return tabManager.tabs.value.map { t ->
+            com.clauderemote.session.service.SessionSwitchTab(
+                sessionId = t.id, serverId = t.server.id, tmux = t.tmuxSessionName, accountSlug = t.accountSlug,
+                claudeSessionId = t.claudeSessionId, folder = t.folder, mode = t.mode, model = t.model,
+                home = policyHomeFor(t.server.username),
+                // `jarvis/self` of his server (read by jarvisTabIdForWatch), or his fixed name — never a substring
+                jarvis = t.id == jarvisId || (self != null && self.first == t.server.id && self.second == t.tmuxSessionName) ||
+                    t.tmuxSessionName == QuickAccess.JARVIS_TMUX_NAME,
+                userSwitchPending = pendingAccountSwitches.containsKey(t.id),
+                closing = t.id in closing,
+                renameUncertain = persistence.hasUncertainRename(t.id),
+            )
+        }
+    }
+
+    /**
+     * Moves [tab]'s pane to [req]'s account ([com.clauderemote.session.service.SessionSwitch.switchScript]: login, idle
+     * or limited, the process' own cwd and flags, respawn — one shell on stdin behind
+     * [com.clauderemote.session.service.StdinScript.EXEC] over the exec transport, never the tab's own shell, so a mosh
+     * tab moves too). No route (execRun null, or a channel that never opened) = nothing ran: refused, given back.
+     */
+    internal suspend fun switchSessionAccountNow(
+        tab: com.clauderemote.session.service.SessionSwitchTab,
+        req: com.clauderemote.session.service.SessionSwitchRequest,
+    ): com.clauderemote.session.service.SessionSwitch.SwitchRun {
+        val sid = req.claudeSessionId ?: return com.clauderemote.session.service.SessionSwitch.SwitchRun.Refused("no conversation")
+        val body = com.clauderemote.session.service.SessionSwitch.switchScript(tab, sid, req.to, req.id)
+        notificationService.promptDetector.suppressFor(tab.sessionId, 5000)
+        val res = try {
+            val override = sessionSwitchExecOverride
+            if (override != null) override(body) else connectionRegistry.execRun(
+                tab.serverId, com.clauderemote.session.service.StdinScript.EXEC,
+                stdin = com.clauderemote.session.service.StdinScript.stdin(body), totalMs = 20_000,
+            )?.stdout ?: return com.clauderemote.session.service.SessionSwitch.SwitchRun.Refused("no exec route")
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: com.clauderemote.session.service.ExecUnavailable) {
+            FileLogger.log(TAG, "Session switch exec of ${tab.tmux}: ${e.reason}")
+            if (e.reason == ExecUnavailableReason.NOT_UP || e.reason == ExecUnavailableReason.GATE_TIMEOUT ||
+                e.reason == ExecUnavailableReason.REFUSED || e.belowFloor
+            ) return com.clauderemote.session.service.SessionSwitch.SwitchRun.Refused("exec ${e.reason}".lowercase())
+            null
+        } catch (e: Exception) {
+            FileLogger.log(TAG, "Session switch exec of ${tab.tmux} failed: ${e::class.simpleName}: ${e.message}")
+            null
+        }
+        val run = com.clauderemote.session.service.SessionSwitch.parseSwitch(res)
+        FileLogger.log(TAG, "Session switch ${req.id} of ${tab.sessionId} to ${req.to}: $run")
+        return run
+    }
+
+    /** Tests: whether the usage poller of [accountSlug] on [serverId] runs (B6 starts the target's after Ok). */
+    internal fun isRateLimitPolling(serverId: String, accountSlug: String?): Boolean = usageService.isRateLimitPolling(serverId, accountSlug)
+
+    /** Test seam (desktopTest): runs the switch script instead of the server and returns its stdout. Null in the app. */
+    internal var sessionSwitchExecOverride: (suspend (body: String) -> String?)? = null
+
+    /** Test seam (desktopTest): the agent's execs (poll, claim, give back, result) go here instead of a server. */
+    internal var sessionSwitchRunOverride: (suspend (serverId: String, cmd: String) -> String?)? = null
+
+    /**
+     * Dodatek B6, after [com.clauderemote.session.service.SessionSwitch.SwitchRun.Ok] only: the account field of the
+     * CURRENT row ([TabManager.updateTab], and only while it holds the account the switch started from), storage from
+     * that row, the manifest pushed only over exec ([whenExecUp]), the target's usage poller. Never
+     * [pendingAccountSwitches]: the process already runs on the target, there is nothing to wait for.
+     */
+    internal suspend fun applySessionSwitchOk(
+        tab: com.clauderemote.session.service.SessionSwitchTab,
+        req: com.clauderemote.session.service.SessionSwitchRequest,
+    ) {
+        val target = com.clauderemote.session.service.SessionSwitch.accountSlugOf(req.to)
+        val updated = tabManager.updateTab(tab.sessionId) { if (it.accountSlug == tab.accountSlug) it.copy(accountSlug = target) else null }
+        if (updated == null) {
+            FileLogger.log(TAG, "Session switch ${req.id}: tab ${tab.sessionId} closed or its account changed meanwhile — model not written")
+            return
+        }
+        sessionStorage?.upsert(SessionStorage.fromClaudeSession(updated))
+        launchGuarded("Manifest push after the session switch ${req.id}") {
+            whenExecUp(tab.serverId, "sessions.json push after the session switch ${req.id}") { persistence.pushSessionsToServer(tab.serverId) }
+        }
+        usageService.startServerRateLimitPolling(tab.serverId, target)
+    }
+
+    /**
+     * Dodatek B7: another device moved [tab]'s session to [to] and the agent's process probe (periodic, A1) read the
+     * process there. The tab follows — the account field only, no restart — unless the user's own switch is pending
+     * or the row's account changed meanwhile; then the manifest is pushed over exec only ([whenExecUp], A6), so this
+     * device's stale record does not stay the server's. True = aligned, false = declined.
+     */
+    internal suspend fun alignSessionAccountAfterSwitch(tab: com.clauderemote.session.service.SessionSwitchTab, to: String): Boolean {
+        if (pendingAccountSwitches.containsKey(tab.sessionId)) return false
+        val target = com.clauderemote.session.service.SessionSwitch.accountSlugOf(to)
+        val updated = tabManager.updateTab(tab.sessionId) { if (it.accountSlug == tab.accountSlug) it.copy(accountSlug = target) else null }
+            ?: return false
+        sessionStorage?.upsert(SessionStorage.fromClaudeSession(updated))
+        launchGuarded("Manifest push after aligning ${tab.tmux}") {
+            whenExecUp(tab.serverId, "sessions.json push after aligning ${tab.tmux} to $to") { persistence.pushSessionsToServer(tab.serverId) }
+        }
+        return true
+    }
+
+    internal val sessionSwitchAgent: com.clauderemote.session.service.SessionSwitchAgent by lazy {
+        com.clauderemote.session.service.SessionSwitchAgent(
+            installId = { deviceKey },
+            servers = { tabManager.tabs.value.mapTo(LinkedHashSet()) { it.server.id } },
+            run = { serverId, cmd, periodic ->
+                val override = sessionSwitchRunOverride
+                if (override != null) override(serverId, cmd)
+                else tabManager.tabs.value.firstOrNull { it.server.id == serverId }?.server?.let { jarvisRun(it, cmd, periodic = periodic) }
+            },
+            tabs = { sessionSwitchTabs() },
+            // dodatek B4: only "no dialog announced" — never voiceCheck, which refuses a WORKING (= limited) session
+            appCheck = { id ->
+                statusService.promptTokens.current(id)?.prompt
+                    ?.takeIf { it.kind == com.clauderemote.session.service.PromptKind.PERMISSION || it.kind == com.clauderemote.session.service.PromptKind.QUESTION }
+                    ?.let { "a dialog was announced (${it.key})" }
+            },
+            switchNow = { tab, req -> switchSessionAccountNow(tab, req) },
+            applyOk = { tab, req -> applySessionSwitchOk(tab, req) },
+            align = { tab, to -> alignSessionAccountAfterSwitch(tab, to) },
+        )
+    }
+
+    @kotlin.concurrent.Volatile private var sessionSwitchWatch: kotlinx.coroutines.Job? = null
+
+    /** Set by the return to the foreground: the session-switch watch polls at once. */
+    private val sessionSwitchWake = kotlinx.coroutines.channels.Channel<Unit>(kotlinx.coroutines.channels.Channel.CONFLATED)
+
+    /**
+     * Dodatek B1: every [JARVIS_SWITCH_POLL_MS] (in the background [JARVIS_SWITCH_POLL_BG_MS]) one periodic exec per
+     * server this device has a tab on reads `session-switch/` — a POLL permit, skipped when none is free. Every manifest
+     * push of a server first aligns with other devices' switches when the last read is older than a minute (B7),
+     * composed with F5d's check, never replacing it.
+     */
+    fun startSessionSwitchWatch() {
+        if (sessionSwitchWatch?.isActive == true) return
+        persistence.addBeforePush("session-switch") { serverId ->
+            if (deviceKey.isNotBlank()) sessionSwitchAgent.confirmBeforePush(serverId)
+        }
+        sessionSwitchWatch = reconnectScope.launch {
+            while (isActive) {
+                val ms = if (isInBackground) JARVIS_SWITCH_POLL_BG_MS else JARVIS_SWITCH_POLL_MS
+                kotlinx.coroutines.withTimeoutOrNull(ms) { sessionSwitchWake.receive() }
+                if (deviceKey.isBlank()) continue
+                try {
+                    for (o in sessionSwitchAgent.tick()) {
+                        if (o !is com.clauderemote.session.service.SessionSwitchOutcome.NotHere &&
+                            o !is com.clauderemote.session.service.SessionSwitchOutcome.Expired &&
+                            o !is com.clauderemote.session.service.SessionSwitchOutcome.Unread
+                        ) FileLogger.log(TAG, "Session switch watch: $o")
+                    }
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    FileLogger.log(TAG, "Session switch watch failed: ${e::class.simpleName}: ${e.message}")
                 }
             }
         }
@@ -5008,6 +5206,8 @@ class SessionOrchestrator(
         internal const val JARVIS_SWITCH_POLL_MS = 30_000L
         /** The same in the background: well inside the request's 10 min, so a switch is still taken while the app sleeps. */
         internal const val JARVIS_SWITCH_POLL_BG_MS = 4L * 60 * 1000
+        /** A periodic Jarvis CLI read that fails is logged once per server per this long (dodatek A11). */
+        internal const val JARVIS_RUN_FAIL_LOG_MS = 10L * 60 * 1000
         /** The tab on screen re-attaches first after the return; the others start once it is back or after this. */
         internal const val REATTACH_HEAD_START_MS = 3_000L
         /** Foreground re-read of `client-flags.json` per server. */

@@ -882,6 +882,13 @@ sessions whose slots the client had freed). Now:
   8 shells and a LONG channel, a transfer that never fits) "no room" comes at once, as on 1bdcbd5. A periodic caller
   skips its turn and never waits: `ExecKind.POLL` (transcript tick, status, refresh-client), `periodic = true` on
   `execRead`/`execRun` (`ServerHealthService` ping, `UsageService` ccusage and rate-limit polls, `GitStatusService`),
+  the Jarvis switch polls (`jarvisRun(periodic = true)`: F5d's `switch-request.json` on the device with Jarvis' tab,
+  F5f's `session-switch/` read — one exec per server this device has a tab on, every 30 s / 4 min in the background,
+  and once before each manifest push, `SessionSwitchAgent` — and its process probe of a session another device moved
+  (`SessionSwitch.probeCommand`, at most 3 answered per result, 1 min then 2 min apart; a skipped one is no try and
+  runs next tick, settled 30 min after the first at the latest; never `AccountService`'s SHORT read
+  with its fresh-handshake fallback; also once after an unknown switch); its claim, give-back and result are one-off
+  SHORT execs; a periodic Jarvis read that fails is logged once per server per 10 min),
   the tab pollers' `reserveTabChannel`/`withTabChannel`, `withSession`'s pooled fallback (`ConnectionRegistry.run`), and
   the reconcile loop's round (`ExecServerReconciler` passes `periodic` to its `run`: true for the loop, false for the
   rounds asked for — `checkClosed`, `checkUuid`, `capability`; dávka F, N3-2). `periodic` means only that the fallback

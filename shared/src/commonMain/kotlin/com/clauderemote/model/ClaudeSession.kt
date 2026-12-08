@@ -136,6 +136,20 @@ object TmuxNameParser {
     fun livePrefixes(serverName: String?): Set<String> =
         if (serverName == null) setOf(DEFAULT_PREFIX) else linkedSetOf(prefixFor(serverName), DEFAULT_PREFIX)
 
+    /** Longest tmux name [isPlausibleName] takes from another program (a session-switch request). */
+    const val NAME_MAX = 200
+
+    /**
+     * F5f (dodatek B2): a tmux name another program hands the app (a Jarvis session-switch request) is taken in the
+     * charset live names have — `~` (`claude-server-~-yolo--test`), UTF-8 letters (`…-yolo--směrovani`), blanks — but
+     * never a control character, a `.`/`:` (tmux rewrites them, [sanitize]: such a name addresses no session), a
+     * leading `=` or `-` (a target or an option), nor more than [NAME_MAX] chars. The name is then compared with the
+     * device's tabs as a fixed string and always quoted in shell.
+     */
+    fun isPlausibleName(name: String): Boolean =
+        name.length in 1..NAME_MAX && name == sanitize(name) && !name.startsWith("=") && !name.startsWith("-") &&
+            name.isNotBlank() && name.none { it.isISOControl() || it == '\u2028' || it == '\u2029' }
+
     /** True when [tmuxName] starts with one of [prefixes] (fixed strings, never a pattern). */
     fun hasPrefix(tmuxName: String, prefixes: Set<String>): Boolean = prefixes.any { tmuxName.startsWith(it) }
 

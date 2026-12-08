@@ -76,6 +76,13 @@ sealed interface ServerExpectation {
     data object Idle : ServerExpectation
     /** The newest line exists and is not a `perm` / `ask` (v2 only). */
     data object Working : ServerExpectation
+    /**
+     * F5f (dodatek B4): idle, or stopped by a usage limit. `stop` without background tasks and `start` pass as for
+     * [Idle]; `work` and `stop bg` pass only when the tail of the transcript of [claudeSessionId] ends at an assistant
+     * record with `"error":"rate_limit"` and no user or assistant record after it (the Stop hook never fires on a
+     * limit: the session's last event stays `work`). `perm`, `ask`, `end` and anything else never pass.
+     */
+    data class IdleOrLimited(val claudeSessionId: String) : ServerExpectation
 }
 
 /**
@@ -249,6 +256,14 @@ object ReplyGuard {
     fun idleThenCommand(tmux: String, then: String): String =
         build(tmux, ServerExpectation.Idle, "", approve = false, emptyInput = true, checkOnly = true, onIdle = then)
 
+    /**
+     * F5f (dodatek B4): [idleThenCommand] with [ServerExpectation.IdleOrLimited] — a session stopped by a usage limit
+     * (last event `work` or `stop bg`, the transcript ending at the `rate_limit` record) passes too. Prints
+     * `CR_REPLY IDLE` and runs [then] (with `$P`) only when it passes, else `STALE|NOHOOKS|NOPANE|DRAFT`.
+     */
+    fun idleOrLimitedThenCommand(tmux: String, claudeSessionId: String, then: String): String =
+        build(tmux, ServerExpectation.IdleOrLimited(claudeSessionId), "", approve = false, emptyInput = true, checkOnly = true, onIdle = then)
+
     /** [idleCheckCommand]'s output: null = idle with an empty input, else why not. */
     fun idleCheckResult(output: String?): RefuseReason? {
         val token = output?.lineSequence()?.map { it.trim() }?.lastOrNull { it.startsWith("$SERVER_TOKEN ") }
@@ -282,6 +297,9 @@ object ReplyGuard {
                     "*) W=STALE;; esac"
             // A `start` is a fresh, cleared or resumed session at its prompt (a drift relaunch too).
             ServerExpectation.Idle -> "case \"\$L\" in 'stop '*|'start '*) OK=1;; '') W=NOHOOKS;; *) W=STALE;; esac"
+            is ServerExpectation.IdleOrLimited ->
+                "case \"\$L\" in 'stop '*' $STOP_BG_B64') if lim; then OK=1; else W=STALE; fi;; " +
+                    "'stop '*|'start '*) OK=1;; 'work '*) if lim; then OK=1; else W=STALE; fi;; '') W=NOHOOKS;; *) W=STALE;; esac"
             // After `end` the pane holds a shell: the text would run in bash.
             ServerExpectation.Working ->
                 "case \"\$L\" in '') W=NOHOOKS;; 'perm '*|'ask '*|'end '*) W=STALE;; *) OK=1;; esac"
@@ -327,12 +345,16 @@ object ReplyGuard {
         // exec until its 8 s budget ran out, read as "may have been sent", and the ledger would
         // keep the prompt answered with nothing typed. A list-panes cut off (exit 124) leaves P
         // empty: NOPANE, nothing sent.
-        return "N=\$(printf '%s' $name | base64 -w0); " +
+        // IdleOrLimited reads the event's extra too (`stop bg` = background tasks still run); every other expectation
+        // compares exactly `<ev> <ms>`, as before.
+        val evPrint = if (expect is ServerExpectation.IdleOrLimited) "\$2\" \"\$4\" \"\$6" else "\$2\" \"\$4"
+        val limFn = (expect as? ServerExpectation.IdleOrLimited)?.let { limitedFunction(it.claudeSessionId) }.orEmpty()
+        return limFn + "N=\$(printf '%s' $name | base64 -w0); " +
             "E=\"\$HOME/${HookCommands.EVENTS_PATH.removePrefix("~/")}\"; OK=0; W=STALE; " +
             "rd() { L=''; SZ=\$(stat -c %s \"\$E\" 2>/dev/null || echo 0); " +
             "if [ ! -f \"\$HOME/${HookCommands.OFF_SWITCH_PATH.removePrefix("~/")}\" ] && " +
             "[ \"\$SZ\" -lt ${HookCommands.EVENTS_MAX_BYTES - 2048} ]; then " +
-            "L=\$(tac \"\$E\" 2>/dev/null | awk -v n=\"\$N\" '\$1==\"claude-remote-ev\" && \$3==n {print \$2\" \"\$4; exit}'); fi; }; " +
+            "L=\$(tac \"\$E\" 2>/dev/null | awk -v n=\"\$N\" '\$1==\"claude-remote-ev\" && \$3==n {print $evPrint; exit}'); fi; }; " +
             "rd; L0=\$L; " +
             "M=\$(cat \"\$HOME/${MARKER_PATH.removePrefix("~/")}\" ${sq(LEGACY_MARKER_PATH)} 2>/dev/null | " +
             "awk -v n=$name '\$1==\"claude-remote-notify\" && \$2==n && \$3+0>m {m=\$3+0} END{if (m) print m}'); " +
@@ -343,6 +365,36 @@ object ReplyGuard {
             (if (emptyInput) "elif [ \"\$($TMUX_CAPPED capture-pane -p -e -t \"\$P\" 2>/dev/null | $DRAFT_AWK)\" != 0 ]; then echo '$SERVER_TOKEN DRAFT'; " else "") +
             (if (checkOnly) "else echo '$SERVER_TOKEN IDLE'; ${onIdle?.let { "$it; " }.orEmpty()}fi; " else "else echo '$SERVER_TOKEN SENDING'; $send; fi; ") +
             "else echo \"$SERVER_TOKEN \$W\"; fi"
+    }
+
+    /** `stop`'s extra `bg` (background tasks still run) as the hook writes it: base64 of the two bytes. */
+    private val STOP_BG_B64 = java.util.Base64.getEncoder().encodeToString("bg".toByteArray())
+
+    /**
+     * F5f (dodatek B4): shell function `lim` — true when the last ~64 KB of the transcript of [claudeSessionId]
+     * (`<uuid>.jsonl` under any project dir of the shared `~/.claude/projects` and of every account's own) end at an assistant record that
+     * carries `"isApiErrorMessage":true` and `"error":"rate_limit"`, with no user or assistant record after it, AND that
+     * record's `timestamp` is later than the session's newest `work` hook event (dodatek A3: a limit before the last
+     * prompt is an old one — the session works again; with no `work` in the events file, the newest event `$L`).
+     * A JSON string holding those words has its quotes escaped (`\"type\"`), so only a record's own key matches. No
+     * transcript, an unreadable one, a record without a readable time or a uuid of another charset = false (not
+     * limited: the session is refused). Uses ReplyGuard's `$E`, `$N` and `$L`.
+     */
+    internal fun limitedFunction(claudeSessionId: String): String {
+        val id = claudeSessionId.filter { it.isLetterOrDigit() || it == '-' }
+        if (id.isEmpty()) return "lim() { false; }; "
+        return "lim() { T=; for f in \"\$HOME\"/.claude/projects/*/$id.jsonl \"\$HOME\"/.claude-remote/accounts/*/projects/*/$id.jsonl; do " +
+            "if [ -f \"\$f\" ]; then T=\$f; break; fi; done; [ -n \"\$T\" ] || return 1; " +
+            "LR=\$(tail -c 65536 \"\$T\" 2>/dev/null | LC_ALL=C awk -v a='\"type\":\"assistant\"' -v u='\"type\":\"user\"' " +
+            "-v e='\"isApiErrorMessage\":true' -v r='\"error\":\"rate_limit\"' " +
+            "'index(\$0, a) { lim = (index(\$0, e) && index(\$0, r)) ? 1 : 0; ts = \"\"; " +
+            "if (lim && match(\$0, /\"timestamp\":\"[0-9T:.Z+-]+\"/)) ts = substr(\$0, RSTART + 13, RLENGTH - 14); next } " +
+            "index(\$0, u) { lim = 0 } END { print (lim + 0) \" \" ts }'); " +
+            "[ \"\${LR%% *}\" = 1 ] && [ -n \"\${LR#* }\" ] || return 1; " +
+            "LT=\$(date -d \"\${LR#* }\" +%s%3N 2>/dev/null) || return 1; " +
+            "LW=\$(tac \"\$E\" 2>/dev/null | awk -v n=\"\$N\" '\$1==\"claude-remote-ev\" && \$3==n && \$2==\"work\" {print \$4; exit}'); " +
+            "[ -n \"\$LW\" ] || LW=\$(printf '%s' \"\$L\" | awk '{print \$2}'); " +
+            "[ -n \"\$LT\" ] && [ -n \"\$LW\" ] && [ \"\$LT\" -gt \"\$LW\" ] 2>/dev/null; }; "
     }
 
     /**

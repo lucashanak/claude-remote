@@ -2068,14 +2068,36 @@ fi
      * reads this file at boot.
      */
     /**
-     * F5d (rev LOW2): runs before every manifest push of a server — the orchestrator checks this device's model of
-     * Jarvis' account against his status first, so a stale slot is never pushed. Null = nothing to check.
+     * Checks that run before every manifest push of a server, in the order they were added, each under its own [name]
+     * (adding a name again replaces only that one): F5d's check of Jarvis' account (rev LOW2) and F5f's check of the
+     * other devices' session switches (dodatek B7). A composition, never one slot: a second assignment of a single
+     * lambda silently switched the first check off (kritika F5f, hrozby). A check that throws is logged and skipped.
      */
-    @Volatile var beforePush: (suspend (serverId: String) -> Unit)? = null
+    private val beforePushChecks = java.util.LinkedHashMap<String, suspend (serverId: String) -> Unit>()
+
+    fun addBeforePush(name: String, check: suspend (serverId: String) -> Unit) {
+        synchronized(beforePushChecks) { beforePushChecks[name] = check }
+    }
+
+    /** The names of the checks a push runs first (tests). */
+    internal val beforePushNames: List<String> get() = synchronized(beforePushChecks) { beforePushChecks.keys.toList() }
+
+    internal suspend fun runBeforePush(serverId: String) {
+        val checks = synchronized(beforePushChecks) { beforePushChecks.entries.map { it.key to it.value } }
+        for ((name, check) in checks) {
+            try {
+                check(serverId)
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                FileLogger.log(TAG, "Check '$name' before the push of $serverId failed: ${e::class.simpleName}")
+            }
+        }
+    }
 
     suspend fun pushSessionsToServer(sshManager: SshManager, serverId: String) {
         val storage = sessionStorage ?: return
-        beforePush?.invoke(serverId)
+        runBeforePush(serverId)
         try {
             val payload = storage.serializeForServer(serverId)
             withContext(Dispatchers.IO) {
@@ -2119,7 +2141,7 @@ fi
      */
     suspend fun pushSessionsToServer(serverId: String): Boolean {
         val storage = sessionStorage ?: return true
-        beforePush?.invoke(serverId)
+        runBeforePush(serverId)
         try {
             val payload = storage.serializeForServer(serverId)
             val res = registry.execRun(
