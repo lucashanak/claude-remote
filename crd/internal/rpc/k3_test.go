@@ -118,10 +118,11 @@ os.waitpid(p, 0)`
 	}
 }
 
-// ownTmuxNamedLeader starts rpc id on c whose leader is a copy of sleep called "tmux: server" (comm), crd's own child.
+// ownTmuxNamedLeader starts rpc id on c whose leader is a sleeping copy of the test binary called "tmux: server" (comm),
+// crd's own child.
 func ownTmuxNamedLeader(t *testing.T, g *rig, c *fconn, id, ms int64) int {
 	t.Helper()
-	cmd := fakeTmuxName + `; cp "$(command -v sleep)" "$HOME/$n"; exec "$HOME/$n" 30`
+	cmd := fakeTmuxName + `; cp '` + sleeperPath(t) + `' "$HOME/$n"; ` + sleeperEnv + `=30 exec "$HOME/$n"`
 	if why := DenyScan("health", cmd); why != "" {
 		t.Fatalf("denied: %s", why)
 	}
@@ -279,10 +280,10 @@ func TestBusyRpcNeverCountsLaterStdout(t *testing.T) {
 
 // Dodatek 5 bod 2 (L3): exeIsTmux goes by the executable, not the name: a copy called tmux is tmux, also once its
 // file was deleted under the running process (a package upgrade under a live server); a "tmux: server" copy of
-// sleep and this test process are not.
+// the sleeper and this test process are not.
 func TestExeIsTmuxGoesByTheExecutable(t *testing.T) {
 	r := testenv.NewRoot(t)
-	b, err := os.ReadFile("/bin/sleep")
+	b, err := os.ReadFile(sleeperPath(t))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -294,8 +295,8 @@ func TestExeIsTmuxGoesByTheExecutable(t *testing.T) {
 		}
 		devnull, _ := os.Open(os.DevNull)
 		defer devnull.Close()
-		env := []string{"CRD_TEST_TAG=" + testenv.Tag(), "PATH=" + os.Getenv("PATH")}
-		pr, err := start([]string{p, "30"}, env, r.Dir, devnull, devnull)
+		env := []string{"CRD_TEST_TAG=" + testenv.Tag(), "PATH=" + os.Getenv("PATH"), sleeperEnv + "=30"}
+		pr, err := start([]string{p}, env, r.Dir, devnull, devnull)
 		if err != nil {
 			t.Fatal(err)
 		}
