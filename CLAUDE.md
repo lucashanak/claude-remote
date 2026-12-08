@@ -110,18 +110,18 @@ Details live in `docs/`; this file only points at the places of truth and at the
   3 ticks `Result=success`). Each installer keeps the scripts it replaces as `.v<old>` (`rollbackCopy`); moving them back is
   the second exception to "never edit drift/restore", only with Lukáš's explicit consent that day, and lasts until the next
   client launch of the newer marker (a lasting way back is a hotfix with the next marker).
-  - The live box ran v19 from 2026-11-10 and v20 (batch E) from 2026-11-12. **The code carries v21** (2026-12-06, OOMPolicy
-    hotfix: restore.sh's tmux anchor asks for `OOMPolicy=continue`; drift.sh and tmux-sockheal.sh change only in their compat
-    line); its installer keeps the v20 scripts as `.v20`. The v20 → v21 diff is pinned in `golden/restore-installer-v20-to-v21.diff`
+  - The live box ran v19 from 2026-11-10, v20 (batch E) from 2026-11-12 and **runs v21 since 2026-12-06 16:17 UTC** (installed
+    under supervision; OOMPolicy hotfix: restore.sh's tmux anchor asks for `OOMPolicy=continue`; drift.sh and
+    tmux-sockheal.sh change only in their compat line); its installer kept the v20 scripts as `.v20`. The v20 → v21 diff is pinned in `golden/restore-installer-v20-to-v21.diff`
     (`DriftPrefixesTest`), the step itself in `DriftV20IntegrationTest.theStepFromV20…`. v21 changes no shared file format.
 - **OOM and the tmux scope**: systemd's default `OOMPolicy=stop` stops a whole scope when the kernel OOM-kills one process in it;
   for the tmux server's scope that is every session (2026-12-05 19:58). Every anchor (client prelude, `cr-session`, restore.sh)
   asks for `OOMPolicy=continue` and falls back to the plain scope only while there is still no server. A running scope cannot
   be changed (systemd 252 refuses it in `set-property`): a server created before that keeps `stop` until it is created again.
+  The live server was created again after the OOM of 2026-12-08 02:00 and runs in a scope with `continue`.
 - Drift before v20 (`for s in $(tmux list-sessions …)`) splits names with a space: `claude-server-My Project` is adopted as
   `claude-server-My` and self-heal starts a duplicate claude. v20 reads names with `while IFS= read -r` and targets a session as
-  `-t "=$s"` but a pane or window as `-t "=$s:"` (`display-message -p -t "=$s"` prints nothing with rc 0). The live box keeps the
-  bug until v20 is installed.
+  `-t "=$s"` but a pane or window as `-t "=$s:"` (`display-message -p -t "=$s"` prints nothing with rc 0) — keep it that way.
 - Drift brakes (v20): `~/.claude-remote/drift.off` stops a tick before it does anything; `drift-heal.off` only switches the socket
   guard off and is **no relaunch brake** (`docs/architecture.md`).
 - Claude 2.1.32x dialogs have NO `y`/`n` keys: Enter takes the focused option, Escape says no. `n` + Enter was ignored and
