@@ -36,6 +36,11 @@ grace, task results, fired watches, reminders, incidents, batched to one line pe
 a heartbeat line every ~60 s) and the only one that wakes Jarvis (`[jarvis wake] …`, the mail's checks, ≤ 1 per
 3 min, ≤ 30 a day). status.json carries `alerts` {mode, pending, today's counts} for the brief and the app.
 
+F5f: it reads the app's answers to account-switch requests of other sessions (`<state>/session-switch/`,
+jarvisswitch.SwitchWorker), checks the process (CLAUDE_CONFIG_DIR of the claude under the pane, `--resume <uuid>`),
+only then queues the session's fixed "pokračuj" and cancels its `--after limit` resume, tells Lukáš one `jsay` line per
+action, removes answers older than 24 h and reports files it did not write.
+
 F5c (active Jarvis): the alert batch wakes Jarvis first (`[jarvis wake w-…] N událostí · cr-digest wake w-…`, ≤ 1 per
 5 min, ≤ 60 a day, never during Lukáš's conversation or a pending proposal), and his answer to that turn (his last
 text after the Stop, the body the Stop notification shows) is written as ONE `jsay|jblock|jask` line in his words;
@@ -124,6 +129,14 @@ class Daemon:
             self.acct = JC.AccountWorker(env, st.get("acct"), mail=self.mail.mail, log=self.log)
         except Exception:
             self.log("acct off: " + traceback.format_exc(limit=3))
+        # F5f: another session's account switch (the app's answers, the process check, the fixed "pokračuj"); lazy
+        self.switch = None
+        self._switch_state = st.get("sw")
+        try:
+            import jarvisswitch as JS
+            self.switch = JS.SwitchWorker(env, st.get("sw"), mail=self.mail.mail, log=self.log)
+        except Exception:
+            self.log("switch off: " + traceback.format_exc(limit=3))
         self.time_left = lambda: 60.0
         self.integrity, self.integrity_at = [], 0
         self.archive_pruned = False
@@ -216,6 +229,13 @@ class Daemon:
                     self._write_dstate()
             except Exception:
                 self.log("acct: " + traceback.format_exc(limit=3))
+        # F5f: after Jarvis's own account; before the mail's next tick picks up the "pokračuj" it may queue
+        if self.switch:
+            try:
+                if self.switch.tick(sessions, now, self.usage or None):
+                    self._write_dstate()
+            except Exception:
+                self.log("switch: " + traceback.format_exc(limit=3))
         # F4, last: proposals past their 10 minutes expire, and an approved action whose detached runner never
         # started (the prompt hook could not spawn it) runs here, only with time left for cr-session's wait
         if self.time_left() >= JO_MIN_TIME_LEFT_S:
@@ -245,7 +265,8 @@ class Daemon:
         J.atomic_write(self.env.path("d-state.json"), json.dumps(
             {"v": 1, "gen": self.gen, "reader": self.reader.state(), "fold": self.fold.s,
              "alerts": self.alerts.state if self.alerts else self._alerts_state,
-             "acct": self.acct.state if self.acct else self._acct_state},
+             "acct": self.acct.state if self.acct else self._acct_state,
+             "sw": self.switch.state if self.switch else self._switch_state},
             separators=(",", ":")))
 
     def _integrity(self):

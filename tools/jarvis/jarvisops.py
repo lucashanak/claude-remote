@@ -11,6 +11,14 @@ runs tmux or touches a manifest or a tombstone itself. It only decides WHETHER a
 - PROD/DB-/deploy/Proxmox names (I7) and Jarvis himself are never closed;
 - at most 5 closes on one confirmation and 20 a day (counted in the ops ledger, by Jarvis only).
 
+F5f adds `switch` (cr-sessions switch-account): another session moves to another account WITH its conversation. Only
+the app switches (contract A in `jarvisswitch.py`: this module checks, picks the account and writes the request;
+jarvis-d reads the app's result, checks the process and only then queues the session's fixed "pokračuj"). At once only
+when Lukáš's fresh prompt was the order "Přesuň X na Y" (`switch_order`, K1) and named the session, or said "ty na
+limitu" there and the session stood on its limit when he said it (the hook's `limited` snapshot); the account `pick_switch_account`
+chose is fit for that (fresh usage, not personal, not Jarvis's own, inside the folder's policy) and the facts hold no
+BLOK. Everything else is a proposal; its "ano" counts only after Jarvis said its sentence word for word (as F5e).
+
 When does it act at once (Lukáš 2026-11-08, the same rule as the mail): he NAMED the session (close, reopen) or the
 project (open) in his fresh prompt himself, the facts report no BLOK, and the account is the folder's default by the
 policy. Anything else (Jarvis chose, BLOK, another account, a bulk close, outside the policy) is a PROPOSAL `x-…`,
@@ -33,11 +41,12 @@ import secrets
 import subprocess
 import sys
 import time
+import unicodedata
 
 import jarvislib as J
 
 ID_RE = re.compile(r"x-\d{8}T\d{6}-[0-9a-f]{4}")
-KINDS = ("open", "close", "restore", "approve")
+KINDS = ("open", "close", "restore", "approve", "switch")
 STATES = ("proposed", "approved", "running", "done", "failed", "dropped", "rejected", "expired")
 FINAL = ("done", "failed", "dropped", "rejected", "expired")
 
@@ -78,7 +87,33 @@ INTENT = {
     "openIntent": re.compile(r"(?<!\w)(?:otevři(?:te)?|otevřít|spusť(?:te)?|spustit|založ(?:te)?|založit|open)(?!\w)"
                              r"|(?<!\w)nov(?:ou|á)\s+session", re.IGNORECASE),
     "reopenIntent": re.compile(r"(?<!\w)(?:vrať(?:te)?|vrátit|obnov(?:te)?|obnovit)(?!\w)", re.IGNORECASE),
+    # "ty na limitu" / "ty sessions, co stojí" / "vyčerpané" name the limited ones ("co stojí" alone is a price)
+    "limitedIntent": re.compile(r"(?<!\w)na\s+limit(?:u|ech)(?!\w)"
+                                r"|(?<!\w)(?:ty(?:\s+sessions?)?|sessions?),?\s+co\s+stoj(?:í|ej)(?!\w)"
+                                r"|(?<!\w)vyčerpan\w*", re.IGNORECASE),
 }
+# F5f K1 (Lukáš 2026-12-07): a switch goes at once only for a short, whole order of one fixed shape,
+# "[Jarvisi,] <verb> <targets> na <account>[.!]" with "prosím" anywhere between the words (`switch_order`); anything
+# else, a question, a doubt, an exception, a quote, is a proposal he says yes to. Three rounds of a list of negative
+# words each found new ones ("kromě", "až", "storno", quotes), so the gate lists what is allowed, not what is not.
+# The imperatives only (S14, V2: "presun" without diacritics is the noun "přesun" too).
+SWITCH_VERBS = frozenset(("přesuň", "přesuňte", "presunte", "přepni", "přepněte", "prepni", "prepnete", "převeď",
+                          "převeďte", "preved", "prevedte"))
+# the targets "the sessions on their limit" (the hook's `limited` snapshot) and the accounts said without a name
+SWITCH_LIMITED = frozenset(("ty na limitu", "všechny na limitu"))
+SWITCH_ACCOUNT_WORDS = frozenset(("jiný účet", "volný účet"))
+# F5f L2: words of the sentence, never taken as a session's name ("Přesuň ne na X" with a session "ne" is a proposal);
+# in a list of two or more names the rule of M1 (`SWITCH_LISTED`) lists what is allowed
+SWITCH_NOT_NAMES = frozenset(("ne", "stop", "az", "až", "kromě", "krome", "zruš", "zrus", "nic", "hned", "pak", "teď",
+                              "ted", "jo", "taky", "ani", "jen", "potom"))
+# F5f K5: the hook's `switchTo` for SWITCH_ACCOUNT_WORDS (the code's rotation picks; ":" is in no order's account)
+SWITCH_ANY_ACCOUNT = ":jiný účet"
+# F5f M1: in a list of two or more names a name of letters only ("rag", "storno", "infra") may be a word of the
+# sentence; it goes at once only as a session's whole tmux name, any other needs one of these characters
+SWITCH_LISTED = re.compile(r"[0-9._-]")
+# the order's only characters: Czech letters, digits, blanks and .,!@_- (no quote, ">", "?", "(", ")", ";", ":",
+# emoji, another script)
+SWITCH_CHARS = re.compile(r"[0-9A-Za-záčďéěíňóřšťúůýžÁČĎÉĚÍŇÓŘŠŤÚŮÝŽ .,!@_-]+")
 # F5e: the option numbers Lukáš's prompt names ("zvol dvojku", "dvě", "2"): only to SAY a mismatch in the code's
 # sentence, never to approve anything
 _NUM_WORDS = {"jedna": 1, "jedničk": 1, "první": 1, "dvě": 2, "dva": 2, "dvojk": 2, "druh": 2, "tři": 3, "trojk": 3,
@@ -153,10 +188,68 @@ def said_verbatim(sentence, transcript, current=None):
     return bool(s) and s in _norm(last_turn_text(transcript, current) or "")
 
 
-def intents(prompt):
-    """{closeIntent, openIntent, reopenIntent}: booleans for the hook's last-prompt record (never the text)."""
+def switch_order(prompt, sessions=None, accounts=None):
+    """F5f K1: {"names": [the sessions], "limited": bool, "to": the account} when the WHOLE prompt (stripped, NFC,
+    blanks joined) is one order "[Jarvisi,] <verb> <targets> na <account>[.!]", "prosím" allowed anywhere between the
+    words, else None (a proposal). <verb> is one of SWITCH_VERBS; <targets> is exactly one of SWITCH_LIMITED, or names
+    joined by "," or " a " (any case), none of them one of SWITCH_NOT_NAMES, each the exact name, alias or short name
+    (any case) of exactly one session of `sessions` (jarvis-d's status), and in a list of two or more each a whole
+    tmux name or one holding a character of SWITCH_LISTED (M1); <account> is an account of `accounts` (slug
+    or e-mail, any case) or one of SWITCH_ACCOUNT_WORDS. One line of SWITCH_CHARS only. K5: "to" is the account as
+    `accounts` spells it, or SWITCH_ANY_ACCOUNT."""
+    if not isinstance(prompt, str):
+        return None
+    s = unicodedata.normalize("NFC", prompt).strip()
+    if len(s.splitlines()) != 1:
+        return None
+    s = " ".join(s.split())
+    if not SWITCH_CHARS.fullmatch(s):
+        return None
+    s = re.sub(r"[.!]$", "", s)
+    s = re.sub(r"^jarvisi, ", "", s, flags=re.IGNORECASE)
+    s = " ".join(re.sub(r",?\s*(?<![^\s,])prosím(?![^\s,]),?", " ", s, flags=re.IGNORECASE).split())
+    m = re.fullmatch(r"(\S+) (.+) na (.+)", s, flags=re.IGNORECASE)  # the last " na " starts the account
+    if not m or m.group(1).lower() not in SWITCH_VERBS:
+        return None
+    targets, account = m.group(2), m.group(3)
+    if account.lower() in SWITCH_ACCOUNT_WORDS:
+        to = SWITCH_ANY_ACCOUNT
+    else:
+        hits = [a for a in accounts or () if isinstance(a, str) and a.lower() == account.lower()]
+        if len(hits) != 1:
+            return None  # no account of this box (or two that differ only in case): a proposal
+        to = hits[0]
+    if targets.lower() in SWITCH_LIMITED:
+        return {"names": [], "limited": True, "to": to}
+    sessions = sessions if isinstance(sessions, dict) else {}
+    names = []
+    parts = re.split(r"\s*,\s*|\s+a\s+", targets, flags=re.IGNORECASE)
+    for t in parts:
+        if t.lower() in SWITCH_NOT_NAMES:
+            return None  # L2: a word of the sentence, not surely a name: a proposal
+        if len(parts) > 1 and not SWITCH_LISTED.search(t) and t.lower() not in {n.lower() for n in sessions}:
+            return None  # M1: a listed name of letters only, not surely a name: a proposal
+        hits = [n for n, v in sessions.items() if t and isinstance(v, dict) and t.lower() in
+                {k.lower() for k in (n, v.get("alias"), v.get("short")) if isinstance(k, str)}]
+        if len(hits) != 1:
+            return None  # an unknown, ambiguous or empty name: a proposal
+        if hits[0] not in names:
+            names.append(hits[0])
+    return {"names": sorted(names), "limited": False, "to": to}
+
+
+def intents(prompt, sessions=None, accounts=None):
+    """{closeIntent, openIntent, reopenIntent, limitedIntent, switchIntent, switchLimited}: booleans for the hook's
+    last-prompt record (never the text), with `switchNamed` (the order's sessions, names only), `switchTo` (its
+    account, K5) and `optionNumbers`.
+    `sessions` and `accounts` are what a switch order may name (K1)."""
     d = {k: bool(r.search(prompt)) for k, r in INTENT.items()} if isinstance(prompt, str) else \
         {k: False for k in INTENT}
+    order = switch_order(prompt, sessions, accounts)
+    d["switchIntent"] = order is not None
+    d["switchNamed"] = order["names"] if order else []
+    d["switchLimited"] = bool(order and order["limited"])
+    d["switchTo"] = order["to"] if order else None
     d["optionNumbers"] = option_numbers(prompt)
     return d
 
@@ -358,6 +451,154 @@ def pick_account(env, folder, now, usage=None):
         alt = best[1] if best else None
     return {"account": cand, "policyDefault": dflt, "allowed": allow, "policyKey": key, "usage": cu,
             "ok": cu["ok"], "alternative": alt, "why": cu.get("why")}
+
+
+# ---------------------------------------------------------------------------------------------------------- switch (F5f C4)
+
+# the rotation rule of `vyber-ucet.py` (Lukáš 2026-11-19): an account at or over these is never a target. One pair for
+# the whole switch (Lukáš's 93 % weekly stop is looser; the stricter one holds)
+SWITCH_5H_MAX = 80
+SWITCH_7D_MAX = 90
+# usage younger than this may move a session at once; older (up to SWITCH_DATA_S) only as a proposal; older still
+# counts as no data (vyber-ucet's 2 h)
+SWITCH_FRESH_S = USAGE_STALE_S
+SWITCH_DATA_S = 2 * 3600
+PERSONAL_FILE = "personal-accounts"
+
+
+def personal_accounts(env):
+    """`<state>/personal-accounts`: one slug per line (`#` comments). Missing = nobody is personal (the lead creates
+    it on the live box with Lukáš's consent)."""
+    try:
+        with open(env.path(PERSONAL_FILE), encoding="utf-8") as f:
+            raw = f.read(16384)
+    except OSError:
+        return set()
+    return {l.strip() for l in raw.splitlines() if l.strip() and not l.lstrip().startswith("#")}
+
+
+def model_week(u, model):
+    """The weekly use a session of `model` sees on an account: the account's week, or its model's scoped week when
+    that is higher. An unknown model counts the highest scoped week (the stricter)."""
+    seven = u.get("sevenDay")
+    scoped = u.get("scopedModels") if isinstance(u.get("scopedModels"), dict) else {}
+    m = (model or "").lower()
+    hits = [v for k, v in scoped.items() if isinstance(v, (int, float)) and k and k in m] if m and m != "default" else []
+    sc = max(hits) if hits else (u.get("scoped") if not m or m == "default" else None)
+    vals = [v for v in (seven, sc) if isinstance(v, (int, float))]
+    return max(vals) if vals else None
+
+
+def account_row(env, slug, now, usage, model, personal, jarvis_slot, allowed):
+    """{slug, grp, reset, fresh, data, five, week, personal, jarvis, inPolicy, why}: grp 0 = data under the limits,
+    1 = no data, 2 = personal (outside its reset day), 3 = over a limit or not logged in (never a target)."""
+    u = (usage or {}).get(slug) or {}
+    age = u.get("ageS")
+    data = bool(u) and age is not None and age <= SWITCH_DATA_S and isinstance(u.get("sevenDay"), (int, float))
+    fresh = data and age <= SWITCH_FRESH_S
+    five, week = (u.get("fiveHour"), model_week(u, model)) if data else (None, None)
+    reset = (u.get("sevenDayResets") or "") if data else ""
+    row = {"slug": slug, "fresh": fresh, "data": data, "five": five, "week": week, "reset": reset,
+           "personal": slug in personal, "jarvis": slug == jarvis_slot,
+           "inPolicy": not allowed or slug in allowed, "why": None}
+    if not logged_in(env, slug):
+        row.update(grp=3, why="není přihlášený")
+    elif data and isinstance(five, (int, float)) and five >= SWITCH_5H_MAX:
+        row.update(grp=3, why=f"má {round(five)} % za 5 h")
+    elif data and isinstance(week, (int, float)) and week >= SWITCH_7D_MAX:
+        row.update(grp=3, why=f"má {round(week)} % týdne")
+    else:
+        today = datetime.datetime.fromtimestamp(now / 1000, datetime.timezone.utc).strftime("%Y-%m-%d")
+        row["grp"] = 2 if (row["personal"] and not (data and reset[:10] == today)) else (0 if data else 1)
+    return row
+
+
+def hned_why(row):
+    """Why this target needs Lukáš's yes even when he asked (C4), or [] when it may move a session at once."""
+    out = []
+    if row["personal"]:
+        out.append("osobní účet")
+    if row["jarvis"]:
+        out.append("na tomhle účtu běžím já")
+    if not row["inPolicy"]:
+        out.append("MIMO POLITIKU SLOŽKY")
+    if not row["data"]:
+        out.append("čerpání účtu neznám")
+    elif not row["fresh"]:
+        out.append("čerpání účtu je starší než 15 minut")
+    return out
+
+
+def pick_switch_account(env, folder, now, current, model=None, usage=None, jarvis_slot=None, personal=None):
+    """F5f C4, the one place that picks the account a running session moves to. Candidates = the folder policy's
+    allowed accounts (all accounts without a policy), never `current`; ordered like `vyber-ucet.py`: accounts with data
+    under 80 % 5 h / 90 % 7 d (the session's model's scoped week counted) first, the nearest weekly reset first, then
+    accounts without data, personal ones last (on their reset day they count as normal); over a limit = never.
+    Among equals Jarvis's own account goes after the others. {account, row, rows, policyKey, allowed, hned: [why not]}."""
+    usage = usage if usage is not None else J.read_usage(env, now)
+    personal = personal_accounts(env) if personal is None else personal
+    key, pol = policy_for(env, folder) if folder else (None, {})
+    every = accounts(env)
+    allowed = [a for a in every if a in pol.get("allowedAccountSlugs", [])]
+    rows = [account_row(env, a, now, usage, model, personal, jarvis_slot, allowed)
+            for a in (allowed or every) if a != current]
+    rows.sort(key=lambda r: (r["grp"], r["jarvis"], r["reset"] or "~", r["slug"]))
+    best = next((r for r in rows if r["grp"] < 3), None)
+    return {"account": best["slug"] if best else None, "row": best, "rows": rows, "policyKey": key,
+            "allowed": allowed, "hned": hned_why(best) if best else None}
+
+
+def switch_policy(env, folder):
+    """F5f S15, the same rule as the app's (A10): the folder policy for a switch, fail-closed. (key, allowed, None),
+    `allowed` [] = no rule or a rule that allows every account; (None, None, why) when the file exists but is not read
+    whole (unreadable, empty, no JSON object, a value that is no object, allowed accounts that are no list) or when
+    none of the rule's allowed accounts exists on this box. A missing file = no policy."""
+    try:
+        with open(os.path.join(env.cr, "folder-policies.json"), "rb") as f:
+            raw = f.read(1024 * 1024 + 1)
+    except FileNotFoundError:
+        return None, [], None
+    except OSError:
+        return None, None, "politiku složek nepřečtu"
+    try:
+        d = json.loads(raw.decode("utf-8")) if len(raw) <= 1024 * 1024 else None
+    except ValueError:
+        d = None
+    if not isinstance(d, dict) or any(not isinstance(v, dict) or not isinstance(v.get("allowedAccountSlugs", []), list)
+                                      for v in d.values()):
+        return None, None, "politiku složek nepřečtu celou"
+    key, pol = policy_for(env, folder) if folder else (None, {})
+    want = pol.get("allowedAccountSlugs") or []
+    allowed = [a for a in accounts(env) if a in want]
+    if want and not allowed:
+        return None, None, "žádný z povolených účtů složky na tomhle serveru není"
+    return key, allowed, None
+
+
+def slot_from_environ(env, environ):
+    """The account a claude RUNS on, from its CLAUDE_CONFIG_DIR (C3): unset = `default`; a dir under accounts/ = its
+    slug; ~/.claude = `default`; anything else (claude-local) = None. `environ` None = unknown = None too."""
+    if not isinstance(environ, dict):
+        return None
+    cfg = (environ.get("CLAUDE_CONFIG_DIR") or "").strip()
+    if not cfg:
+        return "default"
+    rp = os.path.realpath(cfg.rstrip("/"))
+    if rp == os.path.realpath(os.path.join(env.home, ".claude")):
+        return "default"
+    if os.path.dirname(rp) == os.path.realpath(os.path.join(env.cr, "accounts")):
+        return os.path.basename(rp)
+    return None
+
+
+def acct_say(slug):
+    return J.account_short(None if slug in (None, "", "default") else slug)
+
+
+def week_say(row):
+    if not row or not isinstance(row.get("week"), (int, float)):
+        return "čerpání neznámé"
+    return f"{round(row['week'])} % týdne"
 
 
 # ---------------------------------------------------------------------------------------------------------- projects
@@ -756,6 +997,14 @@ class Ops:
         return sum(len(r.get("targets") or []) for r in self.all()
                    if r["kind"] == "close" and r.get("prompt") == prompt_id and r["state"] not in ("dropped", "rejected", "expired"))
 
+    def switch_targets(self, prompt_id):
+        """How many sessions the switches of this prompt already cover (proposed, approved, run): S2, like M1."""
+        if not prompt_id:
+            return 0
+        return sum(len(r.get("targets") or []) for r in self.all()
+                   if r["kind"] == "switch" and r.get("prompt") == prompt_id
+                   and r["state"] not in ("dropped", "rejected", "expired"))
+
     def closes_today(self, now):
         lt = time.localtime(now / 1000)
         midnight = int(time.mktime((lt.tm_year, lt.tm_mon, lt.tm_mday, 0, 0, 0, 0, 0, -1)) * 1000)
@@ -818,13 +1067,15 @@ class Ops:
 
     # ------------------------------------------------------------------ proposals
 
-    def propose(self, kind, target, title, detail, args, prompt_id, now, targets=None):
+    def propose(self, kind, target, title, detail, args, prompt_id, now, targets=None, check=None):
         rec = {"v": 1, "id": new_id(now), "kind": kind, "target": target, "targets": targets or [target],
                "title": title, "detail": detail, "created": now, "expires": now + PROPOSAL_MS, "state": "proposed",
                "prompt": prompt_id, "args": args, "updatedAt": now, "result": None}
         if prompt_id and self.M.WAKE_RE.fullmatch(prompt_id) and not self.mail.claim_wake_proposal(prompt_id):
             raise Refused("po probuzení nejvýš jeden návrh; další až po Lukášově odpovědi")  # rev-f5c L4
         with self.lock():
+            if check:
+                check()  # a cap that must hold under the lock that writes (F5f V6)
             self.put(rec)
             self.log("proposed", id=rec["id"], kind=kind, target=target, prompt=prompt_id)
         return rec
@@ -883,7 +1134,8 @@ class Ops:
                 ok = (isinstance(prompt, str) and prev_id is not None and rec.get("prompt") == prev_id
                       and 0 <= now - J._int(rec.get("created")) <= PROPOSAL_MS
                       and (rec["id"] in named if named else short_yes))
-                if ok and rec["kind"] == "approve" and not said_verbatim(rec.get("title"), transcript, prompt):
+                if ok and rec["kind"] in ("approve", "switch") and not said_verbatim(rec.get("title"), transcript,
+                                                                                   prompt):
                     # F5e (lead): Lukáš answered what Jarvis SAID; an approval goes only when Jarvis's last answer
                     # held the code's sentence word for word. Otherwise it waits (re-keyed to this prompt) and the
                     # delta tells Jarvis to read it again
@@ -962,7 +1214,8 @@ class Ops:
             if why:
                 raise Refused(why)
             ok, msg, result = {"open": self._do_open, "close": self._do_close_all, "restore": self._do_restore,
-                               "approve": self._do_approve}[rec["kind"]](rec, wait, approved=True)
+                               "approve": self._do_approve, "switch": self._do_switch}[rec["kind"]](
+                rec, wait, approved=True)
         except Refused as e:
             ok, msg, result = False, str(e), None
         except Exception as e:  # noqa: BLE001  a crash must end the record, never leave it running
@@ -973,13 +1226,15 @@ class Ops:
                             message=msg[:400])
         return r, msg
 
-    def start_now(self, kind, target, title, detail, args, prompt_id, by, wait):
+    def start_now(self, kind, target, title, detail, args, prompt_id, by, wait, check=None):
         """An action that needs no confirmation: recorded like an approved proposal and run at once."""
         now = self.env.now_ms()
         rec = {"v": 1, "id": new_id(now), "kind": kind, "target": target, "targets": args.get("names") or [target],
                "title": title, "detail": detail, "created": now, "expires": now, "state": "approved", "prompt": prompt_id,
                "args": args, "updatedAt": now, "decidedBy": by, "result": None}
         with self.lock():
+            if check:
+                check()
             self.put(rec)
             self.log("approved", id=rec["id"], kind=kind, target=target, decidedBy=by, prompt=prompt_id)
         return self.run(rec["id"], wait=wait)
@@ -1074,6 +1329,221 @@ class Ops:
 
     # ---- restore
 
+    # ---- switch (F5f)
+
+    def switches_today(self, now):
+        """Requests written today by anyone's yes (C5: 20 a day, counted apart from the closes)."""
+        lt = time.localtime(now / 1000)
+        midnight = int(time.mktime((lt.tm_year, lt.tm_mon, lt.tm_mday, 0, 0, 0, 0, 0, -1)) * 1000)
+        return len({e.get("sw") for e in self.ledger(midnight, 4 * 1024 * 1024) if e.get("ev") == "switch-request"})
+
+    def switch_history(self, name, now):
+        """(last moved-or-maybe-moved ms, last verified switch ms, ids without `switch-done`) of `name` in the last
+        day (C5, S6). Moved-or-maybe-moved: an answer that is not ok:false (in the ledger, or S6 still only on disk,
+        before jarvis-d read it), a claim jarvis-d called lost, a switch it verified or could not."""
+        import jarvisswitch as JS
+        evs = self.ledger(now - JS.KEEP_MS - 3600 * 1000, 4 * 1024 * 1024)
+        mine = {e.get("sw") for e in evs if e.get("ev") == "switch-request" and e.get("name") == name}
+        done = {e.get("sw") for e in evs if e.get("ev") == "switch-done"}
+        moved = verified = 0
+        for e in evs:
+            if e.get("sw") not in mine:
+                continue
+            if (e.get("ev") == "switch-result" and e.get("ok") is not False) or e.get("ev") == "switch-lost" or \
+                    (e.get("ev") == "switch-done" and e.get("outcome") in ("switched", "unverified")):
+                moved = max(moved, e["at"])
+            if e.get("ev") == "switch-done" and e.get("outcome") == "switched":
+                verified = max(verified, e["at"])
+        for sw in mine - done:
+            res = JS.read_result(self.env, sw) if JS.REQ_ID_RE.fullmatch(str(sw)) else None
+            if res and res["ok"] is not False and res["tmux"] in (None, name):
+                moved = max(moved, res["at"] or now)
+        return moved, verified, mine - done
+
+    def replacement_of(self, name, sessions):
+        """prepni-ucet.sh: a stand-in session of the same batch (`<alias>--u-…`, or the original of a stand-in) in the
+        same folder, or None."""
+        folder, alias, _ = J.parse_name(name)
+        if not alias:
+            return None
+        base = alias.split("--u-", 1)[0]
+        for n in sorted(sessions):
+            if n == name or not isinstance(sessions[n], dict) or sessions[n].get("state") in ("dead", "missing", "gone"):
+                continue
+            f2, a2, _ = J.parse_name(n)
+            if f2 == folder and a2 and a2 != alias and (a2 == base or a2.startswith(base + "--u-")):
+                return n
+        return None
+
+    def delayed_kill(self, name):
+        """prepni-ucet.sh / session.sh `zavri`: a waiting `bash -c '… sleep …; tmux kill-session …' _ <s> <name>` for
+        this exact name (its argv; read only)."""
+        try:
+            table = self.env.proc_table()
+        except Exception:  # noqa: BLE001
+            return False
+        for pid, (_pp, comm) in table.items():
+            if comm not in ("bash", "sh"):
+                continue
+            argv = self.env.proc_cmdline(pid) or []
+            if name in argv and any("kill-session" in a for a in argv):
+                return True
+        return False
+
+    def switch_plan(self, name, to, sessions, now, usage=None, me=None, ordered=None):
+        """C3 for one session: the facts, the real account (its claude's CLAUDE_CONFIG_DIR), the target (C4 unless
+        `to`), and what makes it a proposal. Raises Refused for what never moves. `ordered` = the account of Lukáš's
+        order (K5): a `to` equal to it is his choice, not Jarvis's."""
+        import jarvisacct as JC
+        import jarvisswitch as JS
+        short = J.short_name(name)
+        me = J.read_self(self.env) if me is None else me
+        if not name.startswith(J.SERVER_PREFIX):
+            raise Refused(f"{J.safe_name(name, 80)} není claude-server-* session")
+        if name == me:
+            raise Refused("sám sebe nepřesouvám (svůj účet si hlídám sám)")
+        if high_impact(name):
+            raise Refused(f"{short} je PROD/DB-/deploy/Proxmox session, tu nikdy nepřesouvám")
+        s = sessions.get(name) or {}
+        if not s.get("pid") or s.get("state") in ("dead", "missing", "gone"):
+            raise Refused(f"{short} neběží")
+        sid = s.get("sessionId")
+        if not sid:
+            raise Refused(f"{short}: neznám její konverzaci, přesun by ji ztratil")
+        if not self.mail.allowed(name):
+            raise Refused(f"{short} není v mail-allow, pokyn pokračovat by po přesunu nedošel")
+        frm = slot_from_environ(self.env, self.env.proc_environ(s["pid"]))
+        if frm is None:
+            raise Refused(f"{short}: nezjistím, na kterém účtu skutečně běží")
+        lim = self.mail.limit_now(name, sessions) or {}
+        on_limit = bool(J._int(lim.get("ms")))
+        moved, verified, undone = self.switch_history(name, now)
+        last_hit = J._int(lim.get("lastHitMs")) or J._int(lim.get("ms"))
+        if on_limit and verified and 0 <= last_hit - verified <= JS.RELAPSE_MS:
+            raise Refused(f"{short} narazila na limit hned po přesunu; znovu ji nepřesouvám, řekni to Lukášovi")
+        if moved and now - moved < JS.COOLDOWN_MS:
+            raise Refused(f"{short} jsem přesouval před méně než 2 hodinami; znovu až později")
+        rid = JS.pending_for(self.env, name, now, undone)
+        if rid:
+            raise Refused(f"na přesun {short} už čeká žádost {rid}")
+        rep = self.replacement_of(name, sessions)
+        if rep:
+            raise Refused(f"{short} má náhradní session {J.short_name(rep)} (přepnutí účtu dávky); nepřesouvám")
+        if self.delayed_kill(name):
+            raise Refused(f"{short} má naplánované zavření; nepřesouvám")
+        facts, _token, end = self.cr.facts(name)
+        if not end:
+            raise Refused("cr-session facts neodpověděl celý; zkus to za chvíli znovu")
+        blocks = cr_blocks(facts)
+        if on_limit and _f(facts, "status", 0) != "busy":
+            # a session on its limit never got its Stop: its last event is the `work` of the turn the limit cut
+            blocks = [b for b in blocks if b != "BUSY"]
+        hard = [b for b in blocks if b in ("BUSY", "WAITING", "DRAFT", "VIEWER")]
+        if hard:
+            raise Refused(f"{short} nepřesunu, {' a '.join(BLOCK_CZ[b] for b in hard)}")
+        warn = []
+        if any(b in blocks for b in ("BACKGROUND", "PROCESSES")):
+            warn.append(JS.WARN_BEFORE.format(short=short))
+        model = (s.get("model") or "")
+        argv = self.env.proc_cmdline(s["pid"]) or []
+        if "--model" in argv and argv.index("--model") + 1 < len(argv):
+            model = argv[argv.index("--model") + 1]
+        jslot = JC.slot_of((sessions.get(me) or {}), self.env) if me and sessions.get(me) else None
+        folder = self.env.proc_cwd(s["pid"]) or s.get("cwd")
+        _key, allowed, pwhy_bad = switch_policy(self.env, folder)
+        if pwhy_bad:
+            raise Refused(f"{short}: {pwhy_bad}; nepřesouvám")
+        usage = usage if usage is not None else J.read_usage(self.env, now)
+        c4 = pick_switch_account(self.env, folder, now, frm, model, usage, jslot)
+        if to:
+            if to not in accounts(self.env):
+                raise Refused(f"účet {J.safe_name(to, 60)} neznám; jsou: " + ", ".join(accounts(self.env)))
+            row = account_row(self.env, to, now, usage, model, personal_accounts(self.env), jslot, allowed)
+            if row["grp"] == 3:
+                raise Refused(f"účet {acct_say(to)} {row['why']}")
+            pick = {"account": to, "row": row, "allowed": allowed, "hned": hned_why(row)}
+            if to != c4["account"] and to != ordered:
+                # S4: an account Jarvis chose himself is never one that moves a session at once
+                pick["hned"] = pick["hned"] + ["účet vybral Jarvis, ne pořadí"]
+        else:
+            pick = c4
+            if not pick["account"]:
+                rows = "; ".join(f"{acct_say(r['slug'])} {r['why']}" for r in pick["rows"] if r.get("why"))
+                raise Refused(f"pro {short} nemám kam: žádný povolený účet nemá místo" + (f" ({rows})" if rows else ""))
+        if pick["account"] == frm:
+            raise Refused(f"{short} už běží na účtu {acct_say(frm)}")
+        fu = usage_of(self.env, frm, now, usage)
+        pwhy = (f"účet {acct_say(frm)} stojí na limitu" if on_limit else
+                f"účet {acct_say(frm)} {fu['why']}" if fu.get("why") else f"to chtěl Lukáš")
+        reasons = list(pick["hned"])
+        if warn and not on_limit:
+            reasons.append("nestojí na limitu a běží v ní práce")
+        return {"name": name, "short": short, "pid": s["pid"], "sid": sid, "frm": frm, "to": pick["account"],
+                "row": pick["row"], "allowed": pick["allowed"], "onLimit": on_limit, "limitMs": J._int(lim.get("ms")),
+                "warn": warn, "reasons": reasons, "pwhy": pwhy, "folder": folder}
+
+    def _do_switch(self, rec, wait, approved):
+        """Writes the requests (contract A); jarvis-d reads the answers. Every check runs again: between the question
+        and the yes the session may have started, the account filled up, or another request appeared."""
+        import jarvisswitch as JS
+        a = rec["args"]
+        names = a.get("names") or [rec["target"]]
+        plans_at_ask = a.get("plans") or {}
+        sessions = self.sessions(self.env.now_ms())
+        done, bad = [], []
+        for n in names:
+            short = J.short_name(n)
+            now = self.env.now_ms()
+            at_ask = plans_at_ask.get(n) or {}
+            to = at_ask.get("to")
+            try:
+                if not to:
+                    raise Refused("nevím, na který účet Lukáš řekl ano; nepřesouvám")
+                # S11: the account of the sentence Lukáš said yes to, or nothing (never another one picked now)
+                p = self.switch_plan(n, to, sessions, now)
+                # V4: the conversation and the account Lukáš said yes to
+                if at_ask.get("sid") and p["sid"] != at_ask["sid"]:
+                    raise Refused("v session teď běží jiná konverzace")
+                if at_ask.get("frm") and p["frm"] != at_ask["frm"]:
+                    raise Refused(f"session teď běží na účtu {acct_say(p['frm'])}, ne na {acct_say(at_ask['frm'])}")
+                # V3: work that started after the question was in no sentence Lukáš said yes to
+                if p["warn"] and not at_ask.get("warn"):
+                    raise Refused("v session se mezitím rozběhla práce; znovu se zeptám")
+                if at_ask.get("inPolicy", True) and not (p["row"] or {}).get("inPolicy", True):
+                    raise Refused(f"účet {acct_say(to)} už není mezi povolenými účty složky")
+            except Refused as e:
+                bad.append((n, f"{short}: {e}."))
+                continue
+            with JS.lock(self.env):
+                rid = JS.pending_for(self.env, n, now, self.switch_history(n, now)[2])
+                if rid:
+                    bad.append((n, f"{short}: na přesun už čeká žádost {rid}."))
+                    continue
+                with self.lock():
+                    if self.switches_today(now) >= JS.PER_DAY:
+                        bad.append((n, f"{short}: dnes už {JS.PER_DAY} přesunů, víc ne."))
+                        continue
+                    rid = JS.new_id(now)
+                    req = JS.build_request(rid, now, n, p["sid"], p["frm"], p["to"],
+                                           a.get("reason") or p["pwhy"], rec["id"])
+                    # the ledger line first: a request file without one is foreign (jarvis-d, the app's grep)
+                    self.log("switch-request", id=rec["id"], sw=rid, name=n, frm=p["frm"], to=p["to"], sid=p["sid"],
+                             expires=req["expires"], pwhy=p["pwhy"], by=rec.get("decidedBy"),
+                             warn=True if p["warn"] else None)
+                JS.write_request(self.env, req)
+            done.append((n, rid, p["to"], p["warn"]))
+        msg = ""
+        if done:
+            by_to = {}
+            for n, _, to, _w in done:
+                by_to.setdefault(to, []).append(J.short_name(n))
+            warns = [w for *_, ws in done for w in ws]
+            msg = " ".join(f"Požádal jsem aplikaci o přesun {', '.join(v)} na účet {acct_say(k)}." for k, v in
+                           by_to.items()) + (" Pozor, " + "; ".join(warns) + "." if warns else "") + \
+                " Výsledek řeknu, až ho aplikace potvrdí."
+        msg = " ".join([msg] + [m for _, m in bad]).strip()
+        return (not bad), msg, {"requests": {n: rid for n, rid, *_ in done}, "failed": [n for n, _ in bad]}
+
     @staticmethod
     def same_facts(at_ask, rep):
         """The facts Lukáš said yes to are the facts now (the token's hash, no timestamps). Always checked (L2)."""
@@ -1165,6 +1635,8 @@ OPS_LINE = {
     "unread": "⚠ návrh {id}: Lukášovo ano jsem nepřijal. Přečti Lukášovi větu návrhu doslova a zeptej se znovu: "
               "«{title}»",
     "unread-again": "⚠ návrh {id}: Lukášovo ano jsem znovu nepřijal. Přečti Lukášovi větu návrhu doslova: «{title}»",
+    # F5f: what jarvis-d told Lukáš after a switch (the result itself came from the app)
+    "switch-told": "⚙ přesun {id}: {message}",
 }
 
 
@@ -1205,6 +1677,8 @@ def ops_say(it):
         return "Nepovedlo se: " + (it["message"] or "nevím proč")
     if k == "approved":
         return "Provádím, co jste schválil."
+    if k == "switch-told":
+        return it["message"] or "Přesun je vyřízený."
     if k in ("unread", "unread-again"):
         return "Lukášovo ano jsem nepřijal: přečti mu větu návrhu doslova a zeptej se znovu."
     return "Návrh jsem zahodil." if k in ("dropped", "expired") else "Návrh jste zamítl."

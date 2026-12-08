@@ -124,6 +124,34 @@ def own_pid_ns():
         return None
 
 
+def read_proc_environ(pid):
+    """F5f: {name: value} of a process's environment (read only; a process of this uid), or None. Only the caller
+    picks what it needs (CLAUDE_CONFIG_DIR); nothing of it is stored or printed."""
+    try:
+        with open(f"/proc/{int(pid)}/environ", "rb") as f:
+            raw = f.read(1024 * 1024)
+    except (OSError, ValueError, TypeError):
+        return None
+    out = {}
+    for item in raw.split(b"\0"):
+        k, sep, v = item.partition(b"=")
+        if sep and k:
+            out[k.decode("utf-8", "replace")] = v.decode("utf-8", "replace")
+    return out
+
+
+def read_proc_cmdline(pid):
+    """F5f: argv of a process (read only), or None."""
+    try:
+        with open(f"/proc/{int(pid)}/cmdline", "rb") as f:
+            raw = f.read(256 * 1024)
+    except (OSError, ValueError, TypeError):
+        return None
+    if not raw:
+        return None
+    return [a.decode("utf-8", "replace") for a in raw.rstrip(b"\0").split(b"\0")]
+
+
 def read_proc_cwd(pid):
     """realpath of a process's working directory (read only), or None."""
     try:
@@ -203,7 +231,8 @@ class Env:
     """Paths and seams. Tests pass their own `environ` (temp HOME) and fake liveness/tmux/clock."""
 
     def __init__(self, environ=None, proc_start=None, ppid=None, tmux_panes=None, now_ms=None, pid_ns=None,
-                 proc_table=None, my_pid=None, capture_pane=None, proc_cwd=None):
+                 proc_table=None, my_pid=None, capture_pane=None, proc_cwd=None, proc_environ=None,
+                 proc_cmdline=None):
         e = os.environ if environ is None else environ
         # kept for the F2 mail provenance (TMUX_PANE, CLAUDECODE): tests pass their own, never the real one
         self.environ = e
@@ -233,6 +262,8 @@ class Env:
         self.tmux_panes = tmux_panes or (lambda: tmux_list_panes(self.tmux_bin))
         self.capture_pane = capture_pane or (lambda pane: tmux_capture_pane(self.tmux_bin, pane))
         self.proc_cwd = proc_cwd or read_proc_cwd
+        self.proc_environ = proc_environ or read_proc_environ
+        self.proc_cmdline = proc_cmdline or read_proc_cmdline
         self.now_ms = now_ms or (lambda: int(time.time() * 1000))
         self.pid_ns = own_pid_ns() if pid_ns is None else pid_ns
         self.my_pid = os.getpid() if my_pid is None else my_pid
@@ -373,11 +404,19 @@ def short_name(name):
 
 
 def short_names(names):
-    """name -> short form; a short form two sessions share falls back to the name without `claude-server-`."""
+    """name -> short form; a short form two sessions share falls back to the name without `claude-server-`, and one
+    they still share (F5f M2: "my proj"/"my_proj", NFKC, 40 characters) gets "#<n>", so no two forms are equal."""
     first = {n: short_name(n) for n in names}
     count = collections.Counter(first.values())
-    return {n: (s if count[s] == 1 else safe_name(n[len(SERVER_PREFIX):] if n.startswith(SERVER_PREFIX) else n))
-            for n, s in first.items()}
+    out = {n: (s if count[s] == 1 else safe_name(n[len(SERVER_PREFIX):] if n.startswith(SERVER_PREFIX) else n))
+           for n, s in first.items()}
+    count = collections.Counter(out.values())
+    i = 0
+    for n in sorted(out):
+        if count[out[n]] > 1:  # no safe_name holds "#", and every n is another number: all forms differ
+            i += 1
+            out[n] = safe_name(out[n], 39 - len(str(i))) + f"#{i}"
+    return out
 
 
 def spoken_name(short):
@@ -797,7 +836,9 @@ def _ts_ms(s):
 # Claude 2.1.32x continues by itself after a limit: `system` / `informational` "Usage limit reached · continuing
 # automatically at 10:30pm · esc to cancel" next to the limit hit, then "Usage limit reset · Continuing automatically"
 # and a user "Your claude.ai usage limit has reset. Continue the task…" (live 2026-11-10, davka-E and B1)
-AUTO_CONTINUE_RE = re.compile(r"continuing automatically at\s+(\d{1,2})(?::(\d{2}))?\s*([ap]m)", re.IGNORECASE)
+# F5f C7: Claude 2.1.337 writes "Usage limit reached · set to continue automatically at 4pm" (crd-b1b, 2026-12-07);
+# the old pattern knew only "continuing", so every auto-continue of that version went unseen
+AUTO_CONTINUE_RE = re.compile(r"continu(?:ing|e) automatically at\s+(\d{1,2})(?::(\d{2}))?\s*([ap]m)", re.IGNORECASE)
 
 
 def auto_continue_hm(text):
@@ -1027,7 +1068,7 @@ def read_usage(env, now_ms):
             "account": acct, "email": account_email(env, acct),
             "fiveHour": _num(fh_.get("utilization")), "fiveHourResets": _str(fh_.get("resets_at")),
             "sevenDay": _num(sd.get("utilization")), "sevenDayResets": _str(sd.get("resets_at")),
-            "scoped": scoped, "scopedResets": scoped_reset,
+            "scoped": scoped, "scopedResets": scoped_reset, "scopedModels": _scoped_models(d),
             "ageS": (now_ms // 1000 - fetched) if fetched else None,
         }
     return out
@@ -1083,6 +1124,25 @@ def _scoped(d):
             if v is not None and (best is None or v > best):
                 best, reset = v, _str(w.get("resets_at"))
     return best, reset
+
+
+def _scoped_models(d):
+    """F5f C4: the model-scoped weekly windows by model, {"opus": 39, "fable": 38, …} (lower-case model names), so a
+    switch counts the week of the session's OWN model, not the highest of any."""
+    out = {}
+
+    def put(k, v):
+        if isinstance(k, str) and k.strip() and v is not None:
+            k = k.strip().lower()
+            out[k] = max(out.get(k, v), v)
+    for k in ("seven_day_opus", "seven_day_sonnet"):
+        w = d.get(k)
+        put(k[len("seven_day_"):], _num(w.get("utilization")) if isinstance(w, dict) else None)
+    for w in d.get("limits") if isinstance(d.get("limits"), list) else ():
+        if isinstance(w, dict) and w.get("kind") == "weekly_scoped":
+            m = ((w.get("scope") or {}).get("model") or {}) if isinstance(w.get("scope"), dict) else {}
+            put(m.get("display_name") if isinstance(m, dict) else None, _num(w.get("percent")))
+    return out
 
 
 def _num(v):

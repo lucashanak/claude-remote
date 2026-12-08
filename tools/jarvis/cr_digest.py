@@ -543,6 +543,46 @@ def wake_steps(env, entries, now, notes=None):
     return out
 
 
+# F5f C8: a session on its limit at least this long may be PROPOSED to move to another account after a wake
+SWITCH_AFTER_MS = 10 * 60 * 1000
+
+
+def wake_switch(env, entries, now, notes=None):
+    """F5f C8: the sessions of this wake's limit entries that may be PROPOSED to move (one proposal for all of them,
+    after a wake only proposals exist): on the limit ≥ 10 min, not yet proposed on this limit, and every check of
+    `cr-sessions switch-account` passes with a target account. A relapse after a switch is a note, never a step.
+    [short names] (≤ 5)."""
+    import jarvisops as JO
+    import jarvisswitch as JS
+    lim_entries = [(i, e) for i, e in enumerate(entries) if e.get("src") == "block" and e.get("sub") == "limit"
+                   and e.get("name")]
+    if not lim_entries:
+        return []
+    ops = JO.Ops(env)
+    sessions = JW.sessions_now(env, now)
+    usage = J.read_usage(env, now)
+    proposed = {(n, (p or {}).get("limitMs")) for r in ops.all() if r["kind"] == "switch"
+                for n, p in ((r.get("args") or {}).get("plans") or {}).items()}
+    out = []
+    for i, e in lim_entries:
+        name = e["name"]
+        lim = ops.mail.limit_now(name, sessions) or {}
+        ep = J._int(lim.get("ms"))
+        if not ep or now - ep < SWITCH_AFTER_MS or (name, ep) in proposed or len(out) >= JS.PER_CONFIRM:
+            continue
+        try:
+            ops.switch_plan(name, None, sessions, now, usage)
+        except JO.Refused as ex:
+            if notes is not None and "hned po přesunu" in str(ex) and i < len(notes):
+                n = "narazila na limit hned po přesunu na jiný účet, znovu ji nepřesouvej a řekni to Lukášovi"
+                notes[i] = f"{notes[i]}; {n}" if notes[i] else n
+            continue
+        except Exception:  # noqa: BLE001  no step offered
+            continue
+        out.append((sessions.get(name) or {}).get("short") or J.short_name(name))
+    return out
+
+
 def _wake_line(e, step, now, note=None):
     mark = WAKE_MARK.get(e.get("src"), "·")
     short = e.get("short") or (J.short_name(e["name"]) if e.get("name") else "")
@@ -574,17 +614,24 @@ def cmd_wake(env, a, now):
     notes = []
     steps = wake_steps(env, entries, now, notes)
     try:
+        switch = wake_switch(env, entries, now, notes)
+    except Exception:  # noqa: BLE001
+        switch = []
+    try:
         import cr_task
         left = max(0, cr_task.AUTO_DAY_MAX - cr_task.auto_today(env, now))
     except Exception:  # noqa: BLE001
         left = 0
     if a.json:
         return _dump({"id": wid, "at": d.get("at"), "blocking": bool(d.get("blocking")), "entries": entries,
-                      "steps": steps, "notes": notes, "autoLeft": left})
+                      "steps": steps, "notes": notes, "autoLeft": left, "switch": switch})
     n = len(entries)
     lines = [f"[jarvis wake {wid} · {_hm(_i(d.get('at')) or now)} · {n} "
              f"{J.plural(n, 'položka', 'položky', 'položek')}] {DATA_NOTE}", WAKE_HEAD]
     lines += [_wake_line(e, s, now, n) for e, s, n in zip(entries, steps, notes)]
+    if switch:
+        lines.append("Přesun na jiný účet smíš jen navrhnout, jedním návrhem: cr-sessions switch-account "
+                     + " ".join(f"'{x}'" if "~" in x else x for x in switch) + " (účet vybere kód).")
     lines.append("Bez Lukášova ano smíš jen: cr-mail resume <jméno> (session stojí na limitu, jednou na limit), "
                  "cr-task nudge t-… (tvůj úkol bez důkazu, nejvýš 2×), cr-task watch / remind "
                  f"(dnes ještě {left}). Každý takový krok řekni. Ostatní (nová práce, zavření, otevření, jiný účet) "

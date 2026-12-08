@@ -1471,14 +1471,20 @@ class AlertWorker:
             self.mail.log("wake-said", wake=wb["id"], kind=kind)
 
     def _approve_sentence(self):
-        """The code's sentence of the one waiting `approve` proposal, or None."""
+        """The code's sentence of the one waiting `approve` proposal, or its question for a `switch` (F5f G2: the
+        whole "Přesunu … Pozor, … Ano?", never Jarvis's retelling cut at 400), or None."""
         try:
             import jarvisops as JO
             props = [r for r in JO.Ops(self.env, mail=self.mail).all() if r["state"] == "proposed"]
         except Exception:  # noqa: BLE001
             return None
-        if len(props) == 1 and props[0].get("kind") == "approve" and isinstance(props[0].get("title"), str):
+        if len(props) != 1 or not isinstance(props[0].get("title"), str):
+            return None
+        if props[0].get("kind") == "approve":
             return _cap(props[0]["title"])
+        if props[0].get("kind") == "switch":
+            ask = (props[0].get("args") or {}).get("ask")
+            return _cap(ask if isinstance(ask, str) else props[0]["title"] + " Ano?")
         return None
 
     def _pending_one(self):

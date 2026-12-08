@@ -1,0 +1,13 @@
+# I7 = jarvismail.HIGH_IMPACT (prod|db-|deploy|proxmox, case-insensitive). + = never moved, - = may be moved.
++claude-server-backendV2-yolo--DB-PROD
++claude-server-kontexta-deploy-yolo--PRODdebug
++claude-server-~-yolo--Proxmox-update
++claude-server-kontexta-deploy-yolo--směrovani
++claude-server-x-yolo--prod
+-claude-server-claude-remote-yolo--crd-b1b
+-claude-server-claude-remote-yolo--crd-b2
+-claude-server-kontexta-yolo--moje-prace-hradlo-k0v
+-claude-server-~-yolo--test
+-claude-server-claude-remote-yolo--jarvis
++claude-server-db-backup-yolo
+-claude-server-dbx-yolo--seznam

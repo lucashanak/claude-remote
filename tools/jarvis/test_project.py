@@ -264,7 +264,8 @@ class GateTest(unittest.TestCase):
         # reply is the addressee's, on is Lukáš's switch, prompt-seen is the hook's (it would mint a "fresh prompt"),
         # F3: approve/reject are the app's yes/no on a proposal, never Jarvis's
         self.assertEqual(load_gate().ALLOWED, {"cr-sessions": {"list", "show", "tail", "open", "check-close", "close",
-                                                               "closed", "reopen", "stale", "pick-account"},
+                                                               "closed", "reopen", "stale", "pick-account",
+                                                               "switch-account"},
                                                "cr-digest": {"delta", "brief", "waiting", "usage", "briefing",
                                                              "wake"},
                                                "cr-mail": {"send", "status", "inbox", "cancel", "off", "audit",
@@ -286,6 +287,21 @@ class GateTest(unittest.TestCase):
                   "cr-sessions stale", "cr-sessions stale --days 14 --json", "cr-sessions pick-account kontexta",
                   "cr-jarvis proposals", "cr-jarvis proposals --json"):
             self.assertAllowed(c)
+
+    def test_f5f_switch_account_passes(self):
+        for c in ("cr-sessions switch-account crd-b1b", "cr-sessions switch-account crd-b1b crd-b2 --to lukas-kontexta-cz",
+                  "cr-sessions switch-account 'claude-server-~-yolo--test' --to default",
+                  "cr-sessions switch-account 'claude-server-kontexta-deploy-yolo--směrovani'",
+                  'cr-sessions switch-account hradlo --to lukashanak@kontexta.cz --reason "výchozí účet má týden na 100 %"'):
+            self.assertAllowed(c)
+
+    def test_f5f_switch_account_attacks_are_blocked(self):
+        for c in ("cr-sessions switch-account crd-b1b; id", "cr-sessions switch-account $(id)",
+                  'cr-sessions switch-account a --reason "x" > /tmp/y', "cr-sessions switch-account *",
+                  "cr-sessions switch crd-b1b", "cr-session switch-account x",
+                  # an unquoted ~ would expand: the name of a session in $HOME goes quoted
+                  "cr-sessions switch-account claude-server-~-yolo--test"):
+            self.assertBlocked(c)
 
     def test_f4_attacks_are_blocked(self):
         # approve / reject are Lukáš's card, run is the hook's runner, --force is Lukáš's shell, cr-session is not ours

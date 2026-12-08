@@ -136,6 +136,8 @@ def strip_voice(prompt):
 # target, and each step has its own gate (resume: the session stands on its limit, once per limit episode; nudge:
 # Jarvis's own task without its evidence, twice at most). Audited as decidedBy / by = "jarvis-auto".
 AUTO_BY = "jarvis-auto"
+# F5f: the fixed instruction after a verified account switch (jarvisswitch); never counted as Jarvis's own step
+SWITCH_BY = "jarvis-switch"
 AUTO_RESUME_TEXT = "Limit se obnovil, pokračuj, kde jsi skončil."
 NUDGE_MAX = 2
 # rev-f5c N1: a limit hit this soon after a delivered auto "pokračuj" is a relapse: the "limit se obnovil" was wrong
@@ -618,13 +620,18 @@ class Mail:
         try:
             import jarvisops as JO
             named_projects, named_closed = JO.named_projects(self.env, prompt), JO.named_closed(self.env, prompt)
-            intents = JO.intents(prompt)
+            # F5f K1: a switch order names only sessions jarvis-d knows and an account of this box
+            st = J.read_json(self.env.path("status.json"), {}) or {}
+            intents = JO.intents(prompt, st.get("sessions") if isinstance(st, dict) else None, JO.accounts(self.env))
         except Exception:  # noqa: BLE001  fails closed: nothing named, no intent = a proposal
             pass
         J.atomic_write(self.env.path("last-prompt"), json.dumps(
             dict({"id": "p-" + h, "at": now, "by": "lukas", "silence": silence, "quiet": quiet,
                   "named": self._named_sessions(prompt), "sendIntent": bool(SEND_INTENT.search(prompt)),
-                  "namedProjects": named_projects, "namedClosed": named_closed}, **intents)))
+                  # F5f K1: a switch goes at once only for the sessions of an order "Přesuň X na Y" (`intents`)
+                  "switchNamed": [], "switchTo": None,
+                  "namedProjects": named_projects, "namedClosed": named_closed,
+                  "limited": self._limited_sessions() if intents.get("limitedIntent") else []}, **intents)))
         held = J.read_json(self.env.path("last-prompt.held"))
         try:
             os.unlink(self.env.path("last-prompt.held"))
@@ -687,6 +694,19 @@ class Mail:
         except Exception:  # noqa: BLE001
             return []
 
+    def _limited_sessions(self):
+        """F5f C2: the sessions that stood on their limit when Lukáš said "ty na limitu" (jarvis-d's picture at that
+        moment, names only), so "at once" covers exactly those and nothing that hit a limit later (TOCTOU). Fails
+        closed: any error = none."""
+        try:
+            st = J.read_json(self.env.path("status.json"), {}) or {}
+            me = J.read_self(self.env)
+            return sorted(n for n, s in (st.get("sessions") or {}).items()
+                          if isinstance(s, dict) and isinstance(s.get("limit"), dict) and n != me
+                          and not s.get("self"))[:50]
+        except Exception:  # noqa: BLE001
+            return []
+
     def decide_proposals(self, prompt, prev_id, now, single=False):
         """proposed -> queued (Lukáš said yes to it) or dropped (anything else). `single`: exactly one proposal (mail
         or action) waits, so a bare yes means it (M1)."""
@@ -717,8 +737,9 @@ class Mail:
             return "Jarvis neposílá poštu sám sobě"
         return None
 
-    def check_send_limits(self, name, now, prompt_id=None):
-        """Called again under mail.lock right before the record is written: two parallel sends never both pass."""
+    def check_send_limits(self, name, now, prompt_id=None, unanswered_since=None):
+        """Called again under mail.lock right before the record is written: two parallel sends never both pass.
+        `unanswered_since` (F5f S3): only the target's unanswered mail created since then counts."""
         if prompt_id is not None and WAKE_RE.fullmatch(prompt_id):
             if self.wake_proposals(prompt_id, now) >= WAKE_PROPOSALS:
                 return "po probuzení nejvýš jeden návrh; další až po Lukášově odpovědi"
@@ -728,7 +749,8 @@ class Mail:
             if used >= PER_PROMPT:
                 return f"na jeden Lukášův pokyn nejvýš {PER_PROMPT} zprávy"
         recs = self.all()
-        open_n = sum(1 for r in recs if r.get("to") == name and r.get("state") in UNANSWERED)
+        open_n = sum(1 for r in recs if r.get("to") == name and r.get("state") in UNANSWERED
+                     and (unanswered_since is None or (J._int(r.get("created")) or 0) >= unanswered_since))
         if open_n >= PER_TARGET_UNANSWERED:
             return f"{name} má {open_n} zprávy bez odpovědi (nejvýš {PER_TARGET_UNANSWERED})"
         hour = sum(1 for e in self.ledger(now - 3600 * 1000) if e.get("ev") == "proposed")
@@ -892,6 +914,66 @@ class Mail:
             self.log("auto", id=mid, to=name, task=task, kind=kind, by=AUTO_BY,
                      **{k: v for k, v in (extra or {}).items() if k in ("limitMs",)})
         return rec, None
+
+    def queue_switch(self, name, text, sw, deliver_until, verified_at=None, since=None):
+        """F5f C6 a: the fixed "pokračuj" after a switch jarvis-d VERIFIED by the process (jarvisswitch). Written by
+        jarvis-d itself, so no Jarvis pane is asked for (send_auto's auto_caller); every other rule of the mail holds:
+        off, never Jarvis, I7, the allowlist, the limits against a flood, except that the target's unanswered mail
+        queued before `since` (when the switch was asked for: a session on its limit collects it) does not count (S3).
+        `deliver_until`: only until then may it be pasted over a limit mark, and only over one whose last hit is older
+        than `verified_at` (S5: the respawned session carries the old mark until it answers once; a new limit after the
+        switch stops it). One record per switch `sw` (S7: jarvis-d restarted after writing it gets the same record back).
+        (record, None) or (None, why)."""
+        now = self.env.now_ms()
+        why = "pošta je vypnutá (~/.claude-remote/jarvis/off)" if self.off() else None
+        for check in (self.check_not_self, self.check_high_impact):
+            if not why:
+                why = check(name)
+        if not why and not self.allowed(name):
+            why = f"{name} není v ~/.claude-remote/jarvis/mail-allow (seznam píše Lukáš)"
+        clean = None
+        if not why:
+            clean, why = validate_text(text)
+        if why:
+            with self.lock():
+                self.log("refused", to=J.safe_name(name or "", 200), reason=why, by=SWITCH_BY, auto="switch")
+            return None, why
+        mid = now_id("m", now)
+        rec = {"v": 1, "id": mid, "from": "jarvis", "to": name, "task": None, "prompt": None,
+               "subject": subject_of(clean), "state": "proposed", "created": now, "notBefore": 0, "named": False,
+               "auto": "switch", "sw": sw, "ignoreLimitUntil": deliver_until,
+               "ignoreLimitBefore": now if verified_at is None else verified_at, "expires": now + EXPIRE_MS,
+               "attempts": 0, "enters": 0, "deliveredAt": None, "pasteAt": None, "lastBlock": None, "reply": None,
+               "base": None, "conflict": None}
+        body = (f"# Zpráva od Jarvise {mid}\n\n"
+                f"Od: Jarvis (správce Lukášových sessions), po přesunu session na jiný účet\n"
+                f"\n{clean}\n\n---\n"
+                f"Odpověz normálně poslední zprávou svého tahu, Jarvis si ji přečte sám. "
+                f"Nebo výslovně: cr-mail reply {mid} \"…\"\n")
+        with self.lock():
+            if any(r.get("auto") == "switch" and r.get("sw") == sw for r in self.all()):
+                return next(r for r in self.all() if r.get("auto") == "switch" and r.get("sw") == sw), None
+            why = self.check_send_limits(name, now, unanswered_since=since)
+            if why:
+                self.log("refused", to=name, reason=why, by=SWITCH_BY, auto="switch")
+                return None, why
+            J.atomic_write(self.msg_path(mid), body)
+            self.put(rec)
+            self.log("proposed", id=mid, to=name, by=SWITCH_BY)
+            # not "approved": the delta must not call it Lukáš's yes or Jarvis's own step; jarvis-d tells Lukáš itself
+            self.transition(rec, "queued", ev="switch-queued", decidedBy=SWITCH_BY, sw=sw)
+        return rec, None
+
+    def cancel_resume(self, name, reason):
+        """F5f C6 b: a queued `cr-mail resume … --after limit` of `name` goes (after a switch it would be a second
+        "pokračuj" at the reset). Returns the ids cancelled."""
+        out = []
+        with self.lock():
+            for r in self.all():
+                if r.get("auto") == "resume" and r.get("to") == name and r["state"] == "queued":
+                    self.transition(r, "cancelled", reason=reason)
+                    out.append(r["id"])
+        return out
 
     def auto_steps(self, since_ms, until_ms=None):
         """The automatic mail steps (resume, nudge) taken in (since, until]: [{at, kind, to, task}]."""
@@ -1203,14 +1285,18 @@ class Mail:
         lim = ((st.get("sessions") or {}).get(name) or {}).get("limit")
         return lim if isinstance(lim, dict) else None
 
-    def probe(self, name, fold, now, expect=None, after_limit=None, ignore_limit=False):
+    def probe(self, name, fold, now, expect=None, after_limit=None, ignore_limit=False, ignore_limit_before=None):
         """Target, or the first reason not to paste. Order: cheap file checks first, tmux last.
         `after_limit` (F5c): the time a `--after limit` message was told to wait for. The limit mark in the transcript
         stays until the session answers again, which it cannot do before it gets this very message; so once that time
-        has passed and it lies after the limit hit, the mark no longer blocks."""
+        has passed and it lies after the limit hit, the mark no longer blocks. `ignore_limit_before` (F5f S5): a limit
+        whose last hit is older than this does not block (the mark of the account a session was moved away from)."""
         if self.off():
             return "off"
         lim = None if ignore_limit else self.status_limit(name)  # F5d: a switch away from a spent account
+        if lim and ignore_limit_before is not None and \
+                max(J._int(lim.get("ms")) or 0, J._int(lim.get("lastHitMs")) or 0) < ignore_limit_before:
+            lim = None
         if lim and not (after_limit and now >= after_limit > J._int(lim.get("ms"))):
             return "limit"  # the account hit its limit: a pasted line would wait in Claude's queue until the reset
         t = self.resolve_target(name)
@@ -1255,8 +1341,11 @@ class Mail:
                             self.transition(r, "cancelled", reason="limit-gone")
                     return "cancelled"
             after = J._int(cur.get("notBefore")) if cur.get("afterLimit") else None
+            # F5f C6 a: only the switch's own record, and only within its window, passes the old limit mark
+            ign = J._int(cur.get("ignoreLimitBefore")) if cur.get("auto") == "switch" and \
+                now <= J._int(cur.get("ignoreLimitUntil")) else None
             why = self.check_paste_limits(name, now)
-            t = why or self.probe(name, fold, now, after_limit=after)
+            t = why or self.probe(name, fold, now, after_limit=after, ignore_limit_before=ign)
             if isinstance(t, str):
                 self._block(rec, t)
                 return t
@@ -1267,7 +1356,7 @@ class Mail:
                 r["attempts"] = J._int(r.get("attempts")) + 1
                 self.transition(r, "delivering", ev="try", attempts=r["attempts"])
             # §3.3 step 1: conditions 2 and 4 again, right before the paste (the file write above took milliseconds)
-            t2 = self.probe(name, fold, self.env.now_ms(), after_limit=after)
+            t2 = self.probe(name, fold, self.env.now_ms(), after_limit=after, ignore_limit_before=ign)
             if isinstance(t2, str) or t2.pane != t.pane:
                 with self.lock():
                     r = self.get(rec["id"])

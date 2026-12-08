@@ -13,6 +13,10 @@ F4 (jarvisops.py holds the rules; the server path is cr-session, never tmux from
     cr-sessions reopen <name|at> [--name N]            restore a closed session (cr-session restore)
     cr-sessions stale [--days 7] [--json]              idle sessions that could go (no changes, no task, no mail)
     cr-sessions pick-account <project> [--json]        which account a new session there would start on, and why
+F5f:
+    cr-sessions switch-account <name>… [--to SLUG|default] [--reason "<why>"]
+                                                       1-5 RUNNING sessions to another account, conversation kept: the
+                                                       app does it (jarvisswitch, contract A), Lukáš hears the result
 
 An action runs AT ONCE only when Lukáš named the session / project in his fresh prompt himself, the facts report no
 BLOK and the account is the folder's default by the policy (or when Lukáš runs it from his own shell). Otherwise it
@@ -496,6 +500,122 @@ def cmd_stale(env, a, out, err, ops=None):
     return 0
 
 
+def _switch_title(plans):
+    """The sentence Jarvis says and Lukáš answers (F5e: his "ano" counts only after Jarvis said it word for word)."""
+    by_to = {}
+    for p in plans:
+        by_to.setdefault(p["to"], []).append(p)
+    bits = []
+    for to, ps in by_to.items():
+        names = [p["short"] for p in ps]
+        names = names[0] if len(names) == 1 else ", ".join(names[:-1]) + " a " + names[-1]
+        bits.append(f"{names} na účet {JO.acct_say(to)} ({JO.week_say(ps[0]['row'])})")
+    return "Přesunu " + "; ".join(bits) + "."
+
+
+def cmd_switch(env, a, out, err, ops=None):
+    """F5f C1-C4: one request per session, written by `_do_switch` (at once or after Lukáš's yes)."""
+    import jarvisswitch as JS
+    ops = _ops(env, ops)
+    now = env.now_ms()
+    by = ops.caller(now)
+    if not 1 <= len(a.names) <= JS.PER_CONFIRM:
+        raise JO.Refused(f"nejvýš {JS.PER_CONFIRM} sessions na jedno potvrzení")
+    ops.precheck()
+    lp, pid = _prompt(ops, by)
+    ops.per_prompt(pid, now)
+    sessions = ops.sessions(now)
+    names = []
+    for q in a.names:
+        n, why = ops.resolve(q, sessions)
+        if why:
+            raise JO.Refused(why)
+        if n not in names:
+            names.append(n)
+    if ops.switch_targets(pid) + len(names) > JS.PER_CONFIRM:
+        # S2: the 5 hold for the whole prompt, not for one call (per_prompt lets 3 actions through)
+        raise JO.Refused(f"na jeden Lukášův pokyn nejvýš {JS.PER_CONFIRM} přesouvaných sessions dohromady")
+    reason = None
+    if a.reason is not None:
+        reason = J.safe_text(" ".join(a.reason.split()), JS.WHY_MAX) or None
+    if ops.switches_today(now) + len(names) > JS.PER_DAY:
+        raise JO.Refused(f"dnes už {ops.switches_today(now)} přesunů, za den nejvýš {JS.PER_DAY}")
+    usage = J.read_usage(env, now)
+    # K5: the account of Lukáš's order; a `--to` equal to it is his choice (no S4), "jiný účet" names none
+    ordered = lp.get("switchTo") if by == "jarvis" and lp.get("switchIntent") else None
+    plans = [ops.switch_plan(n, a.to, sessions, now, usage,
+                             ordered=None if ordered == JO.SWITCH_ANY_ACCOUNT else ordered) for n in names]
+    wake = bool(pid and M_WAKE(pid))
+    if wake:
+        # C8: once per limit episode: a session already proposed on this very limit is not proposed again
+        for p in plans:
+            if p["limitMs"] and any(r["kind"] == "switch" and ((r.get("args") or {}).get("plans") or {}).get(
+                    p["name"], {}).get("limitMs") == p["limitMs"] for r in ops.all()):
+                raise JO.Refused(f"přesun {p['short']} jsem na tenhle limit už navrhoval")
+    warn = [w for pl in plans for w in pl["warn"]]
+    # V3: the warning is part of the sentence Lukáš's yes needs word for word
+    title = _switch_title(plans) + (" Pozor, " + "; ".join(warn) + "." if warn else "")
+    detail = " | ".join(f"{p['short']}: z účtu {JO.acct_say(p['frm'])} na {JO.acct_say(p['to'])} "
+                        f"({JO.week_say(p['row'])})" + (", " + ", ".join(p["warn"]) if p["warn"] else "")
+                        + ("" if p["onLimit"] else ", nestojí na limitu") for p in plans)
+    if reason:
+        detail += f" · důvod: {reason}"
+    args = {"names": names, "reason": reason,
+            "plans": {p["name"]: {"to": p["to"], "frm": p["frm"], "sid": p["sid"], "limitMs": p["limitMs"],
+                                  "inPolicy": bool((p["row"] or {}).get("inPolicy", True)),
+                                  "warn": bool(p["warn"])} for p in plans}}
+    reasons = sorted({r for p in plans for r in p["reasons"]})
+    if by == "jarvis":
+        if not lp.get("switchIntent"):
+            # K1: at once only on the whole order "Přesuň X na Y"; anything else he said is a proposal
+            reasons.insert(0, "Lukáš nedal rozkaz přesně ve tvaru „Přesuň X na Y“")
+        else:
+            # K1: only the order's own sessions (or its "ty na limitu") count, never another name in the prompt
+            named = lp.get("switchNamed") or []
+            limited = set(lp.get("limited") or []) if lp.get("switchLimited") else set()
+            loose = [p["short"] for p in plans if p["name"] not in named and p["name"] not in limited]
+            if loose:
+                reasons.insert(0, "Lukáš " + ", ".join(loose) + " nejmenoval (ani jako „ty na limitu“)")
+            # K5: at once only onto the order's account; "jiný účet" lets the rotation pick (never the session's own:
+            # switch_plan refuses that)
+            if not isinstance(ordered, str):
+                reasons.insert(0, "neznám účet z Lukášova rozkazu")
+            elif ordered != JO.SWITCH_ANY_ACCOUNT:
+                off = sorted({p["to"] for p in plans if p["to"] != ordered})
+                if off:
+                    reasons.insert(0, f"Lukáš řekl účet {JO.acct_say(ordered)}, přesun by šel na "
+                                   + ", ".join(JO.acct_say(x) for x in off))
+            # S1: a restart that stops running work goes at once only for a session Lukáš named himself
+            work = [p["short"] for p in plans if p["warn"] and p["name"] not in named
+                    and p["short"] not in loose]
+            if work:
+                reasons.append("v " + ", ".join(work) + " běží workflow nebo procesy a Lukáš ji nejmenoval jménem")
+    def cap():
+        # V6: S2 again under the lock that writes the record (two parallel calls never both pass)
+        if ops.switch_targets(pid) + len(names) > JS.PER_CONFIRM:
+            raise JO.Refused(f"na jeden Lukášův pokyn nejvýš {JS.PER_CONFIRM} přesouvaných sessions dohromady")
+    if by == "lukas" or not reasons:
+        rec, msg = ops.start_now("switch", names[0], title, detail, args, pid, "named" if by == "jarvis" else "lukas",
+                                 0, check=cap)
+        return _result(out, rec, msg)
+    import jarvisalert as JA
+    extra = [r for r in reasons if r in ("osobní účet", "na tomhle účtu běžím já", "MIMO POLITIKU SLOŽKY")]
+    q = title + (" Účet je " + ", ".join(extra).lower() + "." if extra else "") + " Ano?"
+    if len(q) > JA.TEXT_MAX:
+        # G2: the notification and TTS show the question whole or not at all (a cut one could lose "Pozor, …")
+        raise JO.Refused("věta návrhu by se do upozornění nevešla celá; navrhni méně sessions najednou")
+    args["ask"] = q  # G2: the code's question the notification shows (jarvisalert._approve_sentence)
+    p = ops.propose("switch", " ".join(names), title, detail, args, pid, now, targets=names, check=cap)
+    _proposal_out(out, p, q, "; ".join(reasons))
+    out.write("Větu „" + title + "“ řekni Lukášovi doslova (bez ní jeho ano neplatí).\n")
+    return 0
+
+
+def M_WAKE(pid):
+    import jarvismail as M
+    return bool(M.WAKE_RE.fullmatch(pid or ""))
+
+
 def cmd_pick_account(env, a, out, err, ops=None):
     now = env.now_ms()
     folder, why = JO.resolve_project(env, a.project)
@@ -555,13 +675,21 @@ def main(argv=None, env=None, out=None, err=None, ops=None):
     p = sub.add_parser("pick-account")
     p.add_argument("project")
     p.add_argument("--json", action="store_true")
+    p = sub.add_parser("switch-account", help="F5f: move running sessions to another account (the app switches). "
+                       "Jarvis: at once only on Lukáš's order naming them, else a proposal; --to (an account Jarvis "
+                       "chose) is always a proposal. From Lukáš's own shell it goes at once, past every 'proposal only' "
+                       "reason, like open/close")
+    p.add_argument("names", nargs="+")
+    p.add_argument("--to")
+    p.add_argument("--reason")
     a = ap.parse_args(argv)
     env = env or J.Env()
     read = {"list": cmd_list, "show": cmd_show, "tail": cmd_tail}
     if a.cmd in read:
         return read[a.cmd](env, a, out, err)
     fn = {"open": cmd_open, "check-close": cmd_check_close, "close": cmd_close, "closed": cmd_closed,
-          "reopen": cmd_reopen, "stale": cmd_stale, "pick-account": cmd_pick_account}[a.cmd]
+          "reopen": cmd_reopen, "stale": cmd_stale, "pick-account": cmd_pick_account,
+          "switch-account": cmd_switch}[a.cmd]
     old = os.umask(0o077)
     try:
         return fn(env, a, out, err, ops=ops)
