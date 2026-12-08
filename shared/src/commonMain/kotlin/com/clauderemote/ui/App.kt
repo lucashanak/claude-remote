@@ -2154,6 +2154,19 @@ fun App(
                         onBack = { currentScreen = usageReturnScreen },
                         onManageAccounts = { currentScreen = Screen.ACCOUNTS },
                         onSessionUsage = { currentScreen = Screen.USAGE_DASHBOARD },
+                        // A limit reset goes through Claude Code's own `/limit-reset` (and its Yes/No dialog) in a
+                        // connected session of that login: the tab on screen when it qualifies, else the first one.
+                        resetTarget = { serverId, slug ->
+                            sessionOrchestrator.limitResetTarget(serverId, slug, preferId = tabManager.activeTabId.value)
+                        },
+                        onUseReset = { tab, slug ->
+                            val refused = sessionOrchestrator.typeLimitReset(tab, slug)
+                            if (refused == null) {
+                                switchActiveSession(tab.id)
+                                currentScreen = Screen.TERMINAL
+                            }
+                            refused
+                        },
                     )
                 }
 

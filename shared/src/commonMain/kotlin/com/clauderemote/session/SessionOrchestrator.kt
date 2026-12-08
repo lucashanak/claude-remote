@@ -396,6 +396,38 @@ class SessionOrchestrator(
         get() = usageService.usageBuckets
 
     /**
+     * The tab a limit reset of (server [serverId], login [accountSlug] — null = the default one) may be typed into: ACTIVE,
+     * Claude waiting at its prompt, and no dialog on screen. `/limit-reset` goes in as keys plus Enter, and an Enter on a
+     * permission, question or rate-limit dialog picks its focused option (the "1. Yes" trap, CLAUDE.md). [preferId] (the
+     * tab on screen) wins when it qualifies. Null = none.
+     */
+    fun limitResetTarget(serverId: String, accountSlug: String?, preferId: String? = null): ClaudeSession? {
+        fun norm(s: String?) = if (s.isNullOrBlank() || s == com.clauderemote.model.ClaudeAccount.DEFAULT_SLUG) null else s
+        val ok = tabManager.tabs.value.filter {
+            it.server.id == serverId && norm(it.accountSlug) == norm(accountSlug) && it.status == SessionStatus.ACTIVE &&
+                statusService.currentActivity(it.id) == SessionActivity.WAITING_FOR_INPUT && currentPrompt(it.id)?.kind.let { k -> k != com.clauderemote.session.service.PromptKind.PERMISSION && k != com.clauderemote.session.service.PromptKind.QUESTION }
+        }
+        return ok.firstOrNull { it.id == preferId } ?: ok.firstOrNull()
+    }
+
+    /**
+     * Types `/limit-reset` into [tab] — only while it still qualifies ([limitResetTarget], checked again now: the dialog
+     * may have stood open for a while) and still runs under [accountSlug]. Claude Code then shows its own
+     * "Use a …? Yes / No" dialog; the reset is spent only when the user answers yes there. Null = typed, else why not.
+     */
+    fun typeLimitReset(tab: ClaudeSession, accountSlug: String?): String? {
+        val now = limitResetTarget(tab.server.id, accountSlug, preferId = tab.id)
+        if (now?.id != tab.id) return "Session „${tab.alias.ifBlank { tab.tmuxSessionName }}“ teď nečeká na vstup nebo ukazuje dialog — nic jsem nenapsal."
+        FileLogger.log(TAG, "limit reset: typing /limit-reset into ${tab.id} (${tab.tmuxSessionName}); Claude Code asks for the confirmation")
+        sendMessage(tab.id, "/limit-reset")
+        return null
+    }
+
+    /** Each login's limit resets (full / Fable), keyed like [usageBuckets]. */
+    val limitResets: kotlinx.coroutines.flow.StateFlow<Map<String, com.clauderemote.model.LimitResets>>
+        get() = usageService.limitResets
+
+    /**
      * One-shot usage fetch for a login nothing is polling — used by the
      * all-accounts usage page on open and on refresh. Returns false when the
      * numbers couldn't be refreshed (no connection, timeout, or a 429 from a

@@ -51,7 +51,7 @@ private const val USAGE_CACHE_TTL_SEC = 90
 // default seat's numbers no matter which login it was actually running under.
 // [accountConfigDir] is `~/.claude` for the default account and
 // `~/.claude-remote/accounts/<slug>` otherwise; it is shell-quoted by the caller.
-private fun rateLimitCmd(accountConfigDir: String): String =
+internal fun rateLimitCmd(accountConfigDir: String): String =
     "CRED=\"$accountConfigDir/.credentials.json\"; " +
         "CD=\"\$HOME/.claude-remote/usage\"; mkdir -p \"\$CD\" 2>/dev/null; " +
         // One cache file per ACCOUNT, named after its config dir's basename
@@ -99,7 +99,7 @@ private fun rateLimitCmd(accountConfigDir: String): String =
         "( flock -x 9 2>/dev/null; " +
         "CT=\$(head -1 \"\$CF\" 2>/dev/null); case \"\$CT\" in ''|*[!0-9]*) CT=0;; esac; " +
         "[ \$((\$(date +%s) - CT)) -lt $USAGE_CACHE_TTL_SEC ] && { tail -n +2 \"\$CF\"; exit 0; }; " +
-        "OUT=\$(printf 'header = \"Authorization: Bearer %s\"\\nheader = \"anthropic-beta: oauth-2025-04-20\"\\nurl = \"https://api.anthropic.com/api/oauth/usage\"\\n' \"\$T\" | " +
+        "OUT=\$(printf 'header = \"Authorization: Bearer %s\"\\nheader = \"anthropic-beta: oauth-2025-04-20\"\\nurl = \"https://api.anthropic.com/api/oauth/usage?cedar_ember=1\"\\n' \"\$T\" | " +
         // -w exposes the status: without it a 429 body is indistinguishable from
         // an empty reply, so the poller kept hammering a tripped rate limit.
         "curl -sK - --max-time 8 -w '\\nHTTP:%{http_code}' 2>/dev/null || echo '{}'); " +
@@ -157,6 +157,15 @@ internal class UsageService(
     private val _usageBuckets =
         kotlinx.coroutines.flow.MutableStateFlow<Map<String, List<UsageBucket>>>(emptyMap())
     val usageBuckets: kotlinx.coroutines.flow.StateFlow<Map<String, List<UsageBucket>>> = _usageBuckets
+
+    /**
+     * Each login's limit resets (full and Fable), keyed by [usageKey], from the same answer as [usageBuckets]: the
+     * probe asks with `?cedar_ember=1` ([com.clauderemote.model.LimitResets]). An answer without the block (an older
+     * client's cached answer, a login outside the experiment) keeps the last known value.
+     */
+    private val _limitResets =
+        kotlinx.coroutines.flow.MutableStateFlow<Map<String, com.clauderemote.model.LimitResets>>(emptyMap())
+    val limitResets: kotlinx.coroutines.flow.StateFlow<Map<String, com.clauderemote.model.LimitResets>> = _limitResets
 
     // Per-SERVER periodic polling jobs (keyed by server id). Usage (ccusage is
     // account-wide) and latency (all sessions share the physical link) are
@@ -309,6 +318,7 @@ internal class UsageService(
 
             val buckets = parseUsageBuckets(json, System.currentTimeMillis())
             if (buckets.isNotEmpty()) _usageBuckets.update { it + (key to buckets) }
+            com.clauderemote.model.LimitResets.parse(json)?.let { r -> _limitResets.update { it + (key to r) } }
 
             // The chips' two windows come out of the SAME parse — a second pair
             // of regexes over the same payload could only ever drift from it.

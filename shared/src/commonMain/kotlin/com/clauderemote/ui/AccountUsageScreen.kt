@@ -56,12 +56,26 @@ fun AccountUsageScreen(
      * provisioned this screen is the one that answers "how much is left".
      */
     onSessionUsage: (() -> Unit)? = null,
+    /**
+     * The tab a limit reset of (server id, slug — null = default login) would be typed into: an ACTIVE tab running
+     * under that login, or null (then the card says to open one).
+     */
+    resetTarget: (String, String?) -> com.clauderemote.model.ClaudeSession? = { _, _ -> null },
+    /**
+     * Types `/limit-reset` into that tab (checked again at that moment) and shows it; Claude Code then asks for the
+     * confirmation itself. Takes the tab and the login's slug; returns null when typed, else why nothing was typed.
+     */
+    onUseReset: ((com.clauderemote.model.ClaudeSession, String?) -> String?)? = null,
 ) {
     val c = CRTheme.colors
     val m = CRTheme.metrics
     val buckets by sessionOrchestrator.usageBuckets.collectAsState()
     val fiveHourFallback by sessionOrchestrator.sessionUsagePercents.collectAsState()
     val weekFallback by sessionOrchestrator.weekUsagePercents.collectAsState()
+    val limitResets by sessionOrchestrator.limitResets.collectAsState()
+    // The login whose "Použít reset" was tapped: (key, target tab or null, its resets) — the confirmation dialog.
+    var resetAsk by remember { mutableStateOf<Triple<ClaudeAccount, com.clauderemote.model.ClaudeSession?, com.clauderemote.model.LimitResets>?>(null) }
+    var resetRefused by remember { mutableStateOf<String?>(null) }
 
     var rows by remember { mutableStateOf<List<AccountUsage>>(emptyList()) }
     var loading by remember { mutableStateOf(true) }
@@ -172,6 +186,10 @@ fun AccountUsageScreen(
                         fiveHourFallback = fiveHourFallback[key],
                         weekFallback = weekFallback[key],
                         onManageAccounts = onManageAccounts,
+                        resets = limitResets[key],
+                        onUseReset = if (onUseReset == null) null else { r ->
+                            resetAsk = Triple(row.account, resetTarget(serverId, if (row.account.isDefault) null else row.account.slug), r)
+                        },
                     )
                 }
             }
@@ -206,6 +224,86 @@ fun AccountUsageScreen(
             Spacer(Modifier.height(24.dp))
         }
     }
+
+    resetAsk?.let { (account, target, resets) ->
+        LimitResetDialog(
+            account = account, target = target, resets = resets,
+            onConfirm = { t ->
+                resetAsk = null
+                resetRefused = onUseReset?.invoke(t, if (account.isDefault) null else account.slug)
+            },
+            onDismiss = { resetAsk = null },
+        )
+    }
+    resetRefused?.let { why ->
+        AlertDialog(
+            onDismissRequest = { resetRefused = null },
+            containerColor = c.surface,
+            title = { Text("Reset limitů", style = CRType.cardTitle, color = c.text) },
+            text = { Text(why, style = CRType.bodyDim, color = c.text) },
+            confirmButton = { TextButton(onClick = { resetRefused = null }) { Text("OK", color = c.accent) } },
+        )
+    }
+}
+
+/**
+ * The confirmation before "Použít reset": the app never claims a reset itself (the claim API is internal and not
+ * verified). It types `/limit-reset` into a session of that login, and Claude Code asks "Use a …? Yes / No" there —
+ * the reset is spent only when the user answers yes in that dialog.
+ */
+@Composable
+private fun LimitResetDialog(
+    account: ClaudeAccount,
+    target: com.clauderemote.model.ClaudeSession?,
+    resets: com.clauderemote.model.LimitResets,
+    onConfirm: (com.clauderemote.model.ClaudeSession) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val c = CRTheme.colors
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = c.surface,
+        title = { Text("Reset limitů — ${account.label}", style = CRType.cardTitle, color = c.text) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                val next = resets.next
+                if (next != null) {
+                    Text(
+                        "Další v pořadí: " + (if (next.full) "plný reset (5h, týden i Fable)" else "Fable reset (5h a Fable, týden ne)") +
+                            (next.endsAtMs?.let { " · platí do ${resetDate(it)}" } ?: ""),
+                        style = CRType.bodyDim, color = c.text,
+                    )
+                }
+                if (target == null) {
+                    Text(
+                        "Pod tímhle účtem teď není připojená session, která čeká na vstup bez otevřeného dialogu. " +
+                            "Otevři nebo uvolni nějakou a zkus to znovu.",
+                        style = CRType.bodyDim, color = c.working,
+                    )
+                } else {
+                    Text(
+                        "Do session „${target.alias.ifBlank { target.tmuxSessionName }}“ napíšu /limit-reset. Reset se spotřebuje, " +
+                            "až když ho v dialogu Claude Code potvrdíš — tam ho můžeš i odmítnout. Použitý reset nejde vrátit.",
+                        style = CRType.bodyDim, color = c.text,
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            if (target != null) {
+                TextButton(onClick = { onConfirm(target) }) { Text("Napsat /limit-reset", color = c.accent) }
+            }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Zrušit", color = c.textDim) } },
+    )
+}
+
+/** `10. 12. 23:00`, with the year when it is not this one: when a limit reset expires, in local time. */
+internal fun resetDate(epochMs: Long, zone: java.time.ZoneId = java.time.ZoneId.systemDefault(), nowMs: Long = System.currentTimeMillis()): String {
+    val at = java.time.Instant.ofEpochMilli(epochMs).atZone(zone)
+    val sameYear = at.year == java.time.Instant.ofEpochMilli(nowMs).atZone(zone).year
+    return "${at.dayOfMonth}. ${at.monthValue}." + (if (sameYear) "" else " ${at.year}") +
+        " %02d:%02d".format(at.hour, at.minute)
 }
 
 @Composable
@@ -216,6 +314,8 @@ private fun AccountUsageCard(
     fiveHourFallback: Int?,
     weekFallback: Int?,
     onManageAccounts: (() -> Unit)?,
+    resets: com.clauderemote.model.LimitResets? = null,
+    onUseReset: ((com.clauderemote.model.LimitResets) -> Unit)? = null,
     nowMs: Long = System.currentTimeMillis(),
 ) {
     val c = CRTheme.colors
@@ -301,6 +401,40 @@ private fun AccountUsageCard(
                     UsageBucketBar(bucket)
                 }
             }
+
+            if (resets != null && resets.grants.isNotEmpty()) {
+                LimitResetsRow(resets, onUseReset)
+            }
+        }
+    }
+}
+
+/** "Resety limitů": how many full and Fable resets the login has left, until when, and the way to use one. */
+@Composable
+private fun LimitResetsRow(resets: com.clauderemote.model.LimitResets, onUseReset: ((com.clauderemote.model.LimitResets) -> Unit)?) {
+    val c = CRTheme.colors
+    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Text("Resety limitů", style = CRType.bodyDim, color = c.text)
+            if (onUseReset != null && resets.grants.any { it.usableNow && it.resetsLeft > 0 }) {
+                TextButton(onClick = { onUseReset(resets) }, contentPadding = PaddingValues(horizontal = 8.dp)) {
+                    Text("Použít reset…", style = CRType.pill, color = c.accent)
+                }
+            }
+        }
+        for (full in listOf(true, false)) {
+            val left = if (full) resets.fullLeft else resets.fableLeft
+            val expiry = resets.firstExpiryMs(full)
+            Text(
+                (if (full) "Plný reset: " else "Fable reset: ") + left +
+                    (if (left > 0 && expiry != null) " · do ${resetDate(expiry)}" else ""),
+                style = CRType.bodyDim,
+                color = if (left > 0) c.text else c.textDim,
+            )
         }
     }
 }
