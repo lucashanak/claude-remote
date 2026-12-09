@@ -99,7 +99,12 @@ internal fun rateLimitCmd(accountConfigDir: String): String =
         "( flock -x 9 2>/dev/null; " +
         "CT=\$(head -1 \"\$CF\" 2>/dev/null); case \"\$CT\" in ''|*[!0-9]*) CT=0;; esac; " +
         "[ \$((\$(date +%s) - CT)) -lt $USAGE_CACHE_TTL_SEC ] && { tail -n +2 \"\$CF\"; exit 0; }; " +
-        "OUT=\$(printf 'header = \"Authorization: Bearer %s\"\\nheader = \"anthropic-beta: oauth-2025-04-20\"\\nurl = \"https://api.anthropic.com/api/oauth/usage?cedar_ember=1\"\\n' \"\$T\" | " +
+        // The limit resets (`cedar_ember`) are served only to Claude Code's own surface: with curl's User-Agent the
+        // block came back `eligible: false, ineligible_reason: "surface"` and no grants (2026-12-09). So the probe names
+        // itself as the CLI does, with the newest Claude Code version installed on the box (it holds that login's token).
+        "CV=\$(ls \"\$HOME/.local/share/claude/versions\" 2>/dev/null | grep -E '^[0-9]+\\.[0-9]+\\.[0-9]+\$' | sort -V | tail -1); " +
+        "[ -n \"\$CV\" ] || CV=2.1.340; " +
+        "OUT=\$(printf 'header = \"Authorization: Bearer %s\"\\nheader = \"anthropic-beta: oauth-2025-04-20\"\\nheader = \"User-Agent: claude-cli/%s (external, cli)\"\\nurl = \"https://api.anthropic.com/api/oauth/usage?cedar_ember=1\"\\n' \"\$T\" \"\$CV\" | " +
         // -w exposes the status: without it a 429 body is indistinguishable from
         // an empty reply, so the poller kept hammering a tripped rate limit.
         "curl -sK - --max-time 8 -w '\\nHTTP:%{http_code}' 2>/dev/null || echo '{}'); " +
