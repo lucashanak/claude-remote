@@ -126,6 +126,41 @@ class SessionSwitchOrchestratorTest {
         assertEquals("hanakl@nekrachni.cz", tabs.getTab("tab-1")!!.accountSlug)
     }
 
+    // ── Claude Code 2.1.34x asks "This session belongs to another account" after every switch ──────────────────────
+
+    private fun SessionOrchestrator.recordOwnerChecks(): kotlinx.coroutines.channels.Channel<String> {
+        val calls = kotlinx.coroutines.channels.Channel<String>(kotlinx.coroutines.channels.Channel.UNLIMITED)
+        ownerConfirmExecOverride = { body -> calls.trySend(body); "CR_OWNER CONFIRMED\n__CR_END__0\n" }
+        return calls
+    }
+
+    private suspend fun kotlinx.coroutines.channels.Channel<String>.next(): String? =
+        kotlinx.coroutines.withTimeoutOrNull(5_000) { receive() }
+
+    @Test fun everySwitchThatRanConfirmsTheDialogForItsTarget() = runBlocking {
+        val (o, tabs, _) = setUp(null)
+        val calls = o.recordOwnerChecks()
+        o.applySessionSwitchOk(o.sessionSwitchTabs().single { it.sessionId == "tab-1" }, req("lukas-kontexta-cz"))
+        val body = calls.next()
+        assertTrue(body != null && "'=$TMUX:'" in body && "accounts/\"'lukas-kontexta-cz'\"/.claude.json" in body, "F5f: $body")
+
+        val (j, jt, _) = setUp("hanakl@nekrachni.cz", tmux = "claude-server-jarvis", id = "tab-j")
+        val jc = j.recordOwnerChecks()
+        j.jarvisSwitchExecOverride = { _ -> "CR_REPLY IDLE\nCR_SWITCH RESPAWNED\n\n__CR_END__0\n" }
+        j.switchJarvisAccountNow("tab-j", "default")
+        val jb = jc.next()
+        assertTrue(jb != null && "'=claude-server-jarvis:'" in jb && "\"\$HOME/.claude.json\"" in jb, "Jarvis to default: $jb")
+        // a switch that did not run asks nothing
+        j.jarvisSwitchExecOverride = { _ -> "CR_REPLY DRAFT\n__CR_END__0\n" }
+        j.switchJarvisAccountNow("tab-j", "hanakl@nekrachni.cz")
+        assertNull(kotlinx.coroutines.withTimeoutOrNull(700) { jc.receive() }, "no dialog check after a refused switch")
+        // the user's own switch without a live shell restarts nothing, so it asks nothing either
+        jt.updateTabStatus("tab-j", SessionStatus.ACTIVE)
+        j.switchSessionAccount("tab-j", "lukas-kontexta-cz")
+        assertNull(kotlinx.coroutines.withTimeoutOrNull(1_500) { jc.receive() })
+        assertEquals(1, tabs.tabs.value.count { it.id == "tab-1" })
+    }
+
     // ── B7: the other device aligns before its push — the manifest keeps the new account, `default` too ──────────
 
     private fun pollWith(to: String) =

@@ -4549,17 +4549,17 @@ class SessionOrchestrator(
      * replaced, resuming the same transcript. Used to pick up a Claude Code
      * update without losing the session.
      */
-    suspend fun restartClaude(sessionId: String) {
-        val tab = tabManager.getTab(sessionId) ?: return
+    suspend fun restartClaude(sessionId: String): Boolean {
+        val tab = tabManager.getTab(sessionId) ?: return false
         val uuid = tab.claudeSessionId
         if (uuid.isNullOrBlank()) {
             FileLogger.log(TAG, "restartClaude: no claudeSessionId for $sessionId — cannot resume")
-            return
+            return false
         }
         val sshSession = connectionRegistry.ssh(sessionId)?.getSession()
         if (sshSession == null) {
             FileLogger.log(TAG, "restartClaude: no live connection for $sessionId")
-            return
+            return false
         }
         // A session nobody has spoken to yet has NO transcript, and `--resume` on
         // one exits with "No conversation found with session ID" — which is how
@@ -4580,12 +4580,48 @@ class SessionOrchestrator(
         // doesn't misfire on the transient screen. UUID is unchanged, so the
         // transcript stream keeps tailing the same file across the restart.
         notificationService.promptDetector.suppressFor(sessionId, 5000)
-        try {
+        return try {
             execReadWithWatchdog(sshSession, cmd, totalMs = 15_000)
+            true
         } catch (e: Exception) {
             FileLogger.error(TAG, "restartClaude failed for $sessionId", e)
+            false
         }
     }
+
+    /**
+     * After an account switch the user or Jarvis ordered: Claude Code 2.1.34x stops at "This session belongs to another
+     * account" until the copy to the new login is confirmed ([com.clauderemote.session.service.OwnerDialog]). One run
+     * on the server waits for that dialog (up to ~30 s) and presses Enter once, only on "Copy to <the target login's
+     * e-mail> and continue"; anything else leaves the dialog to the user. Over exec only (a mosh tab too); no route =
+     * nothing sent. The copy is a new conversation id; the manifest follows it.
+     */
+    internal suspend fun confirmOwnerAfterSwitch(serverId: String, sessionId: String, tmux: String, accountSlug: String?) {
+        val body = com.clauderemote.session.service.OwnerDialog.confirmScript(tmux, accountSlug)
+        // A one-off: a SHORT permit (the two LONG ones belong to the notify watcher and streamd for good), one check
+        // per server at a time, so two switches never hold two of the SHORT slots for half a minute. The script ends
+        // by its own deadline (30 s + 10 s for the copy) inside this budget.
+        val out = try {
+            ownerChecks.computeIfAbsent(serverId) { kotlinx.coroutines.sync.Mutex() }.withLock {
+                ownerConfirmExecOverride?.invoke(body) ?: connectionRegistry.execRun(
+                    serverId, com.clauderemote.session.service.StdinScript.EXEC,
+                    stdin = com.clauderemote.session.service.StdinScript.stdin(body), totalMs = OWNER_CHECK_BUDGET_MS, kind = ExecKind.SHORT,
+                )?.stdout
+            }
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            FileLogger.log(TAG, "Account dialog check of $sessionId failed: ${e::class.simpleName}: ${e.message}")
+            null
+        }
+        val r = com.clauderemote.session.service.OwnerDialog.parse(out)
+        FileLogger.log(TAG, "Account dialog after the switch of $sessionId to ${accountSlug ?: "default"}: $r")
+    }
+
+    /** Test seam (desktopTest): runs the account dialog script instead of the server. Null in the app. */
+    internal var ownerConfirmExecOverride: (suspend (body: String) -> String?)? = null
+
+    private val ownerChecks = java.util.concurrent.ConcurrentHashMap<String, kotlinx.coroutines.sync.Mutex>()
 
     /**
      * The folder a restart of [sessionId] cds into: claude's own cwd when the tab's relative folder does not exist on
@@ -4851,7 +4887,7 @@ class SessionOrchestrator(
             // account whose dir was removed, or one provisioned by another device.
             // Idempotent, and skipped entirely for the default account.
             if (target != null) accountService.provisionAccount(tab.server.id, target)
-            restartClaude(sessionId)
+            val restarted = restartClaude(sessionId)
             // Push the manifest so the server-side restore/drift scripts relaunch
             // this session under the NEW account after a reboot or a self-heal.
             if (connectionRegistry.execActive(tab.server.id)) {
@@ -4862,6 +4898,7 @@ class SessionOrchestrator(
             // The chips belong to the login — start (idempotently) the poller for
             // the account we just moved to.
             usageService.startServerRateLimitPolling(tab.server.id, target)
+            if (restarted) confirmOwnerAfterSwitch(tab.server.id, sessionId, tab.tmuxSessionName, target)
         }
     }
 
@@ -4909,6 +4946,8 @@ class SessionOrchestrator(
             persistence.pushSessionsToServer(conn, tab.server.id)
         }
         usageService.startServerRateLimitPolling(tab.server.id, target)
+        // not under the answers' lock the caller holds: the dialog check may wait ~30 s
+        launchGuarded("Account dialog after Jarvis' switch") { confirmOwnerAfterSwitch(tab.server.id, sessionId, tab.tmuxSessionName, target) }
         return run
     }
 
@@ -5100,6 +5139,9 @@ class SessionOrchestrator(
             whenExecUp(tab.serverId, "sessions.json push after the session switch ${req.id}") { persistence.pushSessionsToServer(tab.serverId) }
         }
         usageService.startServerRateLimitPolling(tab.serverId, target)
+        launchGuarded("Account dialog after the session switch ${req.id}") {
+            confirmOwnerAfterSwitch(tab.serverId, tab.sessionId, tab.tmux, target)
+        }
     }
 
     /**
@@ -5334,6 +5376,8 @@ class SessionOrchestrator(
     }
 
     companion object {
+        /** [confirmOwnerAfterSwitch]: the script's 30 s wait + 10 s for the copy + the permit, the open and stalled tmux calls. */
+        internal const val OWNER_CHECK_BUDGET_MS = 60_000L
         private const val TAG = "SessionOrchestrator"
         /** How long [SessionOrchestrator.pruneStaleTabs] keeps a missing tab that drift should start again (a full relaunch takes ~2 min). */
         const val SELF_HEAL_GRACE_MS = 10 * 60_000L

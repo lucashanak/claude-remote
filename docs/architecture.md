@@ -668,6 +668,33 @@ Jarvis moving himself) generalised to any session (`session/service/SessionSwitc
   (`SessionPersistenceService.addBeforePush`: F5d's `jarvis-account` and F5f's
   `session-switch`), never one slot.
 
+### The account dialog after a switch (Claude Code 2.1.34x)
+
+Claude Code 2.1.34x stops a resumed conversation that another login started at "This session belongs to another
+account" (Exit Claude Code / Change login / ❯ Copy to <login> and continue). Every switch resumes under the new login,
+so every switch — the user's own (`switchSessionAccount`), Jarvis' own pane (`switchJarvisAccountNow`) and F5f
+(`applySessionSwitchOk`) — ended at that dialog until someone pressed Enter on a terminal (2026-12-09). The copy is a
+new conversation (`forkedFrom` the old id, a `session-owner` record of the new login); the manifest follows its id.
+
+After a switch that ran, `confirmOwnerAfterSwitch` sends one `OwnerDialog.confirmScript` over exec (StdinScript, a
+SHORT permit — the two LONG ones belong to the notify watcher and streamd for good —, one check per server at a time,
+a 60 s budget; like the switch calls it may hold a packed tab transport's reserve slot while the exec transport is
+down). The pane is the one the restart typed into (`display-message -t '=name:'`). The script looks every 0.5 s until
+its own deadline (bash `$SECONDS`: 30 s, then ≤ 10 s for the dialog to go after Enter); NONE once Claude's input box
+stood 4 s with no dialog, never before 12 s. One look reads the whole capture, trims the rows and joins them with one
+blank (Claude wraps long lines itself on a narrow pane), and presses Enter once, only when:
+- the title, "Logged in as <e-mail>" and "Copy to <e-mail>" appear in that order;
+- there is exactly one focus row (`❯` + an ASCII blank), and its text, joined with the rows it wrapped onto, starts
+  "Copy to <e-mail> " and ends "and continue";
+- no input-box row (`❯` + NBSP at column 0) is on the screen (a dialog quoted in the conversation is no dialog).
+
+The e-mail is the target login's own (the first `emailAddress` inside `oauthAccount` of the account's `.claude.json`,
+`~/.claude.json` for the default login), compared as a fixed string followed by a blank. No e-mail, another login,
+the focus moved, another dialog, or a Claude Code that drops the "Logged in as" row = nothing sent (MISMATCH); the
+dialog stays for the user. The result (`CONFIRMED`, `SENT`, `MISMATCH`, `NONE`, `TIMEOUT`, `NOEMAIL`, `NOPANE`,
+`FAILED`, `UNKNOWN`) is logged as "Account dialog after the switch of …". A switch that did not restart claude asks
+nothing.
+
 ## Priority sessions (★ „Prioritní“)
 
 The user marks the sessions they work on first; the mark only orders and highlights rows. Notifications, the watch,
