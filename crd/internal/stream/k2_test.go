@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -460,5 +461,72 @@ func TestOffRacingARenameReturnsAfterIt(t *testing.T) {
 	}
 	if ms, _ := filepath.Glob(p.Events + ".rot.crd.*"); len(ms) != 0 {
 		t.Fatalf("temp left: %v", ms)
+	}
+}
+
+// A rotation that copies the kept tail while a writer's line is only partly in the file (Linux extends the size page
+// by page within one write; the GHA ubuntu-26.04 image of 2026-12-07 hit it in TestRotationUnderAppendersLosesNoLine,
+// 3 runs of 3) must not put that partial line into the new file: the writer finishes it in the old inode, and the
+// next writer appends to the new file right after the partial bytes — one garbled line, one line missing. The kept
+// tail ends at its last complete line; the partial line is read whole from the old inode.
+func TestRotationNeverCopiesAPartialLastLine(t *testing.T) {
+	root := testenv.NewRoot(t)
+	env := evEnv(t, root)
+	if err := os.WriteFile(env.Paths.Events, []byte(strings.Repeat("pre\n", 1500)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	s, _ := newEv(env)
+	e := s.(*evProvider)
+	fl := followerOf(e, "events")
+	var got []string
+	fl.emit = func(_ string, line []byte) { got = append(got, string(line)) }
+	e.round(false)
+	// a writer that opened the file before the rotation and has written only part of its line
+	w, err := os.OpenFile(env.Paths.Events, os.O_WRONLY|os.O_APPEND, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer w.Close()
+	if _, err := w.WriteString("L1 abc"); err != nil {
+		t.Fatal(err)
+	}
+	_ = testenv.SafeRemoveAll(env.Paths.Rotated)
+	before := fl.ino
+	e.rotate(fl)
+	if fl.ino == before {
+		t.Fatal("no rotation")
+	}
+	kept, err := os.ReadFile(env.Paths.Events)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(kept) > 0 && kept[len(kept)-1] != '\n' {
+		t.Fatalf("the kept tail ends with a partial line: %q", kept[max(len(kept)-20, 0):])
+	}
+	// the first writer ends its line (in the old inode), a new writer appends to the new file
+	if _, err := w.WriteString("def\n"); err != nil {
+		t.Fatal(err)
+	}
+	n, err := os.OpenFile(env.Paths.Events, os.O_WRONLY|os.O_APPEND, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := n.WriteString("L2 x\n"); err != nil {
+		t.Fatal(err)
+	}
+	n.Close()
+	for i := 0; i < 5; i++ {
+		e.round(false)
+		time.Sleep(10 * time.Millisecond)
+	}
+	var mine []string
+	for _, l := range got {
+		if l != "pre" {
+			mine = append(mine, l)
+		}
+	}
+	slices.Sort(mine)
+	if want := []string{"L1 abcdef", "L2 x"}; !slices.Equal(mine, want) {
+		t.Fatalf("emitted %q, want %q", mine, want)
 	}
 }

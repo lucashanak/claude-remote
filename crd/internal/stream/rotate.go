@@ -150,6 +150,23 @@ func keptStart(f io.ReaderAt, size int64, n int, keepMax int64) (int64, error) {
 	return first, nil
 }
 
+// completeEnd is the offset just after the last newline of f in [start, size), or start when there is none.
+func completeEnd(f io.ReaderAt, start, size int64) (int64, error) {
+	buf := make([]byte, countBlock)
+	for pos := size; pos > start; {
+		k := min(int64(countBlock), pos-start)
+		pos -= k
+		b := buf[:k]
+		if err := readFull(f, b, pos); err != nil {
+			return 0, err
+		}
+		if i := bytes.LastIndexByte(b, '\n'); i >= 0 {
+			return pos + int64(i) + 1, nil
+		}
+	}
+	return start, nil
+}
+
 // windowBuilder sees the kept tail as it is copied and keeps what lastLines(kept, n) gives: the last n complete
 // lines (lineOf: an oversize line is its stand-in, so memory is the window, never the tail) and the offset after
 // the last newline.
@@ -275,6 +292,14 @@ func (e *evProvider) rotate(fl *follower) {
 		return
 	}
 	size := sst.Size()
+	// The kept tail ends at its last complete line: a writer may have only part of its line in the file yet (Linux
+	// extends the size page by page within one write). That part, copied, would stay without its end in the new file
+	// (the writer ends it in the old inode) and the next writer's line would be glued onto it. The whole line is read
+	// from the old descriptor (lastBatch, readOlds). Unlike Stage A's `tail -n`, a last line that never gets its
+	// newline is not kept (the follower never emitted it either).
+	if size, err = completeEnd(src, 0, size); err != nil {
+		return
+	}
 	start, err := keptStart(src, size, MarkerKeepLines, rotKeepMax)
 	if err != nil {
 		return
