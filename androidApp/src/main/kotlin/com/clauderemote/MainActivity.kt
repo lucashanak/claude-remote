@@ -310,6 +310,12 @@ class MainActivity : FragmentActivity() {
         // Mirror FileLogger to the server (per-install file) — makes phone
         // logs readable from the dev box without adb.
         sessionOrchestrator.startLogShipping(appSettings.installId)
+        // B2a E4: the CRP layer gets the install, its durable att store and a clock that runs on in deep sleep
+        sessionOrchestrator.attachCrp(
+            appSettings,
+            { android.os.SystemClock.elapsedRealtime() },
+            try { packageManager.getPackageInfo(packageName, 0).versionName ?: "" } catch (_: Exception) { "" },
+        )
         // F5d: carry out a Jarvis account switch jarvis-d asks for (only while this device holds his tab)
         sessionOrchestrator.startJarvisSwitchWatch()
         sessionOrchestrator.startSessionSwitchWatch()

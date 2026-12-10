@@ -77,24 +77,19 @@ internal class GitStatusService(
             val viaExec = registry.execActive(serverId)
             // Legacy (no exec routing): the tab's OWN live connection probes, as before.
             val ownSession = if (viaExec) null else registry.ssh(sessionId)?.getSession() ?: return
-            val escapedFolder = folder.replace("'", "'\\''")
-            val cmd = """
-                F='$escapedFolder'
-                E="${'$'}{F/#~/${'$'}HOME}"
-                case "${'$'}E" in /*) ;; *) E="${'$'}HOME/${'$'}E";; esac
-                cd "${'$'}E" 2>/dev/null || exit 0
-                git rev-parse --abbrev-ref HEAD 2>/dev/null
-                git status --porcelain 2>/dev/null | head -1
-                git rev-list --left-right --count @{u}...HEAD 2>/dev/null
-            """.trimIndent()
+            val cmd = gitStatusCmd(folder)
             // Exec transport (a parked tab has no shell of its own), else a live tab session. Legacy: the tab's own
             // session, one channel counted against its transport where the shells are packed (no room = skip the round).
             val output = if (ownSession != null) {
                 registry.withTabChannel(serverId, ownSession, "git") { execReadWithWatchdog(it, cmd, totalMs = 20_000) }?.value ?: return
             } else {
-                registry.execRead(serverId, cmd, totalMs = 20_000, periodic = true) ?: return
+                registry.execRead(serverId, cmd, totalMs = 20_000, periodic = true, tag = com.clauderemote.session.service.crp.layer.TaggedExec.GIT_STATUS) ?: return
             }
             parseGitStatus(sessionId, output)
+        } catch (e: ExecUnavailable) {
+            // B2a E5 (KC-15): a skipped tick (no permit, CRP busy, no exit status) keeps the chip as it was
+            if (e.reason == ExecUnavailableReason.GATE_TIMEOUT) return
+            _gitStatuses.update { it - sessionId }
         } catch (_: Exception) {
             _gitStatuses.update { it - sessionId }
         }
@@ -150,4 +145,24 @@ internal class GitStatusService(
 
     /** Drop a disconnected session's git-status entry. */
     fun clearSession(sessionId: String) { _gitStatuses.update { it - sessionId } }
+
+    internal companion object {
+        /**
+         * The `git.status` builder (B2a C5, RT-03: callable, so `DenyScanTest` scans what really goes out). The folder may
+         * be the literal "~" or a relative path: `${F/#~/$HOME}` plus a relative-path anchor under $HOME — JSch's
+         * non-login exec shell does not expand `~` on its own.
+         */
+        fun gitStatusCmd(folder: String): String {
+            val escapedFolder = folder.replace("'", "'\\''")
+            return """
+                F='$escapedFolder'
+                E="${'$'}{F/#~/${'$'}HOME}"
+                case "${'$'}E" in /*) ;; *) E="${'$'}HOME/${'$'}E";; esac
+                cd "${'$'}E" 2>/dev/null || exit 0
+                git rev-parse --abbrev-ref HEAD 2>/dev/null
+                git status --porcelain 2>/dev/null | head -1
+                git rev-list --left-right --count @{u}...HEAD 2>/dev/null
+            """.trimIndent()
+        }
+    }
 }

@@ -615,6 +615,59 @@ class LiveFileCanaryTest {
         assertTrue(failure { File(live, ".claude-remote/jarvis/d-state.json").writeText("[\"$token\"]") }.message!!.contains("test token found in LIVE file"))
     }
 
+    /** An installed crd daemon (B2a E7): what its run writes passes, anything else below `crd/` still alarms. */
+    private fun installedCrd(): File {
+        val crd = File(live, ".claude-remote/crd")
+        File(crd, "bin").mkdirs()
+        File(crd, "bin/crd-0.1.0").writeText("ELF-v1")
+        Files.createSymbolicLink(File(crd, "bin/crd").toPath(), File("crd-0.1.0").toPath())
+        File(crd, "run").mkdirs(); File(crd, "run/crd.sock").writeText("")
+        File(crd, "state").mkdirs(); File(crd, "state/children").writeText("1 2\n")
+        File(crd, "crd.log").writeText("t=1 crd stats conns=0\n".repeat(50))
+        File(crd, "install.last").writeText("CRD_AT=1\nCRD_INSTALLED\n")
+        File(crd, "crd.env").writeText("CRD_X=1\n")
+        return crd
+    }
+
+    @Test fun anInstalledCrdDaemonMayLogCutItsLogAndRewriteItsRunState() {
+        val crd = installedCrd()
+        guard { // the daemon appends `crd stats` every 60 s and rewrites its state and socket
+            File(crd, "crd.log").appendText("t=2 crd stats conns=1\n")
+            File(crd, "state/children").writeText("3 4\n")
+            File(crd, "state/crd.lock").writeText("")
+            File(crd, "run/crd.sock").delete(); File(crd, "run/crd.sock").writeText("")
+        }
+        guard { // the cut at 20 MB: the kept tail goes to crd.log.cut, which is renamed over crd.log (a new, shorter inode)
+            val cut = File(crd, "crd.log.cut").apply { writeText("t=2 crd stats conns=1\n") }
+            Files.move(cut.toPath(), File(crd, "crd.log").toPath(), java.nio.file.StandardCopyOption.ATOMIC_MOVE)
+        }
+        guard { // an install run rewrites install.last through a temp file and a rename
+            val tmp = File(crd, ".install.last.77").apply { writeText("CRD_AT=2\n") }
+            Files.move(tmp.toPath(), File(crd, "install.last").toPath(), java.nio.file.StandardCopyOption.ATOMIC_MOVE)
+        }
+    }
+
+    @Test fun anInstalledCrdDaemonsLogTruncatedInPlaceOrItsBinariesChangedStillFail() {
+        val crd = installedCrd()
+        val log = File(crd, "crd.log")
+        // the same inode shorter: not crd's cut (that renames), so a test truncated the live log
+        assertTrue(failure { java.io.RandomAccessFile(log, "rw").use { it.setLength(10) } }.message!!.contains("truncated or rewritten"))
+        log.writeText("t=1 crd stats conns=0\n".repeat(50))
+        assertTrue(failure { log.delete() }.message!!.contains("crd/crd.log"))
+        log.writeText("t=1 crd stats conns=0\n".repeat(50))
+        assertTrue(failure { File(crd, "bin/crd-0.1.0").writeText("ELF-v2") }.message!!.contains("bin/crd-0.1.0"))
+        assertTrue(failure { File(crd, "bin/crd").delete(); Files.createSymbolicLink(File(crd, "bin/crd").toPath(), File("crd-0.2.0").toPath()) }
+            .message!!.contains("symlink target"))
+        assertTrue(failure { File(crd, "crd.env").writeText("CRD_X=2\n") }.message!!.contains("crd.env"))
+        assertTrue(failure { File(crd, "bin/crd-0.2.0").writeText("ELF") }.message!!.contains("created"))
+        assertTrue(failure { File(live, ".claude-remote/crd.off").writeText("") }.message!!.contains("crd.off"))
+        assertTrue(failure { safeDeleteTree(File(crd, "state")) }.message!!.contains("crd/state"))
+        // the token is still found in the daemon's log and in the names below run/ and state/
+        assertTrue(failure { log.appendText("x $token\n") }.message!!.contains("test token found in LIVE file"))
+        File(crd, "state").mkdirs(); File(crd, "state/children").writeText("1 2\n")
+        assertTrue(failure { File(crd, "run/$token").writeText("") }.message!!.contains("NAME"))
+    }
+
     @Test fun aTokenInASmallLiveWrittenFileIsStillFound() {
         File(live, ".claude-remote/sessions.json").writeText("[]")
         val e = failure { File(live, ".claude-remote/sessions.json").writeText("[\"$token\"]") }

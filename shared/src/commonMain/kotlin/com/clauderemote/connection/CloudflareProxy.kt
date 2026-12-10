@@ -196,11 +196,30 @@ class CloudflareProxy(
     fun armKeepAlive(session: com.jcraft.jsch.Session) {
         keepAlive?.arm(session)
         ChannelOpen.markCloudflare(session)
+        // B2a E1d: queuedBytes(session). Weakly both ways (dodatek B2a-2 P1, RK-1): the proxy holds the session through its
+        // keepalive, so a strong value would keep its own key — every Cloudflare transport ever made — alive for good
+        armed = java.lang.ref.WeakReference(session)
+        synchronized(bySession) { bySession[session] = java.lang.ref.WeakReference(this) }
+    }
+
+    /** The session [armKeepAlive] registered this proxy under (weakly), so [close] can take the entry out. */
+    @Volatile private var armed: java.lang.ref.WeakReference<com.jcraft.jsch.Session>? = null
+
+    /**
+     * Bytes OkHttp still holds for the WebSocket of this tunnel (not yet handed to its socket); null once the proxy is
+     * closed or before the WebSocket is up. Read-only (B2a E1d): never a wait in [WebSocketOutputStream] (KHC-04 — the
+     * one keepalive thread of every tunnel writes through it under the session lock).
+     */
+    fun queuedBytes(): Long? {
+        if (closed) return null
+        testTunnel?.let { return it.queued() }
+        return webSocket?.queueSize()
     }
 
     override fun close() {
         if (closed) return
         closed = true
+        armed?.get()?.let { s -> synchronized(bySession) { if (bySession[s]?.get() === this) bySession.remove(s) } }
         FileLogger.log(TAG, "Closing Cloudflare proxy")
         keepAlive?.stop()
         try { testTunnel?.close() } catch (_: Exception) {}
@@ -252,6 +271,9 @@ class CloudflareProxy(
     internal interface TestTunnel {
         fun send(bytes: ByteArray): Boolean
         fun close()
+
+        /** Bytes still queued on the test tunnel's sending side ([queuedBytes]); 0 = no queue of its own. */
+        fun queued(): Long = 0
     }
 
     companion object {
@@ -262,6 +284,22 @@ class CloudflareProxy(
          * the bytes for JSch and a callback for its end, returns how to send and close. Null in production.
          */
         @Volatile internal var tunnelForTest: ((onBytes: (ByteArray) -> Unit, onEnd: () -> Unit) -> TestTunnel)? = null
+
+        /**
+         * B2a E1d: the proxy of each Cloudflare transport by its session (filled by [armKeepAlive], emptied by [close]). Weak
+         * keys AND weak values (P1): the value reaches its key (proxy → keepalive → session), a strong one never let go.
+         */
+        private val bySession = java.util.WeakHashMap<com.jcraft.jsch.Session, java.lang.ref.WeakReference<CloudflareProxy>>()
+
+        /** Entries of the session map now (tests: a closed or dropped proxy leaves none). */
+        internal fun registeredSessions(): Int = synchronized(bySession) { bySession.size }
+
+        /**
+         * B2a E1d: bytes the Cloudflare WebSocket of [session]'s transport still queues; null = not a Cloudflare transport
+         * (or not armed, or closed). The CRP liveness counts no silence while this is above 64 KiB.
+         */
+        fun queuedBytes(session: com.jcraft.jsch.Session): Long? =
+            synchronized(bySession) { bySession[session]?.get() }?.queuedBytes()
     }
 }
 

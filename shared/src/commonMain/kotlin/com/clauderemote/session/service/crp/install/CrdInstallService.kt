@@ -60,7 +60,7 @@ internal class CrdInstallService(
          * In which opening of Settings the [report] was read ([settingsOpened] numbers them): the number in force when
          * the last run that printed one STARTED — an action, a status of the user's or the one of opening Settings. A
          * run started before an opening and finished after it counts for the earlier one: what it read may be older
-         * than the opening. "Používat crd" can be switched on only by a report of the current opening or a later one
+         * than the opening. "Use crd" can be switched on only by a report of the current opening or a later one
          * (RA-8, [CrdUi]). A count, never a clock: the device's clock may be set back between two openings (VA-6).
          */
         val checkedInOpening: Long? = null,

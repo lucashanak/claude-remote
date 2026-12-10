@@ -27,8 +27,9 @@ internal class CrpNotSent(message: String) : java.io.IOException(message)
  * front of it — a 256 KiB stdin needs ~37 s at that rate, longer than the dead limit of `2 × 15 + 5 s` counted from the
  * last frame received. The connection therefore counts no silence while its PING still waits here: the dead limit runs
  * from the moment the PING really went to the pipe (`onStart` of [write], [CrpConnection]), and a frame in front that
- * stops moving is caught by the stall limit instead. Both rest on [CrpPipe.write] returning only once at most about one
- * piece is left below it (dodatek 6 P19, ZA-1): a transport that queues more makes a PING "go out" before it can arrive.
+ * stops moving is caught by the stall limit instead. Both rest on [CrpPipe.awaitRoom]/[CrpPipe.write] keeping at most
+ * 128 KiB of our own data below the pipe (ZA-1, dodatek B2a-1 E1a): a transport that queues more makes a PING "go out"
+ * before it can arrive.
  *
  * [onFailure] is told about every write the pipe refused (RK-07, VA-4: any failed write ends the attempt as `eof`).
  */
@@ -52,6 +53,9 @@ internal class CrpWriter(
 
     private fun progressed() = synchronized(this) { progressAt = clock() }
 
+    /** Q2: the time the write in progress sat in the transport with the window open ([CrpPipe.stuckInTransportMs]). */
+    fun stuckInTransportMs(): Long? = pipe.stuckInTransportMs()
+
     /** How long the write side has been busy without a piece going out; 0 when nothing is being written. */
     fun stalledMs(now: Long): Long = synchronized(this) { if (busy > 0) now - progressAt else 0 }
 
@@ -64,6 +68,15 @@ internal class CrpWriter(
         enter()
         try {
             lock.withLock {
+                // E1a/KHC-06: the frame starts only with room below the pipe (a PING then really goes out at onStart)
+                try {
+                    pipe.awaitRoom()
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    onFailure()
+                    throw e
+                }
                 onStart()
                 withContext(io + NonCancellable) {
                     var off = 0

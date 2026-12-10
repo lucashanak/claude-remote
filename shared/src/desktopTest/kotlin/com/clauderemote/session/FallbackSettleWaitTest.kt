@@ -17,7 +17,9 @@ import com.jcraft.jsch.FakeSession
 import com.jcraft.jsch.Session
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import kotlin.test.AfterTest
@@ -45,10 +47,13 @@ class FallbackSettleWaitTest {
     @BeforeTest fun setUp() {
         CommFlags.resetForTest()
         ChannelOpen.resetForTest()
+        com.clauderemote.session.service.crp.layer.CrpProcessState.resetForTest()
         storage.addServer(server)
     }
 
     @AfterTest fun tearDown() {
+        crpScope.cancel()
+        com.clauderemote.session.service.crp.layer.CrpProcessState.resetForTest()
         orchestrator?.shutdownForTest()
         CommFlags.resetForTest()
         ChannelOpen.resetForTest()
@@ -80,12 +85,12 @@ class FallbackSettleWaitTest {
     }
 
     /** [exec] = false: the kill switch; true: exec routing on but no exec transport (NOT_UP), the gate path's fallback. */
-    private fun setup(exec: Boolean = false): SessionOrchestrator {
+    private fun setup(exec: Boolean = false, answer: () -> ChannelExec = { Answers() }): SessionOrchestrator {
         CommFlags.set(CommFlags.Raw(exec = exec))
         val o = SessionOrchestrator(storage, tabs, null).also { orchestrator = it }
         if (exec) assertTrue(o.connectionRegistry.execActive(server.id), "fixture: exec routing is on (the gate path)")
         val pool = o.connectionRegistry.transportPool(server.id)
-        fake = FakeSession { _ -> Answers() }
+        fake = FakeSession { _ -> answer() }
         BudgetFixture.injectTransport(pool, fake, 8)
         tabs.addTab(ClaudeSession(id = "t1", server = server, folder = "/work", mode = ClaudeMode.NORMAL, model = ClaudeModel.DEFAULT,
             tmuxSessionName = "claude-server-a", connectionType = ConnectionType.SSH))
@@ -222,15 +227,17 @@ class FallbackSettleWaitTest {
      */
     @Test fun thePeriodicCallersSayThatTheyArePeriodic() {
         fun src(name: String) = java.io.File("src/commonMain/kotlin/com/clauderemote/session/service/$name").readText()
-        assertTrue("execRead(serverId, \"echo pong\", totalMs = 10_000, periodic = true)" in src("ServerHealthService.kt"), "the health ping")
-        assertTrue("execRead(serverId, cmd, totalMs = 20_000, periodic = true)" in src("GitStatusService.kt"), "the git status probe")
+        // B2a C5: health and git status carry their CRP tag now; still periodic
+        assertTrue(Regex("""execRead\(\s*serverId, com\.clauderemote\.session\.service\.crp\.layer\.TaggedExec\.HEALTH_CMD, totalMs = 10_000, periodic = true,""")
+            .containsMatchIn(src("ServerHealthService.kt")), "the health ping")
+        assertTrue("execRead(serverId, cmd, totalMs = 20_000, periodic = true, tag = " in src("GitStatusService.kt"), "the git status probe")
         val usage = src("UsageService.kt")
         assertTrue(Regex("""totalMs = 60_000,\s*kind = ExecKind.SHORT,\s*periodic = true,""").containsMatchIn(usage), "the ccusage poll")
         assertTrue("execRead(serverId, cmd, totalMs = 10_000, periodic = true)" in usage, "the rate-limit poll")
         assertTrue("execRead(serverId, rateLimitCmd(serverConfigDir(accountSlug)), totalMs = 10_000)\n" in usage,
             "the usage page's one-shot refresh (a user waits for it) keeps the default")
         // dávka F, N3-2: the reconciler's runs pass on whether they are the loop's (periodic) or a one-off
-        assertTrue("run = { serverId, cmd, totalMs, periodic -> registry.execRead(serverId, cmd, totalMs, periodic = periodic) }" in
+        assertTrue("registry.execRead(serverId, cmd, totalMs, periodic = periodic, tag = com.clauderemote.session.service.crp.layer.TaggedExec.RECONCILE)" in
             src("SessionPersistenceService.kt"), "the reconcile rounds")
     }
     // ---- kolo 4 ---------------------------------------------------------------------------------------------------------
@@ -494,5 +501,226 @@ class FallbackSettleWaitTest {
         ch.serverClose()
         assertEquals("A", withTimeout(3_000) { read.await() }?.trim(), "and runs there")
         pool.releaseChannel(b)
+    }
+
+    // ---- dodatek B2a-3 (Q3, Q5/VT-2): a tagged call's tab fallback after CRP -------------------------------------------
+
+    private val crpScope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + Dispatchers.IO)
+
+    /** A CRP layer over a fake daemon on [o]'s registry, brought up (real time); the daemon's connection is returned. */
+    private suspend fun crpUp(o: SessionOrchestrator): com.clauderemote.session.service.crp.FakeCrd.Conn {
+        val fakeCrd = com.clauderemote.session.service.crp.FakeCrd()
+        val up = object : com.clauderemote.session.service.ExecTransportManager {
+            override fun ensure(serverId: String) {}
+            override fun session(serverId: String): Session? = null
+            override suspend fun await(serverId: String, ms: Long): Session? = null
+            override fun state(serverId: String) = kotlinx.coroutines.flow.MutableStateFlow<com.clauderemote.session.service.LinkState>(
+                com.clauderemote.session.service.LinkState.Up("test"))
+            override fun close(serverId: String) {}
+            override fun onNetworkLost() {}
+            override fun onNetworkAvailable() {}
+            override fun generation(serverId: String): Long = 1
+            override fun setKeepAlive(ms: Int) {}
+        }
+        val layer = com.clauderemote.session.service.crp.layer.CrpLayer(
+            parent = crpScope, manager = up, lease = { error("no lease in this test") }, crdOn = { true }, crdFlow = { null },
+            log = {}, windowReadable = { true }, transportOf = { _, _ -> fakeCrd }, queuedBytes = { null },
+        )
+        layer.attach(com.clauderemote.session.service.crp.layer.CrpAttach(
+            com.clauderemote.session.service.crp.FakeAttemptStore(), "desktop-d14d0402", { System.nanoTime() / 1_000_000 }, "1.0.600"))
+        o.connectionRegistry.crp = layer
+        layer.route(server.id, com.clauderemote.session.service.crp.layer.TaggedExec.HEALTH, "x", null, 1_000, false) // starts it
+        val c = fakeCrd.next(5_000)
+        c.expect(com.clauderemote.session.service.crp.codec.CrpType.HELLO, 5_000)
+        val w = com.clauderemote.session.service.crp.CrpGolden.frames(com.clauderemote.session.service.crp.CrpGolden.byNumber("02"))
+            .first { it.typeName == "WELCOME" }.header.toMutableMap()
+        w["maxFrame"] = kotlinx.serialization.json.JsonPrimitive(1 shl 20)
+        w["feats"] = kotlinx.serialization.json.JsonArray(listOf(kotlinx.serialization.json.JsonPrimitive("rpc.exec")))
+        c.raw(com.clauderemote.session.service.crp.codec.Crp.MAGIC + com.clauderemote.session.service.crp.codec.CrpCodec.encode(
+            com.clauderemote.session.service.crp.codec.CrpType.WELCOME, kotlinx.serialization.json.JsonObject(w)))
+        withTimeout(5_000) { while (layer.connection(server.id)?.state?.value !is com.clauderemote.session.service.crp.conn.CrpState.Up) delay(10) }
+        return c
+    }
+
+    /** The daemon answers the next RPC after [afterMs] of real time: [out] (rc 0), or the error [code]. */
+    private fun answerLater(c: com.clauderemote.session.service.crp.FakeCrd.Conn, afterMs: Long, out: String? = null, code: String? = null) =
+        crpScope.launch {
+            val rpc = c.expect(com.clauderemote.session.service.crp.codec.CrpType.RPC, 10_000)
+            delay(afterMs)
+            c.frame(com.clauderemote.session.service.crp.codec.CrpType.RPCRES, kotlinx.serialization.json.buildJsonObject {
+                put("id", kotlinx.serialization.json.JsonPrimitive(rpc.int("id")!!))
+                put("ok", kotlinx.serialization.json.JsonPrimitive(code == null))
+                put("part", kotlinx.serialization.json.JsonPrimitive(0)); put("last", kotlinx.serialization.json.JsonPrimitive(true))
+                if (code == null) put("rc", kotlinx.serialization.json.JsonPrimitive(0)) else put("code", kotlinx.serialization.json.JsonPrimitive(code))
+            }, out?.toByteArray())
+        }
+
+    /**
+     * Dodatek B2a-3 Q3 (VA-3): a tagged one-off spends 1 s on CRP (the daemon says "NO", or `E_BUSY`), Stage A is not up,
+     * the tab fallback finds only a slot that never settles: it waits what is left of the CALLER's budget minus the LAN
+     * floor — 2.5 s in all, not a fresh 2.5 s behind CRP's second (3.2 s).
+     */
+    @Test fun aTaggedCallsTabFallbackAfterCrpGetsWhatIsLeftOfItsBudget() = runBlocking {
+        ChannelOpen.tuning = ChannelOpen.Tuning(closeWaitMs = 60_000)
+        val o = setup(exec = true)
+        settlingSlot(o)
+        val c = crpUp(o)
+        withTimeout(20_000) {
+            answerLater(c, 1_000, out = "NO\n")
+            var t0 = System.nanoTime()
+            assertNull(o.connectionRegistry.execRead(server.id, "has", totalMs = 2_500,
+                tag = com.clauderemote.session.service.crp.layer.TaggedExec.HAS_SESSION,
+                crpNegative = com.clauderemote.session.service.crp.layer.TaggedExec.NEGATIVE_NO), "no room on the tab")
+            val read = ms(t0)
+            answerLater(c, 1_000, code = "E_BUSY")
+            t0 = System.nanoTime()
+            assertNull(o.connectionRegistry.execRun(server.id, "tmux copy-mode", totalMs = 2_500,
+                tag = com.clauderemote.session.service.crp.layer.TaggedExec.SCROLL), "no room on the tab")
+            val run = ms(t0)
+            assertTrue(read in 1_900..2_750, "execRead: the caller's 2.5 s in all, not 1 s + a new 2.5 s: $read ms")
+            assertTrue(run in 1_900..2_750, "execRun: the caller's 2.5 s in all, not 1 s + a new 2.5 s: $run ms")
+        }
+    }
+
+    /**
+     * Q5 (VT-2, V02): the tab fallback is Stage A by another route — CRP says "NO", the exec transport is not up, the tab
+     * answers a clear "YES": the caller gets YES and the tag rides Stage A on this server from now on (parity).
+     */
+    @Test fun aClearYesOfTheTabFallbackContradictsTheDaemon() = runBlocking {
+        val o = setup(exec = true) { AnswersWith("YES") }
+        val c = crpUp(o)
+        withTimeout(20_000) {
+            answerLater(c, 0, out = "NO\n")
+            val out = o.connectionRegistry.execRead(server.id, "has", totalMs = 3_000,
+                tag = com.clauderemote.session.service.crp.layer.TaggedExec.HAS_SESSION,
+                crpNegative = com.clauderemote.session.service.crp.layer.TaggedExec.NEGATIVE_NO)
+            assertEquals("YES", out?.trim(), "the tab's answer")
+            assertTrue(com.clauderemote.session.service.crp.layer.CrpProcessState.isParityOff(server.id,
+                com.clauderemote.session.service.crp.layer.TaggedExec.HAS_SESSION), "the tag is off on this server")
+        }
+    }
+
+    // ---- dodatek B2a-5 S1 (V2A-1): a tagged call loses only CRP's time, never Stage A's wait for its transport --------
+
+    /**
+     * A tab's exec that answers [label] after [afterMs] of real time — unless it was disconnected first (the caller's
+     * watchdog: its budget ran out), then its output ends empty, as JSch's stream does once the channel closed.
+     */
+    private class AnswersAfter(private val label: String, private val afterMs: Long) : ChannelExec() {
+        private val gone = java.util.concurrent.CountDownLatch(1)
+        @Volatile private var cut = false
+        override fun connect(connectTimeout: Int) {}
+        override fun setCommand(command: String) {}
+        override fun setInputStream(`in`: java.io.InputStream?) {}
+        override fun getInputStream(): java.io.InputStream = object : java.io.InputStream() {
+            private var data: java.io.InputStream? = null
+            private fun data(): java.io.InputStream = data ?: run {
+                cut = gone.await(afterMs, java.util.concurrent.TimeUnit.MILLISECONDS)
+                (if (cut) java.io.ByteArrayInputStream(ByteArray(0)) else "$label\n".byteInputStream()).also { data = it }
+            }
+            override fun read(): Int = data().read()
+            override fun read(b: ByteArray, off: Int, len: Int): Int = data().read(b, off, len)
+        }
+        override fun getExitStatus(): Int = if (cut) -1 else 0
+        override fun isConnected(): Boolean = false
+        override fun disconnect() { gone.countDown() }
+    }
+
+    /** The budgets Stage A was given, in call order. */
+    private val stageAGot = java.util.Collections.synchronizedList(ArrayList<Long>())
+
+    /** Stage A while the exec transport connects: `upWaitMs` (2 s) of waiting, then NOT_UP (`RemoteExec.kt`). */
+    private fun stageAConnecting(o: SessionOrchestrator, waitMs: Long = 2_000) {
+        o.connectionRegistry.remoteExec = object : com.clauderemote.session.service.RemoteExec {
+            override suspend fun run(
+                serverId: String, cmd: String, stdin: ByteArray?, totalMs: Long, kind: ExecKind, paceStdin: com.clauderemote.session.service.Pace,
+            ): com.clauderemote.session.service.ExecResult {
+                stageAGot += totalMs
+                delay(minOf(waitMs, totalMs))
+                throw ExecUnavailable(ExecUnavailableReason.NOT_UP, "exec transport connecting")
+            }
+        }
+    }
+
+    /** A CRP layer that is there and attached, with crd off for the server (today's state of every server). */
+    private fun crdOffLayer(o: SessionOrchestrator) {
+        val up = object : com.clauderemote.session.service.ExecTransportManager {
+            override fun ensure(serverId: String) {}
+            override fun session(serverId: String): Session? = null
+            override suspend fun await(serverId: String, ms: Long): Session? = null
+            override fun state(serverId: String) = kotlinx.coroutines.flow.MutableStateFlow<com.clauderemote.session.service.LinkState>(
+                com.clauderemote.session.service.LinkState.Up("test"))
+            override fun close(serverId: String) {}
+            override fun onNetworkLost() {}
+            override fun onNetworkAvailable() {}
+            override fun generation(serverId: String): Long = 1
+            override fun setKeepAlive(ms: Int) {}
+        }
+        val layer = com.clauderemote.session.service.crp.layer.CrpLayer(
+            parent = crpScope, manager = up, lease = { error("no lease with crd off") }, crdOn = { false }, crdFlow = { null },
+            log = {}, windowReadable = { true }, transportOf = { _, _ -> error("no connection with crd off") }, queuedBytes = { null },
+        )
+        layer.attach(com.clauderemote.session.service.crp.layer.CrpAttach(
+            com.clauderemote.session.service.crp.FakeAttemptStore(), "desktop-d14d0402", { System.nanoTime() / 1_000_000 }, "1.0.600"))
+        o.connectionRegistry.crp = layer
+    }
+
+    /**
+     * S1 (V2A-1): crd off — no layer at all, or a layer with crd off for the server —, Stage A waits its 2 s for a
+     * connecting exec transport and says NOT_UP, the tab answers in 1.2 s: a tagged call of 3 s gets the tab's answer,
+     * exactly as an untagged one does (CRP took nothing, so nothing comes off; Stage A's wait never does, N2-3).
+     */
+    @Test fun withoutACrpLayerATaggedCallsTabFallbackKeepsTheWholeBudgetAsAnUntaggedOne() = crdOffTabFallback(withLayer = false)
+
+    @Test fun withCrdOffForTheServerATaggedCallsTabFallbackKeepsTheWholeBudgetAsAnUntaggedOne() = crdOffTabFallback(withLayer = true)
+
+    private fun crdOffTabFallback(withLayer: Boolean) = runBlocking {
+        val o = setup(exec = true) { AnswersAfter("YES", 1_200) }
+        stageAConnecting(o)
+        if (withLayer) crdOffLayer(o)
+        withTimeout(20_000) {
+            var t0 = System.nanoTime()
+            assertEquals("YES", o.connectionRegistry.execRead(server.id, "has", totalMs = 3_000)?.trim(), "untagged (layer=$withLayer)")
+            val untagged = ms(t0)
+            t0 = System.nanoTime()
+            assertEquals("YES", o.connectionRegistry.execRead(server.id, "has", totalMs = 3_000,
+                tag = com.clauderemote.session.service.crp.layer.TaggedExec.HAS_SESSION,
+                crpNegative = com.clauderemote.session.service.crp.layer.TaggedExec.NEGATIVE_NO)?.trim(),
+                "execRead: the tab's answer, not cut at the 1 s Stage A left (layer=$withLayer)")
+            val read = ms(t0)
+            t0 = System.nanoTime()
+            assertEquals("YES", o.connectionRegistry.execRun(server.id, "tmux copy-mode", totalMs = 3_000,
+                tag = com.clauderemote.session.service.crp.layer.TaggedExec.SCROLL)?.stdout?.trim(),
+                "execRun: the tab's answer, not cut at the 1 s Stage A left (layer=$withLayer)")
+            val run = ms(t0)
+            assertTrue(untagged in 3_000..4_500 && read in 3_000..4_500 && run in 3_000..4_500,
+                "2 s of Stage A + 1.2 s of the tab each: untagged $untagged, read $read, run $run ms (layer=$withLayer)")
+            assertTrue(stageAGot.size == 3 && stageAGot.all { it >= 2_950 }, "Stage A got the whole budget each time: $stageAGot")
+        }
+    }
+
+    /**
+     * S1: crd on, CRP takes 1 s (the daemon says "NO" / `E_BUSY`), Stage A waits 2 s and says NOT_UP: the tab fallback
+     * gets the budget minus CRP's second (3.5 − 1 = 2.5 s, enough for its 1.2 s), not what Stage A's wait left (0.5 s).
+     */
+    @Test fun withCrdOnTheTabFallbackLosesOnlyCrpsTimeNotStageAsWait() = runBlocking {
+        val o = setup(exec = true) { AnswersAfter("YES", 1_200) }
+        stageAConnecting(o)
+        val c = crpUp(o)
+        withTimeout(20_000) {
+            answerLater(c, 1_000, out = "NO\n")
+            var t0 = System.nanoTime()
+            assertEquals("YES", o.connectionRegistry.execRead(server.id, "has", totalMs = 3_500,
+                tag = com.clauderemote.session.service.crp.layer.TaggedExec.HAS_SESSION,
+                crpNegative = com.clauderemote.session.service.crp.layer.TaggedExec.NEGATIVE_NO)?.trim(), "execRead: the tab's answer")
+            val read = ms(t0)
+            answerLater(c, 1_000, code = "E_BUSY")
+            t0 = System.nanoTime()
+            assertEquals("YES", o.connectionRegistry.execRun(server.id, "tmux copy-mode", totalMs = 3_500,
+                tag = com.clauderemote.session.service.crp.layer.TaggedExec.SCROLL)?.stdout?.trim(), "execRun: the tab's answer")
+            val run = ms(t0)
+            assertTrue(read in 4_000..5_500 && run in 4_000..5_500, "1 s CRP + 2 s Stage A + 1.2 s tab: read $read, run $run ms")
+            assertTrue(stageAGot.size == 2 && stageAGot.all { it in 2_000..2_600 }, "Stage A got the budget minus CRP's second: $stageAGot")
+        }
     }
 }

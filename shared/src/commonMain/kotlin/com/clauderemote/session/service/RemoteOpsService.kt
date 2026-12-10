@@ -46,14 +46,9 @@ internal class RemoteOpsService(
                 try {
                     kotlinx.coroutines.withContext(Dispatchers.IO) {
                         val serverId = registry.serverIdOf(sessionId)
-                        val escaped = tmuxName.replace("'", "'\\''")
-                        val key = if (up) "page-up" else "page-down"
-                        // `=name:` — exact-match PANE target. `=` alone is rejected for a
-                        // pane target ("can't find pane"), and plain `-t name` prefix-matches,
-                        // which would scroll a DIFFERENT session's pane. Measured on tmux 3.5a.
-                        val cmd = "tmux copy-mode -e -t '=$escaped:'; tmux send-keys -t '=$escaped:' -X $key"
+                        val cmd = scrollCmd(tmuxName, up)
                         if (serverId != null && registry.execActive(serverId)) {
-                            registry.execRun(serverId, cmd, totalMs = 3_000)
+                            registry.execRun(serverId, cmd, totalMs = 3_000, tag = com.clauderemote.session.service.crp.layer.TaggedExec.SCROLL)
                             return@withContext
                         }
                         val sshSession = registry.ssh(sessionId)?.getSession() ?: return@withContext
@@ -424,6 +419,17 @@ internal class RemoteOpsService(
     }
 
     companion object {
+        /**
+         * The `remote.scroll` builder (B2a C5, RT-03: callable). `=name:` — exact-match PANE target. `=` alone is rejected
+         * for a pane target ("can't find pane"), and plain `-t name` prefix-matches, which would scroll a DIFFERENT
+         * session's pane. Measured on tmux 3.5a.
+         */
+        internal fun scrollCmd(tmuxName: String, up: Boolean): String {
+            val escaped = tmuxName.replace("'", "'\\''")
+            val key = if (up) "page-up" else "page-down"
+            return "tmux copy-mode -e -t '=$escaped:'; tmux send-keys -t '=$escaped:' -X $key"
+        }
+
         // Raised from 50 MB on request. The download is buffered whole in memory,
         // so this rides on androidApp's largeHeap; see the OutOfMemoryError catch.
         private const val DOWNLOAD_SIZE_LIMIT = 200L * 1024 * 1024 // 200 MB

@@ -47,9 +47,12 @@ internal class CrpKeyValueStore(
         ByteArray(8).also { SecureRandom().nextBytes(it) }.joinToString("") { "%02x".format(it) }
     },
 ) : CrpAttemptStore {
-    private val locks = ConcurrentHashMap<String, Mutex>()
-
-    private fun lock(serverId: String) = locks.getOrPut(serverId) { Mutex() }
+    /**
+     * B2a E4 (KHC-08): the mutex per server is the PROCESS's, not this instance's — a recreated activity builds a new
+     * orchestrator and a new store over the same preferences while the old one may still be closing; two increments must
+     * never read the same `att`.
+     */
+    private fun lock(serverId: String) = LOCKS.getOrPut(serverId) { Mutex() }
 
     override suspend fun nextAttempt(serverId: String): Long = withContext(io) {
         lock(serverId).withLock {
@@ -68,6 +71,7 @@ internal class CrpKeyValueStore(
     }
 
     companion object {
+        private val LOCKS = ConcurrentHashMap<String, Mutex>()
         private val IE = Regex("[0-9a-f]{16}")
         fun attKey(serverId: String) = "crp.att." + CrpIds.link(serverId)
         fun ieKey(serverId: String) = "crp.ie." + CrpIds.link(serverId)

@@ -59,6 +59,11 @@ internal class ConnectionRegistry(
     @Volatile var execSessions: ExecSessionProvider? = null
     @Volatile var execChannels: ExecChannels? = null
     @Volatile var remoteExec: RemoteExec? = null
+    /**
+     * B2a C3/C4: the CRP layer of the orchestrator (null = none). Only [execRun]/[execRead] with a `tag` offer a call to it,
+     * and only while exec routing is active for the server; anything else never rides CRP.
+     */
+    @Volatile var crp: com.clauderemote.session.service.crp.layer.CrpLayer? = null
     @Volatile var reconciler: ServerReconciler? = null
     @Volatile var bootstrap: ServerBootstrap? = null
 
@@ -504,6 +509,31 @@ internal class ConnectionRegistry(
     fun execActive(serverId: String): Boolean =
         execSessions != null && remoteExec != null && CommFlags.effectiveFor(serverId).exec
 
+    /**
+     * B2a C4: offer a tagged call to the CRP layer. The result when the daemon ran it; null = it did not run there (not up,
+     * a pre-scan or daemon refusal, crd off): the caller takes the exec transport with its budget minus CRP's time. An
+     * [ExecUnavailable] other than NOT_UP (TIMEOUT, IO, a periodic GATE_TIMEOUT = skipped tick) is thrown: the command may
+     * have run, it is never repeated on another way.
+     */
+    private suspend fun crpRun(serverId: String, tag: String, cmd: String, stdin: ByteArray?, totalMs: Long, periodic: Boolean): ExecResult? {
+        val layer = crp ?: return null
+        val started = System.nanoTime()
+        return when (val r = layer.route(serverId, tag, cmd, stdin, totalMs, periodic)) {
+            is com.clauderemote.session.service.crp.layer.CrpRouted.Done -> r.result.also { stat(serverId, ExecStatsRoute.CRP, tag, started) }
+            is com.clauderemote.session.service.crp.layer.CrpRouted.StageA -> null
+        }
+    }
+
+    /**
+     * Dodatek B2a-5 S1: [totalMs] minus the time CRP took for a tagged call since [crpStartedNanos] (an untagged call: all
+     * of it). CRP that did not run returns at once, so a call with crd off keeps its whole budget.
+     */
+    private fun afterCrp(totalMs: Long, tag: String?, crpStartedNanos: Long): Long =
+        if (tag == null) totalMs else (totalMs - (System.nanoTime() - crpStartedNanos) / 1_000_000).coerceAtLeast(1)
+
+    private fun stat(serverId: String, route: String, tag: String, startedNanos: Long) =
+        com.clauderemote.session.service.crp.layer.ExecStats.record(serverId, route, tag, (System.nanoTime() - startedNanos) / 1_000_000)
+
     /** The gated channel provider for [serverId] when exec routing is active, else null (legacy). */
     fun activeExecChannels(serverId: String): ExecChannels? =
         if (execActive(serverId)) execChannels else null
@@ -526,20 +556,36 @@ internal class ConnectionRegistry(
         transfer: Boolean = false,
         /** A periodic caller (its turn may be skipped): its fallback never waits for a settling slot (N2-2). */
         periodic: Boolean = false,
+        /**
+         * B2a C5: one of the tags of `TaggedExec` — the call may ride CRP when crd is up for the server. Untagged calls never
+         * do. A tagged call that CRP did not run takes the exec transport (and its tab fallback) with [totalMs] minus the
+         * time CRP took (dodatek B2a-5 S1: nothing when CRP did not run).
+         */
+        tag: String? = null,
     ): ExecResult? {
         val routed = remoteExec
         if (routed != null && execActive(serverId)) {
+            val crpStarted = System.nanoTime()
+            if (tag != null) crpRun(serverId, tag, cmd, stdin, totalMs, periodic || kind == ExecKind.POLL)?.let { return it }
+            // dodatek B2a-5 S1: what CRP took (0 when it did not run: crd off, no layer, not up) comes off the budget of
+            // Stage A and of the tab fallback — never Stage A's own wait for its transport (N2-3, as for an untagged call)
+            val left = afterCrp(totalMs, tag, crpStarted)
+            val started = System.nanoTime()
             try {
-                return routed.run(serverId, cmd, stdin, totalMs, kind, paceStdin)
+                return routed.run(serverId, cmd, stdin, left, kind, paceStdin)
+                    .also { if (tag != null) stat(serverId, ExecStatsRoute.EXEC, tag, started) }
             } catch (e: ExecUnavailable) {
                 if (e.reason != ExecUnavailableReason.NOT_UP) throw e
             }
             // exec transport not up: only a tab transport that has room for one more channel. A settling slot is waited
-            // for within the command's budget, and the command gets what is left of it (N2-3)
-            val b = Budget(totalMs)
+            // for within the command's budget, and the command gets what is left of it (N2-3). A tagged call that went to
+            // CRP first has its budget minus CRP's time (S1): never a second budget behind CRP's, never less than an
+            // untagged call's because Stage A waited for its transport
+            val b = Budget(left)
+            val tabStarted = System.nanoTime()
             return onFallbackTab(serverId, kind, transfer, maxWaitMs = if (periodic) NO_WAIT else b::waitMs) { tab ->
                 PooledRemoteExec(UngatedExecChannels { tab }).run(serverId, cmd, stdin, b.leftMs(), kind, paceStdin)
-            }?.value
+            }?.value?.also { if (tag != null) stat(serverId, ExecStatsRoute.TAB, tag, tabStarted) }
         }
         if (needsRoom(serverId)) {
             // routing switched off while shells are still packed 8 to a transport: the same counted fallback
@@ -567,6 +613,17 @@ internal class ConnectionRegistry(
         stdin: ByteArray? = null,
         /** A periodic caller (health ping, usage, git status): its fallback never waits for a settling slot (N2-2). */
         periodic: Boolean = false,
+        /** B2a C5: the tag of the call ([execRun]); null = never over CRP. */
+        tag: String? = null,
+        /**
+         * B2a E5 (KHC-10): how this probe's answers read. A NEGATIVE answer over CRP ("no such session", "no transcript") is
+         * asked once more over Stage A before anyone acts on it, and Stage A's answer is what the caller gets. Only a clear
+         * positive answer of Stage A contradicts it: the tag then rides Stage A on this server until the app restarts (the
+         * daemon's child runs in another environment). A confirmation that could not run is no answer (dodatek B2a-2 P2):
+         * the call ends exactly as it would without CRP — its exception, or the tab fallback — never with the daemon's
+         * unconfirmed negative.
+         */
+        crpNegative: com.clauderemote.session.service.crp.layer.ProbeAnswers? = null,
     ): String? {
         // started where the fallback starts (N2-3): a settling slot is waited for within the budget, the read gets the rest
         var b = Budget(totalMs)
@@ -576,17 +633,50 @@ internal class ConnectionRegistry(
         }
         val routed = remoteExec
         if (routed != null && execActive(serverId)) {
+            val crpStarted = System.nanoTime()
+            var negative: String? = null
+            if (tag != null) {
+                // a POLL is periodic for CRP too: no slot or E_BUSY = its tick is skipped
+                val r = crpRun(serverId, tag, cmd, stdin, totalMs, periodic || kind == ExecKind.POLL)
+                if (r != null) {
+                    if (crpNegative?.negative?.invoke(r.stdout) != true) return r.stdout
+                    negative = r.stdout // E5: confirmed on Stage A below before anyone acts on it
+                }
+            }
+            // S1: Stage A and the tab fallback get the budget minus what CRP took (0 when it did not run)
+            val left = afterCrp(totalMs, tag, crpStarted)
+            val started = System.nanoTime()
             try {
-                return routed.run(serverId, cmd, stdin, totalMs, kind).stdout
+                val out = routed.run(serverId, cmd, stdin, left, kind).stdout
+                if (tag != null) stat(serverId, ExecStatsRoute.EXEC, tag, started)
+                return parityChecked(serverId, tag, negative, crpNegative, out)
             } catch (e: ExecUnavailable) {
+                // P2: a confirmation that could not run leaves the daemon's negative UNCONFIRMED — never acted on. The call
+                // ends as it would without CRP: this exception (a probe fails open), or the tab fallback below for NOT_UP
                 if (e.reason != ExecUnavailableReason.NOT_UP) throw e
             }
-            b = Budget(totalMs)
+            // Q3 + S1: after CRP the tab fallback gets the caller's budget minus CRP's time — not a new one, and not less
+            // for Stage A's wait for its transport (N2-3)
+            b = Budget(left)
+            val tabStarted = System.nanoTime()
             return onFallbackTab(serverId, kind, maxWaitMs = if (periodic) NO_WAIT else b::waitMs) { tab -> onTab(tab) }?.value
+                ?.also { if (tag != null) stat(serverId, ExecStatsRoute.TAB, tag, tabStarted) }
+                ?.let { parityChecked(serverId, tag, negative, crpNegative, it) }
         }
         if (needsRoom(serverId)) return onFallbackTab(serverId, kind, maxWaitMs = if (periodic) NO_WAIT else b::waitMs) { tab -> onTab(tab) }?.value
         val tab = tabServerSession(serverId) ?: return null
         return onTab(tab)
+    }
+
+    /**
+     * E5/P2: Stage A's answer [out] to a probe whose answer over CRP was [negative] (null = CRP gave no negative answer).
+     * Only a clear positive answer contradicts the daemon (an empty or cut-off one does not): the tag then rides Stage A.
+     */
+    private fun parityChecked(
+        serverId: String, tag: String?, negative: String?, answers: com.clauderemote.session.service.crp.layer.ProbeAnswers?, out: String,
+    ): String {
+        if (negative != null && tag != null && answers?.positive?.invoke(out) == true) crp?.noteParityMismatch(serverId, tag)
+        return out
     }
 
     /**
@@ -642,3 +732,10 @@ private class Budget(private val totalMs: Long) {
 
 /** The fallback of a periodic caller never waits for a settling slot (N2-2). */
 private val NO_WAIT: (Session) -> Long = { 0L }
+
+/** The route words of the `exec stats` line (B2a C7). */
+private object ExecStatsRoute {
+    const val CRP = com.clauderemote.session.service.crp.layer.ExecStats.CRP
+    const val EXEC = com.clauderemote.session.service.crp.layer.ExecStats.EXEC
+    const val TAB = com.clauderemote.session.service.crp.layer.ExecStats.TAB
+}

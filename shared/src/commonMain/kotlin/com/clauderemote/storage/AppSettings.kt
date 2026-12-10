@@ -28,6 +28,16 @@ class AppSettings(private val prefs: KeyValueStore) {
             return id
         }
 
+    /**
+     * B2a E4: the durable state of the CRP handshake (`att`, `ie`) over these preferences, written with [KeyValueStore.putStringSync]
+     * (Android `commit`); the desktop uses its own atomic file instead (`CrpAtomicFileStore`), see `Main.kt`.
+     */
+    internal fun crpAttemptStore(): com.clauderemote.session.service.crp.conn.CrpAttemptStore =
+        com.clauderemote.session.service.crp.conn.CrpKeyValueStore(
+            read = { k -> prefs.getString(k, "").ifEmpty { null } },
+            writeSync = { k, v -> prefs.putStringSync(k, v) },
+        )
+
     // Terminal
     var terminalFontSize: Int
         get() = prefs.getInt("terminal_font_size", 14)
@@ -142,7 +152,7 @@ class AppSettings(private val prefs: KeyValueStore) {
         set(value) = prefs.putString("comm_legacy_servers", encodeIdSet(value))
 
     /**
-     * Server ids on which the user switched "Používat crd" on (opt-in per server, default none). Same encoding as
+     * Server ids on which the user switched "Use crd" on (opt-in per server, default none). Same encoding as
      * [commLegacyServers]. Stored even while nothing acts on it; CommFlags resolves it per server.
      */
     var commCrdServers: Set<String>

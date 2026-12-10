@@ -29,7 +29,7 @@ internal data class CrdVersion(val major: Int, val minor: Int, val patch: Int) :
  * asset that carries it. Compiled in from the Gradle properties `-PcrdVer/-PcrdSha/-PcrdUrl` ([CrdReleaseGenerated]);
  * a build without them has no pin and [available] is false, so Settings offers no install, update or rollback.
  *
- * The pin decides ONLY those three actions. Whether "Používat crd" may be switched on depends on the installed,
+ * The pin decides ONLY those three actions. Whether "Use crd" may be switched on depends on the installed,
  * running daemon (KH-9), never on the pin: an app update without a pin must not switch crd off.
  */
 internal data class CrdRelease(val version: CrdVersion?, val sha256: String, val url: String) {

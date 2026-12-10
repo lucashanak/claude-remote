@@ -11,6 +11,8 @@ import com.clauderemote.session.service.crp.conn.CrpNotSent
 import com.clauderemote.session.service.crp.conn.CrpRetryPolicy
 import com.clauderemote.session.service.crp.conn.CrpState
 import com.clauderemote.session.service.crp.conn.CrpWriter
+import com.clauderemote.session.service.crp.conn.CrpPipe
+import com.clauderemote.session.service.crp.conn.CrpTransport
 import com.clauderemote.session.service.crp.rpc.CrpRemoteExec
 import com.clauderemote.session.service.ExecUnavailable
 import com.clauderemote.session.service.ExecUnavailableReason
@@ -68,13 +70,16 @@ class CrpConnectionTest {
         fg: Boolean = true,
         policy: CrpRetryPolicy = CrpRetryPolicy(Random(7)),
         scope: CoroutineScope = backgroundScope,
+        busy: () -> Boolean = { false },
+        transport: CrpTransport = fake,
     ): H {
-        val trouble = IntArray(1)
+        // [0] every channel trouble, [1] those that were a write-stall (B2a E3: closeStuck only for those)
+        val trouble = IntArray(2)
         val c = CrpConnection(
-            serverId = id, transport = fake, store = store, dev = "android-706cbd7b", app = "1.0.600",
+            serverId = id, transport = transport, store = store, dev = "android-706cbd7b", app = "1.0.600",
             scope = scope, io = StandardTestDispatcher(testScheduler), clock = { testScheduler.currentTime + skew },
-            random = Random(7), log = { synchronized(logs) { logs += it } }, onChannelTrouble = { trouble[0]++ },
-            foreground = fg, policy = policy,
+            random = Random(7), log = { synchronized(logs) { logs += it } }, onChannelTrouble = { stall -> trouble[0]++; if (stall) trouble[1]++ },
+            foreground = fg, policy = policy, busy = busy,
         )
         return H(c, fake, store, trouble)
     }
@@ -416,7 +421,134 @@ class CrpConnectionTest {
         advanceTimeBy(5_000); runCurrent() // 38.5 s > 35 s: dead
         assertEquals(CrpCause.HUNG, down(h).cause)
         assertEquals(1, h.trouble[0]) // noteChannelTrouble
+        assertEquals(0, h.trouble[1], "silence is no write-stall: the transport is not closed for it (E3)")
         assertTrue(c.closedByClient)
+    }
+
+    // ---- B2a E1d: other channels of the transport are busy ----
+
+    /** E1d: while the transport is busy (an upload on its other channels) silence is no verdict, PINGs still go out. */
+    @Test
+    fun aBusyTransportIsNoHungAndTheDeadLimitRunsFromTheBusyEnd() = runTest {
+        var busy = true
+        val h = newConn(busy = { busy })
+        val c = up(h)
+        advanceTimeBy(200_000); runCurrent()
+        assertIs<CrpState.Up>(h.conn.state.value, "200 s of silence while busy: no hung")
+        assertTrue(synchronized(c.sent) { c.sent.count { it.type == CrpType.PING } } >= 1, "PINGs went on while busy")
+        busy = false
+        advanceTimeBy(30_000); runCurrent()   // 230 s: 30 s after the busy end
+        assertIs<CrpState.Up>(h.conn.state.value, "the dead limit counts from the busy end, not from the last frame")
+        advanceTimeBy(11_000); runCurrent()   // 241 s: past 35 s + one tick
+        assertEquals(CrpCause.HUNG, down(h).cause, "a daemon dead behind the upload is found 35 s after it ended")
+        assertEquals(0, h.trouble[1])
+    }
+
+    /**
+     * RT-4 (E1d, M13): a write stuck while the transport was busy counts as a stall only from the busy end — the stall that
+     * piled up behind the upload is no verdict (`min(writer stall, now − busy end)`); 2 × ping after the end it is.
+     */
+    @Test
+    fun aStallThatBeganWhileBusyCountsOnlyFromTheBusyEnd() = runTest {
+        var busy = true
+        val h = newConn(busy = { busy })
+        val c = up(h)
+        c.hangWrites = true
+        c.frame(CrpType.PING, buildJsonObject { put("t", 1) }); runCurrent() // our PONG hangs behind the upload
+        repeat(8) { advanceTimeBy(9_000); c.frame(CrpType.PONG, buildJsonObject { put("t", 2) }); runCurrent() }
+        assertIs<CrpState.Up>(h.conn.state.value, "72 s stalled while busy: no verdict")
+        busy = false
+        val end = testScheduler.currentTime
+        repeat(2) { advanceTimeBy(9_000); c.frame(CrpType.PONG, buildJsonObject { put("t", 3) }); runCurrent() }
+        assertIs<CrpState.Up>(h.conn.state.value, "18 s after the busy end: the 72 s before it do not count")
+        var downAt = -1L
+        repeat(4) {
+            if (downAt < 0) {
+                advanceTimeBy(9_000); c.frame(CrpType.PONG, buildJsonObject { put("t", 4) }); runCurrent()
+                if (h.conn.state.value is CrpState.Down) downAt = testScheduler.currentTime
+            }
+        }
+        assertEquals(CrpCause.HUNG, down(h).cause, "then a write-stall")
+        assertTrue(downAt - end in 27_000..45_000, "2 × ping after the busy end (+ a tick): ${downAt - end} ms")
+        assertEquals(1, h.trouble[1])
+    }
+
+    /**
+     * Dodatek B2a-2 P6 (RK-10): a write that stalls waiting for the channel's window (the shim does not read) is the CRP
+     * channel's trouble — `hung` with `window-stall` and a strike, but the transport stays (no closeStuck).
+     */
+    @Test
+    fun aStallInTheWindowClosesOnlyTheChannel() = runTest {
+        val fake = FakeCrd()
+        val windowWait = CrpTransport {
+            val p = fake.open()
+            object : CrpPipe by p { override fun stuckInTransportMs(): Long = 0 }
+        }
+        val policy = CrpRetryPolicy(Random(7))
+        val h = newConn(fake = fake, transport = windowWait, policy = policy)
+        val c = up(h)
+        c.hangWrites = true
+        c.frame(CrpType.PING, buildJsonObject { put("t", 1) }); runCurrent()
+        repeat(3) { advanceTimeBy(9_000); c.frame(CrpType.PONG, buildJsonObject { put("t", 2) }); runCurrent() }
+        advanceTimeBy(6_000); runCurrent()
+        assertEquals(CrpCause.HUNG, down(h).cause)
+        assertEquals(1, h.trouble[0])
+        assertEquals(0, h.trouble[1], "a window stall never closes the transport")
+        assertTrue(logs.any { it == "CRP $serverId fallback cause=hung code=window-stall" }, "$logs")
+        assertEquals(1, policy.strikes(testScheduler.currentTime), "a strike all the same")
+        assertTrue(c.closedByClient, "the CRP channel is closed")
+    }
+
+    /**
+     * Dodatek B2a-3 Q2 (VA-2 a): 29 s waiting for the window and then 1 s inside the transport's write — the stall limit is
+     * reached, but only 1 s of it was the transport's: `window-stall`, the transport stays.
+     */
+    @Test
+    fun aLongWindowWaitThenAShortTransportWriteIsAWindowStall() = runTest {
+        val fake = FakeCrd()
+        val mixed = CrpTransport {
+            val p = fake.open()
+            object : CrpPipe by p { override fun stuckInTransportMs(): Long = 1_000 }
+        }
+        val h = newConn(fake = fake, transport = mixed)
+        val c = up(h)
+        c.hangWrites = true
+        c.frame(CrpType.PING, buildJsonObject { put("t", 1) }); runCurrent()
+        repeat(3) { advanceTimeBy(9_000); c.frame(CrpType.PONG, buildJsonObject { put("t", 2) }); runCurrent() }
+        advanceTimeBy(6_000); runCurrent()
+        assertEquals(CrpCause.HUNG, down(h).cause)
+        assertEquals(0, h.trouble[1], "1 s in the transport is no write-stall")
+        assertTrue(logs.any { it == "CRP $serverId fallback cause=hung code=window-stall" }, "$logs")
+    }
+
+    /** Q2: the whole stall limit inside the transport's write with the window open is a write-stall (E3 closeStuck). */
+    @Test
+    fun theWholeStallInTheTransportIsAWriteStall() = runTest {
+        val fake = FakeCrd()
+        val inTransport = CrpTransport {
+            val p = fake.open()
+            object : CrpPipe by p { override fun stuckInTransportMs(): Long = 31_000 }
+        }
+        val h = newConn(fake = fake, transport = inTransport)
+        val c = up(h)
+        c.hangWrites = true
+        c.frame(CrpType.PING, buildJsonObject { put("t", 1) }); runCurrent()
+        repeat(3) { advanceTimeBy(9_000); c.frame(CrpType.PONG, buildJsonObject { put("t", 2) }); runCurrent() }
+        advanceTimeBy(6_000); runCurrent()
+        assertEquals(CrpCause.HUNG, down(h).cause)
+        assertEquals(1, h.trouble[1], "the transport is closed")
+        assertTrue(logs.any { it == "CRP $serverId fallback cause=hung code=write-stall" }, "$logs")
+    }
+
+    /** E1d: busy is believed at most 300 s; then the ordinary check applies again. */
+    @Test
+    fun aTransportBusyForeverIsCheckedNormallyAfter300s() = runTest {
+        val h = newConn(busy = { true })
+        up(h)
+        advanceTimeBy(295_000); runCurrent()
+        assertIs<CrpState.Up>(h.conn.state.value)
+        advanceTimeBy(11_000); runCurrent()   // 306 s
+        assertEquals(CrpCause.HUNG, down(h).cause, "300 s of busy without a frame: hung")
     }
 
     @Test
@@ -649,6 +781,7 @@ class CrpConnectionTest {
         advanceTimeBy(4_000); runCurrent() // 33 s: the stall reached 2 × 15 s at the 30 s tick
         assertEquals(CrpCause.HUNG, down(h).cause)
         assertEquals(1, h.trouble[0])
+        assertEquals(1, h.trouble[1], "a write-stall: the transport's generation is closed (E3 closeStuck)")
         assertTrue(c.closedByClient)
         assertTrue(logs.any { it == "CRP $serverId fallback cause=hung code=write-stall" }, "$logs")
         advanceTimeBy(down(h).retryInMs!! + 1); runCurrent()

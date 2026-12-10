@@ -55,14 +55,9 @@ class ExecRoutingIntegrationTest {
         registry.execChannels = UngatedExecChannels { session }
         registry.remoteExec = PooledRemoteExec(UngatedExecChannels { session })
         // The sandbox sees the whole process table; keep `ps` to processes of this sandbox, so the reconcile script
-        // never reads the config dirs of the LIVE claude processes of this box.
-        val shim = File(fixture.shims, "ps")
-        shim.writeText(
-            "#!/bin/sh\n/bin/ps \"\$@\" | while read -r pid rest; do\n" +
-                "  if tr '\\0' '\\n' < /proc/\$pid/environ 2>/dev/null | grep -qxF \"HOME=\$HOME\"; then echo \"\$pid \$rest\"; fi\n" +
-                "done\n",
-        )
-        shim.setExecutable(true)
+        // never reads the config dirs of the LIVE claude processes of this box — chosen by the fixture's process tree
+        // (dodatek B2a-3 Q6), never by reading another process's /proc/<pid>/environ
+        fixture.writeSandboxPs()
     }
 
     @After fun shutdown() {
@@ -79,6 +74,28 @@ class ExecRoutingIntegrationTest {
         fixture.startTmuxServer()
         val r = fixture.tmux("new-session", "-d", "-s", name, command)
         waitUntil(5_000, "tmux session $name (new-session exit=${r.exit} said: ${r.out.trim()}; command: $command)") { name in fixture.tmuxSessions() }
+    }
+
+    // ---- dodatek B2a-3 Q6: the sandbox's `ps` -----------------------------------------------------
+
+    /**
+     * Q6 (VK-4): the sandbox's `ps` shows the fixture's own processes — sshd's exec chain and a pane of the private tmux
+     * server, the way the reconcile probe asks — and nothing else of the box (this test JVM is no descendant of the
+     * fixture), and it never reads another process's `/proc/<pid>/environ` (it opens no such file at all).
+     */
+    @Test fun theSandboxPsShowsTheFixturesProcessTreeAndReadsNoEnviron() = runBlocking {
+        newTmux("claude-server-ps")
+        val pane = fixture.tmux("list-panes", "-t", "=claude-server-ps", "-F", "#{pane_pid}").out.trim()
+        val shim = File(fixture.shims, "ps")
+        assertTrue("environ" !in shim.readText(), "the shim reads no environ:\n${shim.readText()}")
+        val out = registry.execRun(serverId, "ps -eo pid=,ppid=,comm=; echo \"self=\$\$\"")!!.stdout
+        val pids = out.lines().mapNotNull { it.trim().split(Regex("\\s+")).firstOrNull()?.toLongOrNull() }.toSet()
+        val self = out.lines().first { it.startsWith("self=") }.removePrefix("self=").trim().toLong()
+        assertTrue(pane.toLong() in pids, "the pane $pane of the private tmux server: $out")
+        assertTrue(self in pids, "the probe's own shell (sshd's exec chain): $out")
+        assertTrue(File(fixture.root, "sshd.pid").readText().trim().toLong() in pids, "sshd itself: $out")
+        assertTrue(ProcessHandle.current().pid() !in pids, "this JVM is no process of the sandbox: $out")
+        assertTrue(pids.size < 200, "only the sandbox's processes: ${pids.size}")
     }
 
     // ---- allowFresh = false: no new TCP ------------------------------------------------------

@@ -193,7 +193,7 @@ internal class TmuxProbes(
                     // 2.5 s: what is left after the permit must stay above Cloudflare's floor (1.5 s) for the open; a
                     // tick skipped for want of a permit or of that floor is counted, not an error (review C1-1)
                     val out = try {
-                        registry.execRead(serverId, cmd, totalMs = REFRESH_MS, kind = ExecKind.POLL)
+                        registry.execRead(serverId, cmd, totalMs = REFRESH_MS, kind = ExecKind.POLL, tag = com.clauderemote.session.service.crp.layer.TaggedExec.REDRAW)
                     } catch (e: ExecUnavailable) {
                         if (e.reason != ExecUnavailableReason.GATE_TIMEOUT && !e.belowFloor) throw e
                         PollSkipLog.skipped(serverId, PollSkipLog.PROBE)
@@ -281,7 +281,12 @@ internal class TmuxProbes(
      */
     suspend fun probeTmuxSession(serverId: String, sessionName: String): Boolean = try {
         // interactive (SHORT): it decides launch/attach and what an ended attach means (review C1-1 adv 4), never skipped
-        val out = registry.execRead(serverId, hasSessionCmd(sessionName), totalMs = probeBudgetMs())?.trim()
+        // B2a C5/E5: may ride CRP; a "NO" from there is confirmed on Stage A before launch/attach acts on it
+        val out = registry.execRead(
+            serverId, hasSessionCmd(sessionName), totalMs = probeBudgetMs(),
+            tag = com.clauderemote.session.service.crp.layer.TaggedExec.HAS_SESSION,
+            crpNegative = com.clauderemote.session.service.crp.layer.TaggedExec.NEGATIVE_NO,
+        )?.trim()
         out == null || !out.endsWith("NO")
     } catch (e: kotlinx.coroutines.CancellationException) {
         throw e
@@ -316,6 +321,24 @@ internal class TmuxProbes(
                 " && echo OK; done <\"\$CR_F\""
         }
 
+        /** The shell probe behind [probeTranscriptExists]: prints YES or NO (the `probe.transcript` builder, B2a C5). */
+        internal fun transcriptProbeCmd(folder: String, rawUuid: String): String {
+            val escapedFolder = folder.replace("'", "'\\''")
+            // Interpolated into the shell command: keep it to a uuid's charset.
+            val uuid = rawUuid.filter { it.isLetterOrDigit() || it == '-' }
+            return """
+                F='$escapedFolder'
+                E="${'$'}{F/#~/${'$'}HOME}"
+                case "${'$'}E" in /*) ;; *) E="${'$'}HOME/${'$'}E";; esac
+                # UUID is globally unique — a transcript matching it anywhere means
+                # it exists, immune to the lossy cwd->dir encoding. Fall back to the
+                # corrected encoding (every non-alphanumeric -> '-') for a not-yet-
+                # globbable path.
+                ENC=${'$'}(echo "${'$'}E" | sed 's|[^a-zA-Z0-9]|-|g')
+                if ls "${'$'}HOME/.claude/projects/"*/"$uuid.jsonl" >/dev/null 2>&1 || [ -f "${'$'}HOME/.claude/projects/${'$'}ENC/$uuid.jsonl" ]; then echo YES; else echo NO; fi
+            """.trimIndent()
+        }
+
         /**
          * Name of the file under `~/.claude-remote/clients/` holding this device's client tty for [tmuxName]
          * ([singleClientPreamble]); `CloseFactsCommands` reads it to tell the closing device's own client apart.
@@ -324,27 +347,14 @@ internal class TmuxProbes(
             (deviceKey.take(40) + "-" + tmuxName.takeLast(120)).replace(Regex("[^A-Za-z0-9._-]"), "_")
     }
 
-    /** The shell probe behind [probeTranscriptExists]: prints YES or NO. */
-    private fun transcriptProbeCmd(folder: String, rawUuid: String): String {
-        val escapedFolder = folder.replace("'", "'\\''")
-        // Interpolated into the shell command: keep it to a uuid's charset.
-        val uuid = rawUuid.filter { it.isLetterOrDigit() || it == '-' }
-        return """
-            F='$escapedFolder'
-            E="${'$'}{F/#~/${'$'}HOME}"
-            case "${'$'}E" in /*) ;; *) E="${'$'}HOME/${'$'}E";; esac
-            # UUID is globally unique — a transcript matching it anywhere means
-            # it exists, immune to the lossy cwd->dir encoding. Fall back to the
-            # corrected encoding (every non-alphanumeric -> '-') for a not-yet-
-            # globbable path.
-            ENC=${'$'}(echo "${'$'}E" | sed 's|[^a-zA-Z0-9]|-|g')
-            if ls "${'$'}HOME/.claude/projects/"*/"$uuid.jsonl" >/dev/null 2>&1 || [ -f "${'$'}HOME/.claude/projects/${'$'}ENC/$uuid.jsonl" ]; then echo YES; else echo NO; fi
-        """.trimIndent()
-    }
-
     /** [probeTranscriptExists] by server (exec transport, no attached shell needed). Null = could not answer. */
     suspend fun probeTranscriptExists(serverId: String, folder: String, uuid: String): Boolean? = try {
-        val out = registry.execRead(serverId, transcriptProbeCmd(folder, uuid), totalMs = 3_000)?.trim()
+        // B2a C5/E5: may ride CRP; a "NO" from there is confirmed on Stage A first
+        val out = registry.execRead(
+            serverId, transcriptProbeCmd(folder, uuid), totalMs = 3_000,
+            tag = com.clauderemote.session.service.crp.layer.TaggedExec.TRANSCRIPT,
+            crpNegative = com.clauderemote.session.service.crp.layer.TaggedExec.NEGATIVE_NO,
+        )?.trim()
         when {
             out == null -> null
             out.endsWith("YES") -> true

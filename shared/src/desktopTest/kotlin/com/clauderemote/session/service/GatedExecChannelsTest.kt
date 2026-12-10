@@ -60,11 +60,13 @@ class GatedExecChannelsTest {
         upWaitMs: Long = 100,
         longFallbackAfterMs: Long = 100,
         reserved: MutableList<String> = mutableListOf(),
+        crdOn: (String) -> Boolean = { false },
     ) = GatedExecChannels(
         m, { fallback }, upWaitMs, longFallbackAfterMs, limits,
         onTransportTrouble = { openFailures.incrementAndGet() },
         reserveFallback = { _, _ -> synchronized(reserved) { reserved += "reserve" }; true },
         releaseFallback = { _, _ -> synchronized(reserved) { reserved += "release" } },
+        crdOn = crdOn,
     )
 
     private fun bounded(block: suspend kotlinx.coroutines.CoroutineScope.() -> Unit) { runBlocking { withTimeout(20_000) { block() } } }
@@ -465,6 +467,162 @@ class GatedExecChannelsTest {
         } finally {
             com.clauderemote.connection.ChannelOpen.resetForTest()
         }
+    }
+
+    // ---- B2a C1/E2: the CRP lease (crd server: SHORT 5 + LONG 2 + CRP 1 = 8) ----
+
+    private val crdLimits = GatedExecChannels.Limits()   // the production caps: 6+2, with crd 5+2+1
+
+    private suspend fun awaitCrp(g: GatedExecChannels, n: Int) { while (g.crpHeld("s") != n) delay(5) }
+
+    @Test fun aCrpLeaseOfAServerWithoutCrdIsNotUp() = bounded {
+        val g = channels(Manager(sessionWith()), crdLimits, crdOn = { false })
+        val e = assertFailsWith<ExecUnavailable> { g.leaseCrp("s") }
+        assertEquals(ExecUnavailableReason.NOT_UP, e.reason)
+        assertEquals(0, g.crpHeld("s"))
+    }
+
+    @Test fun theCrpChannelNeverFallsBackOntoATabTransport() = bounded {
+        val reserved = mutableListOf<String>()
+        val m = Manager(null).apply { link.value = LinkState.Down }
+        // RT-7 (M03): the other kinds would wait 3 s for the transport here — the CRP lease never does
+        val g = channels(m, crdLimits, fallback = sessionWith(), reserved = reserved, crdOn = { true }, upWaitMs = 3_000)
+        val e = assertFailsWith<ExecUnavailable> { g.leaseCrp("s") }
+        assertEquals(ExecUnavailableReason.NOT_UP, e.reason, "exec transport down: CRP is not up, no shell transport borrowed")
+        assertTrue(reserved.isEmpty(), "no fallback reservation: $reserved")
+        // the same is true while the exec transport is only connecting: the lease does not wait for it either
+        m.link.value = LinkState.Connecting
+        val t0 = System.nanoTime()
+        assertFailsWith<ExecUnavailable> { g.leaseCrp("s", acquireTimeoutMs = 5_000) }
+        assertTrue((System.nanoTime() - t0) / 1_000_000 < 500, "the CRP lease never waits for the transport (awaitTransport does)")
+    }
+
+    /**
+     * RT-12/M01: the total of 8 binds on its own — after a switch to crd the six SHORT permits taken before it still run,
+     * and with both LONG held the server has 8 channels: the CRP lease waits, though its own cap (1) is free.
+     */
+    @Test fun theTotalOfEightHoldsTheCrpLeaseBackAfterASwitchWithSixShortRunning() = bounded {
+        var crd = false
+        val g = channels(Manager(sessionWith()), crdLimits, crdOn = { crd })
+        val release = CompletableDeferred<Unit>()
+        val shorts = (1..6).map { async { g.use("s", ExecKind.SHORT) { release.await() } } }
+        val longs = (1..2).map { async { g.use("s", ExecKind.LONG) { release.await() } } }
+        while (g.held("s").first < 6 || g.held("s").second < 2) delay(5)
+        crd = true
+        val e = assertFailsWith<ExecUnavailable> { g.leaseCrp("s", acquireTimeoutMs = 200) }
+        assertEquals(ExecUnavailableReason.GATE_TIMEOUT, e.reason, "6 + 2 running = 8: no ninth channel for CRP")
+        assertEquals(0, g.crpHeld("s"))
+        release.complete(Unit); shorts.awaitAll(); longs.awaitAll()
+        val lease = g.leaseCrp("s")
+        assertEquals(1, g.crpHeld("s"), "room again: the CRP lease")
+        lease.close(); awaitCrp(g, 0)
+    }
+
+    @Test fun withCrdTheServerHoldsAtMostEightChannelsAndOneCrp() = bounded {
+        val g = channels(Manager(sessionWith()), crdLimits, crdOn = { true })
+        val release = CompletableDeferred<Unit>()
+        val lease = g.leaseCrp("s")
+        assertEquals(1, g.crpHeld("s"))
+        val shorts = (1..5).map { async { g.use("s", ExecKind.SHORT) { release.await() } } }
+        val longs = (1..2).map { async { g.use("s", ExecKind.LONG) { release.await() } } }
+        while (g.held("s").first < 5 || g.held("s").second < 2) delay(5)
+        val e = assertFailsWith<ExecUnavailable> { g.use("s", ExecKind.SHORT, acquireTimeoutMs = 200) { 1 } }
+        assertEquals(ExecUnavailableReason.GATE_TIMEOUT, e.reason, "5 SHORT + 2 LONG + 1 CRP = 8: a sixth SHORT waits")
+        val e2 = assertFailsWith<ExecUnavailable> { g.leaseCrp("s", acquireTimeoutMs = 200) }
+        assertEquals(ExecUnavailableReason.GATE_TIMEOUT, e2.reason, "one CRP channel per server")
+        release.complete(Unit); shorts.awaitAll(); longs.awaitAll()
+        lease.close(); awaitCrp(g, 0)
+    }
+
+    @Test fun aSecondCrpLeaseWaitsEvenWhileShortPermitsAreFree() = bounded {
+        val g = channels(Manager(sessionWith()), crdLimits, crdOn = { true })
+        val lease = g.leaseCrp("s")
+        val e = assertFailsWith<ExecUnavailable> { g.leaseCrp("s", acquireTimeoutMs = 200) }
+        assertEquals(ExecUnavailableReason.GATE_TIMEOUT, e.reason, "one CRP channel per server, not one per free permit")
+        assertEquals(1, g.crpHeld("s"))
+        lease.close(); awaitCrp(g, 0)
+    }
+
+    @Test fun withoutCrdTheSixShortPermitsStay() = bounded {
+        val g = channels(Manager(sessionWith()), crdLimits, crdOn = { false })
+        val release = CompletableDeferred<Unit>()
+        val shorts = (1..6).map { async { g.use("s", ExecKind.SHORT) { release.await() } } }
+        while (g.held("s").first < 6) delay(5)
+        assertFailsWith<ExecUnavailable> { g.use("s", ExecKind.SHORT, acquireTimeoutMs = 150) { 1 } }
+        release.complete(Unit); shorts.awaitAll()
+    }
+
+    @Test fun aCrpLeaseClosedTwiceGivesItsPermitBackOnce() = bounded {
+        val g = channels(Manager(sessionWith()), crdLimits, crdOn = { true })
+        val first = g.leaseCrp("s")
+        first.close(); awaitCrp(g, 0)
+        val second = g.leaseCrp("s")
+        assertEquals(1, g.crpHeld("s"))
+        first.close()   // a late second close of the old lease
+        delay(200)
+        assertEquals(1, g.crpHeld("s"), "the second close did not take the new lease's permit")
+        assertTrue(first.isClosed && !second.isClosed)
+        second.close(); awaitCrp(g, 0)
+    }
+
+    @Test fun aLeaseOfAnOldGenerationNeverFreesTheNewGenerationsPermit() = bounded {
+        val m = Manager(sessionWith())
+        val g = channels(m, crdLimits, crdOn = { true })
+        val old = g.leaseCrp("s")
+        assertEquals(1L, old.gen)
+        m.gen.set(2)
+        m.up = sessionWith()
+        val fresh = g.leaseCrp("s")
+        assertEquals(2L, fresh.gen, "the new transport resets the gate: its own CRP permit")
+        old.close()
+        delay(200)
+        assertEquals(1, g.crpHeld("s"), "the old lease's close is void in the new generation")
+        fresh.close(); awaitCrp(g, 0)
+    }
+
+    @Test fun theCrpPermitComesBackOnlyAfterTheTransportsChannelsSettled() = bounded {
+        com.clauderemote.connection.ChannelOpen.resetForTest()
+        try {
+            val s = sessionWith()
+            val g = channels(Manager(s), crdLimits, crdOn = { true })
+            val lease = g.leaseCrp("s")
+            // the CRP channel's output ended: ChannelOpen leaves it to sshd's CLOSE (it lingers until then)
+            val ch = object : ChannelExec() {
+                @Volatile var closed = false
+                override fun getSession(): Session = s
+                override fun isConnected(): Boolean = !closed
+                override fun isClosed(): Boolean = closed
+                override fun isEOF(): Boolean = true
+                override fun disconnect() { closed = true; super.disconnect() }
+                fun serverClose() { closed = true; super.disconnect() }
+            }
+            com.clauderemote.connection.ChannelOpen.disconnect(ch)
+            lease.close()
+            delay(400)
+            assertEquals(1, g.crpHeld("s"), "the CRP channel still lingers: the slot is still sshd's")
+            ch.serverClose()
+            awaitCrp(g, 0)
+        } finally {
+            com.clauderemote.connection.ChannelOpen.resetForTest()
+        }
+    }
+
+    @Test fun switchingCrdOnAppliesToNewRequestsOnly() = bounded {
+        var crd = false
+        val g = channels(Manager(sessionWith()), crdLimits, crdOn = { crd })
+        val releases = (1..6).map { CompletableDeferred<Unit>() }
+        val shorts = releases.map { r -> async { g.use("s", ExecKind.SHORT) { r.await() } } }
+        while (g.held("s").first < 6) delay(5)
+        crd = true
+        assertEquals(6, g.held("s").first, "the six running SHORT permits are not touched")
+        val lease = g.leaseCrp("s")   // 6 + 1 = 7 <= 8: the CRP permit fits
+        releases[0].complete(Unit)
+        while (g.held("s").first > 5) delay(5)
+        val e = assertFailsWith<ExecUnavailable> { g.use("s", ExecKind.SHORT, acquireTimeoutMs = 200) { 1 } }
+        assertEquals(ExecUnavailableReason.GATE_TIMEOUT, e.reason, "a new SHORT sees the crd cap 5")
+        releases.drop(1).forEach { it.complete(Unit) }
+        shorts.awaitAll()
+        lease.close(); awaitCrp(g, 0)
     }
 
     /** One SHORT use on a fresh transport, which then goes away; only a weak reference to it comes back. */

@@ -17,6 +17,10 @@ import kotlin.random.Random
  * - `superseded`: nothing for [supersedeQuietMs]; [supersedeLimit] within [windowMs] ⇒ off (restored phone, same `dev`);
  * - `stale`, `eof`, `timeout`, `daemon-down`, `no-channel`: backoff, no strike;
  * - cap: at most [reconnectCap] attempts within [windowMs], else the next waits at least [capDelayMs].
+ *
+ * B2a E4: one instance per server and PROCESS (`CrpProcessState`), shared by every connection object of that server —
+ * a recreated activity builds a new orchestrator and new connections, but the strikes, supersedes and the cap go on;
+ * hence synchronized (two orchestrators may overlap for a moment).
  */
 internal class CrpRetryPolicy(
     private val random: Random = Random.Default,
@@ -46,15 +50,15 @@ internal class CrpRetryPolicy(
     private var lastShutdownAt: Long? = null
 
     /** Strikes counted within the window at [now] (tests, diagnostics). */
-    fun strikes(now: Long): Int { trim(strikes, now); return strikes.size }
+    @Synchronized fun strikes(now: Long): Int { trim(strikes, now); return strikes.size }
 
     /** An attempt (a HELLO) starts at [now]. */
-    fun onAttempt(now: Long) { attempts.addLast(now); trim(attempts, now) }
+    @Synchronized fun onAttempt(now: Long) { attempts.addLast(now); trim(attempts, now) }
 
     /** A connection reached Up and stayed for [upMs] before it ended. */
     private fun onUpLasted(upMs: Long) { if (upMs >= healthyUpMs) step = 0 }
 
-    fun decide(cause: CrpCause, retryMs: Long?, now: Long, foreground: Boolean, upMs: Long = 0): Decision {
+    @Synchronized fun decide(cause: CrpCause, retryMs: Long?, now: Long, foreground: Boolean, upMs: Long = 0): Decision {
         onUpLasted(upMs)
         val base: Long = when (cause) {
             CrpCause.ABSENT, CrpCause.VERSION, CrpCause.OFF -> return Decision.Park
@@ -76,7 +80,9 @@ internal class CrpRetryPolicy(
             }
             CrpCause.BUSY -> if (retryMs == null) backoff(foreground) else { step++; jitter(retryMs) }
             CrpCause.GAP -> 0
-            CrpCause.STALE, CrpCause.EOF, CrpCause.TIMEOUT, CrpCause.DAEMON_DOWN, CrpCause.NO_CHANNEL, CrpCause.IDLE ->
+            // SHIM_HELD (dodatek B2a-4 R1) never ends an attempt — the connection waits it out before the next one
+            CrpCause.STALE, CrpCause.EOF, CrpCause.TIMEOUT, CrpCause.DAEMON_DOWN, CrpCause.NO_CHANNEL, CrpCause.IDLE,
+            CrpCause.SHIM_HELD ->
                 backoff(foreground)
         }
         trim(attempts, now)

@@ -57,8 +57,9 @@ import kotlin.random.Random
  *   already out (the switch: an accepted limit, dodatek 6 P20/ZA-2 and dodatek 7 P23/QA-3, `rebase` — the chain of frames
  *   that reach the writer before the switch's PING, RPCs sent after the switch included; the stall limit and the transport
  *   window bound it).
- *   "Went out" = its write started, which holds only while [CrpPipe.write] keeps at most a piece below it (dodatek 6
- *   P19, ZA-1). A frame in front that stops moving is caught by the stall limit below.
+ *   "Went out" = its write started, which holds only while [CrpPipe.awaitRoom]/[CrpPipe.write] keep at most 128 KiB of
+ *   our own data below it (ZA-1, dodatek B2a-1 E1a); other channels' bytes on the same transport are covered by [busy]
+ *   (E1d). A frame in front that stops moving is caught by the stall limit below.
  * - A foreground switch restarts the liveness tick with the new period and therefore runs the tick's check itself
  *   first (dodatek 4 P16, XA-2): switches faster than the tick period (fg < 5 s, bg < 40 s) never keep the silence,
  *   stall and frozen checks from running.
@@ -73,7 +74,9 @@ import kotlin.random.Random
  * - Every attempt's events carry its number: a frame read from a connection the client has already replaced (a reader
  *   blocked in a read cannot be cancelled) is dropped, so a `SUPERSEDED` there is ignored and an RPC result never
  *   reaches a caller of another connection.
- * - What happens after an attempt ended: [CrpRetryPolicy].
+ * - What happens after an attempt ended: [CrpRetryPolicy]. Before every attempt the connection waits until the channel
+ *   of the previous one gave its lease back ([CrpTransport.awaitReleased]); a shim that outlived our EOF holds it
+ *   (dodatek B2a-4 R1: state `Down(shim-held)`, no attempt, no strike) until it ended or its transport is gone.
  *
  * Log lines: `CRP <server> up …`, `CRP <server> fallback cause=<c>` (once per series, the count when it ends),
  * `CRP <server> off cause=<r>`, `CRP <server> err code=<c> re=<r>`; never the content of a frame.
@@ -91,8 +94,18 @@ internal class CrpConnection(
     private val log: (String) -> Unit = { FileLogger.log("CRP", it) },
     /** Suspends until the exec transport is Up (celek 2: `ExecTransportManager`); CRP never handshakes its own. */
     private val awaitTransport: suspend () -> Unit = {},
-    /** The liveness declared the connection dead (`hung`): tell the exec manager (`noteChannelTrouble`). */
-    private val onChannelTrouble: () -> Unit = {},
+    /**
+     * The liveness declared the connection dead (`hung`); [writeStall] = a write of ours stalled in the transport (B2a E3:
+     * only then is the exec transport closed, `ExecTransportManager.closeStuck`; a `hung` from silence closes this pipe only).
+     */
+    private val onChannelTrouble: (writeStall: Boolean) -> Unit = {},
+    /**
+     * B2a E1d (KC-5, KHC-06): another channel of the same exec transport is pumping stdin (upload, installer, Stage-A
+     * logship, SFTP) or the transport's Cloudflare queue holds more than 64 KiB. Their bytes lie in front of our PING, so
+     * while this is true no silence and no write stall is counted — for at most [BUSY_MAX_MS] in one piece, then the normal
+     * check; when it ends the dead limit counts from that moment (a dead daemon: `hung` 35 s + a tick after the busy end).
+     */
+    private val busy: () -> Boolean = { false },
     private val feats: List<String> = listOf("rpc.exec"),
     foreground: Boolean = true,
     private val policy: CrpRetryPolicy = CrpRetryPolicy(random),
@@ -104,6 +117,9 @@ internal class CrpConnection(
         const val PING_BG_MS = 120_000L
         const val DEAD_EXTRA_MS = 5_000L
         const val STOP_GRACE_MS = 1_000L
+
+        /** E1d: the longest stretch a busy transport suspends the liveness verdict. */
+        const val BUSY_MAX_MS = 300_000L
 
         /** How long a best-effort `BYE` before closing may take (§3.2: tell the daemon why, then close). */
         const val BYE_GRACE_MS = 1_000L
@@ -220,6 +236,12 @@ internal class CrpConnection(
     private suspend fun loop() {
         while (true) {
             if (stopped != null) return
+            // R1 (dodatek B2a-4): an earlier attempt's channel still holds the lease — no attempt, no strike until it went
+            var held = false
+            transport.awaitReleased { held = true; setState(CrpState.Down(CrpCause.SHIM_HELD, null)) }
+            if (stopped != null) return
+            // dodatek B2a-5 S5: nothing is held any more — the wait for the transport below never shows shim-held
+            if (held) setState(CrpState.Down(CrpCause.IDLE, null))
             awaitTransport()
             val end = attempt()
             if (stopped != null) return
@@ -382,6 +404,8 @@ internal class CrpConnection(
         var held = 0L // P12: time PINGs waited in the writer since the dead base last moved — no silence
         var pingOut = false // P15 (XA-1): a PING went to the pipe since the dead base last moved and nothing answered it
         var lastTick = lastRx
+        var busySince = -1L // E1d: since when the transport has been busy with other channels' bytes (-1 = not busy)
+        var busyEndAt = Long.MIN_VALUE // E1d: when the last busy stretch ended: the dead limit and the stall count from it
         var frozen = false
         var sentFg = helloFg
         var ticker: Job? = null
@@ -389,8 +413,11 @@ internal class CrpConnection(
 
         fun send(type: CrpType, header: JsonObject): Ctl = Ctl(CrpCodec.encode(type, header), clock()).also { ctl.trySend(it) }
 
-        /** The dead limit counts from here: the last frame received, or the last granted switch to the foreground. */
-        fun deadBase(): Long = maxOf(lastRx, fgSince)
+        /**
+         * The dead limit counts from here: the last frame received, the last granted switch to the foreground, or the end of
+         * the last stretch the transport was busy with other channels' bytes (E1d).
+         */
+        fun deadBase(): Long = maxOf(lastRx, fgSince, busyEndAt)
 
         /** How long [p] waited for its turn at the writer after the dead base (until it went to the pipe, or until [now]). */
         fun waited(p: Ctl, now: Long): Long =
@@ -464,12 +491,29 @@ internal class CrpConnection(
             val pingMs = pingMs()
             // P12: the first PING still waiting in the writer is no silence; the dead limit runs from when it went out
             // (P15: the wait of a PING behind one already out and unanswered is silence)
+            // E1d: a transport busy with other channels' bytes gives no verdict (≤ BUSY_MAX_MS in one piece)
+            if (busy()) {
+                if (busySince < 0) busySince = now
+                if (now - busySince < BUSY_MAX_MS) {
+                    if (now - lastRx >= pingMs && now - lastPing >= pingMs) sendPing(now)
+                    return null
+                }
+            } else if (busySince >= 0) {
+                busySince = -1
+                busyEndAt = now
+            }
             val silent = now - deadBase() - held - (ping?.takeIf { !pingOut }?.let { waited(it, now) } ?: 0)
-            val stalled = writer.stalledMs(now)
+            val stalled = minOf(writer.stalledMs(now), if (busyEndAt == Long.MIN_VALUE) Long.MAX_VALUE else now - busyEndAt)
             if (silent >= 2 * pingMs + DEAD_EXTRA_MS || stalled >= 2 * pingMs) {
                 if (frozen) return End(CrpCause.EOF, upFor = upMs())
-                onChannelTrouble()
-                return End(CrpCause.HUNG, upFor = upMs(), code = if (stalled >= 2 * pingMs) "write-stall" else null)
+                val stalledOut = stalled >= 2 * pingMs
+                // P6/Q2: a write waiting for the channel's window (the peer does not read) is this channel's trouble —
+                // closing the pipe ends it; only time spent in the transport's write with the window open, for the whole
+                // stall limit, needs the transport closed (E3). A long window wait and then a short write is window-stall
+                val inTransport = minOf(stalled, writer.stuckInTransportMs() ?: stalled)
+                val writeStall = stalledOut && inTransport >= 2 * pingMs
+                onChannelTrouble(writeStall)
+                return End(CrpCause.HUNG, upFor = upMs(), code = if (writeStall) "write-stall" else if (stalledOut) "window-stall" else null)
             }
             if (now - lastRx >= pingMs && now - lastPing >= pingMs) sendPing(now)
             return null

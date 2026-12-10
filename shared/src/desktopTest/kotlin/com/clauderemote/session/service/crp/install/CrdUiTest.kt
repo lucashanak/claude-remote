@@ -66,7 +66,7 @@ class CrdUiTest {
     }
 
     @Test fun installNeedsAKnownStatus() {
-        assertFalse(model(ServerState(), pin, false).canInstall, "before the first status nothing but 'Zjistit stav'")
+        assertFalse(model(ServerState(), pin, false).canInstall, "before the first status nothing but 'Check status'")
         assertTrue(model(ServerState(), pin, false).canCheck)
     }
 
@@ -80,37 +80,37 @@ class CrdUiTest {
 
     @Test fun lockedSaysAStatusFollowsOnlyAfterAnAction() {
         val lockedResult = CrdResult.Finished(CrdOutcome.Failed(CrdFailure.Locked), null)
-        assertTrue(CrdUi.resultText(ServerState(lastAction = Mode.INSTALL, lastResult = lockedResult))!!.contains("zjistí sám jednou"))
+        assertTrue(CrdUi.resultText(ServerState(lastAction = Mode.INSTALL, lastResult = lockedResult))!!.contains("checked once by itself"))
         val st = CrdUi.resultText(ServerState(lastAction = Mode.STATUS, lastResult = lockedResult))!!
-        assertTrue(st.startsWith("Instalace právě běží"), st)
-        assertFalse(st.contains("sám"), "after a status nothing follows by itself: $st")
+        assertTrue(st.startsWith("An install is running right now"), st)
+        assertFalse(st.contains("by itself"), "after a status nothing follows by itself: $st")
     }
 
     @Test fun lastRunInWords() {
         assertNull(CrdUi.lastRunText(null))
-        assertEquals("Poslední změna na serveru: selhalo (sha)", CrdUi.lastRunText(CrdLastRun(CrdOutcome.Failed(CrdFailure.Other("sha")), 100L)))
-        assertEquals("Poslední změna na serveru: instalace, před 5 min", CrdUi.lastRunText(CrdLastRun(CrdOutcome.Installed, 1000L), nowEpochS = 1300L))
-        assertEquals("Poslední změna na serveru: instalace, před chvílí", CrdUi.lastRunText(CrdLastRun(CrdOutcome.Installed, 1000L), nowEpochS = 1030L))
-        assertEquals("Poslední změna na serveru: instalace, před 3 h", CrdUi.lastRunText(CrdLastRun(CrdOutcome.Installed, 0L), nowEpochS = 3 * 3600L + 5))
+        assertEquals("Last change on the server: failed (sha)", CrdUi.lastRunText(CrdLastRun(CrdOutcome.Failed(CrdFailure.Other("sha")), 100L)))
+        assertEquals("Last change on the server: install, 5 min ago", CrdUi.lastRunText(CrdLastRun(CrdOutcome.Installed, 1000L), nowEpochS = 1300L))
+        assertEquals("Last change on the server: install, just now", CrdUi.lastRunText(CrdLastRun(CrdOutcome.Installed, 1000L), nowEpochS = 1030L))
+        assertEquals("Last change on the server: install, 3 h ago", CrdUi.lastRunText(CrdLastRun(CrdOutcome.Installed, 0L), nowEpochS = 3 * 3600L + 5))
         // a server clock ahead of this device: no age rather than a negative one
-        assertEquals("Poslední změna na serveru: instalace", CrdUi.lastRunText(CrdLastRun(CrdOutcome.Installed, 2000L), nowEpochS = 1000L))
+        assertEquals("Last change on the server: install", CrdUi.lastRunText(CrdLastRun(CrdOutcome.Installed, 2000L), nowEpochS = 1000L))
         val m = model(running("1.2.0", true).copy(lastRun = CrdLastRun(CrdOutcome.RolledBack("restarts"), null)), pin, false)
-        assertEquals("Poslední změna na serveru: nová verze se nerozběhla (démon se restartoval, restarts), vrácena předchozí", m.lastRun)
+        assertEquals("Last change on the server: the new version did not start (the daemon restarted, restarts), the previous one is back", m.lastRun)
     }
 
     @Test fun textsSayWhatHappened() {
-        assertEquals("crd 1.2.0: běží, restarty: 0", CrdUi.statusText(running("1.2.0", true)))
-        assertEquals("crd 1.2.0: neběží, restarty: 0", CrdUi.statusText(running("1.2.0", false)))
+        assertEquals("crd 1.2.0: running, restarts: 0", CrdUi.statusText(running("1.2.0", true)))
+        assertEquals("crd 1.2.0: not running, restarts: 0", CrdUi.statusText(running("1.2.0", false)))
         val locked = ServerState(lastAction = Mode.INSTALL, lastResult = CrdResult.Finished(CrdOutcome.Failed(CrdFailure.Locked), null))
-        assertTrue(CrdUi.resultText(locked)!!.startsWith("Instalace už běží (jiné zařízení)"))
+        assertTrue(CrdUi.resultText(locked)!!.startsWith("An install is already running (another device)"))
         val unknown = ServerState(lastAction = Mode.UPGRADE, lastResult = CrdResult.Unknown("timeout"))
-        assertTrue(CrdUi.resultText(unknown)!!.contains("znovu nespouští"))
+        assertTrue(CrdUi.resultText(unknown)!!.contains("not run again"))
         assertNotNull(CrdUi.resultText(ServerState(lastAction = Mode.INSTALL, lastResult = CrdResult.NotSent("no-route"))))
         // a plain successful status says nothing beyond the status line
         assertNull(CrdUi.resultText(ServerState(lastAction = Mode.STATUS, lastResult = CrdResult.Finished(CrdOutcome.Ok, null))))
         // remove answers CRD_OK: it stopped crd, it did not find it "already running"
-        assertEquals("crd zastaven.", CrdUi.resultText(ServerState(lastAction = Mode.REMOVE, lastResult = CrdResult.Finished(CrdOutcome.Ok, null))))
-        assertEquals("Beze změny: crd už běží v této verzi.", CrdUi.resultText(ServerState(lastAction = Mode.INSTALL, lastResult = CrdResult.Finished(CrdOutcome.Ok, null))))
+        assertEquals("crd stopped.", CrdUi.resultText(ServerState(lastAction = Mode.REMOVE, lastResult = CrdResult.Finished(CrdOutcome.Ok, null))))
+        assertEquals("No change: crd already runs this version.", CrdUi.resultText(ServerState(lastAction = Mode.INSTALL, lastResult = CrdResult.Finished(CrdOutcome.Ok, null))))
     }
 
     /** RA-8 / I5: only a report of THIS opening of Settings lets the switch be turned on; off is always possible. */
@@ -123,19 +123,19 @@ class CrdUiTest {
         assertFalse(CrdUi.model(st.copy(checkedInOpening = null), pin, false, opening = OPENED).toggleEnabled, "never checked")
         assertTrue(CrdUi.model(st, pin, true, opening = OPENED + 1).toggleEnabled, "a switch that is on can be turned off")
         // the status line says the report is old
-        assertTrue(CrdUi.statusText(st, opening = OPENED + 1).endsWith("(zjištěno dřív, ne při tomto otevření)"))
-        assertEquals("crd 1.2.0: běží, restarty: 0", CrdUi.statusText(st, opening = OPENED))
-        assertEquals("Stav neznámý", CrdUi.statusText(ServerState(), opening = OPENED))
+        assertTrue(CrdUi.statusText(st, opening = OPENED + 1).endsWith("(checked earlier, not at this opening)"))
+        assertEquals("crd 1.2.0: running, restarts: 0", CrdUi.statusText(st, opening = OPENED))
+        assertEquals("Status unknown", CrdUi.statusText(ServerState(), opening = OPENED))
     }
 
     @Test fun everyKnownTokenValueHasItsOwnText() {
         for (why in CrdFailure.KNOWN) {
             val t = CrdUi.failureText(CrdFailure.of(why), Mode.INSTALL)
-            assertTrue(t != "Selhalo: $why.", "$why has a text of its own: $t")
+            assertTrue(t != "Failed: $why.", "$why has a text of its own: $t")
         }
-        assertEquals("Selhalo: something-new.", CrdUi.failureText(CrdFailure.of("something-new"), Mode.INSTALL))
+        assertEquals("Failed: something-new.", CrdUi.failureText(CrdFailure.of("something-new"), Mode.INSTALL))
         val noPrev = CrdUi.resultText(ServerState(lastAction = Mode.ROLLBACK, lastResult = CrdResult.Finished(CrdOutcome.Failed(CrdFailure.of("no-prev")), null)))!!
-        assertTrue(noPrev.contains("není předchozí verze"), noPrev)
+        assertTrue(noPrev.contains("no previous version"), noPrev)
         for (why in CrdInstaller.ROLLED_BACK_KNOWN) assertTrue(CrdUi.rolledBackWhy(why) != why && CrdUi.rolledBackWhy(why).endsWith(why), why)
         for (how in CrdInstaller.RECOVERED_KNOWN) assertTrue(CrdUi.recoveredText(listOf(how)).contains("($how)"), how)
         assertEquals("", CrdUi.recoveredText(emptyList()))
@@ -146,12 +146,12 @@ class CrdUiTest {
     @Test fun pendingAndRecoveredAreShown() {
         val st = running("1.2.0", true).copy(pending = "gen")
         assertEquals(
-            "Na serveru zůstala nedokončená změna (nová generace jednotky, gen); dokončí ji příští instalace, aktualizace nebo návrat verze.",
+            "An unfinished change is left on the server (new unit generation, gen); the next install, update or rollback completes it.",
             model(st, pin, false).pending,
         )
         assertNull(model(running("1.2.0", true), pin, false).pending)
         val upgraded = ServerState(lastAction = Mode.UPGRADE, lastResult = CrdResult.Finished(CrdOutcome.Upgraded, null, recovered = listOf("rolled-back")))
-        assertEquals("Přerušená dřívější změna byla nejdřív vrácena zpět (rolled-back). crd aktualizován.", CrdUi.resultText(upgraded))
+        assertEquals("An earlier cut-off change was first rolled back (rolled-back). crd updated.", CrdUi.resultText(upgraded))
     }
 
     private companion object {

@@ -61,8 +61,37 @@ internal suspend fun execReadWithWatchdog(
  * What an exec channel is for; permits are per kind (SFTP shares SHORT). [POLL] is a SHORT channel of a periodic poller
  * (transcript tick, status, tmux probe/refresh): it never waits for a permit and never takes the last
  * [GatedExecChannels.Limits.interactiveReserve] SHORT permits, which stay for what a user waits on (C1, priority class).
+ * [CRP] is the one `crd --stdio` channel of a server with crd on (B2a E2): a lease held for a whole CRP connection
+ * attempt ([GatedExecChannels.leaseCrp]), only ever on the exec transport — never a tab fallback, never [RemoteExec.run].
  */
-internal enum class ExecKind { SHORT, LONG, SFTP, POLL }
+internal enum class ExecKind { SHORT, LONG, SFTP, POLL, CRP }
+
+/**
+ * B2a E1d: the transports on which some channel is pumping stdin right now (an upload, the restore installer, a Stage-A
+ * logship) or an SFTP channel is in use. Their bytes fill the same Cloudflare queue / socket send buffer as the CRP
+ * channel's, so a PING behind them arrives late although nothing is wrong: the CRP liveness counts no silence and no
+ * write stall while its transport is [busy]. Keyed by the transport (a JSch session), so a new generation starts at 0.
+ */
+internal object TransportBusy {
+    private val counts = java.util.WeakHashMap<com.jcraft.jsch.Session, IntArray>()
+
+    fun enter(session: com.jcraft.jsch.Session?) {
+        if (session == null) return
+        synchronized(counts) { counts.getOrPut(session) { IntArray(1) }[0]++ }
+    }
+
+    fun leave(session: com.jcraft.jsch.Session?) {
+        if (session == null) return
+        synchronized(counts) { counts[session]?.let { if (it[0] > 0) it[0]-- } }
+    }
+
+    /** Whether another channel of [session] is pumping stdin (or SFTP) now. */
+    fun busy(session: com.jcraft.jsch.Session?): Boolean =
+        session != null && synchronized(counts) { (counts[session]?.get(0) ?: 0) > 0 }
+
+    /** The transport of [ch], or null when JSch no longer knows it. */
+    fun sessionOf(ch: com.jcraft.jsch.Channel): com.jcraft.jsch.Session? = try { ch.session } catch (_: Exception) { null }
+}
 
 /**
  * C1: the ticks the poll class skipped for want of a permit ([ExecKind.POLL]), counted per server and source and written
@@ -253,6 +282,7 @@ internal class PooledRemoteExec(
         paceStdin: Pace,
     ): ExecResult {
         require(kind != ExecKind.SFTP) { "RemoteExec.run is exec-only; use ExecChannels.use(kind = SFTP)" }
+        require(kind != ExecKind.CRP) { "RemoteExec.run never opens the CRP channel; it is a lease (GatedExecChannels.leaseCrp)" }
         val deadline = System.nanoTime() + totalMs * 1_000_000
         var retried = false
         while (true) {
@@ -312,19 +342,26 @@ internal class PooledRemoteExec(
                 // all, and an open the bound gave up on goes on detached and is closed when it lands (ChannelOpen)
                 com.clauderemote.connection.ChannelOpen.connect(ch, minOf(CONNECT_MS, leftMs))
                 if (stdin != null && out != null) {
-                    var off = 0
-                    while (off < stdin.size) {
-                        // the remote side is gone (the command exited without reading everything):
-                        // stop feeding it; its exit status says what happened
-                        if (ch.isClosed || ch.isEOF) break
-                        val n = minOf(paceStdin.chunkBytes, stdin.size - off)
-                        out.write(stdin, off, n)
-                        out.flush()
-                        off += n
-                        if (off < stdin.size) delay(paceStdin.delayMs)
+                    // E1d: while stdin is pumped, the transport's queue carries our bytes (the CRP liveness knows it)
+                    val transport = TransportBusy.sessionOf(ch)
+                    TransportBusy.enter(transport)
+                    try {
+                        var off = 0
+                        while (off < stdin.size) {
+                            // the remote side is gone (the command exited without reading everything):
+                            // stop feeding it; its exit status says what happened
+                            if (ch.isClosed || ch.isEOF) break
+                            val n = minOf(paceStdin.chunkBytes, stdin.size - off)
+                            out.write(stdin, off, n)
+                            out.flush()
+                            off += n
+                            if (off < stdin.size) delay(paceStdin.delayMs)
+                        }
+                        // a close on an already-closed channel is not an error (the status below tells the story)
+                        try { out.close() } catch (_: java.io.IOException) {}
+                    } finally {
+                        TransportBusy.leave(transport)
                     }
-                    // a close on an already-closed channel is not an error (the status below tells the story)
-                    try { out.close() } catch (_: java.io.IOException) {}
                 }
                 val text = input.bufferedReader().readText()
                 // exit-status arrives just after EOF; give it a short bounded wait
@@ -413,6 +450,11 @@ internal class GatedExecChannels(
     private val reserveFallback: suspend (String, com.jcraft.jsch.Session) -> Boolean = { _, _ -> true },
     /** The fallback stream ended: give the capacity back (`ServerTransportPool.releaseChannel`). */
     private val releaseFallback: suspend (String, com.jcraft.jsch.Session) -> Unit = { _, _ -> },
+    /**
+     * B2a E2: whether crd is on for a server (`CommFlags.effectiveFor(it).crd`): its caps are then [Limits.caps] with a CRP
+     * permit. Read at every request, so a switch applies to new requests and never under permits already running.
+     */
+    private val crdOn: (String) -> Boolean = { false },
 ) : ExecChannels {
     data class Limits(
         val short: Int = 6,
@@ -420,9 +462,25 @@ internal class GatedExecChannels(
         val fallbackLong: Int = 2,
         /** SHORT permits a [ExecKind.POLL] never takes: attach, listing, launch, a reply, `pollNow` of the Stop path. */
         val interactiveReserve: Int = 2,
+        /** B2a E2: a server with crd on gives one SHORT permit to its CRP channel — SHORT [crdShort] + LONG + CRP [crp]. */
+        val crdShort: Int = 5,
+        val crp: Int = 1,
     ) {
+        /** Channels of a server without crd: SHORT + LONG (8; pending opens are inside it). */
         val total: Int get() = short + long
+
+        /**
+         * The caps of one server (B2a E2): without crd [short] + [long]; with crd [crdShort] + [long] + [crp] — the SAME sum
+         * (8), not the 9 of spec §2.1: on the exec transport bare `connect` opens outside [com.clauderemote.connection.ChannelOpen]
+         * (watcher, streamd, SFTP) can leave orphans sshd still counts, and 8 keeps the two slots of reserve below
+         * `MaxSessions 10` that a ninth permit would halve.
+         */
+        fun caps(crd: Boolean): Caps =
+            if (crd) Caps(crdShort, long, crp, crdShort + long + crp) else Caps(short, long, 0, short + long)
     }
+
+    /** One server's permit caps at the moment of a request (B2a E2); a change applies to new requests only. */
+    data class Caps(val short: Int, val long: Int, val crp: Int, val total: Int)
 
     private enum class Where { EXEC, FALLBACK }
 
@@ -431,6 +489,8 @@ internal class GatedExecChannels(
         var short = 0
         var long = 0
         var fallback = 0
+        /** B2a E2: the CRP lease of a server with crd on (at most [Limits.crp]). */
+        var crp = 0
         /** Slots of opens their callers gave up on, until those opens resolve (ChannelOpen.Slots.hold). */
         var pending = 0
         /** Bumped on every release / reset so waiters wake. */
@@ -444,6 +504,7 @@ internal class GatedExecChannels(
         val isLong: Boolean,
         val gen: Long,
         val session: com.jcraft.jsch.Session,
+        val isCrp: Boolean = false,
     )
 
     private val gates = java.util.concurrent.ConcurrentHashMap<String, Gate>()
@@ -451,6 +512,9 @@ internal class GatedExecChannels(
     /** Permits currently held on [serverId]'s exec transport: (short, long, fallback). For tests and diagnostics. */
     fun held(serverId: String): Triple<Int, Int, Int> =
         gates[serverId]?.let { g -> synchronized(g) { Triple(g.short, g.long, g.fallback) } } ?: Triple(0, 0, 0)
+
+    /** The CRP lease held on [serverId]'s exec transport (0 or 1; tests and diagnostics). */
+    fun crpHeld(serverId: String): Int = gates[serverId]?.let { g -> synchronized(g) { g.crp } } ?: 0
 
     /** Slots still held for opens their callers gave up on (tests and diagnostics). */
     fun pendingOpens(serverId: String): Int = gates[serverId]?.let { g -> synchronized(g) { g.pending } } ?: 0
@@ -496,18 +560,36 @@ internal class GatedExecChannels(
                 onTransportTrouble(serverId)
                 throw ExecUnavailable(ExecUnavailableReason.NOT_UP, "exec unavailable: ${e.message}")
             }
+            // E1d: an SFTP transfer fills the transport's queue like a stdin pump does
+            val busy = if (kind == ExecKind.SFTP) permit.session else null
+            TransportBusy.enter(busy)
             try {
                 return if (permit.where == Where.FALLBACK) endWhenExecIsUp(serverId, ch, block) else block(ch)
             } catch (e: ExecUnavailable) {
                 if (e.reason == ExecUnavailableReason.IO) onTransportTrouble(serverId)
                 throw e
             } finally {
+                TransportBusy.leave(busy)
                 // C5 kolo 5 (adv N5): off the caller's thread, see PooledRemoteExec.runOnce
                 withContext(Dispatchers.IO + kotlinx.coroutines.NonCancellable) { com.clauderemote.connection.ChannelOpen.disconnect(ch) }
             }
         } finally {
             release(permit)
         }
+    }
+
+    /**
+     * B2a E2 (KHC-11): the CRP permit of [serverId] as a LEASE for one whole CRP connection attempt. Counted in the same
+     * gate as every other permit (`inUse` = SHORT + LONG + CRP + pending), only on the exec transport (no transport = NOT_UP
+     * at once, never a tab fallback, never the reserve), only while crd is on for the server. The caller opens its channel
+     * on [ExecLease.session] through [com.clauderemote.connection.ChannelOpen] (an open it gives up on holds `pending` until
+     * it resolves) and calls [ExecLease.close] once the channel is disconnected: the permit then comes back after the
+     * transport's lingering channels settled ([com.clauderemote.connection.ChannelOpen.afterSettled]), only within the
+     * lease's generation, once however often `close` is called.
+     */
+    suspend fun leaseCrp(serverId: String, acquireTimeoutMs: Long = 2_000): ExecLease {
+        val permit = acquire(serverId, ExecKind.CRP, acquireTimeoutMs)
+        return ExecLease(serverId, permit.session, permit.gen) { release(permit) }
     }
 
     /** Runs [block] on a fallback channel and disconnects [ch] (the stream sees EOF) as soon as the exec transport is Up. */
@@ -540,6 +622,8 @@ internal class GatedExecChannels(
 
     private suspend fun acquire(serverId: String, kind: ExecKind, acquireTimeoutMs: Long): Permit {
         val poll = kind == ExecKind.POLL
+        val crp = kind == ExecKind.CRP
+        if (crp && !crdOn(serverId)) throw ExecUnavailable(ExecUnavailableReason.NOT_UP, "exec unavailable: crd is off for this server")
         // a poller never waits: no permit now = its tick is skipped (C1, priority class)
         val deadline = System.nanoTime() + (if (poll) 0 else acquireTimeoutMs) * 1_000_000
         val gate = gates.getOrPut(serverId) { Gate() }
@@ -549,7 +633,8 @@ internal class GatedExecChannels(
             val gen = manager.generation(serverId)
             // a transport that is down in a backoff will not come up within the wait: do not make every poll pay it
             val state = manager.state(serverId).value
-            val waitUp = if (state is LinkState.Down || state is LinkState.Closed) 0
+            // the CRP channel never waits for the transport: its connection waits for Up itself (awaitTransport)
+            val waitUp = if (crp || state is LinkState.Down || state is LinkState.Closed) 0
             else minOf(if (isLong) longFallbackAfterMs else upWaitMs, remainingMs(deadline).coerceAtLeast(0))
             var session = manager.session(serverId) ?: if (waitUp > 0) manager.await(serverId, waitUp) else null
             var where = Where.EXEC
@@ -559,13 +644,14 @@ internal class GatedExecChannels(
                 throw ExecUnavailable(ExecUnavailableReason.GATE_TIMEOUT, "exec unavailable: the exec transport is connecting, tick skipped")
             }
             if (session == null) {
-                val fb = if (isLong) {
+                // B2a E2: never a fallback for CRP (only LONG may borrow a shell transport)
+                val fb = if (isLong && !crp) {
                     try { fallbackSession(serverId)?.takeIf { it.isConnected } } catch (e: CancellationException) { throw e } catch (_: Exception) { null }
                 } else null
                 session = fb ?: throw ExecUnavailable(ExecUnavailableReason.NOT_UP)
                 where = Where.FALLBACK
             }
-            val permit = waitForPermit(serverId, gate, where, isLong, poll, gen, session, deadline)
+            val permit = waitForPermit(serverId, gate, where, isLong, poll, gen, session, deadline, crp)
             // the transport may have died or been replaced while we waited
             if (permit != null && where == Where.FALLBACK) {
                 val counted = kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) { reserveFallback(serverId, session) }
@@ -594,28 +680,33 @@ internal class GatedExecChannels(
         gen: Long,
         session: com.jcraft.jsch.Session,
         deadline: Long,
+        crp: Boolean = false,
     ): Permit? {
         while (true) {
             val seen = gate.version.value
+            // B2a E2: the caps of this request (crd switched meanwhile = new caps for new requests only)
+            val caps = limits.caps(crdOn(serverId))
             val got = synchronized(gate) {
                 if (where == Where.EXEC) {
                     if (gate.gen != gen) {
                         if (gate.gen > gen) return null // a newer generation already runs
                         gate.gen = gen
-                        gate.short = 0; gate.long = 0; gate.pending = 0   // the old transport's permits are void
+                        gate.short = 0; gate.long = 0; gate.crp = 0; gate.pending = 0   // the old transport's permits are void
                     }
-                    val inUse = gate.short + gate.long + gate.pending
-                    if (isLong) {
-                        if (gate.long < limits.long && inUse < limits.total) { gate.long++; true } else false
-                    } else {
-                        val cap = if (poll) limits.short - limits.interactiveReserve else limits.short
-                        if (gate.short + gate.pending < cap && inUse < limits.total) { gate.short++; true } else false
+                    val inUse = gate.short + gate.long + gate.crp + gate.pending
+                    when {
+                        crp -> if (gate.crp < caps.crp && inUse < caps.total) { gate.crp++; true } else false
+                        isLong -> if (gate.long < caps.long && inUse < caps.total) { gate.long++; true } else false
+                        else -> {
+                            val cap = if (poll) caps.short - limits.interactiveReserve else caps.short
+                            if (gate.short + gate.pending < cap && inUse < caps.total) { gate.short++; true } else false
+                        }
                     }
                 } else {
                     if (gate.fallback < limits.fallbackLong) { gate.fallback++; true } else false
                 }
             }
-            if (got) return Permit(serverId, gate, where, isLong, gen, session)
+            if (got) return Permit(serverId, gate, where, isLong, gen, session, isCrp = crp)
             if (where == Where.EXEC && manager.generation(serverId) != gen) return null
             val left = remainingMs(deadline)
             if (left <= 0) throw ExecUnavailable(ExecUnavailableReason.GATE_TIMEOUT,
@@ -646,7 +737,11 @@ internal class GatedExecChannels(
             when (p.where) {
                 Where.FALLBACK -> if (p.gate.fallback > 0) p.gate.fallback--
                 Where.EXEC -> if (p.gate.gen == p.gen) {
-                    if (p.isLong) { if (p.gate.long > 0) p.gate.long-- } else { if (p.gate.short > 0) p.gate.short-- }
+                    when {
+                        p.isCrp -> if (p.gate.crp > 0) p.gate.crp--
+                        p.isLong -> if (p.gate.long > 0) p.gate.long--
+                        else -> if (p.gate.short > 0) p.gate.short--
+                    }
                 }
             }
         }
@@ -654,4 +749,25 @@ internal class GatedExecChannels(
     }
 
     private fun remainingMs(deadline: Long): Long = (deadline - System.nanoTime()) / 1_000_000
+}
+
+/**
+ * B2a E2 (KHC-11): a permit held beyond a scoped block — the CRP channel of one connection attempt
+ * ([GatedExecChannels.leaseCrp]). [close] gives it back once (idempotent), off the caller's thread: the permit returns after
+ * the transport's channels settled and only within [gen] (a newer generation already reset the gate).
+ */
+internal class ExecLease(
+    val serverId: String,
+    val session: com.jcraft.jsch.Session,
+    val gen: Long,
+    private val release: suspend () -> Unit,
+) {
+    private val closed = AtomicBoolean(false)
+
+    val isClosed: Boolean get() = closed.get()
+
+    fun close() {
+        if (!closed.compareAndSet(false, true)) return
+        CoroutineScope(Dispatchers.IO).launch(kotlinx.coroutines.NonCancellable) { release() }
+    }
 }

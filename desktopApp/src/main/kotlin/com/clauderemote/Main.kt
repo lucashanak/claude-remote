@@ -470,6 +470,13 @@ private fun runApp() = application {
     // Mirror FileLogger to the server (per-install file) — same remote
     // diagnostics as the Android app.
     sessionOrchestrator.startLogShipping(appSettings.installId)
+    // B2a E4: the CRP layer gets the install, its own atomically written att store and the monotonic clock
+    sessionOrchestrator.attachCrpFile(
+        java.io.File(System.getProperty("user.home"), ".claude-remote/crp-state.properties"),
+        appSettings.installId,
+        { System.nanoTime() / 1_000_000 },
+        System.getProperty("jpackage.app-version") ?: "dev",
+    )
     // F5d: carry out a Jarvis account switch jarvis-d asks for (only while this device holds his tab)
     sessionOrchestrator.startJarvisSwitchWatch()
     sessionOrchestrator.startSessionSwitchWatch()

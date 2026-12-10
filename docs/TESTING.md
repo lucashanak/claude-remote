@@ -65,6 +65,18 @@ list of what's missing rather than passing zero tests. It is deliberately NOT
 wired into `check`, and `:shared:desktopTest` cannot see it — the separation is
 structural (its own compilation), not a filter someone can forget.
 
+`CrdIntegrationTest` runs the crd binary named by `CRD_BIN` (build it with
+`crd/build.sh`): `CRD_BIN=<dir>/crd-linux-amd64 ./gradlew :shared:integrationTest`.
+Without it the class is skipped locally and FAILS when `CI` is set (the `test`
+job builds crd first). `CRD_BIN` and `CI` are read through Gradle's providers
+API, so setting or changing them invalidates the configuration cache and the
+test JVM always sees this run's value — before, a configuration cache stored
+without `CRD_BIN` kept the class skipped even with the variable set. No check
+in the suite guards this wiring (a known limit, B2a): it was verified by hand
+with the configuration cache on (skipped without `CRD_BIN`, run with it, failed
+with `CI` and no `CRD_BIN`), so keep `providers.environmentVariable` for both
+when editing the `integrationTest` task in `shared/build.gradle.kts`.
+
 ## Source-set layout
 
 | Source set | Runs on | Use for |

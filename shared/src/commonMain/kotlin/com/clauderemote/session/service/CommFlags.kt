@@ -58,7 +58,7 @@ object CommFlags {
         val bgParkGraceS: Int = BG_PARK_GRACE_DEFAULT_S,
         /** Servers for which every group is OFF. Wins over everything. */
         val legacyServers: Set<String> = emptySet(),
-        /** Servers on which the user switched "Používat crd" on (opt-in; empty = crd off everywhere). */
+        /** Servers on which the user switched "Use crd" on (opt-in; empty = crd off everywhere). */
         val crdServers: Set<String> = emptySet(),
     )
 

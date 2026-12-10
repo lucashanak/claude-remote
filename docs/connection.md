@@ -1376,6 +1376,132 @@ server through the server's exec transport instead of borrowing a tab's shell:
 - Still on the tab's own shell: terminal input and resize, `kickRedraw`'s resize, attach
   and reconnect code.
 
+### CRP: probes over the crd relay (Stage B, B2a)
+
+With "Use crd" switched on for a server (Settings, only while a status read at this opening says crd is installed
+and active) seven read-only probes may ride the relay daemon `crd` (`docs/crd.md`) instead of opening an exec
+channel each: `reconcile`, `git.status`, `health`, `redraw`, `probe.has-session`, `probe.transcript`, `remote.scroll`
+(`crp/layer/TaggedExec.kt`). Everything else — every write (rename, favorites, tombstones, close, launch, restore,
+`cr-session` install), `logship`, uploads, streams — stays on the exec transport ("Stage A"), and
+`ExecPortTableTest` keeps a generated table of every exec site so a new site or a moved tag fails a test.
+
+- **Permit.** A server with crd on keeps the same 8 channels it had: SHORT 5 + LONG 2 + CRP 1
+  (`GatedExecChannels.Limits.caps`; without crd SHORT 6 + LONG 2). Spec §2.1 said 9; 8 is deliberate: bare `connect`
+  opens outside `ChannelOpen` (watcher, streamd, SFTP) can leave orphans sshd still counts, and a ninth permit would
+  halve the two slots of reserve below `MaxSessions 10` (`CrdIntegrationTest.theFullBudgetWithCrdNeverMakesSshdRefuse`,
+  `twoOrphansOutsideTheGateAndTheFullBudgetStayWithinMaxSessions`: two bare orphans + the full 8 = sshd's 10, none
+  refused). With crd on, SHORT stays 5 even while CRP is Off or the binary is absent — a predictable sum of 8 over a
+  sixth SHORT that would come and go with the connection (a deliberate limit, review B2a-1 RA-5).
+  The CRP permit is a lease (`leaseCrp` → `ExecLease`), on the exec transport only (never a tab's), it never waits
+  for the transport to come up, and it comes back like every other exec permit: after the transport's channels
+  settled, within its own generation, once however often it is closed. The pipe sends EOF and waits up to
+  `closeWaitMs` for the shim to end (its output's EOF, its exit status or sshd's CLOSE), then leaves the channel to
+  sshd's CLOSE (`ChannelOpen`, at most another `closeWaitMs`; without it our own CLOSE, as for every counted channel)
+  + 200 ms grace — at most 2 × `closeWaitMs` + 200 ms for a shim that ended (`JschCrpPipe.close`). A shim that has
+  not ended `closeWaitMs` after our EOF — a daemon that stopped reading: the shim hangs in its write to the socket and
+  sshd keeps its session whatever we send — keeps the permit until the shim ended after all (its output's end, its
+  exit status or sshd's CLOSE, then the 200 ms grace) or its transport's generation is gone; it is never given back
+  while sshd may still count the session (review B2a-1 VA-1). The exec transport is NOT replaced for it (dodatek
+  B2a-4 R1): a stuck shim is the daemon's fault, a new transport would not fix it, only drop the watcher, streamd and
+  the SHORT channels of the old one, and a new attempt against a daemon that does not read would leave the next stuck
+  shim. Meanwhile the server is `down` with cause `shim-held` ("Relay channel: down, the previous crd channel has not
+  ended yet; probes use the exec channel (shim-held)", lines `CRP <server> held|released cause=shim-held`): no
+  attempt opens, no strike counts, no `E_DENIED`, the probes take Stage A; once the permit went back the connection
+  goes on as usual — `down` (`idle`) while it waits for its transport, never `shim-held` any more (dodatek B2a-5 S5) (`CrpLayerTest.aStuckShimHoldsTheLeaseWithoutCloseStuckOrANewAttemptUntilItEnds`,
+  `CrdIntegrationTest.aShimStuckBehindAStoppedDaemonKeepsItsPermitWhileSshdHoldsItsSession`: SIGSTOP of the test's own
+  daemon, the permit held, sshd refuses nothing, the transport is the same throughout). When the transport goes while
+  the shim still runs, the permit goes back at once and the channel's disconnect runs on its own: it may wait for JSch's
+  lock behind a write stuck in the dead socket, and sshd's session belongs to the dead connection (dodatek B2a-5 S3,
+  `JschCrpPipeTest.aHeldShimsLeaseGoesBackWithItsTransportEvenWhileTheDisconnectBlocks`). The hold has no time limit
+  of its own (a decided limit, verification B2a-2 V2-4): a daemon that stays alive but never reads again keeps the
+  server `shim-held` until the app restarts or the transport's generation ends — no functional loss, the probes take
+  Stage A; the fix is the Go side, a write deadline in the shim (B2b). An attempt cancelled while its channel opens (crd
+  switched off, the layer released) lets the open finish, then closes the pipe and only so gives the lease back
+  (`JschCrpTransport.open`; `crdOffAndOnWhileTheChannelOpensNeverMakesSshdRefuse`). A switch of the flag changes the
+  caps of new requests only.
+- **Routing.** Only `ConnectionRegistry.execRun`/`execRead` with a `tag` offer a call to the layer (`CrpLayer.route`),
+  and only while exec routing is active. A call CRP did not run (not up yet — the first call starts the connection
+  and never waits for it —, a pre-scan refusal such as a hostile session name, `E_DENIED`, `E_BUSY` of a one-off, the
+  flag off, a parity switch, a tag that is none of the seven — one line `CRP <server> untagged tag=<t>`) takes the
+  exec transport with its budget minus the time CRP took — and, when the exec transport is not up, the tab fallback
+  with that same budget minus CRP's time: never a new budget behind CRP's time, and never less for Stage A's own wait
+  for its transport (`upWaitMs` while it connects; the tab fallback of an untagged call does not lose it either, N2-3).
+  CRP that did not run (crd off — today every server —, no layer, not up yet) took nothing, so such a tagged call
+  keeps the whole budget, exactly as an untagged one (dodatek B2a-5 S1,
+  `FallbackSettleWaitTest.withCrdOffForTheServerATaggedCallsTabFallbackKeepsTheWholeBudgetAsAnUntaggedOne`,
+  `…withCrdOnTheTabFallbackLosesOnlyCrpsTimeNotStageAsWait`); the worst total of a tagged call is that of an untagged
+  one. The client's own six RPC slots work like `E_BUSY`: a
+  one-off waits for a slot at most half of what its budget has above the floor of Stage A's route (Cloudflare 1.5 s,
+  LAN 0.3 s, read from the attempt's lease: `CrpLayerTest.aOneOffWaitsForASlotHalfOfWhatItsBudgetHasAboveTheFloorOfTheLeasesRoute`)
+  and then takes Stage A with the rest — never less than that floor (or the whole budget when that is smaller) —, a
+  periodic call or a poll skips its tick. A call that may have run
+  (timeout, a connection lost under it) fails and is never repeated elsewhere; `E_BUSY` or a missing exit status of
+  a periodic call is a skipped tick (`GATE_TIMEOUT`), like a poll without a permit. A stdin over 32 KiB goes to Stage
+  A. `health` over CRP measures the daemon's round trip, not a channel open.
+- **Parity.** A negative probe answer over CRP (`probe.has-session` / `probe.transcript` "NO") is asked again on Stage
+  A before launch or attach act on it, and only Stage A's answer is ever acted on. Only a clear positive answer of
+  Stage A contradicts the daemon: its answer counts and the tag stays on Stage A for that server until the app
+  restarts (`CRP <server> parity tag=<t>`). A confirmation that cannot run (no slot, a timeout below the route's
+  floor, IO, no transport) or that answers empty or cut off is no answer: the daemon's negative stays unconfirmed and
+  the call ends exactly as it would without CRP — its exception (a has-session probe then fails open: alive) or the
+  tab fallback — and counts no parity. The tab fallback is Stage A by another route: its clear positive answer
+  counts for parity like the exec transport's; an empty, cut-off or missing one counts none. There is no own minimum
+  budget for the confirmation: below the floor it is unknown. The daemon's children never take `TMUX_TMPDIR` (or any variable outside `PreludeEnv`) from the exec side
+  (`crd/internal/client/client.go`): a daemon started in another environment answers "NO" for a live session, and
+  parity is what catches it (`CrdIntegrationTest.aDaemonInAnotherTmuxEnvironmentIsCaughtByParity`). A real change
+  that races a CRP "NO" (the session appears between the two reads) switches the tag off as well — fail-safe, it
+  costs only the relay for that tag (review B2a-1 RK-12).
+- **Fallback causes and Off.** `absent` (exit 127 before the magic), `version`, `off` (`~/.claude-remote/crd.off`)
+  park the connection until the next bootstrap or app start; `hung`, `proto` are strikes (3 in 10 min ⇒ Off until the
+  app restarts, as a repeated `superseded` is); `eof`, `daemon-down`, `timeout` back off; `shim-held` waits for the
+  stuck shim's permit (Permit above) without an attempt or a strike. Strike-Off, the `E_DENIED`
+  counts and the parity switches live as long as the process (`CrpProcessState`), not the orchestrator an activity
+  recreation replaces; switching crd off and on again does not lift them. Without the JSch window field (below), or
+  when reading it fails while a connection runs, CRP is Off for the server until the app restarts
+  (`cause=jsch-window`, one line): the pipe never writes without the limit. Settings shows the state per server ("Relay channel: …").
+- **In flight (ZA-1 contract, E1a).** The pipe hands bytes to JSch and then waits until at most 128 KiB of its own
+  data is unacknowledged by sshd (peak remote window − JSch's `Channel.rwsize`, read by reflection; JSch 0.2.21 is
+  pinned by `JschCrpPipeTest`). sshd sends WINDOW_ADJUST only after more than 96 KiB consumed, so a smaller limit
+  would wait forever; 128 KiB at 7 KB/s is 18.7 s, below the 35 s dead limit. The window is end to end, so this holds
+  over Cloudflare as well. A PING "goes out" only once at most 128 KiB lies in front of it.
+- **Silence (W-02).** CRP silence counts from the last frame received (or the grace of a return to the foreground)
+  without the time the first PING since then waited in the writer behind a frame that was moving; a further PING
+  waiting behind a PING that already went out unanswered counts as silence. A connection is therefore `hung` at the
+  latest `2 × pingMs + 5 s` (plus one tick) after the oldest unanswered PING went out; a frame stuck before the PING is
+  caught by the stall limit `2 × pingMs`. A foreground/background switch runs the liveness check itself, so even
+  quick switching never postpones it.
+- **Busy transport (E1d).** While other channels of the same transport pump stdin or SFTP (`TransportBusy`) or its
+  Cloudflare WebSocket queue holds more than 64 KiB (`CloudflareProxy.queuedBytes`), silence and the stall are no
+  verdict — PINGs still go out — for at most 300 s in one piece; then the dead limit and the stall count from the end
+  of the busy stretch (`CrpBusyUplinkTest`: a live daemon behind a 1 MiB upload at 7 KB/s stays up).
+- **Stuck write (E3).** `hung` by silence closes only the CRP channel, and so does a stall while the write waits for
+  the channel's window (sshd or the daemon does not read: `window-stall`, a strike) — usually the transport is fine;
+  a dead one is caught by its keepalive, and a shim that does not end after the close holds the permit (`shim-held`,
+  Permit above) without closing it. A
+  wait for the window is ours (`awaitRoom`) or JSch's own inside its write (`rwsize` below the piece — a small window
+  such as dropbear's 24 KiB — while the writing thread waits in JSch's `Object.wait`). The writing thread's state tells
+  the two apart (dodatek B2a-5 S2): JSch 0.2.21 sends a partial packet when `0 < rwsize < length` and sets `rwsize` to 0
+  before that socket write, so a thread writing to the socket (RUNNABLE) or waiting for the session's lock behind
+  another write (BLOCKED) is the transport's even with the window at 0
+  (`JschCrpPipeTest.aPartialPacketStuckInTheSocketOnASmallWindowCountsAsTheTransports`). Over Cloudflare the socket
+  write only queues (`WebSocket.send` never blocks), so the proxy's queue is never a write-stall; it is the busy seam
+  above. Only the whole stall limit spent inside the write to the transport (`write-stall`,
+  `JschCrpPipe.stuckInTransportMs`; a long window wait followed by a short write is `window-stall`) closes the exec transport of that attempt's generation (`ExecTransportManager.closeStuck`, at most
+  once a minute): first its
+  socket/proxy (`JschForceClose` — `Session.disconnect` would wait for the lock the stuck write holds), then the
+  pool's dead mark.
+- **Switch off.** Turning "Use crd" off stops that server's connection at once (the layer watches
+  `CommFlags.effectiveFlow`) and every tagged call takes Stage A from the next call on.
+- **Log.** `CRP <server> up|down|fallback cause=|held cause=shim-held|released cause=shim-held|rpc <tag> ms= rc=|prescan=|parity tag=|close-stuck` and one line
+  `exec stats server=<id> route=<crp|exec|tab> tag=<t> n= p50= p95= opens=` per server and minute for both ways —
+  never a command, its stdin or stdout (`CrpLogTest` reads every string argument of every log call in `crp/`;
+  `CrdIntegrationTest.theSevenTagsAnswerOverCrpExactlyAsOverExec` checks the client's log after the parity run).
+- **Limits (decided, not done).** The `att`/`ie` store (`CrpAtomicFileStore`, desktop) is atomic per write and never
+  leaves its temporary file behind, but two desktop processes of one install may interleave their read-modify-write
+  and hand out an `att` twice; the daemon then answers `STALE` and the client counts past it (review B2a-1 RA-6).
+  The workflow gate of the crd pin checks only the workflow text — a safety net against a mistake, not a security
+  boundary; checking the pin compiled into the app against `needs.build-crd.outputs` belongs to B2b (RA-3).
+
 ### Reconcile
 
 One `ServerReconciler` loop per server (every 15 s, foreground only; on-demand rounds

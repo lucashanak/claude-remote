@@ -48,6 +48,16 @@ internal interface ExecTransportManager : ExecSessionProvider {
      * not fall back to 3 shells per transport (49 tabs: 17 handshakes instead of 7).
      */
     fun keepsShellCap(serverId: String): Boolean = false
+
+    /**
+     * B2a E3 (KC-3, KHC-01): the CRP channel's write has stalled in the transport (`hung code=write-stall`); only closing the
+     * transport releases such a write. Closes the exec transport of generation [gen] at once — outside the spacing of the
+     * health swap — but at most once per [ExecTransportPolicy.CLOSE_STUCK_SPACING_MS] per server and only while [gen] is
+     * still the published one. The transport's other users (watcher, streamd, SHORT) reopen the way they do after any
+     * death. False = not closed (another generation, too soon, nothing published). A `hung` from silence alone never
+     * calls this: it closes the CRP channel only.
+     */
+    fun closeStuck(serverId: String, gen: Long): Boolean = false
 }
 
 /**
@@ -113,6 +123,9 @@ internal object ExecTransportPolicy {
      */
     fun nextHealthSwapSpacingMs(current: Long, confirmedSinceLastSwap: Boolean, base: Long = HEALTH_SWAP_SPACING_MS): Long =
         if (confirmedSinceLastSwap) base else (current * 2).coerceAtMost(HEALTH_SWAP_SPACING_MAX_MS).coerceAtLeast(base)
+
+    /** B2a E3: at most one [ExecTransportManager.closeStuck] per server within this. */
+    const val CLOSE_STUCK_SPACING_MS = 60_000L
 
     /** C1 (H7): after such a replacement the shell cap stays 8 this long, or until the exec transport is Up again. */
     const val SHELL_CAP_HOLD_MS = 60_000L
@@ -237,6 +250,8 @@ internal class PoolExecTransportManager(
     private val bindForward: (Session, com.clauderemote.model.PortForward) -> Unit = ::bindForwardOnJsch,
     /** C1: the least time between two replacements for channel health (a seam for tests). */
     private val healthSwapSpacingMs: Long = ExecTransportPolicy.HEALTH_SWAP_SPACING_MS,
+    /** B2a E3: closes a transport's socket/proxy under a stuck write (a seam for tests). */
+    private val forceCloseIo: (Session) -> Boolean = com.clauderemote.session.service.crp.transport.JschForceClose::closeIo,
 ) : ExecTransportManager {
 
     private inner class Entry(val serverId: String) {
@@ -262,6 +277,8 @@ internal class PoolExecTransportManager(
         /** C1 round 2: the spacing the next replacement must keep, and when (monotonic) the last one happened. */
         @Volatile var healthSwapSpacing = healthSwapSpacingMs
         @Volatile var lastHealthSwapNanos = Long.MIN_VALUE
+        /** B2a E3: when [closeStuck] last closed this server's transport (clock). */
+        @Volatile var lastCloseStuckAt = Long.MIN_VALUE / 2
         /** Wakes the supervisor: network back, channel trouble, someone is waiting. */
         val wake = kotlinx.coroutines.channels.Channel<Unit>(kotlinx.coroutines.channels.Channel.CONFLATED)
     }
@@ -362,6 +379,28 @@ internal class PoolExecTransportManager(
     /** A channel failed in a way that may mean the transport is dead: check it now, not at the next poll. */
     fun noteChannelTrouble(serverId: String) {
         entries[serverId]?.wake?.trySend(Unit)
+    }
+
+    override fun closeStuck(serverId: String, gen: Long): Boolean {
+        val e = entries[serverId] ?: return false
+        val now = clock()
+        val session: Session = synchronized(e) {
+            if (e.closed || e.generation.get() != gen) return false
+            val s = e.session ?: return false
+            if (now - e.lastCloseStuckAt < ExecTransportPolicy.CLOSE_STUCK_SPACING_MS) {
+                FileLogger.log(TAG, "CRP $serverId close-stuck not now (the last one ${now - e.lastCloseStuckAt}ms ago)")
+                return false
+            }
+            e.lastCloseStuckAt = now
+            s
+        }
+        // a stuck write holds the transport's lock, so its own disconnect would wait behind it: close its I/O first
+        val io = forceCloseIo(session)
+        FileLogger.log(TAG, "CRP $serverId close-stuck gen=$gen io=${if (io) "closed" else "none"}")
+        // the pool's dead mark: the watch drops it, the last lessee disconnects it (the stuck write threw with the socket)
+        poolOf(serverId).reportDead(session)
+        e.wake.trySend(Unit)
+        return true
     }
 
     override fun keepsShellCap(serverId: String): Boolean {

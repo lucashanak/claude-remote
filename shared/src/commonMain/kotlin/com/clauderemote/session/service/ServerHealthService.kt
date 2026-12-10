@@ -127,7 +127,12 @@ internal class ServerHealthService(
                             // Missing connection (mid-reconnect) skips the round;
                             // the old `?: break` killed the loop permanently.
                             val start = System.currentTimeMillis()
-                            if (registry.execRead(serverId, "echo pong", totalMs = 10_000, periodic = true) == null) {
+                            // B2a C5: `health` may ride CRP; there it measures the daemon's round trip, not a channel open (KC-13)
+                            if (registry.execRead(
+                                    serverId, com.clauderemote.session.service.crp.layer.TaggedExec.HEALTH_CMD, totalMs = 10_000, periodic = true,
+                                    tag = com.clauderemote.session.service.crp.layer.TaggedExec.HEALTH,
+                                ) == null
+                            ) {
                                 kotlinx.coroutines.delay(15_000)
                                 continue
                             }

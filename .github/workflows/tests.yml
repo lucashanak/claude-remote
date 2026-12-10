@@ -99,6 +99,20 @@ jobs:
           :androidApp:compileReleaseKotlin
           :wearApp:compileReleaseKotlin
 
+      # B2a C8: CrdIntegrationTest runs the app's CRP path against the real crd, built here from this commit's crd/
+      # with the pinned Go (the same build.sh the release uses). Without CRD_BIN that class FAILS in CI (it skips only
+      # locally), so a broken build here is a red integration lane, never a silent skip.
+      - name: Set up Go for the crd integration binary (pinned in crd/go.version)
+        if: '!cancelled()'
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: crd/go.version
+          cache: false
+
+      - name: Build crd for the integration tests
+        if: '!cancelled()'
+        run: bash crd/build.sh "$RUNNER_TEMP/crd-it"
+
       # Real sshd + real tmux + the real embedded restore.sh.
       #
       # NOT covered: the Claude Code CLI itself. It needs OAuth and would draw on
@@ -106,6 +120,8 @@ jobs:
       # `claude` on PATH — these tests validate OUR session/restore logic.
       - name: Integration tests
         if: '!cancelled()'
+        env:
+          CRD_BIN: ${{ runner.temp }}/crd-it/crd-linux-amd64
         run: ./gradlew :shared:integrationTest
 
       # Jarvis read layer (tools/jarvis): stdlib Python, hermetic (temp HOME, fake tmux and liveness), ~1 s.

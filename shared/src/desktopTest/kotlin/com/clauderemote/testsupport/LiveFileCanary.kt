@@ -36,7 +36,7 @@ import java.util.concurrent.TimeUnit
  *       directory) + `.oauth_refresh.lock.owner`; that change is tolerated ONLY when such a lock appeared or vanished in
  *       the SAME config dir during the guard (snapshot difference or an inotify event). A bare credentials change, a
  *       lock in another dir, or a credentials file that was created or deleted still fails;
- *     - files that are legitimately appended to by live processes (`logs/`, `events`) must still
+ *     - files that are legitimately appended to by live processes (`logs/`, `events`, crd's `crd/crd.log` [crdTier]) must still
  *       exist, must not shrink and, while they keep their inode, keep their first [HEAD_BYTES] bytes (a replacement
  *       by another inode that did not shrink is tolerated; over [MAX_READ_BYTES] only size and inode are compared);
  *     - files and trees that live processes rewrite all the time ([CONFIG_LIVE_TOP], [REMOTE_LIVE_NAMES],
@@ -199,6 +199,8 @@ internal class LiveFileCanary(
                 // (2026-11-08: watch-state.json raised 4 false alarms). Files here are kept to existence + token, below it names.
                 parts.size >= 4 && parts[1] == "jarvis" -> Tier.NAMES
                 parts.size == 3 && parts[1] == "jarvis" -> Tier.PRESENCE
+                // the installed crd daemon (docs/crd.md "Paths on the host", "Live install"; B2a E7): see crdTier
+                parts.size >= 3 && parts[1] == "crd" -> crdTier(parts.drop(2))
                 else -> Tier.STRICT
             }
             parts[0] == ".cache" && parts.size >= 3 -> when (parts[2]) {
@@ -210,6 +212,34 @@ internal class LiveFileCanary(
             else -> Tier.STRICT
         }
     }
+
+    /**
+     * Tier of an entry below `~/.claude-remote/crd` ([c] = path inside it) once the daemon is installed (B2a E7, KHC-09):
+     * - `crd.log`: append-only, and the daemon's own cut (at 20 MB to the last 16 MB, temp `crd.log.cut` + rename) is
+     *   tolerated as a new inode ([CRD_CUT_LOGS]); the same inode must never shrink or change its head;
+     * - `crd.log.cut`, `install.txn`, `.install.last.*`, `.unit.*` (and `*.lock` as everywhere): temp files of a cut or
+     *   of an install, not recorded;
+     * - `run/` (the socket) and `state/` (`crd.lock`, `children`): rewritten by the running daemon — existence and type
+     *   of the directory, below it names only;
+     * - `install.last`: rewritten by every install run — existence and type;
+     * - everything else (`bin/` with the binaries and the `crd` link, `crd.env`, `VERSION`) strictly by content: a
+     *   binary changes only through an install, which no test runs.
+     * `~/.claude-remote/crd.off` stays strict like every file directly below `~/.claude-remote`.
+     */
+    private fun crdTier(c: List<String>): Tier {
+        val top = c[0]
+        return when {
+            c.size == 1 && top == "crd.log" -> Tier.APPEND
+            c.size == 1 && (top == "crd.log.cut" || top == "install.txn" || top.startsWith(".install.last.") || top.startsWith(".unit.")) -> Tier.TRANSIENT
+            top == "run" || top == "state" -> if (c.size == 1) Tier.PRESENCE else Tier.NAMES
+            c.size == 1 && top == "install.last" -> Tier.PRESENCE
+            else -> Tier.STRICT
+        }
+    }
+
+    /** A PRESENCE directory whose entries are still walked for their names (the drift output dirs, crd's `run/`, `state/`). */
+    private fun walksNamesBelow(rel: String): Boolean =
+        REMOTE_LIVE_PREFIXES.any { rel.startsWith(".claude-remote/$it") } || rel == ".claude-remote/crd/run" || rel == ".claude-remote/crd/state"
 
     /** Tier of an entry of a Claude config dir (`~/.claude` or `accounts/<a>`); [c] = path inside that dir. */
     private fun configTier(c: List<String>): Tier {
@@ -266,7 +296,7 @@ internal class LiveFileCanary(
                 attrs.isDirectory -> {
                     entries[key] = Entry(tier, "dir", "")
                     // a PRESENCE directory is not walked, except the drift script's output directories (names only)
-                    return if (tier == Tier.PRESENCE && !REMOTE_LIVE_PREFIXES.any { rel.startsWith(".claude-remote/$it") }) FileVisitResult.SKIP_SUBTREE
+                    return if (tier == Tier.PRESENCE && !walksNamesBelow(rel)) FileVisitResult.SKIP_SUBTREE
                     else FileVisitResult.CONTINUE
                 }
                 attrs.isRegularFile -> {
@@ -540,6 +570,8 @@ internal class LiveFileCanary(
                     // The AFTER entry's own head hash would cover more bytes when the file grew: re-hash the same prefix.
                     val sameInode = b.key == a.key
                     val rewritten = when {
+                        // crd's own cut of its log: temp + rename, so a new inode that may be shorter (E7)
+                        !sameInode && relOf(File(path).toPath()) in CRD_CUT_LOGS -> false
                         a.size < b.size -> true
                         b.big -> !sameInode
                         else -> sameInode && prefixHash(File(path), minOf(b.size, HEAD_BYTES.toLong()).toInt()) != b.headHash
@@ -692,6 +724,9 @@ internal class LiveFileCanary(
          * sessions (`favorites`, its `favorites.lock` and `favorites.tmp.<pid>`), which every client rewrites on a ★ tap.
          */
         val REMOTE_LIVE_PREFIXES: List<String> = listOf("sessions.json", "sessions.restore.json", "forgotten", "favorites")
+
+        /** Append-only logs whose writer cuts them through a temp file and a rename (a new, shorter inode is no alarm). */
+        val CRD_CUT_LOGS: Set<String> = setOf(".claude-remote/crd/crd.log")
 
         /** Directly below a config dir's `plugins`: written by the plugin sync and by oh-my-claudecode. */
         val PLUGINS_LIVE_NAMES: Set<String> = setOf("synced", "oh-my-claudecode")

@@ -11,40 +11,22 @@ import kotlin.test.fail
  * D6 / KK-07 / KH-10: the release workflow builds crd in a required job and no app or release can carry a pin
  * without its asset. Reads `.github/workflows/build-and-release.yml` (Gradle system property
  * `clauderemote.crd.releaseWorkflow`, a desktopTest input) as text: jobs are the two-space-indented keys under `jobs:`.
+ * The text rules of I11–I13 and RA6-1 live in [CrdReleaseWorkflowText], so the tests also run them on edited copies of
+ * the workflow: harmless edits pass, edits that drop or override the pin are refused (B2a T2).
  */
 class CrdReleaseWorkflowTest {
     private val text: String = run {
         val path = System.getProperty("clauderemote.crd.releaseWorkflow") ?: fail("system property clauderemote.crd.releaseWorkflow not set (shared/build.gradle.kts)")
         File(path).readText()
     }
+    private val wf = CrdReleaseWorkflowText(text)
+    private val golden: String by lazy { (javaClass.getResource("/golden/crd-pin-step.yml") ?: fail("no golden/crd-pin-step.yml on the test classpath")).readText() }
 
-    /** Job name -> its lines (the job's own key line excluded), in file order. Split at `\n` only, as the gate does. */
-    private val jobs: Map<String, List<String>> = run {
-        val lines = text.split("\n")
-        val start = lines.indexOf("jobs:").also { check(it >= 0) { "no jobs:" } }
-        val out = LinkedHashMap<String, MutableList<String>>()
-        var cur: MutableList<String>? = null
-        for (l in lines.drop(start + 1)) {
-            val m = Regex("^  ([A-Za-z0-9_-]+):\\s*$").find(l)
-            if (m != null) cur = mutableListOf<String>().also { out[m.groupValues[1]] = it }
-            else if (l.isNotEmpty() && !l.startsWith(" ") && !l.startsWith("#")) break
-            else cur?.add(l)
-        }
-        out
-    }
-
-    private fun job(name: String): List<String> = jobs[name] ?: fail("no job $name in the release workflow: ${jobs.keys}")
+    private fun job(name: String): List<String> = wf.job(name) ?: fail("no job $name in the release workflow: ${wf.jobNames}")
 
     private fun needs(name: String): List<String> {
         val l = job(name).firstOrNull { Regex("^    needs:").containsMatchIn(it) } ?: return emptyList()
         return l.substringAfter("needs:").trim().removePrefix("[").removeSuffix("]").split(',').map { it.trim() }.filter { it.isNotEmpty() }
-    }
-
-    /** The lines under the single `    key:` line of [job] that are indented six or more; null if the key is not there once. */
-    private fun block(job: List<String>, key: String): List<String>? {
-        val at = job.withIndex().filter { it.value == "    $key:" }.map { it.index }
-        if (at.size != 1) return null
-        return job.drop(at.single() + 1).takeWhile { it.startsWith("      ") }
     }
 
     /** Code lines of [name] (comments dropped). */
@@ -55,7 +37,7 @@ class CrdReleaseWorkflowTest {
         assertTrue(crd.none { it.contains("continue-on-error") }, "build-crd tolerates no failure")
         assertTrue(crd.none { Regex("^    if:").containsMatchIn(it) }, "build-crd has no condition")
         assertEquals(listOf("version"), needs("build-crd"))
-        for (j in listOf("build-android", "build-macos", "build-linux", "release")) {
+        for (j in CrdReleaseWorkflowText.APPS + "release") {
             assertTrue("build-crd" in needs(j), "$j needs build-crd: ${needs(j)}")
         }
     }
@@ -124,101 +106,63 @@ class CrdReleaseWorkflowTest {
      * env or defaults. These are text rules; what YAML reads beyond them is refused by [theWorkflowHidesNoYamlFromTheTextRules].
      */
     @Test fun thePinStepIsTheGoldenCopy() {
-        val golden = (javaClass.getResource("/golden/crd-pin-step.yml") ?: fail("no golden/crd-pin-step.yml on the test classpath")).readText()
-        val top = text.split("\n").mapNotNull { Regex("^([A-Za-z0-9_-]+):").find(it)?.groupValues?.get(1) }
-        assertEquals(listOf("name", "on", "permissions", "concurrency", "jobs"), top, "no top-level env or defaults")
-        val job = job("build-crd")
-        val keys = job.mapNotNull { Regex("^    ([A-Za-z0-9_-]+):").find(it)?.groupValues?.get(1) }
-        assertEquals(listOf("runs-on", "timeout-minutes", "needs", "outputs", "env", "steps"), keys, "build-crd keys (no defaults, container, services)")
-        assertEquals(listOf("crd_version", "crd_sha256", "crd_url").map { "      $it: \${{ steps.pin.outputs.$it }}" }, block(job, "outputs"), "the job's outputs are exactly the pin step's")
-        assertEquals(listOf("      GOTOOLCHAIN: local", "      GOFLAGS: -mod=readonly"), block(job, "env"), "build-crd env")
-        for (tok in listOf("GITHUB_ENV", "GITHUB_PATH", "BASH_ENV")) assertTrue(job.none { tok in it }, "build-crd mentions $tok")
-        val uses = job.filter { Regex("""^\s*(- )?uses:""").containsMatchIn(it) }.map { it.substringAfter("uses:").trim() }
-        assertEquals(listOf("actions/checkout@v4", "actions/setup-go@v5", "actions/upload-artifact@v4"), uses, "build-crd uses only the known actions")
-        val steps = mutableListOf<MutableList<String>>()
-        var cur: MutableList<String>? = null
-        for (l in job) {
-            if (l.startsWith("      - ")) cur = mutableListOf(l).also { steps += it }
-            else if (cur != null && (l.isBlank() || l.startsWith("       "))) cur.add(l)
-            else cur = null
-        }
-        for (s in steps) while (s.isNotEmpty() && s.last().isBlank()) s.removeAt(s.lastIndex)
-        val pins = steps.filter { s -> s.any { Regex("""^\s*(- )?id:\s*["']?pin["']?\s*(#.*)?$""").matches(it) } }
-        assertEquals(1, pins.size, "build-crd has one step with id pin")
-        assertEquals(golden, pins.single().joinToString("\n") + "\n", "the pin step is the golden copy golden/crd-pin-step.yml")
+        assertEquals(emptyList(), wf.pinStepProblems(golden))
     }
 
     /**
      * I12 (dodatek 7, QA-1 of B2-5): the text rules of [thePinStepIsTheGoldenCopy] see lines split at `\n` and keys a
      * regex matches; YAML (and GitHub) reads more. A lone `\r` breaks a line for YAML only; a quoted key
-     * (`"defaults":`), a `?` key, an anchor, alias, `<<` merge, tag or flow mapping matches no key regex; a comment
-     * indented less than the line after it ends the cut step (or block) while YAML still reads the next key into it, so
-     * the pin step got a `shell:` that runs the golden script as `{0}` (QA q1) or the job env a `PATH` (q13). Refused
-     * here: any `\r`; at the top level and in build-crd (block scalar bodies excepted) a line that does not start, after
-     * its indent and any `- `, with a letter, digit or `_`; in build-crd a comment indented less than the next line,
-     * and a `shell:` or `working-directory:` key.
+     * (`"defaults":`), a `?` key, an anchor, alias, `<<` merge, tag or flow mapping matches no key regex. Refused
+     * here: any `\r`; at the top level (a first line `---` excepted) and in build-crd (block scalar bodies excepted) a
+     * line that does not start, after its indent and any `- `, with a letter, digit or `_`; in build-crd a `shell:` or
+     * `working-directory:` key. A comment indented less than the line after it (QA q1, q13: YAML reads the next key
+     * into the step or the job env) is no longer refused here (B2a T2, RA6-2: a step commented out in column 0 is
+     * harmless): no text cut ends at a comment, so the golden and known-block comparisons see such a key.
      * The structure as YAML reads it (keys of the pin step, of build-crd and of the top level) is checked by the gate
      * (`scripts/ci/test-tests-gate.sh`, case `crd_pin_step_yaml`), which this text test cannot do.
      */
     @Test fun theWorkflowHidesNoYamlFromTheTextRules() {
-        assertTrue('\r' !in text, "the workflow has a \\r: YAML breaks lines there, the text rules do not")
-        val plain = Regex("""^ *(- +)*[A-Za-z0-9_]""")
-        val top = text.split("\n").filter { it.isNotEmpty() && !it.startsWith(" ") && !it.startsWith("#") }
-        assertEquals(emptyList(), top.filterNot { plain.containsMatchIn(it) }, "top-level lines start with a plain key")
-        val crd = job("build-crd")
-        val scalar = Regex("""^( *(- +)*)[A-Za-z0-9_-]+: *[|>][-+0-9]* *(#.*)?$""")
-        val shell = Regex("""^ *(- +)*(shell|working-directory):""")
-        val bad = mutableListOf<String>()
-        var body = -1 // indent of the key whose block scalar the lines belong to, -1 outside one
-        for ((i, l) in crd.withIndex()) {
-            val ind = l.length - l.trimStart(' ').length
-            if (body >= 0 && (l.isBlank() || ind > body)) continue
-            body = -1
-            if (l.isBlank()) continue
-            if (l.trimStart(' ').startsWith("#")) {
-                val next = crd.drop(i + 1).firstOrNull { it.isNotBlank() } ?: continue
-                if (next.length - next.trimStart(' ').length > ind) bad += "a comment indented less than the next line: $l"
-                continue
-            }
-            if (!plain.containsMatchIn(l)) bad += "not a plain key: $l"
-            if (shell.containsMatchIn(l)) bad += "a step's own shell or working-directory: $l"
-            scalar.find(l)?.let { body = it.groupValues[1].length }
-        }
-        assertEquals(emptyList(), bad, "build-crd lines that YAML reads otherwise than the text rules")
+        assertEquals(emptyList(), wf.hiddenYamlProblems())
     }
 
     /**
      * I13 (dodatek 7, QA-2 of B2-5): `-PcrdSha=` on a gradlew line, an `ORG_GRADLE_PROJECT_crd*` env of a step or a
      * `systemProp.org.gradle.project.crd*` would override the job env that [everyAppBuildGetsTheRequiredPin] checks.
-     * The pin's property names (any case), `-Pcrd`, `ORG_GRADLE_PROJECT_crd` and `org.gradle.project.crd` stand only in
-     * the job env of the three app builds, each of the four lines exactly once there. As text: an escape in a quoted
-     * YAML key (`"ORG_GRADLE_PROJECT_\x63rdSha"`) is seen only by the gate (`crd_app_pin_only_from_build_crd`), and a
-     * name split by shell quoting by neither.
+     * The pin's property names (any case, as a word), `-Pcrd`, `ORG_GRADLE_PROJECT_crd` and `org.gradle.project.crd`
+     * stand only on the lines of the four pin entries of the app builds' job env, however that env is written (block
+     * with blank lines and comments, flow, an anchor and its aliases: B2a T2, R-1, RA6-3). As text: an escape in a quoted
+     * YAML key (`"ORG_GRADLE_PROJECT_\x63rdSha"`) or value, an anchor on a single entry and an override in the root
+     * `gradle.properties` are seen only by the gate (`crd_app_pin_only_from_build_crd`,
+     * `crd_app_pin_not_in_gradle_properties`), and a name split by shell quoting by neither.
      */
     @Test fun theAppsGetThePinOnlyFromTheirJobEnv() {
-        val want = listOf(
-            "crdVer" to "\${{ needs.build-crd.outputs.crd_version }}",
-            "crdSha" to "\${{ needs.build-crd.outputs.crd_sha256 }}",
-            "crdUrl" to "\${{ needs.build-crd.outputs.crd_url }}",
-            "crdPinRequired" to "'true'",
-        ).map { (k, v) -> "      ORG_GRADLE_PROJECT_$k: $v" }
-        val apps = listOf("build-android", "build-macos", "build-linux")
-        for (j in apps) {
-            val env = block(job(j), "env") ?: fail("$j has no single job env block")
-            for (w in want) assertEquals(1, env.count { it == w }, "$j job env has once: $w")
-        }
-        val tok = Regex("crd(ver|sha|url|pinrequired)|-pcrd|org[._]gradle[._]project[._]crd", RegexOption.IGNORE_CASE)
-        val named = text.split("\n").filter { tok.containsMatchIn(it) }
-        assertEquals(apps.size * want.size, named.size, "the app pin is named only in the app jobs' env: $named")
+        assertEquals(emptyList(), wf.pinElsewhereProblems())
     }
 
+    /** Each app build's job env has each of the four pin entries once, with the pin's value; `'true'` or `"true"`, never a plain (boolean) `true`. */
     @Test fun everyAppBuildGetsTheRequiredPin() {
-        for (j in listOf("build-android", "build-macos", "build-linux")) {
-            val c = code(j).joinToString("\n")
-            assertTrue(c.contains("ORG_GRADLE_PROJECT_crdVer: \${{ needs.build-crd.outputs.crd_version }}"), "$j crdVer")
-            assertTrue(c.contains("ORG_GRADLE_PROJECT_crdSha: \${{ needs.build-crd.outputs.crd_sha256 }}"), "$j crdSha")
-            assertTrue(c.contains("ORG_GRADLE_PROJECT_crdUrl: \${{ needs.build-crd.outputs.crd_url }}"), "$j crdUrl")
-            assertTrue(c.contains("ORG_GRADLE_PROJECT_crdPinRequired: 'true'"), "$j: an empty pin fails the build")
+        assertEquals(emptyList(), wf.pinEnvProblems())
+    }
+
+    /** RA6-1 (B2a T2): an app build is what it runs; a job whose `run` calls gradle and that is not one of [CrdReleaseWorkflowText.APPS] would build an app without the pin. */
+    @Test fun everyJobThatRunsGradleIsAnAppBuild() {
+        assertEquals(emptyList(), wf.gradleProblems())
+    }
+
+    /** B2a T2 (R-1, RA6-2, RA6-3): edits that YAML and GitHub read as the same workflow pass every text rule. */
+    @Test fun harmlessEditsPassTheTextRules() {
+        val cases = harmless()
+        assertEquals(14, cases.size)
+        for ((name, v) in cases) assertEquals(emptyList(), CrdReleaseWorkflowText(v).problems(golden), "harmless edit $name")
+    }
+
+    /** B2a T2: the loosened rules still refuse what drops, hides or overrides the pin; each edit names the rule it has to trip. */
+    @Test fun editsThatDropHideOrOverrideThePinAreRefused() {
+        val cases = refused()
+        assertEquals(15, cases.size)
+        for ((name, v, want) in cases) {
+            val p = CrdReleaseWorkflowText(v).problems(golden)
+            assertTrue(p.any { want in it }, "edit $name: want a problem with '$want', got $p")
         }
     }
 
@@ -264,5 +208,382 @@ class CrdReleaseWorkflowTest {
         assertTrue(build.contains("[outdir]"), "crd/build.sh takes an outdir (B1b): usage line")
         val ver = B1bFiles.crd("VERSION").readText().removeSuffix("\n")
         assertTrue(CrdVersion.isValid(ver), "crd/VERSION '$ver' is one line x.y.z in the installer's shape")
+    }
+
+    // Edited copies of the real workflow (the gate's ok-* and refusal cases are the same kinds of edit). Anchors are
+    // found, not hard-coded lines; the app env edits replace an app build's env, however it is written today, by a
+    // known one, so restyling the real env cannot break them.
+    private data class Edit(val at: Int, val add: String?, val drop: Int = 0)
+
+    private val ls: List<String> get() = wf.lines
+
+    private fun at(rx: String, after: Int = 0): Int = (after until ls.size).firstOrNull { Regex(rx).containsMatchIn(ls[it]) } ?: fail("anchor $rx not found")
+
+    private fun edit(vararg e: Edit): String {
+        val w = ls.toMutableList()
+        for (x in e.sortedByDescending { it.at }) {
+            repeat(x.drop) { w.removeAt(x.at) }
+            if (x.add != null) w.addAll(x.at, x.add.split("\n"))
+        }
+        return w.joinToString("\n")
+    }
+
+    private val pinEntries = CrdReleaseWorkflowText.PIN.map { (k, v) -> "ORG_GRADLE_PROJECT_$k" to (if (v == "true") "'true'" else v) }
+
+    private fun blockEnv(head: String = "    env:", entries: List<String> = pinEntries.map { (k, v) -> "      $k: $v" }) = (listOf(head) + entries).joinToString("\n")
+
+    private fun flowEnv(sep: String) = "    env: {" + sep + pinEntries.joinToString(",$sep") { (k, v) -> if (v.startsWith("'")) "$k: $v" else "$k: '$v'" } + "}"
+
+    /** The lines of [job]'s job env however it is written (block, flow, alias), as (start, count). */
+    private fun envSpan(job: String): Pair<Int, Int> = (wf.envSpan(job) ?: fail("$job has no job env the text rules read")).let { it.first to it.last - it.first + 1 }
+
+    private fun pinEnd(): Int {
+        val crd = at("^  build-crd:$")
+        val last = golden.trimEnd('\n').split("\n").last()
+        return (crd until ls.size).firstOrNull { ls[it] == last }?.plus(1) ?: fail("the golden copy's last line is not in build-crd")
+    }
+
+    private fun harmless(): List<Pair<String, String>> {
+        val crd = at("^  build-crd:$")
+        val upload = at("^      - name: Upload crd binary$", crd)
+        val goflags = at("^      GOFLAGS: ", crd)
+        val (le, ln) = envSpan("build-linux")
+        val (ae, an) = envSpan("build-android")
+        val (me, mn) = envSpan("build-macos")
+        val e = pinEntries.map { (k, v) -> "      $k: $v" }
+        val manjaro = at("^    steps:$", at("^  package-manjaro:$"))
+        return listOf(
+            "comment-names-gradle-in-a-script" to edit(Edit(manjaro + 1, "      - run: |\n          # no gradle here: the deb from build-linux is repacked\n          true")),
+            "doc-start" to (if (ls[0] == "---") text else edit(Edit(0, "---"))),
+            "app-env-blank-line" to edit(Edit(le, blockEnv(entries = e.take(1) + "" + e.drop(1)), ln)),
+            "app-env-comments" to edit(Edit(le, blockEnv(entries = e.take(2) + listOf("# col 0", "    # col 4", "      # col 6") + e.drop(2)), ln)),
+            "app-env-trailing-comment" to edit(Edit(le, blockEnv() + "  # an empty pin fails the build", ln)),
+            "app-env-double-quoted-true" to edit(Edit(le, blockEnv().replace("'true'", "\"true\""), ln)),
+            "app-env-flow" to edit(Edit(le, flowEnv(" "), ln)),
+            "app-env-flow-lines" to edit(Edit(le, flowEnv("\n      "), ln)),
+            "app-env-anchor-alias" to edit(Edit(ae, blockEnv("    env: &crdpin"), an), Edit(me, "    env: *crdpin", mn), Edit(le, "    env: *crdpin", ln)),
+            "comment-crdVersion" to edit(Edit(le, "    # the crdVersion comes from crd/VERSION, CRD_VERSIONS and crdUrls are other names")),
+            "crd-col0-commented-step" to edit(Edit(upload, "#      - name: Debug listing\n#        run: ls -l crd-out")),
+            "crd-col0-todo" to edit(Edit(upload, "# TODO: sign the binary")),
+            "crd-comment-after-pin" to edit(Edit(pinEnd(), "        # end of the pin step")),
+            "crd-env-comments" to edit(Edit(goflags, "# from crd/go.version\n      GOFLAGS: -mod=readonly  # no module downloads", 1)),
+        )
+    }
+
+    private fun refused(): List<Triple<String, String, String>> {
+        val crd = at("^  build-crd:$")
+        val goflags = at("^      GOFLAGS: ", crd)
+        val pinEnd = pinEnd()
+        val android = at("^    steps:$", at("^  build-android:$")) + 1
+        val manjaro = at("^    steps:$", at("^  package-manjaro:$"))
+        val (le, ln) = envSpan("build-linux")
+        val (ae, an) = envSpan("build-android")
+        val e = pinEntries.map { (k, v) -> "      $k: $v" }
+        return listOf(
+            Triple("new-app-job-without-pin", edit(Edit(at("^  package-manjaro:$"), "  build-windows:\n    runs-on: windows-latest\n    needs: [version, build-crd]\n    steps:\n      - uses: actions/checkout@v4\n      - run: ./gradlew :desktopApp:packageMsi")), "unknown app build: build-windows"),
+            Triple("gradle-in-other-job", edit(Edit(manjaro + 1, "      - run: ./gradlew :desktopApp:createDistributable")), "unknown app build: package-manjaro"),
+            Triple("gradle-path-in-a-script", edit(Edit(manjaro + 1, "      - run: |\n          set -e\n          # the desktop build again\n          /usr/bin/gradle help")), "unknown app build: package-manjaro"),
+            Triple("col0-comment-then-shell", edit(Edit(pinEnd, "# c\n        shell: bash .github/wrap.sh {0}")), "shell or working-directory"),
+            Triple("col0-comment-then-timeout", edit(Edit(pinEnd, "# c\n        timeout-minutes: 1")), "not the golden copy"),
+            Triple("col0-comment-then-job-env-path", edit(Edit(goflags + 1, "# c\n      PATH: /tmp/evil:/usr/bin:/bin")), "build-crd env"),
+            Triple("blank-then-job-env-path", edit(Edit(goflags + 1, "\n      PATH: /tmp/evil:/usr/bin:/bin")), "build-crd env"),
+            Triple("comment-in-app-env-names-P", edit(Edit(le, blockEnv(entries = e.take(2) + "      # -PcrdSha=0" + e.drop(2)), ln)), "outside the app jobs' env"),
+            Triple("cmdline-P", edit(Edit(android, "      - run: ./gradlew help -PcrdSha=0")), "outside the app jobs' env"),
+            Triple("pin-required-false", edit(Edit(le, blockEnv().replace("'true'", "'false'"), ln)), "crdPinRequired is 'false'"),
+            Triple("pin-required-plain-true", edit(Edit(le, blockEnv().replace("'true'", "true"), ln)), "crdPinRequired is true"),
+            Triple("duplicate-entry", edit(Edit(le, blockEnv(entries = e + e[1]), ln)), "2 entries ORG_GRADLE_PROJECT_crdSha"),
+            Triple("missing-entry", edit(Edit(le, blockEnv(entries = e.take(3)), ln)), "0 entries ORG_GRADLE_PROJECT_crdPinRequired"),
+            Triple("flow-entry-names-the-pin", edit(Edit(le, flowEnv(" ").removeSuffix("}") + ", X: -PcrdSha=0}", ln)), "entry X names the app pin"),
+            Triple("alias-in-other-job", edit(Edit(ae, blockEnv("    env: &crdpin"), an), Edit(manjaro, "    env: *crdpin")), "alias *crdpin"),
+        )
+    }
+}
+
+/**
+ * The release workflow as the text rules read it (the gate's `crd_pin_step_is_golden` reads it the same way): lines
+ * split at `\n`, jobs the two-space-indented keys under `jobs:`. A comment line never ends a text cut (a step, a
+ * block, an env), as it ends no YAML node either (B2a T2, RA6-2). Each check returns its problems (empty = passes).
+ */
+private class CrdReleaseWorkflowText(val text: String) {
+    val lines: List<String> = text.split("\n")
+
+    /** Job name -> indices into [lines] of its lines (the job's own key line excluded), in file order. */
+    private val jobIdx: Map<String, List<Int>> = run {
+        val out = LinkedHashMap<String, MutableList<Int>>()
+        val start = lines.indexOf("jobs:")
+        if (start < 0) return@run out
+        var cur: MutableList<Int>? = null
+        for (i in start + 1 until lines.size) {
+            val l = lines[i]
+            val m = JOB.find(l)
+            if (m != null) cur = mutableListOf<Int>().also { out[m.groupValues[1]] = it }
+            else if (l.isNotEmpty() && !l.startsWith(" ") && !l.startsWith("#")) break
+            else cur?.add(i)
+        }
+        out
+    }
+
+    val jobNames: Set<String> get() = jobIdx.keys
+
+    fun job(name: String): List<String>? = jobIdx[name]?.map { lines[it] }
+
+    fun problems(golden: String): List<String> =
+        pinStepProblems(golden) + hiddenYamlProblems() + pinEnvProblems() + pinElsewhereProblems() + gradleProblems()
+
+    /** The lines under the single `    key:` line of [job] that are indented six or more, blank lines and comments skipped (they end no block) and a trailing ` # …` dropped; null if the key is not there once. */
+    private fun block(job: List<String>, key: String): List<String>? {
+        val at = job.withIndex().filter { it.value == "    $key:" }.map { it.index }
+        if (at.size != 1) return null
+        return job.drop(at.single() + 1).takeWhile { it.isBlank() || isComment(it) || it.startsWith("      ") }
+            .filterNot { it.isBlank() || isComment(it) }.map { stripComment(it) }
+    }
+
+    /** I11: the pin step is the golden copy, and what surrounds it is known (see CrdReleaseWorkflowTest.thePinStepIsTheGoldenCopy). */
+    fun pinStepProblems(golden: String): List<String> {
+        val p = mutableListOf<String>()
+        val top = lines.mapNotNull { TOP_KEY.find(it)?.groupValues?.get(1) }
+        if (top != listOf("name", "on", "permissions", "concurrency", "jobs")) p += "top-level keys are not the known ones (no env or defaults): $top"
+        val job = job("build-crd") ?: return p + "no job build-crd"
+        val keys = job.mapNotNull { Regex("^    ([A-Za-z0-9_-]+):").find(it)?.groupValues?.get(1) }
+        if (keys != listOf("runs-on", "timeout-minutes", "needs", "outputs", "env", "steps")) p += "build-crd keys are not the known ones (no defaults, container, services): $keys"
+        val outputs = listOf("crd_version", "crd_sha256", "crd_url").map { "      $it: \${{ steps.pin.outputs.$it }}" }
+        if (block(job, "outputs") != outputs) p += "build-crd outputs are not exactly the pin step's: ${block(job, "outputs")}"
+        if (block(job, "env") != listOf("      GOTOOLCHAIN: local", "      GOFLAGS: -mod=readonly")) p += "build-crd env is not the known one: ${block(job, "env")}"
+        for (tok in listOf("GITHUB_ENV", "GITHUB_PATH", "BASH_ENV")) if (job.any { tok in it }) p += "build-crd mentions $tok"
+        val uses = job.filter { Regex("""^\s*(- )?uses:""").containsMatchIn(it) }.map { it.substringAfter("uses:").trim() }
+        if (uses != listOf("actions/checkout@v4", "actions/setup-go@v5", "actions/upload-artifact@v4")) p += "build-crd uses other actions: $uses"
+        val steps = mutableListOf<MutableList<String>>()
+        var cur: MutableList<String>? = null
+        for (l in job) {
+            if (l.startsWith("      - ")) cur = mutableListOf(l).also { steps += it }
+            else if (cur != null && (l.isBlank() || l.startsWith("       ") || isComment(l))) cur.add(l)
+            else cur = null
+        }
+        // blank lines and comments at the step's end, at most as deep as its keys (deeper ones are lines of the run body)
+        for (s in steps) while (s.isNotEmpty() && (s.last().isBlank() || (isComment(s.last()) && indent(s.last()) <= 8))) s.removeAt(s.lastIndex)
+        val pins = steps.filter { s -> s.any { Regex("""^\s*(- )?id:\s*["']?pin["']?\s*(#.*)?$""").matches(it) } }
+        if (pins.size != 1) p += "build-crd has ${pins.size} steps with id pin"
+        else if (pins.single().joinToString("\n") + "\n" != golden) p += "the pin step is not the golden copy golden/crd-pin-step.yml"
+        return p
+    }
+
+    /** I12: lines YAML reads otherwise than the text rules (see CrdReleaseWorkflowTest.theWorkflowHidesNoYamlFromTheTextRules). */
+    fun hiddenYamlProblems(): List<String> {
+        val p = mutableListOf<String>()
+        if ('\r' in text) p += "the workflow has a \\r: YAML breaks lines there, the text rules do not"
+        lines.withIndex().filter { (i, l) -> l.isNotEmpty() && !l.startsWith(" ") && !l.startsWith("#") && !(i == 0 && DOC_START.matches(l)) }
+            .filterNot { PLAIN.containsMatchIn(it.value) }.forEach { p += "a top-level line that does not start with a plain key: ${it.value}" }
+        val crd = job("build-crd") ?: return p + "no job build-crd"
+        var body = -1 // indent of the key whose block scalar the lines belong to, -1 outside one
+        for (l in crd) {
+            val ind = indent(l)
+            if (body >= 0 && (l.isBlank() || ind > body)) continue
+            body = -1
+            if (l.isBlank() || isComment(l)) continue
+            if (!PLAIN.containsMatchIn(l)) p += "build-crd: not a plain key: $l"
+            if (SHELL.containsMatchIn(l)) p += "build-crd: a step's own shell or working-directory: $l"
+            SCALAR.find(l)?.let { body = it.groupValues[1].length }
+        }
+        return p
+    }
+
+    data class Entry(val key: String, val value: String, val quoted: Boolean, val line: Int)
+
+    /**
+     * The entries of [job]'s job env as the text reads them: a block (blank lines and comments skipped, a trailing
+     * ` # …` dropped), a flow mapping on one or more lines, either with an anchor, or an alias of such an env
+     * elsewhere (its anchor is noted in [anchors]); null with a problem in [p] when it is none of these.
+     */
+    fun env(job: String, p: MutableList<String>, anchors: MutableSet<String> = mutableSetOf()): List<Entry>? {
+        val idx = jobIdx[job] ?: run { p += "no job $job"; return null }
+        val at = idx.filter { ENV.matches(lines[it]) }
+        if (at.size != 1) { p += "$job has ${at.size} job env keys"; return null }
+        return mapping(at.single(), ENV.find(lines[at.single()])!!.groupValues[1], "$job job env", p, anchors, alias = false)
+    }
+
+    /** The lines of [job]'s job env: its key line through its last entry or the end of its flow mapping, or the key line alone for an alias; null when [env] cannot read it. */
+    fun envSpan(job: String): IntRange? {
+        val at = jobIdx[job]?.filter { ENV.matches(lines[it]) }?.singleOrNull() ?: return null
+        val rest = stripComment(ENV.find(lines[at])!!.groupValues[1]).trim().replace(ANCHOR, "").trim()
+        if (ALIAS.matches(rest)) return at..at
+        flowEnd = -1
+        val entries = env(job, mutableListOf()) ?: return null
+        return if (rest.startsWith("{")) at..flowEnd else at..(entries.maxOfOrNull { it.line } ?: at)
+    }
+
+    private var flowEnd = -1 // the line on which the last flow mapping read ended
+
+    private fun mapping(keyLine: Int, after: String, what: String, p: MutableList<String>, anchors: MutableSet<String>, alias: Boolean): List<Entry>? {
+        var rest = stripComment(after).trim()
+        ANCHOR.find(rest)?.let { anchors += it.groupValues[1]; rest = rest.substring(it.value.length).trim() }
+        ALIAS.matchEntire(rest)?.let { m ->
+            val name = m.groupValues[1]
+            val def = Regex("""^\s*[A-Za-z0-9_-]+:\s*&${Regex.escape(name)}(\s.*)?$""")
+            val defs = lines.indices.filter { def.matches(lines[it]) }
+            if (defs.size != 1 || alias) { p += "$what: the alias *$name has ${defs.size} anchors the text rules read"; return null }
+            return mapping(defs.single(), lines[defs.single()].substringAfter("&$name"), what, p, anchors, alias = true)
+        }
+        if (rest.isEmpty()) {
+            val out = mutableListOf<Entry>()
+            val ind = indent(lines[keyLine])
+            for (i in keyLine + 1 until lines.size) {
+                val l = lines[i]
+                if (l.isBlank() || isComment(l)) continue
+                if (indent(l) <= ind) break
+                val m = ENTRY.matchEntire(stripComment(l)) ?: run { p += "$what: a line the text rules do not read as an entry: ${l.trim()}"; return null }
+                out += entry(m.groupValues[1], m.groupValues[2], i)
+            }
+            return out
+        }
+        if (rest.startsWith("{")) return flow(keyLine, rest, what, p)
+        p += "$what is no mapping the text rules read: ${lines[keyLine].trim()}"
+        return null
+    }
+
+    /** A flow mapping `{k: v, …}` from [first] (its start on [keyLine]) on, over as many lines as it takes. */
+    private fun flow(keyLine: Int, first: String, what: String, p: MutableList<String>): List<Entry>? {
+        val out = mutableListOf<Entry>()
+        val cur = StringBuilder()
+        var curLine = -1
+        var quote: Char? = null
+        var depth = 0
+        var line = keyLine
+        var s = first
+        while (true) {
+            var j = 0
+            while (j < s.length) {
+                val c = s[j]
+                if (quote != null) {
+                    cur.append(c)
+                    if (quote == '"' && c == '\\' && j + 1 < s.length) { cur.append(s[j + 1]); j++ }
+                    else if (c == quote) { if (quote == '\'' && j + 1 < s.length && s[j + 1] == '\'') { cur.append('\''); j++ } else quote = null }
+                } else when (c) {
+                    '\'', '"' -> { quote = c; if (curLine < 0) curLine = line; cur.append(c) }
+                    '{' -> if (++depth > 1) { p += "$what: a nested flow mapping"; return null }
+                    ',', '}' -> {
+                        if (cur.isNotBlank()) {
+                            val m = FLOW_ENTRY.matchEntire(cur.toString().trim()) ?: run { p += "$what: an entry the text rules do not read: ${cur.trim()}"; return null }
+                            out += entry(m.groupValues[1], m.groupValues[2], curLine)
+                        }
+                        cur.clear(); curLine = -1
+                        if (c == '}') { flowEnd = line; return if (s.substring(j + 1).isBlank()) out else { p += "$what: text after the flow mapping"; null } }
+                    }
+                    else -> { if (curLine < 0 && !c.isWhitespace()) curLine = line; cur.append(c) }
+                }
+                j++
+            }
+            if (++line >= lines.size) { p += "$what: the flow mapping does not end"; return null }
+            s = " " + stripComment(lines[line])
+        }
+    }
+
+    private fun entry(key: String, raw: String, line: Int): Entry {
+        val v = raw.trim()
+        return when {
+            v.length >= 2 && v.startsWith("'") && v.endsWith("'") -> Entry(key, v.substring(1, v.length - 1).replace("''", "'"), true, line)
+            v.length >= 2 && v.startsWith("\"") && v.endsWith("\"") -> Entry(key, v.substring(1, v.length - 1), true, line)
+            else -> Entry(key, v, false, line)
+        }
+    }
+
+    /** Each app build's job env has each pin entry once, with the pin's value (`true` a string, so quoted). */
+    fun pinEnvProblems(): List<String> {
+        val p = mutableListOf<String>()
+        for (app in APPS) {
+            val env = env(app, p) ?: continue
+            for ((k, v) in PIN) {
+                val hit = env.filter { it.key == "ORG_GRADLE_PROJECT_$k" }
+                if (hit.size != 1) { p += "$app job env has ${hit.size} entries ORG_GRADLE_PROJECT_$k"; continue }
+                val e = hit.single()
+                if (e.value != v || (v == "true" && !e.quoted)) p += "$app job env ORG_GRADLE_PROJECT_$k is ${if (e.quoted) "'${e.value}'" else e.value}, want ${if (v == "true") "'true'" else v}"
+            }
+        }
+        return p
+    }
+
+    /** I13: the pin is named only on the lines of the app builds' pin entries (see CrdReleaseWorkflowTest.theAppsGetThePinOnlyFromTheirJobEnv). */
+    fun pinElsewhereProblems(): List<String> {
+        val p = mutableListOf<String>()
+        val allowed = HashSet<Int>()
+        val anchors = mutableSetOf<String>()
+        val envLines = HashSet<Int>()
+        for (app in APPS) {
+            val env = env(app, mutableListOf(), anchors) ?: continue // an unreadable env is pinEnvProblems'
+            envLines += jobIdx.getValue(app).filter { ENV.matches(lines[it]) }
+            for (e in env) {
+                val pinKey = e.key.startsWith("ORG_GRADLE_PROJECT_") && e.key.removePrefix("ORG_GRADLE_PROJECT_") in PIN
+                if (pinKey) allowed += e.line
+                else if (TOK.containsMatchIn(e.key) || TOK.containsMatchIn(e.value)) p += "$app job env entry ${e.key} names the app pin"
+            }
+        }
+        lines.forEachIndexed { i, l -> if (TOK.containsMatchIn(l) && i !in allowed) p += "line ${i + 1} names the app pin outside the app jobs' env: ${l.trim().take(120)}" }
+        for (a in anchors) {
+            val use = Regex("""(:|^\s*-)\s*\*${Regex.escape(a)}\s*(#.*)?$""")
+            lines.forEachIndexed { i, l -> if (i !in envLines && !isComment(l) && use.containsMatchIn(l)) p += "line ${i + 1}: the alias *$a of the pin env outside the app jobs' env: ${l.trim()}" }
+        }
+        return p
+    }
+
+    /** RA6-1: a job that runs gradle and is not one of [APPS] is an unknown app build. */
+    fun gradleProblems(): List<String> = jobIdx.keys.filter { it !in APPS }.mapNotNull { j ->
+        runLines(j).firstOrNull { GRADLE.containsMatchIn(it) }?.let {
+            "unknown app build: $j runs gradle (${it.trim().take(80)}) but is not one of $APPS: add it to APPS here and in scripts/ci/test-tests-gate.sh, with the pin in its job env"
+        }
+    }
+
+    /** The commands [job]'s steps run: each `run:` value or the lines of its block scalar (the script's comment lines dropped); a gradle-build-action step as `gradle`. */
+    fun runLines(job: String): List<String> {
+        val js = job(job) ?: return emptyList()
+        val out = mutableListOf<String>()
+        var i = 0
+        while (i < js.size) {
+            val l = js[i++]
+            if (BUILD_ACTION.containsMatchIn(l)) out += "gradle"
+            val m = RUN.find(l) ?: continue
+            val col = m.groups[2]!!.range.first
+            val rest = stripComment(m.groupValues[3]).trim()
+            if (BLOCK_SCALAR.matches(rest)) {
+                while (i < js.size && (js[i].isBlank() || indent(js[i]) > col)) { if (!isComment(js[i])) out += js[i]; i++ }
+            } else out += rest
+        }
+        return out
+    }
+
+    companion object {
+        /** The app builds: the jobs that get the crd pin in their job env (the gate's APPS in scripts/ci/test-tests-gate.sh). */
+        val APPS = listOf("build-android", "build-macos", "build-linux")
+
+        /** The pin's Gradle properties and their values in each app build's job env (as YAML reads them). */
+        val PIN = linkedMapOf(
+            "crdVer" to "\${{ needs.build-crd.outputs.crd_version }}",
+            "crdSha" to "\${{ needs.build-crd.outputs.crd_sha256 }}",
+            "crdUrl" to "\${{ needs.build-crd.outputs.crd_url }}",
+            "crdPinRequired" to "true",
+        )
+
+        /** The pin's property names (any case, as a word), `-Pcrd`, `ORG_GRADLE_PROJECT_crd` and `org.gradle.project.crd` (the gate's `tok`). */
+        val TOK = Regex("(?<![A-Za-z0-9])crd(ver|sha|url|pinrequired)(?![A-Za-z0-9])|-pcrd|org[._]gradle[._]project[._]crd", RegexOption.IGNORE_CASE)
+
+        /** gradle or gradlew as a command (the gate's `gradle`): not build.gradle.kts, ~/.gradle, setup-gradle. */
+        val GRADLE = Regex("""(?:^|[\s;&|(`'"/])(?:gradlew(?:\.bat)?|gradle)(?=$|[\s;&|)`'"])""")
+
+        private val JOB = Regex("^  ([A-Za-z0-9_-]+):\\s*$")
+        private val TOP_KEY = Regex("^([A-Za-z0-9_-]+):")
+        private val DOC_START = Regex("^---\\s*$")
+        private val PLAIN = Regex("""^ *(- +)*[A-Za-z0-9_]""")
+        private val SCALAR = Regex("""^( *(- +)*)[A-Za-z0-9_-]+: *[|>][-+0-9]* *(#.*)?$""")
+        private val SHELL = Regex("""^ *(- +)*(shell|working-directory):""")
+        private val ENV = Regex("^    env:(.*)$")
+        private val ANCHOR = Regex("^&(\\S+)")
+        private val ALIAS = Regex("^\\*(\\S+)$")
+        private val ENTRY = Regex("""^\s+([A-Za-z0-9_]+):\s*(.*?)\s*$""")
+        private val FLOW_ENTRY = Regex("""^([A-Za-z0-9_]+)\s*:\s*(.*)$""", RegexOption.DOT_MATCHES_ALL)
+        private val RUN = Regex("""^(\s*(?:-\s+)?)(run):\s*(.*)$""")
+        private val BLOCK_SCALAR = Regex("^[|>][-+0-9]*$")
+        private val BUILD_ACTION = Regex("""uses:\s*gradle/gradle-build-action""")
+
+        private fun isComment(l: String) = l.trimStart(' ').startsWith("#")
+        private fun indent(l: String) = l.length - l.trimStart(' ').length
+        private fun stripComment(l: String) = l.replace(Regex("""\s+#.*$"""), "")
     }
 }

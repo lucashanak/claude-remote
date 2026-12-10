@@ -324,7 +324,7 @@ class CrdInstallServiceTest {
         assertTrue(second > first, "openings are numbered upward: $first, $second")
         val m = CrdUi.model(s.state("srv"), pin, toggleOn = false, opening = second)
         assertFalse(m.toggleEnabled, "the report of an earlier opening cannot turn the switch on")
-        assertTrue(m.status.endsWith("(zjištěno dřív, ne při tomto otevření)"), m.status)
+        assertTrue(m.status.endsWith("(checked earlier, not at this opening)"), m.status)
         assertTrue(CrdUi.model(s.state("srv"), pin, toggleOn = true, opening = second).toggleEnabled, "off is always possible")
         reachable = true // the user's status in this opening makes it fresh again
         assertTrue(s.request("srv", Mode.STATUS)); advanceUntilIdle()
@@ -359,7 +359,7 @@ class CrdInstallServiceTest {
         assertTrue(s.state("srv").installed && s.state("srv").active)
         val m = CrdUi.model(s.state("srv"), pin, toggleOn = false, opening = second)
         assertFalse(m.toggleEnabled, "read before this opening")
-        assertTrue(m.status.endsWith("(zjištěno dřív, ne při tomto otevření)"), m.status)
+        assertTrue(m.status.endsWith("(checked earlier, not at this opening)"), m.status)
     }
 
     /**

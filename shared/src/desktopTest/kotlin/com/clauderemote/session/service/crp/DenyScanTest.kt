@@ -13,7 +13,6 @@ import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import java.io.File
-import java.security.MessageDigest
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertNotNull
@@ -86,91 +85,32 @@ class DenyScanTest {
         "~/claude-remote", "/home/lucas/my proj", "~/it's", "~/a;b", "~/x\$(id)", "~/Ünï", "~/a`id`", "~/q\"x",
     )
 
-    /** `GitStatusService.probeGitStatusOnce` (the command is built inline there; the source guard below pins it). */
-    private fun gitStatusCmd(folder: String): String {
-        val e = folder.replace("'", "'\\''")
-        return """
-            F='$e'
-            E="${'$'}{F/#~/${'$'}HOME}"
-            case "${'$'}E" in /*) ;; *) E="${'$'}HOME/${'$'}E";; esac
-            cd "${'$'}E" 2>/dev/null || exit 0
-            git rev-parse --abbrev-ref HEAD 2>/dev/null
-            git status --porcelain 2>/dev/null | head -1
-            git rev-list --left-right --count @{u}...HEAD 2>/dev/null
-        """.trimIndent()
-    }
-
-    /** `TmuxProbes.transcriptProbeCmd` (private; pinned by the source guard). */
-    private fun transcriptProbeCmd(folder: String, rawUuid: String): String {
-        val e = folder.replace("'", "'\\''")
-        val uuid = rawUuid.filter { it.isLetterOrDigit() || it == '-' }
-        return """
-            F='$e'
-            E="${'$'}{F/#~/${'$'}HOME}"
-            case "${'$'}E" in /*) ;; *) E="${'$'}HOME/${'$'}E";; esac
-            # UUID is globally unique — a transcript matching it anywhere means
-            # it exists, immune to the lossy cwd->dir encoding. Fall back to the
-            # corrected encoding (every non-alphanumeric -> '-') for a not-yet-
-            # globbable path.
-            ENC=${'$'}(echo "${'$'}E" | sed 's|[^a-zA-Z0-9]|-|g')
-            if ls "${'$'}HOME/.claude/projects/"*/"$uuid.jsonl" >/dev/null 2>&1 || [ -f "${'$'}HOME/.claude/projects/${'$'}ENC/$uuid.jsonl" ]; then echo YES; else echo NO; fi
-        """.trimIndent()
-    }
-
-    /** `RemoteOpsService.tmuxScroll` (inline; pinned by the source guard). */
-    private fun scrollCmd(name: String, up: Boolean): String {
-        val escaped = name.replace("'", "'\\''")
-        val key = if (up) "page-up" else "page-down"
-        return "tmux copy-mode -e -t '=$escaped:'; tmux send-keys -t '=$escaped:' -X $key"
-    }
+    // B2a C5 (RT-03): the builders are callable now — the test scans exactly what the tagged sites send
+    private fun gitStatusCmd(folder: String) = com.clauderemote.session.service.GitStatusService.gitStatusCmd(folder)
+    private fun transcriptProbeCmd(folder: String, rawUuid: String) = TmuxProbes.transcriptProbeCmd(folder, rawUuid)
+    private fun scrollCmd(name: String, up: Boolean) = com.clauderemote.session.service.RemoteOpsService.scrollCmd(name, up)
 
     private fun src(rel: String) = File("src/commonMain/kotlin/com/clauderemote/$rel").readText()
 
-    @Test
-    fun inlineBuildersAreStillTheShapesThisTestRenders() {
-        val git = src("session/service/GitStatusService.kt")
-        for (l in listOf(
-            "F='\$escapedFolder'", "E=\"\${'\$'}{F/#~/\${'\$'}HOME}\"", "cd \"\${'\$'}E\" 2>/dev/null || exit 0",
-            "git rev-parse --abbrev-ref HEAD 2>/dev/null", "git status --porcelain 2>/dev/null | head -1",
-            "git rev-list --left-right --count @{u}...HEAD 2>/dev/null",
-        )) assertTrue(l in git, "GitStatusService.kt lost: $l")
-        val probes = src("session/service/TmuxProbes.kt")
-        for (l in listOf(
-            "ENC=\${'\$'}(echo \"\${'\$'}E\" | sed 's|[^a-zA-Z0-9]|-|g')",
-            "if ls \"\${'\$'}HOME/.claude/projects/\"*/\"\$uuid.jsonl\" >/dev/null 2>&1 || [ -f \"\${'\$'}HOME/.claude/projects/\${'\$'}ENC/\$uuid.jsonl\" ]; then echo YES; else echo NO; fi",
-        )) assertTrue(l in probes, "TmuxProbes.kt lost: $l")
-        assertTrue(
-            "val cmd = \"tmux copy-mode -e -t '=\$escaped:'; tmux send-keys -t '=\$escaped:' -X \$key\"" in src("session/service/RemoteOpsService.kt"),
-            "RemoteOpsService.kt scroll command changed",
-        )
-    }
-
-    private fun sha256(s: String) = MessageDigest.getInstance("SHA-256").digest(s.toByteArray()).joinToString("") { "%02x".format(it) }
-
     /**
-     * RT-03: the copies above are pinned by a hash of the WHOLE builder in the source, not only by a few of its lines —
-     * any edit there fails here until the copy is re-rendered and the hash updated. (Making the builders callable is
-     * celek 2's, when it touches those sites for routing; evidence B2-rozhodnuti-P.md, kolo 2.)
+     * The copies of celek 1 (RT-03, pinned by hash) are gone: each tagged site calls its builder, and no site builds the
+     * command inline again (a second copy would go out unscanned).
      */
     @Test
-    fun inlineBuilderBodiesArePinnedByHash() {
-        val pins = listOf(
-            Triple("session/service/GitStatusService.kt", "val escapedFolder = folder.replace(" to "\"\"\".trimIndent()",
-                "78efbbd7af37a67a3005ec9765ba8e32be11cbe4f2f6e9ab67cd1fe4ff1fbc76"),
-            Triple("session/service/TmuxProbes.kt", "private fun transcriptProbeCmd(" to "\"\"\".trimIndent()",
-                "2937829701499c06e2a39b7a85c47e63eb4866fb9e31902173c376b07a7697c9"),
-            Triple("session/service/RemoteOpsService.kt", "fun tmuxScroll(" to "-X \$key\"",
-                "80b2c71d80b368a676a4bdffc76f30e55658981354623859554cb5b9a5dbe512"),
-        )
-        for ((file, marks, want) in pins) {
-            val s = src(file)
-            val a = s.indexOf(marks.first)
-            assertTrue(a >= 0 && s.indexOf(marks.first, a + 1) < 0, "$file: the builder's start '${marks.first}' is not unique")
-            val b = s.indexOf(marks.second, a)
-            assertTrue(b > a, "$file: the builder's end '${marks.second}' is gone")
-            val got = sha256(s.substring(a, b + marks.second.length))
-            assertEquals(want, got, "$file: the builder changed — re-render its copy in this test, then pin $got")
-        }
+    fun theTaggedSitesSendTheBuildersThisTestScans() {
+        val git = src("session/service/GitStatusService.kt")
+        assertTrue("val cmd = gitStatusCmd(folder)" in git, "GitStatusService sends gitStatusCmd")
+        assertEquals(1, Regex("git rev-parse --abbrev-ref HEAD").findAll(git).count(), "one git.status builder")
+        val probes = src("session/service/TmuxProbes.kt")
+        assertTrue("transcriptProbeCmd(folder, uuid)" in probes, "TmuxProbes sends transcriptProbeCmd")
+        assertEquals(1, Regex("then echo YES; else echo NO; fi").findAll(probes).count(), "one probe.transcript builder")
+        val ops = src("session/service/RemoteOpsService.kt")
+        assertTrue("val cmd = scrollCmd(tmuxName, up)" in ops, "RemoteOpsService sends scrollCmd")
+        assertEquals(1, Regex("tmux copy-mode -e -t").findAll(ops).count(), "one remote.scroll builder")
+        // the shapes celek 1 pinned (f58cdb1), rendered by the real builders now
+        assertEquals("tmux copy-mode -e -t '=a'\\''b:'; tmux send-keys -t '=a'\\''b:' -X page-up", scrollCmd("a'b", true))
+        assertTrue(gitStatusCmd("~/it's").startsWith("F='~/it'\\''s'\nE=\"\${F/#~/\$HOME}\""), gitStatusCmd("~/it's"))
+        assertTrue(transcriptProbeCmd("~", "ab;cd-1").endsWith("\$HOME/.claude/projects/\$ENC/abcd-1.jsonl\" ]; then echo YES; else echo NO; fi"))
     }
 
     @Test

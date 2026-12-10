@@ -1818,7 +1818,14 @@ fi
         onRound: (serverId: String, snapshot: ReconcileSnapshot, startedAtMs: Long) -> Unit = { _, _, _ -> },
     ): ServerReconciler = ExecServerReconciler(
         scope = scope,
-        run = { serverId, cmd, totalMs, periodic -> registry.execRead(serverId, cmd, totalMs, periodic = periodic) },
+        run = { serverId, cmd, totalMs, periodic ->
+            // B2a C5: the reconcile round may ride CRP; a periodic round CRP skipped (no slot, E_BUSY) is a skipped round
+            try {
+                registry.execRead(serverId, cmd, totalMs, periodic = periodic, tag = com.clauderemote.session.service.crp.layer.TaggedExec.RECONCILE)
+            } catch (e: ExecUnavailable) {
+                if (periodic && e.reason == ExecUnavailableReason.GATE_TIMEOUT) null else throw e
+            }
+        },
         serverIdOf = { registry.serverIdOf(it) },
         tmuxNameOf = { tabManager.getTab(it)?.tmuxSessionName },
         tabUuidOf = { tabManager.getTab(it)?.claudeSessionId },

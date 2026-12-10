@@ -2058,8 +2058,8 @@ fun App(
                         hookServers = serverList.map { it.id to it.name },
                         // F5d: which accounts Jarvis may run on (written to his server's jarvis/accounts)
                         jarvisAccounts = { JarvisAccountsCard(sessionOrchestrator, tabs) },
-                        // crd per server: install / update / roll back with status, and the "Používat crd" switch
-                        crdServers = { CrdServersBlock(serverList.map { it.id to it.name }, crdInstall, appSettings) },
+                        // crd per server: install / update / roll back with status, and the "Use crd" switch
+                        crdServers = { CrdServersBlock(serverList.map { it.id to it.name }, crdInstall, appSettings, sessionOrchestrator.connectionRegistry.crp) },
                     )
                 }
 

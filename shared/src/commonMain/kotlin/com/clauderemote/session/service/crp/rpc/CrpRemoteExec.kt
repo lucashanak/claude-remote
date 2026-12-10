@@ -41,6 +41,12 @@ internal class CrpRefusal(val kind: Kind, val rule: String) : Exception("crp ${k
 
         /** The tag was denied [CrpRemoteExec.DENIED_LIMIT] times on this server and no longer rides CRP (KH-12). */
         TAG_OFF("tag-off"),
+
+        /**
+         * B2a E5 (KHC-07): the daemon's `E_BUSY` on a ONE-OFF call — refused before its fork (TasksMax, 16 per host), so the
+         * child never ran and Stage A is as safe as after `E_DENIED`. A periodic call skips its tick instead.
+         */
+        BUSY("busy"),
     }
 }
 
@@ -54,7 +60,9 @@ internal val ExecUnavailable.crpRefusal: CrpRefusal? get() = cause as? CrpRefusa
  * Mapping (§9.2 + D4): CRP not up, `rpc.exec` not negotiated, a pre-scan refusal, a frame that would not fit, a tag
  * switched off, and the daemon's `E_DENIED` ⇒ `NOT_UP` (the caller takes Stage A — for `E_DENIED` this deviates from
  * §9.2 by decision KH-12; the refusal is in [crpRefusal]); `E_TIMEOUT` or the client's own [totalMs] ⇒ `TIMEOUT`;
- * the connection lost before `RPCRES` ⇒ `IO`; `E_BUSY` ⇒ `GATE_TIMEOUT`; `E_OUTPUT` (and any unknown code) ⇒ `IO`.
+ * the connection lost before `RPCRES` ⇒ `IO`; `E_BUSY` ⇒ `GATE_TIMEOUT` on a periodic call (the tick is skipped), `NOT_UP`
+ * with [CrpRefusal.Kind.BUSY] on a one-off (B2a E5: the child never ran, Stage A); a periodic result without an exit
+ * status ⇒ `GATE_TIMEOUT` (skipped tick, E5); `E_OUTPUT` (and any unknown code) ⇒ `IO`.
  * A late `RPCRES` after a client timeout is dropped (the id is no longer registered).
  *
  * A call that sent nothing is `NOT_UP` (dodatek 2 P3): the link ended, was replaced or stopped while the call waited for
@@ -67,7 +75,8 @@ internal val ExecUnavailable.crpRefusal: CrpRefusal? get() = cause as? CrpRefusa
  *
  * Concurrency (D4 KK-09/KH-11): at most [MAX_IN_FLIGHT] calls per server, the last [INTERACTIVE_RESERVE] only for
  * one-off calls. A periodic caller or a [ExecKind.POLL] never waits: no slot = the tick is skipped (`GATE_TIMEOUT`,
- * counted in the `poll skipped` line); a one-off call waits for a slot within its own [totalMs].
+ * counted in the `poll skipped` line); a one-off call waits for a slot at most `([totalMs] − routeFloorMs) / 2`, so Stage A
+ * keeps at least the floor of its route (Q4).
  */
 internal class CrpRemoteExec(
     private val conn: CrpConnection,
@@ -79,6 +88,18 @@ internal class CrpRemoteExec(
      * 60 s instead of a line per call): [tag], wall time, and `rc=<n>`, `err=<code>` or `prescan=<rule>`.
      */
     private val onResult: (tag: String, ms: Long, outcome: String) -> Unit = { _, _, _ -> },
+    /**
+     * `E_DENIED` per tag (KH-12). B2a E4: the layer passes the map of the PROCESS (`CrpProcessState`), so three denials
+     * switch a tag off for the life of the app, across reconnects and recreated orchestrators (RK-13).
+     */
+    private val denied: ConcurrentHashMap<String, Int> = ConcurrentHashMap(),
+    /** E1b: the largest stdin sent over CRP ([MAX_STDIN]; tests of the writer's piece handling raise it to the daemon's 256 KiB). */
+    private val maxStdin: Int = MAX_STDIN,
+    /**
+     * Dodatek B2a-3 Q4 (VK-3): the floor of Stage A's route (`ChannelOpen` minimum open: Cloudflare 1.5 s, LAN 0.3 s) — what
+     * a one-off that found no slot must still leave Stage A. Default: the longer (Cloudflare) one.
+     */
+    private val routeFloorMs: () -> Long = { com.clauderemote.connection.ChannelOpen.tuning.minOpenCfMs },
 ) {
     companion object {
         const val MAX_IN_FLIGHT = 6
@@ -87,11 +108,17 @@ internal class CrpRemoteExec(
 
         /** 2^53, the largest integer a CRP header carries (§3.1): the id the pre-scan measures with. */
         const val PROBE_ID = 1L shl 53
+
+        /**
+         * B2a E1b (KHC-05, W-03): the largest stdin a call sends over CRP; a larger one goes to Stage A (`prescan=stdin-size`).
+         * A frame of ≤ ~33 KiB takes 4.7 s at 7 KB/s — far below the daemon's 45 s idle per frame, and it holds the writer
+         * (one frame at a time) for no longer than that in front of an interactive call.
+         */
+        const val MAX_STDIN = 32 * 1024
     }
 
     private val serverId get() = conn.serverId
     private val inUse = MutableStateFlow(0)
-    private val denied = ConcurrentHashMap<String, Int>()
     private val limiter = CrpLogLimiter(clock)
 
     /** Calls holding a slot now (tests, diagnostics). */
@@ -136,19 +163,26 @@ internal class CrpRemoteExec(
         // measured with the largest id the wire allows and the full budget: the header actually sent (its id from the
         // link counter, its ms = what is left) is never longer, so a call that passed cannot exceed size/frame by a digit
         val probe = header(PROBE_ID, tag, cmd, totalMs, wireKind)
-        CrpPrescan.check(tag, cmd, "exec", probe, stdin, link.maxFrame)?.let { rule ->
+        // the daemon's own rules first (Go's order, RK-10), then our tighter stdin cap (E1b)
+        (CrpPrescan.check(tag, cmd, "exec", probe, stdin, link.maxFrame) ?: if ((stdin?.size ?: 0) > maxStdin) "stdin-size" else null)?.let { rule ->
             note("rpc ${CrpLog.word(tag)} prescan=${CrpLog.word(rule)}")
             outcome("prescan=${CrpLog.word(rule)}")
             throw refusal(CrpRefusal.Kind.PRESCAN, rule)
         }
         val interactive = !(periodic || kind == ExecKind.POLL)
-        if (!take(interactive, deadline)) {
-            if (!interactive) onPollSkipped(serverId)
+        // P7 (RK-13) + Q4 (VK-3): a one-off waits for a slot at most half of what is left of its budget ABOVE the floor of
+        // Stage A's route; no slot then is what E_BUSY is — nothing ran, Stage A takes it with at least that floor (half of
+        // the rest on top). A periodic call never waits: its tick is skipped
+        val slotWait = ((totalMs - routeFloorMs()) / 2).coerceAtLeast(0)
+        if (!take(interactive, if (interactive) start + slotWait else deadline)) {
+            if (interactive) {
+                note("rpc ${CrpLog.word(tag)} err=no-slot")
+                outcome("err=${CrpRefusal.Kind.BUSY.wire}")
+                throw refusal(CrpRefusal.Kind.BUSY, "no-slot")
+            }
+            onPollSkipped(serverId)
             outcome("err=${ExecUnavailableReason.GATE_TIMEOUT.name}")
-            throw ExecUnavailable(
-                ExecUnavailableReason.GATE_TIMEOUT,
-                if (interactive) "crp: no rpc slot within the timeout" else "crp: no rpc slot (the interactive reserve stays free), tick skipped",
-            )
+            throw ExecUnavailable(ExecUnavailableReason.GATE_TIMEOUT, "crp: no rpc slot (the interactive reserve stays free), tick skipped")
         }
         try {
             val r = try {
@@ -158,6 +192,11 @@ internal class CrpRemoteExec(
                 throw e
             }
             outcome("rc=${r.exitStatus}")
+            // B2a E5 (KC-15): no exit status on a periodic call = the tick is skipped (its previous state stays)
+            if (!interactive && r.exitStatus < 0) {
+                onPollSkipped(serverId)
+                throw ExecUnavailable(ExecUnavailableReason.GATE_TIMEOUT, "crp: no exit status, tick skipped")
+            }
             return r
         } finally {
             inUse.update { it - 1 }
@@ -173,7 +212,10 @@ internal class CrpRemoteExec(
         put("kind", kind)
     }
 
-    /** One slot of [MAX_IN_FLIGHT]; a non-interactive caller only while more than the reserve are free, never waiting. */
+    /**
+     * One slot of [MAX_IN_FLIGHT]; a non-interactive caller only while more than the reserve are free, never waiting; an
+     * interactive one waits until [deadline] at most.
+     */
     private suspend fun take(interactive: Boolean, deadline: Long): Boolean {
         val cap = if (interactive) MAX_IN_FLIGHT else MAX_IN_FLIGHT - INTERACTIVE_RESERVE
         while (true) {
@@ -248,9 +290,12 @@ internal class CrpRemoteExec(
     /** `ok:false` (or ERR re:RPC) ⇒ the contract's reason. */
     private fun failed(tag: String, code: String?, rule: String?, periodic: Boolean): ExecUnavailable = when (code) {
         "E_TIMEOUT" -> fail(tag, "E_TIMEOUT", ExecUnavailableReason.TIMEOUT)
-        "E_BUSY" -> {
-            if (periodic) onPollSkipped(serverId)
+        "E_BUSY" -> if (periodic) {
+            onPollSkipped(serverId)
             fail(tag, "E_BUSY", ExecUnavailableReason.GATE_TIMEOUT)
+        } else {
+            note("rpc ${CrpLog.word(tag)} err=E_BUSY")
+            refusal(CrpRefusal.Kind.BUSY, "E_BUSY") // E5: the child never ran — the caller takes Stage A
         }
         "E_DENIED" -> {
             val r = CrpLog.word(rule)

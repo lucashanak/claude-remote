@@ -1196,6 +1196,31 @@ class SessionOrchestrator(
      * pooled connection exists; buffers while offline. Called once from
      * platform init after AppSettings is available.
      */
+    /**
+     * B2a E4: the platform's part of the CRP layer, called once it knows the install — the durable `att`/`ie` store, the
+     * install id (the HELLO's `dev`), the liveness clock (Android `SystemClock.elapsedRealtime`, which runs on in deep
+     * sleep; desktop `System.nanoTime`) and the app version. Until this call CRP is Off (every tagged call is Stage A).
+     */
+    internal fun attachCrp(
+        store: com.clauderemote.session.service.crp.conn.CrpAttemptStore,
+        installId: String,
+        clock: () -> Long,
+        appVersion: String = "",
+    ) {
+        connectionRegistry.crp?.attach(com.clauderemote.session.service.crp.layer.CrpAttach(store, installId, clock, appVersion))
+    }
+
+    /** Android ([attachCrp]): `att`/`ie` in the app's preferences, written with `commit`. */
+    fun attachCrp(settings: com.clauderemote.storage.AppSettings, clock: () -> Long, appVersion: String) =
+        attachCrp(settings.crpAttemptStore(), settings.installId, clock, appVersion)
+
+    /**
+     * Desktop ([attachCrp]): `att`/`ie` in [stateFile] with an atomic write of its own (KC-12: the desktop preferences are
+     * rewritten in place without a lock).
+     */
+    fun attachCrpFile(stateFile: java.io.File, installId: String, clock: () -> Long, appVersion: String) =
+        attachCrp(com.clauderemote.session.service.crp.layer.CrpAtomicFileStore(stateFile).attemptStore(), installId, clock, appVersion)
+
     fun startLogShipping(appId: String) {
         // Same id doubles as this device's tmux-client marker key — see deviceKey.
         deviceKey = appId
@@ -1231,6 +1256,7 @@ class SessionOrchestrator(
         connectionRegistry.setKeepAliveIntervalAll(keepAlive)
         // The exec transports reconnect at a slower pace in the background (nobody waits, the radio does).
         execManager.background = background
+        connectionRegistry.crp?.setForeground(!background)
         if (wasInBackground && !background) {
             jarvisSwitchWake.trySend(Unit)
             sessionSwitchWake.trySend(Unit)
@@ -4459,6 +4485,8 @@ class SessionOrchestrator(
     fun releaseExecLayer() {
         execFlagWatchers.values.forEach { it.cancel() }
         execFlagWatchers.clear()
+        // B2a C3: the CRP connections first (their channels ride the exec transports closed below)
+        connectionRegistry.crp?.close()
         // Every server that has a lock, not only the ones ensured so far: the FIRST ensure of a server that is past its
         // checks holds the lock without being in the set yet; it is found here once it is through, and closed.
         for (serverId in (execEnsuredServers + execLocks.keys).toSet()) synchronized(execLock(serverId)) {
@@ -5321,11 +5349,19 @@ class SessionOrchestrator(
             // decided under the pool's lock: the look above and this claim may be a moment apart (false = the room is gone)
             reserveFallback = { id, session -> reg.transportPool(id).reserveFallbackChannel(session) },
             releaseFallback = { id, session -> reg.transportPool(id).releaseChannel(session) },
+            // B2a E2: a server with crd on gives one SHORT permit to its CRP channel (5 + 2 + 1 = 8)
+            crdOn = { CommFlags.effectiveFor(it).crd },
         )
         val remote = PooledRemoteExec(channels)
         reg.execSessions = execManager
         reg.execChannels = channels
         reg.remoteExec = remote
+        // B2a C3: the CRP layer in the same step; Off until the platform attaches it (attachCrp, E4)
+        reg.crp = com.clauderemote.session.service.crp.layer.CrpLayer(
+            parent = reconnectScope,
+            manager = execManager,
+            lease = { serverId -> channels.leaseCrp(serverId) },
+        ).also { it.setForeground(!isInBackground) }
         // Built on first use: the bootstrap listens to the process-wide install / remove requests of Settings
         // from the moment it exists, and an orchestrator that never connects anything must not hold that
         // subscription (a request nobody can serve is dropped, not queued).

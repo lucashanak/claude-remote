@@ -51,7 +51,11 @@ class CrpRemoteExecTest {
 
     private class H(val conn: CrpConnection, val fake: FakeCrd, val exec: CrpRemoteExec)
 
-    private fun TestScope.setup(scope: CoroutineScope = backgroundScope, fg: Boolean = true): H {
+    private fun TestScope.setup(
+        scope: CoroutineScope = backgroundScope, fg: Boolean = true, maxStdin: Int = CrpPrescan.MAX_STDIN,
+        /** Q4: the floor of Stage A's route; 0 = none (the slot wait is half the budget, as these tests were written). */
+        floorMs: Long = 0,
+    ): H {
         val fake = FakeCrd()
         val clock = { testScheduler.currentTime }
         val conn = CrpConnection(
@@ -59,7 +63,11 @@ class CrpRemoteExecTest {
             StandardTestDispatcher(testScheduler), clock, Random(3), { synchronized(logs) { logs += it } },
             foreground = fg, policy = CrpRetryPolicy(Random(3)),
         )
-        val exec = CrpRemoteExec(conn, clock, { synchronized(logs) { logs += it } }, { skipped += it }, { t, ms, o -> results += "$t $ms $o" })
+        // the writer's piece handling is tested with the daemon's own stdin limit; production sends at most 32 KiB (E1b)
+        val exec = CrpRemoteExec(
+            conn, clock, { synchronized(logs) { logs += it } }, { skipped += it }, { t, ms, o -> results += "$t $ms $o" },
+            maxStdin = maxStdin, routeFloorMs = { floorMs },
+        )
         return H(conn, fake, exec)
     }
 
@@ -147,7 +155,8 @@ class CrpRemoteExecTest {
     fun vector40ErrorMapping() = runTest {
         val h = setup()
         val c = up(h)
-        val expect = mapOf(70L to ExecUnavailableReason.TIMEOUT, 71L to ExecUnavailableReason.GATE_TIMEOUT, 72L to ExecUnavailableReason.IO)
+        // B2a E5: E_BUSY (71) on a one-off = NOT_UP with the BUSY refusal (the child never ran: Stage A)
+        val expect = mapOf(70L to ExecUnavailableReason.TIMEOUT, 71L to ExecUnavailableReason.NOT_UP, 72L to ExecUnavailableReason.IO)
         val tags = mapOf(70L to "git.status", 71L to "health", 72L to "reconcile")
         for ((vid, reason) in expect) {
             val d = call(h, tags.getValue(vid), "echo pong")
@@ -156,7 +165,7 @@ class CrpRemoteExecTest {
             runCurrent()
             val e = d.unavailable()
             assertEquals(reason, e.reason, "vector 40 id $vid")
-            assertNull(e.crpRefusal)
+            if (vid == 71L) assertEquals(CrpRefusal.Kind.BUSY, e.crpRefusal?.kind) else assertNull(e.crpRefusal)
         }
     }
 
@@ -372,7 +381,9 @@ class CrpRemoteExecTest {
         val id = c.expect(CrpType.RPC, 1).int("id")!!
         c.frame(CrpType.ERR, buildJsonObject { put("code", "E_BUSY"); put("re", "RPC"); put("id", id) })
         runCurrent()
-        assertEquals(ExecUnavailableReason.GATE_TIMEOUT, d.unavailable().reason)
+        // B2a E5: a one-off refused busy goes to Stage A (NOT_UP + BUSY), never a lost action
+        assertEquals(ExecUnavailableReason.NOT_UP, d.unavailable().reason)
+        assertEquals(CrpRefusal.Kind.BUSY, d.unavailable().crpRefusal?.kind)
         assertIs<CrpState.Up>(h.conn.state.value)
     }
 
@@ -407,12 +418,72 @@ class CrpRemoteExecTest {
         runCurrent()
         val rpc7 = c.expect(CrpType.RPC, 1)
         assertTrue(rpc7.int("ms")!! in 2_900..3_000, "the rest of its budget: ${rpc7.int("ms")}")
-        // an eighth one-off with nothing freeing: GATE_TIMEOUT at its totalMs
+        // an eighth one-off with nothing freeing: after half its budget it is what E_BUSY is — Stage A (dodatek B2a-2 P7)
         val i8 = call(h, "health", "echo 8", totalMs = 1_000)
-        advanceTimeBy(1_001); runCurrent()
-        assertEquals(ExecUnavailableReason.GATE_TIMEOUT, i8.unavailable().reason)
+        advanceTimeBy(499); runCurrent()
+        assertTrue(!i8.isCompleted, "it waits half of its budget for a slot")
+        advanceTimeBy(2); runCurrent()
+        assertEquals(ExecUnavailableReason.NOT_UP, i8.unavailable().reason)
+        assertEquals(CrpRefusal.Kind.BUSY, i8.unavailable().crpRefusal?.kind)
         listOf(i5, i6, i7).forEach { it.cancel() }
         held.drop(1).forEach { it.cancel() }
+    }
+
+    /**
+     * Dodatek B2a-2 P7 (RK-13): the six CRP slots full — a one-off is refused BUSY (NOT_UP: Stage A runs it with at least
+     * half of its budget), never a GATE_TIMEOUT after its whole budget; a periodic call or a POLL is a skipped tick at once.
+     */
+    @Test
+    fun fullSlotsAreBusyForAOneOffAndASkippedTickForAPeriodicCall() = runTest {
+        val h = setup()
+        val c = up(h)
+        val held = (1..6).map { call(h, "health", "echo pong", totalMs = 60_000) }
+        runCurrent()
+        repeat(6) { c.expect(CrpType.RPC, 1) }
+        val t0 = testScheduler.currentTime
+        val oneOff = call(h, "probe.has-session", "has", totalMs = 3_500)
+        advanceTimeBy(1_751); runCurrent()
+        val e = oneOff.unavailable()
+        assertEquals(ExecUnavailableReason.NOT_UP, e.reason, "Stage A takes it")
+        assertEquals(CrpRefusal.Kind.BUSY, e.crpRefusal?.kind)
+        assertTrue(testScheduler.currentTime - t0 <= 1_751)
+        val tick = call(h, "git.status", "git status", periodic = true)
+        val poll = call(h, "redraw", "tmux refresh-client", kind = ExecKind.POLL)
+        runCurrent()
+        assertEquals(ExecUnavailableReason.GATE_TIMEOUT, tick.unavailable().reason)
+        assertEquals(ExecUnavailableReason.GATE_TIMEOUT, poll.unavailable().reason)
+        c.nothingMoreSent()
+        held.forEach { it.cancel() }
+    }
+
+    /**
+     * Dodatek B2a-3 Q4 (VK-3): with the six slots full a one-off waits at most half of what its budget has ABOVE the floor
+     * of Stage A's route — Stage A always keeps that floor (Cloudflare 1.5 s, LAN 0.3 s); below the floor it does not wait.
+     */
+    @Test
+    fun aOneOffWaitsForASlotOnlyAboveTheFloorOfStageAsRoute() = runTest {
+        for ((floor, total, waits) in listOf(Triple(1_500L, 3_500L, 1_000L), Triple(300L, 3_500L, 1_600L), Triple(1_500L, 1_400L, 0L))) {
+            val h = setup(floorMs = floor)
+            val c = up(h)
+            val held = (1..6).map { call(h, "health", "echo pong", totalMs = 60_000) }
+            runCurrent()
+            repeat(6) { c.expect(CrpType.RPC, 1) }
+            val t0 = testScheduler.currentTime
+            val oneOff = call(h, "probe.has-session", "has", totalMs = total)
+            runCurrent()
+            if (waits > 0) {
+                advanceTimeBy(waits - 1); runCurrent()
+                assertTrue(!oneOff.isCompleted, "floor $floor, budget $total: it still waits at ${waits - 1} ms")
+                advanceTimeBy(2); runCurrent()
+            }
+            val e = oneOff.unavailable()
+            assertEquals(CrpRefusal.Kind.BUSY, e.crpRefusal?.kind)
+            val left = total - (testScheduler.currentTime - t0)
+            assertTrue(left >= minOf(floor, total), "Stage A keeps at least the floor $floor: $left ms left")
+            c.nothingMoreSent()
+            held.forEach { it.cancel() }
+            h.conn.stop("test"); runCurrent()
+        }
     }
 
     @Test
@@ -432,8 +503,46 @@ class CrpRemoteExecTest {
         val iid = c.expect(CrpType.RPC, 1).int("id")!!
         c.frame(CrpType.RPCRES, res(iid, false) { put("code", "E_BUSY") })
         runCurrent()
-        assertEquals(ExecUnavailableReason.GATE_TIMEOUT, i.unavailable().reason)
+        // B2a E5 (KHC-07): the one-off goes to Stage A — NOT_UP with the BUSY refusal, not GATE_TIMEOUT (a lost action)
+        assertEquals(ExecUnavailableReason.NOT_UP, i.unavailable().reason)
+        assertEquals(CrpRefusal.Kind.BUSY, i.unavailable().crpRefusal?.kind)
         assertEquals(listOf("srv-1"), skipped, "an interactive E_BUSY counted as a skipped poll")
+    }
+
+    /** B2a E5 (KC-15): a periodic result without an exit status is a skipped tick; a one-off keeps its result. */
+    @Test
+    fun aPeriodicResultWithoutExitStatusIsASkippedTick() = runTest {
+        val h = setup()
+        val c = up(h)
+        val d = call(h, "git.status", "git status", periodic = true)
+        runCurrent()
+        c.frame(CrpType.RPCRES, res(c.expect(CrpType.RPC, 1).int("id")!!, true) {}, "partial".toByteArray())
+        runCurrent()
+        assertEquals(ExecUnavailableReason.GATE_TIMEOUT, d.unavailable().reason)
+        assertEquals(listOf("srv-1"), skipped)
+        val i = call(h, "probe.transcript", "echo YES")
+        runCurrent()
+        c.frame(CrpType.RPCRES, res(c.expect(CrpType.RPC, 1).int("id")!!, true) {}, "YES".toByteArray())
+        runCurrent()
+        assertEquals(-1, i.getCompleted().getOrThrow().exitStatus)
+    }
+
+    /** B2a E1b (KHC-05): a stdin over 32 KiB never rides CRP — Stage A by the client's own rule, nothing sent. */
+    @Test
+    fun aStdinOver32KiBGoesToStageA() = runTest {
+        val h = setup(maxStdin = CrpRemoteExec.MAX_STDIN)
+        val c = up(h)
+        val big = call(h, "health", "cat >/dev/null", stdin = ByteArray(CrpRemoteExec.MAX_STDIN + 1))
+        runCurrent()
+        val e = big.unavailable()
+        assertEquals(ExecUnavailableReason.NOT_UP, e.reason)
+        assertEquals(CrpRefusal.Kind.PRESCAN, e.crpRefusal?.kind)
+        assertEquals("stdin-size", e.crpRefusal?.rule)
+        c.nothingMoreSent()
+        val fits = call(h, "health", "cat >/dev/null", stdin = ByteArray(CrpRemoteExec.MAX_STDIN))
+        runCurrent()
+        c.expect(CrpType.RPC, 1)
+        fits.cancel()
     }
 
     @Test

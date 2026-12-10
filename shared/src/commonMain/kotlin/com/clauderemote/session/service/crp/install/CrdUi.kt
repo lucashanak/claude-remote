@@ -6,7 +6,7 @@ import com.clauderemote.session.service.crp.install.CrdInstaller.Mode
  * What the crd section of Settings offers for one server (pure, so the rules are tested without Compose):
  *  - Install / Update / Rollback need the build's pin ([CrdRelease.available]); Install and Update also a known
  *    status (Install only when nothing runs there, Update only for a pin strictly newer than what runs);
- *  - the switch "Používat crd" may be turned ON only when a report read since THIS opening of Settings
+ *  - the switch "Use crd" may be turned ON only when a report read since THIS opening of Settings
  *    ([CrdInstallService.ServerState.checkedInOpening] ≥ `opening`, RA-8; numbers, not clock times, VA-6) says the daemon is installed and `CRD_ACTIVE=1`
  *    — never because of the pin (KH-9), never by an older report — and can always be turned OFF;
  *  - nothing is offered while a run of this server is going on.
@@ -63,33 +63,33 @@ internal object CrdUi {
     /** The daemon's state; a report older than the current opening of Settings says so ([opening] null = not told). */
     fun statusText(st: CrdInstallService.ServerState, opening: Long? = null): String {
         st.running?.let { return runningText(it) }
-        val r = st.report ?: return "Stav neznámý"
-        val text = if (r.version == null) "Démon crd neběží" + (if (r.unit != null) " (jednotka ${r.unit} je nainstalovaná)" else "")
+        val r = st.report ?: return "Status unknown"
+        val text = if (r.version == null) "The crd daemon is not running" + (if (r.unit != null) " (unit ${r.unit} is installed)" else "")
         else {
-            val active = if (r.active == true) "běží" else "neběží"
-            val restarts = r.restarts?.let { ", restarty: $it" }.orEmpty()
+            val active = if (r.active == true) "running" else "not running"
+            val restarts = r.restarts?.let { ", restarts: $it" }.orEmpty()
             "crd ${r.version}: $active$restarts"
         }
-        return if (opening != null && !isFresh(st, opening)) "$text (zjištěno dřív, ne při tomto otevření)" else text
+        return if (opening != null && !isFresh(st, opening)) "$text (checked earlier, not at this opening)" else text
     }
 
     /** `CRD_PENDING <kind>` in words. */
     fun pendingText(kind: String?): String? {
         kind ?: return null
         val what = when (kind) {
-            "bin" -> "výměna binárky"
-            "gen" -> "nová generace jednotky"
-            else -> "neznámá změna"
+            "bin" -> "binary swap"
+            "gen" -> "new unit generation"
+            else -> "unknown change"
         }
-        return "Na serveru zůstala nedokončená změna ($what, $kind); dokončí ji příští instalace, aktualizace nebo návrat verze."
+        return "An unfinished change is left on the server ($what, $kind); the next install, update or rollback completes it."
     }
 
     private fun runningText(m: Mode): String = when (m) {
-        Mode.INSTALL -> "Instaluji crd…"
-        Mode.UPGRADE -> "Aktualizuji crd…"
-        Mode.ROLLBACK -> "Vracím předchozí verzi crd…"
-        Mode.REMOVE -> "Zastavuji crd…"
-        Mode.STATUS -> "Zjišťuji stav crd…"
+        Mode.INSTALL -> "Installing crd…"
+        Mode.UPGRADE -> "Updating crd…"
+        Mode.ROLLBACK -> "Rolling crd back to the previous version…"
+        Mode.REMOVE -> "Stopping crd…"
+        Mode.STATUS -> "Checking crd status…"
     }
 
     /** The last action's result in words; null when nothing worth saying (no action yet, or a plain status). */
@@ -98,12 +98,12 @@ internal object CrdUi {
         val action = st.lastAction ?: return null
         val text = when (r) {
             is CrdResult.NotSent -> when (r.why) {
-                "no-route" -> "Neodesláno: server není připojený."
-                "no-script" -> "Neodesláno: tato verze aplikace nemá instalátor crd."
-                else -> "Neodesláno (${r.why}). Nic se na serveru nespustilo."
+                "no-route" -> "Not sent: the server is not connected."
+                "no-script" -> "Not sent: this app version has no crd installer."
+                else -> "Not sent (${r.why}). Nothing ran on the server."
             }
-            is CrdResult.Unknown -> "Výsledek neznámý (${r.why})." +
-                if (action == Mode.STATUS) "" else " Instalace se znovu nespouští; stav níž je ze serveru."
+            is CrdResult.Unknown -> "Result unknown (${r.why})." +
+                if (action == Mode.STATUS) "" else " The install is not run again; the status below is from the server."
             is CrdResult.Finished -> recoveredText(r.recovered) + outcomeText(r.outcome, action)
         }
         return if (action == Mode.STATUS && r is CrdResult.Finished && r.outcome is CrdOutcome.Ok) null else text
@@ -116,76 +116,76 @@ internal object CrdUi {
     fun lastRunText(last: CrdLastRun?, nowEpochS: Long? = null): String? {
         last ?: return null
         val what = when (val o = last.outcome) {
-            CrdOutcome.Installed -> "instalace"
-            CrdOutcome.Upgraded -> "aktualizace nebo návrat verze"
-            CrdOutcome.Ok -> "beze změny"
-            CrdOutcome.Newer -> "odmítnuto, běží novější crd"
-            is CrdOutcome.RolledBack -> "nová verze se nerozběhla (${rolledBackWhy(o.why)}), vrácena předchozí"
-            is CrdOutcome.Failed -> "selhalo (${o.reason.why})"
+            CrdOutcome.Installed -> "install"
+            CrdOutcome.Upgraded -> "update or rollback"
+            CrdOutcome.Ok -> "no change"
+            CrdOutcome.Newer -> "refused, a newer crd runs"
+            is CrdOutcome.RolledBack -> "the new version did not start (${rolledBackWhy(o.why)}), the previous one is back"
+            is CrdOutcome.Failed -> "failed (${o.reason.why})"
         }
         val age = if (last.atEpochS != null && nowEpochS != null && nowEpochS >= last.atEpochS) {
             val m = (nowEpochS - last.atEpochS) / 60
             when {
-                m < 1 -> ", před chvílí"
-                m < 120 -> ", před $m min"
-                else -> ", před ${m / 60} h"
+                m < 1 -> ", just now"
+                m < 120 -> ", $m min ago"
+                else -> ", ${m / 60} h ago"
             }
         } else ""
-        return "Poslední změna na serveru: $what$age"
+        return "Last change on the server: $what$age"
     }
 
     private fun outcomeText(o: CrdOutcome, action: Mode): String = when (o) {
-        CrdOutcome.Installed -> "crd nainstalován a spuštěn."
-        CrdOutcome.Upgraded -> if (action == Mode.ROLLBACK) "Vrácena předchozí verze crd." else "crd aktualizován."
-        CrdOutcome.Ok -> if (action == Mode.REMOVE) "crd zastaven." else "Beze změny: crd už běží v této verzi."
-        CrdOutcome.Newer -> "Na serveru běží novější crd; ponechán beze změny."
-        is CrdOutcome.RolledBack -> "Nová verze se nerozběhla (${rolledBackWhy(o.why)}); vrácena předchozí."
+        CrdOutcome.Installed -> "crd installed and started."
+        CrdOutcome.Upgraded -> if (action == Mode.ROLLBACK) "crd rolled back to the previous version." else "crd updated."
+        CrdOutcome.Ok -> if (action == Mode.REMOVE) "crd stopped." else "No change: crd already runs this version."
+        CrdOutcome.Newer -> "A newer crd runs on the server; left unchanged."
+        is CrdOutcome.RolledBack -> "The new version did not start (${rolledBackWhy(o.why)}); the previous one is back."
         is CrdOutcome.Failed -> failureText(o.reason, action)
     }
 
     /** `CRD_FAILED <why>` in words: every reason of docs/crd.md "Installer" ([CrdFailure.KNOWN]); the code in brackets. */
     fun failureText(f: CrdFailure, action: Mode): String = when (f.why) {
-        "locked" -> if (action == Mode.STATUS) "Instalace právě běží (jiné zařízení). Stav zjistíte tlačítkem Zjistit stav."
-        else "Instalace už běží (jiné zařízení). Stav se zjistí sám jednou, nic se neopakuje."
-        "needs-reload" -> "Odmítnuto: jednotka by potřebovala daemon-reload, ten instalátor nikdy nedělá."
-        "args" -> "Odmítnuto: instalátor nepřijal parametry."
-        "test-guard" -> "Odmítnuto testovací pojistkou (test-guard)."
-        "home" -> "Selhalo: na serveru chybí domovský adresář (home). Nic se nezměnilo."
-        "fs" -> "Selhalo: do ~/.claude-remote/crd nejde zapisovat (fs)."
-        "not-installed" -> "Odmítnuto: crd na serveru není nainstalovaný (not-installed)."
-        "no-prev" -> "Odmítnuto: na serveru není předchozí verze, na kterou by se dalo vrátit (no-prev). Nic se nezměnilo."
-        "upload" -> "Selhalo: nahraná binárka chybí nebo není v pořádku (upload). Nic se nespustilo."
-        "download" -> "Selhalo: binárku se nepodařilo stáhnout z vydání aplikace (download). Nic se nespustilo."
-        "sha" -> "Selhalo: binárka nemá SHA-256, který tato verze aplikace čeká (sha). Nic se nespustilo."
-        "version" -> "Selhalo: binárka hlásí jinou verzi, než jaká se instalovala (version). Nic se nespustilo."
-        "selftest" -> "Selhalo: binárka neprošla vlastním testem (selftest). Nic se nespustilo."
-        "start" -> "Selhalo: démon crd se nepodařilo spustit (start)."
-        "rollback" -> "Selhalo: nová verze nenaběhla a nepodařil se ani návrat na předchozí (rollback). crd teď nemusí běžet."
-        "unit-conflict" -> "Odmítnuto: jméno jednotky crd už na serveru patří cizímu souboru (unit-conflict)."
-        "manager" -> "Selhalo: uživatelský systemd na serveru neodpovídá (manager)."
-        "no-binary" -> "Selhalo: na serveru chybí binárka crd, kterou má jednotka spouštět (no-binary)."
-        else -> "Selhalo: ${f.why}."
+        "locked" -> if (action == Mode.STATUS) "An install is running right now (another device). Check status shows its state."
+        else "An install is already running (another device). Its status is checked once by itself; nothing is repeated."
+        "needs-reload" -> "Refused: the unit would need a daemon-reload, which the installer never does."
+        "args" -> "Refused: the installer did not accept its arguments."
+        "test-guard" -> "Refused by the test guard (test-guard)."
+        "home" -> "Failed: the home directory is missing on the server (home). Nothing changed."
+        "fs" -> "Failed: ~/.claude-remote/crd is not writable (fs)."
+        "not-installed" -> "Refused: crd is not installed on the server (not-installed)."
+        "no-prev" -> "Refused: there is no previous version on the server to roll back to (no-prev). Nothing changed."
+        "upload" -> "Failed: the uploaded binary is missing or damaged (upload). Nothing was started."
+        "download" -> "Failed: the binary could not be downloaded from the app release (download). Nothing was started."
+        "sha" -> "Failed: the binary does not have the SHA-256 this app version expects (sha). Nothing was started."
+        "version" -> "Failed: the binary reports another version than the one installed (version). Nothing was started."
+        "selftest" -> "Failed: the binary failed its self-test (selftest). Nothing was started."
+        "start" -> "Failed: the crd daemon could not be started (start)."
+        "rollback" -> "Failed: the new version did not start and the rollback failed too (rollback). crd may not be running now."
+        "unit-conflict" -> "Refused: the crd unit name already belongs to another file on the server (unit-conflict)."
+        "manager" -> "Failed: the user systemd on the server does not answer (manager)."
+        "no-binary" -> "Failed: the crd binary the unit starts is missing on the server (no-binary)."
+        else -> "Failed: ${f.why}."
     }
 
     /** `CRD_ROLLED_BACK <why>` in words, the code kept. */
     fun rolledBackWhy(why: String): String = when (why) {
-        "restarts" -> "démon se restartoval, restarts"
-        "failed" -> "jednotka skončila chybou, failed"
-        "timeout" -> "nenaběhla do 15 s, timeout"
-        "start" -> "nešla spustit, start"
-        "manager" -> "systemd neodpověděl, manager"
-        "unit" -> "nová generace jednotky selhala, unit"
+        "restarts" -> "the daemon restarted, restarts"
+        "failed" -> "the unit failed, failed"
+        "timeout" -> "not up within 15 s, timeout"
+        "start" -> "could not start, start"
+        "manager" -> "systemd did not answer, manager"
+        "unit" -> "the new unit generation failed, unit"
         else -> why
     }
 
     /** `CRD_RECOVERED` of an action in words (a cut-off earlier run was finished first), or "". */
     fun recoveredText(recovered: List<String>): String = recovered.joinToString("") { how ->
         val what = when (how) {
-            "committed" -> "dokončena"
-            "rolled-back" -> "vrácena zpět"
-            "stopped" -> "zastavena, démon neběží"
+            "committed" -> "completed"
+            "rolled-back" -> "rolled back"
+            "stopped" -> "stopped, the daemon is not running"
             else -> how
         }
-        "Přerušená dřívější změna byla nejdřív $what ($how). "
+        "An earlier cut-off change was first $what ($how). "
     }
 }

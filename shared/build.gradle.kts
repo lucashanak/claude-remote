@@ -282,6 +282,15 @@ val integrationTest by tasks.registering(Test::class) {
     outputs.upToDateWhen { false }
     outputs.cacheIf { false }
 
+    // CrdIntegrationTest runs the crd binary named by CRD_BIN (skipped without it locally, FAILS without it when CI is
+    // set). Both are read here through the providers API: with the configuration cache on, the environment a Test task
+    // hands its JVM is the one stored with the cache entry, so a CRD_BIN set (or changed) after that never reached the
+    // tests; read this way, a changed value invalidates the entry and the JVM gets exactly this run's value (or none).
+    for (name in listOf("CRD_BIN", "CI")) {
+        val value = providers.environmentVariable(name).orNull
+        if (value != null) environment(name, value) else environment.remove(name)
+    }
+
     // TMUX/TMUX_PANE/TMUX_TMPDIR/HOME of the test JVM: see the root build.gradle.kts;
     // the fixture strips TMUX again from every child process it spawns.
 

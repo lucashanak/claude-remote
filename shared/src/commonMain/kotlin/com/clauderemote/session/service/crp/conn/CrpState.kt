@@ -52,6 +52,14 @@ internal enum class CrpCause(val wire: String, val strike: Boolean = false) {
 
     /** No channel could be opened (exec transport not up, no permit). Backoff, no strike. */
     NO_CHANNEL("no-channel"),
+
+    /**
+     * Dodatek B2a-4 R1: the channel of an earlier attempt still holds the CRP lease — its shim did not end `closeWaitMs`
+     * after our EOF (a daemon that stopped reading), so sshd still counts its session. No attempt, no strike, no
+     * `closeStuck` (a stuck shim is the daemon's fault, not the transport's) until it ended or its transport is gone; never
+     * an outcome of an attempt, so the retry policy never decides on it.
+     */
+    SHIM_HELD("shim-held"),
 }
 
 /** Facts from `WELCOME.host`; `tmuxPid` may be null (erratum E2) and nothing is derived from it. */
