@@ -150,11 +150,15 @@ func keptStart(f io.ReaderAt, size int64, n int, keepMax int64) (int64, error) {
 	return first, nil
 }
 
-// completeEnd is the offset just after the last newline of f in [start, size), or start when there is none.
-func completeEnd(f io.ReaderAt, start, size int64) (int64, error) {
+// completeEnd is the offset just after the last newline of f[:size] that lies within the last limit bytes, or 0 when
+// there is none: a rotation copies whole lines only, and never reads further back than it may keep (rotKeepMax). The
+// scan holds the round lock, so an unbounded one (a hole or one giant line, 64 GiB took 57.7 s) outlasts SetOff's
+// wait and the heartbeat, and the watchdog kills the daemon.
+func completeEnd(f io.ReaderAt, size, limit int64) (int64, error) {
+	lo := max(size-limit, 0)
 	buf := make([]byte, countBlock)
-	for pos := size; pos > start; {
-		k := min(int64(countBlock), pos-start)
+	for pos := size; pos > lo; {
+		k := min(int64(countBlock), pos-lo)
 		pos -= k
 		b := buf[:k]
 		if err := readFull(f, b, pos); err != nil {
@@ -164,7 +168,7 @@ func completeEnd(f io.ReaderAt, start, size int64) (int64, error) {
 			return pos + int64(i) + 1, nil
 		}
 	}
-	return start, nil
+	return 0, nil
 }
 
 // windowBuilder sees the kept tail as it is copied and keeps what lastLines(kept, n) gives: the last n complete
@@ -297,7 +301,7 @@ func (e *evProvider) rotate(fl *follower) {
 	// (the writer ends it in the old inode) and the next writer's line would be glued onto it. The whole line is read
 	// from the old descriptor (lastBatch, readOlds). Unlike Stage A's `tail -n`, a last line that never gets its
 	// newline is not kept (the follower never emitted it either).
-	if size, err = completeEnd(src, 0, size); err != nil {
+	if size, err = completeEnd(src, size, rotKeepMax); err != nil {
 		return
 	}
 	start, err := keptStart(src, size, MarkerKeepLines, rotKeepMax)
@@ -319,7 +323,15 @@ func (e *evProvider) rotate(fl *follower) {
 		_ = os.Remove(tmp)
 	}
 	wb := &windowBuilder{n: skipWindow}
-	_, werr := io.Copy(tf, io.TeeReader(io.NewSectionReader(src, start, size-start), wb))
+	if e.beforeCopy != nil {
+		e.beforeCopy(fl.src)
+	}
+	n, werr := io.Copy(tf, io.TeeReader(io.NewSectionReader(src, start, size-start), wb))
+	if werr == nil && (n != size-start || wb.done != n) {
+		// a foreign truncation of the source: a short copy, or one that does not end at the planned newline (the
+		// source regrew past its old size), is never a rotation
+		werr = io.ErrUnexpectedEOF
+	}
 	if werr == nil {
 		werr = tf.Chmod(0o600)
 	}

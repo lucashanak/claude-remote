@@ -27,6 +27,7 @@ type evProvider struct {
 	dropped       atomic.Int64     // ev_dropped: oversize lines (EvLineMax)
 	beforeRename  func(src string) // test seam: between the copy of the kept tail and the rename of a rotation
 	beforeCount   func(src string) // test seam: right before a rotation counts the lines of its source
+	beforeCopy    func(src string) // test seam: after the kept tail's bounds are set, right before the copy
 	atRename      func(src string) // test seam: after the last checks, right before the rename (offMu held)
 	inRename      func(src string) // test seam: inside rename, right before the rename call itself
 }

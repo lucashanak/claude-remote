@@ -188,8 +188,15 @@ that comes without a position the ring knows — a new `SUB`, a restarted daemon
 sources the hole does not show in the sequence numbers; a client that resumes with its position replays up to 4 096
 lines. Two identical consecutive lines can make the tail skip after a foreign rotation swallow a line (the
 reducer's content dedup is the backstop); a trailing partial line of an inode that is rotated away is not emitted
-from the old inode, and a kept tail that ends in a partial line is glued to the next appended line (Stage A's `tail`
-does the same); the watchdog heartbeat covers the accept loop, the stream loops and the rpc dispatcher, not the
+from the old inode, and a kept tail that ends in a partial line is glued to the next appended line when a foreign
+rotator (Stage A's `tail`) made it; crd's own rotation copies whole lines only (`completeEnd`: a writer's write seen
+half-way stays in the old inode, which is read to its end). Contract for writers of `events`/`notify`: one line is one
+`write()` on one open (O_APPEND); a line written in pieces, or finished on a descriptor opened before a rotation after
+`oldLinger`, is not delivered whole. The rest of a line that is completed only after `oldLinger` has passed since the
+rotation is lost. A source with no newline in its last `rotKeepMax` (16 MiB) keeps 0 lines in a rotation (a hole or
+one giant line: the scan is bounded so it never outlasts the round lock's wait), so a foreign reader that tails the
+file (Stage A's `tail`) loses its tail there; a rotation whose copy comes out shorter than planned, or not ending at the planned newline (a foreign
+truncation), renames nothing. The watchdog heartbeat covers the accept loop, the stream loops and the rpc dispatcher, not the
 writers (a writer blocked on a slow client ends at the 10 s write deadline); crdlint sees call names built from
 literals, not from named constants or at run time. A round of `ev` that takes longer than 1 s when `crd.off` appears
 (a rotation counting a very large source) is no longer waited for: its last reads can come after the `BYE E_OFF`

@@ -531,3 +531,187 @@ func TestRotationNeverCopiesAPartialLastLine(t *testing.T) {
 		t.Fatalf("emitted %q, want %q", mine, want)
 	}
 }
+
+func TestCompleteEnd(t *testing.T) {
+	blk := strings.Repeat("x", countBlock)
+	for _, tc := range []struct {
+		name  string
+		data  string
+		limit int64
+		want  int64
+	}{
+		{"empty", "", 10, 0},
+		{"no newline", "abc", 10, 0},
+		{"partial last line", "ab\ncd", 10, 3},
+		{"complete last line", "ab\ncd\n", 10, 6},
+		{"newline beyond the limit", "ab\nxy", 2, 0},
+		{"newline just before the window", "ab\nxyz", 3, 0},
+		{"newline exactly at the window start (size-limit)", "ab\nxyz", 4, 3},
+		{"newline at the first byte of the window", "abc\nxy", 3, 4},
+		{"newline at index 0 of a block", "\n" + blk[:countBlock-1] + "z", 1 << 30, 1},
+		{"newline at index 0 of the last block", blk + "\n" + blk[:countBlock-1], 1 << 30, countBlock + 1},
+	} {
+		got, err := completeEnd(strings.NewReader(tc.data), int64(len(tc.data)), tc.limit)
+		if err != nil || got != tc.want {
+			t.Errorf("%s: completeEnd(%d bytes, %d) = %d, %v; want %d", tc.name, len(tc.data), tc.limit, got, err, tc.want)
+		}
+	}
+}
+
+// A source that is a hole without a newline (a sparse file, one giant line) must not hold the round lock for the
+// time it takes to read it back to its last newline: the scan is bounded by rotKeepMax. 16 GiB of hole took 14 s
+// before the bound (64 GiB: 57.7 s, enough for the watchdog to kill the daemon); now only the last 16 MiB are read
+// and nothing is kept (RFA-1).
+func TestRotationOfAHoleIsBounded(t *testing.T) {
+	root := testenv.NewRoot(t)
+	env := evEnv(t, root)
+	p := env.Paths
+	writeLines(t, p.Events, 1, 1200, os.O_TRUNC)
+	s, _ := newEv(env)
+	e := s.(*evProvider)
+	fl := followerOf(e, "events")
+	fl.emit = func(string, []byte) {}
+	e.round(false)
+	if err := os.Truncate(p.Events, 16<<30); err != nil {
+		t.Skipf("no sparse file: %v", err)
+	}
+	_ = testenv.SafeRemoveAll(p.Rotated)
+	ino := fl.ino
+	t0 := time.Now()
+	e.rotate(fl)
+	if d := time.Since(t0); d > 2*time.Second {
+		t.Fatalf("the rotation of a 16 GiB hole took %v, want < 2 s", d)
+	}
+	if fl.ino == ino {
+		t.Fatal("no rotation")
+	}
+	if st, err := os.Stat(p.Events); err != nil || st.Size() != 0 {
+		t.Fatalf("kept tail: %v, %v; want empty", st, err)
+	}
+}
+
+// A source that a foreign process truncates between the bounds of the kept tail and its copy gives a short copy: that
+// is no rotation (nothing is renamed, the temp file is removed), never a tail cut at a wrong place (RFA-2).
+func TestRotationShortCopyIsNoRotation(t *testing.T) {
+	root := testenv.NewRoot(t)
+	env := evEnv(t, root)
+	p := env.Paths
+	writeLines(t, p.Events, 1, 1200, os.O_TRUNC)
+	s, _ := newEv(env)
+	e := s.(*evProvider)
+	fl := followerOf(e, "events")
+	fl.emit = func(string, []byte) {}
+	e.round(false)
+	_ = testenv.SafeRemoveAll(p.Rotated)
+	e.beforeCopy = func(string) {
+		if err := os.Truncate(p.Events, 100); err != nil {
+			t.Error(err)
+		}
+	}
+	ino := fl.ino
+	e.rotate(fl)
+	if fl.ino != ino {
+		t.Fatal("a short copy was renamed over the source")
+	}
+	if st, err := os.Stat(p.Events); err != nil || st.Size() != 100 {
+		t.Fatalf("source: %v, %v; want the truncated 100 bytes", st, err)
+	}
+	if ms, _ := filepath.Glob(p.Events + ".rot.crd.*"); len(ms) != 0 {
+		t.Fatalf("temp left: %v", ms)
+	}
+}
+
+// Round 2, V-1: the last newline lies between 1 MiB and rotKeepMax from the end (a long unfinished line after it).
+// The rotation must still find it, so that the kept tail is the last MarkerKeepLines whole lines; a search bounded
+// by less than rotKeepMax would see no newline and keep nothing.
+func TestRotationFindsNewlineFurtherBackThan1MiB(t *testing.T) {
+	root := testenv.NewRoot(t)
+	env := evEnv(t, root)
+	p := env.Paths
+	writeLines(t, p.Events, 1, 1200, os.O_TRUNC)
+	appendRaw(t, p.Events, strings.Repeat("x", 3<<20)) // an unfinished line of 3 MiB
+	s, _ := newEv(env)
+	e := s.(*evProvider)
+	fl := followerOf(e, "events")
+	fl.emit = func(string, []byte) {}
+	e.round(false)
+	_ = testenv.SafeRemoveAll(p.Rotated)
+	ino := fl.ino
+	e.rotate(fl)
+	if fl.ino == ino {
+		t.Fatal("no rotation")
+	}
+	var want strings.Builder
+	for i := 1200 - MarkerKeepLines + 1; i <= 1200; i++ {
+		fmt.Fprintf(&want, "L%d\n", i)
+	}
+	if got, _ := os.ReadFile(p.Events); string(got) != want.String() {
+		t.Fatalf("kept %d bytes, want the last %d lines (%d bytes)", len(got), MarkerKeepLines, want.Len())
+	}
+}
+
+// Round 2, AV-1: a source truncated and grown again past its old size during the copy gives a copy of the planned
+// length that does not end at the planned newline: no rotation (a later writer's line would be glued to the cut one).
+func TestRotationRegrownSourceIsNoRotation(t *testing.T) {
+	root := testenv.NewRoot(t)
+	env := evEnv(t, root)
+	p := env.Paths
+	writeLines(t, p.Events, 1, 1200, os.O_TRUNC)
+	s, _ := newEv(env)
+	e := s.(*evProvider)
+	fl := followerOf(e, "events")
+	fl.emit = func(string, []byte) {}
+	e.round(false)
+	_ = testenv.SafeRemoveAll(p.Rotated)
+	e.beforeCopy = func(string) {
+		if err := os.Truncate(p.Events, 0); err != nil {
+			t.Error(err)
+		}
+		var b strings.Builder
+		for b.Len() < 20000 {
+			b.WriteString("N\n")
+		}
+		b.WriteString("PARTIAL-no-newline")
+		appendRaw(t, p.Events, b.String())
+	}
+	ino := fl.ino
+	e.rotate(fl)
+	if fl.ino != ino {
+		t.Fatal("a copy that does not end at the planned newline was renamed over the source")
+	}
+	if ms, _ := filepath.Glob(p.Events + ".rot.crd.*"); len(ms) != 0 {
+		t.Fatalf("temp left: %v", ms)
+	}
+}
+
+// Round 2, V-2: a source cut by exactly one byte gives a copy one byte short: no rotation.
+func TestRotationOneByteShortCopyIsNoRotation(t *testing.T) {
+	root := testenv.NewRoot(t)
+	env := evEnv(t, root)
+	p := env.Paths
+	writeLines(t, p.Events, 1, 1200, os.O_TRUNC)
+	s, _ := newEv(env)
+	e := s.(*evProvider)
+	fl := followerOf(e, "events")
+	fl.emit = func(string, []byte) {}
+	e.round(false)
+	_ = testenv.SafeRemoveAll(p.Rotated)
+	e.beforeCopy = func(string) {
+		st, err := os.Stat(p.Events)
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		if err := os.Truncate(p.Events, st.Size()-1); err != nil {
+			t.Error(err)
+		}
+	}
+	ino := fl.ino
+	e.rotate(fl)
+	if fl.ino != ino {
+		t.Fatal("a copy one byte short was renamed over the source")
+	}
+	if ms, _ := filepath.Glob(p.Events + ".rot.crd.*"); len(ms) != 0 {
+		t.Fatalf("temp left: %v", ms)
+	}
+}
