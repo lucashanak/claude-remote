@@ -33,6 +33,11 @@ compose.desktop {
         // property from inside main() is too late.
         jvmArgs += listOf("-Dapple.awt.application.appearance=NSAppearanceNameDarkAqua")
 
+        // A heap cap (the JVM default is a quarter of RAM: 8 GB on a 32 GB Mac) and an idle G1 cycle every minute,
+        // which hands unused heap back to the system. The app used ~140 MB of a 320 MB heap with 72 tabs
+        // (2026-12-10), so 1.5 GB leaves ten times the room.
+        jvmArgs += listOf("-Xmx1536m", "-XX:G1PeriodicGCInterval=60000")
+
         // The runtime bundled into the package. Linux release builds set CR_PACKAGING_JDK to a JetBrains Runtime
         // (build-and-release.yml): its WLToolkit lets the window run natively on Wayland instead of through XWayland
         // (NativeWayland.kt). Unset = the Gradle JDK, as before (macOS, Windows, local builds).

@@ -7,11 +7,10 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
 
 /**
- * Whether the Android app is in the background (its activity paused), as a flow a timer can SUSPEND on instead of
- * waking every few seconds to read the `isBackground` lambda again. Fed together with
- * [SessionOrchestrator.setBackgroundMode] (the Android activity's onPause/onResume). Desktop never sets it, so it
- * stays false there and desktop timers behave as before. Until it is fed it reads false: a reader then falls back to
- * its old cadence, never spins.
+ * Whether the app is in the background, as a flow a timer can SUSPEND on instead of waking every few seconds to read
+ * the `isBackground` lambda again. Fed together with [SessionOrchestrator.setBackgroundMode]: the Android activity's
+ * onPause/onResume, and on the desktop a minimized window or a locked screen (`PowerSaving.desktopBackground`).
+ * Until it is fed it reads false: a reader then falls back to its old cadence, never spins.
  */
 object AppBackground {
     private val _background = MutableStateFlow(false)

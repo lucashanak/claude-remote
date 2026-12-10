@@ -28,6 +28,8 @@ import java.awt.Dimension
 import java.io.File
 import java.nio.charset.StandardCharsets
 import javax.swing.JPanel
+import kotlinx.coroutines.flow.drop
+import kotlinx.coroutines.flow.first
 
 /**
  * TtyConnector that bridges JediTerm to our SessionOrchestrator.
@@ -243,7 +245,13 @@ private class FontReinitTerminalPanel(
                 .apply { isAccessible = true }.get(this) as? javax.swing.Timer
         }.getOrNull() ?: return
         val delay = 1000 / fps.coerceAtLeast(1)
-        if (timer.delay != delay) { timer.delay = delay; timer.initialDelay = delay }
+        if (timer.delay != delay) {
+            val sooner = delay < timer.delay
+            timer.delay = delay
+            timer.initialDelay = delay
+            // a tick already scheduled at the old, slower period would hold the first frame back (up to 333 ms at 3 fps)
+            if (sooner && timer.isRunning) timer.restart()
+        }
     }
 
     /** Set while [setRepaintPaused] stopped the timer; a paint (the panel is on screen after all) resumes it. */
@@ -301,8 +309,10 @@ private const val STEADY_CARET_MS = 1_000_000_000
  * The terminal's frame cap: `-Dclauderemote.termFps=N` (a measurement) over the setting. jediterm coalesces every change
  * between two timer ticks into one paint, so this is the most frames a second the terminal draws while output streams.
  */
-private fun terminalMaxFps(): Int =
-    System.getProperty("clauderemote.termFps")?.toIntOrNull()?.coerceIn(1, 240) ?: com.clauderemote.ui.PowerSaving.terminalMaxFps
+private fun terminalMaxFps(): Int = termFpsOverride() ?: com.clauderemote.ui.PowerSaving.terminalMaxFps
+
+/** `-Dclauderemote.termFps=N`: a measurement's fixed cap, never lowered by the window's state. */
+private fun termFpsOverride(): Int? = System.getProperty("clauderemote.termFps")?.toIntOrNull()?.coerceIn(1, 240)
 
 @Volatile private var repaintTimerMissingLogged = false
 
@@ -681,7 +691,9 @@ private fun runApp() = application {
     MacMetal.pipeline()?.let { com.clauderemote.ui.DesktopRuntime.windowSystem = "Java2D $it" }
     sessionOrchestrator.restoreAndReconnect()
     FrameStats.startReporting {
-        "focused=$windowFocused minimized=${windowState.isMinimized} present=${DesktopPresence.userPresent}"
+        val rt = Runtime.getRuntime()
+        "focused=$windowFocused minimized=${windowState.isMinimized} present=${DesktopPresence.userPresent} " +
+            "heap=${(rt.totalMemory() - rt.freeMemory()) shr 20}/${rt.maxMemory() shr 20}MB"
     }
 
     // Leaving the app runs the pending tab closes now (Jarvis R7 = 7b) instead of losing them with the JVM; the
@@ -736,9 +748,41 @@ private fun runApp() = application {
         LaunchedEffect(windowState.isMinimized) {
             (termWidget?.terminalPanel as? FontReinitTerminalPanel)?.setRepaintPaused(windowState.isMinimized)
         }
-        // The terminal's frame cap follows Settings at once (jediterm reads it only when the panel is built).
-        LaunchedEffect(com.clauderemote.ui.PowerSaving.terminalMaxFps) {
-            (termWidget?.terminalPanel as? FontReinitTerminalPanel)?.setMaxFps(terminalMaxFps())
+        // The terminal's frame cap follows Settings at once (jediterm reads it only when the panel is built) and the
+        // window's state (PowerSaving.terminalFpsFor): the full cap only while the user works in the window. A minimized
+        // window or a locked screen is the background mode (keepalive, pollers), which the desktop never set before.
+        // A look a second, and at once when the focus or the minimized state changes; a new panel (Raw ↔ Chat) gets
+        // the current cap too.
+        LaunchedEffect(Unit) {
+            var lastFps = -1
+            var lastPanel: Any? = null
+            var lastBackground: Boolean? = null
+            try {
+                while (true) {
+                    val focused = windowFocused
+                    val present = DesktopPresence.userPresent
+                    val fps = termFpsOverride() ?: com.clauderemote.ui.PowerSaving.terminalFpsFor(terminalMaxFps(), focused, present)
+                    val panel = termWidget?.terminalPanel as? FontReinitTerminalPanel
+                    if (panel != null && (fps != lastFps || panel !== lastPanel)) {
+                        panel.setMaxFps(fps)
+                        lastFps = fps
+                        lastPanel = panel
+                    }
+                    val background = com.clauderemote.ui.PowerSaving.desktopBackground(windowState.isMinimized, DesktopPresence.screenLocked)
+                    if (background != lastBackground) {
+                        sessionOrchestrator.setBackgroundMode(background)
+                        if (lastBackground != null) FileLogger.log("Desktop", "background mode ${if (background) "on" else "off"}")
+                        lastBackground = background
+                    }
+                    kotlinx.coroutines.withTimeoutOrNull(1_000) {
+                        androidx.compose.runtime.snapshotFlow { windowFocused to windowState.isMinimized }
+                            .drop(1).first()
+                    }
+                }
+            } finally {
+                // a window content built again starts in the foreground: never leave the app stuck in the background
+                if (lastBackground == true) sessionOrchestrator.setBackgroundMode(false)
+            }
         }
         // Power saving switched on during the hidden half of a blink: show the now steady caret at once.
         LaunchedEffect(com.clauderemote.ui.PowerSaving.enabled) {
@@ -1223,7 +1267,8 @@ private object DesktopPresence {
     private const val MAX_FAILURES = 3
 
     @Volatile private var lastInputAt = System.currentTimeMillis()
-    @Volatile private var screenLocked = false
+    @Volatile var screenLocked = false
+        private set
     /** False when [install] could not attach the AWT listener — see class doc. */
     @Volatile private var idleTrackingOk = true
     private val installed = java.util.concurrent.atomic.AtomicBoolean(false)

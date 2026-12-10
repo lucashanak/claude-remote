@@ -19,6 +19,34 @@ object PowerSaving {
 
     /** [com.clauderemote.storage.AppSettings.terminalMaxFps] as snapshot state: the desktop terminal follows a change at once. */
     var terminalMaxFps: Int by mutableStateOf(com.clauderemote.storage.AppSettings.DEFAULT_TERMINAL_FPS)
+
+    /** Frame cap while the desktop window is watched but not worked in (unfocused, or no input for 5 min). */
+    const val WATCH_FPS = 10
+
+    /** Frame cap while the window is neither focused nor touched for 5 min. */
+    const val AWAY_FPS = 3
+
+    /**
+     * The desktop terminal's frame cap for the window's state. Drawing the terminal (JediTerm through Java2D/Metal)
+     * was ~40 % of the Mac app's CPU, ~34 ms per frame of a 246×75 terminal, and it drew at the full cap whether
+     * anyone looked or not (2026-12-10: 22–27 % of a core while a turn streamed). The setting while the user works in
+     * the window; at most [WATCH_FPS] while it is still plausibly watched (a turn on a second screen, a user reading
+     * without touching); at most [AWAY_FPS] when neither. A minimized window does not draw at all (paused elsewhere).
+     */
+    fun terminalFpsFor(setting: Int, focused: Boolean, present: Boolean): Int = when {
+        focused && present -> setting
+        focused || present -> minOf(setting, WATCH_FPS)
+        else -> minOf(setting, AWAY_FPS)
+    }.coerceAtLeast(1)
+
+    /**
+     * Whether the desktop app counts as in the background ([com.clauderemote.session.SessionOrchestrator.setBackgroundMode]:
+     * the 60 s keepalive, the slower pollers and reconnects the phone uses): only while nothing of it can be seen —
+     * minimized, or the screen locked. Never for "no input for 5 min": that counts input to this app only, so a
+     * window watched on a second screen while the user works elsewhere would get a 3-minute dead-link detection, a
+     * Chat view polled every 30 s and frozen status chips.
+     */
+    fun desktopBackground(minimized: Boolean, screenLocked: Boolean): Boolean = minimized || screenLocked
 }
 
 /**
