@@ -1,0 +1,45 @@
+package com.clauderemote.session.service.crp.tx
+
+import com.clauderemote.session.service.TranscriptSink
+import com.clauderemote.session.service.crp.conn.CrpCause
+import com.clauderemote.session.service.crp.conn.CrpStreamEnd
+import com.clauderemote.session.service.crp.conn.CrpStreamHandler
+
+/** What CT tells CS about a server's tx route; serial, on CT's worker, never the event loop (KCH-8: callbacks with attempt, no StateFlow<Boolean>). */
+internal interface CrpTxListener {
+    /** tx negotiated on [attempt]; deltas of this attempt come with `TxRoute(CRP, attempt)`. */
+    fun onTxUp(serverId: String, attempt: Long)
+    fun onTxDown(serverId: String, attempt: Long, cause: CrpCause, end: CrpStreamEnd)
+    /** [sessionId] left the CRP route ([cause] ∈ busy|invalid|broken|limit|oversize|refused): poll it; [forLife] = until restart. */
+    fun onWidFallback(serverId: String, sessionId: String, cause: String, forLife: Boolean)
+}
+
+/** A server's tx watches over CRP. Stable for the life of the layer. Thread-safe, non-blocking. wid = sessionId (V8 a). */
+internal interface CrpTxWatches {
+    val serverId: String
+
+    /** From now on deltas go to [sink], route events to [listener]. Second open without close = no-op. */
+    fun open(sink: TranscriptSink, listener: CrpTxListener)
+
+    /** UNSUB of every wid (if up), assembly dropped, nothing reaches sink/listener after it returned. Idempotent. */
+    fun close()
+
+    /**
+     * New watch or a UUID rotation (re-SUB of the same wid, KK-16). Same (sessionId, uuid) on a live wid = no-op (R8). [offset] is
+     * read right before each SUB (0 ⇒ -1, like `sendWatch`). An id or uuid the daemon would refuse never leaves (N1): fallback.
+     * The order of calls is the wave priority (R6): wids wait for a wave slot in the order of their first `watch()` since the last
+     * [unwatch]; a UUID rotation keeps the place. The caller passes the active tab first; no other priority input exists.
+     */
+    fun watch(sessionId: String, uuid: String, cwd: String, offset: () -> Long)
+
+    /** UNSUB; late pieces of that wid are dropped without ACK until the PONG barrier passed. */
+    fun unwatch(sessionId: String)
+
+    /**
+     * `daemonActive(wid)`: SUB sent ∧ its PONG barrier passed ∧ no ERR ∧ attempt up ∧ not stuck — false while a partial line of
+     * the wid is older than 5 s or the wid waits for its wave (KCH-9, KCH-10).
+     */
+    fun active(sessionId: String): Boolean
+}
+
+internal interface CrpTxSource : CrpTxWatches, CrpStreamHandler
