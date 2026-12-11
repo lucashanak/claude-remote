@@ -308,8 +308,22 @@ the app itself while the terminal drew. Three things keep that down:
   timer (`maxRefreshRate`, applied live through `FontReinitTerminalPanel.setMaxFps`). `-Dclauderemote.termFps=N`
   overrides it for a measurement. Terminal paints never start a Compose frame (FrameStats `compose=` stays 0 while
   output streams; the laptop log shows ~0.5 Compose frames/s during work).
+- **Partial repaint** (`shared/.../ui/terminal/PartialRepaintTerminalPanel.kt`, `CullingGraphics2D.kt`; all three
+  window systems): jediterm 3.64 repaints the whole panel on every tick that saw a change and draws each cell as its
+  own `drawChars` after its own `setClip`, so Claude's spinner (one row) cost a full screen: ~25 ms of CPU in the
+  Mac's Metal driver per frame (2026-12-11). The panel hashes the visible rows on each whole-panel repaint, hands
+  Swing only the band of changed rows (+ the row under it, the cursor's rows and one pixel row above: the unfocused
+  cursor's frame reaches into it on a 2x screen), and paints through a `Graphics2D` that drops every op that cannot
+  reach that band, text of spaces, and clip changes no op uses. A row counts as shown only when the row under it was
+  painted too. Anything the rows cannot show repaints all: the first frame, size/font/colour/focus/scroll, a
+  selection or find result on screen now or at the last paint, blinking text, the user's input in the last second,
+  more than half the rows, at least one full frame every 5 s while frames come, and one 1.5 s after the last partial
+  frame (output stopped). Tests: `PartialRepaintTerminalPanelTest` compares, after every random change (scale 1, 2
+  and 1.25), a screen that got only the planned bands with a full paint, pixel for pixel.
+  `-Dclauderemote.partialRepaint=false` turns it off.
 - **FrameStats** (`desktopApp/.../FrameStats.kt`): Compose frames and terminal paints per period in the app log
-  (`-Dclauderemote.frameStatsSec=N` for a short period), on both window systems.
+  (`-Dclauderemote.frameStatsSec=N` for a short period), on both window systems; `term=` adds the split
+  `(full=… partial=… rows/frame=… nothing=… reset=…)`.
 - **Native Wayland** (`desktopApp/.../NativeWayland.kt`): with `WAYLAND_DISPLAY`, a JetBrains Runtime and the setting
   on (`linux_native_wayland`, default on, applies after a restart), the app runs on JBR's WLToolkit — no XWayland.
   Compose's `Window {}` cannot run there (skiko's `SkiaLayer` needs an AWT native drawing surface, which WLToolkit

@@ -230,7 +230,10 @@ private class FontReinitTerminalPanel(
     settingsProvider: com.jediterm.terminal.ui.settings.SettingsProvider,
     textBuffer: com.jediterm.terminal.model.TerminalTextBuffer,
     styleState: com.jediterm.terminal.model.StyleState,
-) : com.jediterm.terminal.ui.TerminalPanel(settingsProvider, textBuffer, styleState) {
+) : com.clauderemote.ui.terminal.PartialRepaintTerminalPanel(settingsProvider, textBuffer, styleState) {
+    override fun onFramePainted(full: Boolean, rows: Int) = FrameStats.onTermFrame(full, rows)
+    override fun onFrameSkipped() = FrameStats.onTermFrameSkipped()
+
     fun applyFontChange() {
         reinitFontAndResize()
     }

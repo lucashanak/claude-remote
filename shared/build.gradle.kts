@@ -52,6 +52,10 @@ kotlin {
             dependencies {
                 implementation(compose.desktop.currentOs)
                 implementation("org.jetbrains.kotlinx:kotlinx-coroutines-swing:1.9.0")
+                // The desktop terminal's partial repaint (ui/terminal) extends jediterm's panel; the same version as
+                // :desktopApp, which builds the widget around it.
+                implementation("org.jetbrains.jediterm:jediterm-core:3.64")
+                implementation("org.jetbrains.jediterm:jediterm-ui:3.64")
             }
         }
         val commonTest by getting {

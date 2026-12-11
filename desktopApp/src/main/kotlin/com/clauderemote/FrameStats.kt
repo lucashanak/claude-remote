@@ -25,6 +25,22 @@ internal object FrameStats {
 
     fun onTermPaint() { termPaints.incrementAndGet() }
 
+    // The terminal's partial repaint (PartialRepaintTerminalPanel): full frames, partial ones, the rows they drew,
+    // paints it could not use (it starts again from a full frame), and repaints that found nothing changed.
+    private val termFull = AtomicLong()
+    private val termPartial = AtomicLong()
+    private val termRows = AtomicLong()
+    private val termReset = AtomicLong()
+    private val termSkipped = AtomicLong()
+
+    fun onTermFrame(full: Boolean, rows: Int) {
+        if (rows < 0) { termReset.incrementAndGet(); return }
+        (if (full) termFull else termPartial).incrementAndGet()
+        termRows.addAndGet(rows.toLong())
+    }
+
+    fun onTermFrameSkipped() { termSkipped.incrementAndGet() }
+
     /**
      * Wraps the window's skiko render delegate with a counting one. Idempotent; returns false while the layer or its
      * delegate is not there yet (the caller tries again later).
@@ -174,6 +190,12 @@ internal object FrameStats {
                 lastF = f; lastT = t
                 val secs = periodMs / 1000.0
                 val w = writes.getAndSet(0)
+                // Taken every period, also one whose line is left out below: a later line never carries old counts.
+                val full = termFull.getAndSet(0)
+                val partial = termPartial.getAndSet(0)
+                val rows = termRows.getAndSet(0)
+                val reset = termReset.getAndSet(0)
+                val skipped = termSkipped.getAndSet(0)
                 val top = writers.entries.sortedByDescending { it.value.get() }.take(8)
                     .map { "${it.value.get()}× ${it.key}" }
                 writers.clear()
@@ -181,9 +203,11 @@ internal object FrameStats {
                 // An idle window logs its zero line once and then every 10 minutes, not every period.
                 quietPeriods = if (df == 0L && dt == 0L) quietPeriods + 1 else 0
                 if (quietPeriods > 1 && (quietPeriods - 1) % QUIET_EVERY != 0) continue
+                val split = if (full + partial + skipped + reset == 0L) "" else
+                    " (full=$full partial=$partial rows/frame=%.1f nothing=$skipped reset=$reset)".format(rows.toDouble() / (full + partial).coerceAtLeast(1))
                 FileLogger.log(
                     "FrameStats",
-                    "frames/${periodMs / 1000}s: compose=$df (%.1f/s) term=$dt (%.1f/s) stateWrites=$w %s".format(df / secs, dt / secs, state()),
+                    "frames/${periodMs / 1000}s: compose=$df (%.1f/s) term=$dt (%.1f/s)%s stateWrites=$w %s".format(df / secs, dt / secs, split, state()),
                 )
                 if (df * 60_000 / periodMs >= WRITERS_MIN_FRAMES_PER_MIN && top.isNotEmpty()) {
                     FileLogger.log("FrameStats", "writers: ${top.joinToString(" | ")}")
