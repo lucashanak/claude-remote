@@ -172,9 +172,9 @@ if d["concurrency"].get("cancel-in-progress") is not True: errs.append("cancel-i
 j = d["jobs"]
 if j["release"].get("if") != "github.ref == 'refs/heads/main'": errs.append("release if")
 if "tests-passed" not in j["release"]["needs"]: errs.append("release does not need tests-passed")
-if j["tests-passed"].get("timeout-minutes") != 35: errs.append("tests-passed timeout-minutes")
+if j["tests-passed"].get("timeout-minutes") != 60: errs.append("tests-passed timeout-minutes")
 steps = " ".join(s.get("run", "") for s in j["tests-passed"]["steps"])
-if "scripts/ci/tests-gate.sh" not in steps or "1800" not in steps: errs.append("gate call / 1800")
+if "scripts/ci/tests-gate.sh" not in steps or "3300" not in steps: errs.append("gate call / 3300")
 env = {}
 for s in j["tests-passed"]["steps"]: env.update(s.get("env", {}))
 want = "${{ github.ref == 'refs/heads/main' && 'main' || '' }}"

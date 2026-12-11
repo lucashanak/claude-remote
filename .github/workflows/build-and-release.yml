@@ -672,13 +672,14 @@ jobs:
   #
   # So gate the RELEASE instead of the push. This waits for the Tests workflow
   # run for this exact SHA and fails if it did not succeed, which blocks the
-  # `release` job below. Tests for this SHA started alongside this workflow; the latest measured
-  # Tests run (18faa58) took 14:51, while the other build jobs finished in ~6 min, so this gate is
-  # the longest leg and holds the release back. The wait is a 30 min wall-clock deadline (scripts/ci/tests-gate.sh,
-  # covered by scripts/ci/test-tests-gate.sh), not a poll count.
+  # `release` job below. Tests for this SHA started alongside this workflow; the builds run meanwhile
+  # (~10 min), so this gate is the longest leg and holds the release back. Tests took ~37 min on 690e466
+  # (2026-12-11; integration tests ~22 of them), past the old 30 min deadline, so every release needed a
+  # manual re-run of this job. The wait is a 55 min wall-clock deadline (scripts/ci/tests-gate.sh, covered
+  # by scripts/ci/test-tests-gate.sh), not a poll count.
   tests-passed:
     runs-on: ubuntu-latest
-    timeout-minutes: 35
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
 
@@ -688,7 +689,7 @@ jobs:
           # On main the gate also requires the SHA to still be the head of main (a re-run of an old run
           # must not publish the newest version with old code).
           TESTS_GATE_HEAD_BRANCH: ${{ github.ref == 'refs/heads/main' && 'main' || '' }}
-        run: bash scripts/ci/tests-gate.sh "${{ github.sha }}" "${{ github.repository }}" 1800
+        run: bash scripts/ci/tests-gate.sh "${{ github.sha }}" "${{ github.repository }}" 3300
 
   release:
     # Only main publishes: a manual run from another ref still builds, but never creates a release.

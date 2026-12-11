@@ -251,11 +251,11 @@ The release-compile and integration steps run under `if: !cancelled()` so one
 push surfaces every failure at once, instead of making you fix the unit tests
 and push again to discover the integration lane is broken too.
 
-**The release gate.** `build-and-release.yml` job `tests-passed` runs `scripts/ci/tests-gate.sh SHA REPO 1800`: it polls the
+**The release gate.** `build-and-release.yml` job `tests-passed` runs `scripts/ci/tests-gate.sh SHA REPO 3300`: it polls the
 push-triggered Tests run of that exact commit and succeeds only on `success` (`cancelled`/`skipped`/`failure` fail, no run or
-no result within 30 min of wall-clock fails; every `gh` call is capped at 60 s and API errors are printed, then retried until the
+no result within 55 min of wall-clock fails (Tests took ~37 min on 2026-12-11; the old 30 min failed every release); every `gh` call is capped at 60 s and API errors are printed, then retried until the
 deadline). On `main` it also fails if the SHA is no longer the head of `main` (a re-run of an old run must not release old code).
-The job has `timeout-minutes: 35`. `release` needs it, and only runs on `main`. `scripts/ci/test-tests-gate.sh`
+The job has `timeout-minutes: 60`. `release` needs it, and only runs on `main`. `scripts/ci/test-tests-gate.sh`
 tests the script against a `gh` shim (`LIVE=1` adds one read-only API call against a real run); run it after touching the gate.
 Because Tests is now the longest leg, a release lands ~Tests-duration after the push, not ~7 min.
 
