@@ -32,7 +32,7 @@ internal interface CrpStreamLink {
     val feats: List<String>
     val maxFrame: Int
 
-    /** `SUB{st, …hdr}`; [hdr] without `st`. */
+    /** `SUB{st, …hdr}`; [hdr] without `st`. For tx it starts a fresh ACK maximum of `hdr.wid` (R8 "since the SUB"). */
     suspend fun sub(st: String, hdr: JsonObject): Boolean
 
     /** `UNSUB{st, …hdr}`; for tx it also forgets the ACK maximum of `hdr.wid` (R8). */
@@ -45,7 +45,7 @@ internal interface CrpStreamLink {
      */
     fun ack(ev: CrpEvPos?, tx: Map<String, Long>?): Boolean
 
-    /** PING barrier (KCH-10): true once a PONG answered a PING written after every frame queued before this call; false = attempt ended. */
+    /** PING barrier (KCH-10): true once a PONG answered a PING written after every frame queued before this call; false = attempt ended. It orders ERR (PONG's priority class at crd), never TX/EV/SNAP: crd writes PONG before stream frames it queued earlier. */
     suspend fun barrier(): Boolean
 
     /**
@@ -64,7 +64,7 @@ internal enum class CrpStreamEnd {
     STREAMS_OFF,
     /** The connection is Off until restart (strikes, superseded ×2, jsch-window): Stage A until restart. */
     CONN_OFF,
-    /** Stopped by the user's switch (flag-off): Stage A now; a later switch ON brings a new Up. Never a flap (R13). */
+    /** Stopped by a switch — the user's flag-off, or the daemon's park after Up (BYE E_OFF, absent, version; RKK-5): Stage A now; a later switch ON (or R14 retryNow) brings a new Up. Never a flap (R13). */
     STOPPED,
     /** The layer was released (orchestrator end): terminal, nothing starts — not even Stage A (R2). */
     RELEASED,

@@ -27,7 +27,7 @@ internal sealed interface EvPhase {
 
 /**
  * The consumer of the ev stream (BA's EventSink adapts it). Calls come serially on the source's own worker — one per server, never
- * the CRP event loop, never two at once. Per attempt: exactly one [onClock] before its first [onLine]; nothing after `close()` returned.
+ * the CRP event loop, never two at once. Per attempt: exactly one [onClock] before its first [onLine]; no call starts after `close()` returned (one already running may end after it).
  * A slow consumer delays only its own queue; the source ACKs a position only after [onLine] of it returned.
  */
 internal interface EvConsumer {
@@ -55,7 +55,7 @@ internal interface CrpEvents {
     /** Subscribe for [consumer]: on the next/current Up a SUB (with the R5 sentinel if this connection already had ev). Second open without close = no-op. */
     fun open(consumer: EvConsumer)
 
-    /** UNSUB (if up), position dropped (KK-12), [phase] = Closed; nothing reaches the consumer after it returned. Idempotent. */
+    /** UNSUB (if up), position dropped (KK-12), [phase] = Closed. Returns without waiting: no consumer call starts after it returned, one already running may end after it (V2). Idempotent. */
     fun close()
 }
 
