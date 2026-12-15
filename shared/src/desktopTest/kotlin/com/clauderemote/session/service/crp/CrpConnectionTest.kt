@@ -1675,4 +1675,44 @@ class CrpConnectionTest {
         assertEquals(CrpCause.EOF, down(h).cause)
         assertEquals(0, h.trouble[0])
     }
+
+    // ---- Kolo 2 K2-1 (R14, dodatek B2bc-4 §1.1): `retryNow` starts at most one attempt per park ----
+
+    /**
+     * (c) two `retryNow` during one park (two bootstraps in a row) start exactly one HELLO; when that attempt parks again the second
+     * wake is gone (mutant: the park without emptying `wake`). `wake` UNLIMITED alone is equivalent: the park empties any number.
+     */
+    @Test
+    fun twoRetryNowsDuringOneParkStartExactlyOneHello() = runTest {
+        val h = newConn()
+        h.conn.start()
+        val a = h.fake.next()
+        a.expect(CrpType.HELLO)
+        a.eof(127); runCurrent()
+        assertEquals(CrpState.Down(CrpCause.ABSENT, null), h.conn.state.value)
+        h.conn.retryNow(); h.conn.retryNow(); runCurrent()
+        val b = h.fake.next(1)
+        b.expect(CrpType.HELLO)
+        b.eof(127); runCurrent()
+        assertEquals(CrpState.Down(CrpCause.ABSENT, null), h.conn.state.value)
+        advanceTimeBy(3_600_000); runCurrent()
+        assertEquals(2, h.fake.all.size, "one park, one wake")
+    }
+
+    /**
+     * (c) a `retryNow` before the park (a bootstrap while the connection was Up) wakes nothing once the park starts: only a bootstrap
+     * AFTER the fallback counts (mutant: the park without emptying `wake` — a HELLO at once).
+     */
+    @Test
+    fun aRetryNowBeforeTheParkStartsNothingAfterIt() = runTest {
+        val h = newConn()
+        val a = up(h)
+        h.conn.retryNow(); runCurrent()
+        a.frame(CrpType.BYE, bye("E_OFF")); runCurrent()
+        assertEquals(CrpState.Down(CrpCause.OFF, null), h.conn.state.value)
+        advanceTimeBy(3_600_000); runCurrent()
+        assertEquals(1, h.fake.all.size, "the wake from before the park started nothing")
+        h.conn.retryNow(); runCurrent()
+        h.fake.next(1).expect(CrpType.HELLO)
+    }
 }

@@ -1390,4 +1390,114 @@ class CrpStreamHostTest {
         h.link.ack(null, mapOf("w2" to 5L)); runCurrent()
         assertEquals(5L, CrpJson.intValue(c.expect(CrpType.ACK)["tx"]!!.jsonObject["w2"]))
     }
+
+    // ---- Kolo 2 (dodatek B2bc-4 §1.1 K2-4, K2-5): D18 against BASE `da8df463` ----
+
+    /**
+     * (a1) K2-4 (RAKc-3, probe K7): an ACK value over 2^53 is refused at once — tx `o` as `ack-tx-o`, ev `seq` as `ack-ev` — and nothing
+     * of it is queued (crd parses integers within 53 bits: above is `E_PROTO`, a strike for the whole server); 2^53 itself goes
+     * (mutants: no upper bound of `o`; no upper bound of `seq`).
+     */
+    @Test fun anAckValueOverTwoToThe53IsRefusedAtOnceAndQueuesNothing() = runTest {
+        val (h, c) = linkUp()
+        val max = 1L shl 53
+        refused(h.link, c, "ack-tx-o") { h.link.ack(null, mapOf("w1" to 5L, "w2" to max + 1)) }
+        refused(h.link, c, "ack-ev") { h.link.ack(CrpEvPos("E", max + 1), null) }
+        refused(h.link, c, "ack-tx-o") { h.link.ack(null, mapOf("w3" to Long.MAX_VALUE)) }
+        assertTrue(h.link.ack(CrpEvPos("E", max), mapOf("w2" to max))); runCurrent()
+        val f = c.expect(CrpType.ACK)
+        assertEquals(max, CrpJson.intValue(f["tx"]!!.jsonObject["w2"]))
+        assertEquals(max, CrpJson.intValue(f["acks"]!!.jsonObject["ev"]!!.jsonObject["seq"]))
+        assertFalse("w1" in f["tx"]!!.jsonObject, "nothing of the refused call was queued")
+        c.nothingMoreSent()
+        assertIs<CrpState.Up>(h.conn.state.value)
+    }
+
+    /**
+     * (c) K2-4 "the same in `resumeOf`": an ev position whose `seq` is over 2^53 is dropped with the line of a bad shape and the HELLO
+     * goes out without `resume`; 2^53 itself is kept (`CrpJson.intValue` reads integers within 53 bits; mutant: `resumeOf` taking the
+     * raw number).
+     */
+    @Test fun anEvResumeWithASeqOverTwoToThe53IsDroppedAndTheHelloGoesOut() = runTest {
+        val max = 1L shl 53
+        val h = newConn(ev = evHandler { obj("ep" to "a1b2c3d4", "seq" to max + 1) })
+        h.conn.start(); runCurrent()
+        val hello = h.fake.next().expect(CrpType.HELLO)
+        assertFalse("resume" in hello.header)
+        assertEquals(1, logs.count { it == "CRP srv-1 resume dropped st=ev" }, "$logs")
+        val pos = obj("ep" to "a1b2c3d4", "seq" to max)
+        val h2 = newConn(ev = evHandler { pos })
+        h2.conn.start(); runCurrent()
+        assertEquals(buildJsonObject { put("ev", pos) }, h2.fake.next().expect(CrpType.HELLO)["resume"]!!.jsonObject)
+    }
+
+    /**
+     * (c) K2-5 RTKc-1 (probe `probeV12`): a refused merged ACK marks none of its values as sent — the same value of one of its wids,
+     * acknowledged alone afterwards, goes out (mutant V12: the refused snapshot marked as sent).
+     */
+    @Test fun aRefusedMergedAckMarksNothingAsSent() = runTest {
+        val errors = java.util.concurrent.CopyOnWriteArrayList<Throwable>()
+        val scope = catching(errors)
+        val c = handBuiltConn()
+        val writer = CrpWriter(c.pipe, StandardTestDispatcher(testScheduler), { testScheduler.currentTime })
+        val sl = CrpStreamLinkImpl(1, allFeats, 200, CrpLink(1, 1, allFeats, 200, writer, scope), scope) { _, _ -> }
+        val many = (1..10).associate { "wid-%02d-".format(it) + "x".repeat(20) to 7L }
+        sl.ack(null, many); runCurrent()
+        val w = many.keys.first()
+        sl.ack(null, mapOf(w to 7L)); runCurrent()
+        val acks = c.sent.filter { it.type == CrpType.ACK }
+        assertEquals(listOf<Long?>(7L), acks.map { CrpJson.intValue(it["tx"]?.jsonObject?.get(w)) }, "the refused value was never marked as sent")
+        assertEquals(emptyList(), errors.map { it.toString() })
+        sl.end()
+    }
+
+    /**
+     * (c) K2-5 RTKc-2 (probe `probeV05`): two `tx-resub` within the limiter's window are one line; the next one after 60 s is a line
+     * with `repeated=1` (mutant V05: the refusal line past the limiter).
+     */
+    @Test fun twoResubsInOneWindowAreOneLineAndTheNextWindowSaysRepeated() = runTest {
+        val (h, c) = linkUp()
+        assertTrue(h.link.sub("tx", txSub())); c.expect(CrpType.SUB)
+        refused(h.link, c, "tx-resub") { h.link.sub("tx", txSub(uu = uuid2)) }
+        refused(h.link, c, "tx-resub") { h.link.sub("tx", txSub(uu = uuid2)) }
+        assertEquals(listOf("CRP srv-1 stream sub refused rule=tx-resub"), logs.filter { "refused" in it }, "one line per window")
+        answerPings(c, 60_000)
+        refused(h.link, c, "tx-resub") { h.link.sub("tx", txSub(uu = uuid2)) }
+        assertEquals(
+            listOf("CRP srv-1 stream sub refused rule=tx-resub", "CRP srv-1 stream sub refused rule=tx-resub repeated=1"),
+            logs.filter { "refused" in it },
+        )
+    }
+
+    /**
+     * (c) K2-5 RTKc-3 (probe `probeV06`, closes RKKc-4): a dropped stream frame's limiter key is its class — a SNAP of an unknown `st`
+     * (`other`) does not hide the next dropped `ev` frame (no ev handler) (mutant V06: one class for ev/tx/other).
+     */
+    @Test fun anEvDropAfterAnOtherDropStillLogs() = runTest {
+        val h = newConn(handlers = listOf(txHandler()))
+        val c = up(h)
+        c.frame(CrpType.SNAP, buildJsonObject { put("st", "zz"); put("ep", "E"); put("seq", 1L); put("from", 1L); put("reason", "new") })
+        c.frame(CrpType.SNAP, buildJsonObject { put("st", "ev"); put("ep", "E"); put("seq", 1L); put("from", 1L); put("reason", "new") })
+        runCurrent()
+        assertEquals(
+            listOf("CRP srv-1 stream frame dropped type=SNAP st=zz", "CRP srv-1 stream frame dropped type=SNAP st=ev"),
+            logs.filter { "stream frame dropped" in it },
+        )
+    }
+
+    /**
+     * (c) K2-5 RTKc-4 (probe `probeV07`): an [OutOfMemoryError] of a handler is never swallowed either — every
+     * [VirtualMachineError], not only `StackOverflowError` (mutant V07: `guarded` rethrows only `StackOverflowError`).
+     */
+    @Test fun anOutOfMemoryErrorOfAHandlerIsNeverSwallowed() = runTest {
+        val errors = java.util.concurrent.CopyOnWriteArrayList<Throwable>()
+        val h = newConn(scope = catching(errors))
+        val c = up(h)
+        h.ev.throwOnFrame = true
+        h.ev.frameError = { OutOfMemoryError("handler") }
+        c.evLine("E", 1, "a\n"); c.evLine("E", 2, "b\n")
+        runCurrent()
+        assertTrue(errors.any { it is OutOfMemoryError }, "the error went on: $errors")
+        assertEquals(1, h.ev.frames.size, "the loop did not go on silently")
+    }
 }

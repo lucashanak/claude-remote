@@ -1,5 +1,6 @@
 package com.clauderemote.session.service
 
+import com.clauderemote.session.service.crp.layer.CrpLayer
 import com.clauderemote.util.FileLogger
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -273,6 +274,10 @@ internal object BootstrapScript {
  *  - **Hooks v2 install and removal happen only on request** ([installRequests] =
  *    [CommFlags.hookInstallRequests], [removeRequests]); every other run only reads
  *    their state. A request is consumed by the run that carries it.
+ *  - **[onEnsured]** (R14, dodatek B2bc-4 K2-1): called once per run that succeeded,
+ *    after `okAt` was written and outside the lock — never for a failure, an
+ *    incomplete output or a memoized `ensure`. What it throws is logged and dropped
+ *    (a [VirtualMachineError] goes on); production: [crpRetryOnEnsured].
  */
 internal class DefaultServerBootstrap(
     private val scope: CoroutineScope,
@@ -284,6 +289,7 @@ internal class DefaultServerBootstrap(
     removeRequests: Flow<String> = HookInstallControl.shared.removeRequests,
     private val control: HookInstallControl = HookInstallControl.shared,
     private val clock: () -> Long = { System.currentTimeMillis() },
+    private val onEnsured: (String) -> Unit = {},
 ) : ServerBootstrap {
 
     private class State {
@@ -440,6 +446,7 @@ internal class DefaultServerBootstrap(
                 st.failures = 0
                 st.nextAttemptAt = 0L
             }
+            ensured(serverId)
         } else {
             fail(serverId, "$name: incomplete (complete=${report.complete} hooks=${report.legacyHook} streamd=${report.streamd})")
         }
@@ -473,6 +480,16 @@ internal class DefaultServerBootstrap(
         throw e
     } catch (e: Exception) {
         "SESSIONOPS_FAILED (${e.message})"
+    }
+
+    /** [onEnsured] of a successful run: never stops the bootstrap (a word in the log, a [VirtualMachineError] goes on). */
+    private fun ensured(serverId: String) {
+        try {
+            onEnsured(serverId)
+        } catch (e: Throwable) {
+            if (e is java.lang.VirtualMachineError) throw e
+            FileLogger.log(TAG, "Server bootstrap ${serverName(serverId)}: onEnsured failed (${e::class.simpleName})")
+        }
     }
 
     private fun fail(serverId: String, why: String) {
@@ -518,3 +535,11 @@ internal class DefaultServerBootstrap(
         private const val TAG = "ServerBootstrap"
     }
 }
+
+/**
+ * R14 (dodatek B2bc-1 §1, B2bc-4 K2-1): a successful bootstrap of a server wakes its CRP connection if it is parked on
+ * `absent`/`version`/`off` — at most one new attempt per park, which [com.clauderemote.session.service.crp.conn.CrpConnection]
+ * holds itself (`wake` is conflated and emptied when the park starts; outside a park `retryNow` starts nothing). The park never
+ * runs `invalidate` + `ensure` itself. [crp] is read at every call (the orchestrator's layer may come later or go).
+ */
+internal fun crpRetryOnEnsured(crp: () -> CrpLayer?): (String) -> Unit = { id -> crp()?.retryNow(id) }

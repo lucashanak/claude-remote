@@ -11,6 +11,7 @@ import com.clauderemote.session.service.execReadWithWatchdog
 import com.clauderemote.session.service.CommFlags
 import com.clauderemote.session.service.CommLogFormat
 import com.clauderemote.session.service.DefaultServerBootstrap
+import com.clauderemote.session.service.crpRetryOnEnsured
 import com.clauderemote.session.service.ExecKind
 import com.clauderemote.session.service.ExecUnavailable
 import com.clauderemote.session.service.ExecUnavailableReason
@@ -5374,6 +5375,7 @@ class SessionOrchestrator(
                     reg.execOnTab(serverId, cmd, totalMs) ?: throw ExecUnavailable(ExecUnavailableReason.NOT_UP)
                 },
                 serverName = { serverStorage.getServer(it)?.name ?: it },
+                onEnsured = crpRetryOnEnsured { reg.crp },
             )
         }
         reg.reconciler = persistence.newExecReconciler(onRound = { serverId, snap, startedAt ->

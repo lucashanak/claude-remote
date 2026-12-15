@@ -10,11 +10,13 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
@@ -153,6 +155,11 @@ internal class CrpLink internal constructor(
  * start at the daemon; the app's CT never SUBs one wid twice on a connection (a new `gen` per SUB). A SUB after the wid's UNSUB
  * passes. W2 (RAKb-2): a refused ACK never throws on an asynchronous path — [flushAcks] drops that snapshot with one line,
  * [failAttempt] always ends the attempt, [barrier] answers true/false and never throws.
+ *
+ * Kolo 2 (dodatek B2bc-4 §0.4, RAKc-1, RKKc-2): what the link holds and what went on the wire are one pair — the check, the
+ * forgetting and the frame of a tx SUB/UNSUB happen under [flushLock] in one order, and once the pair started a caller's
+ * cancellation no longer splits it (it shows as a `CancellationException` after the frame); a caller cancelled while it still
+ * waits for [flushLock] changed nothing and sent nothing. A link whose attempt ended answers false before any rule (RAKc-5).
  */
 internal class CrpStreamLinkImpl(
     override val attempt: Long,
@@ -175,6 +182,9 @@ internal class CrpStreamLinkImpl(
 
         /** The longest ev `ep` the client sends in ACK or `HELLO.resume` (W2, Kc3); crd's own is `randHex(8)` = 16 characters. */
         internal const val MAX_EP = 256
+
+        /** RAKc-3: the largest integer of an ACK — crd parses every integer within 53 bits (`canon.go` `parseInt`), above is `E_PROTO`. */
+        internal const val MAX_INT = 1L shl 53
     }
 
     private val lock = Any()
@@ -258,43 +268,60 @@ internal class CrpStreamLinkImpl(
         }
     }
 
+    /**
+     * Held (RKKc-3) = a SUB accepted by this link on this attempt, not one confirmed by the daemon; after `ERR re:SUB` the wid stays
+     * held until its UNSUB.
+     */
     override suspend fun sub(st: String, hdr: JsonObject): Boolean = subOrUnsub(CrpType.SUB, st, hdr)
 
     override suspend fun unsub(st: String, hdr: JsonObject): Boolean = subOrUnsub(CrpType.UNSUB, st, hdr)
 
     /**
      * R8 "since the SUB" (RAK-1): a tx SUB or UNSUB forgets the wid's ACK state under the lock of [ack] and gives it a new
-     * generation (none after UNSUB), then waits for an ACK already being built ([flushLock]) before its own frame goes out.
-     * W1: a tx SUB of a held wid is refused (`tx-resub`) before anything of that changes.
+     * generation (none after UNSUB); an ACK already being built goes out first ([flushLock]). W1: a tx SUB of a held wid is
+     * refused (`tx-resub`) before anything of that changes. Kolo 2 (§0.4 b. 1): an ended link answers false first (RAKc-5); the
+     * wait for [flushLock] is the only cancellable step — after it the check, the state and the frame run as one pair under
+     * [flushLock] (RAKc-1: the order of the hold is the order on the wire, RKKc-2); the counter and the line come after the locks.
      */
     private suspend fun subOrUnsub(type: CrpType, st: String, hdr: JsonObject): Boolean {
+        if (link.isEnded) return false
         val h = build(type, st, hdr)
         if (st != CrpSt.TX) return write(type, h)
         val wid = CrpJson.stringValue(hdr["wid"])!!
-        val resub = synchronized(lock) {
-            if (type == CrpType.SUB && wid in gens) return@synchronized true
-            ackGiven.remove(wid); ackSent.remove(wid); dirty.remove(wid)
-            if (type == CrpType.SUB) gens[wid] = ++genSeq else gens.remove(wid)
-            false
+        var resub = false
+        flushLock.lock() // cancelled here: the lock is not taken, nothing changed, nothing sent
+        val sent = try {
+            withContext(NonCancellable) {
+                if (link.isEnded) return@withContext false
+                resub = synchronized(lock) {
+                    if (type == CrpType.SUB && wid in gens) return@synchronized true
+                    ackGiven.remove(wid); ackSent.remove(wid); dirty.remove(wid)
+                    if (type == CrpType.SUB) gens[wid] = ++genSeq else gens.remove(wid)
+                    false
+                }
+                !resub && write(type, h)
+            }
+        } finally {
+            flushLock.unlock()
         }
         if (resub) {
             refusedResubs.incrementAndGet()
             refusedLog("refused/tx-resub", "sub", "tx-resub")
             invalid("tx-resub")
         }
-        return flushLock.withLock { write(type, h) }
+        return sent
     }
 
     override fun ack(ev: CrpEvPos?, tx: Map<String, Long>?): Boolean {
         if (ev != null) {
             if (CrpSt.EV !in feats) invalid("ack-ev-not-negotiated")
-            if (ev.ep.isEmpty() || ev.ep.length > MAX_EP || ev.seq < 0) invalid("ack-ev")
+            if (ev.ep.isEmpty() || ev.ep.length > MAX_EP || ev.seq < 0 || ev.seq > MAX_INT) invalid("ack-ev")
         }
         if (!tx.isNullOrEmpty()) {
             if (CrpSt.TX !in feats) invalid("ack-tx-not-negotiated")
             for ((wid, o) in tx) {
                 if (!WID.matches(wid)) invalid("ack-tx-wid")
-                if (o < 0) invalid("ack-tx-o")
+                if (o < 0 || o > MAX_INT) invalid("ack-tx-o")
             }
         }
         if (link.isEnded) return false
@@ -316,6 +343,7 @@ internal class CrpStreamLinkImpl(
      * [CrpStreamInvalid] (W2): a frame the rules refuse drops this snapshot's values (not queued again) with one line.
      */
     internal suspend fun flushAcks() {
+        var refusedRule: String? = null
         flushLock.withLock {
             val ev: CrpEvPos?
             val tx: Map<String, Pair<Long?, Long>> // wid -> (its generation at the snapshot, the value)
@@ -325,7 +353,7 @@ internal class CrpStreamLinkImpl(
                 tx = dirty.associateWith { gens[it] to ackGiven.getValue(it) }
                 dirty.clear()
             }
-            if (ev == null && tx.isEmpty()) return
+            if (ev == null && tx.isEmpty()) return@withLock
             val header = buildJsonObject {
                 put("acks", buildJsonObject { if (ev != null) put(CrpSt.EV, buildJsonObject { put("ep", ev.ep); put("seq", ev.seq) }) })
                 if (tx.isNotEmpty()) put(CrpSt.TX, buildJsonObject { tx.forEach { (w, go) -> put(w, go.second) } })
@@ -333,14 +361,17 @@ internal class CrpStreamLinkImpl(
             val ok = try {
                 write(CrpType.ACK, header)
             } catch (e: CrpStreamInvalid) {
-                refusedAcks.incrementAndGet()
-                refusedLog("ack-refused", "ack", e.rule)
+                refusedRule = e.rule // RKKc-1: counted and logged after the lock, never a callback under it
                 false
             }
             // RAK-2: a SUB/UNSUB of the wid while this ACK was written started a new generation — its state stays forgotten
             if (ok) synchronized(lock) {
                 tx.forEach { (w, go) -> if (gens[w] == go.first) ackSent[w] = maxOf(ackSent[w] ?: go.second, go.second) }
             }
+        }
+        refusedRule?.let {
+            refusedAcks.incrementAndGet()
+            refusedLog("ack-refused", "ack", it)
         }
     }
 
