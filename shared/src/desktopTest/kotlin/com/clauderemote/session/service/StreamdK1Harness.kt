@@ -27,6 +27,7 @@ import java.util.concurrent.LinkedBlockingQueue
  */
 internal class StreamdK1Harness(
     private val unblockOnDisconnect: Boolean = true,
+    txGraceMs: Long = TxOwner.GRACE_MS,
 ) : AutoCloseable {
     val server = SshServer(id = "srv-1", name = "box", host = "127.0.0.1", port = 1, username = "u", password = "p")
     val tabs = TabManager()
@@ -71,7 +72,7 @@ internal class StreamdK1Harness(
             override fun invalidate(serverId: String) { invalidated += serverId }
             override suspend fun refreshFlags(serverId: String) {}
         }
-        svc = TranscriptService(scope, registry, tabs, { false }, { _, _ -> }, null, { _, _ -> null })
+        svc = TranscriptService(scope, registry, tabs, { false }, { _, _ -> }, null, { _, _ -> null }, txGraceMs)
     }
 
     /** A tab with a stream whose (uuid, offset) is seeded like a loaded backlog (offset 0 = "not loaded yet"). */
@@ -101,7 +102,15 @@ internal class StreamdK1Harness(
     fun daemonLive(): Boolean = daemon()?.let { field(it, "live") as Boolean } ?: false
     fun daemonStdinOpen(): Boolean = daemon()?.let { field(it, "stdin") != null } ?: false
     fun daemonRegistered(): Boolean = daemon() != null
+    fun daemonRun(): Long = daemon()?.let { field(it, "run") as Long } ?: -1L
     fun daemonJobActive(): Boolean = daemon()?.let { (field(it, "job") as? kotlinx.coroutines.Job)?.isActive } ?: false
+
+    /** The owner of the server's tx path (where `TranscriptService` keeps it). */
+    fun owner(): TxOwner {
+        val f = TranscriptService::class.java.getDeclaredField("txServers").also { it.isAccessible = true }
+        val tx = (f.get(svc) as Map<*, *>)[server.id] ?: error("no tx server yet")
+        return field(tx, "owner") as TxOwner
+    }
 
     /** The stream's `pollMutex` (held by a test = a safety poll stuck on a timeout-less read). */
     fun pollMutex(id: String): kotlinx.coroutines.sync.Mutex =

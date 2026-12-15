@@ -1,7 +1,9 @@
 package com.clauderemote.session.service
 
+import com.clauderemote.connection.ChannelOpen
 import com.clauderemote.connection.SshManager
 import com.clauderemote.session.TabManager
+import com.clauderemote.session.service.crp.tx.CrpTxWatches
 import com.clauderemote.session.transcript.TranscriptEntry
 import com.clauderemote.session.transcript.TranscriptStream
 import com.clauderemote.storage.SessionStorage
@@ -13,6 +15,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonPrimitive
@@ -42,6 +45,8 @@ internal class TranscriptService(
     // Needed by transcriptFlow's one-shot UUID kick-probe, moved here verbatim.
     private val sessionStorage: SessionStorage?,
     private val readRealSessionId: suspend (sshManager: SshManager, tmuxName: String) -> String?,
+    /** R1: how long a retrying tx route waits before streamd takes over again. A seam for tests. */
+    private val txGraceMs: Long = TxOwner.GRACE_MS,
 ) {
     // Per-session transcript streams (JSONL tail readers).
     private val transcriptStreams = mutableMapOf<String, TranscriptStream>()
@@ -197,7 +202,7 @@ internal class TranscriptService(
         val tab = tabManager.getTab(sessionId) ?: return
         val stream = synchronized(transcriptLock) {
             val s = transcriptStreams.getOrPut(sessionId) {
-                TranscriptStream(tab.server, tab.folder, scope, liveSession = { registry.ssh(sessionId)?.getSession() }, isBackground = { isBackground() }, isActiveTab = { tabManager.activeTabId.value == sessionId }, daemonActive = { serverStreamDaemons[tab.server.id]?.live == true }, viaExec = { registry.execActive(tab.server.id) }, tabChannels = registry.tabChannels(tab.server.id))
+                TranscriptStream(tab.server, tab.folder, scope, liveSession = { registry.ssh(sessionId)?.getSession() }, isBackground = { isBackground() }, isActiveTab = { tabManager.activeTabId.value == sessionId }, daemonActive = { daemonActiveFor(tab.server.id, sessionId) }, viaExec = { registry.execActive(tab.server.id) }, tabChannels = registry.tabChannels(tab.server.id))
             }
             startContextTokenCollector(sessionId, s)
             s
@@ -210,7 +215,7 @@ internal class TranscriptService(
             ?: return kotlinx.coroutines.flow.MutableStateFlow(emptyList())
         val stream = synchronized(transcriptLock) {
             val s = transcriptStreams.getOrPut(sessionId) {
-                TranscriptStream(tab.server, tab.folder, scope, liveSession = { registry.ssh(sessionId)?.getSession() }, isBackground = { isBackground() }, isActiveTab = { tabManager.activeTabId.value == sessionId }, daemonActive = { serverStreamDaemons[tab.server.id]?.live == true }, viaExec = { registry.execActive(tab.server.id) }, tabChannels = registry.tabChannels(tab.server.id))
+                TranscriptStream(tab.server, tab.folder, scope, liveSession = { registry.ssh(sessionId)?.getSession() }, isBackground = { isBackground() }, isActiveTab = { tabManager.activeTabId.value == sessionId }, daemonActive = { daemonActiveFor(tab.server.id, sessionId) }, viaExec = { registry.execActive(tab.server.id) }, tabChannels = registry.tabChannels(tab.server.id))
             }
             // Derive the ctx-window % from this stream's token usage. Inside the
             // lock so it binds to the exact stream instance and stays atomic with
@@ -288,7 +293,7 @@ internal class TranscriptService(
             ?: return kotlinx.coroutines.flow.MutableStateFlow(null)
         val stream = synchronized(transcriptLock) {
             transcriptStreams.getOrPut(sessionId) {
-                TranscriptStream(tab.server, tab.folder, scope, liveSession = { registry.ssh(sessionId)?.getSession() }, isBackground = { isBackground() }, isActiveTab = { tabManager.activeTabId.value == sessionId }, daemonActive = { serverStreamDaemons[tab.server.id]?.live == true }, viaExec = { registry.execActive(tab.server.id) }, tabChannels = registry.tabChannels(tab.server.id))
+                TranscriptStream(tab.server, tab.folder, scope, liveSession = { registry.ssh(sessionId)?.getSession() }, isBackground = { isBackground() }, isActiveTab = { tabManager.activeTabId.value == sessionId }, daemonActive = { daemonActiveFor(tab.server.id, sessionId) }, viaExec = { registry.execActive(tab.server.id) }, tabChannels = registry.tabChannels(tab.server.id))
             }
         }
         return stream.status
@@ -305,7 +310,7 @@ internal class TranscriptService(
             ?: return kotlinx.coroutines.flow.MutableStateFlow(false)
         val stream = synchronized(transcriptLock) {
             transcriptStreams.getOrPut(sessionId) {
-                TranscriptStream(tab.server, tab.folder, scope, liveSession = { registry.ssh(sessionId)?.getSession() }, isBackground = { isBackground() }, isActiveTab = { tabManager.activeTabId.value == sessionId }, daemonActive = { serverStreamDaemons[tab.server.id]?.live == true }, viaExec = { registry.execActive(tab.server.id) }, tabChannels = registry.tabChannels(tab.server.id))
+                TranscriptStream(tab.server, tab.folder, scope, liveSession = { registry.ssh(sessionId)?.getSession() }, isBackground = { isBackground() }, isActiveTab = { tabManager.activeTabId.value == sessionId }, daemonActive = { daemonActiveFor(tab.server.id, sessionId) }, viaExec = { registry.execActive(tab.server.id) }, tabChannels = registry.tabChannels(tab.server.id))
             }
         }
         return stream.historyTruncated
@@ -497,9 +502,84 @@ internal class TranscriptService(
          *  thread-safe, and the hello fan-out fires N watches at once —
          *  concurrent write() calls corrupt the SSH packet framing. */
         val writeMutex = Mutex()
-        var job: kotlinx.coroutines.Job? = null
+        /** Written under this object's monitor, read by a hand-over's detach (RACS-4/RKCS-6: never a stale value on ARM). */
+        @Volatile var job: kotlinx.coroutines.Job? = null
+        /** The reader's channel (S4/KCK-3): a hand-over closes it from outside, detached, through [ChannelOpen]. */
+        @Volatile var channel: com.jcraft.jsch.Channel? = null
+        /** The run id of the reader that owns [live]/[stdin]/[channel] now: a reader detached by a hand-over may unwind after its successor started. */
+        @Volatile var run = -1L
     }
     private val serverStreamDaemons = java.util.concurrent.ConcurrentHashMap<String, ServerStreamDaemon>()
+
+    // ---- B2c: who pushes a server's deltas (S1), the one door they go through (S3), the CRP route (S2) ----
+
+    /** One per server: the owner automaton + the CRP watches of the server (null while there is no host). */
+    private inner class TxServer(val serverId: String) {
+        @Volatile var watches: CrpTxWatches? = null
+        val owner: TxOwner = TxOwner(
+            scope = scope,
+            // run outside the owner's lock, in order (V2): taking `d` here never meets a thread that holds `d` and wants the owner
+            effects = object : TxOwnerEffects {
+                override fun stopStreamd() { serverStreamDaemons[serverId]?.let { detachStreamd(it) } }
+                override fun startStreamd() {
+                    val d = serverStreamDaemons[serverId] ?: return
+                    synchronized(d) {
+                        if (d.specs.isNotEmpty() && d.job?.isActive != true) d.job = scope.launch { runServerStreamDaemon(d) }
+                    }
+                }
+                override fun watchAllOverCrp(attempt: Long) {}
+                override fun unwatchAllOverCrp() {}
+            },
+            graceMs = txGraceMs,
+            log = { FileLogger.log(TAG, "tx $serverId $it") },
+        )
+    }
+    private val txServers = java.util.concurrent.ConcurrentHashMap<String, TxServer>()
+    private fun txServer(serverId: String): TxServer = txServers.getOrPut(serverId) { TxServer(serverId) }
+
+    /** S3: every delta of every path enters here (route token = owner + generation). */
+    internal val txSink: TxSinkImpl = TxSinkImpl(
+        scope = scope,
+        ownerOf = { txServer(it).owner },
+        streamOf = { streamOrNull(it) },
+        log = { FileLogger.log(TAG, it) },
+        serverOf = { tabManager.getTab(it)?.server?.id },
+    )
+
+    /** `daemonActive` of a session's stream: one question to the owner (S1); a server without an owner entry is streamd's. */
+    internal fun daemonActiveFor(serverId: String, sessionId: String): Boolean {
+        val live = serverStreamDaemons[serverId]?.live == true
+        val tx = txServers[serverId] ?: return live
+        return tx.owner.daemonActive(sessionId, live) { tx.watches?.active(it) == true }
+    }
+
+    /** The owner of [serverId]'s transcript path (tests, diagnostics). */
+    internal fun txOwnerState(serverId: String): TxOwnerState = txServer(serverId).owner.state
+
+    /**
+     * Detach streamd without ever waiting for it (KCK-3, KCH-7): cancel the reader job, close its channel from IO through
+     * [ChannelOpen] (a blocked `readLine` returns once the channel is closed), join the job for at most 5 s and go on.
+     */
+    private fun detachStreamd(d: ServerStreamDaemon) {
+        val (job, ch) = synchronized(d) {
+            val j = d.job
+            val c = d.channel
+            // The detached run's flags go with it (RACS-4): its finally may not run for minutes behind a stuck readLine, and a
+            // successor must not report `live` before its own hello. `run = -1` keeps that late finally off a successor's flags.
+            d.live = false
+            d.stdin = null
+            d.channel = null
+            d.run = -1
+            j to c
+        }
+        job?.cancel()
+        scope.launch(Dispatchers.IO) {
+            if (ch != null) try { ChannelOpen.disconnect(ch) } catch (_: Exception) {}
+            if (job != null && withTimeoutOrNull(5_000) { job.join() } == null) {
+                FileLogger.log(TAG, "streamd reader of server ${d.serverId} still blocked 5 s after its detach (channel closed)")
+            }
+        }
+    }
 
     /** Register [sessionId]'s transcript with its server's stream daemon
      *  (starting the daemon if needed) — same TOCTOU discipline as the
@@ -508,10 +588,15 @@ internal class TranscriptService(
         val tab = tabManager.getTab(sessionId) ?: return
         while (true) {
             val d = serverStreamDaemons.getOrPut(tab.server.id) { ServerStreamDaemon(tab.server.id) }
+            val tx = txServer(tab.server.id)
+            // The owner is asked BEFORE the daemon's monitor (V2, RKCS-1): its lock is never taken under `d`. A stale answer is
+            // harmless: a reader launched against CRP gets no run (`beginStreamdRun` = null), and the CRP watch below reads again.
+            val mayRun = tx.owner.mayRunStreamd()
             val registered = synchronized(d) {
                 if (serverStreamDaemons[tab.server.id] !== d) return@synchronized false
                 d.specs[sessionId] = tab.folder
-                if (d.job?.isActive != true) {
+                // streamd starts only while it owns the path (S1): under CRP a registration is a CRP watch
+                if (d.job?.isActive != true && mayRun) {
                     d.job = scope.launch { runServerStreamDaemon(d) }
                 }
                 if (d.live) sendWatch(d, sessionId)
@@ -559,7 +644,11 @@ internal class TranscriptService(
 
     private suspend fun runServerStreamDaemon(d: ServerStreamDaemon) = kotlinx.coroutines.coroutineScope {
         var attempt = 0
+        val owner = txServer(d.serverId).owner
         while (isActive && d.specs.isNotEmpty()) {
+            // the run id is the route generation of this reader's deltas (R9); null = streamd may not run (CRP owns, released)
+            val run = owner.beginStreamdRun() ?: break
+            d.run = run
             var watchdog: kotlinx.coroutines.Job? = null
             try {
                 // Routing off: no live tab session yet (mid-reconnect) is a quiet wait, as it always was.
@@ -574,8 +663,11 @@ internal class TranscriptService(
                 ch.setCommand("python3 \"${'$'}HOME/.claude-remote/streamd.py\" 2>/dev/null")
                 val stdin = ch.outputStream
                 val reader = ch.inputStream.bufferedReader()
-                ch.connect(5000)
-                d.stdin = stdin
+                d.channel = ch
+                // S4: through ChannelOpen (a late-confirmed open is closed, its slot comes back once settled), on IO
+                kotlinx.coroutines.withContext(Dispatchers.IO) { ChannelOpen.connect(ch, 5000) }
+                // RKCSb-3: a hand-over may have detached this run meanwhile (`run` moved on): the flags are no longer its own
+                synchronized(d) { if (d.run == run) d.stdin = stdin }
                 d.lastEventAt = System.currentTimeMillis()
                 // Heartbeats come every 20 s; 60 s of silence = dead channel
                 // even while isConnected still lies — force-close so readLine
@@ -594,7 +686,7 @@ internal class TranscriptService(
                             // deltas were still being pushed and sat on the
                             // 60 s backstop poll instead of its normal cadence.
                             d.live = false
-                            try { chRef.disconnect() } catch (_: Exception) {}
+                            try { ChannelOpen.disconnect(chRef) } catch (_: Exception) {}
                             break
                         }
                     }
@@ -617,10 +709,13 @@ internal class TranscriptService(
                     when (obj["t"]?.jsonPrimitive?.contentOrNull) {
                         "hello" -> {
                             sawHello = true
-                            d.live = true
                             attempt = 0
-                            FileLogger.log(TAG, "streamd live for server ${d.serverId} (${d.specs.size} watches)")
-                            d.specs.keys.forEach { sendWatch(d, it) }
+                            // RKCSb-3: only the run that still owns the daemon's flags turns it live (a detached one may hear a late hello)
+                            val mine = synchronized(d) { (d.run == run).also { if (it) d.live = true } }
+                            if (mine) {
+                                FileLogger.log(TAG, "streamd live for server ${d.serverId} (${d.specs.size} watches)")
+                                d.specs.keys.forEach { sendWatch(d, it) }
+                            }
                         }
                         "hb" -> { com.clauderemote.util.DataMeter.addPoll(11) }
                         "d" -> {
@@ -635,28 +730,18 @@ internal class TranscriptService(
                             val from = obj["f"]?.jsonPrimitive?.longOrNull
                             val b64 = obj["b"]?.jsonPrimitive?.contentOrNull ?: continue
                             val gz = obj["z"]?.jsonPrimitive?.longOrNull == 1L
-                            // Meter the on-wire payload (base64, gzipped when z=1).
-                            com.clauderemote.util.DataMeter.addTranscript(b64.length)
-                            val stream = synchronized(transcriptLock) { transcriptStreams[sid] } ?: continue
-                            val text = try {
+                            val bytes = try {
                                 val raw = java.util.Base64.getDecoder().decode(b64)
-                                val bytes = if (gz)
-                                    java.util.zip.GZIPInputStream(raw.inputStream()).readBytes()
-                                else raw
-                                String(bytes, Charsets.UTF_8)
-                            } catch (_: Exception) { continue }
-                            // Sequential dispatch on this reader keeps per-
-                            // session line order; dedup absorbs any overlap
-                            // with the safety poll. BOUNDED: pushLines waits on
-                            // the stream's pollMutex, which a slow safety poll
-                            // can hold across a timeout-less SSH read — an
-                            // unbounded wait would head-of-line-block deltas
-                            // for EVERY session on this server and starve the
-                            // heartbeat into a false watchdog kill. A dropped
-                            // push is backfilled by that same safety poll.
-                            kotlinx.coroutines.withTimeoutOrNull(5_000) {
-                                stream.pushLines(uuid, text.lineSequence().filter { it.isNotBlank() }.toList(), off, from)
-                            } ?: FileLogger.log(TAG, "streamd push timed out for $sid (safety poll will backfill)")
+                                if (gz) java.util.zip.GZIPInputStream(raw.inputStream()).readBytes() else raw
+                            } catch (_: Exception) {
+                                // the on-wire payload counts even when it cannot be decoded (the sink meters the rest)
+                                com.clauderemote.util.DataMeter.addTranscript(b64.length)
+                                continue
+                            }
+                            // S3: one door. Non-blocking — the bounded 5 s hand-over to the stream (and the dedup against the
+                            // safety poll) happens on the sink's own worker; a dropped push is backfilled by that poll. No `f` =
+                            // F_UNKNOWN, kept as a defensive marker: a 0 would act the same today (RTCS-12, R35).
+                            txSink.onDelta(d.serverId, TxRoute(TxVia.STREAMD, run), sid, uuid, from ?: TxSinkImpl.F_UNKNOWN, off, bytes, false, b64.length)
                         }
                         else -> {}
                     }
@@ -674,10 +759,19 @@ internal class TranscriptService(
                 FileLogger.error(TAG, "streamd failed for server ${d.serverId}: ${e.message}", e)
             } finally {
                 watchdog?.cancel()
-                d.live = false
-                d.stdin = null
+                // only this reader's own state (a successor's is left alone), never the owner's (CRP) state
+                synchronized(d) {
+                    if (d.run == run) {
+                        d.live = false
+                        d.stdin = null
+                        d.channel = null
+                    }
+                }
+                // No end-of-run mark for the sink (RKCS-5/RTCS-8): deltas this run queued before its end are delivered, as
+                // Stage A did; only a hand-over (the owner's floor) drops a run's deltas.
             }
-            if (!isActive || d.specs.isEmpty()) break
+            // `!mayRunStreamd()` is defensive (RTCS-12/R38): a hand-over cancels this job, and the next turn would get no run anyway
+            if (!isActive || d.specs.isEmpty() || !owner.mayRunStreamd()) break
             attempt++
             kotlinx.coroutines.delay((5_000L * attempt).coerceAtMost(60_000L))
         }
