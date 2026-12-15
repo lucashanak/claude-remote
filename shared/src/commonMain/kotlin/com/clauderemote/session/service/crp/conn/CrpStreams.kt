@@ -25,14 +25,16 @@ internal class CrpStreamInvalid(val rule: String) : IllegalArgumentException("cr
  * [feats] (= HELLO ∩ WELCOME) and the daemon's rules (KCH-6: `st` negotiated; tx `wid` `^[A-Za-z0-9._-]{1,128}$`, `uuid` lower-case
  * 8-4-4-4-12 hex, `off` integer ≥ -1, `enc` ∈ {none, gzip} and gzip only when negotiated; ev `ep`+`seq` both or neither; ACK always
  * with the `acks` object, `tx` only when tx is negotiated, every value an integer) and throws [CrpStreamInvalid] instead of sending.
- * A link whose attempt ended sends nothing and returns false. None of these blocks the connection's event loop.
+ * A link whose attempt ended sends nothing and returns false. None of these blocks the connection's event loop. A builder throws only
+ * [CrpStreamInvalid] (nothing sent) or returns false (attempt ended); a caller's own cancellation completes or never starts the state
+ * and the frame together.
  */
 internal interface CrpStreamLink {
     val attempt: Long
     val feats: List<String>
     val maxFrame: Int
 
-    /** `SUB{st, …hdr}`; [hdr] without `st`. For tx it starts a fresh ACK maximum of `hdr.wid` (R8 "since the SUB"). */
+    /** `SUB{st, …hdr}`; [hdr] without `st`. For tx it starts a fresh ACK maximum of `hdr.wid` (R8 "since the SUB"); held = a SUB the link accepted on this attempt, not one the daemon confirmed. */
     suspend fun sub(st: String, hdr: JsonObject): Boolean
 
     /** `UNSUB{st, …hdr}`; for tx it also forgets the ACK maximum of `hdr.wid` (R8). */
@@ -41,7 +43,8 @@ internal interface CrpStreamLink {
     /**
      * Queue acknowledgements; non-blocking. [ev] = the ev position processed so far; [tx] = wid → `o`. Per (attempt, wid) the value
      * sent is the maximum of every value given since the SUB and never below one already sent (R8, KCH-3). Everything queued is
-     * merged into one `ACK{acks:{ev:{ep,seq}}, tx:{wid:o}}` per writer turn (KCK-14); `acks` is always present.
+     * merged into one `ACK{acks:{ev:{ep,seq}}, tx:{wid:o}}` per writer turn (KCK-14); `acks` is always present. tx: only the `o` of pieces
+     * of the wid's current SUB; CT acknowledges the `o` of every TX piece it accepted, also mid-line, never only whole-line positions.
      */
     fun ack(ev: CrpEvPos?, tx: Map<String, Long>?): Boolean
 

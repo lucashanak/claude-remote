@@ -25,7 +25,7 @@ internal interface CrpTxWatches {
     /** From now on deltas go to [sink], route events to [listener]. Second open without close = no-op. */
     fun open(sink: TranscriptSink, listener: CrpTxListener)
 
-    /** UNSUB of every wid (if up), assembly dropped. Returns without waiting: no sink/listener call starts after it returned, one already running may end after it (V2). Idempotent. */
+    /** UNSUB of every wid (if up), assembly dropped. Returns without waiting: no sink/listener call starts after it returned, one already running may end after it (V2). A call whose open check passed before `close()` returned may still start and end after it; the receiver drops it by route/attempt/generation. Idempotent. */
     fun close()
 
     /**

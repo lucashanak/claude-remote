@@ -55,7 +55,7 @@ internal interface CrpEvents {
     /** Subscribe for [consumer]: on the next/current Up a SUB (with the R5 sentinel if this connection already had ev). Second open without close = no-op. */
     fun open(consumer: EvConsumer)
 
-    /** UNSUB (if up), position dropped (KK-12), [phase] = Closed. Returns without waiting: no consumer call starts after it returned, one already running may end after it (V2). Idempotent. */
+    /** UNSUB (if up), position dropped (KK-12), [phase] = Closed. Returns without waiting: no consumer call starts after it returned, one already running may end after it (V2). A call whose open check passed before `close()` returned may still start and end after it; the receiver drops it by route/attempt/generation. Idempotent. */
     fun close()
 }
 
