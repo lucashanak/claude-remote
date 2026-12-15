@@ -5,6 +5,7 @@ import com.jcraft.jsch.StreamdScriptedExecChannel
 import java.io.File
 import kotlin.test.AfterTest
 import kotlin.test.Test
+import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
@@ -25,6 +26,20 @@ class StreamdChannelOpenSitesTest {
         ch.feed("""{"t":"hello","v":1}""")
         assertTrue(x.waitFor(3_000) { x.daemonLive() }, "and once confirmed the reader goes on")
         ch.endInput()
+    }
+
+    @Test fun aStopWhileTheOpenIsUnconfirmedLeavesTheCloseToChannelOpenNotABareDisconnect() {
+        val host = TxFakeHost()
+        val x = StreamdK1Harness(true, { host }, 5_000).also { h = it }
+        val ch = x.prepare(StreamdScriptedExecChannel(confirmDelayMs = 1_800))
+        x.addSession("s1", "u-s1", 100); x.svc.registerStreamWatch("s1")
+        assertTrue(x.waitFor(3_000) { ChannelOpen.isPending(ch) })
+        assertTrue(x.waitFor(3_000) { host.watches.opens.get() == 1 && host.ensured.isNotEmpty() }, "bridged, lever on")
+        host.watches.listener!!.onTxUp("srv-1", 1)             // the hand-over detaches streamd while its open is pending
+        Thread.sleep(600)
+        assertTrue(ChannelOpen.isPending(ch))
+        assertEquals(0, ch.disconnectCalls, "ChannelOpen.disconnect leaves a pending open to the open itself (a bare disconnect would race it)")
+        assertTrue(x.waitFor(6_000) { ch.disconnectCalls >= 1 }, "and the channel is closed once the open resolved")
     }
 
     @Test fun theStreamdRegionOfTheSourceHasNoBareConnectOrDisconnectOfItsChannel() {

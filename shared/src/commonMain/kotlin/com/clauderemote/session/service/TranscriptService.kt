@@ -3,6 +3,12 @@ package com.clauderemote.session.service
 import com.clauderemote.connection.ChannelOpen
 import com.clauderemote.connection.SshManager
 import com.clauderemote.session.TabManager
+import com.clauderemote.session.service.crp.conn.CrpCause
+import com.clauderemote.session.service.crp.conn.CrpSt
+import com.clauderemote.session.service.crp.conn.CrpStreamEnd
+import com.clauderemote.session.service.crp.layer.CrpStreamHost
+import com.clauderemote.session.service.crp.layer.crpStreams
+import com.clauderemote.session.service.crp.tx.CrpTxListener
 import com.clauderemote.session.service.crp.tx.CrpTxWatches
 import com.clauderemote.session.transcript.TranscriptEntry
 import com.clauderemote.session.transcript.TranscriptStream
@@ -10,6 +16,7 @@ import com.clauderemote.storage.SessionStorage
 import com.clauderemote.util.FileLogger
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.update
@@ -45,6 +52,8 @@ internal class TranscriptService(
     // Needed by transcriptFlow's one-shot UUID kick-probe, moved here verbatim.
     private val sessionStorage: SessionStorage?,
     private val readRealSessionId: suspend (sshManager: SshManager, tmuxName: String) -> String?,
+    /** The CRP stream host (B2c S2); null = none: streamd owns every server's transcripts, as before. A seam for tests. */
+    private val streams: () -> CrpStreamHost? = { registry.crpStreams() },
     /** R1: how long a retrying tx route waits before streamd takes over again. A seam for tests. */
     private val txGraceMs: Long = TxOwner.GRACE_MS,
 ) {
@@ -516,6 +525,7 @@ internal class TranscriptService(
     /** One per server: the owner automaton + the CRP watches of the server (null while there is no host). */
     private inner class TxServer(val serverId: String) {
         @Volatile var watches: CrpTxWatches? = null
+        val bridged = java.util.concurrent.atomic.AtomicBoolean(false)
         val owner: TxOwner = TxOwner(
             scope = scope,
             // run outside the owner's lock, in order (V2): taking `d` here never meets a thread that holds `d` and wants the owner
@@ -527,11 +537,21 @@ internal class TranscriptService(
                         if (d.specs.isNotEmpty() && d.job?.isActive != true) d.job = scope.launch { runServerStreamDaemon(d) }
                     }
                 }
-                override fun watchAllOverCrp(attempt: Long) {}
-                override fun unwatchAllOverCrp() {}
+                override fun watchAllOverCrp(attempt: Long) {
+                    val d = serverStreamDaemons[serverId] ?: return
+                    // R6: the wave order is the order of the calls — the active tab first, then the others
+                    val active = tabManager.activeTabId.value
+                    val ids = d.specs.keys.toList().sortedBy { if (it == active) 0 else 1 }
+                    ids.forEach { watchOverCrp(serverId, it) }
+                }
+                override fun unwatchAllOverCrp() {
+                    val txw = watches ?: return
+                    serverStreamDaemons[serverId]?.specs?.keys?.toList()?.forEach { txw.unwatch(it) }
+                }
             },
             graceMs = txGraceMs,
             log = { FileLogger.log(TAG, "tx $serverId $it") },
+            released = { streams()?.released == true },
         )
     }
     private val txServers = java.util.concurrent.ConcurrentHashMap<String, TxServer>()
@@ -581,6 +601,48 @@ internal class TranscriptService(
         }
     }
 
+    private fun watchOverCrp(serverId: String, sessionId: String) {
+        val tx = txServer(serverId)
+        val txw = tx.watches ?: return
+        if (tx.owner.pollOnly(sessionId)) return
+        val cwd = serverStreamDaemons[serverId]?.specs?.get(sessionId) ?: return
+        val stream = synchronized(transcriptLock) { transcriptStreams[sessionId] } ?: return
+        val uuid = stream.currentUuid() ?: return
+        // read right before each SUB; 0 = the stream has not loaded this uuid's backlog: from EOF, like sendWatch
+        txw.watch(sessionId, uuid, cwd) { stream.offsetFor(uuid).let { if (it == 0L) -1L else it } }
+        // RKCSb-1/RACSb-1/RACSb-2: a lever-off or hand-over (its `unwatchAllOverCrp`) or an unregister (its `unwatch`) may have
+        // landed between the checks above and this watch, so its unwatch came first: CT must not keep the wid (V5). Idempotent.
+        if (serverStreamDaemons[serverId]?.specs?.containsKey(sessionId) != true || !tx.owner.crpOwns()) txw.unwatch(sessionId)
+    }
+
+    /** Hook the server's CRP tx watches to this service (once per server): sink, listener, lever, connection start (N8). */
+    private fun bridgeCrp(serverId: String) {
+        val host = streams() ?: return
+        val tx = txServer(serverId)
+        if (!tx.bridged.compareAndSet(false, true)) return
+        val txw = host.txWatches(serverId)
+        if (txw == null) { tx.bridged.set(false); return }
+        tx.watches = txw
+        txw.open(txSink, object : CrpTxListener {
+            override fun onTxUp(serverId: String, attempt: Long) = txServer(serverId).owner.onTxUp(attempt)
+            override fun onTxDown(serverId: String, attempt: Long, cause: CrpCause, end: CrpStreamEnd) =
+                txServer(serverId).owner.onTxDown(attempt, end)
+            override fun onWidFallback(serverId: String, sessionId: String, cause: String, forLife: Boolean) {
+                txServer(serverId).owner.onWidFallback(sessionId, forLife)
+                FileLogger.log(TAG, "tx $serverId fallback to poll cause=$cause forLife=$forLife")
+            }
+        })
+        // The lever goes to the owner at once, attached or not (V5). N8: the connection starts without a tagged call, through the
+        // gates of `route` (false = a gate refused, Stage A), only while the lever is on AND CRP is attached (KBK-7) — one combined
+        // flow, never a wait inside the collector, so a lever-off that comes while CRP attaches is not followed by `ensure` (RKCS-8).
+        scope.launch {
+            combine(host.streamEnabled(serverId, CrpSt.TX), host.attachedFlow) { on, attached -> on to attached }.collect { (on, attached) ->
+                tx.owner.onLever(on)
+                if (on && attached) host.ensure(serverId)
+            }
+        }
+    }
+
     /** Register [sessionId]'s transcript with its server's stream daemon
      *  (starting the daemon if needed) — same TOCTOU discipline as the
      *  notify watcher. Re-invoked on attach and on UUID rotation. */
@@ -592,6 +654,7 @@ internal class TranscriptService(
             // The owner is asked BEFORE the daemon's monitor (V2, RKCS-1): its lock is never taken under `d`. A stale answer is
             // harmless: a reader launched against CRP gets no run (`beginStreamdRun` = null), and the CRP watch below reads again.
             val mayRun = tx.owner.mayRunStreamd()
+            val crp = tx.owner.crpOwns()
             val registered = synchronized(d) {
                 if (serverStreamDaemons[tab.server.id] !== d) return@synchronized false
                 d.specs[sessionId] = tab.folder
@@ -599,10 +662,23 @@ internal class TranscriptService(
                 if (d.job?.isActive != true && mayRun) {
                     d.job = scope.launch { runServerStreamDaemon(d) }
                 }
-                if (d.live) sendWatch(d, sessionId)
+                if (d.live && !crp) sendWatch(d, sessionId)
                 true
             }
-            if (registered) return
+            if (registered) {
+                bridgeCrp(tab.server.id)
+                // RKCSb-2/RACSb-3: the answers above may be stale by now — a hand-over back to streamd between them and `d` found
+                // no spec to start a reader for, or skipped this session's streamd watch. Square up with fresh answers (owner first,
+                // never under `d`): a reader if none runs, the streamd watch the stale `crp` skipped, a CRP watch (CSc1 re-checks).
+                if (tx.owner.mayRunStreamd()) synchronized(d) {
+                    if (serverStreamDaemons[tab.server.id] === d && d.specs.containsKey(sessionId)) {
+                        if (d.job?.isActive != true) d.job = scope.launch { runServerStreamDaemon(d) }
+                        if (crp && d.live) sendWatch(d, sessionId)
+                    }
+                }
+                if (tx.owner.crpOwns()) watchOverCrp(tab.server.id, sessionId)
+                return
+            }
         }
     }
 
@@ -828,10 +904,13 @@ internal class TranscriptService(
      * last session leaves), all under the daemon's monitor.
      */
     fun unregisterStreamWatch(serverId: String, sessionId: String) {
+        val tx = txServers[serverId]
+        // read before the daemon's monitor (V2, RKCS-1)
+        val crp = tx?.owner?.crpOwns() == true
         serverStreamDaemons[serverId]?.let { d ->
             synchronized(d) {
                 d.specs.remove(sessionId)
-                if (d.live) {
+                if (!crp && d.live) {
                     sendStreamCmd(d, kotlinx.serialization.json.JsonObject(mapOf(
                         "op" to JsonPrimitive("unwatch"),
                         "id" to JsonPrimitive(sessionId),
@@ -842,6 +921,9 @@ internal class TranscriptService(
                 }
             }
         }
+        // V5, RKCS-3: CT holds a wid across attempts until it is unwatched — so whatever the owner's state (grace, STOPPED,
+        // OFF_CRP, STREAMD), once the bridge exists; idempotent in CT. Outside `d`: never a call into CT under our monitor.
+        if (tx != null && tx.bridged.get()) tx.watches?.unwatch(sessionId)
     }
 
     /**

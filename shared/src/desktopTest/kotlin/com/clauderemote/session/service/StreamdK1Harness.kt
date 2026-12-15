@@ -27,6 +27,8 @@ import java.util.concurrent.LinkedBlockingQueue
  */
 internal class StreamdK1Harness(
     private val unblockOnDisconnect: Boolean = true,
+    /** The CRP host seam of `TranscriptService` (B2c S2); null = none, streamd owns the path. */
+    streams: () -> com.clauderemote.session.service.crp.layer.CrpStreamHost? = { null },
     txGraceMs: Long = TxOwner.GRACE_MS,
 ) : AutoCloseable {
     val server = SshServer(id = "srv-1", name = "box", host = "127.0.0.1", port = 1, username = "u", password = "p")
@@ -72,7 +74,7 @@ internal class StreamdK1Harness(
             override fun invalidate(serverId: String) { invalidated += serverId }
             override suspend fun refreshFlags(serverId: String) {}
         }
-        svc = TranscriptService(scope, registry, tabs, { false }, { _, _ -> }, null, { _, _ -> null }, txGraceMs)
+        svc = TranscriptService(scope, registry, tabs, { false }, { _, _ -> }, null, { _, _ -> null }, streams, txGraceMs)
     }
 
     /** A tab with a stream whose (uuid, offset) is seeded like a loaded backlog (offset 0 = "not loaded yet"). */
