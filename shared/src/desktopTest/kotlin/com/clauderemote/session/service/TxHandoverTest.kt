@@ -798,4 +798,204 @@ class TxHandoverTest {
         assertFalse(x.daemonLive(), "nor does its late hello turn the daemon live")
         assertEquals(emptyList(), ch.stdinLines.toList(), "and it sends no watch")
     }
+
+    // ---- kolo 2 (dodatek B2bc-4 §2.4). D18 against BASE da8df463 per test in B2bc-rozhodnuti-TX.md (kolo 2) ----
+
+    /** [b] on a thread named [name]; waits [ms] for it (a thread that waits for the CT order stays and is joined at the end). */
+    private fun interfere(name: String, all: MutableList<Thread>, ms: Long = 300, b: () -> Unit) {
+        val t = Thread(b, name).apply { isDaemon = true; start() }
+        all += t
+        t.join(ms)
+    }
+
+    /** srv-1 under CRP (attempt 1) with s1 watched over CRP, and s2 added but not registered. */
+    private fun crpWithS1(x: StreamdK1Harness) {
+        repeat(4) { x.prepare() }
+        x.addSession("s1", "u-s1", 100); x.svc.registerStreamWatch("s1")
+        bridged(x)
+        w.crpUp(1)
+        assertTrue(x.waitFor(3_000) { x.svc.txOwnerState("srv-1") == TxOwnerState.CRP && w.held.toSet() == setOf("s1") }, w.calls.toString())
+        x.addSession("s2", "u-s2", 100)
+    }
+
+    private fun registerOn(name: String, x: StreamdK1Harness, id: String): Thread =
+        Thread({ x.svc.registerStreamWatch(id) }, name).apply { isDaemon = true; start() }
+
+    /** The final state of [threads]: all ended, and under CRP every registered session is held by CT. */
+    private fun assertCtHoldsEveryRegisteredSessionUnderCrp(x: StreamdK1Harness, threads: List<Thread>, what: String) {
+        threads.forEach { it.join(10_000) }
+        assertTrue(threads.none { it.isAlive }, "$what: a thread hangs")
+        @Suppress("UNCHECKED_CAST")
+        val specs = (daemonsMap(x)["srv-1"]?.let { d -> d.javaClass.getDeclaredField("specs").also { it.isAccessible = true }.get(d) as Map<String, String> })?.keys ?: emptySet()
+        assertTrue(x.waitFor(1_000) { x.svc.txOwnerState("srv-1") != TxOwnerState.CRP || w.held.containsAll(specs) },
+            "$what: state=${x.svc.txOwnerState("srv-1")} specs=$specs held=${w.held} calls=${w.calls}")
+    }
+
+    /** RACSc-1 (a1, probe c1a): a lever off at a registration's watch and on again at its post-check unwatch leave CT holding s2. */
+    @Test fun aLeverOffAndOnAtARegistrationsWatchAndUnwatchLeaveCtHoldingTheSession() {
+        val x = harness(grace = 60_000)
+        crpWithS1(x)
+        val ts = ArrayList<Thread>(); val r = "R-register"
+        var w1 = false; var u1 = false
+        w.onWatch = { sid -> if (sid == "s2" && Thread.currentThread().name == r && !w1) { w1 = true; interfere("T-leverOff", ts) { x.owner().onLever(false) } } }
+        w.onUnwatch = { sid -> if (sid == "s2" && Thread.currentThread().name == r && !u1) { u1 = true; interfere("T-leverOn", ts) { x.owner().onLever(true) } } }
+        ts += registerOn(r, x, "s2")
+        ts.first().join(10_000)
+        assertTrue(w1 && u1, "both interleavings were taken: watch=$w1 unwatch=$u1 calls=${w.calls}")
+        assertCtHoldsEveryRegisteredSessionUnderCrp(x, ts.toList(), "c1a")
+        assertEquals(TxOwnerState.CRP, x.svc.txOwnerState("srv-1"))
+        assertTrue("s2" in w.held, "held=${w.held}")
+    }
+
+    /** RACSc-1 (a1, probe c1b): a RETRY at a registration's watch and the next Up at its post-check unwatch leave CT holding s2. */
+    @Test fun aRetryAndAnUpAtARegistrationsWatchAndUnwatchLeaveCtHoldingTheSession() {
+        val x = harness(grace = 60_000)
+        crpWithS1(x)
+        val ts = ArrayList<Thread>(); val r = "R-register"
+        var w1 = false; var u1 = false
+        w.onWatch = { sid -> if (sid == "s2" && Thread.currentThread().name == r && !w1) { w1 = true; interfere("T-down", ts) { w.listener!!.onTxDown("srv-1", 1, CrpCause.IDLE, CrpStreamEnd.RETRY) } } }
+        w.onUnwatch = { sid -> if (sid == "s2" && Thread.currentThread().name == r && !u1) { u1 = true; interfere("T-up2", ts) { w.crpUp(2) } } }
+        ts += registerOn(r, x, "s2")
+        ts.first().join(10_000)
+        assertTrue(w1 && u1, "both interleavings were taken: watch=$w1 unwatch=$u1 calls=${w.calls}")
+        assertCtHoldsEveryRegisteredSessionUnderCrp(x, ts.toList(), "c1b")
+        assertEquals(TxOwnerState.CRP, x.svc.txOwnerState("srv-1"))
+        assertTrue("s2" in w.held, "held=${w.held}")
+    }
+
+    /** RACSc-1 (a1, probe c1c): an unregister at a registration's watch and a new registration at its unwatch leave CT holding s2. */
+    @Test fun anUnregisterAndARegistrationAtARegistrationsWatchAndUnwatchLeaveCtHoldingTheSession() {
+        val x = harness(grace = 60_000)
+        crpWithS1(x)
+        val ts = ArrayList<Thread>(); val r = "R-register"
+        var w1 = false; var u1 = false
+        w.onWatch = { sid -> if (sid == "s2" && Thread.currentThread().name == r && !w1) { w1 = true; interfere("T-unreg", ts) { x.svc.unregisterStreamWatch("srv-1", "s2") } } }
+        w.onUnwatch = { sid -> if (sid == "s2" && Thread.currentThread().name == r && !u1) { u1 = true; interfere("T-rereg", ts) { x.svc.registerStreamWatch("s2") } } }
+        ts += registerOn(r, x, "s2")
+        ts.first().join(10_000)
+        assertTrue(w1 && u1, "both interleavings were taken: watch=$w1 unwatch=$u1 calls=${w.calls}")
+        assertCtHoldsEveryRegisteredSessionUnderCrp(x, ts.toList(), "c1c")
+        assertTrue("s2" in w.held, "s2 is registered again: CT holds it; held=${w.held} calls=${w.calls}")
+    }
+
+    /**
+     * RACSc-2 (a1, probe c2): a reader launched on a stale "streamd may run" under CRP is ending (no run) when a STOPPED's
+     * `startStreamd` looks at it; streamd owns again and a spec waits, so a reader runs (round 1c: none, 11 of 12).
+     */
+    @Test fun aReaderThatIsEndingWhenStreamdComesBackIsFollowedByANewOne() {
+        var noReader = 0; var reader = 0; var other = 0; var missed = 0
+        val notes = ArrayList<String>()
+        repeat(12) { i ->
+            val hst = TxFakeHost()
+            val x = StreamdK1Harness(true, { hst }, 600)
+            val inLog = java.util.concurrent.CountDownLatch(1); val releaseLog = java.util.concurrent.CountDownLatch(1)
+            try {
+                repeat(4) { x.prepare() }
+                x.addSession("s1", "u-s1", 100); x.svc.registerStreamWatch("s1")
+                x.waitFor(3_000) { hst.watches.opens.get() == 1 && hst.ensured.isNotEmpty() }
+                hst.watches.crpUp(1); Thread.sleep(100)
+                x.svc.unregisterStreamWatch("srv-1", "s1")
+                hst.watches.listener!!.onTxDown("srv-1", 1, CrpCause.IDLE, CrpStreamEnd.STOPPED)
+                Thread.sleep(100)
+                val base = com.clauderemote.util.FileLogger.platformLog
+                var armed = true
+                com.clauderemote.util.FileLogger.platformLog = { lv, tag, msg, t ->
+                    base?.invoke(lv, tag, msg, t)
+                    if (armed && msg.startsWith("streamd stopped for server")) { armed = false; inLog.countDown(); releaseLog.await(3, java.util.concurrent.TimeUnit.SECONDS) }
+                }
+                x.addSession("s2", "u-s2", 100)
+                @Suppress("UNCHECKED_CAST") val map = daemonsMap(x) as java.util.concurrent.ConcurrentHashMap<String, Any>
+                val holdIn = java.util.concurrent.CountDownLatch(1); val release = java.util.concurrent.CountDownLatch(1)
+                val grabbed = AtomicBoolean(false)
+                val hThread = Thread {
+                    var d: Any? = null
+                    val end = System.nanoTime() + 2_000_000_000L
+                    while (d == null && System.nanoTime() < end) d = map["srv-1"]
+                    if (d != null) synchronized(d) { grabbed.set(true); holdIn.countDown(); release.await() } else holdIn.countDown()
+                }.apply { isDaemon = true; start() }
+                Thread.sleep(50)
+                val r = Thread { x.svc.registerStreamWatch("s2") }.apply { isDaemon = true; start() }
+                holdIn.await()
+                val rBlocked = x.waitFor(500) { r.state == Thread.State.BLOCKED }
+                if (!grabbed.get() || !rBlocked) { missed++; release.countDown(); releaseLog.countDown(); r.join(2_000); return@repeat }
+                val u = Thread { hst.watches.crpUp(2) }.apply { isDaemon = true; start() }
+                x.waitFor(1_000) { u.state == Thread.State.BLOCKED }
+                release.countDown(); r.join(2_000); u.join(2_000); hThread.join(1_000)
+                val dying = inLog.await(1, java.util.concurrent.TimeUnit.SECONDS)
+                hst.watches.listener!!.onTxDown("srv-1", 2, CrpCause.IDLE, CrpStreamEnd.STOPPED)
+                releaseLog.countDown()
+                val runs = x.waitFor(2_000) { x.daemonJobActive() }
+                val st = x.svc.txOwnerState("srv-1")
+                notes += "i=$i dying=$dying state=$st job=$runs"
+                if (!dying) other++ else if (st == TxOwnerState.STREAMD && !runs) noReader++ else if (runs) reader++ else other++
+            } finally { releaseLog.countDown(); x.close(); com.clauderemote.connection.ChannelOpen.resetForTest() }
+        }
+        assertEquals(0, noReader, "rounds without a reader: $notes")
+        assertTrue(reader >= 6, "the interleaving was reached in at least half of the rounds: reader=$reader other=$other missed=$missed $notes")
+    }
+
+    /**
+     * RTCSc-1 (c; mutant CS2w): a registration that read "CRP owns" before a hand-over back to streamd enters the daemon after the
+     * new reader's hello already watched every spec without it; the square-up sends its streamd watch.
+     */
+    @Test fun aRegistrationWithAStaleCrpAnswerAfterTheNewReadersHelloStillGetsItsStreamdWatch() {
+        val x = harness()
+        liveStreamd(x, "s1")
+        bridged(x)
+        w.crpUp(1)
+        assertTrue(x.waitFor(3_000) { x.svc.txOwnerState("srv-1") == TxOwnerState.CRP && !x.daemonJobActive() })
+        x.addSession("s2", "u-s2", 100)
+        val ch2 = x.prepare()
+        var landed = false
+        x.svc.betweenOwnerAndDaemonForTest = { sid ->
+            if (sid == "s2" && !landed) {
+                landed = true
+                w.listener!!.onTxDown("srv-1", 1, CrpCause.IDLE, CrpStreamEnd.STOPPED)
+                assertTrue(x.waitFor(5_000) { ch2.connectCalls == 1 }, "the new reader opens its channel")
+                ch2.feed("""{"t":"hello","v":1}""")
+                assertTrue(x.waitFor(5_000) { x.daemonLive() && ch2.stdinLines.any { "\"s1\"" in it } }, "its hello watched s1: ${ch2.stdinLines}")
+            }
+        }
+        try { x.svc.registerStreamWatch("s2") } finally { x.svc.betweenOwnerAndDaemonForTest = null }
+        assertTrue(landed)
+        assertEquals(TxOwnerState.STREAMD, x.svc.txOwnerState("srv-1"))
+        assertTrue(x.waitFor(3_000) { ch2.stdinLines.any { "\"watch\"" in it && "\"s2\"" in it } }, "s2 gets its streamd watch: ${ch2.stdinLines}")
+    }
+
+    /** RTCSc-3 (c; mutant CS4t): a delta for a session whose tab is gone (its stream still there) is not delivered, and counted. */
+    @Test fun aDeltaForASessionWithoutATabIsDroppedAndCounted() {
+        val x = harness()
+        x.addSession("s1", "u-s1", 100)
+        val dq = AtomicInteger(); x.svc.txSink.onDequeued = { _, _ -> dq.incrementAndGet() }
+        x.tabs.removeTab("s1")
+        val t = userLine("x1") + "\n"
+        val run = ownerOf(x, "srv-1").beginStreamdRun()!!
+        assertTrue(x.svc.txSink.onDelta("srv-1", TxRoute(TxVia.STREAMD, run), "s1", "u-s1", 100, 100L + t.length, t.toByteArray(), false, 1))
+        assertTrue(x.waitFor(3_000) { dq.get() == 1 })
+        Thread.sleep(200)
+        assertEquals(emptyList(), x.stream("s1").entries.value, "a session without a tab gets nothing")
+        assertTrue(x.waitFor(3_000) { x.svc.txSink.flushStats(); x.logLines.any { it.contains("route=streamd") && it.contains("dropped=1") } }, x.logLines.toString())
+    }
+
+    /**
+     * RTCSc-4 (c; mutant CS5w): a detached reader's late hello sends nothing into the stdin its successor already put on the
+     * daemon (a watch of every session there would be a second watch to the successor's streamd).
+     */
+    @Test fun aDetachedReadersLateHelloSendsNothingIntoItsSuccessorsStdin() {
+        val x = harness()
+        val ch = x.prepare(StreamdScriptedExecChannel(confirmDelayMs = 800))
+        x.addSession("s1", "u-s1", 100); x.svc.registerStreamWatch("s1")
+        assertTrue(x.waitFor(5_000) { ch.connectCalls == 1 })
+        val d = daemonsMap(x)["srv-1"]!!
+        synchronized(d) { d.javaClass.getDeclaredField("run").also { it.isAccessible = true }.setLong(d, -1L) }
+        assertTrue(x.waitFor(5_000) { ch.isConnected })
+        Thread.sleep(300)
+        val successor = java.io.ByteArrayOutputStream()
+        x.plantDaemonStdin(successor)
+        val before = x.logLines.size
+        ch.feed("""{"t":"hello","v":1}""")
+        Thread.sleep(500)
+        assertEquals(0, synchronized(successor) { successor.size() }, "nothing went into the successor's stdin: ${successor.toString(Charsets.UTF_8)}")
+        assertTrue(x.logLines.drop(before).none { it.contains("streamd live") }, x.logLines.drop(before).toString())
+    }
 }

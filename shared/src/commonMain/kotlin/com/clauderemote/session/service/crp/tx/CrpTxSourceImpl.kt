@@ -20,6 +20,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.selects.onTimeout
 import kotlinx.coroutines.selects.select
@@ -27,6 +28,7 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import java.util.concurrent.ConcurrentHashMap
+import kotlin.coroutines.EmptyCoroutineContext
 
 /** Counters a test (and `tx stats`, CS) can read; written only by the worker. */
 internal class TxSourceStats {
@@ -52,13 +54,19 @@ internal class TxSourceStats {
  * does not hold right now is dropped without ACK. A UUID rotation and the daemon's `reset` after an ACK are an UNSUB of the held
  * wid and a SUB of a new one in the same turn. The wave place, the strikes and every callback are per sessionId.
  */
-internal class CrpTxSourceImpl(private val deps: CrpStreamDeps) : CrpTxSource {
+internal class CrpTxSourceImpl(private val deps: CrpStreamDeps) : CrpTxSource, CrpTxCounted {
+    init {
+        // RACTc-4: on a dispatcher that needs no dispatch (Unconfined, an immediate one) the worker would resume inside the
+        // `trySend` of a caller that holds this source's lock — the listener under the lock, the event loop running the worker
+        require(deps.io.isDispatchNeeded(EmptyCoroutineContext)) { "the tx source needs an io dispatcher that dispatches" }
+    }
+
     override val serverId: String get() = deps.serverId
     override val st: String = CrpSt.TX
     override val feats: List<String> = listOf(CrpSt.TX, CrpSt.GZIP)
     override fun helloResume(): JsonObject? = null
 
-    val stats = TxSourceStats()
+    override val stats = TxSourceStats()
 
     private val log: (String) -> Unit = deps.log
     private val limiter = CrpLogLimiter(deps.clock)
@@ -114,7 +122,8 @@ internal class CrpTxSourceImpl(private val deps: CrpStreamDeps) : CrpTxSource {
     private var open = false
     /** Set by [close], cleared by [open]: [active] is false from the moment [close] returned (RACTb-2). */
     @Volatile private var closedFlag = false
-    private var openGen = 0L
+    /** Written under [lock]; read by [active] from any thread (RTCTc-2). */
+    @Volatile private var openGen = 0L
     private var currentUp: CrpStreamUp? = null // the attempt that is up right now, open or not
     private var queue = Channel<Op>(Channel.UNLIMITED)
     private var worker: Job? = null
@@ -126,11 +135,15 @@ internal class CrpTxSourceImpl(private val deps: CrpStreamDeps) : CrpTxSource {
     private val held = HashMap<String, W>() // wire wid -> its session, only while SUBscribed on the current attempt
     private var nextSeq = 0L
     private var nextGen = 0L
+
+    /** When the last piece of any wid arrived (the worker only): "silence since the SUB" is silence of the whole tx stream (R6, P5). */
+    private var lastPieceAt = Long.MIN_VALUE
     private var link: CrpStreamLink? = null
     private var attempt = -1L
     @Volatile private var txUp = false
     private var gzip = false
-    private var workerGen = -1L
+    /** The open whose worker runs now; [active] is false until the worker of the current open took over (RTCTc-2, RACTc-1). */
+    @Volatile private var workerGen = -1L
     private var workerQueue: Channel<Op>? = null
 
     // ---- CrpStreamHandler (event loop: non-blocking, only enqueue) ----
@@ -196,7 +209,8 @@ internal class CrpTxSourceImpl(private val deps: CrpStreamDeps) : CrpTxSource {
     }
 
     override fun active(sessionId: String): Boolean {
-        if (closedFlag) return false
+        // RTCTc-2: after `close(); open()` the old worker's state (txUp, barrierOk) is not the new open's until its worker started
+        if (closedFlag || workerGen != openGen) return false
         val w = wids[sessionId] ?: return false
         if (!txUp || !w.barrierOk) return false
         if (w.st != St.CATCHING && w.st != St.SUBBED) return false
@@ -222,11 +236,19 @@ internal class CrpTxSourceImpl(private val deps: CrpStreamDeps) : CrpTxSource {
                         if (op is Op.Close) { shutdown(); return }
                         handle(op)
                     }
+                } catch (e: CancellationException) {
+                    currentCoroutineContext().ensureActive() // our own cancellation ends the worker; a foreign one is a failure (W3)
+                    workerError(e)
+                } catch (e: Throwable) {
+                    failed(e)
+                }
+                // RTCTc-1: also after an op that threw — a session it left WAITING gets its SUB now, not at some later op
+                try {
                     retryAcks()
                     releaseDue()
                     pump()
                 } catch (e: CancellationException) {
-                    currentCoroutineContext().ensureActive() // our own cancellation ends the worker; a foreign one is a failure (W3)
+                    currentCoroutineContext().ensureActive()
                     workerError(e)
                 } catch (e: Throwable) {
                     failed(e)
@@ -267,9 +289,18 @@ internal class CrpTxSourceImpl(private val deps: CrpStreamDeps) : CrpTxSource {
         for (w in wids.values) if (w.ackDirty && w.wire != null && now >= w.ackRetryAt) ack(w, w.maxO)
     }
 
-    /** R6: 1.5 s of quiet after a piece without `more` (or after the SUB); never later than [TxLimits.WAVE_STALL_MS] after the SUB. */
+    /**
+     * R6: 1.5 s of quiet after a piece without `more`, or 1.5 s of silence after the SUB; never later than [TxLimits.WAVE_STALL_MS]
+     * after the SUB. Silence after the SUB is silence of the whole tx stream (P5): over a slow link the wid's first piece queues
+     * behind the pieces of the wids before it, so "nothing came for this wid" freed a slot every 1.5 s, all 51 wids were SUBscribed
+     * within seconds and crd's queue overflowed (`conn-overflow type=TX` at 1 Mbit/s with incompressible backlogs).
+     */
     private fun releaseAt(w: W): Long {
-        val quiet = if (w.gotPiece && w.lastMore) Long.MAX_VALUE else w.lastActAt + TxLimits.QUIET_MS
+        val quiet = when {
+            w.gotPiece && w.lastMore -> Long.MAX_VALUE
+            w.gotPiece -> w.lastActAt + TxLimits.QUIET_MS
+            else -> maxOf(w.lastActAt, lastPieceAt) + TxLimits.QUIET_MS
+        }
         return minOf(quiet, w.subAt + TxLimits.WAVE_STALL_MS)
     }
 
@@ -304,7 +335,14 @@ internal class CrpTxSourceImpl(private val deps: CrpStreamDeps) : CrpTxSource {
         }
     }
 
-    private fun onUpOp(up: CrpStreamUp) {
+    private suspend fun onUpOp(up: CrpStreamUp) {
+        // RACTc-3: a worker that died (a VirtualMachineError) left its SUBs of this attempt on the daemon: UNSUB them before the
+        // state goes, so a reopen on the same attempt never holds a second window per session on the daemon
+        if (up.attempt == attempt && held.isNotEmpty()) {
+            val orphans = held.keys.toList()
+            held.clear()
+            for (wire in orphans) unsubQuietly(up.link, wire)
+        }
         attempt = up.attempt
         link = up.link
         resetAttemptState()
@@ -358,7 +396,11 @@ internal class CrpTxSourceImpl(private val deps: CrpStreamDeps) : CrpTxSource {
             if (old.uuid == op.uuid) return // R8: the same watch on a live wid is nothing
             old.uuid = op.uuid; old.cwd = op.cwd; old.offset = op.offset
             if (old.st == St.FALLBACK && old.cause == "invalid" && !old.life && !isBad(old)) { old.st = St.WAITING; old.cause = "" }
-            if (old.wire == null) return // not SUBscribed now: its next SUB carries the new uuid
+            if (old.wire == null) {
+                // not SUBscribed now: its next SUB carries the new uuid — unless that uuid is one the daemon refuses (N1, RTCTc-3)
+                if (isBad(old) && old.st != St.FALLBACK) toFallback(old, "invalid", strike = false)
+                return
+            }
             // a UUID rotation (KK-16): UNSUB of the held wid, SUB of a new one; the place in the order stays (R6), the line goes (N3)
             old.pendingReset = false
             rotate(old, ownOff = null)
@@ -405,10 +447,26 @@ internal class CrpTxSourceImpl(private val deps: CrpStreamDeps) : CrpTxSource {
         unsubHeld(w)
         w.asm.drop(); w.partial = false; w.pendingWire = 0
         if (isBad(w)) { toFallback(w, "invalid", strike = false); return } // RACT-6: the old SUB is gone, no new one leaves
-        when (sendSub(w, ownOff)) {
-            Sub.SENT -> launchBarrier(setOf(w.wire!!))
-            Sub.REFUSED -> {}
-            Sub.ENDED -> if (w.st != St.FALLBACK) w.st = St.WAITING
+        try {
+            when (sendSub(w, ownOff)) {
+                Sub.SENT -> launchBarrier(setOf(w.wire!!))
+                Sub.REFUSED, Sub.ENDED -> {}
+            }
+        } finally {
+            // RTCTc-1: an ended attempt or a `sub` that threw leaves no wid: the session waits for the pump (a new wid), never
+            // CATCHING/SUBBED without a SUB and without a fallback
+            if (w.wire == null && w.st != St.FALLBACK) w.st = St.WAITING
+        }
+    }
+
+    /** An UNSUB whose own failure changes nothing (RACTc-3, RACTc-5): the wid is not held any more either way. */
+    private suspend fun unsubQuietly(l: CrpStreamLink, wire: String) {
+        try {
+            l.unsub(CrpSt.TX, buildJsonObject { put("wid", wire) })
+        } catch (e: CancellationException) {
+            currentCoroutineContext().ensureActive()
+        } catch (e: Throwable) {
+            if (e is VirtualMachineError) throw e
         }
     }
 
@@ -494,6 +552,11 @@ internal class CrpTxSourceImpl(private val deps: CrpStreamDeps) : CrpTxSource {
         } catch (_: CrpStreamInvalid) {
             toFallback(w, "invalid", strike = false)
             return Sub.REFUSED
+        } catch (e: Throwable) {
+            // RACTc-5 (defence in depth, dodatek 4 §0.4): any other throwable leaves it open whether the SUB left — UNSUB that
+            // wid at once (an UNSUB of a wid the daemon never saw is nothing to it); our own cancellation sends nothing (contract)
+            if (e !is VirtualMachineError && (e !is CancellationException || currentCoroutineContext().isActive)) unsubQuietly(l, wire)
+            throw e
         }
         if (!sent) return Sub.ENDED
         w.wire = wire
@@ -525,6 +588,7 @@ internal class CrpTxSourceImpl(private val deps: CrpStreamDeps) : CrpTxSource {
         }
         stats.pieces++
         w.lastActAt = deps.clock()
+        lastPieceAt = w.lastActAt
         w.gotPiece = true
         w.lastMore = f.bool("more") == true
         val wire = f.blob?.size ?: 0

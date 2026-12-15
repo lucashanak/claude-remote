@@ -171,7 +171,50 @@ class TxLogTest {
         st.delivered(1, 1, false, null); now = 3 * TxStats.WINDOW_MS
         st.tickIdle()                                   // the worker's idle tick
         st.delivered(1, 1, false, null); st.emit()      // a flush
-        assertEquals(3, logs.size, logs.toString())
+        st.delivered(1, 1, false, null); now += TxStats.WINDOW_MS
+        st.delivered(1, 1, false, null)                 // RTCSc-5 (CS6d): a delivery that closes the window
+        assertEquals(4, logs.size, logs.toString())
         assertEquals(emptyList(), underMonitor.toList(), "stats lines written while the stats' monitor was held")
+    }
+
+    // ---- TX-5 (b): CT's counters in the line of the CRP route ----
+
+    @Test fun theCrpLineCarriesCtsCountersSinceThePreviousLineAndTheStreamdLineDoesNot() {
+        var now = 0L
+        val logs = ArrayList<String>()
+        val ct = com.clauderemote.session.service.crp.tx.TxSourceStats()
+        val st = TxStats("srv-9", "crp", { now }, { logs += it }, ct = { ct })
+        ct.pieces = 5; ct.unheld = 2; ct.resets = 1; ct.peakPartialBytes = 700
+        st.delivered(10, 10, false, null); st.emit()
+        ct.pieces = 8; ct.unheld = 2; ct.peakPartialBytes = 900
+        st.delivered(10, 10, false, null); st.emit()
+        assertEquals(listOf(
+            "tx stats server=srv-9 route=crp deltas=1 bytes=10 wire=10 dropped=0 reset=0 lag_p50=- lag_p95=- unheld=2 pieces=5 ct_resets=1 peak_partial=700",
+            "tx stats server=srv-9 route=crp deltas=1 bytes=10 wire=10 dropped=0 reset=0 lag_p50=- lag_p95=- unheld=0 pieces=3 ct_resets=0 peak_partial=900",
+        ), logs)
+        val plain = ArrayList<String>()
+        val sd = TxStats("srv-9", "streamd", { now }, { plain += it }, ct = null)
+        sd.delivered(10, 10, false, null); sd.emit()
+        assertTrue(plain.single().endsWith("lag_p95=-"), plain.toString())
+    }
+
+    /** TX-5: the sink hands CT's counters of the server to the CRP line only (the provider TranscriptService wires). */
+    @Test fun theSinkWritesCtsCountersOnlyIntoTheCrpLine() {
+        val scope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.Default)
+        try {
+            val logs = java.util.concurrent.CopyOnWriteArrayList<String>()
+            val ct = com.clauderemote.session.service.crp.tx.TxSourceStats().also { it.pieces = 4 }
+            val noop = object : TxOwnerEffects {
+                override fun stopStreamd() {}; override fun startStreamd() {}; override fun watchAllOverCrp(attempt: Long) {}
+                override fun unwatchAllOverCrp() {}
+            }
+            val owner = TxOwner(scope, noop, graceMs = 60_000).also { it.onLever(true); it.onTxUp(1) }
+            val sink = TxSinkImpl(scope, { owner }, { null }, { logs += it }, ctStats = { if (it == "srv-1") ct else null })
+            assertTrue(sink.onDelta("srv-1", TxRoute(TxVia.CRP, 1), "gone", "u", 0, 2, "x\n".toByteArray(), false, 2))
+            val end = System.currentTimeMillis() + 3_000
+            while (System.currentTimeMillis() < end && logs.none { it.contains("dropped=1") }) { sink.flushStats(); Thread.sleep(20) }
+            val line = logs.single { it.contains("route=crp") }
+            assertTrue(line.endsWith(" unheld=0 pieces=4 ct_resets=0 peak_partial=0"), line)
+        } finally { scope.cancel() }
     }
 }

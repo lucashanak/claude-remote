@@ -325,11 +325,13 @@ class TxSinkTest {
         val l = (userLine("j1") + "\n").toByteArray()
         assertFalse(sink.onDelta("srv-1", route, "a", "u-a", 100, Long.MAX_VALUE, l, false, l.size), "o far beyond f + size")
         assertFalse(sink.onDelta("srv-1", route, "a", "u-a", 100, 100L + l.size - 1, l, false, l.size), "one byte short")
+        assertFalse(sink.onDelta("srv-1", route, "a", "u-a", 0, l.size + 1L, l, false, l.size), "RTCSc-2: from the file's start, one byte long")
+        assertFalse(sink.onDelta("srv-1", route, "a", "u-a", 0, 0, ByteArray(0), false, 0), "CS3z: an empty range at the file's start is never queued")
         Thread.sleep(300)
         assertEquals(100L, a.offsetFor("u-a"), "the offset stays where the last real byte ended")
         assertEquals(emptyList(), a.entries.value)
         sink.flushStats()
-        assertTrue(logs.any { it.contains("route=streamd") && it.contains("dropped=2") }, logs.toString())
+        assertTrue(logs.any { it.contains("route=streamd") && it.contains("dropped=3") }, logs.toString())
         assertTrue(sink.onDelta("srv-1", route, "a", "u-a", 100, 100L + l.size, l, false, l.size), "control: o - f = size")
         assertTrue(waitFor(3_000) { a.entries.value.size == 1 })
         assertEquals(100L + l.size, a.offsetFor("u-a"))
@@ -344,5 +346,82 @@ class TxSinkTest {
         assertTrue(waitFor(3_000) { dq.get() == 1 })
         // the drop is counted right after the take; a flush before it writes nothing (a window that counted nothing is silent)
         assertTrue(waitFor(3_000) { sink.flushStats(); logs.any { it.contains("route=streamd") && it.contains("deltas=0") && it.contains("dropped=1") } }, logs.toString())
+    }
+
+    // ---- kolo 2 (dodatek B2bc-4 §2.4) ----
+
+    /**
+     * RACSb-5 rest (a1, probe q10 b): a delta with an unknown start whose end lies beyond the stream's offset + its bytes never
+     * moves the offset there (it froze at Long.MAX_VALUE). It is queued (the check needs the deltas before it delivered), then
+     * dropped and counted at delivery; an end below 0 likewise. An end within the offset + its bytes keeps the lenient rule.
+     */
+    @Test fun anUnknownStartWithAnEndBeyondTheOffsetIsDroppedAndTheOffsetStays() {
+        val a = stream("a"); val sink = sink()
+        val dq = AtomicInteger(); sink.onDequeued = { _, _ -> dq.incrementAndGet() }
+        val route = TxRoute(TxVia.STREAMD, owner.beginStreamdRun()!!)
+        val l = (userLine("q1") + "\n").toByteArray()
+        sink.onDelta("srv-1", route, "a", "u-a", TxSinkImpl.F_UNKNOWN, Long.MAX_VALUE, l, false, l.size)
+        sink.onDelta("srv-1", route, "a", "u-a", TxSinkImpl.F_UNKNOWN, -5, l, false, l.size)
+        sink.onDelta("srv-1", route, "a", "u-a", TxSinkImpl.F_UNKNOWN, 100L + l.size + 1, l, false, l.size)
+        assertTrue(waitFor(3_000) { dq.get() == 3 })
+        Thread.sleep(200)
+        assertEquals(100L, a.offsetFor("u-a"), "the offset stays where the last real byte ended")
+        assertEquals(emptyList(), a.entries.value)
+        assertTrue(waitFor(3_000) { sink.flushStats(); logs.any { it.contains("route=streamd") && it.contains("dropped=3") } }, logs.toString())
+        assertTrue(logs.none { it.contains("q1") }, "no content in the log")
+        assertTrue(sink.onDelta("srv-1", route, "a", "u-a", TxSinkImpl.F_UNKNOWN, 100L + l.size, l, false, l.size), "control: the lenient rule")
+        assertTrue(waitFor(3_000) { a.entries.value.size == 1 })
+        assertEquals(100L + l.size, a.offsetFor("u-a"))
+    }
+
+    /** RACSb-5 rest (c): a burst of unknown-start deltas, each one queued before the one before it was delivered, all arrive. */
+    @Test fun aQueuedBurstOfUnknownStartDeltasAllArrive() {
+        val a = stream("a"); val sink = sink()
+        val route = TxRoute(TxVia.STREAMD, owner.beginStreamdRun()!!)
+        var o = 100L
+        val gate = pollMutex(a)
+        runBlocking { gate.lock() }                               // the worker waits at the first push: the others queue up
+        try {
+            for (i in 1..5) {
+                val l = (userLine("b$i") + "\n").toByteArray(); o += l.size
+                assertTrue(sink.onDelta("srv-1", route, "a", "u-a", TxSinkImpl.F_UNKNOWN, o, l, false, l.size))
+            }
+        } finally { gate.unlock() }
+        assertTrue(waitFor(3_000) { a.entries.value.size == 5 }, "entries=${a.entries.value.size}")
+        assertEquals(o, a.offsetFor("u-a"))
+    }
+
+    /** RACSc-3 (a1, probe w1): a delivery that throws never ends the server's worker; it is dropped, counted, logged without content. */
+    @Test fun aDeliveryThatThrowsIsDroppedAndTheWorkerGoesOn() {
+        val a = stream("a")
+        val sink = TxSinkImpl(scope, { owner }, { streams[it] }, { logs += it },
+            serverOf = { sid -> if (sid == "boom") throw IllegalStateException("boom") else "srv-1" })
+        val route = TxRoute(TxVia.STREAMD, owner.beginStreamdRun()!!)
+        val l0 = (userLine("b0") + "\n").toByteArray()
+        assertTrue(sink.onDelta("srv-1", route, "boom", "u-b", 0, l0.size.toLong(), l0, false, l0.size))
+        var off = 100L
+        for (i in 1..3) {
+            val l = (userLine("a$i") + "\n").toByteArray()
+            assertTrue(sink.onDelta("srv-1", route, "a", "u-a", off, off + l.size, l, false, l.size)); off += l.size
+        }
+        assertTrue(waitFor(3_000) { a.entries.value.size == 3 }, "entries(a)=${a.entries.value.size}")
+        assertEquals(off, a.offsetFor("u-a"))
+        assertTrue(waitFor(3_000) { sink.flushStats(); logs.any { it.contains("route=streamd") && it.contains("dropped=1") } }, logs.toString())
+        assertTrue(logs.any { it.contains("IllegalStateException") && !it.contains("boom") }, logs.toString())
+    }
+
+    /** RACSc-3: a VirtualMachineError from a delivery still ends the worker (it is never swallowed). */
+    @Test fun aVirtualMachineErrorFromADeliveryIsNotSwallowed() {
+        val errs = CopyOnWriteArrayList<Throwable>()
+        val sc = CoroutineScope(SupervisorJob() + Dispatchers.Default + kotlinx.coroutines.CoroutineExceptionHandler { _, e -> errs += e })
+        try {
+            stream("a")
+            val sink = TxSinkImpl(sc, { owner }, { streams[it] }, { logs += it }, serverOf = { throw StackOverflowError("sim") })
+            val route = TxRoute(TxVia.STREAMD, owner.beginStreamdRun()!!)
+            val l = (userLine("v") + "\n").toByteArray()
+            assertTrue(sink.onDelta("srv-1", route, "a", "u-a", 100, 100L + l.size, l, false, l.size))
+            assertTrue(waitFor(3_000) { errs.isNotEmpty() })
+            assertTrue(errs.single() is StackOverflowError)
+        } finally { sc.cancel() }
     }
 }

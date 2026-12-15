@@ -422,4 +422,53 @@ class TxOwnerTest {
         assertEquals(listOf("off until restart: streams_off"), logs.toList())
         assertEquals(emptyList(), underLock.toList(), "log lines written while the owner's lock was held")
     }
+
+    // ---- kolo 2 (dodatek B2bc-4 §2.4/§2.5) ----
+
+    /**
+     * RACSc-4 (a1, probe g1): a grace timer that already passed its `delay` when an Up and a RETRY of a newer attempt came ends
+     * only its own grace: the new one runs its full time.
+     */
+    @Test fun aStaleGraceTimerNeverEndsTheGraceOfANewerRetry() {
+        val scope = TestScope()
+        var hook: (() -> Unit)? = null
+        lateinit var o: TxOwner
+        val fx = Fx()
+        o = TxOwner(scope, fx, graceMs = 1_000, released = { hook?.also { hook = null }?.invoke(); false }).also { it.onLever(true) }
+        o.onTxUp(1)
+        o.onTxDown(1, CrpStreamEnd.RETRY)
+        // the timer of grace 1 is past its delay, before its transition: Up 2 and a RETRY of 2 land there
+        hook = { o.onTxUp(2); o.onTxDown(2, CrpStreamEnd.RETRY) }
+        scope.advanceTimeBy(1_001); scope.runCurrent()
+        assertEquals(null, hook, "the stale timer ran")
+        assertEquals(TxOwnerState.TO_STREAMD, o.state, "grace 2 is not cut by the timer of grace 1")
+        scope.advanceTimeBy(1_000); scope.runCurrent()
+        assertEquals(TxOwnerState.STREAMD, o.state, "grace 2 ends on its own timer")
+    }
+
+    /**
+     * RACTc-6 (a1, probe c9 on the CS side): CT reports a wid it cannot SUB on the next Up before that Up's `onTxUp` (its uuid
+     * went bad while down); the fallback holds for the attempt it was told for.
+     */
+    @Test fun aFallbackToldWhileNoAttemptIsLiveSurvivesTheNextUp() {
+        val (o, _) = owner(TestScope())
+        o.onTxUp(1)
+        o.onTxDown(1, CrpStreamEnd.RETRY)
+        o.onWidFallback("a", forLife = false)
+        assertTrue(o.pollOnly("a"))
+        o.onTxUp(2)
+        assertTrue(o.pollOnly("a"), "the fallback CT told before Up 2 still holds under attempt 2")
+        assertFalse(o.pollOnly("b"))
+        o.onTxDown(2, CrpStreamEnd.RETRY); o.onTxUp(3)
+        assertFalse(o.pollOnly("a"), "for this connection only: the next attempt SUBs it again")
+    }
+
+    /** RACTc-6 (c): a fallback told while an attempt is live ends with that attempt, as before. */
+    @Test fun aFallbackToldUnderALiveAttemptEndsWithIt() {
+        val (o, _) = owner(TestScope())
+        o.onTxUp(1)
+        o.onWidFallback("a", forLife = false)
+        o.onTxDown(1, CrpStreamEnd.RETRY); o.onTxUp(2)
+        assertFalse(o.pollOnly("a"))
+    }
 }

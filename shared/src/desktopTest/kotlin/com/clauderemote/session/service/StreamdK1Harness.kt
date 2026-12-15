@@ -105,6 +105,11 @@ internal class StreamdK1Harness(
     fun daemonStdinOpen(): Boolean = daemon()?.let { field(it, "stdin") != null } ?: false
     fun daemonRegistered(): Boolean = daemon() != null
     fun daemonRun(): Long = daemon()?.let { field(it, "run") as Long } ?: -1L
+    /** RTCSc-4: puts [out] where a successor reader's stdin sits (under the daemon's monitor, like the reader does). */
+    fun plantDaemonStdin(out: java.io.OutputStream) {
+        val d = daemon() ?: error("no daemon")
+        synchronized(d) { d.javaClass.getDeclaredField("stdin").also { it.isAccessible = true }.set(d, out) }
+    }
     fun daemonJobActive(): Boolean = daemon()?.let { (field(it, "job") as? kotlinx.coroutines.Job)?.isActive } ?: false
 
     /** The owner of the server's tx path (where `TranscriptService` keeps it). */

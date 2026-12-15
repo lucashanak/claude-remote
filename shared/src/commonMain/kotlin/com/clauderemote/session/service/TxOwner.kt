@@ -67,8 +67,15 @@ internal class TxOwner(
      */
     private var streamdFloor = 1L
     private var grace: Job? = null
+    /** The grace timer that may end the grace now (RACSc-4): a timer whose `cancel()` came too late finds another token. */
+    private var graceToken: Any? = null
     private val pollOnlyNow = HashSet<String>()
     private val pollOnlyForLife = HashSet<String>()
+    /**
+     * RACTc-6: refusals "for this connection" told while no attempt is live — CT reports the wids its next Up cannot SUB before
+     * that Up's `onTxUp` — belong to the NEXT attempt: that Up's clear keeps them.
+     */
+    private val pollOnlyNextUp = HashSet<String>()
 
     /** The effect queue (V2): filled under [lock], run outside it by one drainer at a time, in order. */
     private val pending = ArrayDeque<() -> Unit>()
@@ -125,6 +132,8 @@ internal class TxOwner(
         if (s == TxOwnerState.RELEASED || s == TxOwnerState.OFF_CRP) return@transition
         liveAttempt = attempt
         pollOnlyNow.clear()
+        pollOnlyNow.addAll(pollOnlyNextUp)
+        pollOnlyNextUp.clear()
         if (leverOn) toCrp(attempt, fx)
     }
 
@@ -147,9 +156,11 @@ internal class TxOwner(
                 CrpStreamEnd.RETRY -> {
                     s = TxOwnerState.TO_STREAMD
                     pollOnlyNow.clear()
+                    val token = Any()
+                    graceToken = token
                     grace = scope.launch {
                         delay(graceMs)
-                        toStreamdIfGrace()
+                        toStreamdIfGrace(token)
                     }
                 }
                 CrpStreamEnd.STOPPED -> toStreamd(TxOwnerState.STREAMD, rel, fx)
@@ -180,20 +191,26 @@ internal class TxOwner(
 
     /** `onWidFallback`: [sessionId] is polled from now on ([forLife] = until restart). */
     fun onWidFallback(sessionId: String, forLife: Boolean) = synchronized(lock) {
-        if (forLife) pollOnlyForLife += sessionId else pollOnlyNow += sessionId
+        when {
+            forLife -> pollOnlyForLife += sessionId
+            liveAttempt < 0 -> { pollOnlyNextUp += sessionId; pollOnlyNow += sessionId }
+            else -> pollOnlyNow += sessionId
+        }
     }
 
-    private fun toStreamdIfGrace() {
+    private fun toStreamdIfGrace(token: Any) {
         val rel = released()
         transition { fx ->
-            if (s != TxOwnerState.TO_STREAMD) return@transition
+            // RACSc-4: only the timer of the grace that runs now ends it (an older one may have passed its `delay` already)
+            if (s != TxOwnerState.TO_STREAMD || graceToken !== token) return@transition
             grace = null
+            graceToken = null
             toStreamd(TxOwnerState.STREAMD, rel, fx)
         }
     }
 
     private fun toCrp(attempt: Long, fx: MutableList<() -> Unit>) {
-        grace?.cancel(); grace = null
+        grace?.cancel(); grace = null; graceToken = null
         val streamdMayRun = s == TxOwnerState.STREAMD
         s = TxOwnerState.CRP
         crpAttempt = attempt
@@ -204,7 +221,7 @@ internal class TxOwner(
     /** Streamd owns the path ([next]); from CRP or the grace that is a new ownership (a new floor), else the live reader stays. */
     private fun toStreamd(next: TxOwnerState, released: Boolean, fx: MutableList<() -> Unit>) {
         if (released) { toReleased(fx); return }
-        grace?.cancel(); grace = null
+        grace?.cancel(); grace = null; graceToken = null
         pollOnlyNow.clear()
         val wasStreamd = s == TxOwnerState.STREAMD || s == TxOwnerState.OFF_CRP
         s = next
@@ -214,7 +231,7 @@ internal class TxOwner(
     }
 
     private fun toReleased(fx: MutableList<() -> Unit>) {
-        grace?.cancel(); grace = null
+        grace?.cancel(); grace = null; graceToken = null
         s = TxOwnerState.RELEASED
         fx += { effects.stopStreamd() }
     }

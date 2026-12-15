@@ -1,0 +1,153 @@
+package com.clauderemote.integration
+
+import com.clauderemote.integration.testsupport.ThrottleRelay
+import com.clauderemote.session.service.ExecUnavailable
+import com.clauderemote.session.service.TmuxProbes
+import com.clauderemote.session.service.TxVia
+import com.clauderemote.session.service.crp.layer.CrpRouted
+import com.clauderemote.session.service.crp.layer.TaggedExec
+import kotlinx.coroutines.runBlocking
+import org.junit.ClassRule
+import org.junit.Rule
+import org.junit.Test
+import org.junit.rules.TestWatcher
+import org.junit.rules.Timeout
+import org.junit.runner.Description
+import java.util.concurrent.Executors
+import java.util.concurrent.Future
+import java.util.concurrent.TimeUnit
+import kotlin.test.assertTrue
+
+/**
+ * TX-2 = P5 (dodatek 1 §3.6, dodatek B2bc-4 §1.3): 51 watches with non-zero offsets catch up over ONE CRP connection through a
+ * 1 Mbit/s [ThrottleRelay] — once with gzip on compressible lines, once on incompressible ones. Limits: crd logs no
+ * `conn-overflow` (stdout of `crd serve` and its `crd.log`), the connection never drops, no `hung`, and the p95 of `probe.has-session` during the burst stays ≤ 2× its p95
+ * without the burst (measured in the same run). Mutant "waves off" (`TxLimits.WAVE_K` = ∞) ⇒ red.
+ *
+ * Outside the normal integration run: the filter of C0i-5 in `shared/build.gradle.kts` excludes this class unless
+ * `-PcrBurst=true` (`--tests '*TxBurstMeasureTest'` ⇒ tests 1, skipped 0). Cap 20 min, rule 1.5 ×.
+ */
+class TxBurstMeasureTest {
+    companion object {
+        @get:ClassRule @JvmStatic val classTimeout: Timeout = Timeout.seconds(1_800)
+        private const val STAGE_A = -1L
+        private const val FAILED = -2L
+        private const val MAX_IN_FLIGHT = 4
+    }
+
+    private var rig: TxCrdRig? = null
+    private var relay: ThrottleRelay? = null
+
+    @get:Rule val dumpOnFailure = object : TestWatcher() {
+        override fun failed(e: Throwable?, description: Description?) { rig?.let { println(it.dump()) } }
+        override fun finished(description: Description?) { rig?.close(); relay?.close() }
+    }
+
+    private fun uuid(run: Int, n: Int) = "%08x-0000-4000-8000-%012x".format(0xc0000000L + run * 1000 + n, n)
+
+    private fun line(id: String, compressible: Boolean, rnd: java.util.Random): String {
+        val body = if (compressible) "the same words again and again ".repeat(60)
+        else java.util.Base64.getEncoder().encodeToString(ByteArray(1_400).also { rnd.nextBytes(it) })
+        return """{"type":"assistant","uuid":"$id","timestamp":"2026-12-15T10:00:00.000Z","message":{"role":"assistant","content":"$body"}}""" + "\n"
+    }
+
+    private fun p95(xs: List<Long>): Long = xs.sorted().let { it[((it.size - 1) * 95) / 100] }
+
+    /** One has-session over CRP: its round trip in ms; [STAGE_A] = the layer took Stage A, [FAILED] = the rpc failed. */
+    private fun probe(r: TxCrdRig): Long = runBlocking {
+        val t0 = System.nanoTime()
+        try {
+            when (r.layer.route(r.serverId, TaggedExec.HAS_SESSION, TmuxProbes.hasSessionCmd(SshdFixture.KEEPALIVE_SESSION), null, 30_000, periodic = false)) {
+                is CrpRouted.Done -> (System.nanoTime() - t0) / 1_000_000
+                is CrpRouted.StageA -> STAGE_A
+            }
+        } catch (e: ExecUnavailable) {
+            println("P5 probe failed after ${(System.nanoTime() - t0) / 1_000_000} ms: ${e.message}")
+            FAILED
+        }
+    }
+
+    /**
+     * A probe started every [everyMs] while [busy] holds, on its own thread (a slow answer never delays the next start), at most
+     * [MAX_IN_FLIGHT] at once (an interactive user does not stack more; a start over it is skipped and counted in [skipped]); the
+     * results of the probes that started in that time.
+     */
+    private fun probing(r: TxCrdRig, everyMs: Long, skipped: IntArray = IntArray(1), busy: () -> Boolean): List<Long> {
+        val pool = Executors.newFixedThreadPool(MAX_IN_FLIGHT)
+        val got = ArrayList<Future<Long>>()
+        try {
+            while (busy()) {
+                if (got.count { !it.isDone } < MAX_IN_FLIGHT) got += pool.submit<Long> { probe(r) } else skipped[0]++
+                Thread.sleep(everyMs)
+            }
+            return got.map { it.get(60, TimeUnit.SECONDS) }
+        } finally { pool.shutdownNow() }
+    }
+
+    /** 51 sessions SUBscribed at non-zero offsets with [backlog] bytes behind each; probes while they catch up. */
+    private fun run(r: TxCrdRig, run: Int, compressible: Boolean, backlog: Int, baseline: Long, problems: MutableList<String>): String {
+        val rnd = java.util.Random(run.toLong())
+        val ids = (0 until 51).map { "b${run}x$it" }
+        val files = ids.mapIndexed { i, id ->
+            val f = r.transcript(uuid(run, i))
+            val sb = StringBuilder()
+            sb.append(line("$id-head", compressible, rnd))
+            val off = sb.length
+            while (sb.length - off < backlog) sb.append(line("$id-${sb.length}", compressible, rnd))
+            f.writeText(sb.toString())
+            f to off.toLong()
+        }
+        val wire0 = relay!!.down.get()
+        val t0 = System.nanoTime()
+        ids.forEachIndexed { i, id -> r.addSession(id, uuid(run, i), files[i].second) }
+        val deadline = System.nanoTime() + 900_000_000_000L
+        val done = { ids.withIndex().all { (i, id) -> r.crpRecs(id).lastOrNull()?.o == files[i].first.length() } }
+        val skipped = IntArray(1)
+        val all = probing(r, 500, skipped) { !done() && System.nanoTime() < deadline }
+        check(done()) { "the 51 backlogs did not arrive in 15 min: ${ids.count { r.crpRecs(it).isNotEmpty() }} started" }
+        val ms = (System.nanoTime() - t0) / 1_000_000
+        val wire = relay!!.down.get() - wire0
+        for ((i, id) in ids.withIndex()) {
+            val f = files[i].first
+            val got = java.io.ByteArrayOutputStream().also { o -> r.crpRecs(id).forEach { o.write(it.bytes) } }.toByteArray()
+            if (!got.contentEquals(f.readBytes().copyOfRange(files[i].second.toInt(), f.length().toInt()))) problems += "run $run: $id: the backlog is not whole"
+        }
+        val during = all.filter { it >= 0 }.sorted()
+        val stageA = all.count { it == STAGE_A }
+        val failed = all.count { it == FAILED }
+        val p = if (during.isEmpty()) -1 else p95(during)
+        val summary = "run=$run gzip_data=$compressible backlog=${51L * backlog} B in $ms ms, wire=$wire B, probes=${during.size} " +
+            "(stageA=$stageA failed=$failed skipped_at_${MAX_IN_FLIGHT}_in_flight=${skipped[0]}), p50=${during.getOrNull(during.size / 2)} ms, p95=$p ms, max=${during.lastOrNull()} ms (baseline p95 $baseline ms)"
+        println("P5 $summary")
+        if (during.size < 5) problems += "fewer than 5 probes during the burst: $summary"
+        if (stageA != 0 || failed != 0) problems += "a probe fell to Stage A or failed: $summary"
+        if (p > 2 * baseline) problems += "p95 of probe.has-session during the burst > 2x without: $summary"
+        ids.forEach { r.svc.unregisterStreamWatch(r.serverId, it) }
+        return summary
+    }
+
+    @Test fun fiftyOneWatchesCatchUpOverOneMbitWithoutOverflowDropsOrSlowProbes() {
+        val r = TxCrdRig(crpPort = { fx -> ThrottleRelay(fx.port).also { relay = it }.port }).also { rig = it }
+        // the connection up (a has-session starts it) and a baseline without the burst, through the same relay, probed the same way
+        waitUntil(60_000, "CRP answers") { probe(r) >= 0 }
+        val n = intArrayOf(0)
+        val base = probing(r, 250) { n[0]++ < 40 }.filter { it >= 0 }
+        assertTrue(base.size >= 30, "baseline probes: ${base.size}")
+        val baseline = maxOf(p95(base), 1L)
+        println("P5 baseline p95=$baseline ms over ${base.size} probes")
+        val problems = ArrayList<String>()
+        val a = run(r, 1, compressible = true, backlog = 1 shl 20, baseline = baseline, problems = problems)
+        val b = run(r, 2, compressible = false, backlog = 1 shl 20, baseline = baseline, problems = problems)
+        val crd = (r.fx.daemonOut?.readTextOrEmpty() ?: "") + r.crdLog()
+        println("P5 crd.log conn lines:\n" + r.crdLog().lines().filter { "conn-" in it }.joinToString("\n"))
+        if ("conn-overflow" in crd) problems += "crd logged conn-overflow: ${crd.lines().filter { "overflow" in it }.take(5)}"
+        if (r.downs().isNotEmpty()) problems += "the connection dropped: ${r.downs()}"
+        if (r.logs.any { "hung" in it }) problems += "hung: ${r.logs.filter { "hung" in it }}"
+        if (r.ups() != 1) problems += "ups=${r.ups()}, want 1"
+        assertTrue(r.recs.isNotEmpty() && r.recs.all { it.route.via == TxVia.CRP }, "CT's deltas are TxVia.CRP")
+        val d = r.flushStats("crp")
+        assertTrue(d > 0, "tx stats route=crp deltas=$d")
+        println("P5 RESULT\n$a\n$b\ncrp_deltas=$d conn_overflow=${"conn-overflow" in crd} downs=${r.downs().size} hung=${r.logs.count { "hung" in it }}")
+        assertTrue(problems.isEmpty(), "P5 limits:\n" + problems.joinToString("\n"))
+    }
+}

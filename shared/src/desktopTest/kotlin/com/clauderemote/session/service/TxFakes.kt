@@ -21,6 +21,8 @@ internal class TxFakeWatches(override val serverId: String = "srv-1") : CrpTxWat
     val activeIds = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
     /** Called at each `watch`, before it is recorded (a test samples the state of the service at that instant). */
     @Volatile var onWatch: (String) -> Unit = {}
+    /** Called at each `unwatch`, before it is recorded (RACSc-1: a preemption right before the call reaches CT). */
+    @Volatile var onUnwatch: (String) -> Unit = {}
     val opens = AtomicInteger()
     /** The wids CT holds now (sessionId), in the order of their first `watch()` since their last `unwatch` (R6). */
     val held: MutableSet<String> = java.util.Collections.synchronizedSet(LinkedHashSet<String>())
@@ -37,7 +39,7 @@ internal class TxFakeWatches(override val serverId: String = "srv-1") : CrpTxWat
         held += sessionId
         calls += "watch $sessionId $uuid $cwd off=${offset()}"
     }
-    override fun unwatch(sessionId: String) { held -= sessionId; calls += "unwatch $sessionId" }
+    override fun unwatch(sessionId: String) { onUnwatch(sessionId); held -= sessionId; calls += "unwatch $sessionId" }
     override fun active(sessionId: String): Boolean = sessionId in activeIds
 
     /** CT's Up of [attempt]: a SUB for every wid it holds (it keeps them across attempts), then `onTxUp`. */

@@ -1,11 +1,15 @@
 package com.clauderemote.session.service
 
+import com.clauderemote.session.service.crp.tx.TxSourceStats
 import com.clauderemote.session.transcript.TranscriptStream
 import com.clauderemote.util.DataMeter
 import com.clauderemote.util.isoToEpochMillis
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.selects.onTimeout
 import kotlinx.coroutines.selects.select
@@ -40,6 +44,8 @@ internal class TxSinkImpl(
      * of one box never writes into a session of another; no tab = dropped. null = a caller with one server (tests).
      */
     private val serverOf: ((sessionId: String) -> String?)? = null,
+    /** CT's counters of a server (TX-5): they ride the `tx stats` line of the CRP route; null = none (tests, no CRP). */
+    private val ctStats: (serverId: String) -> TxSourceStats? = { null },
 ) : TranscriptSink {
     private class Item(
         val route: TxRoute, val sessionId: String, val u: String, val f: Long, val o: Long, val bytes: ByteArray,
@@ -64,7 +70,9 @@ internal class TxSinkImpl(
     private val stats = ConcurrentHashMap<String, TxStats>()
 
     private fun statsOf(serverId: String, via: TxVia): TxStats =
-        stats.computeIfAbsent("$serverId/${via.name}") { TxStats(serverId, if (via == TxVia.CRP) "crp" else "streamd", clock, log) }
+        stats.computeIfAbsent("$serverId/${via.name}") {
+            TxStats(serverId, if (via == TxVia.CRP) "crp" else "streamd", clock, log, ct = if (via == TxVia.CRP) { { ctStats(serverId) } } else null)
+        }
 
     /** Tests: the cost of what waits in [serverId]'s queue now. */
     internal fun queuedCost(serverId: String): Int = queues[serverId]?.bytes?.get() ?: 0
@@ -123,9 +131,24 @@ internal class TxSinkImpl(
                 onDequeued?.invoke(item.route, item.sessionId)
                 val skip = q.skipUpTo[item.sessionId]
                 if (skip != null && item.seq <= skip) { statsOf(serverId, item.route.via).dropped(); continue }
-                deliver(serverId, q, item)
+                // RACSc-3: one delta that throws never ends the server's worker (its queue would stay, accepting into nothing)
+                try {
+                    deliver(serverId, q, item)
+                } catch (e: CancellationException) {
+                    if (!currentCoroutineContext().isActive) throw e
+                    workerError(serverId, item, e)
+                } catch (e: Throwable) {
+                    if (e is VirtualMachineError) throw e
+                    workerError(serverId, item, e)
+                }
             }
         }
+    }
+
+    /** A delivery that threw: dropped and counted (the safety poll reads it), one line without content. */
+    private fun workerError(serverId: String, item: Item, e: Throwable) {
+        statsOf(serverId, item.route.via).dropped()
+        log("tx sink worker of $serverId: ${e::class.simpleName} on a delivery, the delta is dropped (the safety poll reads it)")
     }
 
     private suspend fun deliver(serverId: String, q: ServerQueue, item: Item) {
@@ -135,6 +158,17 @@ internal class TxSinkImpl(
         if (serverOf != null && serverOf.invoke(item.sessionId) != serverId) { st.dropped(); return }
         // a session without a stream (closed meanwhile) is a dropped delta too (RKCSb-5)
         val stream = streamOf(item.sessionId) ?: run { st.dropped(); return }
+        // RACSb-5 (rest): a range with an unknown start (`f` < 0, a pre-v4 streamd or a forged frame) may not move the offset to
+        // where no byte came from: an end below 0 or beyond the stream's offset + the bytes is dropped. An end at or below the
+        // offset (rotation, truncation of a pre-v4 streamd) and an offset of 0 (pushLines drops it itself) keep the lenient rule.
+        if (item.f < 0) {
+            val have = stream.offsetFor(item.u)
+            if (item.o < 0 || (have > 0 && item.o - item.bytes.size > have)) {
+                st.dropped()
+                log("tx delta of ${item.sessionId} dropped: an unknown start with an end beyond the stream's offset")
+                return
+            }
+        }
         val lines = String(item.bytes, Charsets.UTF_8).lineSequence().filter { it.isNotBlank() }.toList()
         // Bounded: pushLines waits on the stream's pollMutex, which a slow safety poll can hold across a timeout-less SSH
         // read — an unbounded wait would head-of-line-block every session of the server (and, for streamd, starve the
@@ -192,7 +226,13 @@ internal class TxStats(
     private val route: String,
     private val clock: () -> Long,
     private val log: (String) -> Unit,
+    /**
+     * TX-5: CT's counters of the server (CRP route only): the line gets ` unheld= pieces= ct_resets=` (what CT counted since the
+     * previous line of this route, so nothing is lost between lines) and ` peak_partial=` (CT's largest unfinished line so far).
+     */
+    private val ct: (() -> TxSourceStats?)? = null,
 ) {
+    private var ctUnheld = 0L; private var ctPieces = 0L; private var ctResets = 0L
     private var windowStart = -1L
     private var deltas = 0; private var bytes = 0L; private var wire = 0L; private var dropped = 0; private var resets = 0
     private val lags = ArrayList<Long>()
@@ -226,7 +266,12 @@ internal class TxStats(
         if (deltas == 0 && dropped == 0) { windowStart = now; return null }
         val sorted = lags.sorted()
         fun pct(p: Int): String = if (sorted.isEmpty()) "-" else sorted[((sorted.size - 1) * p) / 100].toString()
-        val line = "tx stats server=$serverId route=$route deltas=$deltas bytes=$bytes wire=$wire dropped=$dropped reset=$resets lag_p50=${pct(50)} lag_p95=${pct(95)}"
+        var line = "tx stats server=$serverId route=$route deltas=$deltas bytes=$bytes wire=$wire dropped=$dropped reset=$resets lag_p50=${pct(50)} lag_p95=${pct(95)}"
+        ct?.invoke()?.let { c ->
+            val unheld = c.unheld; val pieces = c.pieces; val resetsCt = c.resets
+            line += " unheld=${unheld - ctUnheld} pieces=${pieces - ctPieces} ct_resets=${resetsCt - ctResets} peak_partial=${c.peakPartialBytes}"
+            ctUnheld = unheld; ctPieces = pieces; ctResets = resetsCt
+        }
         deltas = 0; bytes = 0; wire = 0; dropped = 0; resets = 0; lags.clear()
         windowStart = now
         return line

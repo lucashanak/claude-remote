@@ -14,7 +14,6 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.test.StandardTestDispatcher
@@ -337,9 +336,13 @@ class CrpTxSourceKolo1cTest {
 
     // ---------------------------------------------------------------- CTc14: the worker starts outside the lock (INFO-1)
 
-    /** INFO-1: on an immediate dispatcher `open()` starts its worker outside the source's lock, so a listener never runs under it. */
-    @Test fun onAnImmediateDispatcherTheListenerNeverRunsUnderTheSourcesLock() = runTest {
-        val e = TxEnv(this, io = Dispatchers.Unconfined)
+    /**
+     * INFO-1: `open()` starts its worker outside the source's lock, so a listener never runs under it. Kolo 2 (RACTc-4): an io that
+     * needs no dispatch (the Unconfined of round 1c) is refused at construction (`CrpTxSourceKolo2Test`), so this runs on the
+     * dispatching test dispatcher.
+     */
+    @Test fun theListenerNeverRunsUnderTheSourcesLock() = runTest {
+        val e = TxEnv(this)
         val lock = CrpTxSourceImpl::class.java.getDeclaredField("lock").apply { isAccessible = true }.get(e.src)
         val seen = ArrayList<Boolean>()
         val lis = object : CrpTxListener {
@@ -350,6 +353,7 @@ class CrpTxSourceKolo1cTest {
         val l = e.link
         e.src.onUp(CrpStreamUp(l, l.attempt, nowMs = 1_700_000_000_000, wallAtWelcomeMs = 1_700_000_000_000, handshakeMs = 20, stream = null, resumed = null, feats = l.feats))
         e.src.open(e.sink, lis)                                             // the Up that came first: the worker takes it at once
+        e.t.runCurrent()
         assertEquals(listOf(false), seen, "onTxUp ran, and not under the lock of open()")
     }
 
