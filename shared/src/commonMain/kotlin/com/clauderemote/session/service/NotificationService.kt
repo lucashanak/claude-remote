@@ -8,6 +8,7 @@ import com.clauderemote.session.PromptType
 import com.clauderemote.session.TabManager
 import com.clauderemote.session.transcript.TranscriptEntry
 import com.clauderemote.session.transcript.TranscriptStream
+import com.clauderemote.session.service.crp.layer.crpStreams
 import com.clauderemote.util.FileLogger
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -236,6 +237,8 @@ internal class NotificationService(
     private val backgroundSignal: kotlinx.coroutines.flow.StateFlow<Boolean> = com.clauderemote.session.AppBackground.background,
     /** The device's wall clock as the watcher loop measures the server's skew with it; a test moves it (B2b K2). */
     private val wallClock: () -> Long = { System.currentTimeMillis() },
+    /** The CRP layer's streams side (B2b K4, dodatek B2bc-1 §2.6); null = no CRP streams: Stage A only. A test gives a fake. */
+    private val streams: () -> com.clauderemote.session.service.crp.layer.CrpStreamHost? = { registry.crpStreams() },
 ) {
     // Prompt detection for notifications — quiescence-based, reads rendered screen state.
     internal val promptDetector = InputPromptDetector().apply {
@@ -366,6 +369,8 @@ internal class NotificationService(
         const val CAP_STALE_MS = 2L * 60 * 1000
         /** Only an applied event at most this old sets CAP=1: not the hour-old backlog of a watcher's replay. */
         const val CAP_FRESH_MAX_AGE_MS = HookEventReducer.FIRST_SIGHTING_MAX_AGE_MS
+        /** KBH-7: the longest a replayed perm/ask waits for the end of CRP's replay (the hand-over's own cap). */
+        const val REPLAY_HOLD_MAX_MS = 30_000L
     }
 
     /** Longest wait between two silence ticks while no transport of the session is connected (backoff). */
@@ -615,6 +620,10 @@ internal class NotificationService(
         val runIds = java.util.concurrent.atomic.AtomicLong()
         val effects = EffectQueue()
         lateinit var sink: WatcherEventSink
+        /** B2b K4: the route between Stage A and crd's `SUB ev`; NotificationService only posts to it. */
+        lateinit var route: com.clauderemote.session.service.crp.layer.EvRoute
+        /** KBH-7: true while CRP replays a resumed backlog — its perm/ask notifications wait for the end of it. */
+        val replayHold = kotlinx.coroutines.flow.MutableStateFlow(false)
     }
     private val evServers = java.util.concurrent.ConcurrentHashMap<String, EvServer>()
 
@@ -622,8 +631,30 @@ internal class NotificationService(
         evServers.computeIfAbsent(serverId) { id ->
             EvServer(id).also {
                 it.sink = WatcherEventSink(evOps(it))
+                it.route = com.clauderemote.session.service.crp.layer.EvRoute(
+                    id, evRouteSide(it), streams, scope, kotlinx.coroutines.Dispatchers.Default,
+                    clock = { System.nanoTime() / 1_000_000 }, log = { line -> FileLogger.log(TAG, line) },
+                )
             }
         }
+
+    /** What [com.clauderemote.session.service.crp.layer.EvRoute] may do here: nothing that waits for it or calls it back. */
+    private fun evRouteSide(ev: EvServer) = object : com.clauderemote.session.service.crp.layer.EvRouteSide {
+        override fun sink(): EventSink = ev.sink
+        override fun setOwner(to: EvPath?) = setEvOwner(ev.serverId, to)
+        override fun hasSessions(): Boolean = serverNotifyWatchers[ev.serverId]?.tmuxToSession?.isNotEmpty() == true
+        override fun stopStageA() = stopStageA(ev.serverId)
+        override fun hooksOn(): Boolean = CommFlags.effectiveFor(ev.serverId).hooks
+        override fun repairBootstrap() {
+            registry.bootstrap?.let { b ->
+                b.invalidate(ev.serverId)
+                scope.launch { b.ensure(ev.serverId) }
+            }
+        }
+        override fun hookInactive(sessionId: String) = setHookActive(sessionId, false)
+        override fun replayHold(on: Boolean) { ev.replayHold.value = on }
+        override fun unknownSrcDropped(): Long = ev.sink.unknownSrcDropped
+    }
 
     /**
      * THE only place a Stage A reader starts (B2b K2, R9; KBH-1/KBK-3), under [ev]'s and [w]'s monitors, and not while CRP
@@ -642,7 +673,7 @@ internal class NotificationService(
         private fun w() = serverNotifyWatchers[ev.serverId]
         override fun stopMarker(line: String, skewMs: Long?) { w()?.let { dispatchStopMarker(it, line, skewMs) } }
         override fun hookEvent(line: String, skewMs: Long, errMs: Long, path: EvPath) {
-            w()?.let { dispatchHookEvent(it, line, skewMs, errMs) }
+            w()?.let { dispatchHookEvent(it, line, skewMs, errMs, hold = if (path == EvPath.CRP && ev.replayHold.value) ev.replayHold else null) }
         }
         override fun forgetLine(line: String, skewMs: Long) { w()?.let { dispatchForgetLine(it, line, skewMs) } }
         override fun jarvisLine(line: String, skewMs: Long) {
@@ -931,7 +962,7 @@ internal class NotificationService(
                 launchStageA(ev, w)
                 true
             } }
-            if (registered) return
+            if (registered) { ev.route.registered(sessionId); return }
         }
     }
 
@@ -1231,7 +1262,11 @@ internal class NotificationService(
      * Background sessions only get a notification; the active tab in the foreground is
      * covered by the screen detector, so a second alert is not raised for it.
      */
-    private fun dispatchHookEvent(w: ServerNotifyWatcher, line: String, skewMs: Long, skewErrMs: Long) {
+    private fun dispatchHookEvent(
+        w: ServerNotifyWatcher, line: String, skewMs: Long, skewErrMs: Long,
+        /** KBH-7: a CRP line of a resume replay — its notification waits until this is false (≤ [REPLAY_HOLD_MAX_MS]). */
+        hold: kotlinx.coroutines.flow.StateFlow<Boolean>? = null,
+    ) {
         val e = HookEventLine.parse(line)
         if (e == null) {
             FileLogger.log(TAG, "Hook event line not understood: ${line.take(120)}")
@@ -1269,6 +1304,9 @@ internal class NotificationService(
             }
             val n = r.notify ?: return@onSessionLane
             kotlinx.coroutines.delay(hookSettleMs)
+            // KBH-7: a replayed perm/ask waits for the end of the replay, so its successor (if the replay holds one) has
+            // passed the reducer by the time it is judged superseded
+            if (hold != null) kotlinx.coroutines.withTimeoutOrNull(REPLAY_HOLD_MAX_MS) { hold.first { !it } }
             if (w.reducer.isSuperseded(e.tmux, e.atMs)) return@onSessionLane
             if (isActive && !isBackground()) return@onSessionLane
             val hint = if (n.kind == "ask") PromptType.INPUT_PROMPT.displayHint else PromptType.PERMISSION_PROMPT.displayHint
@@ -1488,6 +1526,8 @@ internal class NotificationService(
                     }
                 }
             }
+            // after the monitor, non-blocking (B2b K4: the route closes the subscription once no session is left)
+            evServers[serverId]?.route?.unregistered(sessionId)
         }
     }
 }

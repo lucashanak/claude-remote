@@ -32,6 +32,8 @@ internal class WatcherK1Harness(
     private val newChannel: ((Int) -> WatcherScriptedExecChannel)? = null,
     /** The device's wall clock as the service reads it (B2b K2 seam); the real one unless a test moves it. */
     private val wallClock: () -> Long = { System.currentTimeMillis() },
+    /** The CRP streams side (K4); null = none, as in production until the layer binds it. */
+    private val streams: com.clauderemote.session.service.crp.layer.CrpStreamHost? = null,
 ) {
     val serverId = "srv-k1"
     val tabs = TabManager()
@@ -78,7 +80,7 @@ internal class WatcherK1Harness(
             updateActivity = { id, a -> activity += id to a },
             lastAssistantEntry = { null }, entriesOf = { emptyList() }, streamOrNull = { null },
             onNeedsInput = { id, kind, _, _, _, _ -> needs += id to kind },
-            jarvis = hub, wallClock = wallClock,
+            jarvis = hub, wallClock = wallClock, streams = { streams },
         )
         service.hookSink = object : HookEventSink {
             override fun onActivity(serverId: String, tmuxName: String, atMs: Long) { hookCalls += "activity $tmuxName" }
