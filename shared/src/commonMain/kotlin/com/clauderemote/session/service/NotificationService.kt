@@ -234,6 +234,8 @@ internal class NotificationService(
     internal val jarvis: JarvisAlertHub = JarvisAlertHub(),
     /** [isBackground] as a flow: a backgrounded watcher retry without a connection is cut short by the return to front. */
     private val backgroundSignal: kotlinx.coroutines.flow.StateFlow<Boolean> = com.clauderemote.session.AppBackground.background,
+    /** The device's wall clock as the watcher loop measures the server's skew with it; a test moves it (B2b K2). */
+    private val wallClock: () -> Long = { System.currentTimeMillis() },
 ) {
     // Prompt detection for notifications — quiescence-based, reads rendered screen state.
     internal val promptDetector = InputPromptDetector().apply {
@@ -377,7 +379,7 @@ internal class NotificationService(
 
     /** Test seam: the tail of [serverId] connected or lost (the rig has no exec channel). */
     internal fun setWatcherLiveForTest(serverId: String, live: Boolean) {
-        serverNotifyWatchers[serverId]?.live = live
+        if (serverNotifyWatchers[serverId] != null) evServer(serverId).live = live
     }
 
     private fun hooksSwitchedOff(sessionId: String): Boolean {
@@ -479,7 +481,7 @@ internal class NotificationService(
         for (w in serverNotifyWatchers.values) {
             for ((tmux, sid) in w.tmuxToSession) {
                 if (sid == sessionId) {
-                    w.reducer.approvalSince(tmux)?.let { return it to (w.live && !hookOffSwitch(w.serverId)) }
+                    w.reducer.approvalSince(tmux)?.let { return it to (evServers[w.serverId]?.live == true && !hookOffSwitch(w.serverId)) }
                 }
             }
         }
@@ -579,8 +581,6 @@ internal class NotificationService(
     private class ServerNotifyWatcher(val serverId: String) {
         /** tmux session name → app session id, updated on attach/detach. */
         val tmuxToSession = java.util.concurrent.ConcurrentHashMap<String, String>()
-        /** True while the tail channel is connected (hook-based detection active). */
-        @Volatile var live = false
         var job: kotlinx.coroutines.Job? = null
         /**
          * The live `tail -f` exec channel. Held here because coroutine
@@ -597,6 +597,157 @@ internal class NotificationService(
         val forgets = ForgetTracker()
     }
     private val serverNotifyWatchers = java.util.concurrent.ConcurrentHashMap<String, ServerNotifyWatcher>()
+
+    /**
+     * One server's event roads (B2b K2; dodatek B2bc-2 V6, RABA-4): which road owns the live state (the hook-active flags,
+     * Jarvis' "tail connected"), whether that state is live, whether Jarvis was told so, the Stage A attempt counter and the
+     * one serialized sink. Per SERVER, not per watcher object: it outlives the last unregistration and the next watcher, so a
+     * road that owns the state keeps it, a new tab of the server gets its lines, and attempts keep growing (K10).
+     * [owner], [live] and [jarvisUp] change only in the sink's transitions, under THIS object's monitor (lock order: sink →
+     * this → the watcher's); Jarvis is told after that monitor, in order, through [effects] (V2).
+     */
+    private class EvServer(val serverId: String) {
+        @Volatile var owner: EvPath? = null
+        /** True while the owner's road is up (hook-based detection active). */
+        @Volatile var live = false
+        var jarvisUp = false
+        /** The Stage A attempt counter: every channel a loop opens is one attempt of [EvPath.STAGE_A] (R10), per server. */
+        val runIds = java.util.concurrent.atomic.AtomicLong()
+        val effects = EffectQueue()
+        lateinit var sink: WatcherEventSink
+    }
+    private val evServers = java.util.concurrent.ConcurrentHashMap<String, EvServer>()
+
+    private fun evServer(serverId: String): EvServer =
+        evServers.computeIfAbsent(serverId) { id ->
+            EvServer(id).also {
+                it.sink = WatcherEventSink(evOps(it))
+            }
+        }
+
+    /**
+     * THE only place a Stage A reader starts (B2b K2, R9; KBH-1/KBK-3), under [ev]'s and [w]'s monitors, and not while CRP
+     * owns the live state — a registration, a reconnect of a tab or a second session then starts no second `tail`. The
+     * loop itself ends once CRP owns the state ([runServerNotifyWatcher]), so no road starts one around this.
+     */
+    private fun launchStageA(ev: EvServer, w: ServerNotifyWatcher) {
+        if (ev.owner == EvPath.CRP) return
+        if (w.job?.isActive != true) {
+            w.job = scope.launch { runServerNotifyWatcher(w, coroutineContext[kotlinx.coroutines.Job]!!) }
+        }
+    }
+
+    /** The sink's view of the service, for one server: dispatch to the server's CURRENT watcher, the live state under [ev]. */
+    private fun evOps(ev: EvServer) = object : WatcherOps {
+        private fun w() = serverNotifyWatchers[ev.serverId]
+        override fun stopMarker(line: String, skewMs: Long?) { w()?.let { dispatchStopMarker(it, line, skewMs) } }
+        override fun hookEvent(line: String, skewMs: Long, errMs: Long, path: EvPath) {
+            w()?.let { dispatchHookEvent(it, line, skewMs, errMs) }
+        }
+        override fun forgetLine(line: String, skewMs: Long) { w()?.let { dispatchForgetLine(it, line, skewMs) } }
+        override fun jarvisLine(line: String, skewMs: Long) {
+            // No clock line yet means no skew to judge an age by: the clock probe is echoed
+            // before tail starts, so this only guards a malformed probe.
+            if (!jarvis.onLine(ev.serverId, line, skewMs)) {
+                FileLogger.log(TAG, "Jarvis alert line not understood: ${line.take(120)}")
+            } else {
+                jarvis.ensureTicker(scope, isBackground)
+            }
+        }
+
+        override fun applyOwner(owner: EvPath?, live: Boolean, jarvisUp: Boolean) = synchronized(ev) {
+            beforeOwnerSwitch?.invoke()
+            ev.owner = owner
+            if (ev.live != live) {
+                ev.live = live
+                // Under the monitor a registration takes, so a session registering right now can't slip between `live`
+                // and the fan-out and miss both.
+                beforeFanOut?.invoke()
+                w()?.let { w -> synchronized(w) { w.tmuxToSession.values.forEach { setHookActive(it, live) } } }
+            }
+            // Jarvis by STATE (RKBA-2, RABA-3): told only when what it holds differs from what the new owner says.
+            if (ev.jarvisUp != jarvisUp) {
+                ev.jarvisUp = jarvisUp
+                val id = ev.serverId
+                ev.effects.post(if (jarvisUp) { { jarvis.connected(id) } } else { { jarvis.disconnected(id) } })
+            }
+        }
+
+        override fun runEffects() = ev.effects.drain()
+    }
+
+    /** Test seam (B2b K2): between `live` changing and the fan-out, inside the monitor. */
+    @Volatile internal var beforeFanOut: (() -> Unit)? = null
+
+    /** Test seam (B2b K2): inside the monitor of an owner transition, before the owner changes. */
+    @Volatile internal var beforeOwnerSwitch: (() -> Unit)? = null
+
+    /** Test seam (RABAb-5, BAc6): a Stage A loop decided to end because CRP owns the state, before its job completes. */
+    @Volatile internal var afterStageAEndDecided: (() -> Unit)? = null
+
+    /**
+     * RABAb-5 (BAc6): whether a Stage A loop ends because CRP owns the state, decided under the monitors [launchStageA]
+     * takes, and the loop's [job] let go there: a hand-back racing with the end either finds the loop going on (the owner is
+     * no longer CRP) or no job at all (so it starts a fresh one), never a job that is about to end.
+     */
+    private fun endsUnderCrp(ev: EvServer, w: ServerNotifyWatcher, job: kotlinx.coroutines.Job): Boolean {
+        val ends = synchronized(ev) {
+            synchronized(w) {
+                if (ev.owner != EvPath.CRP) false
+                else { if (w.job === job) w.job = null; true }
+            }
+        }
+        if (ends) afterStageAEndDecided?.invoke()
+        return ends
+    }
+
+    /** Test seam (RTBA-9): the channel [serverId]'s watcher has published, null = none. */
+    internal fun watcherChannelForTest(serverId: String): Any? = serverNotifyWatchers[serverId]?.channel
+
+    /** Test seam (B2b K2, KBH-1): the Stage A job [serverId]'s watcher holds, null = none ever launched. */
+    internal fun watcherJobForTest(serverId: String): Any? = serverNotifyWatchers[serverId]?.job
+
+    /** The road that owns [serverId]'s live state, null = none. */
+    internal fun evOwner(serverId: String): EvPath? = evServers[serverId]?.owner
+
+    /**
+     * The one sink of [serverId]'s lines, per server (null = no session of it ever registered). A road takes it at EVERY
+     * call, never keeps it: it is the same object for the server's life in this service, but only this says so.
+     */
+    internal fun evSink(serverId: String): EventSink? = evServers[serverId]?.sink
+
+    /**
+     * Hands the live state to [to] (B2b K2; K4's hand-over), the whole transition (dodatek B2bc-2 V6): owner, live, the
+     * hook-active fan-out and Jarvis by the new owner's state, effects after the monitor. A state handed to Stage A (or to
+     * nobody) starts the Stage A reader when sessions are registered and none runs.
+     */
+    internal fun setEvOwner(serverId: String, to: EvPath?) {
+        val ev = evServers[serverId] ?: return
+        ev.sink.setOwner(to)
+        if (to == EvPath.CRP) return
+        val w = serverNotifyWatchers[serverId] ?: return
+        synchronized(ev) {
+            synchronized(w) {
+                if (serverNotifyWatchers[serverId] === w && w.tmuxToSession.isNotEmpty()) launchStageA(ev, w)
+            }
+        }
+    }
+
+    /**
+     * Ends the Stage A reader without touching the registrations: the job is cancelled and the channel closes OFF the caller
+     * (`ChannelOpen.disconnect` on IO, never under a monitor — RTBA-3). The live state is left alone only while another road
+     * (CRP) owns it — K4 calls this after the hand-over; when Stage A still owns it, the end of its road gives it up.
+     */
+    internal fun stopStageA(serverId: String) {
+        val w = serverNotifyWatchers[serverId] ?: return
+        val c = synchronized(w) {
+            w.job?.cancel()
+            w.channel
+        } ?: return
+        scope.launch(kotlinx.coroutines.Dispatchers.IO + kotlinx.coroutines.NonCancellable) {
+            try { com.clauderemote.connection.ChannelOpen.disconnect(c) } catch (_: Exception) {}
+        }
+    }
 
     /**
      * Where hook events that reach beyond this service go (latch re-arm on `work`,
@@ -758,8 +909,10 @@ internal class NotificationService(
             // attaching sessions could each install their own watcher for one
             // server. The re-check below would still catch it, but only after a
             // second tail had been minted on the same file.
+            val ev = evServer(serverId)
             val w = serverNotifyWatchers.computeIfAbsent(serverId) { ServerNotifyWatcher(serverId) }
-            val registered = synchronized(w) {
+            // The server's event monitor first (lock order: sink → ev → w): the live state and its fan-out live there.
+            val registered = synchronized(ev) { synchronized(w) {
                 // Whole register sequence under the watcher's monitor, and
                 // re-checked against the map: a concurrent last-session
                 // disconnect may have just emptied + removed this instance —
@@ -774,12 +927,10 @@ internal class NotificationService(
                 // Watcher already tailing → hook detection is live for this
                 // session now. Under the monitor so it can't interleave with
                 // the connect fan-out and miss the one-shot activation.
-                if (w.live) setHookActive(sessionId, true)
-                if (w.job?.isActive != true) {
-                    w.job = scope.launch { runServerNotifyWatcher(w) }
-                }
+                if (ev.live) setHookActive(sessionId, true)
+                launchStageA(ev, w)
                 true
-            }
+            } }
             if (registered) return
         }
     }
@@ -809,7 +960,7 @@ internal class NotificationService(
             try {
                 block(ch)
             } finally {
-                try { ch.disconnect() } catch (_: Exception) {}
+                try { com.clauderemote.connection.ChannelOpen.disconnect(ch) } catch (_: Exception) {}
             }
         } != null
     }
@@ -856,7 +1007,8 @@ internal class NotificationService(
         }
     }
 
-    private suspend fun runServerNotifyWatcher(w: ServerNotifyWatcher) = kotlinx.coroutines.coroutineScope {
+    /** [myJob] = the job [launchStageA] put into `w.job` for this loop. */
+    private suspend fun runServerNotifyWatcher(w: ServerNotifyWatcher, myJob: kotlinx.coroutines.Job) = kotlinx.coroutines.coroutineScope {
         // Retry loop: the exec channel can die silently (mobile networks,
         // HyperOS battery management kill the socket without dropping the
         // main SSH channel). Previously the watcher exited permanently and
@@ -864,12 +1016,20 @@ internal class NotificationService(
         // background sessions then had no detection path at all.
         var attempt = 0
         var noRoute = 0
+        val ev = evServer(w.serverId)
         while (isActive && w.tmuxToSession.isNotEmpty()) {
+            // A road that CRP owns has no Stage A reader: neither a new job (launchStageA) nor this loop's next attempt
+            // (RKBA-3, RABA-1). K4 starts Stage A again through setEvOwner when CRP gives the state back.
+            if (endsUnderCrp(ev, w, myJob)) break
+            var overtaken = false
             try {
                 // The long-lived tail is ONE stream: it goes through useWatcherChannel (a LONG permit
                 // of the server's exec transport when that runs, else a tab's session), never around it.
                 val ran = useWatcherChannel(w.serverId) { opened ->
                     val ch = opened as com.jcraft.jsch.ChannelExec
+                    // RKBAb-5 (BAc8): only a live run takes an attempt number, so a run cancelled while its open was in flight
+                    // never makes the valid one look replaced
+                    val runId = synchronized(w) { if (isActive) ev.runIds.incrementAndGet() else null } ?: return@useWatcherChannel
                     try {
                         // Emit the server clock first (learns phone↔server skew), then
                         // tail INCLUDING the last 25 lines: markers appended while the
@@ -896,21 +1056,25 @@ internal class NotificationService(
                         ch.setCommand(buildNotifyWatcherCommand(hooksOn))
                         ch.inputStream = null
                         val reader = ch.inputStream.bufferedReader()
-                        val connectStartedAt = System.currentTimeMillis()
-                        ch.connect(5000)
+                        val connectStartedAt = wallClock()
+                        // Through ChannelOpen (R15): a confirmation that comes after the budget is closed, not orphaned in sshd.
+                        com.clauderemote.connection.ChannelOpen.connect(ch, 5000)
 
-                        // Under the monitor so a session registering right now can't
-                        // slip between `live = true` and the fan-out and miss both —
-                        // and so `channel` is visible to unregisterNotifyWatcher before
-                        // anything can observe this watcher as live. Publishing it
-                        // outside left a window where a last-session disconnect
-                        // cancelled the job, saw a null channel, and left the coroutine
-                        // parked in readLine() forever: the exact leak this closes.
-                        synchronized(w) {
-                            w.channel = ch
-                            w.live = true
-                            w.tmuxToSession.values.forEach { setHookActive(it, true) }
+                        // `channel` is published under the monitor BEFORE anything can observe this watcher as
+                        // live, so a last-session disconnect always finds it: publishing it later left a window
+                        // where the job was cancelled, the channel seen null, and the coroutine parked in
+                        // readLine() forever. `live` and the fan-out follow in the sink, under the server's monitor
+                        // (so a session registering right now can't slip between them and miss both).
+                        // Only a VALID run publishes (RKBA-1): one cancelled while its open was in flight, one a newer run
+                        // replaced, or one that CRP overtook meanwhile would hide the live channel of the run that counts
+                        // (or open Stage A under CRP); it publishes nothing and its `finally` closes the channel.
+                        // A newer run's number replaces this one only when this run is no longer the watcher's job (BAc8).
+                        overtaken = synchronized(w) {
+                            if (!isActive || ev.owner == EvPath.CRP || (ev.runIds.get() != runId && w.job !== myJob)) true
+                            else { w.channel = ch; false }
                         }
+                        if (overtaken) return@useWatcherChannel
+                        ev.sink.onLive(w.serverId, EvPath.STAGE_A, runId, true, hooksOn)
                         if (attempt > 0) {
                             // First success after a watcher reconnect: a settings.json that was
                             // rewritten meanwhile (Claude, OMC) is repaired by a fresh ensure.
@@ -920,16 +1084,6 @@ internal class NotificationService(
                             }
                         }
                         attempt = 0
-                        if (hooksOn) jarvis.connected(w.serverId)
-                        // Offset (ms) between this device's clock and the server's,
-                        // learned from the "claude-remote-clock <epoch>" line the
-                        // channel emits first (echo runs before tail, so it always
-                        // precedes any marker). Lets us reject stale markers by AGE
-                        // despite clock skew.
-                        var clockSkewMs: Long? = null
-                        // How far that skew can be off: the server's `date +%s` is truncated to the second and
-                        // the line only arrives after the exec started (bounded by the time since connect).
-                        var clockErrMs = 1_000L
                         FileLogger.log(TAG, "Notify watcher started for server ${w.serverId} (${w.tmuxToSession.size} sessions)")
 
                         while (isActive && ch.isConnected) {
@@ -937,45 +1091,27 @@ internal class NotificationService(
                             val line = kotlinx.coroutines.withContext(com.clauderemote.connection.LongReads) {
                                 reader.readLine()
                             } ?: break
-                            // Server clock probe (emitted once, first): learn skew.
+                            // Server clock probe (emitted once, first): the offset (ms) between this device's clock and the
+                            // server's (echo runs before tail, so it always precedes any marker), which lets the sink reject
+                            // stale markers by AGE despite clock skew. How far it can be off: the server's `date +%s` is
+                            // truncated to the second and the line only arrives after the exec started (bounded by the
+                            // time since connect). Both belong to THIS attempt of THIS road (R10).
                             if (line.startsWith("claude-remote-clock")) {
                                 line.trim().split(Regex("\\s+")).getOrNull(1)?.toLongOrNull()?.let { serverEpochSec ->
-                                    clockSkewMs = System.currentTimeMillis() - serverEpochSec * 1000L
-                                    clockErrMs = 1_000L + (System.currentTimeMillis() - connectStartedAt)
+                                    val skewMs = wallClock() - serverEpochSec * 1000L
+                                    val errMs = 1_000L + (wallClock() - connectStartedAt)
+                                    ev.sink.onClock(w.serverId, EvPath.STAGE_A, runId, skewMs, errMs)
                                 }
                                 continue
                             }
-                            if (hooksOn) {
-                                if (line.startsWith(HookEventLine.PREFIX)) {
-                                    dispatchHookEvent(w, line, clockSkewMs ?: 0L, clockErrMs)
-                                    continue
-                                }
-                                if (line.startsWith("[") && line.contains("] forget:")) {
-                                    dispatchForgetLine(w, line, clockSkewMs ?: 0L)
-                                    continue
-                                }
-                                if (line.startsWith(JarvisAlertLine.PREFIX + " ")) {
-                                    // No clock line yet means no skew to judge an age by: the clock probe is echoed
-                                    // before tail starts, so this only guards a malformed probe.
-                                    if (!jarvis.onLine(w.serverId, line, clockSkewMs ?: 0L)) {
-                                        FileLogger.log(TAG, "Jarvis alert line not understood: ${line.take(120)}")
-                                    } else {
-                                        jarvis.ensureTicker(scope, isBackground)
-                                    }
-                                    continue
-                                }
-                            }
-                            if (!line.startsWith("claude-remote-notify")) continue
-                            dispatchStopMarker(w, line, clockSkewMs)
+                            ev.sink.onSplitLine(w.serverId, EvPath.STAGE_A, runId, line)
                         }
                     } finally {
-                        w.channel = null
-                        jarvis.disconnected(w.serverId)
-                        try { ch.disconnect() } catch (_: Exception) {}
-                        synchronized(w) {
-                            w.live = false
-                            w.tmuxToSession.values.forEach { setHookActive(it, false) }
-                        }
+                        // Compare-and-clear (R9, KBH-2): a slow close of THIS channel must not take away the one a newer run
+                        // published meanwhile. The end of the road changes the live state only while Stage A owns it.
+                        synchronized(w) { if (w.channel === ch) w.channel = null }
+                        try { com.clauderemote.connection.ChannelOpen.disconnect(ch) } catch (_: Exception) {}
+                        ev.sink.onLive(w.serverId, EvPath.STAGE_A, runId, false)
                     }
                 }
                 if (!ran) {
@@ -989,7 +1125,11 @@ internal class NotificationService(
             } catch (e: Exception) {
                 FileLogger.error(TAG, "Notify watcher failed for server ${w.serverId}: ${e.message}", e)
             }
+            // No backoff for a road that is no longer ours: stopped, replaced, or CRP owns the state now (decided where
+            // launchStageA decides, BAc6). A run that CRP overtook and has handed back meanwhile tries again at once.
             if (!isActive || w.tmuxToSession.isEmpty()) break
+            if (endsUnderCrp(ev, w, myJob)) break
+            if (overtaken) { if (synchronized(w) { w.job !== myJob }) break else continue }
             attempt++
             val backoffMs = (5_000L * attempt).coerceAtMost(30_000L)
             FileLogger.log(TAG, "Notify watcher retrying for server ${w.serverId} in ${backoffMs}ms (attempt $attempt)")
@@ -1025,7 +1165,7 @@ internal class NotificationService(
         // fireNeedsInput's own dedup unchanged.
         var claim: NotifyEpochTracker.Claim? = null
         if (markerEpochSec != null) {
-            val ageMs = System.currentTimeMillis() - (markerEpochSec * 1000L + (clockSkewMs ?: 0L))
+            val ageMs = wallClock() - (markerEpochSec * 1000L + (clockSkewMs ?: 0L))
             // FIRST sighting for this session in this process. With
             // no baseline, "never seen" and "newer than anything
             // seen" are the same thing, so the replayed backlog of a
@@ -1102,7 +1242,7 @@ internal class NotificationService(
         if (r.ignored != null) return
         // CAP=1 from now on: an applied, fresh v2 event of this pane proves its hooks run now. A
         // replayed duplicate (ignored above) or the hour-old backlog of a cold start proves nothing.
-        if (r.ageMs <= CAP_FRESH_MAX_AGE_MS) promptDetector.markHookEvents(sessionId, System.currentTimeMillis() - maxOf(0L, r.ageMs))
+        if (r.ageMs <= CAP_FRESH_MAX_AGE_MS) promptDetector.markHookEvents(sessionId, wallClock() - maxOf(0L, r.ageMs))
         val isActive = tabManager.activeTabId.value == sessionId
         FileLogger.log(TAG, "Hook event ${e.ev} for $sessionId (${if (isActive) "fg" else "bg"}) age=${r.ageMs}")
         onSessionLane(sessionId) {
@@ -1151,7 +1291,7 @@ internal class NotificationService(
     private fun dispatchForgetLine(w: ServerNotifyWatcher, line: String, skewMs: Long) {
         val f = ForgetLine.parse(line) ?: return
         val sessionId = w.tmuxToSession[f.name] ?: return
-        if (!w.forgets.shouldAct(f, System.currentTimeMillis(), skewMs)) return
+        if (!w.forgets.shouldAct(f, wallClock(), skewMs)) return
         if (closures.recentlyClosedLocally(w.serverId, f.name, closedLocallyWindowMs)) {
             FileLogger.log(TAG, "forget.log: ${f.name} was closed by this device, no check")
             return
@@ -1343,7 +1483,7 @@ internal class NotificationService(
                     // Android's main thread, and the CLOSE is a packet on a shared transport
                     w.channel?.let { c ->
                         scope.launch(kotlinx.coroutines.Dispatchers.IO + kotlinx.coroutines.NonCancellable) {
-                            try { c.disconnect() } catch (_: Exception) {}
+                            try { com.clauderemote.connection.ChannelOpen.disconnect(c) } catch (_: Exception) {}
                         }
                     }
                 }

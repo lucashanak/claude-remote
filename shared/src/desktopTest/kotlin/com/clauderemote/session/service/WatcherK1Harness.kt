@@ -30,6 +30,8 @@ internal class WatcherK1Harness(
     private val connectDelaysMs: List<Long> = emptyList(),
     /** Builds the n-th channel when the delay list is not enough (K2 tests: gates, stalled disconnects). */
     private val newChannel: ((Int) -> WatcherScriptedExecChannel)? = null,
+    /** The device's wall clock as the service reads it (B2b K2 seam); the real one unless a test moves it. */
+    private val wallClock: () -> Long = { System.currentTimeMillis() },
 ) {
     val serverId = "srv-k1"
     val tabs = TabManager()
@@ -76,7 +78,7 @@ internal class WatcherK1Harness(
             updateActivity = { id, a -> activity += id to a },
             lastAssistantEntry = { null }, entriesOf = { emptyList() }, streamOrNull = { null },
             onNeedsInput = { id, kind, _, _, _, _ -> needs += id to kind },
-            jarvis = hub,
+            jarvis = hub, wallClock = wallClock,
         )
         service.hookSink = object : HookEventSink {
             override fun onActivity(serverId: String, tmuxName: String, atMs: Long) { hookCalls += "activity $tmuxName" }
