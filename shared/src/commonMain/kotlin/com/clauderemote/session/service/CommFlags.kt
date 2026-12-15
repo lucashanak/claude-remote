@@ -36,11 +36,18 @@ object CommFlags {
     const val CRD = "crd"
 
     /**
-     * The crd stream levers (B2b/B2c, L5): SERVER force-off only — `client-flags.json {"off":["crd-ev"]}` — no Raw switch and no
-     * UI (L8). They narrow [CRD]: a lever is on only where crd is on, and it can only be switched off.
+     * The crd stream levers (B2b/B2c, L5): no Raw switch and no UI (L8). They narrow [CRD]: a lever is on only where crd is on.
+     * Gate (dodatek B2bc-4 §3, variant c): while [STREAMS_DEFAULT_ON] is false a lever is on only where the server opts in —
+     * `client-flags.json {"on":["crd-ev"]}` ([applyServerOn]) — and the server's force-off `{"off":["crd-ev"]}` always wins.
      */
     const val CRD_EV = "crd-ev"
     const val CRD_TX = "crd-tx"
+
+    /**
+     * The gate of the stream levers (dodatek B2bc-4 §3, variant c): false until the live acceptance of round 2 — a lever is then on
+     * only on a server whose `client-flags.json` lists it in `on`; after it, this one line becomes true (variant a: lever = crd).
+     */
+    const val STREAMS_DEFAULT_ON = false
     val ALL_GROUPS: Set<String> = linkedSetOf(POOL, EXEC, HOOKS, LAZY, FG_DEADLINK, CRD, CRD_EV, CRD_TX)
 
     const val WARM_TABS_MIN = 5
@@ -82,9 +89,9 @@ object CommFlags {
         val crd: Boolean = false,
         /** `CommFlags: <x> forced off because <y>` / clamp notes — logged on change. */
         val notes: List<String> = emptyList(),
-        /** `ev` stream lever: [crd] ∧ not force-off `crd-ev` (B2b). Never on without [crd]. */
+        /** `ev` stream lever: [crd] ∧ ([STREAMS_DEFAULT_ON] ∨ server opt-in `crd-ev`) ∧ not force-off `crd-ev` (B2b). Never on without [crd]. */
         val crdEv: Boolean = false,
-        /** `tx` stream lever: [crd] ∧ not force-off `crd-tx` (B2c). Never on without [crd]. */
+        /** `tx` stream lever: [crd] ∧ ([STREAMS_DEFAULT_ON] ∨ server opt-in `crd-tx`) ∧ not force-off `crd-tx` (B2c). Never on without [crd]. */
         val crdTx: Boolean = false,
     ) {
         val shellCap: Int get() = if (pool && exec) SHELL_CAP_V2 else SHELL_CAP_LEGACY
@@ -103,8 +110,10 @@ object CommFlags {
      *  - fg_deadlink ⇒ pool
      *  - crd ⇒ pool ∧ exec          (crd itself only for a server in [Raw.crdServers])
      * A group that fails an implication is downgraded and a note is produced.
+     * [serverOn] is the server's opt-in (`client-flags.json` `on`): it switches on only the stream levers, only where crd is on and
+     * only while [STREAMS_DEFAULT_ON] is false; any other name in it is ignored, and the force-off wins over it.
      */
-    fun resolve(raw: Raw, serverId: String? = null, serverOff: Set<String> = emptySet()): Effective {
+    fun resolve(raw: Raw, serverId: String? = null, serverOff: Set<String> = emptySet(), serverOn: Set<String> = emptySet()): Effective {
         val notes = mutableListOf<String>()
         fun off(group: String, because: String) {
             notes += "CommFlags: $group forced off because $because"
@@ -112,6 +121,7 @@ object CommFlags {
 
         val legacy = serverId != null && serverId in raw.legacyServers
         val srvOff = if (legacy) emptySet() else serverOff
+        val srvOn = if (legacy) emptySet() else serverOn
 
         var pool = raw.pool
         var exec = raw.exec
@@ -155,9 +165,10 @@ object CommFlags {
         if (grace != raw.bgParkGraceS) {
             notes += "CommFlags: comm_bg_park_grace_s ${raw.bgParkGraceS} clamped to $grace (range $BG_PARK_GRACE_MIN_S-$BG_PARK_GRACE_MAX_S)"
         }
-        // the stream levers only narrow crd (L5): server-side force-off, nothing else switches them
-        var crdEv = crd
-        var crdTx = crd
+        // the stream levers only narrow crd (L5); the gate (§3 c): on only by the server's opt-in until STREAMS_DEFAULT_ON, the
+        // server-side force-off wins (a lever that was never on gets no note)
+        var crdEv = crd && (STREAMS_DEFAULT_ON || CRD_EV in srvOn)
+        var crdTx = crd && (STREAMS_DEFAULT_ON || CRD_TX in srvOn)
         if (crdEv && CRD_EV in srvOff) { crdEv = false; off(CRD_EV, "server-side force-off") }
         if (crdTx && CRD_TX in srvOff) { crdTx = false; off(CRD_TX, "server-side force-off") }
         return Effective(pool, exec, hooks, lazy, fg, warm, grace, crd, notes, crdEv, crdTx)
@@ -168,6 +179,7 @@ object CommFlags {
     private val lock = Any()
     @Volatile private var raw: Raw = Raw()
     private val serverOff = HashMap<String, Set<String>>()
+    private val serverOn = HashMap<String, Set<String>>()
     private val serverFlows = HashMap<String, MutableStateFlow<Effective>>()
     private val loggedServerNotes = HashMap<String, List<String>>()
     private val _deviceDefaults = MutableStateFlow(resolve(Raw()))
@@ -214,14 +226,26 @@ object CommFlags {
         publish()
     }
 
-    /** Effective flags for one server (legacy set + server-side force-off applied). */
-    fun effectiveFor(serverId: String): Effective = synchronized(lock) {
-        resolve(raw, serverId, serverOff[serverId].orEmpty())
+    /**
+     * Server-side opt-in of the stream levers (`client-flags.json` `on`, read by the bootstrap; gate §3 c). Replaces the set for
+     * [serverId]; an empty set clears it. Only [CRD_EV] and [CRD_TX] are kept, every other name is ignored. It never switches crd
+     * on, and the force-off ([applyServerOff]) and the legacy set still win. Kept in memory only: after a start of the app the
+     * levers are off until the first bootstrap read the file (the safe direction).
+     */
+    fun applyServerOn(serverId: String, on: Set<String>): Unit = synchronized(lock) {
+        val known = on.filter { it == CRD_EV || it == CRD_TX }.toSet()
+        if (known.isEmpty()) serverOn.remove(serverId) else serverOn[serverId] = known
+        publish()
     }
 
-    /** Live per-server view; changes with Settings, the legacy set and server-side force-off. */
+    /** Effective flags for one server (legacy set + server-side force-off and opt-in applied). */
+    fun effectiveFor(serverId: String): Effective = synchronized(lock) {
+        resolve(raw, serverId, serverOff[serverId].orEmpty(), serverOn[serverId].orEmpty())
+    }
+
+    /** Live per-server view; changes with Settings, the legacy set, the server-side force-off and opt-in. */
     fun effectiveFlow(serverId: String): StateFlow<Effective> = synchronized(lock) {
-        serverFlows.getOrPut(serverId) { MutableStateFlow(resolve(raw, serverId, serverOff[serverId].orEmpty())) }
+        serverFlows.getOrPut(serverId) { MutableStateFlow(resolve(raw, serverId, serverOff[serverId].orEmpty(), serverOn[serverId].orEmpty())) }
             .asStateFlow()
     }
 
@@ -232,6 +256,7 @@ object CommFlags {
     internal fun resetForTest(): Unit = synchronized(lock) {
         raw = Raw()
         serverOff.clear()
+        serverOn.clear()
         serverFlows.clear()
         loggedServerNotes.clear()
         _deviceDefaults.value = resolve(Raw())
@@ -246,9 +271,9 @@ object CommFlags {
 
         // Servers that are visible somewhere (a flow, a force-off, the legacy set, a crd opt-in):
         // refresh their flow and log what is forced off for them, once per change.
-        val ids = serverFlows.keys + serverOff.keys + raw.legacyServers + raw.crdServers + loggedServerNotes.keys
+        val ids = serverFlows.keys + serverOff.keys + serverOn.keys + raw.legacyServers + raw.crdServers + loggedServerNotes.keys
         for (id in ids) {
-            val eff = resolve(raw, id, serverOff[id].orEmpty())
+            val eff = resolve(raw, id, serverOff[id].orEmpty(), serverOn[id].orEmpty())
             serverFlows[id]?.value = eff
             val before = loggedServerNotes[id].orEmpty()
             for (n in eff.notes) if (n !in before) FileLogger.log(TAG, "[$id] $n")

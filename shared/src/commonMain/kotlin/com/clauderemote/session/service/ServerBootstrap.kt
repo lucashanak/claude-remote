@@ -104,18 +104,28 @@ internal sealed interface ClientFlags {
     data object Absent : ClientFlags
     /** Not JSON, or not the expected shape: NOTHING is switched off. */
     data object Unparseable : ClientFlags
-    data class Off(val groups: Set<String>) : ClientFlags
+    /**
+     * [groups] forced off; [on] = the server's opt-in of the stream levers (gate §3 c, `{"on":["crd-ev","crd-tx"]}`), read by this
+     * Kotlin parser only — the shell's `OFF_DECISION` reads `off` alone and is unchanged.
+     */
+    data class Off(val groups: Set<String>, val on: Set<String> = emptySet()) : ClientFlags
 
     companion object {
-        /** `{"off":["lazy","hooks"]}`; unknown names are kept here and ignored by [CommFlags.applyServerOff]. */
+        /**
+         * `{"off":["lazy","hooks"],"on":["crd-ev"]}`; unknown names are kept here and ignored by [CommFlags.applyServerOff] /
+         * [CommFlags.applyServerOn]. An `on` that is not an array opts in nothing (it never makes the file unparseable: the
+         * force-off stays as the server decided it).
+         */
         fun parse(text: String?): ClientFlags {
             if (text == null || text.isBlank()) return Absent
             return try {
                 val el = Json.parseToJsonElement(text)
                 val obj = el as? JsonObject ?: return Unparseable
-                val off = obj["off"] ?: return Off(emptySet())
+                val on = (obj["on"] as? JsonArray)?.mapNotNull { (it as? JsonPrimitive)?.takeIf { p -> p.isString }?.content }?.toSet()
+                    ?: emptySet()
+                val off = obj["off"] ?: return Off(emptySet(), on)
                 val arr = off as? JsonArray ?: return Unparseable
-                Off(arr.mapNotNull { (it as? JsonPrimitive)?.takeIf { p -> p.isString }?.content }.toSet())
+                Off(arr.mapNotNull { (it as? JsonPrimitive)?.takeIf { p -> p.isString }?.content }.toSet(), on)
             } catch (_: Exception) {
                 Unparseable
             }
@@ -270,7 +280,9 @@ internal object BootstrapScript {
  *    transport is down is still bootstrapped.
  *  - **Force-off** (`client-flags.json`) is decided on the server, in the same
  *    script, before the install step; the client applies the same list to
- *    [CommFlags] ([applyServerOff]). A corrupt file switches nothing off.
+ *    [CommFlags] ([applyServerOff]). A corrupt file switches nothing off. The
+ *    file's `on` (gate §3 c) goes to [applyServerOn] after the force-off, minus
+ *    what is forced off; absent or corrupt = no opt-in.
  *  - **Hooks v2 install and removal happen only on request** ([installRequests] =
  *    [CommFlags.hookInstallRequests], [removeRequests]); every other run only reads
  *    their state. A request is consumed by the run that carries it.
@@ -290,6 +302,7 @@ internal class DefaultServerBootstrap(
     private val control: HookInstallControl = HookInstallControl.shared,
     private val clock: () -> Long = { System.currentTimeMillis() },
     private val onEnsured: (String) -> Unit = {},
+    private val applyServerOn: (String, Set<String>) -> Unit = { id, on -> CommFlags.applyServerOn(id, on) },
 ) : ServerBootstrap {
 
     private class State {
@@ -431,7 +444,8 @@ internal class DefaultServerBootstrap(
         val flagsLog = when (val f = report.flags) {
             ClientFlags.Absent -> "none"
             ClientFlags.Unparseable -> "unparseable"
-            is ClientFlags.Off -> if (f.groups.isEmpty()) "none" else f.groups.sorted().joinToString(",")
+            is ClientFlags.Off -> (if (f.groups.isEmpty()) "none" else f.groups.sorted().joinToString(",")) +
+                (if (f.on.isEmpty()) "" else " on=" + f.on.sorted().joinToString(","))
         }
         FileLogger.log(
             TAG,
@@ -503,14 +517,19 @@ internal class DefaultServerBootstrap(
         FileLogger.log(TAG, "Server bootstrap failed ($why), next try in ${wait}ms")
     }
 
+    /**
+     * The force-off first, then the opt-in without what is forced off: the stored opt-in never holds a group the force-off holds,
+     * so between the two calls no lever is on that is off before and after (a file that drops both at once).
+     */
     private fun applyFlags(serverId: String, flags: ClientFlags) {
         when (flags) {
-            ClientFlags.Absent -> applyServerOff(serverId, emptySet())
+            ClientFlags.Absent -> { applyServerOff(serverId, emptySet()); applyServerOn(serverId, emptySet()) }
             ClientFlags.Unparseable -> {
                 FileLogger.log(TAG, "CommFlags: client-flags.json unparseable (${serverName(serverId)}), nothing is switched off")
                 applyServerOff(serverId, emptySet())
+                applyServerOn(serverId, emptySet())
             }
-            is ClientFlags.Off -> applyServerOff(serverId, flags.groups)
+            is ClientFlags.Off -> { applyServerOff(serverId, flags.groups); applyServerOn(serverId, flags.on - flags.groups) }
         }
     }
 

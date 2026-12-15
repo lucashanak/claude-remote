@@ -849,4 +849,44 @@ class CrpLayerTest {
             parent.cancel()
         }
     }
+
+    /**
+     * (a1) gate §3 c (dodatek B2bc-4 K2-6) against BASE `da8df463`: with the production lever flow ([CommFlags.effectiveFlow]) and crd
+     * on, `streamEnabled` is false until the server opts in; the opt-in (`applyServerOn`, what the bootstrap does with the file's `on`)
+     * switches the lever on at runtime over the SAME connection (R3: no reconnect), and clearing it switches it off again
+     * (mutants: `STREAMS_DEFAULT_ON` true; `on` ignored).
+     */
+    @Test fun theLeverFlowFollowsTheServersOptInWithoutAReconnect() = runTest {
+        CommFlags.resetForTest()
+        try {
+            CommFlags.set(CommFlags.Raw(crdServers = setOf(server)))
+            val fake = FakeCrd()
+            val l = CrpLayer(
+                parent = backgroundScope, manager = Manager(), lease = { error("the test transport needs no lease") },
+                crdOn = { CommFlags.effectiveFor(it).crd }, log = { synchronized(logs) { logs += it } },
+                windowReadable = { true }, transportOf = { _, _ -> fake }, queuedBytes = { null },
+                io = StandardTestDispatcher(testScheduler), evFactory = { null }, txFactory = { null },
+            )
+            l.attach(CrpAttach(FakeAttemptStore(), "android-706cbd7b", { testScheduler.currentTime }, "1.0.600"))
+            assertTrue(l.ensure(server)); runCurrent()
+            val c = fake.next(2_000)
+            c.expect(CrpType.HELLO); c.raw(welcome()); runCurrent()
+            val conn = l.connection(server)!!
+            assertIs<CrpState.Up>(conn.state.value)
+            val ev = l.streamEnabled(server, "ev"); val tx = l.streamEnabled(server, "tx")
+            assertFalse(ev.value || tx.value, "crd on, no opt-in: the gate is closed")
+            CommFlags.applyServerOn(server, setOf(CommFlags.CRD_EV)); runCurrent()
+            assertTrue(ev.value, "the opt-in switches crd-ev on at runtime"); assertFalse(tx.value, "crd-tx not opted in")
+            CommFlags.applyServerOn(server, setOf(CommFlags.CRD_EV, CommFlags.CRD_TX)); runCurrent()
+            assertTrue(ev.value && tx.value)
+            CommFlags.applyServerOn(server, emptySet()); runCurrent()
+            assertFalse(ev.value || tx.value, "the opt-in cleared: off again")
+            assertTrue(l.connection(server) === conn, "the same connection")
+            assertIs<CrpState.Up>(conn.state.value)
+            assertEquals(1, fake.all.size, "no reconnect")
+            l.close()
+        } finally {
+            CommFlags.resetForTest()
+        }
+    }
 }

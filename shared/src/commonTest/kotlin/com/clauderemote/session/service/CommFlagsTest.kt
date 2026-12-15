@@ -349,49 +349,114 @@ class CommFlagsTest {
         assertTrue(CommFlags.effectiveFor("s1").crd)
     }
 
-    // ---- crd stream levers (K0.10, L5): server force-off only, narrow crd, never widen it ----
+    // ---- crd stream levers (K0.10, L5): narrow crd, never widen it; gate §3 c: on only by the server's opt-in ----
+
+    /** Both levers opted in by the server (`client-flags.json {"on":["crd-ev","crd-tx"]}`, gate §3 c). */
+    private val bothOn = setOf(CommFlags.CRD_EV, CommFlags.CRD_TX)
 
     @Test fun theStreamLeversAreGroupsOfTheServerForceOffAndNothingElse() {
         assertEquals("crd-ev", CommFlags.CRD_EV)
         assertEquals("crd-tx", CommFlags.CRD_TX)
         assertTrue(CommFlags.CRD_EV in CommFlags.ALL_GROUPS && CommFlags.CRD_TX in CommFlags.ALL_GROUPS)
-        // on exactly where crd is on, no Raw switch needed (and none exists)
-        val on = CommFlags.resolve(allOn, "s1")
+        // on exactly where crd is on and the server opted in, no Raw switch needed (and none exists)
+        val on = CommFlags.resolve(allOn, "s1", serverOn = bothOn)
         assertTrue(on.crd && on.crdEv && on.crdTx)
         assertTrue(on.isOn(CommFlags.CRD_EV) && on.isOn(CommFlags.CRD_TX))
         assertTrue(on.notes.isEmpty(), on.notes.toString())
         // never without crd: another server, no server id, crd forced off by an implication or by the legacy set
         for (e in listOf(
-            CommFlags.resolve(allOn, "s2"), CommFlags.resolve(allOn), CommFlags.resolve(allOn.copy(exec = false), "s1"),
-            CommFlags.resolve(allOn.copy(legacyServers = setOf("s1")), "s1"),
+            CommFlags.resolve(allOn, "s2", serverOn = bothOn), CommFlags.resolve(allOn, serverOn = bothOn),
+            CommFlags.resolve(allOn.copy(exec = false), "s1", serverOn = bothOn),
+            CommFlags.resolve(allOn.copy(legacyServers = setOf("s1")), "s1", serverOn = bothOn),
         )) {
             assertFalse(e.crd || e.crdEv || e.crdTx || e.isOn(CommFlags.CRD_EV) || e.isOn(CommFlags.CRD_TX), e.toString())
         }
     }
 
     @Test fun aLeverForceOffSwitchesOnlyThatLeverOffAndSaysSo() {
-        val ev = CommFlags.resolve(allOn, "s1", setOf(CommFlags.CRD_EV))
+        val ev = CommFlags.resolve(allOn, "s1", setOf(CommFlags.CRD_EV), bothOn)
         assertTrue(ev.crd && ev.crdTx && !ev.crdEv)
         assertEquals(listOf("CommFlags: crd-ev forced off because server-side force-off"), ev.notes)
-        val tx = CommFlags.resolve(allOn, "s1", setOf(CommFlags.CRD_TX))
+        val tx = CommFlags.resolve(allOn, "s1", setOf(CommFlags.CRD_TX), bothOn)
         assertTrue(tx.crd && tx.crdEv && !tx.crdTx)
         assertEquals(listOf("CommFlags: crd-tx forced off because server-side force-off"), tx.notes)
         // the force-off of crd itself takes both with it, and says it once for crd (the levers were never on)
-        val crd = CommFlags.resolve(allOn, "s1", setOf(CommFlags.CRD, CommFlags.CRD_EV))
+        val crd = CommFlags.resolve(allOn, "s1", setOf(CommFlags.CRD, CommFlags.CRD_EV), bothOn)
         assertTrue(!crd.crd && !crd.crdEv && !crd.crdTx)
         assertEquals(listOf("CommFlags: crd forced off because server-side force-off"), crd.notes)
         // a force-off only turns off: a server where crd is off gets no lever and no note
-        assertEquals(emptyList(), CommFlags.resolve(allOn, "s2", setOf(CommFlags.CRD_EV)).notes)
+        assertEquals(emptyList(), CommFlags.resolve(allOn, "s2", setOf(CommFlags.CRD_EV), bothOn).notes)
     }
 
     @Test fun aLeverForceOffReachesTheLiveFlowThroughApplyServerOff() {
         CommFlags.set(allOn)
+        CommFlags.applyServerOn("s1", bothOn)
         CommFlags.applyServerOff("s1", setOf(CommFlags.CRD_EV, "not-a-group"))
         assertEquals(CommFlags.effectiveFor("s1").crdEv, CommFlags.effectiveFlow("s1").value.crdEv)
         assertFalse(CommFlags.effectiveFlow("s1").value.crdEv)
         assertTrue(CommFlags.effectiveFlow("s1").value.crdTx)
         CommFlags.applyServerOff("s1", emptySet())
         assertTrue(CommFlags.effectiveFlow("s1").value.crdEv, "cleared: back on")
+    }
+
+    // ---- gate §3 c (dodatek B2bc-4 K2-6): D18 a1 against BASE `da8df463` (there the levers = crd) ----
+
+    @Test fun withoutTheServersOptInNoLeverIsOnEvenWithCrd() {
+        assertFalse(CommFlags.STREAMS_DEFAULT_ON, "the gate ships closed")
+        val e = CommFlags.resolve(allOn, "s1")
+        assertTrue(e.crd)
+        assertFalse(e.crdEv || e.crdTx || e.isOn(CommFlags.CRD_EV) || e.isOn(CommFlags.CRD_TX), e.toString())
+        assertTrue(e.notes.isEmpty(), "a lever that was never on gets no note: ${e.notes}")
+        // the live view: crd on, no file read yet (the state right after a start of the app)
+        CommFlags.set(allOn)
+        assertTrue(CommFlags.effectiveFor("s1").crd)
+        assertFalse(CommFlags.effectiveFlow("s1").value.crdEv || CommFlags.effectiveFlow("s1").value.crdTx)
+    }
+
+    @Test fun eachLeverIsOnlyWhatTheServerOptedIn() {
+        val ev = CommFlags.resolve(allOn, "s1", serverOn = setOf(CommFlags.CRD_EV))
+        assertTrue(ev.crd && ev.crdEv && !ev.crdTx, ev.toString())
+        val tx = CommFlags.resolve(allOn, "s1", serverOn = setOf(CommFlags.CRD_TX))
+        assertTrue(tx.crd && !tx.crdEv && tx.crdTx, tx.toString())
+    }
+
+    @Test fun anOptInWithoutCrdSwitchesNothingOn() {
+        for (e in listOf(
+            CommFlags.resolve(allOn, "s2", serverOn = bothOn), // crd not opted in on this device
+            CommFlags.resolve(allOn, "s1", setOf(CommFlags.CRD), bothOn), // crd forced off
+            CommFlags.resolve(allOn.copy(exec = false), "s1", serverOn = bothOn), // crd fails its implication
+            CommFlags.resolve(allOn.copy(legacyServers = setOf("s1")), "s1", serverOn = bothOn + CommFlags.CRD),
+        )) {
+            assertFalse(e.crd || e.crdEv || e.crdTx, e.toString())
+        }
+        // `on` never switches crd (or any other group) on
+        val other = CommFlags.resolve(raw(), "s1", serverOn = setOf(CommFlags.CRD, CommFlags.POOL, CommFlags.EXEC) + bothOn)
+        assertFalse(other.crd || other.pool || other.exec || other.crdEv || other.crdTx, other.toString())
+    }
+
+    @Test fun theForceOffWinsOverTheOptIn() {
+        val e = CommFlags.resolve(allOn, "s1", bothOn, bothOn)
+        assertTrue(e.crd && !e.crdEv && !e.crdTx, e.toString())
+        CommFlags.set(allOn)
+        CommFlags.applyServerOn("s1", bothOn)
+        CommFlags.applyServerOff("s1", setOf(CommFlags.CRD_TX))
+        assertTrue(CommFlags.effectiveFlow("s1").value.crdEv)
+        assertFalse(CommFlags.effectiveFor("s1").crdTx)
+    }
+
+    @Test fun anUnknownNameInTheOptInIsIgnoredAndAnEmptyOneClearsIt() {
+        CommFlags.set(allOn)
+        val flow = CommFlags.effectiveFlow("s1")
+        CommFlags.applyServerOn("s1", setOf("crd-evx", "CRD-EV", "", "hooks"))
+        assertFalse(flow.value.crdEv || flow.value.crdTx, flow.value.toString())
+        assertTrue(flow.value.hooks)
+        CommFlags.applyServerOn("s1", setOf("crd-evx", CommFlags.CRD_EV))
+        assertTrue(flow.value.crdEv && !flow.value.crdTx, "the live flow follows the opt-in")
+        CommFlags.applyServerOn("s1", emptySet())
+        assertFalse(flow.value.crdEv, "cleared: back off")
+        // another server's opt-in does not reach s1
+        CommFlags.applyServerOn("s2", bothOn)
+        assertFalse(CommFlags.effectiveFor("s1").crdEv)
     }
 
     @Test fun crdLegacyServerWins() {
