@@ -206,8 +206,10 @@ internal class EvRoute(
                     side.stopStageA()
                     mode = Mode.CRP
                     handovers++; dirty()
+                    // RKBAc-1: only a hand-over ends the overlap; a Live that handed nothing over (read while the watcher was
+                    // between its last session and the next one, or of an ended attempt) leaves the cap running (KBK-21)
+                    stopOverlap()
                 }
-                stopOverlap()
             }
             is EvPhase.Down -> {
                 if (p.cause == CrpCause.GAP) { gaps++; dirty() }
@@ -250,31 +252,45 @@ internal class EvRoute(
             synchronized(roadLock) { srcAttempt = Long.MIN_VALUE }
             events = ev
             ev.open(Consumer(gen))
+        } catch (e: VirtualMachineError) {
+            throw e
         } catch (e: Throwable) {
-            // W3 (RKBAb-3): a throw of the host or the source leaves no half-open subscription; the state stays with Stage A
-            if (e !is VirtualMachineError) {
-                events?.let { ev -> events = null; openGen++; try { ev.close() } catch (_: Exception) {} }
-                backToStageA(repair = false)
-            }
+            // W3 (RKBAb-3, RKBAc-4): a throw of the host or the source leaves no half-open subscription — the subscription is
+            // closed as every other end closes it (its road in the sink ends too, RTBAc-5), the cap stops, the state stays
+            // with Stage A; the actor logs the throw
+            closeEvents()
+            stopOverlap()
+            backToStageA(repair = false)
             throw e
         }
     }
 
-    /** close() of the subscription — never under a lock of the sink or the watcher (V2: it does not wait) — and CRP's road ends. */
+    /**
+     * close() of the subscription — never under a lock of the sink or the watcher (V2: it does not wait) — and CRP's road ends.
+     * A throw of close() (foreign code, W3; RKBAc-2) is logged by its class and the rest still runs: the hold ends, the road
+     * ends, so the caller's way back to Stage A is never skipped.
+     */
     private fun closeEvents() {
         val ev = events ?: return
         events = null
         openGen++
         stopOverlap()
-        ev.close()
+        try {
+            ev.close()
+        } catch (t: VirtualMachineError) {
+            throw t
+        } catch (t: Throwable) {
+            log("ev route error server=${word(serverId)} ${t.javaClass.simpleName}")
+        }
         replayHoldOff(null)
         endRoad()
     }
 
-    /** R2: terminal — nothing starts, nothing changes owner, the inputs are no longer listened to. */
+    /** R2: terminal — nothing starts, nothing changes owner, the inputs are no longer listened to; a replay hold ends (RABAc R2). */
     private fun release() {
         released = true
         stopOverlap()
+        replayHoldOff(null)
         collectors.forEach { it.cancel() }
     }
 
@@ -283,6 +299,23 @@ internal class EvRoute(
         roadUp = false
         side.sink()?.onLive(serverId, EvPath.CRP, road, false)
     }
+
+    /**
+     * RKBAc-3: the source's Down of [attempt] ends CRP's road only if it is still this open's road of that attempt — the check
+     * and the end in ONE hold of [roadLock], so a close()+open() between them (a new road of the same attempt number) is never
+     * ended by the old one. [afterDownCheck] is the test seam between the generation check at entry and this hold.
+     */
+    private fun endRoadOf(gen: Int, attempt: Long) {
+        afterDownCheck?.invoke()
+        synchronized(roadLock) {
+            if (gen != openGen || attempt != srcAttempt || !roadUp) return
+            roadUp = false
+            side.sink()?.onLive(serverId, EvPath.CRP, road, false)
+        }
+    }
+
+    /** Test seam (RKBAc-3): runs on the source's worker after a Down passed the entry check, before [roadLock] is taken. */
+    @Volatile internal var afterDownCheck: (() -> Unit)? = null
 
     private fun roadIsUpFor(attempt: Long) = synchronized(roadLock) { roadUp && srcAttempt == attempt }
 
@@ -369,7 +402,7 @@ internal class EvRoute(
                 }
                 is EvPhase.Live -> roadOf(phase.attempt, bringUp = true)
                 // the road ends here, on the worker, right after the attempt's last line; RELEASED changes nothing (R2)
-                is EvPhase.Down -> if (phase.end != CrpStreamEnd.RELEASED && synchronized(roadLock) { phase.attempt == srcAttempt }) endRoad()
+                is EvPhase.Down -> if (phase.end != CrpStreamEnd.RELEASED) endRoadOf(gen, phase.attempt)
                 else -> {}
             }
             inbox.trySend(Msg.Phase(gen, phase))

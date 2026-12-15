@@ -30,7 +30,6 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 import org.junit.After
-import org.junit.Assume.assumeTrue
 import org.junit.Before
 import org.junit.Test
 import java.io.File
@@ -42,23 +41,22 @@ import kotlin.test.assertEquals
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
-import kotlin.test.fail
 
 /**
  * B2b K3 against the REAL crd (`CRD_BIN`, as [CrdIntegrationTest]): the ev source driven by a small wire driver — HELLO, WELCOME,
  * `SUB`/`UNSUB`/`ACK` over `crd --stdio` of a daemon in crd's test mode on the fixture's private root — with the events files
- * of that root as the source of the lines. It is NOT the CRP connection (that is K's, round 2): what it proves is the
- * automaton, the resume and the R5 sentinel (KBK-1) against what the daemon really does. Without `CRD_BIN` skipped locally,
- * FAILS in CI. Nothing here touches `/tmp/claude-notify` of the box (the daemon's legacy path is under the fixture root, R11).
+ * of that root as the source of the lines. It is NOT the CRP connection (that is [CrdEvIntegrationTest]): what it proves is the
+ * automaton, the resume and the R5 sentinel (KBK-1) against what the daemon really does. Round 2 (EV-5): the daemon and its
+ * life cycle only through [CrdFixture] (its `crd serve`, its shim `~/.claude-remote/crd/bin/crd` for `--stdio`, its
+ * [CrdFixture.restartDaemon] after the files were seeded), no `serve` of its own. Without `CRD_BIN` skipped locally, FAILS in CI.
+ * Nothing here touches `/tmp/claude-notify` of the box (the daemon's legacy path is under the fixture root, R11).
  */
 class CrpEvRealCrdIntegrationTest {
     @get:org.junit.Rule val perTestTimeout: org.junit.rules.Timeout = org.junit.rules.Timeout.seconds(120)
 
-    private var fixture: SshdFixture? = null
-    private var daemon: Process? = null
-    private var daemonOut: File? = null
+    private var fx: CrdFixture? = null
     private lateinit var f: SshdFixture
-    private lateinit var real: File
+    private lateinit var shim: File
     private lateinit var env: Map<String, String>
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val wires = CopyOnWriteArrayList<Wire>()
@@ -67,24 +65,14 @@ class CrpEvRealCrdIntegrationTest {
     @get:org.junit.Rule val dumpOnFailure = object : org.junit.rules.TestWatcher() {
         override fun failed(e: Throwable?, description: org.junit.runner.Description?) {
             println("---- CRP ev lines ----\n" + logs.takeLast(60).joinToString("\n"))
-            daemonOut?.let { println("---- crd serve ----\n" + (runCatching { it.readText() }.getOrDefault("")).takeLast(3000)) }
+            fx?.daemonOut?.let { println("---- crd serve ----\n" + (runCatching { it.readText() }.getOrDefault("")).takeLast(3000)) }
         }
     }
 
     @Before fun setUp() {
-        assumeTrue(SshdFixture.unsupportedReason ?: "", SshdFixture.isSupported)
-        val bin = System.getenv("CRD_BIN")?.let(::File)?.takeIf { it.canExecute() }
-        if (bin == null) {
-            if (System.getenv("CI") != null) fail("CRD_BIN is not set or not executable: CI must build crd for this test (tests.yml)")
-            assumeTrue("CRD_BIN not set (build it with crd/build.sh)", false)
-        }
-        f = SshdFixture.start("MaxSessions 10\n").also { fixture = it }
-        f.startTmuxServer()
-        f.writeSandboxPs(File(f.root, "crd.pid"))
-        File(f.root, ".crd-test-root").writeText("")
-        real = File(f.root, "crd-real")
-        bin!!.copyTo(real, overwrite = true)
-        real.setExecutable(true, true)
+        val x = CrdFixture.start().also { fx = it }
+        f = x.f
+        shim = File(f.home, ".claude-remote/crd/bin/crd")
         val xdg = File(f.root, "xdg").apply { mkdirs(); setReadable(true, true); setWritable(true, true); setExecutable(true, true) }
         env = mapOf(
             "CRD_TEST_ROOT" to f.root.absolutePath, "HOME" to f.home.absolutePath, "TMUX_TMPDIR" to f.tmuxTmpDir.absolutePath,
@@ -96,30 +84,13 @@ class CrpEvRealCrdIntegrationTest {
     @After fun tearDown() {
         runCatching { wires.forEach { it.kill() } }
         runCatching { scope.cancel() }
-        runCatching { daemon?.destroy(); daemon?.waitFor(5, TimeUnit.SECONDS) }
-        runCatching { fixture?.close() }
+        runCatching { fx?.close() }
     }
 
     private val cache: File get() = File(f.home, ".cache/claude-remote").apply { mkdirs() }
 
-    private fun startDaemon() {
-        val out = File(f.root, "crd-serve.out").also { daemonOut = it }
-        val pb = ProcessBuilder(real.absolutePath, "serve").redirectErrorStream(true).redirectOutput(ProcessBuilder.Redirect.to(out))
-        pb.environment().apply {
-            listOf("TMUX", "TMUX_PANE", "NOTIFY_SOCKET", "INVOCATION_ID", "SYSTEMD_EXEC_PID", "CLAUDE_CONFIG_DIR").forEach { remove(it) }
-            putAll(env)
-        }
-        val p = pb.start().also { daemon = it }
-        f.trackPid(p.pid())
-        File(f.root, "crd.pid").writeText("${p.pid()}\n")
-        val sock = File(f.home, ".claude-remote/crd/run/crd.sock")
-        val end = System.nanoTime() + 15_000_000_000
-        while (!sock.exists()) {
-            check(p.isAlive) { "crd serve ended: ${out.readText()}" }
-            check(System.nanoTime() < end) { "no crd socket after 15 s" }
-            Thread.sleep(50)
-        }
-    }
+    /** The daemon reads the files seeded before it: a new `crd serve` of the fixture (C0i-4), never one of this class. */
+    private fun startDaemon() = fx!!.restartDaemon()
 
     private fun seedFiles(events: Int, notify: Int) {
         File(cache, "events").writeText((1..events).joinToString("") { "claude-remote-ev work x $it\n" })
@@ -173,7 +144,7 @@ class CrpEvRealCrdIntegrationTest {
         @Volatile var ended = false
 
         init {
-            val pb = ProcessBuilder(real.absolutePath, "--stdio").redirectError(ProcessBuilder.Redirect.DISCARD)
+            val pb = ProcessBuilder(shim.absolutePath, "--stdio").redirectError(ProcessBuilder.Redirect.DISCARD)
             pb.environment().apply { listOf("TMUX", "TMUX_PANE").forEach { remove(it) }; putAll(env) }
             proc = pb.start()
             f.trackPid(proc.pid())

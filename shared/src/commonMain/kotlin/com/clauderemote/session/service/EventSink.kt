@@ -111,7 +111,7 @@ internal class WatcherEventSink(
                 if (attempt <= st.attempt) {
                     if (!st.staleLogged) {
                         st.staleLogged = true
-                        log("ev road ${path.name} refused: attempt $attempt is not above ${st.attempt} (attempts grow per server)")
+                        log("ev road ${path.name} refused: attempt $attempt is not above ${st.attempt} (an older run or a repeated up)")
                     }
                     return@synchronized
                 }

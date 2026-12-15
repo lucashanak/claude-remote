@@ -35,6 +35,10 @@ internal class FakeEvLink(
     /** `sub` awaits this (e.g. a cancelled Deferred: K's write in a scope of an attempt that is gone, RABPb-2 q5). */
     @Volatile var subAwaits: Deferred<Boolean>? = null
     @Volatile var unsubThrows: Throwable? = null
+    /** Thrown by the next `unsub` only (RKBPc-1: a fault the repeated UNSUB does not meet again). */
+    @Volatile var unsubThrowsOnce: Throwable? = null
+    /** Thrown by `failAttempt` after it was recorded (a foreign cancellation that reaches the worker loop). */
+    @Volatile var failThrows: Throwable? = null
     @Volatile var ackThrows: Throwable? = null
     @Volatile var ackCalls = 0
 
@@ -48,6 +52,7 @@ internal class FakeEvLink(
 
     override suspend fun unsub(st: String, hdr: JsonObject): Boolean {
         unsubThrows?.let { throw it }
+        unsubThrowsOnce?.let { unsubThrowsOnce = null; throw it }
         unsubs += st to hdr; calls += "unsub"; return true
     }
 
@@ -60,7 +65,10 @@ internal class FakeEvLink(
 
     override suspend fun barrier(): Boolean { calls += "barrier"; return true }
 
-    override fun failAttempt(cause: CrpCause, code: String) { failures += cause to code; calls += "fail:${cause.wire}" }
+    override fun failAttempt(cause: CrpCause, code: String) {
+        failures += cause to code; calls += "fail:${cause.wire}"
+        failThrows?.let { throw it }
+    }
 }
 
 /** Records what the consumer saw, in order. */

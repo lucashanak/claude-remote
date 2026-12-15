@@ -10,6 +10,7 @@ import java.util.concurrent.atomic.AtomicInteger
 import kotlin.test.AfterTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertNull
 import kotlin.test.assertSame
@@ -773,5 +774,48 @@ class EventSinkSeamTest {
         Thread.sleep(500)
         assertEquals(0, fanOuts.get(), "a cancelled run went live")
         assertEquals(1, h.channels.size)
+    }
+
+    // ---------------------------------------------------------------- round 2 (dodatek B2bc-4 §2.2)
+
+    /** RTBAc-4 V04 (sonda `p04…`): a VirtualMachineError of an effect goes on (W3); the queue is free again after it. */
+    @Test fun aVirtualMachineErrorOfAnEffectGoesOn() {
+        val q = EffectQueue(); val ran = CopyOnWriteArrayList<Int>()
+        q.post { throw StackOverflowError("probe") }; q.post { ran += 2 }
+        assertFailsWith<StackOverflowError> { q.drain() }
+        q.drain()
+        assertEquals(listOf(2), ran.toList())
+    }
+
+    /** RABAc nit O1 (a1, text): a refused up of an older run says so, not that attempts grow per server. */
+    @Test fun aRefusedOlderUpSaysWhatItIs() {
+        val logs = CopyOnWriteArrayList<String>()
+        val sink = WatcherEventSink(Ops(), log = { logs += it })
+        sink.onLive("s", EvPath.STAGE_A, 5, true)
+        sink.onLive("s", EvPath.STAGE_A, 4, true)
+        assertEquals(listOf("ev road STAGE_A refused: attempt 4 is not above 5 (an older run or a repeated up)"), logs.toList())
+    }
+
+    /**
+     * RTBAc-2 V23 (sonda `p23…`, povinné před branou): a run whose open landed while CRP owned the state (overtaken) and which gets
+     * the state back before its next decision reads again at once — the hand-back found it still running, so nobody else starts a
+     * reader. Mutant "overtaken always breaks" leaves the server without a Stage A reader.
+     */
+    @Test fun anOvertakenRunHandedBackBeforeItsDecisionReadsAgain() {
+        val gate = CountDownLatch(1)
+        val h = harness(newChannel = { n ->
+            if (n == 0) WatcherScriptedExecChannel(disconnectDelayMs = 1_000, connectGate = gate) else WatcherScriptedExecChannel()
+        })
+        h.start()
+        h.waitUntil(3_000, "the open in flight") { h.channels.isNotEmpty() && h.channels[0].connectThreads.isNotEmpty() }
+        h.service.evSink(h.serverId)!!.onLive(h.serverId, EvPath.CRP, 1, true, true)
+        h.service.setEvOwner(h.serverId, EvPath.CRP)
+        gate.countDown()
+        h.waitUntil(3_000, "the overtaken run closes its channel") { h.channels[0].disconnectThreads.isNotEmpty() }
+        assertEquals(0, h.channels[0].disconnectsDone.get(), "the close did not stall: the test has no window")
+        h.service.evSink(h.serverId)!!.onLive(h.serverId, EvPath.CRP, 1, false)
+        h.service.setEvOwner(h.serverId, EvPath.STAGE_A)
+        h.channel(1, ms = 4_000)
+        h.waitUntil(2_000, "Stage A live again") { h.active() == setOf("sess-1") }
     }
 }

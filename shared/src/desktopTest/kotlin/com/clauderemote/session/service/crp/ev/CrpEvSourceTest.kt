@@ -729,12 +729,14 @@ class CrpEvSourceTest {
     }
 
     @Test fun aCancellationExceptionFromTheLinkDoesNotEndTheWorker() = runTest {
-        // BPc3 (RABPb-2 q5): K's suspend sub() awaits a write of an attempt whose scope is gone
+        // BPc3 (RABPb-2 q5): K's suspend sub() awaits a write of an attempt whose scope is gone. RABPc-2 (round 2): that is the
+        // attempt's end (its Down follows), not a refusal of ev: no Refused("invalid"), one `sub-cancel` line
         val r = rig(); val c = RecConsumer(); val l1 = FakeEvLink(1)
         l1.subAwaits = CompletableDeferred<Boolean>().also { it.cancel() }
         r.src.open(c); runCurrent(); r.up(l1, streamInfo(EP, 0)); runCurrent()
-        assertEquals(EvPhase.Refused(1, "invalid"), r.src.phase.value)
-        assertTrue(r.logs.any { it.contains("sub-error") }, r.logs.toString())
+        assertTrue(c.phases.none { it is EvPhase.Refused }, "${c.phases}")
+        assertEquals(1, r.logs.count { it.contains("sub-cancel") }, r.logs.toString())
+        assertTrue(r.logs.none { it.contains("sub-error") }, r.logs.toString())
         r.down(1); val l2 = FakeEvLink(2); r.up(l2, streamInfo(EP, 2)); runCurrent()
         assertEquals(listOf("sub"), l2.calls, "the worker took the next Up")
         r.frames(2, snapFrame(2, 1, "new"), evFrame(1), evFrame(2)); runCurrent()
@@ -743,14 +745,26 @@ class CrpEvSourceTest {
     }
 
     @Test fun aCancellationExceptionFromUnsubDoesNotEndTheWorker() = runTest {
-        // BPc3 (W3, suspend context): a foreign CancellationException that reaches the worker loop is logged, the loop goes on
+        // BPc3 (W3, suspend context) + RKBPc-1 (round 2): a foreign CancellationException out of UNSUB leaves the daemon's
+        // subscription uncertain: one line, the worker goes on, and the next SUB of the attempt sends UNSUB again first
         val r = rig(); val c = RecConsumer(); val l = FakeEvLink(1)
-        l.unsubThrows = CancellationException("attempt gone")
+        l.unsubThrowsOnce = CancellationException("attempt gone")
         r.src.open(c); runCurrent(); r.up(l, streamInfo(EP, 0)); runCurrent()
         r.src.close(); runCurrent()
-        assertTrue(r.logs.any { it.contains("worker-cancel") }, r.logs.toString())
+        assertTrue(r.logs.any { it.contains("unsub-error") }, r.logs.toString())
         r.src.open(RecConsumer()); runCurrent()
-        assertEquals("sub:/0", l.calls.last(), "the worker still answers open()")
+        assertEquals(listOf("unsub", "sub:/0"), l.calls.takeLast(2), "the worker still answers open(), UNSUB first")
+    }
+
+    @Test fun aForeignCancellationThatReachesTheWorkerLoopIsLoggedAndTheLoopGoesOn() = runTest {
+        // BPc3 (W3, X9 of the 1c review): a CancellationException out of the link's failAttempt reaches the loop: `worker-cancel`
+        val r = rig(); val c = RecConsumer(); val l = FakeEvLink(1)
+        l.failThrows = CancellationException("attempt gone")
+        r.src.open(c); runCurrent(); r.up(l, streamInfo(EP, 0)); runCurrent()
+        r.frames(1, snapFrame(0, 1, "new"), evFrame(1), evFrame(3)); runCurrent()   // a hole: the gap fails the attempt
+        assertTrue(r.logs.any { it.contains("worker-cancel") }, r.logs.toString())
+        r.down(1); val l2 = FakeEvLink(2); r.up(l2, streamInfo(EP, 1)); runCurrent()
+        assertTrue(l2.calls.isNotEmpty(), "the worker took the next Up: ${l2.calls}")
     }
 
     @Test fun aReleaseEndsTheWorkerWithoutALine() = runTest {
@@ -795,13 +809,14 @@ class CrpEvSourceTest {
     }
 
     @Test fun faultsOfTheWorkerLogOncePerMinute() = runTest {
-        // BPc4 (RTBPb-7, N17): an UNSUB that throws on every close is one line, not ten
+        // BPc4 (RTBPb-7, N17) + RKBPc-1: an UNSUB that throws on every close is one line, not ten; each next SUB sends UNSUB first
         val r = rig(); val l = FakeEvLink(1)
-        l.unsubThrows = IllegalStateException("link bug")
         r.src.open(RecConsumer()); runCurrent(); r.up(l, streamInfo(EP, 0)); runCurrent()
-        repeat(10) { r.src.close(); runCurrent(); r.src.open(RecConsumer()); runCurrent() }
+        repeat(10) { l.unsubThrowsOnce = IllegalStateException("link bug"); r.src.close(); runCurrent(); r.src.open(RecConsumer()); runCurrent() }
         assertEquals(11, l.subs.size, "every open subscribed again")
-        assertEquals(1, r.logs.count { it.contains("worker-error") }, r.logs.toString())
+        assertEquals(10, l.calls.windowed(2).count { it == listOf("unsub", "sub:/0") }, "UNSUB before each re-SUB: ${l.calls}")
+        assertEquals(1, r.logs.count { it.contains("unsub-error") }, r.logs.toString())
+        assertTrue(r.logs.none { it.contains("link bug") }, "never the message")
     }
 
     @Test fun aForeignHelloTheDaemonDidNotTakeSendsNoUnsub() = runTest {
@@ -868,5 +883,218 @@ class CrpEvSourceTest {
         r.frames(1, evFrame(5))
         r.src.close(); r.src.open(RecConsumer()); runCurrent()
         assertTrue(l.failures.isEmpty(), "a frame of the closed subscription ended the attempt: ${l.failures}")
+    }
+
+    // ---------------------------------------------------------------- round 2 (dodatek B2bc-4 §2.3)
+
+    /**
+     * RKBPc-1 = RABPc-1 r1 (D18 a1): UNSUB at close() throws on a LIVE attempt (ISE or a foreign CE); the daemon never got it, so its
+     * subscription still runs and a SUB it already has it drops without an answer. The next open sends UNSUB again before the
+     * sentinel SUB, and the new consumer gets its backlog. On BASE: `sub:/0` alone, then the old subscription's frames for ever.
+     */
+    @Test fun anUnsubThatFaultedAtCloseIsSentAgainBeforeTheNextSub() = runTest {
+        for (t in listOf<Throwable>(IllegalStateException("writer gone"), CancellationException("k write cancelled"))) {
+            val r = rig(); val c = RecConsumer(); val l = FakeEvLink(1)
+            r.src.open(c); runCurrent(); r.up(l, streamInfo(EP, 0)); runCurrent()
+            r.frames(1, snapFrame(0, 1, "new"), evFrame(1), evFrame(2)); runCurrent()
+            advanceTimeBy(1_500); runCurrent()
+            l.unsubThrowsOnce = t
+            r.src.close(); runCurrent()
+            val c2 = RecConsumer(); r.src.open(c2); runCurrent()
+            assertEquals(listOf("unsub", "sub:/0"), l.calls.takeLast(2), "${t::class.simpleName}: ${l.calls}")
+            assertTrue(l.failures.isEmpty(), "${l.failures}")
+            r.frames(1, snapFrame(2, 1, "epoch"), evFrame(1), evFrame(2)); runCurrent()
+            assertEquals(listOf("line-1", "line-2"), c2.texts(), "the new consumer gets its backlog")
+            assertEquals(EvPhase.Live(1), r.src.phase.value)
+            assertEquals(1, r.logs.count { it.contains("unsub-error") }, r.logs.toString())
+        }
+    }
+
+    /** RKBPc-1: when the repeated UNSUB faults too, the daemon's state stays unknown: the attempt ends (`fail:gap`), no SUB. */
+    @Test fun aSecondUnsubFaultEndsTheAttempt() = runTest {
+        val r = rig(); val c = RecConsumer(); val l = FakeEvLink(1)
+        r.src.open(c); runCurrent(); r.up(l, streamInfo(EP, 0)); runCurrent()
+        r.frames(1, snapFrame(0, 1, "new"), evFrame(1)); runCurrent()
+        l.unsubThrows = IllegalStateException("writer gone")
+        r.src.close(); runCurrent(); r.src.open(RecConsumer()); runCurrent()
+        assertEquals(listOf(CrpCause.GAP to "ev-unsub"), l.failures.toList())
+        assertTrue(l.calls.none { it.startsWith("sub:") }, "no SUB the daemon would drop: ${l.calls}")
+    }
+
+    /**
+     * RKBPc-1 r2 (a1): HELLO.resume of an earlier open and the daemon replays it; the UNSUB of that foreign resume throws. The
+     * subscription still starts — UNSUB again, then the sentinel SUB — never a silent Idle on a live attempt.
+     */
+    @Test fun aForeignResumeWhoseUnsubFaultedStillSubscribes() = runTest {
+        val r = rig(); val c = RecConsumer(); val l1 = FakeEvLink(1)
+        r.src.open(c); runCurrent(); r.up(l1, streamInfo(EP, 0)); runCurrent()
+        r.frames(1, snapFrame(0, 1, "new"), evFrame(1), evFrame(2), evFrame(3)); runCurrent()
+        r.down(1); runCurrent()
+        val l2 = FakeEvLink(2); l2.unsubThrowsOnce = IllegalStateException("writer gone")
+        assertNotNull(r.src.helloResume())
+        r.src.close(); val c2 = RecConsumer(); r.src.open(c2)
+        r.src.onUp(CrpStreamUp(l2, 2, 1_000, 1_500, 40, streamInfo(EP, 5), "replay", l2.feats)); runCurrent()
+        assertEquals(listOf("unsub", "sub:/0"), l2.calls.toList())
+        assertTrue(c2.phases.any { it is EvPhase.Backlog }, "${c2.phases}")
+    }
+
+    /** RKBPc-1 r3 (a1): closed between HELLO and Up, the daemon took the resume, its UNSUB throws; the next open UNSUBs first. */
+    @Test fun aResumeTakenWhileClosedWhoseUnsubFaultedIsUnsubscribedBeforeTheNextSub() = runTest {
+        val r = rig(); val c = RecConsumer(); val l1 = FakeEvLink(1)
+        r.src.open(c); runCurrent(); r.up(l1, streamInfo(EP, 0)); runCurrent()
+        r.frames(1, snapFrame(0, 1, "new"), evFrame(1), evFrame(2)); runCurrent()
+        r.down(1); runCurrent()
+        val l2 = FakeEvLink(2); l2.unsubThrowsOnce = IllegalStateException("writer gone")
+        r.src.helloResume(); r.src.close()
+        r.src.onUp(CrpStreamUp(l2, 2, 1_000, 1_500, 40, streamInfo(EP, 4), "replay", l2.feats)); runCurrent()
+        val c2 = RecConsumer(); r.src.open(c2); runCurrent()
+        assertEquals(listOf("unsub", "sub:/0"), l2.calls.toList())
+    }
+
+    /** RKBPc-2 (a1): stray `ERR re:SUB` on an attempt that resumed (no SUB of ours waits) refuse nothing and log as a series. */
+    @Test fun strayErrsReSubOnAResumedAttemptRefuseNothing() = runTest {
+        val r = rig(); val c = RecConsumer()
+        val l1 = withPosition(r, c, 3)
+        assertTrue(l1.failures.isEmpty())
+        val l2 = FakeEvLink(2)
+        r.up(l2, streamInfo(EP, 5), resumed = "replay"); runCurrent()
+        repeat(100) { r.src.onSubRefused(2, errFrame("E_BUSY", "SUB")) }
+        runCurrent()
+        assertTrue(c.phases.none { it is EvPhase.Refused }, "${c.phases}")
+        r.frames(2, evFrame(4), evFrame(5)); runCurrent()
+        assertEquals(listOf("line-4", "line-5"), c.texts().takeLast(2), "the resumed attempt still delivers")
+        assertEquals(EvPhase.Live(2), r.src.phase.value)
+        assertTrue(r.logs.count { it.contains(" ev err ") || it.contains(" ev refused ") } <= 2, r.logs.toString())
+    }
+
+    /** RKBPc-2: a refusal of OUR waiting SUB still refuses, and its line goes through the limiter (100 refusals ≤ 2 lines). */
+    @Test fun refusalsOfOurSubAreOneSeries() = runTest {
+        val r = rig(); val l = FakeEvLink(1)
+        r.src.open(RecConsumer()); runCurrent(); r.up(l, streamInfo(EP, 3)); runCurrent()
+        r.src.onSubRefused(1, errFrame("E_BUSY", "SUB")); runCurrent()
+        assertEquals(EvPhase.Refused(1, "E_BUSY"), r.src.phase.value)
+        repeat(99) { i ->
+            r.down(1L + i); val li = FakeEvLink(2L + i); r.up(li, streamInfo(EP, 3)); runCurrent()
+            r.src.onSubRefused(2L + i, errFrame("E_BUSY", "SUB")); runCurrent()
+        }
+        assertTrue(r.logs.count { it.contains(" ev refused ") } <= 2, r.logs.filter { it.contains(" ev refused ") }.take(5).toString())
+    }
+
+    /** RKBPc-3 + RTBPc-2 X17 (sonda p9, a1): the err key is `err/<re class>`: 50 codes are one series, never the daemon's word. */
+    @Test fun errsOfManyCodesAreOneSeries() = runTest {
+        val r = rig(); val c = RecConsumer(); val l = FakeEvLink(1)
+        r.src.open(c); runCurrent(); r.up(l, streamInfo(EP, 0)); runCurrent()
+        r.frames(1, snapFrame(0, 1, "new")); runCurrent()
+        for (i in 1..50) r.src.onSubRefused(1, errFrame("E_MADE_UP_$i", "ACK"))
+        runCurrent()
+        assertEquals(1, r.logs.count { it.contains(" ev err ") }, r.logs.filter { it.contains(" ev err ") }.take(5).toString())
+    }
+
+    /** RKBPc-3 (a1): a series of `ERR re:ACK` does not hide the first `ERR re:UNSUB`. */
+    @Test fun anAckSeriesDoesNotHideTheFirstUnsubErr() = runTest {
+        val r = rig(); val c = RecConsumer(); val l = FakeEvLink(1)
+        r.src.open(c); runCurrent(); r.up(l, streamInfo(EP, 0)); runCurrent()
+        r.frames(1, snapFrame(0, 1, "new")); runCurrent()
+        repeat(20) { r.src.onSubRefused(1, errFrame("E_PROTO", "ACK")) }
+        r.src.onSubRefused(1, errFrame("E_NOSUB", "UNSUB")); runCurrent()
+        assertEquals(1, r.logs.count { it.contains(" ev err re=UNSUB ") }, r.logs.toString())
+        assertEquals(1, r.logs.count { it.contains(" ev err re=ACK ") }, r.logs.toString())
+    }
+
+    /**
+     * RTBPc-1 (sonda p7, a1): an epoch resume raced with a Down — the worker delivers the restarted daemon's (EP2) backlog after HELLO
+     * of the next attempt went out with the old ep; the same daemon answers the stale position with SNAP epoch again. The snapshot
+     * seed takes what was delivered of EP2: nothing twice. On BASE: `new-1..3` twice.
+     */
+    @Test fun anEpochResumeRacedWithADownDeliversNothingTwice() = runTest {
+        val ep2 = "e2e2e2e2"
+        val r = rig(); val c = RecConsumer(); val l1 = FakeEvLink(1)
+        r.src.open(c); runCurrent(); r.up(l1, streamInfo(EP, 0)); runCurrent()
+        r.frames(1, snapFrame(0, 1, "new"), evFrame(1), evFrame(2)); runCurrent()
+        r.down(1); runCurrent()
+        val l2 = FakeEvLink(2)
+        r.up(l2, streamInfo(ep2, 3), resumed = "snapshot")
+        r.frames(2, snapFrame(3, 1, "epoch", ep = ep2), evFrame(1, "new-1", ep = ep2), evFrame(2, "new-2", ep = ep2), evFrame(3, "new-3", ep = ep2))
+        r.down(2)
+        val l3 = FakeEvLink(3)
+        val hello3 = r.up(l3, streamInfo(ep2, 3), resumed = "snapshot")   // built before the worker ran: still EP/2
+        runCurrent()
+        assertEquals("""{"ep":"a1b2c3d4","seq":2}""", CrpJson.canonical(hello3!!))
+        assertEquals(listOf("line-1", "line-2", "new-1", "new-2", "new-3"), c.texts(), "attempt 2 delivered")
+        r.frames(3, snapFrame(3, 1, "epoch", ep = ep2), evFrame(1, "new-1", ep = ep2), evFrame(2, "new-2", ep = ep2), evFrame(3, "new-3", ep = ep2))
+        runCurrent()
+        assertTrue(l3.failures.isEmpty(), "${l3.failures}")
+        assertEquals(listOf("line-1", "line-2", "new-1", "new-2", "new-3"), c.texts(), "nothing twice")
+        assertEquals(EvPhase.Live(3), r.src.phase.value)
+        advanceTimeBy(1_500); runCurrent()
+        assertEquals(CrpEvPos(ep2, 3), l3.acks.lastOrNull(), "the Seen backlog is acknowledged: ${l3.acks}")
+    }
+
+    /**
+     * RTBPc-1, the replay side stays as it was: a replay continues HELLO's ep, so what the worker delivered of ANOTHER ep after
+     * HELLO went out never becomes its seed (the replay's items would end in Gap("ep")). Same race as above, answered as a replay.
+     */
+    @Test fun aReplayKeepsHellosEpAsItsSeed() = runTest {
+        val ep2 = "e2e2e2e2"
+        val r = rig(); val c = RecConsumer(); val l1 = FakeEvLink(1)
+        r.src.open(c); runCurrent(); r.up(l1, streamInfo(EP, 0)); runCurrent()
+        r.frames(1, snapFrame(0, 1, "new"), evFrame(1), evFrame(2)); runCurrent()
+        r.down(1); runCurrent()
+        val l2 = FakeEvLink(2)
+        r.up(l2, streamInfo(ep2, 3), resumed = "snapshot")
+        r.frames(2, snapFrame(3, 1, "epoch", ep = ep2), evFrame(1, "new-1", ep = ep2), evFrame(2, "new-2", ep = ep2), evFrame(3, "new-3", ep = ep2))
+        r.down(2)
+        val l3 = FakeEvLink(3)
+        val hello3 = r.up(l3, streamInfo(EP, 4), resumed = "replay")      // built before the worker ran: still EP/2
+        runCurrent()
+        assertEquals("""{"ep":"a1b2c3d4","seq":2}""", CrpJson.canonical(hello3!!))
+        r.frames(3, evFrame(3), evFrame(4)); runCurrent()
+        assertTrue(l3.failures.isEmpty(), "${l3.failures}")
+        assertEquals(listOf("line-1", "line-2", "new-1", "new-2", "new-3", "line-3", "line-4"), c.texts())
+        assertEquals(EvPhase.Live(3), r.src.phase.value)
+    }
+
+    /** RTBPc-2 X21 (sonda p10, c): closed between HELLO and Up, the daemon took the resume as a SNAPSHOT: UNSUB as for a replay. */
+    @Test fun aSnapshotResumeTheDaemonTookWhileClosedIsUnsubscribed() = runTest {
+        val r = rig(); val c = RecConsumer(); val l1 = FakeEvLink(1)
+        r.src.open(c); runCurrent(); r.up(l1, streamInfo(EP, 3)); runCurrent()
+        r.frames(1, snapFrame(3, 1, "new"), evFrame(1), evFrame(2), evFrame(3)); runCurrent()
+        r.down(1); runCurrent()
+        assertNotNull(r.src.helloResume())
+        r.src.close()
+        val l2 = FakeEvLink(2)
+        r.src.onUp(CrpStreamUp(l2, 2, 1_000, 1_500, 40, streamInfo(EP, 5), "snapshot", l2.feats)); runCurrent()
+        assertEquals(listOf("unsub"), l2.calls.toList())
+    }
+
+    /** RTBPc-3 X1 (sonda p8, c): the "1/s or 64 items" rule holds on the Seen path too: 64 Seen items ask for an ACK at once. */
+    @Test fun seenItemsAreAcknowledgedEvery64ItemsToo() = runTest {
+        val r = rig(); val c = RecConsumer(); val l1 = FakeEvLink(1)
+        r.src.open(c); runCurrent(); r.up(l1, streamInfo(EP, 0)); runCurrent()
+        r.frames(1, snapFrame(0, 1, "new"), evFrame(1), evFrame(2)); runCurrent()
+        advanceTimeBy(1_500); runCurrent()
+        for (q in 3L..72L) r.frames(1, evFrame(q)); r.down(1)
+        val l2 = FakeEvLink(2)
+        r.up(l2, streamInfo(EP, 100), resumed = "replay")
+        runCurrent()
+        assertEquals(72, c.texts().size)
+        for (q in 3L..72L) r.frames(2, evFrame(q)); runCurrent()
+        assertTrue(CrpEvPos(EP, 67) in l2.acks, "64 Seen items ask for an ACK without waiting for the second: ${l2.acks}")
+    }
+
+    /**
+     * RTBPc-5 (a1): on a snapshot resume whose seed already reaches WELCOME's last, an EV that (against the protocol) comes before
+     * the SNAP is dropped and makes nothing Live: Live only after the SNAP. On BASE `Drop -> checkLive` went Live before the SNAP.
+     */
+    @Test fun anItemBeforeTheSnapOfASnapshotResumeMakesNothingLive() = runTest {
+        val r = rig(); val c = RecConsumer()
+        withPosition(r, c, 3)
+        val l2 = FakeEvLink(2)
+        r.up(l2, streamInfo(EP, 3), resumed = "snapshot"); runCurrent()
+        assertEquals(EvPhase.Backlog(2, CrpEvPos(EP, 3), false), r.src.phase.value)
+        r.frames(2, evFrame(4)); runCurrent()
+        assertTrue(c.phases.none { it == EvPhase.Live(2) }, "Live before the SNAP: ${c.phases}")
+        r.frames(2, snapFrame(3, 4, "new")); runCurrent()
+        assertEquals(EvPhase.Live(2), r.src.phase.value)
     }
 }

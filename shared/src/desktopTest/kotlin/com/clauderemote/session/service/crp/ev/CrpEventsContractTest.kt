@@ -215,3 +215,115 @@ internal abstract class CrpEventsContractTest {
 internal class CrpEvSourceContractTest : CrpEventsContractTest() {
     override fun factory(): (CrpStreamDeps) -> CrpEvSource? = { newCrpEvSource(it) }
 }
+
+/**
+ * EV-4 (dodatek B2bc-4 §1.2; dodatek 1 §3.3 "CrpEventsContractTest … in round 2 also over BA's fake"): the part of the
+ * [CrpEvents] KDoc contract that BA's [com.clauderemote.session.service.EvFakeEvents] models — `open`/`close` never wait (V2),
+ * no consumer call starts after `close()` returned, one running may end after it, a second `open` is a no-op, `close` is idempotent —
+ * run over BP's source AND over the fake, so BA's tests on the fake rest on the same rules as the real source. The automaton half of
+ * [CrpEventsContractTest] (phase order, clock before the line, frames handed over without waiting) is the source's own: in the fake
+ * the test thread plays the worker, so it does not run there. Real threads, real time. D18 class (c).
+ */
+internal abstract class CrpEventsOpenCloseContract {
+    /** [events] under test and its worker: [line] makes the worker deliver one line (asynchronously, in order). */
+    protected interface Driver {
+        val events: CrpEvents
+        fun line(text: String)
+        fun stop()
+    }
+
+    protected abstract fun driver(): Driver
+    private val drivers = ArrayList<Driver>()
+    @AfterTest fun stopAll() { drivers.forEach { it.stop() } }
+    private fun d() = driver().also { drivers += it }
+
+    private fun await(what: String, ms: Long = 10_000, cond: () -> Boolean) {
+        val end = System.nanoTime() + ms * 1_000_000
+        while (!cond()) { check(System.nanoTime() < end) { "timed out: $what" }; Thread.sleep(5) }
+    }
+
+    @Test fun closeReturnsAtOnceWhileALineHangsAndNoCallStartsAfterIt() {
+        val d = d(); val c = RecConsumer()
+        val entered = CountDownLatch(1); val release = CountDownLatch(1)
+        c.onLineHook = { if (it.text == "line-1") { entered.countDown(); release.await(20, TimeUnit.SECONDS) } }
+        d.events.open(c); d.line("line-1")
+        assertTrue(entered.await(10, TimeUnit.SECONDS))
+        for (q in 2..20) d.line("line-$q")
+        val t0 = System.nanoTime(); d.events.close(); val tookMs = (System.nanoTime() - t0) / 1_000_000
+        val n = c.events.size
+        release.countDown()
+        assertTrue(tookMs < 100, "close() took $tookMs ms")
+        await("the hanging call ended") { c.lines.size == 1 }
+        Thread.sleep(300)
+        assertEquals(n, c.events.size, "no call started after close() returned: ${c.events.drop(n)}")
+        assertEquals(EvPhase.Closed, d.events.phase.value)
+    }
+
+    @Test fun closeFromInsideTheConsumerEndsTheLines() {
+        val d = d(); val c = RecConsumer()
+        c.onLineHook = { if (it.text == "line-1") d.events.close() }
+        d.events.open(c); d.line("line-1"); d.line("line-2"); d.line("line-3")
+        await("line-1") { c.lines.size == 1 }
+        Thread.sleep(300)
+        assertEquals(listOf("line-1"), c.texts())
+    }
+
+    @Test fun closeUnderALockTheConsumerTakesDoesNotDeadlock() {
+        val d = d(); val c = RecConsumer(); val appLock = Any(); val inLine = CountDownLatch(1); val done = CountDownLatch(1)
+        c.onLineHook = { if (it.text == "line-1") { inLine.countDown(); synchronized(appLock) {} } }
+        Thread {
+            synchronized(appLock) {
+                d.events.open(c); d.line("line-1"); d.line("line-2")
+                if (inLine.await(10, TimeUnit.SECONDS)) { Thread.sleep(50); d.events.close() }
+            }
+            done.countDown()
+        }.apply { isDaemon = true; start() }
+        assertTrue(done.await(5, TimeUnit.SECONDS), "deadlock: close() under a lock the consumer takes")
+        await("line-1 ended") { c.lines.size == 1 }
+        Thread.sleep(200)
+        assertEquals(listOf("line-1"), c.texts())
+    }
+
+    @Test fun aSecondOpenIsANoOpAndCloseIsIdempotent() {
+        val d = d(); val c1 = RecConsumer(); val c2 = RecConsumer()
+        d.events.open(c1); d.events.open(c2); d.line("line-1")
+        await("line-1") { c1.lines.size == 1 }
+        assertEquals(emptyList(), c2.texts(), "the second open without close changed nothing")
+        d.events.close(); d.events.close()
+        assertEquals(EvPhase.Closed, d.events.phase.value)
+        d.line("line-2"); Thread.sleep(200)
+        assertEquals(listOf("line-1"), c1.texts())
+    }
+}
+
+internal class CrpEvSourceOpenCloseContractTest : CrpEventsOpenCloseContract() {
+    override fun driver(): Driver = object : Driver {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        val r = EvRig(scope, Dispatchers.IO, { System.nanoTime() / 1_000_000 }, factory = { newCrpEvSource(it) })
+        var q = 0L
+        override val events: CrpEvents get() = r.src
+        override fun line(text: String) {
+            if (q == 0L) { r.up(FakeEvLink(1), streamInfo(EP, 0)); r.frames(1, snapFrame(0, 1, "new")) }
+            q++
+            r.frames(1, evFrame(q, text))
+        }
+        override fun stop() { scope.cancel() }
+    }
+}
+
+/** Over BA's fake: a single worker thread plays the source's worker (clock before the first line, as the source's KDoc has it). */
+internal class EvFakeEventsOpenCloseContractTest : CrpEventsOpenCloseContract() {
+    override fun driver(): Driver = object : Driver {
+        val fake = com.clauderemote.session.service.EvFakeEvents()
+        val worker = java.util.concurrent.Executors.newSingleThreadExecutor { Thread(it, "ev-fake-worker").apply { isDaemon = true } }
+        var clocked = false
+        override val events: CrpEvents get() = fake
+        override fun line(text: String) {
+            worker.execute {
+                if (!clocked) { clocked = fake.clock(1) }
+                fake.line(1, "events", text)
+            }
+        }
+        override fun stop() { worker.shutdownNow() }
+    }
+}

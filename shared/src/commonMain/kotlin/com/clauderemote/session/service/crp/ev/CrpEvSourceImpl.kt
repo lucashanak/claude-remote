@@ -106,7 +106,10 @@ internal class CrpEvSourceImpl(
         var replay = false
         var target: CrpEvPos? = null
         var clockSent = false
-        var pendingBarrier = false
+        /** A SUB went out on this attempt and its SNAP has not come yet: only then is an `ERR re:SUB` ours (RKBPc-2). */
+        var subPending = false
+        /** An UNSUB of this attempt threw something the contract does not name: the daemon may still send ev (RKBPc-1). */
+        var unsubUncertain = false
         /** The position the consumer of this generation returned from: the only one an ACK names (BP10). */
         var published: CrpEvPos? = null
         var ackedPos: CrpEvPos? = null
@@ -234,9 +237,7 @@ internal class CrpEvSourceImpl(
         committed = null
         val a = cur ?: return
         sendAck(force = true)
-        if (a.subscribed && !a.failed) {
-            try { a.link.unsub(CrpSt.EV, JsonObject(emptyMap())) } catch (_: CrpStreamInvalid) { log("CRP $sid ev unsub-invalid") }
-        }
+        if (a.subscribed && !a.failed) unsubEv(a)
         a.subscribed = false
         a.auto = null
         a.live = false
@@ -257,9 +258,7 @@ internal class CrpEvSourceImpl(
         a.clockSent = false
         if (hello != null && helloGen != wGen) {
             // HELLO.resume was the position of an earlier open(): the daemon's resume (if it took it) is not ours (BP6, KK-12)
-            if (CrpSt.EV in up.feats && up.resumed != null) {
-                try { a.link.unsub(CrpSt.EV, JsonObject(emptyMap())) } catch (_: CrpStreamInvalid) { log("CRP $sid ev unsub-invalid") }
-            }
+            if (CrpSt.EV in up.feats && up.resumed != null) unsubEv(a)
             startSubscription(a, resumeActive = false, atUp = true)
             return
         }
@@ -283,11 +282,14 @@ internal class CrpEvSourceImpl(
         if (target == null) logOnce("no-target")
         a.target = target
         if (resumeActive && a.hello != null) {
-            // HELLO.resume is the subscription (replay or snapshot); nothing to send. The worker may have delivered more of
-            // this ep than the HELLO said (frames still queued when HELLO went out): start from there (BP5).
+            // HELLO.resume is the subscription (replay or snapshot); nothing to send. The worker may have delivered more than
+            // the HELLO said (frames still queued when HELLO went out): start from there (BP5). A replay continues HELLO's ep, so
+            // only a later position of that ep counts; a snapshot answers with the daemon's own ep, so what the worker delivered
+            // of ANOTHER ep after HELLO (a restarted daemon's SNAP epoch backlog) is Seen too (RTBPc-1).
             val c = committed
-            val seed = if (c != null && c.ep == a.hello.ep && c.seq > a.hello.seq) c else a.hello
             val replay = a.up.resumed == "replay"
+            val later = c != null && (if (c.ep == a.hello.ep) c.seq > a.hello.seq else !replay)
+            val seed = if (later) c!! else a.hello
             val auto = CrpEvStream(seed, target?.seq)
             if (!replay) auto.expectSnap()
             a.auto = auto
@@ -297,6 +299,15 @@ internal class CrpEvSourceImpl(
             emit(EvPhase.Backlog(a.up.attempt, target, replay))
             if (replay) checkLive(a)
             return
+        }
+        if (a.unsubUncertain) {
+            // RKBPc-1: the daemon may still hold the earlier SUB, and a SUB it already has it drops without an answer (no SNAP
+            // would ever come): UNSUB again first (an UNSUB without a subscription is accepted); a second fault ends the attempt
+            when (unsubAgain(a)) {
+                null -> return
+                false -> { failUnsub(a); return }
+                true -> a.unsubUncertain = false
+            }
         }
         val sentinel = a.everSubscribed
         val auto = CrpEvStream(null, if (atUp) target?.seq else null)
@@ -310,8 +321,9 @@ internal class CrpEvSourceImpl(
             emit(EvPhase.Refused(a.up.attempt, "invalid"))
             return
         } catch (_: CancellationException) {
+            // RABPc-2: a foreign cancellation out of the link is the attempt's end (its Down follows), not a refusal of ev
             currentCoroutineContext().ensureActive()
-            subFailed(a)
+            logOnce("sub-cancel")
             return
         } catch (e: VirtualMachineError) {
             throw e
@@ -321,6 +333,7 @@ internal class CrpEvSourceImpl(
         }
         a.everSubscribed = true
         a.subscribed = true
+        a.subPending = true
         a.replay = false
         a.published = null
         a.ackedPos = null
@@ -344,6 +357,7 @@ internal class CrpEvSourceImpl(
                 when (val v = auto.onSnap(ep, seq, from, reason)) {
                     is SnapVerdict.Gap -> gap(a, v.why)
                     is SnapVerdict.Accepted -> {
+                        a.subPending = false
                         limiter.admit("snap/" + snapKey(reason))?.let { held ->
                             log("CRP $sid ev snap reason=${CrpLog.word(reason)} s=$seq from=$from" + if (held > 0) " repeated=$held" else "")
                         }
@@ -363,7 +377,7 @@ internal class CrpEvSourceImpl(
             CrpType.EV -> {
                 when (val v = auto.onItem(ep, seq)) {
                     is EvVerdict.Gap -> gap(a, v.why)
-                    EvVerdict.Drop -> checkLive(a)
+                    EvVerdict.Drop -> {} // only while a SNAP is awaited: never the end of a backlog (RTBPc-5)
                     is EvVerdict.Seen -> {
                         // the consumer of this generation already had it: not delivered again, but acknowledged (W6)
                         acknowledgeSeen(a, CrpEvPos(ep, v.seq))
@@ -385,15 +399,19 @@ internal class CrpEvSourceImpl(
         val a = cur ?: return
         if (a.up.attempt != attempt || !wOpen) return
         val code = CrpLog.word(f.str("code"))
-        when (f.str("re")) {
-            "SUB" -> {
-                a.refused = true
-                a.subscribed = false
-                log("CRP $sid ev refused code=$code")
-                emit(EvPhase.Refused(attempt, f.str("code") ?: ""))
-            }
-            else -> limiter.admit("err")?.let { held -> log("CRP $sid ev err code=$code" + if (held > 0) " repeated=$held" else "") }
+        val re = f.str("re")
+        if (re == "SUB" && a.subPending) {
+            a.refused = true
+            a.subscribed = false
+            a.subPending = false
+            limiter.admit("refused")?.let { held -> log("CRP $sid ev refused code=$code" + if (held > 0) " repeated=$held" else "") }
+            emit(EvPhase.Refused(attempt, f.str("code") ?: ""))
+            return
         }
+        // an ERR re:SUB without a SUB of ours waiting (a resumed attempt, or after its SNAP) refuses nothing (RKBPc-2); the
+        // limiter key is a fixed class of `re`, never the daemon's word (W8, RKBPc-3)
+        val cls = if (re in ERR_RE) re!! else "other"
+        limiter.admit("err/$cls")?.let { held -> log("CRP $sid ev err re=$cls code=$code" + if (held > 0) " repeated=$held" else "") }
     }
 
     private fun onDownMsg(down: CrpStreamDown) {
@@ -406,6 +424,57 @@ internal class CrpEvSourceImpl(
     }
 
     // ---- helpers ---------------------------------------------------------------------------------------------------
+    /**
+     * UNSUB of ev on [a]. `CrpStreamInvalid` = nothing sent (logged); `false` = the attempt ended. Anything else (dodatek
+     * B2bc-4 §0.4, RKBPc-1/RABPc-1) leaves it uncertain whether the daemon still sends ev: one line, the handler goes on, and
+     * the next SUB of this attempt sends UNSUB again first. A `VirtualMachineError` and our own cancellation go on.
+     */
+    private suspend fun unsubEv(a: Attempt) {
+        try {
+            a.link.unsub(CrpSt.EV, JsonObject(emptyMap()))
+        } catch (_: CrpStreamInvalid) {
+            log("CRP $sid ev unsub-invalid")
+        } catch (_: CancellationException) {
+            currentCoroutineContext().ensureActive()
+            unsubUncertain(a)
+        } catch (e: VirtualMachineError) {
+            throw e
+        } catch (_: Throwable) {
+            unsubUncertain(a)
+        }
+    }
+
+    private fun unsubUncertain(a: Attempt) {
+        a.unsubUncertain = true
+        logOnce("unsub-error")
+    }
+
+    /** The repeated UNSUB before a SUB (RKBPc-1): true = sent (or nothing to send), false = it faulted again, null = the attempt ended. */
+    private suspend fun unsubAgain(a: Attempt): Boolean? {
+        return try {
+            if (a.link.unsub(CrpSt.EV, JsonObject(emptyMap()))) true else null
+        } catch (_: CrpStreamInvalid) {
+            log("CRP $sid ev unsub-invalid")
+            true
+        } catch (_: CancellationException) {
+            currentCoroutineContext().ensureActive()
+            false
+        } catch (e: VirtualMachineError) {
+            throw e
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
+    /** A second UNSUB fault: the daemon's state stays unknown, so the attempt ends (a fresh attempt starts clean). */
+    private fun failUnsub(a: Attempt) {
+        if (a.failed) return
+        a.failed = true
+        log("CRP $sid ev gap why=unsub")
+        sendAck(force = true)
+        a.link.failAttempt(CrpCause.GAP, "ev-unsub")
+    }
+
     private fun gap(a: Attempt, why: String, cause: CrpCause = CrpCause.GAP) {
         if (a.failed) return
         a.failed = true
@@ -526,5 +595,6 @@ internal class CrpEvSourceImpl(
         const val ACK_ITEMS = 64
         val TERMINAL = setOf(CrpStreamEnd.STREAMS_OFF, CrpStreamEnd.CONN_OFF, CrpStreamEnd.RELEASED)
         val SNAP_REASONS = setOf("new", "epoch", "ahead", "overflow")
+        val ERR_RE = setOf("SUB", "UNSUB", "ACK")
     }
 }

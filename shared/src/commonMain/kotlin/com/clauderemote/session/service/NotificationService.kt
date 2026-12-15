@@ -633,14 +633,15 @@ internal class NotificationService(
                 it.sink = WatcherEventSink(evOps(it))
                 it.route = com.clauderemote.session.service.crp.layer.EvRoute(
                     id, evRouteSide(it), streams, scope, kotlinx.coroutines.Dispatchers.Default,
-                    clock = { System.nanoTime() / 1_000_000 }, log = { line -> FileLogger.log(TAG, line) },
+                    clock = { System.nanoTime() / 1_000_000 }, log = { line -> FileLogger.log(TAG, line); evRouteLogForTest?.invoke(line) },
+                    overlapMaxMs = evOverlapMaxMsForTest, statsEveryMs = evStatsEveryMsForTest,
                 )
             }
         }
 
     /** What [com.clauderemote.session.service.crp.layer.EvRoute] may do here: nothing that waits for it or calls it back. */
     private fun evRouteSide(ev: EvServer) = object : com.clauderemote.session.service.crp.layer.EvRouteSide {
-        override fun sink(): EventSink = ev.sink
+        override fun sink(): EventSink = evRouteSinkForTest?.invoke(ev.sink) ?: ev.sink
         override fun setOwner(to: EvPath?) = setEvOwner(ev.serverId, to)
         override fun hasSessions(): Boolean = serverNotifyWatchers[ev.serverId]?.tmuxToSession?.isNotEmpty() == true
         override fun stopStageA() = stopStageA(ev.serverId)
@@ -716,6 +717,21 @@ internal class NotificationService(
     /** Test seam (RABAb-5, BAc6): a Stage A loop decided to end because CRP owns the state, before its job completes. */
     @Volatile internal var afterStageAEndDecided: (() -> Unit)? = null
 
+    /** Test seam (B2b K5 rig, EV-1): what EvRoute gets as the sink (a recording decorator of [it]); null = the sink itself. */
+    @Volatile internal var evRouteSinkForTest: ((EventSink) -> EventSink)? = null
+
+    /** Test seam (EV-1): every line an EvRoute logs (`ev stats`, `ev handover-timeout`), besides the FileLogger. */
+    @Volatile internal var evRouteLogForTest: ((String) -> Unit)? = null
+
+    /** Test seam (EV-1): the `ev stats` period of the routes created after it was set. */
+    @Volatile internal var evStatsEveryMsForTest: Long = com.clauderemote.session.service.crp.layer.EvRoute.STATS_EVERY_MS
+
+    /** Test seam (EV-1): the hand-over cap of the routes created after it was set. */
+    @Volatile internal var evOverlapMaxMsForTest: Long = com.clauderemote.session.service.crp.layer.EvRoute.OVERLAP_MAX_MS
+
+    /** Test seam (EV-2): every owner transition of a server, after the sink applied it. */
+    @Volatile internal var afterEvOwnerForTest: ((serverId: String, to: EvPath?) -> Unit)? = null
+
     /**
      * RABAb-5 (BAc6): whether a Stage A loop ends because CRP owns the state, decided under the monitors [launchStageA]
      * takes, and the loop's [job] let go there: a hand-back racing with the end either finds the loop going on (the owner is
@@ -755,6 +771,7 @@ internal class NotificationService(
     internal fun setEvOwner(serverId: String, to: EvPath?) {
         val ev = evServers[serverId] ?: return
         ev.sink.setOwner(to)
+        afterEvOwnerForTest?.invoke(serverId, to)
         if (to == EvPath.CRP) return
         val w = serverNotifyWatchers[serverId] ?: return
         synchronized(ev) {

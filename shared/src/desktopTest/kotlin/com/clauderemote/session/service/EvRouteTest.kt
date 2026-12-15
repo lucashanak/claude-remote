@@ -9,7 +9,11 @@ import com.clauderemote.session.service.crp.ev.EvPhase
 import com.clauderemote.session.service.crp.layer.CrpStreamHost
 import com.clauderemote.session.service.crp.layer.EvRoute
 import com.clauderemote.session.service.crp.layer.EvRouteSide
+import kotlinx.coroutines.CoroutineExceptionHandler
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceTimeBy
@@ -18,6 +22,7 @@ import kotlinx.coroutines.test.runTest
 import java.util.concurrent.CopyOnWriteArrayList
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertNotEquals
 import kotlin.test.assertNull
@@ -36,9 +41,12 @@ class EvRouteTest {
     private class RecSink : EventSink {
         val calls = CopyOnWriteArrayList<String>()
         val up = HashMap<EvPath, Long?>()
+        /** Runs at the end of a CRP road's up, inside [onLive] (RTBAc-1 V18: a close while the road comes up). */
+        @Volatile var onCrpUp: (() -> Unit)? = null
         @Synchronized override fun onLive(serverId: String, path: EvPath, attempt: Long, up: Boolean, hooksOn: Boolean) {
             if (up) this.up[path] = attempt else if (this.up[path] == attempt) this.up[path] = null
             calls += "live $path $attempt $up" + if (up) " hooks=$hooksOn" else ""
+            if (up && path == EvPath.CRP) onCrpUp?.invoke()
         }
         @Synchronized override fun onClock(serverId: String, path: EvPath, attempt: Long, skewMs: Long, errMs: Long) { calls += "clock $path $attempt $skewMs" }
         /** Runs inside [onLine], holding this sink's monitor (a consumer call the source's worker is in the middle of). */
@@ -590,5 +598,216 @@ class EvRouteTest {
         advanceTimeBy(1_000); runCurrent()
         assertEquals(1, roads(), "after calm exactly one road (seed $seed, mode ${r.route.mode})")
         assertTrue(lives >= 20, "CRP owned the state after only $lives steps (seed $seed)")
+    }
+
+    // ---------------------------------------------------------------- round 2 (dodatek B2bc-4 §2.2: RKBAc-1..4, RTBAc-1..4, R2)
+
+    private fun Side.lastHold() = calls.lastOrNull { it.startsWith("hold") }
+
+    /** A rig whose source is [events] (a throwing one) in front of the fake host's. */
+    private class ThrowRig(scope: TestScope, events: (EvFakeEvents) -> CrpEvents) {
+        val sink = RecSink()
+        val side = Side(sink)
+        val host = EvFakeHost()
+        val ev get() = host.events
+        val logs = CopyOnWriteArrayList<String>()
+        private val wrapped = events(host.events)
+        private val h: CrpStreamHost = object : CrpStreamHost by host { override fun events(serverId: String): CrpEvents? = if (host.released) null else wrapped }
+        val route = EvRoute(
+            "srv-k1", side, { h }, scope.backgroundScope, StandardTestDispatcher(scope.testScheduler),
+            clock = { scope.testScheduler.currentTime }, log = { logs += it },
+        )
+        fun register(id: String = "sess-1") { side.sessions += id; if (side.lastOwner != EvPath.CRP) side.stageA = true; route.registered(id) }
+        fun unregister(id: String = "sess-1") { side.sessions -= id; route.unregistered(id) }
+    }
+
+    /**
+     * RKBAc-1 = RABAc-1 (sonda `RkbacProbeTest.aLiveReadBetween…` + C1 of `RabaCAdvProbeTest`): a Live read while the watcher is
+     * between its last session and the next one hands nothing over and must not end the overlap: the cap still closes the
+     * subscription 30 s after the backlog (KBK-21). D18 a1: on BASE `stopOverlap()` ran unconditionally — HANDING_OVER for ever.
+     */
+    @Test fun aLiveReadBetweenTheLastUnregistrationAndTheNextRegistrationKeepsTheOverlapCapped() = runTest {
+        val r = rig(); r.register(); runCurrent()
+        r.ev.phase(backlog(1)); r.ev.clock(1); runCurrent()
+        r.side.sessions -= "sess-1"                                    // the watcher lost its last session, not posted yet
+        r.ev.phase(EvPhase.Live(1)); runCurrent()
+        r.side.sessions += "sess-2"                                    // the next tab registered before the actor read it
+        r.route.unregistered("sess-1"); r.route.registered("sess-2"); runCurrent()
+        assertEquals(EvRoute.Mode.HANDING_OVER, r.route.mode, "nothing handed over")
+        advanceTimeBy(EvRoute.OVERLAP_MAX_MS + 1_000); runCurrent()
+        assertEquals(EvRoute.Mode.STAGE_A, r.route.mode, "the cap ended the overlap: ${r.side.calls}")
+        assertTrue(r.logs.any { it.startsWith("ev handover-timeout") }, "${r.logs}")
+        assertEquals(1, r.ev.closes.get(), "the subscription is closed")
+        assertFalse(r.ev.isOpen)
+        assertFalse("owner CRP" in r.side.calls, "never handed over: ${r.side.calls}")
+    }
+
+    /** RKBAc-1, the other side: a Live that DOES hand over stops the cap (nothing closes 30 s later). */
+    @Test fun aHandOverStopsTheOverlapCap() = runTest {
+        val r = rig(); r.register(); runCurrent()
+        r.ev.phase(backlog(1)); runCurrent()
+        assertEquals(EvRoute.Mode.HANDING_OVER, r.route.mode)
+        crpLive(r)
+        assertEquals(EvRoute.Mode.CRP, r.route.mode)
+        advanceTimeBy(EvRoute.OVERLAP_MAX_MS * 2); runCurrent()
+        assertEquals(EvRoute.Mode.CRP, r.route.mode)
+        assertEquals(0, r.ev.closes.get(), "a hand-over is not capped: ${r.logs}")
+    }
+
+    /**
+     * RKBAc-2 (sonda `aThrowingCloseUnderCrpStillGivesTheStateBackToStageA`): a close() that throws at the last unregistration under
+     * CRP still ends CRP's road and gives the state back, so the next session has a reader even when the next open is refused.
+     * D18 a1: on BASE the mode stayed CRP and the next registration found no reader.
+     */
+    @Test fun aThrowingCloseUnderCrpStillGivesTheStateBackToStageA() = runTest {
+        val r = ThrowRig(this) { inner -> object : CrpEvents by inner { override fun close() { inner.close(); throw IllegalStateException("probe") } } }
+        r.register(); runCurrent()
+        r.ev.phase(backlog(1)); r.ev.clock(1); r.ev.phase(EvPhase.Live(1)); runCurrent()
+        assertTrue(r.side.lastOwner == EvPath.CRP && !r.side.stageA, "precondition: CRP owns: ${r.side.calls}")
+        r.unregister(); runCurrent()
+        assertFalse(r.sink.crpUp(), "CRP's road ended in the sink: ${r.sink.calls}")
+        assertTrue("inactive sess-1" in r.side.calls, "${r.side.calls}")
+        assertTrue(r.logs.any { it == "ev route error server=srv-k1 IllegalStateException" }, "${r.logs}")
+        r.host.ensureOk = false                                        // the next open is refused: only Stage A can read
+        r.register("sess-2"); runCurrent()
+        assertTrue(r.side.lastOwner != EvPath.CRP && r.side.stageA, "no reader after a throwing close: owner=${r.side.lastOwner} stageA=${r.side.stageA} mode=${r.route.mode} calls=${r.side.calls}")
+        assertEquals(EvRoute.Mode.STAGE_A, r.route.mode)
+    }
+
+    /**
+     * RKBAc-3 (class b, the named mutant "check and action in two holds"): the source's Down of the OLD open passes its entry check,
+     * then — before it takes the road lock — the subscription is closed and opened again and the new open's worker brings its road
+     * up with the same attempt number (the source numbers attempts, not SUBs). The old Down must not end the new road.
+     */
+    @Test fun aDownOfAnOldOpenNeverEndsTheRoadOfTheNextOpenWithTheSameAttempt() = runTest {
+        val r = rig(); r.register(); runCurrent()
+        r.ev.phase(backlog(1)); r.ev.clock(1); runCurrent()
+        assertTrue(r.sink.crpUp())
+        var fired = false
+        r.route.afterDownCheck = {
+            if (!fired) {
+                fired = true
+                r.host.lever.value = false; testScheduler.runCurrent()  // close (the old road ends)
+                r.host.lever.value = true; testScheduler.runCurrent()   // open again: a new consumer
+                r.ev.phase(backlog(1))                                 // its worker: the road of attempt 1 comes up again
+            }
+        }
+        r.ev.phase(down(1, CrpStreamEnd.RETRY))                        // goes to the NEW consumer: entry check passes
+        runCurrent()
+        assertTrue(fired, "the seam ran")
+        assertEquals(2, r.ev.opens.get())
+        assertTrue(r.sink.crpUp(), "the old open's Down ended the next open's road: ${r.sink.calls}")
+    }
+
+    /** RKBAc-3 control: a Down of the current open's attempt ends its road (the one hold still acts). */
+    @Test fun aDownOfTheCurrentOpenEndsItsRoad() = runTest {
+        val r = rig(); r.register(); runCurrent()
+        r.ev.phase(backlog(1)); r.ev.clock(1); runCurrent()
+        r.ev.phase(down(1, CrpStreamEnd.RETRY)); runCurrent()
+        assertFalse(r.sink.crpUp(), "${r.sink.calls}")
+    }
+
+    /**
+     * RKBAc-4 + RTBAc-5 (sonda `ProbeBA1cDefectTest`): a throw of open() after the source's road came up leaves no CRP road in the
+     * sink and no replay hold. D18 a1: on BASE the catch closed the source by hand and never ended the road.
+     */
+    @Test fun aThrowOfOpenAfterTheRoadCameUpLeavesNoCrpRoadInTheSink() = runTest {
+        val r = ThrowRig(this) { inner ->
+            object : CrpEvents by inner {
+                override fun open(consumer: EvConsumer) {
+                    inner.open(consumer)
+                    consumer.onPhase(EvPhase.Backlog(1, CrpEvPos("e", 10), false))
+                    throw NotImplementedError("probe")
+                }
+            }
+        }
+        r.register(); runCurrent()
+        assertFalse(r.sink.crpUp(), "the half-open subscription left CRP's road up in the sink: ${r.sink.calls}")
+        assertEquals(EvRoute.Mode.STAGE_A, r.route.mode)
+        assertTrue(r.logs.any { it == "ev route error server=srv-k1 NotImplementedError" }, "${r.logs}")
+        assertFalse(r.ev.isOpen, "nothing half-open")
+    }
+
+    /** RTBAc-4 V15 (sonda `p15aThrowAfterTheReplayBeganLeavesNoHold`): a throw of open() after the replay began leaves no hold. */
+    @Test fun aThrowAfterTheReplayBeganLeavesNoHold() = runTest {
+        val r = ThrowRig(this) { inner ->
+            object : CrpEvents by inner {
+                override fun open(consumer: EvConsumer) {
+                    inner.open(consumer)
+                    consumer.onPhase(EvPhase.Backlog(1, CrpEvPos("e", 10), true))
+                    throw NotImplementedError("probe")
+                }
+            }
+        }
+        r.register(); runCurrent()
+        assertTrue(r.logs.any { it.startsWith("ev route error") }, "${r.logs}")
+        assertEquals("hold false", r.side.lastHold(), "${r.side.calls}")
+    }
+
+    /** RTBAc-4 V05 (sonda `p05…`): a VirtualMachineError out of the host goes on out of the actor (W3), it is never logged. */
+    @Test fun aVirtualMachineErrorOfTheHostGoesOutOfTheActor() = runTest {
+        val caught = CopyOnWriteArrayList<Throwable>()
+        val own = CoroutineScope(SupervisorJob() + CoroutineExceptionHandler { _, t -> caught += t })
+        val fake = EvFakeHost()
+        val host = object : CrpStreamHost by fake { override fun ensure(serverId: String): Boolean = throw StackOverflowError("probe") }
+        val side = Side(RecSink()); val logs = CopyOnWriteArrayList<String>()
+        val route = EvRoute(sid, side, { host }, own, StandardTestDispatcher(testScheduler), clock = { testScheduler.currentTime }, log = { logs += it })
+        side.sessions += "sess-1"; route.registered("sess-1"); runCurrent()
+        own.cancel()
+        assertTrue(caught.any { it is StackOverflowError }, "the actor swallowed a VirtualMachineError: caught=$caught logs=$logs")
+        assertTrue(logs.none { it.startsWith("ev route error") }, "$logs")
+    }
+
+    /** RTBAc-3 V10 (sonda `p10…`): the overlap cap (CRP never owned the state) repairs no bootstrap (KBH-10). */
+    @Test fun theOverlapCapRepairsNoBootstrap() = runTest {
+        val r = rig(); r.register(); runCurrent()
+        r.ev.phase(backlog(1)); runCurrent()
+        advanceTimeBy(EvRoute.OVERLAP_MAX_MS + 1); runCurrent()
+        assertEquals(1, r.ev.closes.get(), "no cap")
+        assertFalse("repair" in r.side.calls, "${r.side.calls}")
+    }
+
+    /** RTBAc-3 V14 (sonda `p14…`): after the last session left, attach, lever or reopen open no subscription. */
+    @Test fun aLeverOrAttachWithoutSessionsOpensNothing() = runTest {
+        val r = rig(); r.register(); runCurrent()
+        assertEquals(1, r.ev.opens.get())
+        r.unregister(); runCurrent()
+        assertEquals(1, r.ev.closes.get())
+        r.host.attachedFlow.value = false; runCurrent(); r.host.attachedFlow.value = true; runCurrent()
+        r.host.lever.value = false; runCurrent(); r.host.lever.value = true; runCurrent()
+        assertEquals(1, r.ev.opens.get(), "a subscription opened without sessions")
+    }
+
+    /**
+     * RTBAc-1 V11 (sonda `p11…`, povinné před branou): the worker runs ahead of the actor — Backlog(1), Live(1), Down(1) and the
+     * next attempt's replay Backlog(2) are queued before the actor reads them; the late Live(1) must not end attempt 2's hold.
+     */
+    @Test fun aLateLiveOfTheOldAttemptLeavesTheNextAttemptsReplayHoldOn() = runTest {
+        val r = rig(); r.register(); runCurrent()
+        r.ev.phase(backlog(1)); r.ev.phase(EvPhase.Live(1)); r.ev.phase(down(1, CrpStreamEnd.RETRY)); r.ev.phase(backlog(2, replay = true)); runCurrent()
+        assertEquals("hold true", r.side.lastHold(), "${r.side.calls}")
+    }
+
+    /**
+     * RTBAc-1 V18 (sonda `p18…`, povinné před branou): a replay Backlog whose open is closed while its road comes up (the lever
+     * goes off inside the sink's onLive, reentrantly on the test dispatcher) sets no hold: the hold block checks `mine()`.
+     */
+    @Test fun aReplayBacklogOfAClosedOpenSetsNoHold() = runTest {
+        val r = rig(); r.register(); runCurrent()
+        var fired = false
+        r.sink.onCrpUp = { if (!fired) { fired = true; r.host.lever.value = false; testScheduler.runCurrent() } }
+        r.ev.phase(backlog(1, replay = true)); runCurrent()
+        assertTrue(fired)
+        assertEquals(1, r.ev.closes.get(), "the lever did not close")
+        assertNotEquals("hold true", r.side.lastHold(), "a closed open left the replay hold on: ${r.side.calls}")
+    }
+
+    /** RABAc nit R2: RELEASED during a replay ends the replay hold (release is terminal, nothing is held for ever). */
+    @Test fun aReleaseDuringAReplayEndsTheHold() = runTest {
+        val r = rig(); r.register(); runCurrent()
+        r.ev.phase(backlog(1, replay = true)); runCurrent()
+        assertEquals("hold true", r.side.lastHold())
+        r.ev.phase(down(1, CrpStreamEnd.RELEASED)); runCurrent()
+        assertEquals("hold false", r.side.lastHold(), "${r.side.calls}")
     }
 }
