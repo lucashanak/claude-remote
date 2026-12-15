@@ -388,6 +388,22 @@ jobs:
             --out ClaudeRemote.apk /tmp/aligned.apk
           ${BT}/apksigner verify ClaudeRemote.apk
 
+      # RA-3 (dodatek B2bc-1 K6.3): the pin the built app carries, read out of the app (the constants of CrdReleaseGenerated
+      # in the compiled code), must be the pin build-crd made; the receipt goes to the release job, which compares it again.
+      - name: Check the crd pin inside the built android app
+        env:
+          PIN_VERSION: ${{ needs.build-crd.outputs.crd_version }}
+          PIN_SHA256: ${{ needs.build-crd.outputs.crd_sha256 }}
+          PIN_URL: ${{ needs.build-crd.outputs.crd_url }}
+        run: bash scripts/ci/crd-pin-check.sh check "$PIN_VERSION" "$PIN_SHA256" "$PIN_URL" crd-pin-android.txt ClaudeRemote.apk
+
+      - name: Upload the crd pin receipt (android)
+        uses: actions/upload-artifact@v4
+        with:
+          name: crd-pin-android
+          path: crd-pin-android.txt
+          if-no-files-found: error
+
       - name: Compute SHA-256
         id: hash
         run: |
@@ -542,6 +558,22 @@ jobs:
       - name: Build DMG
         run: ./gradlew :desktopApp:packageDmg -Dorg.gradle.jvmargs="-Xmx4g"
 
+      # RA-3 (dodatek B2bc-1 K6.3): the pin the built app carries, read out of the app (the constants of CrdReleaseGenerated
+      # in the compiled code), must be the pin build-crd made; the receipt goes to the release job, which compares it again.
+      - name: Check the crd pin inside the built macos app
+        env:
+          PIN_VERSION: ${{ needs.build-crd.outputs.crd_version }}
+          PIN_SHA256: ${{ needs.build-crd.outputs.crd_sha256 }}
+          PIN_URL: ${{ needs.build-crd.outputs.crd_url }}
+        run: bash scripts/ci/crd-pin-check.sh check "$PIN_VERSION" "$PIN_SHA256" "$PIN_URL" crd-pin-macos.txt desktopApp/build/compose/binaries/main/app
+
+      - name: Upload the crd pin receipt (macos)
+        uses: actions/upload-artifact@v4
+        with:
+          name: crd-pin-macos
+          path: crd-pin-macos.txt
+          if-no-files-found: error
+
       - name: Rename DMG
         run: |
           DMG=$(find desktopApp/build/compose/binaries/main/dmg -name "*.dmg" | head -1)
@@ -605,6 +637,22 @@ jobs:
 
       - name: Build Linux distributable + deb
         run: ./gradlew :desktopApp:createDistributable :desktopApp:packageDeb -Dorg.gradle.jvmargs="-Xmx4g"
+
+      # RA-3 (dodatek B2bc-1 K6.3): the pin the built app carries, read out of the app (the constants of CrdReleaseGenerated
+      # in the compiled code), must be the pin build-crd made; the receipt goes to the release job, which compares it again.
+      - name: Check the crd pin inside the built linux app
+        env:
+          PIN_VERSION: ${{ needs.build-crd.outputs.crd_version }}
+          PIN_SHA256: ${{ needs.build-crd.outputs.crd_sha256 }}
+          PIN_URL: ${{ needs.build-crd.outputs.crd_url }}
+        run: bash scripts/ci/crd-pin-check.sh check "$PIN_VERSION" "$PIN_SHA256" "$PIN_URL" crd-pin-linux.txt desktopApp/build/compose/binaries/main/app
+
+      - name: Upload the crd pin receipt (linux)
+        uses: actions/upload-artifact@v4
+        with:
+          name: crd-pin-linux
+          path: crd-pin-linux.txt
+          if-no-files-found: error
 
       - name: Package portable tarball (Arch/Manjaro PKGBUILD source) + collect deb
         run: |
@@ -698,6 +746,27 @@ jobs:
     runs-on: ubuntu-latest
     needs: [version, tests-passed, build-android, build-macos, build-linux, package-manjaro, build-etserver-linux, build-crd]
     steps:
+      # the script of the pin comparison below, from this commit (nothing else of the tree is needed here)
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: scripts/ci
+          sparse-checkout-cone-mode: true
+
+      # RA-3 (dodatek B2bc-1 K6.3): every app build checked the pin it compiled in against build-crd's outputs and left a
+      # receipt; the release does not go out unless all three receipts say exactly the pin it publishes.
+      - name: Download the crd pin receipts of the app builds
+        uses: actions/download-artifact@v4
+        with:
+          pattern: crd-pin-*
+          merge-multiple: true
+
+      - name: The apps carry the pin this release publishes
+        env:
+          PIN_VERSION: ${{ needs.build-crd.outputs.crd_version }}
+          PIN_SHA256: ${{ needs.build-crd.outputs.crd_sha256 }}
+          PIN_URL: ${{ needs.build-crd.outputs.crd_url }}
+        run: bash scripts/ci/crd-pin-check.sh compare "$PIN_VERSION" "$PIN_SHA256" "$PIN_URL" crd-pin-android.txt crd-pin-macos.txt crd-pin-linux.txt
+
       - name: Download APK
         uses: actions/download-artifact@v4
         with:

@@ -192,6 +192,36 @@ class CrdReleaseWorkflowTest {
         assertTrue(tail.lines().none { it.contains("continue-on-error") }, "verification failure fails the release job")
     }
 
+    /**
+     * RA-3 (dodatek B2bc-1 K6.3): every app build reads the pin out of what it built (`scripts/ci/crd-pin-check.sh check`, after
+     * its build step, receipt uploaded) and the release job compares the three receipts against build-crd's outputs before it
+     * creates the release. The shell test of the script and `scripts/ci/test-tests-gate.sh` (`pin_receipts`) hold the same
+     * rules on edited copies of the workflow; this is the text test next to the other release rules.
+     */
+    @Test fun everyAppBuildChecksItsCompiledInPinAndTheReleaseComparesTheReceipts() {
+        val d = "$"
+        val args = "\"${d}PIN_VERSION\" \"${d}PIN_SHA256\" \"${d}PIN_URL\""
+        for ((job, app, build) in listOf(Triple("build-android", "android", ":androidApp:assembleRelease"),
+            Triple("build-macos", "macos", ":desktopApp:packageDmg"), Triple("build-linux", "linux", ":desktopApp:packageDeb"))) {
+            val c = code(job)
+            val check = c.indexOfFirst { it.contains("bash scripts/ci/crd-pin-check.sh check $args crd-pin-$app.txt ") }
+            assertTrue(check > 0, "$job checks the pin of its built app")
+            assertTrue(c.indexOfFirst { it.contains(build) } in 0 until check, "$job checks after it built ($build)")
+            val up = c.indexOfFirst { it.trim() == "name: crd-pin-$app" }
+            assertTrue(up > check, "$job uploads the receipt crd-pin-$app after the check")
+            assertTrue(c.subList(check - 8, minOf(up + 4, c.size)).none { it.contains("continue-on-error") }, "$job: the check and its upload tolerate no failure")
+            for (k in listOf("crd_version", "crd_sha256", "crd_url")) {
+                assertTrue(c.drop(check - 8).take(12).any { it.contains("needs.build-crd.outputs.$k") }, "$job's check takes $k from build-crd")
+            }
+        }
+        val rel = code("release")
+        val cmp = rel.indexOfFirst { it.contains("bash scripts/ci/crd-pin-check.sh compare $args crd-pin-android.txt crd-pin-macos.txt crd-pin-linux.txt") }
+        val dl = rel.indexOfFirst { it.trim() == "pattern: crd-pin-*" }
+        val create = rel.indexOfFirst { it.contains("gh release create") }
+        assertTrue(dl > 0 && cmp > dl && create > cmp, "release: receipts downloaded, compared, and only then the release created ($dl, $cmp, $create)")
+        assertTrue(rel.subList(dl - 4, cmp + 10).none { it.contains("continue-on-error") }, "the receipts download and comparison tolerate no failure")
+    }
+
     @Test fun etserverMayBeAbsentButCrdNot() {
         // the etserver pattern exists and stays; crd never copies it
         val rel = code("release").joinToString("\n")

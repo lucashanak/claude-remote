@@ -2,6 +2,7 @@ package com.clauderemote.session.service.crp.transport
 
 import com.clauderemote.connection.ChannelOpen
 import com.clauderemote.session.service.ExecLease
+import com.jcraft.jsch.ClosingSlowOpenExecChannel
 import com.jcraft.jsch.FakeSession
 import com.jcraft.jsch.SlowOpenExecChannel
 import kotlinx.coroutines.CompletableDeferred
@@ -26,7 +27,7 @@ class JschCrpTransportTest {
     @BeforeTest fun fresh() = ChannelOpen.resetForTest()
     @AfterTest fun clean() = ChannelOpen.resetForTest()
 
-    @Test fun aCancelDuringTheOpenClosesTheChannelBeforeTheLeaseGoesBack() = runBlocking {
+    @Test fun aCancelDuringTheOpenOfAGoneTransportGivesTheLeaseBackAndClosesTheChannel() = runBlocking {
         withTimeout(20_000) {
             val ch = SlowOpenExecChannel(openMs = 600)
             val s = FakeSession(channels = { ch })
@@ -46,6 +47,34 @@ class JschCrpTransportTest {
             assertTrue(ch.opened, "the open ran to its end")
             withTimeout(5_000) { while (!ch.closedAfterOpen) delay(10) }   // the channel confirmed after the cancel is closed
             assertTrue(!ch.openInterrupted && !opened, "no interrupt; the cancelled caller got no pipe")
+        }
+    }
+
+    /**
+     * K6.1 (V3-2, M22): the same cancel while the transport LIVES. The confirmed channel is closed first — its disconnect
+     * takes 300 ms here — and only after it returned does the lease go back: a lease given back before the close would
+     * let the next channel open while sshd still counts this one. The shim ends on our EOF, as the real one does.
+     */
+    @Test fun aCancelDuringTheOpenOfALiveTransportClosesTheChannelBeforeTheLeaseGoesBack() = runBlocking {
+        withTimeout(20_000) {
+            val ch = ClosingSlowOpenExecChannel(openMs = 600, disconnectMs = 300)
+            val s = FakeSession(channels = { ch })
+            val releasedAt = CompletableDeferred<Long>()
+            val t = JschCrpTransport(
+                lease = { ExecLease("srv", s, 1) { releasedAt.complete(System.nanoTime()) } }, connectMs = 5_000,
+                // the default transportGone: !session.isConnected, and the fake session stays connected
+            )
+            var opened = false
+            val opening = launch(Dispatchers.Default) { t.open(); opened = true }
+            delay(200)
+            opening.cancel()
+            val released = withTimeout(10_000) { releasedAt.await() }
+            assertTrue(ch.opened, "the open ran to its end")
+            assertTrue(ch.eofFromClient, "the close sent the EOF the shim ends on")
+            assertTrue(ch.disconnectReturnedNanos != 0L, "the channel was disconnected")
+            assertTrue(released >= ch.disconnectReturnedNanos,
+                "the lease went back ${(ch.disconnectReturnedNanos - released) / 1_000_000} ms BEFORE the disconnect returned")
+            assertTrue(!opened, "the cancelled caller got no pipe")
         }
     }
 }

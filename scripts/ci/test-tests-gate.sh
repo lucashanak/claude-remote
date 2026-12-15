@@ -469,6 +469,64 @@ PY
 ca=$(app_pin "$WF")
 bad=0; [ "$ca" = OK ] || bad=1; out="$ca"; check crd_app_pin_only_from_build_crd "$bad" "$ca"
 
+# RA-3 (dodatek B2bc-1 K6.3): the pin an app build compiled in is read out of the built app and checked against build-crd's
+# outputs (scripts/ci/crd-pin-check.sh check, receipt crd-pin-<app>.txt uploaded), and the release job compares the three
+# receipts against the pin it publishes BEFORE it creates the release. The check steps run after the app's build, tolerate
+# no failure and take the pin only from build-crd's outputs; the compare step names all three receipts.
+pin_receipts() { # WORKFLOW -> OK or the errors
+  (cd "$TMP" && python3 - "$1" <<'PY'
+import sys, yaml
+j = yaml.safe_load(open(sys.argv[1]))["jobs"]
+errs = []
+PIN = {"PIN_VERSION": "${{ needs.build-crd.outputs.crd_version }}", "PIN_SHA256": "${{ needs.build-crd.outputs.crd_sha256 }}",
+       "PIN_URL": "${{ needs.build-crd.outputs.crd_url }}"}
+ARGS = 'crd-pin-check.sh %s "$PIN_VERSION" "$PIN_SHA256" "$PIN_URL" '
+def run(st): return (st.get("run") or "").strip() if isinstance(st, dict) else ""
+def tolerant(st): return "continue-on-error" in st or "if" in st
+builds = {"build-android": ("android", "ClaudeRemote.apk", ":androidApp:assembleRelease"),
+          "build-macos": ("macos", "desktopApp/build/compose/binaries/main/app", ":desktopApp:packageDmg"),
+          "build-linux": ("linux", "desktopApp/build/compose/binaries/main/app", ":desktopApp:packageDeb")}
+for job, (app, art, gradle) in builds.items():
+    steps = (j.get(job) or {}).get("steps") or []
+    chk = [i for i, st in enumerate(steps) if "crd-pin-check.sh" in run(st)]
+    if len(chk) != 1: errs.append("%s: %d steps run crd-pin-check.sh, want 1" % (job, len(chk))); continue
+    i, st = chk[0], steps[chk[0]]
+    if run(st) != "bash scripts/ci/" + ARGS % "check" + "crd-pin-%s.txt %s" % (app, art): errs.append("%s: the check step runs %r" % (job, run(st)))
+    if (st.get("env") or {}) != PIN: errs.append("%s: the check step's env is not build-crd's outputs: %r" % (job, st.get("env")))
+    if tolerant(st): errs.append("%s: the check step is tolerated or conditional" % job)
+    built = [k for k, x in enumerate(steps) if gradle in run(x)]
+    if not built or max(built) > i: errs.append("%s: the check step does not come after the build (%s)" % (job, gradle))
+    up = [x for x in steps[i + 1:] if isinstance(x, dict) and str(x.get("uses", "")).startswith("actions/upload-artifact@") and (x.get("with") or {}).get("name") == "crd-pin-" + app]
+    if len(up) != 1: errs.append("%s: %d uploads of crd-pin-%s after the check" % (job, len(up), app))
+    elif (up[0].get("with") or {}) != {"name": "crd-pin-" + app, "path": "crd-pin-%s.txt" % app, "if-no-files-found": "error"} or tolerant(up[0]):
+        errs.append("%s: the receipt upload is not exactly name/path/if-no-files-found error: %r" % (job, up[0]))
+steps = (j.get("release") or {}).get("steps") or []
+cmp_ = [i for i, st in enumerate(steps) if "crd-pin-check.sh" in run(st)]
+dl = [i for i, st in enumerate(steps) if isinstance(st, dict) and str(st.get("uses", "")).startswith("actions/download-artifact@") and "crd-pin" in str((st.get("with") or {}).get("pattern", ""))]
+co = [i for i, st in enumerate(steps) if isinstance(st, dict) and str(st.get("uses", "")).startswith("actions/checkout@")]
+mk = [i for i, st in enumerate(steps) if "gh release create" in run(st)]
+if len(cmp_) != 1 or len(dl) != 1 or len(co) != 1 or len(mk) != 1: errs.append("release: compare/download/checkout/create steps: %r %r %r %r" % (cmp_, dl, co, mk))
+else:
+    c = steps[cmp_[0]]
+    if run(c) != "bash scripts/ci/" + ARGS % "compare" + "crd-pin-android.txt crd-pin-macos.txt crd-pin-linux.txt": errs.append("release: the compare step runs %r" % run(c))
+    if (c.get("env") or {}) != PIN: errs.append("release: the compare step's env is not build-crd's outputs: %r" % c.get("env"))
+    d = steps[dl[0]]
+    if (d.get("with") or {}) != {"pattern": "crd-pin-*", "merge-multiple": True}: errs.append("release: the receipts download is not pattern crd-pin-* with merge-multiple: %r" % d.get("with"))
+    if str((steps[co[0]].get("with") or {}).get("sparse-checkout", "")) != "scripts/ci": errs.append("release: the checkout is not of scripts/ci")
+    if not co[0] < dl[0] < cmp_[0] < mk[0]: errs.append("release: the order is not checkout, download, compare, create release")
+    if any(tolerant(steps[k]) for k in (cmp_[0], dl[0], co[0])): errs.append("release: a pin step is tolerated or conditional")
+print("OK" if not errs else "; ".join(errs))
+PY
+  )
+}
+cr3=$(pin_receipts "$WF")
+bad=0; [ "$cr3" = OK ] || bad=1; out="$cr3"; check crd_pin_checked_in_the_built_apps_and_compared_in_release "$bad" "$cr3"
+
+# The script and its own cases (synthetic dex and jar, KBT-18), run here so a change of either shows in the Tests run.
+out=$(bash "$HERE/test-crd-pin-check.sh" 2>&1); rc=$?
+bad=0; [ "$rc" -eq 0 ] || bad=1
+[ "$bad" = 0 ] && echo "ok   crd_pin_check_script_cases ($(grep -c '^ok' <<<"$out") cases)" || { echo "FAIL crd_pin_check_script_cases"; printf '    %s\n' "${out//$'\n'/$'\n    '}"; fail=1; }
+
 # The root gradle.properties sets no org.gradle.project.crd* (B2a T2, RA6-4): `systemProp.org.gradle.project.crdSha=`
 # there overrides the app jobs' ORG_GRADLE_PROJECT_crdSha (measured with Gradle 8.11.1); a plain `crdSha=` does not and
 # is allowed. The file is read as java.util.Properties reads it (comments `#`/`!`, `\` continuation lines, the key up
@@ -579,6 +637,26 @@ put("app-comment", app, "      # -PcrdSha=0")
 put("app-gradle-in-other-job", man, "      - run: ./gradlew :desktopApp:createDistributable")
 put("app-gradle-path-in-other-job", man, "      - run: |\n          set -e\n          # the desktop build again\n          /usr/bin/gradle help")
 put("app-new-job-without-pin", at(r"^  package-manjaro:$"), "  build-windows:\n    runs-on: windows-latest\n    needs: [version, build-crd]\n    steps:\n      - uses: actions/checkout@v4\n      - run: ./gradlew :desktopApp:packageMsi")
+def step_end(start_rx, after=0):
+    a = at(start_rx, after)
+    b = next(i for i in range(a + 1, len(wf)) if re.match(r"^      (- |#)|^  [A-Za-z]", wf[i]))
+    return a, b - a
+def drop(name, start_rx, after=0):
+    a, k = step_end(start_rx, after)
+    put(name, a, None, k)
+ba = at(r"^  build-android:$"); bm = at(r"^  build-macos:$"); bl = at(r"^  build-linux:$"); rl = at(r"^  release:$")
+drop("rcp-no-macos-check", r"^      - name: Check the crd pin inside the built macos app$", bm)
+drop("rcp-no-linux-upload", r"^      - name: Upload the crd pin receipt \(linux\)$", bl)
+drop("rcp-no-compare", r"^      - name: The apps carry the pin this release publishes$", rl)
+drop("rcp-no-receipt-download", r"^      - name: Download the crd pin receipts of the app builds$", rl)
+drop("rcp-no-checkout", r"^      - uses: actions/checkout@v4$", rl)
+c = at(r"^      - name: Check the crd pin inside the built android app$", ba)
+put("rcp-check-tolerated", c + 1, "        continue-on-error: true")
+put("rcp-check-sha-literal", at(r"^          PIN_SHA256: ", c), "          PIN_SHA256: " + "0" * 64, 1)
+put("rcp-check-reads-gradle-properties", at(r"^        run: bash scripts/ci/crd-pin-check.sh check", c), '        run: bash scripts/ci/crd-pin-check.sh check "$PIN_VERSION" "$(sed -n s/^crdSha=//p gradle.properties)" "$PIN_URL" crd-pin-android.txt ClaudeRemote.apk', 1)
+k = at(r"^        run: bash scripts/ci/crd-pin-check.sh compare", rl)
+put("rcp-compare-two-receipts", k, '        run: bash scripts/ci/crd-pin-check.sh compare "$PIN_VERSION" "$PIN_SHA256" "$PIN_URL" crd-pin-android.txt crd-pin-linux.txt', 1)
+put("rcp-compare-tolerated", k, "        continue-on-error: true")
 # The app env cases replace the job env of the app builds, wherever and however the workflow writes it (its lines as
 # YAML reads them), by a known env, so a harmless restyling of the real env cannot break them.
 import yaml
@@ -650,18 +728,19 @@ for f in "$TMP"/mut/*; do
     pin-*) r=$(pin_yaml "$f" "$PIN_GOLDEN"); name="crd_pin_step_yaml_refuses_${b#pin-}" ;;
     txt-*) r=$(pin_text "$f" "$PIN_GOLDEN"); name="crd_pin_step_is_golden_refuses_${b#txt-}" ;;
     app-*) r=$(app_pin "$f"); name="crd_app_pin_refuses_${b#app-}" ;;
+    rcp-*) r=$(pin_receipts "$f"); name="crd_pin_receipts_refuse_${b#rcp-}" ;;
     gp-*) r=$(props_pin "$f"); name="crd_gradle_properties_refuses_${b#gp-}" ;;
-    ok-*) r="$(pin_text "$f" "$PIN_GOLDEN") $(pin_yaml "$f" "$PIN_GOLDEN") $(app_pin "$f")"; name="crd_checks_accept_${b#ok-}" ;;
+    ok-*) r="$(pin_text "$f" "$PIN_GOLDEN") $(pin_yaml "$f" "$PIN_GOLDEN") $(app_pin "$f") $(pin_receipts "$f")"; name="crd_checks_accept_${b#ok-}" ;;
     okgp-*) r=$(props_pin "$f"); name="crd_gradle_properties_accepts_${b#okgp-}" ;;
     *) r="unknown regression case $b"; name=regression_case_known ;;
   esac
   bad=0
   case "$b" in
-    ok-*) [ "$r" = "OK OK OK" ] || bad=1 ;;
+    ok-*) [ "$r" = "OK OK OK OK" ] || bad=1 ;;
     okgp-*) [ "$r" = OK ] || bad=1 ;;
     *) case "$r" in OK|"") bad=1 ;; esac ;;
   esac
-  case "$b" in pin-*|txt-*|app-*|gp-*|ok-*|okgp-*) ;; *) bad=1 ;; esac
+  case "$b" in pin-*|txt-*|app-*|rcp-*|gp-*|ok-*|okgp-*) ;; *) bad=1 ;; esac
   out="$r"; check "$name" "$bad" "$r"
 done
 bad=0; [ "$gen" = "OK $ran" ] || bad=1; out="ran $ran"; check regression_cases_all_ran "$bad" "generator: $gen, ran $ran"

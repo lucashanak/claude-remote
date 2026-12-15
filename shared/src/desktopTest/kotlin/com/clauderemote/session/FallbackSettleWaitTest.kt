@@ -693,9 +693,13 @@ class FallbackSettleWaitTest {
                 tag = com.clauderemote.session.service.crp.layer.TaggedExec.SCROLL)?.stdout?.trim(),
                 "execRun: the tab's answer, not cut at the 1 s Stage A left (layer=$withLayer)")
             val run = ms(t0)
-            assertTrue(untagged in 3_000..4_500 && read in 3_000..4_500 && run in 3_000..4_500,
-                "2 s of Stage A + 1.2 s of the tab each: untagged $untagged, read $read, run $run ms (layer=$withLayer)")
-            assertTrue(stageAGot.size == 3 && stageAGot.all { it >= 2_950 }, "Stage A got the whole budget each time: $stageAGot")
+            // dodatek B2bc-1 K6.2 (KBT-10): no fixed window (a loaded box stretches every call alike): 2 s of Stage A + 1.2 s of
+            // the tab is the floor of each call, and the tagged calls cost what the untagged one did in this very run
+            assertTrue(untagged >= 3_000 && read >= 3_000 && run >= 3_000,
+                "2 s of Stage A + 1.2 s of the tab each at least: untagged $untagged, read $read, run $run ms (layer=$withLayer)")
+            assertTrue(kotlin.math.abs(read - untagged) < 500 && kotlin.math.abs(run - untagged) < 500,
+                "a tagged call costs what an untagged one does (CRP took nothing): untagged $untagged, read $read, run $run ms (layer=$withLayer)")
+            assertTrue(stageAGot.size == 3 && stageAGot.all { it >= 3_000 - 50 }, "Stage A got the whole budget each time: $stageAGot")
         }
     }
 
@@ -719,8 +723,21 @@ class FallbackSettleWaitTest {
             assertEquals("YES", o.connectionRegistry.execRun(server.id, "tmux copy-mode", totalMs = 3_500,
                 tag = com.clauderemote.session.service.crp.layer.TaggedExec.SCROLL)?.stdout?.trim(), "execRun: the tab's answer")
             val run = ms(t0)
-            assertTrue(read in 4_000..5_500 && run in 4_000..5_500, "1 s CRP + 2 s Stage A + 1.2 s tab: read $read, run $run ms")
-            assertTrue(stageAGot.size == 2 && stageAGot.all { it in 2_000..2_600 }, "Stage A got the budget minus CRP's second: $stageAGot")
+            // dodatek B2bc-1 K6.2 (KBT-10), B2bc-2 G12 (RKG-5, RAG-6): relative to what was measured, not fixed windows. A call
+            // is CRP's time, then Stage A's wait — its 2 s, or its whole budget when that is shorter (the fake waits
+            // min(2 s, budget)) —, then the tab's 1.2 s; so CRP took at most took - stageAWait - 1_200, and Stage A's budget is
+            // the caller's 3_500 minus CRP's time (no more than 3_500 minus CRP's second). CRP answers after its second: with
+            // half a second for a loaded box it took no more than 1.5 s, or the fallback lost more than CRP's own time.
+            assertTrue(read >= 4_000 && run >= 4_000, "1 s CRP + 2 s Stage A + 1.2 s tab at least: read $read, run $run ms")
+            assertTrue(stageAGot.size == 2, "Stage A was asked once per call: $stageAGot")
+            for ((budget, took) in stageAGot.zip(listOf(read, run))) {
+                val stageAWait = minOf(2_000L, budget)
+                val crpMax = took - stageAWait - 1_200
+                assertTrue(crpMax <= 1_000 + 500,
+                    "CRP took at most its second (+ 0.5 s): the call took $took ms, Stage A waited $stageAWait ms, so CRP up to $crpMax ms")
+                assertTrue(budget <= 3_500 - 1_000 + 50 && budget >= 3_500 - crpMax - 50,
+                    "Stage A got the budget minus CRP's time, not the whole and not Stage A's wait: budget $budget, the call took $took ms")
+            }
         }
     }
 }
