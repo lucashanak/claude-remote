@@ -8,6 +8,8 @@
 #                 passes the repo's copy)
 #   GRADLE_PROPS  default: <repo>/gradle.properties, the root Gradle properties (a systemProp there overrides the
 #                 app jobs' env, see crd_app_pin_not_in_gradle_properties)
+#   SHARED_BUILD  default: <repo>/shared/build.gradle.kts, whose integrationTest class filter is pinned (B2 C0i-5)
+#   IT_SRC        default: <repo>/shared/src/desktopIntegrationTest, where each heavy pattern names one class file
 #   LIVE=1        also read the real API once against the commit below (read-only, needs `gh auth`)
 set -uo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -15,6 +17,8 @@ GATE="${1:-$HERE/tests-gate.sh}"
 WFDIR="${2:-$HERE/../../.github/workflows}"
 PIN_GOLDEN="${3:-$HERE/../../shared/src/desktopTest/resources/golden/crd-pin-step.yml}"
 GRADLE_PROPS="${4:-$HERE/../../gradle.properties}"
+SHARED_BUILD="${5:-$HERE/../../shared/build.gradle.kts}"
+IT_SRC="${6:-$HERE/../../shared/src/desktopIntegrationTest}"
 # The app builds of the release workflow: the jobs that get the crd pin in their job env. Every job whose `run` calls
 # gradle must be one of them (crd_app_pin_only_from_build_crd: "unknown app build"); CrdReleaseWorkflowTest.APPS is
 # the same list.
@@ -786,6 +790,155 @@ print("OK" if not errs else "; ".join(errs))
 PY
 )
 bad=0; [ "$tw" = OK ] || bad=1; out="$tw"; check tests_yml_crd_job_invariants "$bad" "$tw"
+
+# tests.yml split of the integration lane (B2 C0i-5): the job `test` runs :shared:integrationTest with
+# -PcrItHeavy=false, the job `integration-crd` with -PcrItHeavy=only (both values select from one class list in
+# shared/build.gradle.kts, so together they take every class once). A job `test` without the property would run the
+# heavy classes as well (Tests past the 55 min gate); an `integration-crd` without CRD_BIN, skipped (if, needs), tolerated
+# or without a timeout below the gate would lose them or block every release. Nothing in CI passes -PcrBurst (P5 is
+# run by hand). Each of the two steps must be exactly the one plain gradle call: a narrowed (`--tests`, `-x`) or
+# tolerated (`|| true`, `set +e` … `exit 0`, `continue-on-error`, a custom `shell`) call would let the release through
+# with classes that ran nowhere. Any other mention of the task (also as `integrationTest` without `:shared:` or a
+# camel-case abbreviation like `:shared:iT`) or of the properties (`-P`, `--project-prop`, `-Dorg.gradle.project.`,
+# `ORG_GRADLE_PROJECT_*` env, gradle.properties) anywhere in tests.yml fails.
+ts=$(cd "$TMP" && python3 - "$(cd "$WFDIR" && pwd)/tests.yml" "$GRADLE_PROPS" "$(dirname "$SHARED_BUILD")/gradle.properties" <<'PY'
+import os, re, sys, yaml
+d = yaml.safe_load(open(sys.argv[1]))
+jobs = d["jobs"]
+errs = []
+BIN = "${{ runner.temp }}/crd-it/crd-linux-amd64"
+BUILD = 'bash crd/build.sh "$RUNNER_TEMP/crd-it"'
+WANT = {"test": "./gradlew :shared:integrationTest -PcrItHeavy=false",
+        "integration-crd": "./gradlew :shared:integrationTest -PcrItHeavy=only"}
+IFOK = {"test": (None, "!cancelled()"), "integration-crd": (None,)}  # allowed `if` of the setup-go, build and test steps
+ABBR = re.compile(r"(?::?shared:)?i(?:n(?:t(?:e(?:g(?:r(?:a(?:t(?:i(?:on?)?)?)?)?)?)?)?)?)?T(?:e(?:st?)?)?")
+def mentions(s):
+    s = str(s)
+    if re.search(r"integrationtest|critheavy|crburst|org\.gradle\.project|--project-prop", s, re.I): return True
+    return any(ABBR.fullmatch(w) for w in re.split(r"[\s;&|()<>'\"=`]+", s))
+def walk(o, path):  # (path, text) of every mapping key and scalar of the workflow
+    if isinstance(o, dict):
+        for k, v in o.items():
+            yield path + (k,), k
+            yield from walk(v, path + (k,))
+    elif isinstance(o, list):
+        for i, v in enumerate(o): yield from walk(v, path + (i,))
+    else:
+        yield path, o
+hits = {}
+for path, text in walk(d, ()):
+    if not mentions(text): continue
+    if len(path) == 5 and path[0] == "jobs" and path[2] == "steps" and path[4] == "run":
+        hits.setdefault(path[1], []).append(path[3])
+    else:
+        errs.append("the integration task or a cr property outside a run step: %s" % "/".join(map(str, path)))
+if set(hits) != set(WANT): errs.append("integrationTest runs in jobs %r, want test and integration-crd" % sorted(hits))
+if "defaults" in d: errs.append("workflow defaults (shell or directory of the integration steps)")
+for name, want in WANT.items():
+    j = jobs.get(name)
+    if j is None:
+        errs.append("no %s job" % name); continue
+    steps = j.get("steps", [])
+    if "continue-on-error" in j: errs.append(name + ": job continue-on-error")
+    if "defaults" in j: errs.append(name + ": job defaults")
+    g = hits.get(name, [])
+    if len(g) != 1:
+        errs.append("job %s mentions integrationTest in %d steps, want 1" % (name, len(g))); continue
+    st = steps[g[0]]
+    if st.get("run", "").strip() != want: errs.append("job %s runs %r, want exactly %r" % (name, st.get("run", "").strip(), want))
+    if (st.get("env") or {}).get("CRD_BIN") != BIN: errs.append("%s: integrationTest without CRD_BIN=%s" % (name, BIN))
+    b = [i for i, s in enumerate(steps) if str(s.get("run", "")).strip() == BUILD]
+    go = [i for i, s in enumerate(steps) if str(s.get("uses", "")).startswith("actions/setup-go@")]
+    if len(b) != 1 or b[0] > g[0] or len(go) != 1 or go[0] > b[0]:
+        errs.append("%s does not set up Go and build crd once before its integration tests" % name)
+    for i in go + b + g:
+        s = steps[i]
+        if s.get("if") not in IFOK[name]: errs.append("%s step %r has if %r" % (name, s.get("name"), s.get("if")))
+        for k in ("continue-on-error", "shell", "working-directory"):
+            if k in s: errs.append("%s step %r has %s" % (name, s.get("name"), k))
+c = jobs.get("integration-crd")
+if c is not None:
+    if "if" in c: errs.append("integration-crd job has an if")
+    if "needs" in c: errs.append("integration-crd job has needs")
+    t = c.get("timeout-minutes")
+    if type(t) is not int or not 0 < t < 55: errs.append("integration-crd timeout-minutes %r, want below the gate's 55" % (t,))
+for p in sys.argv[2:]:
+    if os.path.exists(p) and re.search(r"critheavy|crburst", open(p).read(), re.I): errs.append(p + " sets a cr property")
+print("OK" if not errs else "; ".join(errs))
+PY
+)
+bad=0; [ "$ts" = OK ] || bad=1; out="$ts"; check tests_yml_integration_split "$bad" "$ts"
+
+# The class filter of :shared:integrationTest (B2 C0i-5) is pinned word for word: one list `crdHeavy` read by both
+# -PcrItHeavy=false (exclude) and =only (include), P5 out without -PcrBurst=true, a typo fails, and no other test filter
+# or cr property in the file. A second list or an extra pattern in one branch would drop classes from CI unseen.
+crd_heavy_pinned() { # build.gradle.kts
+  python3 - "$1" <<'PY'
+import re, sys
+text = open(sys.argv[1]).read()
+lines = [l.strip() for l in text.splitlines()]
+BLOCK = ['val crdHeavy = listOf("*CrdEvIntegrationTest", "*TxCrdIntegrationTest", "*TxHandoverIntegrationTest")',
+         'if (providers.gradleProperty("crBurst").orNull != "true") filter.excludeTestsMatching("*TxBurstMeasureTest")',
+         'when (val heavy = providers.gradleProperty("crItHeavy").orNull) {',
+         'null, "true" -> {}',
+         '"false" -> crdHeavy.forEach { filter.excludeTestsMatching(it) }',
+         '"only" -> crdHeavy.forEach { filter.includeTestsMatching(it) }',
+         'else -> throw GradleException("-PcrItHeavy=$heavy: want true (default), false or only")',
+         '}']
+errs = []
+at = [i for i in range(len(lines)) if lines[i:i + len(BLOCK)] == BLOCK]
+if len(at) != 1: errs.append("the crdHeavy filter block is not there once word for word (%d)" % len(at))
+else:
+    rest = [l for i, l in enumerate(lines) if not at[0] <= i < at[0] + len(BLOCK) and not l.startswith("//")]
+    bad = [l for l in rest if re.search(r"TestsMatching|includePatterns|excludePatterns|isFailOnNoMatchingTests|(?<![.\w])filter\s*\{|crdHeavy|crItHeavy|crBurst", l)]
+    if bad: errs.append("another test filter or cr property: %r" % bad)
+print("OK" if not errs else "; ".join(errs))
+PY
+}
+r=$(crd_heavy_pinned "$SHARED_BUILD"); bad=0; [ "$r" = OK ] || bad=1; out="$r"; check crd_heavy_filter_pinned "$bad" "$r"
+
+# Every pattern of crdHeavy names exactly one class file `<Name>.kt` under desktopIntegrationTest, and no other file
+# there has a name the pattern matches (`*Name` is a suffix: `FooTxCrdIntegrationTest` would move to the heavy job,
+# `TxHandoverIntegrationTests` would stay in the job `test` and push it past the gate). Until round 2 brings the first
+# of them no file matches and the check is pending; from the first one on it holds in full.
+crd_heavy_classes() { # build.gradle.kts integration-source-dir -> OK | PENDING | errors
+  python3 - "$1" "$2" <<'PY'
+import fnmatch, os, re, sys
+m = re.search(r"val crdHeavy = listOf\(([^)]*)\)", open(sys.argv[1]).read())
+pats = re.findall(r'"([^"]*)"', m.group(1)) if m else []
+errs = [] if pats else ["no crdHeavy list"]
+for p in pats:
+    if not re.fullmatch(r"\*[A-Z][A-Za-z0-9]*", p): errs.append("pattern %r is not *ClassName" % p)
+stems = sorted(os.path.splitext(f)[0] for _, _, fs in os.walk(sys.argv[2]) for f in fs if f.endswith(".kt"))
+hit = {p: [s for s in stems if fnmatch.fnmatchcase(s, p)] for p in pats}
+if not errs and not any(hit.values()): print("PENDING"); sys.exit()
+for p, h in hit.items():
+    if h != [p[1:]]: errs.append("pattern %s matches files %r, want exactly %s.kt" % (p, h, p[1:]))
+print("OK" if not errs else "; ".join(errs))
+PY
+}
+r=$(crd_heavy_classes "$SHARED_BUILD" "$IT_SRC"); bad=0
+case "$r" in OK) n=crd_heavy_classes ;; PENDING) n="crd_heavy_classes pending (kolo 2)" ;; *) n=crd_heavy_classes; bad=1 ;; esac
+out="$r"; check "$n" "$bad" "$r"
+# The two checks above against fixtures (the real tree is pending until round 2): file sets and mutated filters.
+fx() { rm -rf "${TMP:?}/fx"; mkdir -p "$TMP/fx/a/b"; local f; for f in "$@"; do : > "$TMP/fx/$f"; done; }
+H="CrdEvIntegrationTest.kt a/TxCrdIntegrationTest.kt a/b/TxHandoverIntegrationTest.kt"
+for c in "PENDING|" "PENDING|CrdIntegrationTest.kt a/CrdFixture.kt" "OK|$H" "OK|$H CrdIntegrationTest.kt" \
+    "FAIL|CrdEvIntegrationTest.kt" "FAIL|CrdEvIntegrationTest.kt TxCrdIntegrationTest.kt TxHandoverIntegrationTests.kt" \
+    "FAIL|$H FooTxCrdIntegrationTest.kt" "FAIL|$H a/CrdEvIntegrationTest.kt" "FAIL|TxHandoverIntegrationTestX.kt FooCrdEvIntegrationTest.kt"; do
+  want=${c%%|*}; fx ${c#*|}
+  r=$(crd_heavy_classes "$SHARED_BUILD" "$TMP/fx"); bad=0
+  case "$want" in FAIL) case "$r" in OK|PENDING) bad=1 ;; esac ;; *) [ "$r" = "$want" ] || bad=1 ;; esac
+  out="$r"; check "crd_heavy_classes_fixture[${c#*|}]" "$bad" "want $want, got $r"
+done
+for m in 's/"\*TxHandoverIntegrationTest")/"*TxHandoverIntegrationTests")/' 's/excludeTestsMatching(it) }/excludeTestsMatching(it); filter.excludeTestsMatching("*CrdIntegrationTest") }/' \
+    's/"only" -> crdHeavy\.forEach/"only" -> crdHeavy.drop(1).forEach/' 's/orNull != "true") filter/orNull == "true") filter/' \
+    's/^\(\s*\)else -> throw .*/\1else -> {}/' 's/^\(\s*val integrationTest by.*\)/\1\n    filter.isFailOnNoMatchingTests = false/'; do
+  sed "$m" "$SHARED_BUILD" > "$TMP/fx-build.gradle.kts"
+  r=$(crd_heavy_pinned "$TMP/fx-build.gradle.kts"); bad=0
+  if [ "$r" = OK ] || cmp -s "$SHARED_BUILD" "$TMP/fx-build.gradle.kts"; then bad=1; fi
+  out="$r"; check "crd_heavy_filter_pinned_mutant[$m]" "$bad" "mutant accepted or not applied: $r"
+done
 
 if [ "${LIVE:-0}" = 1 ]; then
   LSHA=18faa58d38ab6afc09d86cc7d6af911ac3fd962f

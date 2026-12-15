@@ -77,6 +77,20 @@ with the configuration cache on (skipped without `CRD_BIN`, run with it, failed
 with `CI` and no `CRD_BIN`), so keep `providers.environmentVariable` for both
 when editing the `integrationTest` task in `shared/build.gradle.kts`.
 
+Two Gradle properties select the classes (B2 C0i-5; a class filter, so an excluded
+class never shows up as `skipped`). `TxBurstMeasureTest` (P5, ~20 min) runs only
+with `-PcrBurst=true`, e.g. `-PcrBurst=true --tests '*TxBurstMeasureTest'`.
+`-PcrItHeavy` splits the heavy crd classes (`crdHeavy` in the task:
+`CrdEvIntegrationTest`, `TxCrdIntegrationTest`, `TxHandoverIntegrationTest`)
+from the rest: without it or with `true` everything but P5 runs (local runs,
+`full-run.sh`), `false` leaves the heavy classes out (CI job `test`), `only` runs
+just them (CI job `integration-crd`, beside `test`, so neither pushes the Tests
+run past the release gate's 55 min). Any other value fails the build; `only`
+fails with "No tests found" when none of those classes exists. The filter, the
+two CI calls (exactly `./gradlew :shared:integrationTest -PcrItHeavy=false` /
+`=only`) and "each pattern names one `<Name>.kt`" are checked by
+`scripts/ci/test-tests-gate.sh`.
+
 ## Source-set layout
 
 | Source set | Runs on | Use for |

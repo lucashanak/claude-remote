@@ -295,6 +295,27 @@ val integrationTest by tasks.registering(Test::class) {
         if (value != null) environment(name, value) else environment.remove(name)
     }
 
+    // B2 C0i-5: which classes this run takes. JUnit4 has no tags and an `assume` would report a skip, so the split is a
+    // class filter: an excluded class never appears in the results (`tests N, skipped 0`). Both properties are read
+    // through the providers API (configuration-cache inputs, like CRD_BIN above).
+    // - TxBurstMeasureTest (P5, ~20 min) runs only with -PcrBurst=true, e.g. `-PcrBurst=true --tests '*TxBurstMeasureTest'`.
+    // - The heavy crd classes of round 2 run in their own CI job (tests.yml `integration-crd`, -PcrItHeavy=only) beside
+    //   the job `test` (-PcrItHeavy=false), so neither job pushes the Tests run past the release gate's 55 min. Without
+    //   the property (local runs) every class runs. One list for both values: the two jobs together take every class
+    //   but P5, and none twice. `only` with no class matching fails the build ("No tests found"): C0i-5 goes to main only
+    //   together with the round 2 classes, and a green heavy job that ran nothing is exactly what must not happen.
+    //   A pattern `*Name` matches the class, not its nested classes (`Name$Inner` stays in the job `test`). The list
+    //   and this block are pinned word for word in scripts/ci/test-tests-gate.sh, which also checks that each pattern
+    //   names exactly one file `<Name>.kt` under src/desktopIntegrationTest.
+    val crdHeavy = listOf("*CrdEvIntegrationTest", "*TxCrdIntegrationTest", "*TxHandoverIntegrationTest")
+    if (providers.gradleProperty("crBurst").orNull != "true") filter.excludeTestsMatching("*TxBurstMeasureTest")
+    when (val heavy = providers.gradleProperty("crItHeavy").orNull) {
+        null, "true" -> {}
+        "false" -> crdHeavy.forEach { filter.excludeTestsMatching(it) }
+        "only" -> crdHeavy.forEach { filter.includeTestsMatching(it) }
+        else -> throw GradleException("-PcrItHeavy=$heavy: want true (default), false or only")
+    }
+
     // TMUX/TMUX_PANE/TMUX_TMPDIR/HOME of the test JVM: see the root build.gradle.kts;
     // the fixture strips TMUX again from every child process it spawns.
 

@@ -44,6 +44,13 @@ jobs:
   # module), so a second job costs nothing extra and finishes long before `test`.
   # A failed `crd` job still fails this workflow run, which is what tests-gate.sh
   # reads for the release.
+  #
+  # The heavy crd integration classes of B2 round 2 (`integration-crd` below) are the
+  # second exception: they would add 13-25 min to this job's serial lanes and push the
+  # Tests run past the release gate's 55 min, so they run beside it and pay for their
+  # own compilation. This job excludes them with -PcrItHeavy=false; the class list and
+  # both values live in shared/build.gradle.kts, so the two jobs together take every
+  # integration class (TxBurstMeasureTest only with -PcrBurst=true) and none twice.
   test:
     runs-on: ubuntu-latest
     steps:
@@ -122,7 +129,7 @@ jobs:
         if: '!cancelled()'
         env:
           CRD_BIN: ${{ runner.temp }}/crd-it/crd-linux-amd64
-        run: ./gradlew :shared:integrationTest
+        run: ./gradlew :shared:integrationTest -PcrItHeavy=false
 
       # Jarvis read layer (tools/jarvis): stdlib Python, hermetic (temp HOME, fake tmux and liveness), ~1 s.
       # Last and `!cancelled()` so it runs and reports even when a Gradle lane above failed.
@@ -147,6 +154,74 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: integration-diagnostics
+          path: shared/build/integration-logs/
+          if-no-files-found: ignore
+
+  # B2 C0i-5: the heavy crd integration classes (CrdEvIntegrationTest, TxCrdIntegrationTest, TxHandoverIntegrationTest;
+  # list in shared/build.gradle.kts, -PcrItHeavy=only) against the crd binary built from this commit, as the
+  # integration lane of `test` does. Invariants checked by scripts/ci/test-tests-gate.sh: no `needs`, no `if`, no
+  # `continue-on-error`, a timeout below the release gate's 55 min, CRD_BIN set to the binary built here, and the job
+  # `test` keeps -PcrItHeavy=false (else it would run them too and the split would buy nothing). Both gradle calls
+  # are exactly one plain command: no `--tests`, `-x`, `|| true`, `set +e`/`exit 0`, `shell` or `continue-on-error`.
+  # -PcrItHeavy=only with no class matching fails ("No tests found"): this job is red until the round 2 classes exist.
+  # That is intended: C0i-5 goes to main only together with those classes (B2 lead checks it when merging), and a
+  # green job that ran nothing would let a release through without them.
+  integration-crd:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          java-version: '17'
+          distribution: 'temurin'
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      # :shared applies com.android.library (see the job `test`).
+      - name: Setup Android SDK
+        uses: android-actions/setup-android@v3
+        with:
+          packages: platform-tools
+
+      - name: Install test dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq shellcheck openssh-server tmux jq mosh
+          tmux -V && jq --version
+
+      - name: Set up Go for the crd integration binary (pinned in crd/go.version)
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: crd/go.version
+          cache: false
+
+      - name: Build crd for the integration tests
+        run: bash crd/build.sh "$RUNNER_TEMP/crd-it"
+
+      - name: Heavy crd integration tests
+        env:
+          CRD_BIN: ${{ runner.temp }}/crd-it/crd-linux-amd64
+        run: ./gradlew :shared:integrationTest -PcrItHeavy=only
+
+      - name: Upload test reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-results-integration-crd
+          path: |
+            shared/build/reports/tests/
+            shared/build/test-results/
+          if-no-files-found: ignore
+
+      - name: Upload harness diagnostics
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: integration-diagnostics-crd
           path: shared/build/integration-logs/
           if-no-files-found: ignore
 
