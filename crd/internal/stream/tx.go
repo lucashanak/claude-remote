@@ -30,11 +30,12 @@ const (
 	// 32 MiB queue and close the connection, the RPCs on it included. 8 full windows. The sum also holds the windows
 	// a re-SUB with another uuid, an UNSUB or a reset took from their watch (txProvider.retired, RTG-2, RAGb-1). A
 	// watch whose own window is empty still gets one piece over it (RAG-2), so no watch waits behind the others for
-	// good. What is in flight on a connection is therefore at most this plus one piece for every SUB with an empty
-	// window since the last acknowledged piece: a client that rotates (or UNSUBs and SUBs again) without ever
-	// acknowledging can still fill the writer's queue of its own connection, and only that connection ends
-	// (conn-overflow; dodatek B2bc-3 W7, RAGb-3/RKGb-1). A hard cap without that exception would stall for good a
-	// client whose bytes in flight are all retired windows: no current piece, no ACK, no proof.
+	// good. What is in flight on a connection is therefore at most this plus one piece for every time a watch's window
+	// was empty while the sum stood at the cap — after a SUB, after a reset, or once all its pieces were acknowledged
+	// (RKGc-2): a client that rotates (or UNSUBs and SUBs again) without ever acknowledging can still fill the writer's
+	// queue of its own connection, and only that connection ends (conn-overflow; dodatek B2bc-3 W7, RAGb-3/RKGb-1). A
+	// hard cap without that exception would stall for good a client whose bytes in flight are all retired windows: no
+	// current piece, no ACK, no proof.
 	MaxTxConnBytes = 16 << 20
 )
 
@@ -77,17 +78,23 @@ type sentPiece struct {
 	sent bool   // queued to the writer; false while it is still being read (reserved)
 }
 
-// retiredWins are the windows taken from their watches by a re-SUB with another uuid, an UNSUB or a reset (crd 0.2.1,
+// retiredWin holds windows taken from their watches by a re-SUB with another uuid, an UNSUB or a reset (crd 0.2.1,
 // RTG-2, RAGb-1): their pieces may still be in the writer's queue, so their bytes stay in the connection's sum until a
-// piece reserved after the latest of them (seq greater) is acknowledged — the writer sends tx frames in order, so
-// then they all went out — or Gone. One entry per connection, whatever the number of windows (RAGb-3/RKGb-1: memory
-// O(1) per connection, connSentB O(watches)): summing them only delays a release, it never brings one forward. The
-// bytes are those of each window when it was retired; a piece of it that was still being read then is never sent
-// (the flush gives it back to the window, not to this sum) and counts here until the release.
-type retiredWins struct {
+// piece reserved after them (seq greater) is acknowledged — the writer sends tx frames in order, so then they all went
+// out — or Gone. A connection keeps at most maxRetired entries, in the order of their seq (RKGc-1/RAGc-1); one more
+// merges the two oldest into one with the later seq, so a merge only delays a release, it never brings one forward
+// (memory O(1) per connection, connSentB O(watches); RAGb-3/RKGb-1). An entry goes as soon as a piece reserved after
+// it is acknowledged, so a client that rotates once per round trip and acknowledges one round trip late keeps them
+// released; only more than maxRetired retirements within one round trip delay the oldest of them until the ACK of a
+// piece reserved after the later one they were merged into. The bytes are those of each window when it was retired;
+// a piece of it that was still being read then is never sent (the flush gives it back to the window, not to this
+// sum) and counts here until the release.
+type retiredWin struct {
 	sentB int64
-	seq   uint64 // t.seq at the latest retirement
+	seq   uint64 // t.seq at the (latest) retirement it holds
 }
+
+const maxRetired = 8
 
 // unreserve gives a reserved piece that was never sent back to its window (t.mu held).
 func (win *txWindow) unreserve(seq uint64) {
@@ -106,7 +113,7 @@ type txProvider struct {
 	log     *daemon.Logger
 	mu      sync.Mutex
 	watches map[string]map[string]*txWatch // conn -> wid -> watch
-	retired map[string]retiredWins         // conn -> windows still in flight that no watch holds (RTG-2)
+	retired map[string][]retiredWin        // conn -> windows still in flight that no watch holds, seq ascending (RTG-2)
 	seq     uint64                         // reservations so far (t.mu)
 	off     atomic.Bool
 	hb      atomic.Int64
@@ -144,7 +151,7 @@ func (t *txProvider) current(w *txWatch) bool { return t.watches[w.c.ID()][w.wid
 
 func newTx(env *daemon.Env) (daemon.Stream, error) {
 	t := &txProvider{p: env.Paths, log: env.Log, watches: map[string]map[string]*txWatch{}, kick: make(chan struct{}, 1),
-		odd: map[string]time.Time{}, retired: map[string]retiredWins{}}
+		odd: map[string]time.Time{}, retired: map[string][]retiredWin{}}
 	t.hb.Store(time.Now().UnixNano())
 	return t, nil
 }
@@ -241,8 +248,8 @@ func (t *txProvider) Sub(c daemon.Conn, h crp.Obj) (string, error) {
 // up, so the bytes stay in the connection's sum until written — else closing and reopening the tabs got round the
 // cap (67 MB in flight with no ACK in the review's probe). A watch held back by the cap goes on once a piece reserved
 // after the UNSUB is acknowledged: a watch whose window is empty (a new SUB, or one whose pieces were all
-// acknowledged) always gets that piece. The flusher is still kicked when the window had bytes in flight (W7); the
-// UNSUB no longer frees anything by itself.
+// acknowledged) always gets that piece. The flusher is still kicked when the window had bytes in flight (W7), as a
+// safeguard only: after W7 the UNSUB frees nothing by itself, so the kick has nothing to let through (RAGc-2).
 func (t *txProvider) Unsub(c daemon.Conn, h crp.Obj) {
 	wid, _ := crp.Str(h, "wid")
 	t.mu.Lock()
@@ -258,13 +265,16 @@ func (t *txProvider) Unsub(c daemon.Conn, h crp.Obj) {
 	}
 }
 
-// retire keeps a window that no watch holds any more in the connection's sum (t.mu held), see retiredWins.
+// retire keeps a window that no watch holds any more in the connection's sum (t.mu held), see retiredWin. An empty
+// window is not kept: an entry for it would only delay the release of the others.
 func (t *txProvider) retire(conn string, win *txWindow) {
 	if win.sentB > 0 {
-		r := t.retired[conn]
-		r.sentB += win.sentB
-		r.seq = t.seq
-		t.retired[conn] = r
+		rs := append(t.retired[conn], retiredWin{win.sentB, t.seq})
+		if len(rs) > maxRetired { // the two oldest become one with the later seq: released later, never earlier
+			rs[1].sentB += rs[0].sentB
+			rs = append(rs[:0], rs[1:]...)
+		}
+		t.retired[conn] = rs
 	}
 }
 
@@ -309,11 +319,19 @@ func (t *txProvider) ack(c daemon.Conn, a crp.Obj) error {
 	return nil
 }
 
-// release drops the connection's retired windows once their pieces have all been written: a piece reserved after the
-// latest of them was acknowledged (t.mu held).
+// release drops the connection's retired windows whose pieces have all been written: those retired before the
+// acknowledged piece proof was reserved (seq less; t.mu held).
 func (t *txProvider) release(conn string, proof uint64) {
-	if r, ok := t.retired[conn]; ok && r.seq < proof {
+	rs := t.retired[conn]
+	i := 0
+	for i < len(rs) && rs[i].seq < proof {
+		i++
+	}
+	switch {
+	case i == len(rs):
 		delete(t.retired, conn)
+	case i > 0:
+		t.retired[conn] = append(rs[:0], rs[i:]...)
 	}
 }
 
@@ -368,7 +386,10 @@ func (t *txProvider) connSentB(c daemon.Conn) int64 {
 	for _, x := range t.watches[c.ID()] {
 		n += x.win.sentB
 	}
-	return n + t.retired[c.ID()].sentB
+	for _, r := range t.retired[c.ID()] {
+		n += r.sentB
+	}
+	return n
 }
 
 // open opens a transcript for reading: never blocking and only a regular file of this uid (review R-1: a FIFO

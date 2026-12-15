@@ -993,8 +993,8 @@ func TestTxUnsubAndSubOfNewWidsStayUnderTheCap(t *testing.T) {
 }
 
 // Gc2 (RAGb-3, RKGb-1): 4 000 rotations of one wid between two uuids and no ACK: the retired windows of the connection
-// are one entry (kolo 1b: 3 999 entries, each costing memory and a step of every reservation), and that entry sums
-// them: the connection's sum is everything sent.
+// are at most maxRetired entries (kolo 1b: 3 999 entries, each costing memory and a step of every reservation; kolo 2,
+// RKGc-1/RAGc-1: 8 instead of 1), and they sum them: the connection's sum is everything sent.
 func TestTxRetiredWindowsAreOneEntryPerConnection(t *testing.T) {
 	root := testenv.NewRoot(t)
 	env := evEnv(t, root)
@@ -1009,8 +1009,8 @@ func TestTxRetiredWindowsAreOneEntryPerConnection(t *testing.T) {
 		tx.pollAll()
 		total += blobBytes(c.take())
 	}
-	if sum, n := sumOf(tx, c); n > 1 || sum != total {
-		t.Fatalf("after 4000 rotations with no ACK: %d entries of retired windows (want 1), the connection's sum %d of %d sent", n, sum, total)
+	if sum, n := sumOf(tx, c); n > 8 || sum != total {
+		t.Fatalf("after 4000 rotations with no ACK: %d entries of retired windows (want at most 8), the connection's sum %d of %d sent", n, sum, total)
 	}
 }
 
@@ -1565,5 +1565,249 @@ func TestTxSameUuidRetiresNothing(t *testing.T) {
 	subTx(t, tx, c, "w", uuidN(1))
 	if n, r := sumOf(tx, c); n != sent || r != 0 {
 		t.Fatalf("a re-SUB of the same uuid: sum %d (sent %d), retired entries %d", n, sent, r)
+	}
+}
+
+// ---- crd 0.2.1, kolo 2 (dodatek B2bc-4 §2.6: RKGc-1 = RAGc-1, RTGc-1, RAGc-2).
+
+// retiredSum is the bytes of conn's retired windows (t.mu held), read by reflection like retiredEntries (one summed
+// entry in kolo 1c, a list of entries since kolo 2), so the tests also run against kolo 1c (D18).
+func retiredSum(tx *txProvider, conn string) int64 {
+	v := reflect.ValueOf(tx.retired).MapIndex(reflect.ValueOf(conn))
+	switch {
+	case !v.IsValid():
+		return 0
+	case v.Kind() == reflect.Slice:
+		var n int64
+		for i := 0; i < v.Len(); i++ {
+			n += v.Index(i).FieldByName("sentB").Int()
+		}
+		return n
+	default:
+		return v.FieldByName("sentB").Int()
+	}
+}
+
+// bigLines writes <uuid>.jsonl of lines lines of 100 000 bytes like bigTranscript, a line at a time (a transcript of
+// hundreds of MB without holding it in memory).
+func bigLines(t *testing.T, env *daemon.Env, uuid string, lines int) {
+	t.Helper()
+	dir := filepath.Join(env.Paths.Projects, "-x")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	f, err := os.OpenFile(filepath.Join(dir, uuid+".jsonl"), os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	line := append(bytes.Repeat([]byte("b"), 100000), '\n')
+	for i := 0; i < lines; i++ {
+		if _, err := f.Write(line); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// RKGc-1 = RAGc-1 (the reviewers' probe TestAdvC3SteadyChurn): W streams with a client that acknowledges every piece
+// one turn later, and every turn another tab is closed and reopened under a new wid (the app's rotation: UNSUB and
+// SUB of gen+1) whose pieces are never acknowledged. Each ACK proves written what was retired before W's acknowledged
+// pieces were reserved. Kolo 1c kept one summed entry whose seq every retirement moved past every ACK, so it was never
+// released: after ~55 turns it filled the cap and W got one piece a turn (48 KiB/turn, the sum 20.6 MB and growing).
+func TestAdvC3SteadyChurn(t *testing.T) {
+	root := testenv.NewRoot(t)
+	env := evEnv(t, root)
+	s, _ := newTx(env)
+	tx := s.(*txProvider)
+	c := newConn("c")
+	const turns = 100
+	bigLines(t, env, uuidN(1), turns*21+20) // W: more than its 2 MiB window for every turn
+	bigTranscript(t, env, uuidN(2), 3)
+	subTx(t, tx, c, "W", uuidN(1))
+	subTx(t, tx, c, "x.0", uuidN(2))
+	var ackW, steady int64
+	for r := 0; r < turns; r++ {
+		tx.Unsub(c, crp.Obj{"st": "tx", "wid": fmt.Sprintf("x.%d", r)})
+		subTx(t, tx, c, fmt.Sprintf("x.%d", r+1), uuidN(2))
+		if ackW > 0 {
+			if err := tx.Ack(c, crp.Obj{"W": ackW}); err != nil { // what came last turn, after this turn's rotation
+				t.Fatal(err)
+			}
+		}
+		tx.pollAll()
+		tx.flushWG.Wait()
+		fs := c.take()
+		if r >= turns-20 {
+			steady += bytesOf(fs, "W")
+		}
+		if o, ok := topsOf(fs)["W"].(int64); ok && o > ackW {
+			ackW = o
+		}
+	}
+	tx.mu.Lock()
+	ret, n := retiredSum(tx, "c"), retiredEntries(tx, "c")
+	tx.mu.Unlock()
+	t.Logf("W got %d KiB/turn in the last 20 of %d turns, retired %d bytes in %d entries", steady/20/1024, turns, ret, n)
+	if ret > MaxTxConnBytes || steady < 20<<20 {
+		t.Fatalf("%d turns of a rotation per turn, ACK one turn late: W got %d KiB/turn in the last 20 turns (want over 1 MiB), "+
+			"retired %d bytes in %d entries (cap %d)", turns, steady/20/1024, ret, n, MaxTxConnBytes)
+	}
+}
+
+// RKGc-1: more than maxRetired windows retired within one round trip: the two oldest merge into one with the LATER
+// seq. A piece of p reserved after the first retirement but before the second proves only the first written, and the
+// merged entry holds the second as well, so an ACK of it releases nothing (mutant: the merged entry keeps the earlier
+// seq and the ACK lets the second window go before its pieces were written).
+func TestTxMergedRetiredWindowsWaitForTheLaterOne(t *testing.T) {
+	root := testenv.NewRoot(t)
+	env := evEnv(t, root)
+	s, _ := newTx(env)
+	tx := s.(*txProvider)
+	c := newConn("c")
+	for i := 1; i <= 3; i++ {
+		bigTranscript(t, env, uuidN(i), 1)
+	}
+	subTx(t, tx, c, "a", uuidN(1))
+	tx.pollAll()
+	c.take()
+	subTx(t, tx, c, "a", uuidN(2)) // retirement 1
+	subTx(t, tx, c, "p", uuidN(3))
+	tx.pollAll() // p's whole transcript (inside its window) and a's new pieces: reserved after retirement 1
+	proof := topsOf(c.take())["p"]
+	var last crp.Obj
+	for i := 0; i < maxRetired; i++ { // retirements 2..9: the first two merge
+		subTx(t, tx, c, "a", uuidN(1+i%2)) // a is on uuid 2: uuid 1, 2, 1, … each retires its window
+		tx.pollAll()
+		last = topsOf(c.take())
+	}
+	tx.mu.Lock()
+	before, n := retiredSum(tx, "c"), retiredEntries(tx, "c")
+	tx.mu.Unlock()
+	if n != maxRetired || before == 0 {
+		t.Fatalf("setup: %d retired entries of %d bytes, want %d", n, before, maxRetired)
+	}
+	if err := tx.Ack(c, crp.Obj{"p": proof}); err != nil {
+		t.Fatal(err)
+	}
+	tx.flushWG.Wait()
+	tx.mu.Lock()
+	after := retiredSum(tx, "c")
+	tx.mu.Unlock()
+	if after != before {
+		t.Fatalf("an ACK of a piece reserved between the first and the second retirement released %d of %d retired bytes "+
+			"(the second window was merged with the first)", before-after, before)
+	}
+	// a's current pieces were reserved after every retirement: their ACK releases every entry at once
+	if err := tx.Ack(c, crp.Obj{"a": last["a"]}); err != nil {
+		t.Fatal(err)
+	}
+	tx.flushWG.Wait()
+	if sum, n := sumOf(tx, c); n != 0 || sum != 0 {
+		t.Fatalf("an ACK of pieces reserved after every retirement left sum %d in %d retired entries", sum, n)
+	}
+}
+
+// RTGc-1 (the reviewers' probe, mutant N10 of the tests: an UNSUB that retires only windows of more than one piece):
+// the UNSUB of a watch whose window holds exactly one piece keeps that piece in the connection's sum.
+func TestZZUnsubOfAOnePieceWindowKeepsItInTheSum(t *testing.T) {
+	root := testenv.NewRoot(t)
+	env := evEnv(t, root)
+	s, _ := newTx(env)
+	tx := s.(*txProvider)
+	c := newConn("c")
+	bigTranscript(t, env, uuidN(1), 1)
+	subTx(t, tx, c, "w", uuidN(1))
+	tx.pollAll()
+	tx.flushWG.Wait()
+	fs := c.take()
+	if len(fs) < 2 {
+		t.Fatalf("want at least 2 pieces, got %d", len(fs))
+	}
+	o, _ := crp.Int(fs[len(fs)-2].Header, "o")
+	if err := tx.Ack(c, crp.Obj{"w": o}); err != nil {
+		t.Fatal(err)
+	}
+	tx.flushWG.Wait()
+	before, _ := sumOf(tx, c)
+	if before <= 0 || before > crp.Piece {
+		t.Fatalf("setup: window should hold one piece, holds %d", before)
+	}
+	tx.Unsub(c, crp.Obj{"st": "tx", "wid": "w"})
+	tx.flushWG.Wait()
+	if after, n := sumOf(tx, c); after != before || n != 1 {
+		t.Fatalf("UNSUB of a one-piece window: sum %d (was %d), %d retired entries", after, before, n)
+	}
+}
+
+// RAGc-2 (mutant N14 of the adversarial review: retire without its guard `sentB > 0`): retiring an empty window keeps
+// nothing. A's window retires with bytes, A's new pieces are reserved after it, then the UNSUB of an idle watch retires
+// an empty window: the ACK of A's new pieces releases everything (an entry for the empty window, with its later seq,
+// would stay and in kolo 1c would have held back the release of A's old window).
+func TestTxAnEmptyWindowRetiresNothing(t *testing.T) {
+	root := testenv.NewRoot(t)
+	env := evEnv(t, root)
+	s, _ := newTx(env)
+	tx := s.(*txProvider)
+	c := newConn("c")
+	bigTranscript(t, env, uuidN(1), 1)
+	bigTranscript(t, env, uuidN(2), 1)
+	subTx(t, tx, c, "a", uuidN(1))
+	tx.pollAll()
+	tx.flushWG.Wait()
+	c.take()
+	subTx(t, tx, c, "a", uuidN(2)) // a's window retires (with bytes)
+	tx.pollAll()
+	tx.flushWG.Wait()
+	tops := topsOf(c.take())       // a's new pieces, reserved after the retirement
+	subTx(t, tx, c, "e", uuidN(9)) // no transcript: an empty window
+	tx.pollAll()
+	tx.flushWG.Wait()
+	tx.Unsub(c, crp.Obj{"st": "tx", "wid": "e"})
+	if _, n := sumOf(tx, c); n != 1 {
+		t.Fatalf("the UNSUB of an idle watch: %d retired entries, want a's one", n)
+	}
+	if err := tx.Ack(c, tops); err != nil {
+		t.Fatal(err)
+	}
+	tx.flushWG.Wait()
+	if sum, n := sumOf(tx, c); n != 0 || sum != 0 {
+		t.Fatalf("an ACK of pieces reserved after the last retired window with bytes left sum %d, %d entries", sum, n)
+	}
+}
+
+// RAGc-2 (mutant N10 of the adversarial review: in the error branch of flush the window is retired before the piece
+// that failed is given back to it): a failed read retires exactly the window's sent and unacknowledged bytes, not the
+// piece that was reserved and never sent.
+func TestTxAFailedReadRetiresOnlyWhatWasSent(t *testing.T) {
+	env := evEnv(t, testenv.NewRoot(t))
+	s, _ := newTx(env)
+	tx := s.(*txProvider)
+	c := newConn("c")
+	bigTranscript(t, env, uuidN(1), 60)
+	p := filepath.Join(env.Paths.Projects, "-x", uuidN(1)+".jsonl")
+	subTx(t, tx, c, "w", uuidN(1))
+	tx.pollAll()
+	fs := c.take()
+	half, _ := crp.Int(fs[len(fs)/2].Header, "o")
+	var rest int64 // sent and not acknowledged
+	for _, f := range fs {
+		if o, _ := crp.Int(f.Header, "o"); o > half {
+			rest += int64(len(f.Blob))
+		}
+	}
+	if err := os.WriteFile(p, bytes.Repeat(append(bytes.Repeat([]byte("b"), 9999), '\n'), 5), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Ack(c, crp.Obj{"w": half}); err != nil {
+		t.Fatal(err)
+	}
+	tx.flushWG.Wait()
+	if fs := c.take(); len(fs) != 0 {
+		t.Fatalf("setup: the read did not fail, %d frames went out", len(fs))
+	}
+	if n, r := sumOf(tx, c); n != rest || r != 1 {
+		t.Fatalf("after the failed read: sum %d, want the %d bytes sent and not acknowledged (%d retired entries)", n, rest, r)
 	}
 }
