@@ -14,7 +14,17 @@ import com.clauderemote.session.service.crp.conn.CrpCause
 import com.clauderemote.session.service.crp.conn.CrpConnection
 import com.clauderemote.session.service.crp.conn.CrpIds
 import com.clauderemote.session.service.crp.conn.CrpLog
+import com.clauderemote.session.service.crp.conn.CrpKeyStrikes
 import com.clauderemote.session.service.crp.conn.CrpRetryPolicy
+import com.clauderemote.session.service.crp.conn.CrpSt
+import com.clauderemote.session.service.crp.conn.CrpStreamDeps
+import com.clauderemote.session.service.crp.conn.CrpStreamHandler
+import com.clauderemote.session.service.crp.ev.CrpEvSource
+import com.clauderemote.session.service.crp.ev.CrpEvents
+import com.clauderemote.session.service.crp.ev.newCrpEvSource
+import com.clauderemote.session.service.crp.tx.CrpTxSource
+import com.clauderemote.session.service.crp.tx.CrpTxWatches
+import com.clauderemote.session.service.crp.tx.newCrpTxSource
 import com.clauderemote.session.service.crp.conn.CrpState
 import com.clauderemote.session.service.crp.conn.CrpTransport
 import com.clauderemote.session.service.crp.rpc.CrpRemoteExec
@@ -30,7 +40,10 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import java.util.concurrent.ConcurrentHashMap
@@ -47,6 +60,19 @@ internal object CrpProcessState {
     private val denied = ConcurrentHashMap<String, ConcurrentHashMap<String, Int>>()
     private val off = ConcurrentHashMap<String, String>()
     private val parityOff = ConcurrentHashMap<String, MutableSet<String>>()
+    private val flaps = ConcurrentHashMap<String, ArrayDeque<Long>>()
+    private val streamsOffSet = ConcurrentHashMap.newKeySet<String>()
+    private val keyStrikes = ConcurrentHashMap<String, ArrayDeque<Long>>()
+    private val keysOff = ConcurrentHashMap.newKeySet<String>()
+
+    /** R1: flaps (an attempt that reached Up and ended with a retry) within this window... */
+    const val FLAP_WINDOW_MS = 600_000L
+
+    /** ...and this many of them put the server's streams on Stage A until the app restarts; rpc goes on. */
+    const val FLAP_LIMIT = 6
+
+    /** Per-key strikes (a tx wid): this many within [FLAP_WINDOW_MS] switch the key off until restart. */
+    const val KEY_STRIKE_LIMIT = 3
 
     fun policy(serverId: String): CrpRetryPolicy = policies.getOrPut(serverId) { CrpRetryPolicy() }
 
@@ -67,9 +93,41 @@ internal object CrpProcessState {
 
     fun isParityOff(serverId: String, tag: String): Boolean = parityOff[serverId]?.contains(tag) == true
 
+    /**
+     * R1, K0.6: one flap of [serverId] at [nowMs] (monotonic ms). true = it is the [FLAP_LIMIT]th within [FLAP_WINDOW_MS]: the
+     * streams of the server are off until the app restarts ([streamsOff]). A user's switch is no flap (R13): never called for it.
+     */
+    fun recordFlap(serverId: String, nowMs: Long): Boolean {
+        if (strike(flaps, serverId, nowMs) < FLAP_LIMIT) return false
+        streamsOffSet += serverId
+        return true
+    }
+
+    fun streamsOff(serverId: String): Boolean = serverId in streamsOffSet
+
+    /** One strike of [key] of stream [st] on [serverId]; true = the [KEY_STRIKE_LIMIT]th within the window — off until restart. */
+    fun keyStrike(serverId: String, st: String, key: String, nowMs: Long): Boolean {
+        val id = "$serverId\u0000$st\u0000$key"
+        if (strike(keyStrikes, id, nowMs) < KEY_STRIKE_LIMIT) return isKeyOff(serverId, st, key)
+        keysOff += id
+        return true
+    }
+
+    fun isKeyOff(serverId: String, st: String, key: String): Boolean = "$serverId\u0000$st\u0000$key" in keysOff
+
+    private fun strike(map: ConcurrentHashMap<String, ArrayDeque<Long>>, id: String, nowMs: Long): Int {
+        val q = map.getOrPut(id) { ArrayDeque() }
+        synchronized(q) {
+            while (q.isNotEmpty() && nowMs - q.first() >= FLAP_WINDOW_MS) q.removeFirst()
+            q.addLast(nowMs)
+            return q.size
+        }
+    }
+
     /** Tests only: a fresh process. */
     fun resetForTest() {
         policies.clear(); denied.clear(); off.clear(); parityOff.clear()
+        flaps.clear(); streamsOffSet.clear(); keyStrikes.clear(); keysOff.clear()
     }
 }
 
@@ -122,7 +180,12 @@ internal class CrpLayer(
     private val onResult: (serverId: String, tag: String, ms: Long, outcome: String) -> Unit = { _, _, _, _ -> },
     /** The connections' reader/writer dispatcher (tests: the test scheduler). */
     private val io: kotlinx.coroutines.CoroutineDispatcher = kotlinx.coroutines.Dispatchers.IO,
-) {
+    /** Tests: the device wall clock handed to the connections and the stream sources. */
+    private val wallClock: () -> Long = { System.currentTimeMillis() },
+    /** The sources of the durable streams (K0.7); production: the factories of `crp/ev` and `crp/tx` (`null` = not in this build). */
+    private val evFactory: (CrpStreamDeps) -> CrpEvSource? = ::newCrpEvSource,
+    private val txFactory: (CrpStreamDeps) -> CrpTxSource? = ::newCrpTxSource,
+) : CrpStreamHost {
     companion object {
         /** E1d: a Cloudflare queue above this is "busy". */
         const val BUSY_QUEUE_BYTES = 64L * 1024
@@ -156,6 +219,7 @@ internal class CrpLayer(
 
     @Volatile private var attached: CrpAttach? = null
     @Volatile private var closed = false
+    private val _attachedFlow = MutableStateFlow(false)
     @Volatile private var fg = true
     private val servers = ConcurrentHashMap<String, Srv>()
     private val windowOffLogged = ConcurrentHashMap.newKeySet<String>()
@@ -166,11 +230,81 @@ internal class CrpLayer(
 
     val isAttached: Boolean get() = attached != null
 
+    // ---- CrpStreamHost (K0.7): what BA and CS call ----
+
+    override val attachedFlow: StateFlow<Boolean> = _attachedFlow.asStateFlow()
+
+    /** R2: terminal — set FIRST by [close], so a connection that ends because of it already reports [CrpStreamEnd.RELEASED]. */
+    override val released: Boolean get() = closed
+
+    /** The sources of one server: created once per layer; every `Srv` of the server registers the same handlers. */
+    private class Sources(val ev: CrpEvSource?, val tx: CrpTxSource?) {
+        val handlers: List<CrpStreamHandler> = listOfNotNull(ev, tx)
+    }
+
+    private val sources = ConcurrentHashMap<String, Sources>()
+    private val leverFlows = ConcurrentHashMap<String, StateFlow<Boolean>>()
+
+    private val keyStrikes = object : CrpKeyStrikes {
+        override fun strike(serverId: String, st: String, key: String, nowMs: Long) = CrpProcessState.keyStrike(serverId, st, key, nowMs)
+        override fun isOff(serverId: String, st: String, key: String) = CrpProcessState.isKeyOff(serverId, st, key)
+    }
+
+    /** RKK-3: `computeIfAbsent`, so two first calls at once (BA and CS at start) never run the factories twice. */
+    private fun sourcesOf(serverId: String): Sources? {
+        if (closed) return null
+        return sources.computeIfAbsent(serverId) {
+            val deps = CrpStreamDeps(
+                serverId = serverId, scope = scope, io = io,
+                clock = { (attached?.clock ?: { System.nanoTime() / 1_000_000 })() },
+                wallClock = wallClock, log = log, keyStrikes = keyStrikes,
+            )
+            Sources(evFactory(deps), txFactory(deps))
+        }
+    }
+
+    override fun events(serverId: String): CrpEvents? = sourcesOf(serverId)?.ev
+
+    override fun txWatches(serverId: String): CrpTxWatches? = sourcesOf(serverId)?.tx
+
+    override fun streamsOff(serverId: String): Boolean = CrpProcessState.streamsOff(serverId)
+
+    override fun streamEnabled(serverId: String, st: String): StateFlow<Boolean> {
+        require(st == CrpSt.EV || st == CrpSt.TX) { "no lever for stream $st" }
+        return leverFlows.computeIfAbsent("$serverId/$st") {
+            val flow = crdFlow(serverId)
+            if (flow == null) MutableStateFlow(false)
+            else flow.map { e -> e.crd && (if (st == CrpSt.EV) e.crdEv else e.crdTx) }
+                .stateIn(scope, SharingStarted.Eagerly, flow.value.let { e -> e.crd && (if (st == CrpSt.EV) e.crdEv else e.crdTx) })
+        }
+    }
+
+    /**
+     * Start [serverId]'s connection without a tagged call, through exactly the gates of [route] — attached, not closed, crd on
+     * (else the server stops), not Off, the window readable — and not [streamsOff] (KCK-6, KBK-7). Idempotent.
+     */
+    override fun ensure(serverId: String): Boolean {
+        val a = attached ?: return false
+        if (closed) return false
+        if (!crdOn(serverId)) {
+            stopServer(serverId, "flag-off")
+            return false
+        }
+        if (CrpProcessState.offReason(serverId) != null) return false
+        if (!windowReadable()) {
+            windowOff(serverId)
+            return false
+        }
+        if (CrpProcessState.streamsOff(serverId)) return false
+        return serverFor(serverId, a) != null
+    }
+
     /** The platform's part (E4): from now on CRP may connect. A second call is ignored (the first install wins). */
     @Synchronized
     fun attach(a: CrpAttach) {
         if (attached != null || closed) return
         attached = a
+        _attachedFlow.value = true
         log("CRP attach dev=${CrpLog.word(CrpIds.dev(a.installId))}")
     }
 
@@ -295,6 +429,11 @@ internal class CrpLayer(
             busy = { srv.busy() },
             foreground = fg,
             policy = CrpProcessState.policy(serverId),
+            streams = sourcesOf(serverId)?.handlers.orEmpty(),
+            wallClock = wallClock,
+            streamsOff = { CrpProcessState.streamsOff(serverId) },
+            released = { closed },
+            recordFlap = { now -> CrpProcessState.recordFlap(serverId, now) },
         )
         srv.exec = CrpRemoteExec(
             srv.conn, a.clock, log,
@@ -331,7 +470,8 @@ internal class CrpLayer(
 
     /** `releaseExecLayer`: every connection of this layer stops (Off); the process state stays. */
     fun close() {
-        synchronized(this) { closed = true }
+        synchronized(this) { closed = true } // R2: before any stop below — a connection that ends for it says RELEASED
+        _attachedFlow.value = false
         for (id in servers.keys.toList()) stopServer(id, "released")
         scope.launch { kotlinx.coroutines.delay(CrpConnection.STOP_GRACE_MS + 500); scope.cancel() }
     }

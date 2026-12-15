@@ -16,6 +16,8 @@ import kotlin.random.Random
  * - `busy`: after `retryMs` (jittered), and the step advances, so a repeated failure continues on the backoff;
  * - `superseded`: nothing for [supersedeQuietMs]; [supersedeLimit] within [windowMs] ⇒ off (restored phone, same `dev`);
  * - `stale`, `eof`, `timeout`, `daemon-down`, `no-channel`: backoff, no strike;
+ * - `gap` (B2b V1 a): at once (a durable stream lost its place; the daemon is fine), but a 4th within [windowMs] — after
+ *   [gapLimit] — takes the normal backoff, without a strike (the wait is the lease and the watcher's bounce, KBK-11);
  * - cap: at most [reconnectCap] attempts within [windowMs], else the next waits at least [capDelayMs].
  *
  * B2a E4: one instance per server and PROCESS (`CrpProcessState`), shared by every connection object of that server —
@@ -35,6 +37,7 @@ internal class CrpRetryPolicy(
     private val supersedeQuietMs: Long = 60_000,
     private val shutdownRepeatMs: Long = 60_000,
     private val healthyUpMs: Long = 60_000,
+    private val gapLimit: Int = 3,
 ) {
     sealed interface Decision {
         data class Retry(val delayMs: Long) : Decision
@@ -47,6 +50,7 @@ internal class CrpRetryPolicy(
     private val strikes = ArrayDeque<Long>()
     private val supersedes = ArrayDeque<Long>()
     private val attempts = ArrayDeque<Long>()
+    private val gaps = ArrayDeque<Long>()
     private var lastShutdownAt: Long? = null
 
     /** Strikes counted within the window at [now] (tests, diagnostics). */
@@ -79,7 +83,10 @@ internal class CrpRetryPolicy(
                 if (again || retryMs == null) backoff(foreground) else jitter(retryMs)
             }
             CrpCause.BUSY -> if (retryMs == null) backoff(foreground) else { step++; jitter(retryMs) }
-            CrpCause.GAP -> 0
+            CrpCause.GAP -> {
+                gaps.addLast(now); trim(gaps, now)
+                if (gaps.size > gapLimit) backoff(foreground) else 0
+            }
             // SHIM_HELD (dodatek B2a-4 R1) never ends an attempt — the connection waits it out before the next one
             CrpCause.STALE, CrpCause.EOF, CrpCause.TIMEOUT, CrpCause.DAEMON_DOWN, CrpCause.NO_CHANNEL, CrpCause.IDLE,
             CrpCause.SHIM_HELD ->

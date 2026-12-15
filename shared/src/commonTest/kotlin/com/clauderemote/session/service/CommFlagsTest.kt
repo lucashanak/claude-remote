@@ -349,6 +349,51 @@ class CommFlagsTest {
         assertTrue(CommFlags.effectiveFor("s1").crd)
     }
 
+    // ---- crd stream levers (K0.10, L5): server force-off only, narrow crd, never widen it ----
+
+    @Test fun theStreamLeversAreGroupsOfTheServerForceOffAndNothingElse() {
+        assertEquals("crd-ev", CommFlags.CRD_EV)
+        assertEquals("crd-tx", CommFlags.CRD_TX)
+        assertTrue(CommFlags.CRD_EV in CommFlags.ALL_GROUPS && CommFlags.CRD_TX in CommFlags.ALL_GROUPS)
+        // on exactly where crd is on, no Raw switch needed (and none exists)
+        val on = CommFlags.resolve(allOn, "s1")
+        assertTrue(on.crd && on.crdEv && on.crdTx)
+        assertTrue(on.isOn(CommFlags.CRD_EV) && on.isOn(CommFlags.CRD_TX))
+        assertTrue(on.notes.isEmpty(), on.notes.toString())
+        // never without crd: another server, no server id, crd forced off by an implication or by the legacy set
+        for (e in listOf(
+            CommFlags.resolve(allOn, "s2"), CommFlags.resolve(allOn), CommFlags.resolve(allOn.copy(exec = false), "s1"),
+            CommFlags.resolve(allOn.copy(legacyServers = setOf("s1")), "s1"),
+        )) {
+            assertFalse(e.crd || e.crdEv || e.crdTx || e.isOn(CommFlags.CRD_EV) || e.isOn(CommFlags.CRD_TX), e.toString())
+        }
+    }
+
+    @Test fun aLeverForceOffSwitchesOnlyThatLeverOffAndSaysSo() {
+        val ev = CommFlags.resolve(allOn, "s1", setOf(CommFlags.CRD_EV))
+        assertTrue(ev.crd && ev.crdTx && !ev.crdEv)
+        assertEquals(listOf("CommFlags: crd-ev forced off because server-side force-off"), ev.notes)
+        val tx = CommFlags.resolve(allOn, "s1", setOf(CommFlags.CRD_TX))
+        assertTrue(tx.crd && tx.crdEv && !tx.crdTx)
+        assertEquals(listOf("CommFlags: crd-tx forced off because server-side force-off"), tx.notes)
+        // the force-off of crd itself takes both with it, and says it once for crd (the levers were never on)
+        val crd = CommFlags.resolve(allOn, "s1", setOf(CommFlags.CRD, CommFlags.CRD_EV))
+        assertTrue(!crd.crd && !crd.crdEv && !crd.crdTx)
+        assertEquals(listOf("CommFlags: crd forced off because server-side force-off"), crd.notes)
+        // a force-off only turns off: a server where crd is off gets no lever and no note
+        assertEquals(emptyList(), CommFlags.resolve(allOn, "s2", setOf(CommFlags.CRD_EV)).notes)
+    }
+
+    @Test fun aLeverForceOffReachesTheLiveFlowThroughApplyServerOff() {
+        CommFlags.set(allOn)
+        CommFlags.applyServerOff("s1", setOf(CommFlags.CRD_EV, "not-a-group"))
+        assertEquals(CommFlags.effectiveFor("s1").crdEv, CommFlags.effectiveFlow("s1").value.crdEv)
+        assertFalse(CommFlags.effectiveFlow("s1").value.crdEv)
+        assertTrue(CommFlags.effectiveFlow("s1").value.crdTx)
+        CommFlags.applyServerOff("s1", emptySet())
+        assertTrue(CommFlags.effectiveFlow("s1").value.crdEv, "cleared: back on")
+    }
+
     @Test fun crdLegacyServerWins() {
         val e = CommFlags.resolve(allOn.copy(legacyServers = setOf("s1")), "s1")
         assertFalse(e.crd)

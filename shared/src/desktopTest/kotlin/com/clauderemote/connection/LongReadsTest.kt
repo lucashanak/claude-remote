@@ -70,4 +70,12 @@ class LongReadsTest {
             assertTrue("CoroutineScope(LongReads + SupervisorJob())" in src, "$path: process read loop on LongReads")
         }
     }
+
+    /** K0.8 (KBK-18): the CRP pipe's read blocks for the life of the connection — on [LongReads], never on IO. */
+    @Test fun theCrpPipeReadRunsOnLongReads() {
+        val src = java.io.File("src/commonMain/kotlin/com/clauderemote/session/service/crp/transport/JschCrpTransport.kt").readText()
+        val read = src.substringAfter("override suspend fun read(): ByteArray?").substringBefore("override suspend fun write")
+        assertTrue("withContext(com.clauderemote.connection.LongReads)" in read.substringBefore("\n"), "the read is a withContext(LongReads)")
+        assertFalse("Dispatchers.IO" in read, "no read on Dispatchers.IO")
+    }
 }

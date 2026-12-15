@@ -109,6 +109,20 @@ internal class CrpConnection(
     private val feats: List<String> = listOf("rpc.exec"),
     foreground: Boolean = true,
     private val policy: CrpRetryPolicy = CrpRetryPolicy(random),
+    /**
+     * The durable streams of this server (K0, rez §1.2), in registration order: their feats follow [feats] in HELLO, their
+     * `helloResume()` goes into `HELLO.resume` (V4: only ev's, checked, never while [streamsOff] or after [released]), they get
+     * every Up, their frames and exactly one Down per Up. Empty = the HELLO of B2a, byte for byte.
+     */
+    private val streams: List<CrpStreamHandler> = emptyList(),
+    /** The device's wall clock (WELCOME's `wallAtWelcomeMs`); tests inject it. */
+    private val wallClock: () -> Long = { System.currentTimeMillis() },
+    /** R1: the server's streams are on Stage A until the app restarts — no Up is announced to a handler. */
+    private val streamsOff: () -> Boolean = { false },
+    /** R2: the layer was released — terminal, no Up is announced and the end of an attempt is [CrpStreamEnd.RELEASED]. */
+    private val released: () -> Boolean = { false },
+    /** R1: an attempt that reached Up ended with [CrpStreamEnd.RETRY] at [nowMs]; true = it was the 6th flap within 10 min. */
+    private val recordFlap: (nowMs: Long) -> Boolean = { false },
 ) {
     companion object {
         val PROTO: List<Int> = listOf(1)
@@ -152,6 +166,11 @@ internal class CrpConnection(
     private val errLimiter = CrpLogLimiter(clock)
     private var seriesCause: CrpCause? = null
     private var seriesCount = 0
+    private val helloFeats: List<String> = (feats + streams.flatMap { it.feats }).distinct()
+    private val streamLimiter = CrpLogLimiter(clock)
+
+    /** Set at Up and cleared by [closeStreams], both on the event loop's coroutine: the attempt whose handlers got an `onUp`. */
+    @Volatile private var streamUp: StreamUp? = null
 
     private sealed interface Ev { val attempt: Long }
     private class Frames(override val attempt: Long, val frames: List<CrpFrame>) : Ev
@@ -162,6 +181,10 @@ internal class CrpConnection(
     private class FgChanged(override val attempt: Long = ANY) : Ev
     private class Stop(override val attempt: Long = ANY) : Ev
     private class WriteFailed(override val attempt: Long) : Ev
+    private class StreamFail(override val attempt: Long, val cause: CrpCause, val code: String) : Ev
+
+    /** The streams' side of the attempt that reached Up (K0.2): [att] is what handlers know as the attempt. */
+    private class StreamUp(val id: Long, val att: Long, val link: CrpStreamLinkImpl)
 
     /** One frame for the control writer; [done] completes when it was written (or fails with the write). */
     private class Ctl(val bytes: ByteArray, val queuedAt: Long = 0) {
@@ -243,15 +266,22 @@ internal class CrpConnection(
             // dodatek B2a-5 S5: nothing is held any more — the wait for the transport below never shows shim-held
             if (held) setState(CrpState.Down(CrpCause.IDLE, null))
             awaitTransport()
-            val end = attempt()
-            if (stopped != null) return
+            val end = try {
+                attempt()
+            } catch (e: CancellationException) {
+                closeStreams(null, null)
+                throw e
+            }
+            if (stopped != null) { closeStreams(end, null); return }
             if (end.upFor != null) log("CRP $serverId down cause=${end.cause.wire} after_ms=${end.upFor}")
             logFallback(end)
             if (end.cause == CrpCause.STALE) {
                 // §1.4: `att` incremented and persisted, then backoff (the next HELLO increments once more)
                 try { store.nextAttempt(serverId) } catch (e: CancellationException) { throw e } catch (_: Exception) {}
             }
-            when (val d = policy.decide(end.cause, end.retryMs, clock(), fg, end.upMs)) {
+            val decision = policy.decide(end.cause, end.retryMs, clock(), fg, end.upMs)
+            closeStreams(end, decision)
+            when (val d = decision) {
                 is CrpRetryPolicy.Decision.Off -> {
                     synchronized(this) { if (stopped == null) stopped = d.reason }
                     _state.value = CrpState.Off(d.reason)
@@ -270,6 +300,44 @@ internal class CrpConnection(
                 }
             }
         }
+    }
+
+    /**
+     * A handler call must never stop the event loop: whatever it throws — an `Error` such as `TODO()` too (RKK-6), and a
+     * `CancellationException` too (dodatek B2bc-3 W3: a handler is not suspending, so its cancellation is the handler's fault, never
+     * the loop's; the loop's own cancellation shows at its next suspension point) — is logged (a word, never content) and dropped;
+     * only a [java.lang.VirtualMachineError] goes on.
+     */
+    private inline fun guarded(op: String, st: String, block: () -> Unit) {
+        try { block() } catch (e: Throwable) {
+            if (e is java.lang.VirtualMachineError) throw e
+            streamLimiter.admit("handler/$op/$st")?.let { log("CRP $serverId handler failed op=$op st=${CrpLog.word(st)}") }
+        }
+    }
+
+    /**
+     * Exactly one `onDown` per announced `onUp` (K0.3, K0.6). What the app does next, [CrpStreamEnd]: released → RELEASED (R2);
+     * the connection Off for good (strikes, superseded, jsch-window) → CONN_OFF; the user's switch, and the daemon's park after
+     * Up (BYE `E_OFF`, `absent`, `version`: the connection waits for `retryNow`, RKK-5) → STOPPED (never a flap, R13); anything
+     * else RETRY — a flap (R1), the 6th within 10 min → STREAMS_OFF. [end] null = the loop was cancelled.
+     */
+    private fun closeStreams(end: End?, decision: CrpRetryPolicy.Decision?) {
+        val su = streamUp ?: return
+        streamUp = null
+        su.link.end()
+        val reason = stopped
+        val kind = when {
+            released() || reason == "released" -> CrpStreamEnd.RELEASED
+            decision is CrpRetryPolicy.Decision.Off || reason == "jsch-window" -> CrpStreamEnd.CONN_OFF
+            reason != null || end == null || decision is CrpRetryPolicy.Decision.Park -> CrpStreamEnd.STOPPED
+            recordFlap(clock()) -> {
+                log("CRP $serverId streams off cause=flaps")
+                CrpStreamEnd.STREAMS_OFF
+            }
+            else -> CrpStreamEnd.RETRY
+        }
+        val down = CrpStreamDown(su.att, end?.cause ?: CrpCause.IDLE, kind)
+        for (h in streams) guarded("down", h.st) { h.onDown(down) }
     }
 
     private fun logFallback(end: End) {
@@ -343,6 +411,7 @@ internal class CrpConnection(
         } finally {
             // P13: the link first (link() is null, waiting frames give up as not sent), then the pipe — detached
             current?.let { if (it.attempt == id) { it.end(); current = null } }
+            streamUp?.let { if (it.id == id) it.link.end() } // a barrier waits for nothing on a link that ended
             ctlWriter.cancel() // idle, or waiting for its turn: ends now; in a write: ends when the pipe closes
             closeDetached(pipe)
         }
@@ -383,10 +452,29 @@ internal class CrpConnection(
         put("att", att)
         put("ie", ie)
         put("app", app)
-        put("feats", JsonArray(feats.map { JsonPrimitive(it) }))
+        put("feats", JsonArray(helloFeats.map { JsonPrimitive(it) }))
+        // V4 (dodatek B2bc-2): no position while the streams are off or the layer was released — crd subscribes HELLO.resume at once
+        val resume = if (released() || streamsOff()) emptyList() else streams.mapNotNull { h -> resumeOf(h)?.let { h.st to it } }
+        if (resume.isNotEmpty()) put("resume", buildJsonObject { resume.forEach { (st, pos) -> put(st, pos) } }) // never `{}` (B2a bytes)
         put("maxFrame", Crp.DEFAULT_MAX_FRAME)
         put("fg", helloFg)
         put("pingMs", if (helloFg) PING_FG_MS else PING_BG_MS)
+    }
+
+    /**
+     * V4 (RKK-1, RAK-4): a handler's `HELLO.resume[st]`, called guarded (a throw costs the position, never the attempt) and checked
+     * here — only from the ev handler and only `{ep: string of at most [CrpStreamLinkImpl.MAX_EP] characters, seq: integer ≥ 0}`
+     * (Kc3: a longer `ep` would make the HELLO too big to encode); anything else is dropped with one line.
+     */
+    private fun resumeOf(h: CrpStreamHandler): JsonObject? {
+        var pos: JsonObject? = null
+        guarded("resume", h.st) { pos = h.helloResume() }
+        val p = pos ?: return null
+        val seq = CrpJson.intValue(p["seq"])
+        val ep = CrpJson.stringValue(p["ep"])
+        if (h.st == CrpSt.EV && p.keys == setOf("ep", "seq") && ep != null && ep.length <= CrpStreamLinkImpl.MAX_EP && seq != null && seq >= 0) return p
+        streamLimiter.admit("resume/${h.st}")?.let { log("CRP $serverId resume dropped st=${CrpLog.word(h.st)}") }
+        return null
     }
 
     /** The event loop of attempt [id] until it ends. */
@@ -525,6 +613,7 @@ internal class CrpConnection(
                 is HelloTimeout -> if (link == null) return End(CrpCause.TIMEOUT)
                 is Stop -> return End(CrpCause.IDLE, upFor = upMs())
                 is WriteFailed -> return End(CrpCause.EOF, upFor = upMs()) // RK-07: with the up time, like any eof
+                is StreamFail -> return End(ev.cause, upFor = upMs(), code = ev.code) // K0.5: the stream's own verdict
                 is ReadEnd -> {
                     // §1.4: absent = exit 127 before the daemon said anything (64 KiB without magic is E_NO_DAEMON
                     // below); any other end of the stream is eof — a channel lost before its first byte included (P6)
@@ -567,6 +656,7 @@ internal class CrpConnection(
                     }
                     if (link == null) {
                         // the decoder admits only WELCOME or BYE as the first frame
+                        val wallAtWelcome = wallClock()
                         val l = welcome(id, f, writer, clock() - helloAt, att)
                         if (l == null) { // refused (proto, feats, maxFrame): tell the daemon too (RK-09, RA-7)
                             byeBestEffort("E_PROTO")
@@ -581,13 +671,16 @@ internal class CrpConnection(
                             send(CrpType.STATE, buildJsonObject { put("fg", sentFg); put("pingMs", pingMs()) })
                         }
                         ticker = startTicker()
+                        startStreams(id, att, l, f, wallAtWelcome, clock() - helloAt) { c, code -> events.trySend(StreamFail(id, streamCause(c), code)) }
                         continue
                     }
                     when (type) {
                         CrpType.PING -> f.int("t")?.let { t -> send(CrpType.PONG, buildJsonObject { put("t", t) }) }
+                        CrpType.PONG -> f.int("t")?.let { t -> streamUp?.takeIf { it.id == id }?.link?.pong(t) } // else only the liveness
                         CrpType.RPCPART, CrpType.RPCRES -> f.int("id")?.let { link.route(it, f) }
-                        CrpType.ERR -> onErr(link, f)
-                        else -> Unit // PONG only feeds the liveness; streams are not subscribed in B2a
+                        CrpType.ERR -> if (!onStreamRefusal(id, f)) onErr(link, f)
+                        CrpType.EV, CrpType.SNAP, CrpType.TX -> onStreamFrame(id, type, f)
+                        else -> Unit
                     }
                 }
             }
@@ -603,7 +696,7 @@ internal class CrpConnection(
         val proto = f.int("proto")?.toInt()
         if (proto == null || proto !in PROTO) return null
         val offered = (f["feats"] as? JsonArray)?.mapNotNull { CrpJson.stringValue(it) } ?: return null
-        val usable = offered.filter { it in feats }
+        val usable = offered.filter { it in helloFeats } // HELLO ∩ WELCOME: what this client offered (rpc.exec + the handlers')
         val maxFrame = (f.int("maxFrame") ?: return null).coerceAtMost(Crp.DEFAULT_MAX_FRAME.toLong()).toInt()
         if (maxFrame < Crp.MIN_MAX_FRAME) return null
         val host = (f["host"] as? JsonObject)?.let {
@@ -615,6 +708,73 @@ internal class CrpConnection(
         log("CRP $serverId up ms=$handshakeMs att=$att proto=$proto feats=${usable.joinToString(",").ifEmpty { "-" }} conn=${CrpLog.word(conn)} srv=${CrpLog.srv(f.str("srv"))}")
         setState(CrpState.Up(proto, usable, maxFrame, host, conn))
         return l
+    }
+
+    /**
+     * K0.2: every registered handler gets this attempt's Up with the negotiated feats; none when the streams are off for the
+     * process (R1) or the layer was released (R2). The attempt handlers know is the durable `att` of the HELLO: it grows
+     * across connection objects and restarts too, as a handler outlives them.
+     */
+    private fun startStreams(
+        id: Long, att: Long, l: CrpLink, welcome: CrpFrame, wallAtWelcomeMs: Long, handshakeMs: Long,
+        end: (CrpCause, String) -> Unit,
+    ) {
+        if (streams.isEmpty() || released() || streamsOff()) return
+        val sl = CrpStreamLinkImpl(att, l.feats, l.maxFrame, l, scope, ::streamRefused, end)
+        streamUp = StreamUp(id, att, sl)
+        val offered = welcome["streams"] as? JsonObject
+        val resumed = welcome["resumed"] as? JsonObject
+        for (h in streams) {
+            val up = CrpStreamUp(
+                link = sl, attempt = att, nowMs = welcome.int("now"), wallAtWelcomeMs = wallAtWelcomeMs, handshakeMs = handshakeMs,
+                stream = offered?.get(h.st) as? JsonObject, resumed = CrpJson.stringValue(resumed?.get(h.st)), feats = l.feats,
+            )
+            guarded("up", h.st) { h.onUp(up) }
+        }
+    }
+
+    /** A frame the stream link refused (W1, W2): one line through [streamLimiter] under the fixed [key] (W8), words only. */
+    private fun streamRefused(key: String, kind: String, rule: String) {
+        streamLimiter.admit(key)?.let { held ->
+            log("CRP $serverId stream ${CrpLog.word(kind)} refused rule=${CrpLog.word(rule)}" + if (held > 0) " repeated=$held" else "")
+        }
+    }
+
+    /** RKK-8: a stream ends its attempt only with `gap` or `proto` (`CrpStreamLink.failAttempt`); any other cause is logged and taken as `gap`. */
+    private fun streamCause(c: CrpCause): CrpCause {
+        if (c == CrpCause.GAP || c == CrpCause.PROTO) return c
+        log("CRP $serverId stream fail cause=${c.wire} taken as gap")
+        return CrpCause.GAP
+    }
+
+    /** `ERR` with `re` ∈ {SUB, UNSUB, ACK} and a `st` of a handler of this attempt goes to it; anything else is the normal ERR. */
+    private fun onStreamRefusal(id: Long, f: CrpFrame): Boolean {
+        val su = streamUp?.takeIf { it.id == id } ?: return false
+        if (f.str("re") !in setOf("SUB", "UNSUB", "ACK")) return false
+        val st = f.str("st") ?: return false
+        val h = streams.firstOrNull { it.st == st } ?: return false
+        guarded("refused", st) { h.onSubRefused(su.att, f) }
+        return true
+    }
+
+    /**
+     * `EV`/`SNAP` of `ev` → the ev handler, `TX` → the tx handler; no handler, another `st` (a `SNAP{st:"tx"}` too: RAK-6, the codec
+     * checks `st` only for EV) or another attempt: logged, dropped. The limiter's key is a fixed class (`ev`/`tx`/`other`, W8):
+     * a daemon's word goes into the line only, so it never grows the limiter.
+     */
+    private fun onStreamFrame(id: Long, type: CrpType, f: CrpFrame) {
+        val named = if (type == CrpType.TX) CrpSt.TX else f.str("st")
+        val st = if (type == CrpType.TX) CrpSt.TX else named.takeIf { it == CrpSt.EV }
+        val su = streamUp?.takeIf { it.id == id }
+        val h = if (su == null || st == null) null else streams.firstOrNull { it.st == st }
+        if (su == null || h == null) {
+            val cls = if (named == CrpSt.EV || named == CrpSt.TX) named else "other"
+            streamLimiter.admit("frame/${type.name}/$cls")?.let { held ->
+                log("CRP $serverId stream frame dropped type=${type.name} st=${CrpLog.word(named)}" + if (held > 0) " repeated=$held" else "")
+            }
+            return
+        }
+        guarded("frame", h.st) { h.onFrame(su.att, f) }
     }
 
     /** ERR (0x06) is non-fatal (D3): `re:"RPC"` with an id fails that call; anything else is logged and dropped. */

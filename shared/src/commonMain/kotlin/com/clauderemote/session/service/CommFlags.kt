@@ -34,7 +34,14 @@ object CommFlags {
      * a server switches it off with `{"off":["crd"]}` in client-flags.json. In this build nothing acts on it yet.
      */
     const val CRD = "crd"
-    val ALL_GROUPS: Set<String> = linkedSetOf(POOL, EXEC, HOOKS, LAZY, FG_DEADLINK, CRD)
+
+    /**
+     * The crd stream levers (B2b/B2c, L5): SERVER force-off only — `client-flags.json {"off":["crd-ev"]}` — no Raw switch and no
+     * UI (L8). They narrow [CRD]: a lever is on only where crd is on, and it can only be switched off.
+     */
+    const val CRD_EV = "crd-ev"
+    const val CRD_TX = "crd-tx"
+    val ALL_GROUPS: Set<String> = linkedSetOf(POOL, EXEC, HOOKS, LAZY, FG_DEADLINK, CRD, CRD_EV, CRD_TX)
 
     const val WARM_TABS_MIN = 5
     const val WARM_TABS_MAX = 8
@@ -75,10 +82,14 @@ object CommFlags {
         val crd: Boolean = false,
         /** `CommFlags: <x> forced off because <y>` / clamp notes — logged on change. */
         val notes: List<String> = emptyList(),
+        /** `ev` stream lever: [crd] ∧ not force-off `crd-ev` (B2b). Never on without [crd]. */
+        val crdEv: Boolean = false,
+        /** `tx` stream lever: [crd] ∧ not force-off `crd-tx` (B2c). Never on without [crd]. */
+        val crdTx: Boolean = false,
     ) {
         val shellCap: Int get() = if (pool && exec) SHELL_CAP_V2 else SHELL_CAP_LEGACY
         fun isOn(group: String): Boolean = when (group) {
-            POOL -> pool; EXEC -> exec; HOOKS -> hooks; LAZY -> lazy; FG_DEADLINK -> fgDeadlink; CRD -> crd
+            POOL -> pool; EXEC -> exec; HOOKS -> hooks; LAZY -> lazy; FG_DEADLINK -> fgDeadlink; CRD -> crd; CRD_EV -> crdEv; CRD_TX -> crdTx
             else -> false
         }
     }
@@ -144,7 +155,12 @@ object CommFlags {
         if (grace != raw.bgParkGraceS) {
             notes += "CommFlags: comm_bg_park_grace_s ${raw.bgParkGraceS} clamped to $grace (range $BG_PARK_GRACE_MIN_S-$BG_PARK_GRACE_MAX_S)"
         }
-        return Effective(pool, exec, hooks, lazy, fg, warm, grace, crd, notes)
+        // the stream levers only narrow crd (L5): server-side force-off, nothing else switches them
+        var crdEv = crd
+        var crdTx = crd
+        if (crdEv && CRD_EV in srvOff) { crdEv = false; off(CRD_EV, "server-side force-off") }
+        if (crdTx && CRD_TX in srvOff) { crdTx = false; off(CRD_TX, "server-side force-off") }
+        return Effective(pool, exec, hooks, lazy, fg, warm, grace, crd, notes, crdEv, crdTx)
     }
 
     // ---- process-wide holder (platform entry points set it) ----

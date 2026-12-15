@@ -72,6 +72,7 @@ class CrpConnectionTest {
         scope: CoroutineScope = backgroundScope,
         busy: () -> Boolean = { false },
         transport: CrpTransport = fake,
+        awaitTransport: suspend () -> Unit = {},
     ): H {
         // [0] every channel trouble, [1] those that were a write-stall (B2a E3: closeStuck only for those)
         val trouble = IntArray(2)
@@ -79,7 +80,7 @@ class CrpConnectionTest {
             serverId = id, transport = transport, store = store, dev = "android-706cbd7b", app = "1.0.600",
             scope = scope, io = StandardTestDispatcher(testScheduler), clock = { testScheduler.currentTime + skew },
             random = Random(7), log = { synchronized(logs) { logs += it } }, onChannelTrouble = { stall -> trouble[0]++; if (stall) trouble[1]++ },
-            foreground = fg, policy = policy, busy = busy,
+            foreground = fg, policy = policy, busy = busy, awaitTransport = awaitTransport,
         )
         return H(c, fake, store, trouble)
     }
@@ -106,6 +107,50 @@ class CrpConnectionTest {
     private fun bye(code: String, retryMs: Long? = null) = buildJsonObject {
         put("code", code)
         if (retryMs != null) put("retryMs", retryMs)
+    }
+
+    // ---- K0.9 (V3-1, D18 class c: green at C0i, mutant M19 turns it red) ----
+
+    /**
+     * An attempt failed and the exec transport is not up when the connection comes round again: `state` stays the `Down(cause)`
+     * of the failure while it waits for the transport — the reset to `idle` belongs to a connection that waited for a held lease
+     * (dodatek B2a-5 S5), not to every pass of the loop. M19 = the reset without its `if (held)` guard.
+     */
+    @Test
+    fun afterAFailedAttemptAnUnavailableTransportLeavesTheDownCauseNotIdle() = runTest {
+        val gate = kotlinx.coroutines.CompletableDeferred<Unit>()
+        var waits = 0
+        val h = newConn(awaitTransport = { if (waits++ > 0) gate.await() }) // the first pass: up; the second: the transport is gone
+        val c = up(h)
+        c.eof()
+        runCurrent()
+        assertEquals(CrpCause.EOF, down(h).cause)
+        assertEquals(5_000L, down(h).retryInMs)
+        advanceTimeBy(5_100); runCurrent() // the backoff is over: the loop is round again and waits for the transport
+        assertEquals(2, waits, "the second pass reached the wait for the transport")
+        assertEquals(CrpState.Down(CrpCause.EOF, 5_000L), h.conn.state.value, "still the failure's Down, never idle")
+        gate.complete(Unit)
+    }
+
+    // ---- K0.5 V1 (a): the cap of `gap` in the retry policy (D18 class a: red at C0i by assertion) ----
+
+    /**
+     * 3 gaps within 10 min retry at once; the next one takes the normal backoff (5 s in the foreground, then it advances), without a
+     * strike; gaps further apart than the window do not add up.
+     */
+    @Test
+    fun theGapCapIsThreeWithinTenMinutesThenTheNormalBackoffWithoutAStrike() {
+        val p = CrpRetryPolicy(Random(7))
+        fun gap(at: Long) = p.decide(CrpCause.GAP, null, at, foreground = true)
+        for (i in 0 until 3) assertEquals(CrpRetryPolicy.Decision.Retry(0), gap(i * 1_000L), "gap ${i + 1} retries at once")
+        assertEquals(CrpRetryPolicy.Decision.Retry(5_000), gap(3_000), "the 4th takes the backoff")
+        assertEquals(CrpRetryPolicy.Decision.Retry(10_000), gap(4_000), "and the backoff advances")
+        assertEquals(0, p.strikes(5_000), "a gap is no strike")
+        // after the window the old gaps are forgotten
+        assertEquals(CrpRetryPolicy.Decision.Retry(0), CrpRetryPolicy(Random(7)).let { q ->
+            q.decide(CrpCause.GAP, null, 0, true); q.decide(CrpCause.GAP, null, 1_000, true); q.decide(CrpCause.GAP, null, 2_000, true)
+            q.decide(CrpCause.GAP, null, 700_000, true)
+        })
     }
 
     // ---- handshake ----

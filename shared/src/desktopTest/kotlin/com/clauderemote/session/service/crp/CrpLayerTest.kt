@@ -19,11 +19,13 @@ import com.clauderemote.session.service.crp.layer.CrpAttach
 import com.clauderemote.session.service.crp.layer.CrpLayer
 import com.clauderemote.session.service.crp.layer.CrpProcessState
 import com.clauderemote.session.service.crp.layer.CrpRouted
+import com.clauderemote.session.service.crp.layer.crpStreams
 import com.clauderemote.session.service.ExecLease
 import com.clauderemote.session.service.crp.conn.CrpTransport
 import com.jcraft.jsch.Session
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.async
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.test.StandardTestDispatcher
@@ -39,6 +41,8 @@ import kotlin.test.AfterTest
 import kotlin.test.BeforeTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
+import kotlin.test.assertFalse
 import kotlin.test.assertIs
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
@@ -52,6 +56,9 @@ import kotlin.test.assertTrue
 class CrpLayerTest {
     private val logs = ArrayList<String>()
     private val server = "srv-1"
+
+    /** Runs inside the layer's log call, synchronously (K17: what holds at the moment of a line). */
+    @Volatile private var onLog: (String) -> Unit = {}
 
     @BeforeTest fun fresh() { CrpProcessState.resetForTest(); ChannelOpen.resetForTest() }
     @AfterTest fun clean() { CrpProcessState.resetForTest(); ChannelOpen.resetForTest() }
@@ -72,8 +79,9 @@ class CrpLayerTest {
         override fun closeStuck(serverId: String, gen: Long): Boolean { synchronized(stuck) { stuck += gen }; return true }
     }
 
-    private fun effective(crd: Boolean) = CommFlags.Effective(
+    private fun effective(crd: Boolean, crdEv: Boolean = crd, crdTx: Boolean = crd) = CommFlags.Effective(
         pool = true, exec = true, hooks = false, lazy = false, fgDeadlink = false, warmTabs = 0, bgParkGraceS = 0, crd = crd,
+        crdEv = crdEv, crdTx = crdTx,
     )
 
     private class L(val layer: CrpLayer, val fake: FakeCrd, val m: Manager, val flag: MutableStateFlow<CommFlags.Effective>)
@@ -86,14 +94,16 @@ class CrpLayerTest {
         transportOf: ((String, CrpLayer.Srv) -> CrpTransport)? = null,
         /** Dodatek B2a-4 R1: the layer's own `JschCrpTransport` over this lease (the production wiring of `serverFor`). */
         lease: (suspend (String) -> ExecLease)? = null,
+        evFactory: (com.clauderemote.session.service.crp.conn.CrpStreamDeps) -> com.clauderemote.session.service.crp.ev.CrpEvSource? = { null },
+        txFactory: (com.clauderemote.session.service.crp.conn.CrpStreamDeps) -> com.clauderemote.session.service.crp.tx.CrpTxSource? = { null },
     ): L {
         val m = Manager()
         val flag = MutableStateFlow(effective(crd))
         val l = CrpLayer(
             parent = backgroundScope, manager = m, lease = lease ?: { error("the test transport needs no lease") },
-            crdOn = { flag.value.crd }, crdFlow = { flag }, log = { synchronized(logs) { logs += it } },
+            crdOn = { flag.value.crd }, crdFlow = { flag }, log = { synchronized(logs) { logs += it }; onLog(it) },
             windowReadable = { window }, transportOf = if (lease != null) null else transportOf ?: { _, _ -> fake }, queuedBytes = { null },
-            io = StandardTestDispatcher(testScheduler),
+            io = StandardTestDispatcher(testScheduler), evFactory = evFactory, txFactory = txFactory,
         )
         if (attach) l.attach(CrpAttach(FakeAttemptStore(), "android-706cbd7b", { testScheduler.currentTime }, "1.0.600"))
         return L(l, fake, m, flag)
@@ -484,5 +494,359 @@ class CrpLayerTest {
         assertEquals(1, side.leases.get(), "no attempt before the transport is up")
         l.m.link.value = LinkState.Up("test")
         until("the next attempt's HELLO") { (side.chan(1)?.written ?: 0) > 0 }
+    }
+
+    // ---- K0.7: the layer as the streams host (dodatek B2bc-1 §2.5, §2.6) ----
+
+    private class EvSrc(val h: FakeStreamHandler, override val serverId: String = "srv-1") :
+        com.clauderemote.session.service.crp.ev.CrpEvSource, com.clauderemote.session.service.crp.conn.CrpStreamHandler by h {
+        override val phase = MutableStateFlow<com.clauderemote.session.service.crp.ev.EvPhase>(com.clauderemote.session.service.crp.ev.EvPhase.Closed)
+        override fun open(consumer: com.clauderemote.session.service.crp.ev.EvConsumer) {}
+        override fun close() {}
+    }
+
+    private class TxSrc(val h: FakeStreamHandler, override val serverId: String = "srv-1") :
+        com.clauderemote.session.service.crp.tx.CrpTxSource, com.clauderemote.session.service.crp.conn.CrpStreamHandler by h {
+        override fun open(sink: com.clauderemote.session.service.TranscriptSink, listener: com.clauderemote.session.service.crp.tx.CrpTxListener) {}
+        override fun close() {}
+        override fun watch(sessionId: String, uuid: String, cwd: String, offset: () -> Long) {}
+        override fun unwatch(sessionId: String) {}
+        override fun active(sessionId: String) = false
+    }
+
+    private val allFeats = listOf("rpc.exec", "ev", "tx", "gzip")
+
+    private class Src(val ev: FakeStreamHandler, val tx: FakeStreamHandler) {
+        var evCalls = 0
+        var txCalls = 0
+        var evSrc: EvSrc? = null
+        var txSrc: TxSrc? = null
+    }
+
+    private fun TestScope.streamLayer(
+        src: Src, crd: Boolean = true, window: Boolean = true, attach: Boolean = true, fake: FakeCrd = FakeCrd(),
+        transportOf: ((String, CrpLayer.Srv) -> CrpTransport)? = null,
+    ): L =
+        layer(
+            crd = crd, window = window, attach = attach, fake = fake, transportOf = transportOf,
+            evFactory = { src.evCalls++; EvSrc(src.ev).also { src.evSrc = it } },
+            txFactory = { src.txCalls++; TxSrc(src.tx).also { src.txSrc = it } },
+        )
+
+    private fun newSrc() = Src(FakeStreamHandler("ev", listOf("ev")), FakeStreamHandler("tx", listOf("tx", "gzip")))
+
+    private suspend fun TestScope.welcomeStreams(l: L): FakeCrd.Conn {
+        runCurrent()
+        val c = l.fake.next(2_000)
+        c.expect(CrpType.HELLO); c.welcomeWith(allFeats); runCurrent()
+        return c
+    }
+
+    /**
+     * (b) K0.7: the factories run once per server and layer; the SAME handlers are registered in every new connection of the server
+     * (after `stopServer` too): HELLO offers their feats, and the next Up carries a higher attempt (a handler outlives the `Srv`).
+     */
+    @Test fun theSourcesOutliveAStopAndRegisterInTheNextConnection() = runTest {
+        val src = newSrc()
+        val l = streamLayer(src)
+        assertTrue(l.layer.ensure(server))
+        runCurrent()
+        val hello = l.fake.next(2_000).also { it.expect(CrpType.HELLO) }
+        hello.welcomeWith(allFeats); runCurrent()
+        assertEquals(1, src.ev.ups.size); assertEquals(1, src.tx.ups.size)
+        val evEvents = l.layer.events(server)
+        assertTrue(evEvents != null && evEvents === src.evSrc, "the layer hands out the source its factory made")
+        l.flag.value = effective(false); runCurrent()          // the user's switch: stopServer("flag-off")
+        assertEquals(listOf(com.clauderemote.session.service.crp.conn.CrpStreamEnd.STOPPED), src.ev.downs.map { it.end })
+        l.flag.value = effective(true)
+        assertTrue(l.layer.ensure(server))
+        val c2 = welcomeStreams(l)
+        assertEquals(2, src.ev.ups.size, "the second connection announced Up to the same handler")
+        assertTrue(src.ev.ups[1].attempt > src.ev.ups[0].attempt, "attempts grow across connections: ${src.ev.ups.map { it.attempt }}")
+        assertEquals(1, src.evCalls); assertEquals(1, src.txCalls)
+        assertTrue(l.layer.events(server) === evEvents && l.layer.txWatches(server) === src.txSrc, "stable for the layer's life")
+        assertEquals(
+            allFeats,
+            (c2.sent.first { it.type == CrpType.HELLO }["feats"] as kotlinx.serialization.json.JsonArray).map { (it as JsonPrimitive).content },
+        )
+        src.ev.assertClean(); src.tx.assertClean()
+    }
+
+    /** (b) R3: HELLO offers the handlers' feats whatever the levers say; flipping a lever never reconnects. */
+    @Test fun theLeversNeitherChangeHelloFeatsNorReconnect() = runTest {
+        val src = newSrc()
+        val l = streamLayer(src)
+        l.flag.value = effective(crd = true, crdEv = false, crdTx = false) // both levers off, crd on
+        assertTrue(l.layer.ensure(server))
+        runCurrent()
+        val c = l.fake.next(2_000)
+        val hello = c.expect(CrpType.HELLO)
+        assertEquals(allFeats, (hello["feats"] as kotlinx.serialization.json.JsonArray).map { (it as JsonPrimitive).content })
+        c.welcomeWith(allFeats); runCurrent()
+        l.flag.value = effective(crd = true, crdEv = true, crdTx = true); runCurrent()
+        l.flag.value = effective(crd = true, crdEv = false, crdTx = true); runCurrent()
+        assertTrue(l.fake.opened.tryReceive().isFailure, "no second open")
+        assertIs<CrpState.Up>(l.layer.connection(server)!!.state.value)
+        assertEquals(emptyList(), src.ev.downs.toList(), "no Down: the connection did not move")
+    }
+
+    /** (b) a build without a source for a stream: `null` (`CrpStreamHost.events`), and the other stream is untouched. */
+    @Test fun aStreamWithoutASourceIsNull() = runTest {
+        val l = layer()
+        assertNull(l.layer.events(server)); assertNull(l.layer.txWatches(server))
+    }
+
+    /** (b) `ensure` goes through exactly the gates of `route`, one by one (mutants: without crdOn, without offReason). */
+    @Test fun ensureRefusesBeforeAttachAndOpensNothing() = runTest {
+        val l = layer(attach = false)
+        assertFalse(l.layer.ensure(server))
+        assertNull(l.layer.connection(server))
+        assertFalse(l.layer.attachedFlow.value)
+    }
+
+    @Test fun ensureRefusesWhenCrdIsOffForTheServer() = runTest {
+        val l = layer(crd = false)
+        assertFalse(l.layer.ensure(server))
+        assertNull(l.layer.connection(server), "no connection for a server without crd")
+    }
+
+    @Test fun ensureWithCrdOffStopsARunningConnection() = runTest {
+        val src = newSrc()
+        val l = streamLayer(src)
+        assertTrue(l.layer.ensure(server))
+        welcomeStreams(l)
+        l.flag.value = effective(false) // crdOn is read at the call: the flag says off, the call stops the server
+        assertFalse(l.layer.ensure(server))
+        runCurrent()
+        assertNull(l.layer.connection(server))
+        assertEquals(com.clauderemote.session.service.crp.conn.CrpStreamEnd.STOPPED, src.ev.downs.single().end)
+    }
+
+    @Test fun ensureRefusesAServerThatIsOffUntilRestart() = runTest {
+        val l = layer()
+        CrpProcessState.markOff(server, "strikes")
+        assertFalse(l.layer.ensure(server))
+        assertNull(l.layer.connection(server))
+    }
+
+    @Test fun ensureRefusesWhenTheWindowIsUnreadableAndSwitchesTheServerOff() = runTest {
+        val l = layer(window = false)
+        assertFalse(l.layer.ensure(server))
+        assertEquals("jsch-window", CrpProcessState.offReason(server))
+        assertNull(l.layer.connection(server))
+    }
+
+    @Test fun ensureRefusesWhileTheStreamsAreOffAndKeepsRpcOpen() = runTest {
+        val l = layer()
+        repeat(6) { CrpProcessState.recordFlap(server, it * 1_000L) }
+        assertTrue(l.layer.streamsOff(server))
+        assertFalse(l.layer.ensure(server))
+        assertNull(l.layer.connection(server))
+        // a tagged call (rpc) is not a stream: it still opens the connection
+        assertIs<CrpRouted.StageA>(l.layer.route(server, "health", "echo pong", null, 3_000, false))
+        assertTrue(l.layer.connection(server) != null)
+    }
+
+    /** (b) a new layer of the same process sees the streams off (process state, not the layer's). */
+    @Test fun theStreamsOffOutliveTheLayer() = runTest {
+        repeat(6) { CrpProcessState.recordFlap(server, it * 1_000L) }
+        val l = layer()
+        assertTrue(l.layer.streamsOff(server)); assertFalse(l.layer.streamsOff("other"))
+        assertFalse(l.layer.ensure(server))
+    }
+
+    @Test fun ensureStartsOneConnectionAndIsIdempotent() = runTest {
+        val l = layer()
+        assertTrue(l.layer.ensure(server))
+        val conn = l.layer.connection(server)
+        assertTrue(conn != null)
+        assertTrue(l.layer.ensure(server))
+        assertTrue(l.layer.connection(server) === conn, "the same connection")
+        runCurrent()
+        l.fake.next(2_000).expect(CrpType.HELLO)
+        assertTrue(l.fake.opened.tryReceive().isFailure, "one open, not two")
+    }
+
+    /** (b) `attachedFlow` follows attach and the release; `released` is terminal. */
+    @Test fun attachedFlowAndReleasedFollowTheLayersLife() = runTest {
+        val l = layer(attach = false)
+        assertFalse(l.layer.attachedFlow.value); assertFalse(l.layer.released)
+        l.layer.attach(CrpAttach(FakeAttemptStore(), "android-706cbd7b", { testScheduler.currentTime }, "1.0.600"))
+        assertTrue(l.layer.attachedFlow.value)
+        l.layer.close()
+        assertTrue(l.layer.released); assertFalse(l.layer.attachedFlow.value)
+        assertFalse(l.layer.ensure(server))
+        assertNull(l.layer.events(server)); assertNull(l.layer.txWatches(server))
+    }
+
+    /**
+     * (b) R2: the release is `released == true` FIRST, then every handler's Down is `RELEASED` (mutant M21: `released` always false;
+     * RTK-5: the flag set after the stops (A14) is caught by `everyStopOfTheReleaseSeesTheFlagAlreadySet`, not here — in virtual
+     * time the Down comes after `close()` returned).
+     */
+    @Test fun theReleaseSetsTheFlagBeforeTheHandlersSeeReleased() = runTest {
+        val src = newSrc()
+        val l = streamLayer(src)
+        assertTrue(l.layer.ensure(server))
+        welcomeStreams(l)
+        var releasedInDown: Boolean? = null
+        src.ev.onDownHook = { releasedInDown = l.layer.released }
+        l.layer.close()
+        advanceTimeBy(2_000); runCurrent()
+        assertEquals(com.clauderemote.session.service.crp.conn.CrpStreamEnd.RELEASED, src.ev.downs.single().end)
+        assertEquals(true, releasedInDown, "released was already true when the Down came")
+        assertFalse(l.layer.ensure(server), "nothing starts after the release")
+    }
+
+    /** (b) `streamEnabled` = crd ∧ its own lever, live (mutants: without crd, levers swapped). */
+    @Test fun streamEnabledIsCrdAndTheLeverAndFollowsTheFlow() = runTest {
+        val l = layer(crd = true)
+        val ev = l.layer.streamEnabled(server, "ev"); val tx = l.layer.streamEnabled(server, "tx")
+        assertTrue(ev.value); assertTrue(tx.value)
+        l.flag.value = effective(crd = true, crdEv = false, crdTx = true); runCurrent()
+        assertFalse(ev.value, "crd-ev off"); assertTrue(tx.value, "crd-tx still on")
+        l.flag.value = effective(crd = true, crdEv = true, crdTx = false); runCurrent()
+        assertTrue(ev.value); assertFalse(tx.value)
+        l.flag.value = effective(crd = false, crdEv = true, crdTx = true); runCurrent()
+        assertFalse(ev.value, "a lever without crd is nothing"); assertFalse(tx.value)
+        assertTrue(l.layer.streamEnabled(server, "ev") === ev, "one flow per (server, stream)")
+        assertFailsWith<IllegalArgumentException> { l.layer.streamEnabled(server, "sess") }
+    }
+
+    /** (b) `crpStreams()` hands out the registry's layer (mutant: always null). */
+    @Test fun theRegistryBindingIsTheLayer() = runTest {
+        val l = layer()
+        val reg = com.clauderemote.session.service.ConnectionRegistry(
+            com.clauderemote.storage.ServerStorage(com.clauderemote.storage.FakeKeyValueStore()), com.clauderemote.session.TabManager(),
+        )
+        assertNull(reg.crpStreams(), "no layer, no host")
+        reg.crp = l.layer
+        assertTrue(reg.crpStreams() === l.layer)
+    }
+
+    // ---- Kolo 1b (dodatek B2bc-2 §3.1): the layer's own wiring of the stream host ----
+
+    /**
+     * (c) K12 / RTK-1: R1 through the layer's PRODUCTION lambdas — six RETRY flaps (EOF after WELCOME) put the streams off (the 6th
+     * Down says so); a new connection the tagged call opens afterwards announces no Up, its HELLO has no `resume` (V4), its RPC
+     * passes (A16 `streamsOff = { false }`, A17 `recordFlap = { false }`).
+     */
+    @Test fun sixFlapsThroughTheLayerPutTheStreamsOffAndALaterConnectionAnnouncesNothing() = runTest {
+        val src = Src(FakeStreamHandler("ev", listOf("ev")) { buildJsonObject { put("ep", "E"); put("seq", 3L) } }, FakeStreamHandler("tx", listOf("tx", "gzip")))
+        val l = streamLayer(src)
+        assertTrue(l.layer.ensure(server))
+        val backoff = listOf(5_000L, 10_000L, 20_000L, 40_000L, 60_000L)
+        for (i in 0 until 6) {
+            val c = welcomeStreams(l)
+            c.eof(); runCurrent()
+            if (i < 5) { advanceTimeBy(backoff[i] + 1); runCurrent() }
+        }
+        val retry = com.clauderemote.session.service.crp.conn.CrpStreamEnd.RETRY
+        assertEquals(List(5) { retry } + com.clauderemote.session.service.crp.conn.CrpStreamEnd.STREAMS_OFF, src.ev.downs.map { it.end })
+        assertTrue(CrpProcessState.streamsOff(server))
+        // the user's switch off and on: a new connection object, which only a tagged call opens now (ensure refuses)
+        l.flag.value = effective(false); runCurrent()
+        l.flag.value = effective(true)
+        assertFalse(l.layer.ensure(server))
+        assertIs<CrpRouted.StageA>(l.layer.route(server, "health", "echo x", null, 10_000, periodic = false))
+        runCurrent()
+        val c = l.fake.next(2_000)
+        assertFalse("resume" in c.expect(CrpType.HELLO).header, "no position while the streams are off")
+        c.welcomeWith(allFeats); runCurrent()
+        assertIs<CrpState.Up>(l.layer.connection(server)!!.state.value)
+        assertEquals(6, src.ev.ups.size, "no Up announced to ev"); assertEquals(6, src.tx.ups.size, "...nor to tx")
+        val d = async { l.layer.route(server, "health", "echo x", null, 10_000, periodic = false) }
+        runCurrent()
+        val rpc = c.expect(CrpType.RPC, 2_000)
+        c.frame(CrpType.RPCRES, res(rpc.int("id")!!, "pong"), "pong".toByteArray()); runCurrent()
+        advanceTimeBy(10); runCurrent()
+        assertEquals("pong", assertIs<CrpRouted.Done>(d.await()).result.stdout)
+        src.ev.assertClean(); src.tx.assertClean()
+    }
+
+    /**
+     * (c) K13 / A18: a HELLO built after the layer was released carries no `resume` — through the layer's own `released = { closed }`.
+     * The release comes while the attempt opens its channel (a transport whose open runs `close()`), so the HELLO still goes out.
+     */
+    @Test fun aHelloBuiltAfterTheReleaseCarriesNoResume() = runTest {
+        val src = Src(FakeStreamHandler("ev", listOf("ev")) { buildJsonObject { put("ep", "E"); put("seq", 3L) } }, FakeStreamHandler("tx", listOf("tx", "gzip")))
+        val fake = FakeCrd()
+        lateinit var layer: CrpLayer
+        val l = streamLayer(src, fake = fake, transportOf = { _, _ ->
+            object : CrpTransport {
+                override suspend fun open(): com.clauderemote.session.service.crp.conn.CrpPipe {
+                    layer.close() // R2: released while this attempt opens
+                    return fake.open()
+                }
+            }
+        })
+        layer = l.layer
+        assertTrue(l.layer.ensure(server))
+        runCurrent()
+        val hello = fake.next(2_000).sent.filter { it.type == CrpType.HELLO }
+        assertEquals(1, hello.size, "the HELLO of that attempt went out")
+        assertTrue(l.layer.released)
+        assertFalse("resume" in hello.single().header, "no position after the release: ${hello.single().header}")
+        assertEquals(emptyList(), src.ev.ups.toList())
+    }
+
+    /** (c) K17 / RTK-5: every `stopServer(…, "released")` of `close()` sees `released == true` already (A14: the flag after the stops). */
+    @Test fun everyStopOfTheReleaseSeesTheFlagAlreadySet() = runTest {
+        val src = newSrc()
+        val l = streamLayer(src)
+        assertTrue(l.layer.ensure(server)); welcomeStreams(l)
+        assertTrue(l.layer.ensure("srv-2")); runCurrent()
+        val seen = ArrayList<String>()
+        onLog = { line -> if (line.endsWith(" off cause=released")) seen += "${line.split(' ')[1]}=${l.layer.released}" }
+        l.layer.close()
+        assertEquals(listOf("$server=true", "srv-2=true"), seen.sorted())
+    }
+
+    /** (c) K20 / RTK-8: after the release no factory runs, not even for a server nobody asked about before (A15). */
+    @Test fun afterTheReleaseNoFactoryRuns() = runTest {
+        val src = newSrc()
+        val l = streamLayer(src)
+        l.layer.close()
+        assertNull(l.layer.events("srv-9")); assertNull(l.layer.txWatches("srv-9"))
+        assertEquals(0, src.evCalls); assertEquals(0, src.txCalls)
+    }
+
+    /**
+     * (a1) K6 / RKK-3: two first calls at once (BA's `events()` and CS's `txWatches()` at start, real threads) run the factories
+     * once and hand out the same source; the same for `streamEnabled` (mutant: `getOrPut`).
+     */
+    @Test fun twoFirstCallsAtOnceRunTheFactoriesOnce() {
+        val parent = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob())
+        try {
+            val factories = java.util.concurrent.atomic.AtomicInteger()
+            val flows = java.util.concurrent.atomic.AtomicInteger()
+            val meet = java.util.concurrent.CyclicBarrier(2)
+            fun rendezvous() = try { meet.await(500, java.util.concurrent.TimeUnit.MILLISECONDS) } catch (_: Exception) { 0 }
+            val flag = MutableStateFlow(effective(true))
+            val layer = CrpLayer(
+                parent = parent, manager = Manager(), lease = { error("no lease") }, crdOn = { true },
+                crdFlow = { flows.incrementAndGet(); rendezvous(); flag }, log = { }, windowReadable = { true },
+                transportOf = { _, _ -> FakeCrd() }, queuedBytes = { null },
+                evFactory = { factories.incrementAndGet(); rendezvous(); EvSrc(FakeStreamHandler("ev", listOf("ev"))) },
+                txFactory = { null },
+            )
+            fun both(call: () -> Any?): List<Any?> {
+                val start = java.util.concurrent.CountDownLatch(1)
+                val out = java.util.concurrent.CopyOnWriteArrayList<Any?>()
+                val ts = List(2) { Thread { start.await(); out += call() }.apply { isDaemon = true; start() } }
+                start.countDown()
+                ts.forEach { it.join(10_000) }
+                assertTrue(ts.none { it.isAlive }, "a first call hangs")
+                return out.toList()
+            }
+            val sources = both { layer.events(server) }
+            assertEquals(1, factories.get(), "the factory ran once")
+            assertTrue(sources.size == 2 && sources[0] != null && sources[0] === sources[1], "one source for both: $sources")
+            val levers = both { layer.streamEnabled(server, "tx") }
+            assertEquals(1, flows.get(), "one lever flow built")
+            assertTrue(levers.size == 2 && levers[0] === levers[1])
+        } finally {
+            parent.cancel()
+        }
     }
 }

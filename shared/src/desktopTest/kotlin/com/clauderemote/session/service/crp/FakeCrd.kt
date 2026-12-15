@@ -1,5 +1,6 @@
 package com.clauderemote.session.service.crp
 
+import com.clauderemote.session.service.crp.codec.Crp
 import com.clauderemote.session.service.crp.codec.CrpCodec
 import com.clauderemote.session.service.crp.codec.CrpDecoder
 import com.clauderemote.session.service.crp.codec.CrpDir
@@ -191,3 +192,45 @@ internal fun TestScope.answerPings(c: FakeCrd.Conn, ms: Long): List<CrpFrame> {
     }
     return other
 }
+
+// ---- K0.11: the daemon's streams, generally (not the vectors of B2b/B2c): WELCOME with feats/streams/resumed, EV/SNAP/TX/ERR ----
+
+/** The s2c bytes of a daemon's answer to HELLO: magic + WELCOME offering [feats], with `streams`/`resumed` as given. */
+internal fun welcomeBytes(
+    feats: List<String>,
+    now: Long? = 1_793_990_000_000,
+    streams: JsonObject = buildJsonObject {},
+    resumed: JsonObject? = null,
+    maxFrame: Int = 1 shl 20,
+): ByteArray = Crp.MAGIC + CrpCodec.encode(
+    CrpType.WELCOME,
+    buildJsonObject {
+        put("proto", 1)
+        put("conn", "c-0001")
+        put("srv", "crd 0.2.0")
+        put("feats", kotlinx.serialization.json.JsonArray(feats.map { kotlinx.serialization.json.JsonPrimitive(it) }))
+        put("maxFrame", maxFrame)
+        if (now != null) put("now", now) // null: a WELCOME without `now` (RTK-9)
+        put("host", buildJsonObject { put("id", "9f2c41aa"); put("boot", "b-77e1"); put("tmuxPid", 3167208) })
+        put("streams", streams)
+        if (resumed != null) put("resumed", resumed)
+        put("inGen", "6e2a91f0")
+    },
+)
+
+internal fun FakeCrd.Conn.welcomeWith(
+    feats: List<String>, now: Long? = 1_793_990_000_000, streams: JsonObject = buildJsonObject {}, resumed: JsonObject? = null,
+    maxFrame: Int = 1 shl 20,
+) = raw(welcomeBytes(feats, now, streams, resumed, maxFrame))
+
+internal fun FakeCrd.Conn.evLine(ep: String, seq: Long, text: String, src: String = "events") =
+    frame(CrpType.EV, buildJsonObject { put("st", "ev"); put("ep", ep); put("seq", seq); put("src", src); put("at", 1_793_990_000_000) }, text.toByteArray())
+
+internal fun FakeCrd.Conn.snap(ep: String, seq: Long, from: Long = 1, reason: String = "new") =
+    frame(CrpType.SNAP, buildJsonObject { put("st", "ev"); put("ep", ep); put("seq", seq); put("from", from); put("reason", reason) })
+
+internal fun FakeCrd.Conn.txPiece(wid: String, f: Long, o: Long, text: String, u: String = "0f8e2c1a-1111-4222-8333-944455556666") =
+    frame(CrpType.TX, buildJsonObject { put("wid", wid); put("u", u); put("f", f); put("o", o); put("enc", "none") }, text.toByteArray())
+
+internal fun FakeCrd.Conn.err(re: String, st: String?, code: String = "E_BUSY") =
+    frame(CrpType.ERR, buildJsonObject { put("code", code); put("re", re); if (st != null) put("st", st) })

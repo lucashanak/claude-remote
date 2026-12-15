@@ -164,7 +164,8 @@ internal class JschCrpPipe(
         return peak - w
     }
 
-    override suspend fun read(): ByteArray? = withContext(Dispatchers.IO) {
+    // KBK-18: the read blocks for the life of the connection — on LongReads, never on Dispatchers.IO (incident v1.0.569)
+    override suspend fun read(): ByteArray? = withContext(com.clauderemote.connection.LongReads) {
         val n = try {
             chan.input.read(buf)
         } catch (e: IOException) {
