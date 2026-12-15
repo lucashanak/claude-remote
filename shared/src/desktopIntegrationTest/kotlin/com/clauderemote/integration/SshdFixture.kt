@@ -124,6 +124,11 @@ internal class SshdFixture private constructor(
         trackedPids.add(pid)
     }
 
+    /** Forget a PID once its process was reaped (a later teardown must not signal whoever reuses it). */
+    fun untrackPid(pid: Long) {
+        trackedPids.removeIf { it == pid }
+    }
+
     // ---------------------------------------------------------------- processes
 
     /**
