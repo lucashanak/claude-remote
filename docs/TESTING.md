@@ -277,12 +277,13 @@ Because Tests is now the longest leg, a release lands ~Tests-duration after the 
 `const val`s of `CrdReleaseGenerated`, compiled in from `build-crd`'s outputs. Each app build (`build-android`,
 `build-macos`, `build-linux`) reads the pin back out of what it built with `scripts/ci/crd-pin-check.sh check` (whole
 strings of the pool of the `classes*.dex` that defines the class, or whole `CONSTANT_Utf8` entries of the class file in the
-desktop jars of the app image at any depth: only what is inside an archive counts, never the generated source) and uploads a receipt `crd-pin-<app>.txt`
-(the values, and the sha256 of each carrier entry it read); the `release` job downloads the three receipts and
-`crd-pin-check.sh compare` checks them against `build-crd`'s outputs before the release is created. A missing pin, a pin of
-another value and a missing receipt fail the run; since a check refuses any other value, what compare adds is that every
-app build ran its check. `scripts/ci/test-crd-pin-check.sh` tests the script on synthetic dex files (real header and tables)
-and jars of class files (a real pool of constants) (run by `test-tests-gate.sh`, so by the `crd` job of the Tests workflow), and `test-tests-gate.sh` holds the
+desktop jars of the app image at any depth: only what is inside an archive counts, never the generated source) and
+uploads a receipt `crd-pin-<app>.txt` (the values, and the sha256 of each carrier entry it read); the `release` job
+downloads the three receipts and `crd-pin-check.sh compare` checks them against `build-crd`'s outputs before the release
+is created. A missing pin, a pin of another value and a missing receipt fail the run; since a check refuses any other
+value, what compare adds is that every app build ran its check. `scripts/ci/test-crd-pin-check.sh` tests the script on
+synthetic dex files (real header and tables) and jars of class files (a real pool of constants) (run by
+`test-tests-gate.sh`, so by the `crd` job of the Tests workflow), and `test-tests-gate.sh` holds the
 workflow's steps (`pin_receipts`) against edited copies. Run both after touching the pin steps.
 
 Reports upload as `test-results` even on failure, and the integration harness's

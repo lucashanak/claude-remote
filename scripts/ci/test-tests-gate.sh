@@ -10,6 +10,7 @@
 #                 app jobs' env, see crd_app_pin_not_in_gradle_properties)
 #   SHARED_BUILD  default: <repo>/shared/build.gradle.kts, whose integrationTest class filter is pinned (B2 C0i-5)
 #   IT_SRC        default: <repo>/shared/src/desktopIntegrationTest, where each heavy pattern names one class file
+#   ROOT_BUILD    default: <repo>/build.gradle.kts, whose Test-task settings reach integrationTest too (no test filter there)
 #   LIVE=1        also read the real API once against the commit below (read-only, needs `gh auth`)
 set -uo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -19,6 +20,7 @@ PIN_GOLDEN="${3:-$HERE/../../shared/src/desktopTest/resources/golden/crd-pin-ste
 GRADLE_PROPS="${4:-$HERE/../../gradle.properties}"
 SHARED_BUILD="${5:-$HERE/../../shared/build.gradle.kts}"
 IT_SRC="${6:-$HERE/../../shared/src/desktopIntegrationTest}"
+ROOT_BUILD="${7:-$HERE/../../build.gradle.kts}"
 # The app builds of the release workflow: the jobs that get the crd pin in their job env. Every job whose `run` calls
 # gradle must be one of them (crd_app_pin_only_from_build_crd: "unknown app build"); CrdReleaseWorkflowTest.APPS is
 # the same list.
@@ -798,10 +800,12 @@ bad=0; [ "$tw" = OK ] || bad=1; out="$tw"; check tests_yml_crd_job_invariants "$
 # or without a timeout below the gate would lose them or block every release. Nothing in CI passes -PcrBurst (P5 is
 # run by hand). Each of the two steps must be exactly the one plain gradle call: a narrowed (`--tests`, `-x`) or
 # tolerated (`|| true`, `set +e` … `exit 0`, `continue-on-error`, a custom `shell`) call would let the release through
-# with classes that ran nowhere. Any other mention of the task (also as `integrationTest` without `:shared:` or a
-# camel-case abbreviation like `:shared:iT`) or of the properties (`-P`, `--project-prop`, `-Dorg.gradle.project.`,
-# `ORG_GRADLE_PROJECT_*` env, gradle.properties) anywhere in tests.yml fails.
-ts=$(cd "$TMP" && python3 - "$(cd "$WFDIR" && pwd)/tests.yml" "$GRADLE_PROPS" "$(dirname "$SHARED_BUILD")/gradle.properties" <<'PY'
+# with classes that ran nowhere. Any other mention of the task (also as `integrationTest` without `:shared:`, a
+# camel-case abbreviation like `iT`, or a task path whose last part Gradle resolves to it: `:shared:integ`,
+# `:shared:integration`, `:sh:iT`, `:sha:integTest`, any project prefix) or of the properties (`-P`, `--project-prop`,
+# `-Dorg.gradle.project.`, `ORG_GRADLE_PROJECT_*` env, gradle.properties) anywhere in tests.yml fails.
+tests_yml_split() { # tests.yml (absolute path) -> OK | errors
+  (cd "$TMP" && python3 - "$1" "$GRADLE_PROPS" "$(dirname "$SHARED_BUILD")/gradle.properties" <<'PY'
 import os, re, sys, yaml
 d = yaml.safe_load(open(sys.argv[1]))
 jobs = d["jobs"]
@@ -811,11 +815,16 @@ BUILD = 'bash crd/build.sh "$RUNNER_TEMP/crd-it"'
 WANT = {"test": "./gradlew :shared:integrationTest -PcrItHeavy=false",
         "integration-crd": "./gradlew :shared:integrationTest -PcrItHeavy=only"}
 IFOK = {"test": (None, "!cancelled()"), "integration-crd": (None,)}  # allowed `if` of the setup-go, build and test steps
-ABBR = re.compile(r"(?::?shared:)?i(?:n(?:t(?:e(?:g(?:r(?:a(?:t(?:i(?:on?)?)?)?)?)?)?)?)?)?T(?:e(?:st?)?)?")
+# A bare word: a camel-case (or kebab-case) abbreviation of the task name, `iT`, `intTest`, `integration-test`. After a ':'
+# (a task path, any project prefix: Gradle resolves `:sh:` to `:shared:`) also a mere prefix of the name, `:shared:integ`,
+# matched without regard to case.
+ABBR = re.compile(r"i(?:n(?:t(?:e(?:g(?:r(?:a(?:t(?:i(?:on?)?)?)?)?)?)?)?)?)?(?:T|-t)(?:e(?:st?)?)?")
+PATH = re.compile(r"i(?:n(?:t(?:e(?:g(?:r(?:a(?:t(?:i(?:on?)?)?)?)?)?)?)?)?)?(?:-?t(?:e(?:st?)?)?)?", re.I)
 def mentions(s):
     s = str(s)
     if re.search(r"integrationtest|critheavy|crburst|org\.gradle\.project|--project-prop", s, re.I): return True
-    return any(ABBR.fullmatch(w) for w in re.split(r"[\s;&|()<>'\"=`]+", s))
+    return any(ABBR.fullmatch(w) or ":" in w and PATH.fullmatch(w.rsplit(":", 1)[1])
+               for w in re.split(r"[\s;&|()<>'\"=`]+", s))
 def walk(o, path):  # (path, text) of every mapping key and scalar of the workflow
     if isinstance(o, dict):
         for k, v in o.items():
@@ -866,17 +875,119 @@ for p in sys.argv[2:]:
     if os.path.exists(p) and re.search(r"critheavy|crburst", open(p).read(), re.I): errs.append(p + " sets a cr property")
 print("OK" if not errs else "; ".join(errs))
 PY
-)
+  )
+}
+ts=$(tests_yml_split "$(cd "$WFDIR" && pwd)/tests.yml")
 bad=0; [ "$ts" = OK ] || bad=1; out="$ts"; check tests_yml_integration_split "$bad" "$ts"
+# The check above against edited copies of tests.yml (written through PyYAML, so each stays valid YAML): the copy
+# without an edit passes, every edit fails.
+ymut() { # edit -> $TMP/fx-tests.yml
+  (cd "$TMP" && python3 - "$(cd "$WFDIR" && pwd)/tests.yml" "$TMP/fx-tests.yml" "$1" <<'PY'
+import sys, yaml
+d = yaml.safe_load(open(sys.argv[1])); m = sys.argv[3]; j = d["jobs"]
+def it(job): return next(s for s in j[job]["steps"] if "integrationTest" in str(s.get("run", "")))
+if m.startswith("step:"): j["test"]["steps"].append({"name": "Extra", "run": m[5:]})
+elif m == "narrowed": it("integration-crd")["run"] += " --tests '*CrdEvIntegrationTest'"
+elif m == "tolerated": it("integration-crd")["run"] += " || true"
+elif m == "set+e": it("test")["run"] = "set +e\n" + it("test")["run"] + "\nexit 0"
+elif m == "if-false": it("test")["if"] = False
+elif m == "job-env": j["test"].setdefault("env", {})["ORG_GRADLE_PROJECT_crBurst"] = "true"
+elif m != "control": sys.exit("unknown edit " + m)
+yaml.safe_dump(d, open(sys.argv[2], "w"), sort_keys=False)
+PY
+  )
+}
+ymut control; cp "$TMP/fx-tests.yml" "$TMP/fx-tests.control.yml"
+r=$(tests_yml_split "$TMP/fx-tests.yml"); bad=0; [ "$r" = OK ] || bad=1
+out="$r"; check "tests_yml_integration_split_mutant[control]" "$bad" "the unedited copy fails: $r"
+for m in "step:./gradlew :shared:integ" "step:./gradlew :shared:integration" "step:./gradlew :sh:iT" \
+    "step:./gradlew :sha:integTest" "step:./gradlew :shared:INTEG" "step:./gradlew integration-test" \
+    "step:./gradlew iT" narrowed tolerated set+e if-false job-env; do
+  ymut "$m"; r=$(tests_yml_split "$TMP/fx-tests.yml"); bad=0
+  if [ "$r" = OK ] || cmp -s "$TMP/fx-tests.control.yml" "$TMP/fx-tests.yml"; then bad=1; fi
+  out="$r"; check "tests_yml_integration_split_mutant[$m]" "$bad" "edit accepted or not applied: $r"
+done
 
 # The class filter of :shared:integrationTest (B2 C0i-5) is pinned word for word: one list `crdHeavy` read by both
 # -PcrItHeavy=false (exclude) and =only (include), P5 out without -PcrBurst=true, a typo fails, and no other test filter
-# or cr property in the file. A second list or an extra pattern in one branch would drop classes from CI unseen.
-crd_heavy_pinned() { # build.gradle.kts
-  python3 - "$1" <<'PY'
+# or cr property. A second list or an extra pattern in one branch would drop classes from CI unseen. The block is
+# looked for in the task's own body, taken by matching braces in the source without its comments (a block inside
+# `/* … */` is none) and at the top level of that body (inside `if (…) { … }` or `run { … }` it might not run), and
+# the body has no `return` at its top level. No other test filter (case does not matter: `setExcludePatterns`,
+# `excludeTest`, `filter { … }`, `useJUnit { excludeCategories … }`, `isFailOnNoMatchingTests`) anywhere in
+# shared/build.gradle.kts or the root build.gradle.kts; and in the task's body, in any block that configures all Test
+# tasks or integrationTest by name (`withType<Test>`, `named("integrationTest")`, `tasks.matching`, …) and anywhere
+# in the root build.gradle.kts, no class-file filter (`exclude(…)`, `exclude { … }`, `include…`), `onlyIf`, `enabled =`
+# or other `testClassesDirs` either. Known limits: a filter set through a script plugin, an init script or a helper
+# function defined elsewhere in the file is not seen.
+cat > "$TMP/kts.py" <<'PY'
+import re
+
+def kts_strip(text):
+    """(code, mask) of a Kotlin script: code = the text with its comments blanked (newlines kept); mask = code with the
+    contents of string and char literals (templates included) blanked too, so its braces are the code's own."""
+    code, mask, n, i = list(text), list(text), len(text), 0
+    stack, tdepth = ["c"], []  # c code, s "string", r """raw""", t ${template} (its brace depth in tdepth)
+    def blank(a, b, keep):
+        for k in range(a, min(b, n)):
+            if text[k] != "\n":
+                mask[k] = " "
+                if not keep: code[k] = " "
+    while i < n:
+        st, ch = stack[-1], text[i]
+        if st in "ct":
+            if text.startswith("//", i):
+                j = text.find("\n", i); j = n if j < 0 else j
+                blank(i, j, False); i = j; continue
+            if text.startswith("/*", i):  # Kotlin block comments nest
+                d, j = 1, i + 2
+                while j < n and d:
+                    if text.startswith("/*", j): d, j = d + 1, j + 2
+                    elif text.startswith("*/", j): d, j = d - 1, j + 2
+                    else: j += 1
+                blank(i, j, False); i = j; continue
+            if "t" in stack: blank(i, i + 1, True)
+            if text.startswith('"""', i): stack.append("r"); i += 3; continue
+            if ch == '"': stack.append("s"); i += 1; continue
+            if ch == "'":
+                m = re.match(r"'(?:\\.|[^\\'\n])*'", text[i:])
+                if m: blank(i + 1, i + len(m.group()) - 1, True); i += len(m.group()); continue
+            if st == "t" and ch == "{": tdepth[-1] += 1
+            if st == "t" and ch == "}":
+                if tdepth[-1] == 0: stack.pop(); tdepth.pop()
+                else: tdepth[-1] -= 1
+            i += 1; continue
+        if st == "s" and ch == "\\": blank(i, i + 2, True); i += 2; continue
+        if st == "s" and ch == '"': stack.pop(); i += 1; continue
+        if st == "r" and text.startswith('"""', i):
+            j = i
+            while j < n and text[j] == '"': j += 1
+            blank(i, j - 3, True); stack.pop(); i = j; continue
+        if text.startswith("${", i): blank(i, i + 2, True); stack.append("t"); tdepth.append(0); i += 2; continue
+        blank(i, i + 1, True); i += 1
+    return "".join(code), "".join(mask)
+
+def kts_lines(text):
+    """[(code line, brace depth at its start)] of a Kotlin script."""
+    code, mask = kts_strip(text)
+    out, d = [], 0
+    for c, m in zip(code.split("\n"), mask.split("\n")):
+        out.append((c, d)); d += m.count("{") - m.count("}")
+    return out
+
+def kts_block(lines, i):
+    """Index range of the lines of the block line i opens (only line i when it opens none)."""
+    d = lines[i][1]
+    for j in range(i, len(lines)):
+        if (lines[j + 1][1] if j + 1 < len(lines) else 0) <= d: return range(i, j + 1)
+    return range(i, len(lines))
+PY
+crd_heavy_pinned() { # shared/build.gradle.kts root/build.gradle.kts
+  python3 - "$TMP/kts.py" "$1" "$2" <<'PY'
 import re, sys
-text = open(sys.argv[1]).read()
-lines = [l.strip() for l in text.splitlines()]
+exec(open(sys.argv[1]).read())
+lines, root = kts_lines(open(sys.argv[2]).read()), kts_lines(open(sys.argv[3]).read())
+HEAD = "val integrationTest by tasks.registering(Test::class) {"
 BLOCK = ['val crdHeavy = listOf("*CrdEvIntegrationTest", "*TxCrdIntegrationTest", "*TxHandoverIntegrationTest")',
          'if (providers.gradleProperty("crBurst").orNull != "true") filter.excludeTestsMatching("*TxBurstMeasureTest")',
          'when (val heavy = providers.gradleProperty("crItHeavy").orNull) {',
@@ -885,31 +996,61 @@ BLOCK = ['val crdHeavy = listOf("*CrdEvIntegrationTest", "*TxCrdIntegrationTest"
          '"only" -> crdHeavy.forEach { filter.includeTestsMatching(it) }',
          'else -> throw GradleException("-PcrItHeavy=$heavy: want true (default), false or only")',
          '}']
+DEPTH = [1, 1, 1, 2, 2, 2, 2, 2]  # relative to the task's own line
+# any test filter, any case (a getter, setter or Groovy-style call alike)
+FILTER = re.compile(r"testsmatching|includepatterns|excludepatterns|(?:include|exclude)test\b|failonnomatchingtests"
+                    r"|(?<![.\w])filter\b|categories|scanfortestclasses|crdheavy|critheavy|crburst", re.I)
+# class-file filters and switches of a Test task (only where a Test task is configured: fileTree { include(…) } is fine)
+TASKWIDE = re.compile(r"(?<![.\w])(?:set)?(?:ex|in)cludes?\s*(?:[({=]|\+=)|onlyif|(?<![.\w])(?:is)?enabled\s*=|testclassesdirs", re.I)
+TESTTASK = re.compile(r"withType\s*(?:<\s*Test\s*>|\(\s*Test::class)|(?:named|getByName|withName|getAt)\s*(?:<[^>]*>)?\s*"
+                      r"\(\s*\"integrationTest\"|\bintegrationTest\s*(?:\.\s*configure|\{)|\btasks\s*\.\s*(?:matching|all|configureEach|whenTaskAdded)\b")
 errs = []
-at = [i for i in range(len(lines)) if lines[i:i + len(BLOCK)] == BLOCK]
-if len(at) != 1: errs.append("the crdHeavy filter block is not there once word for word (%d)" % len(at))
+heads = [i for i, (c, d) in enumerate(lines) if c.strip() == HEAD and d == 0]
+if len(heads) != 1:
+    errs.append("the integrationTest task is not registered once at the top level of the file (%d)" % len(heads))
+    body, block = range(0), range(0)
 else:
-    rest = [l for i, l in enumerate(lines) if not at[0] <= i < at[0] + len(BLOCK) and not l.startswith("//")]
-    bad = [l for l in rest if re.search(r"TestsMatching|includePatterns|excludePatterns|isFailOnNoMatchingTests|(?<![.\w])filter\s*\{|crdHeavy|crItHeavy|crBurst", l)]
-    if bad: errs.append("another test filter or cr property: %r" % bad)
+    body = kts_block(lines, heads[0])
+    code = [(k, c.strip(), d - lines[heads[0]][1]) for k, (c, d) in enumerate(lines) if k in body and c.strip()]
+    at = [x for x in range(len(code)) if [c for _, c, _ in code[x:x + len(BLOCK)]] == BLOCK]
+    if len(at) != 1:
+        errs.append("the crdHeavy filter block is not in the integrationTest task once word for word (%d)" % len(at))
+        block = range(0)
+    else:
+        blk = code[at[0]:at[0] + len(BLOCK)]
+        if [d for _, _, d in blk] != DEPTH: errs.append("the crdHeavy filter block is not at the top level of the task")
+        block = range(blk[0][0], blk[-1][0] + 1)
+    errs += ["a return at the top level of the integrationTest task: %r" % c for _, c, d in code
+             if d == 1 and re.search(r"\breturn\b", c)]
+wide = set(body)
+for k, (c, _) in enumerate(lines):
+    if TESTTASK.search(c): wide |= set(kts_block(lines, k))
+bad = [c.strip() for k, (c, _) in enumerate(lines) if k not in block and FILTER.search(c)]
+bad += [c.strip() for k, (c, _) in enumerate(lines) if k in wide and k not in block and TASKWIDE.search(c)
+        and c.strip() not in ("testClassesDirs = compilation.output.classesDirs",)]
+if bad: errs.append("another test filter or cr property: %r" % bad)
+bad = [c.strip() for c, _ in root if FILTER.search(c) or TASKWIDE.search(c)]
+if bad: errs.append("a test filter in the root build.gradle.kts: %r" % bad)
 print("OK" if not errs else "; ".join(errs))
 PY
 }
-r=$(crd_heavy_pinned "$SHARED_BUILD"); bad=0; [ "$r" = OK ] || bad=1; out="$r"; check crd_heavy_filter_pinned "$bad" "$r"
+r=$(crd_heavy_pinned "$SHARED_BUILD" "$ROOT_BUILD"); bad=0; [ "$r" = OK ] || bad=1; out="$r"; check crd_heavy_filter_pinned "$bad" "$r"
 
 # Every pattern of crdHeavy names exactly one class file `<Name>.kt` under desktopIntegrationTest, and no other file
 # there has a name the pattern matches (`*Name` is a suffix: `FooTxCrdIntegrationTest` would move to the heavy job,
 # `TxHandoverIntegrationTests` would stay in the job `test` and push it past the gate). Until round 2 brings the first
-# of them no file matches and the check is pending; from the first one on it holds in full.
+# of them no file matches and the check is pending; from the first one on it holds in full. The list is read from the
+# source without its comments (a list in a comment is no list).
 crd_heavy_classes() { # build.gradle.kts integration-source-dir -> OK | PENDING | errors
-  python3 - "$1" "$2" <<'PY'
+  python3 - "$TMP/kts.py" "$1" "$2" <<'PY'
 import fnmatch, os, re, sys
-m = re.search(r"val crdHeavy = listOf\(([^)]*)\)", open(sys.argv[1]).read())
+exec(open(sys.argv[1]).read())
+m = re.search(r"val crdHeavy = listOf\(([^)]*)\)", kts_strip(open(sys.argv[2]).read())[0])
 pats = re.findall(r'"([^"]*)"', m.group(1)) if m else []
 errs = [] if pats else ["no crdHeavy list"]
 for p in pats:
     if not re.fullmatch(r"\*[A-Z][A-Za-z0-9]*", p): errs.append("pattern %r is not *ClassName" % p)
-stems = sorted(os.path.splitext(f)[0] for _, _, fs in os.walk(sys.argv[2]) for f in fs if f.endswith(".kt"))
+stems = sorted(os.path.splitext(f)[0] for _, _, fs in os.walk(sys.argv[3]) for f in fs if f.endswith(".kt"))
 hit = {p: [s for s in stems if fnmatch.fnmatchcase(s, p)] for p in pats}
 if not errs and not any(hit.values()): print("PENDING"); sys.exit()
 for p, h in hit.items():
@@ -925,20 +1066,69 @@ fx() { rm -rf "${TMP:?}/fx"; mkdir -p "$TMP/fx/a/b"; local f; for f in "$@"; do 
 H="CrdEvIntegrationTest.kt a/TxCrdIntegrationTest.kt a/b/TxHandoverIntegrationTest.kt"
 for c in "PENDING|" "PENDING|CrdIntegrationTest.kt a/CrdFixture.kt" "OK|$H" "OK|$H CrdIntegrationTest.kt" \
     "FAIL|CrdEvIntegrationTest.kt" "FAIL|CrdEvIntegrationTest.kt TxCrdIntegrationTest.kt TxHandoverIntegrationTests.kt" \
-    "FAIL|$H FooTxCrdIntegrationTest.kt" "FAIL|$H a/CrdEvIntegrationTest.kt" "FAIL|TxHandoverIntegrationTestX.kt FooCrdEvIntegrationTest.kt"; do
+    "FAIL|$H FooTxCrdIntegrationTest.kt" "FAIL|$H a/CrdEvIntegrationTest.kt" "FAIL|TxHandoverIntegrationTestX.kt FooCrdEvIntegrationTest.kt" \
+    "FAIL|CrdEvIntegrationTest.kt TxCrdIntegrationTest.kt FooTxHandoverIntegrationTest.kt"; do
   want=${c%%|*}; fx ${c#*|}
   r=$(crd_heavy_classes "$SHARED_BUILD" "$TMP/fx"); bad=0
   case "$want" in FAIL) case "$r" in OK|PENDING) bad=1 ;; esac ;; *) [ "$r" = "$want" ] || bad=1 ;; esac
   out="$r"; check "crd_heavy_classes_fixture[${c#*|}]" "$bad" "want $want, got $r"
 done
+# kmut SRC OUT [OLD NEW]... : SRC with each OLD (found exactly once) replaced by NEW; an empty OLD appends NEW
+kmut() {
+  python3 - "$@" <<'PY'
+import sys
+src, out, *pairs = sys.argv[1:]
+s = open(src).read()
+for old, new in zip(pairs[::2], pairs[1::2]):
+    if not old: s += new
+    elif s.count(old) == 1: s = s.replace(old, new)
+open(out, "w").write(s)
+PY
+}
+# a list in a comment is no list: the real one still holds
+kmut "$SHARED_BUILD" "$TMP/fx-build.gradle.kts" '    val crdHeavy = listOf(' $'    // val crdHeavy = listOf("*Nope")\n    val crdHeavy = listOf('
+fx $H; r=$(crd_heavy_classes "$TMP/fx-build.gradle.kts" "$TMP/fx"); bad=0
+if [ "$r" != OK ] || cmp -s "$SHARED_BUILD" "$TMP/fx-build.gradle.kts"; then bad=1; fi
+out="$r"; check "crd_heavy_classes_mutant[a list in a comment]" "$bad" "want OK, got $r"
 for m in 's/"\*TxHandoverIntegrationTest")/"*TxHandoverIntegrationTests")/' 's/excludeTestsMatching(it) }/excludeTestsMatching(it); filter.excludeTestsMatching("*CrdIntegrationTest") }/' \
     's/"only" -> crdHeavy\.forEach/"only" -> crdHeavy.drop(1).forEach/' 's/orNull != "true") filter/orNull == "true") filter/' \
     's/^\(\s*\)else -> throw .*/\1else -> {}/' 's/^\(\s*val integrationTest by.*\)/\1\n    filter.isFailOnNoMatchingTests = false/'; do
   sed "$m" "$SHARED_BUILD" > "$TMP/fx-build.gradle.kts"
-  r=$(crd_heavy_pinned "$TMP/fx-build.gradle.kts"); bad=0
+  r=$(crd_heavy_pinned "$TMP/fx-build.gradle.kts" "$ROOT_BUILD"); bad=0
   if [ "$r" = OK ] || cmp -s "$SHARED_BUILD" "$TMP/fx-build.gradle.kts"; then bad=1; fi
   out="$r"; check "crd_heavy_filter_pinned_mutant[$m]" "$bad" "mutant accepted or not applied: $r"
 done
+# R-N1/G1/G2 (C0i-5 review): the same with edits a word-for-word pin of the block did not see. NAME|file|OLD|NEW…
+T='    useJUnit()'; B='    val crdHeavy = listOf('; E=$'false or only")\n    }\n'
+kcase() { # name shared|root old new [old new]...
+  local name="$1" which="$2"; shift 2
+  local src="$SHARED_BUILD"; [ "$which" = root ] && src="$ROOT_BUILD"
+  kmut "$src" "$TMP/fx-$which.gradle.kts" "$@"
+  if [ "$which" = root ]; then r=$(crd_heavy_pinned "$SHARED_BUILD" "$TMP/fx-root.gradle.kts")
+  else r=$(crd_heavy_pinned "$TMP/fx-shared.gradle.kts" "$ROOT_BUILD"); fi
+  bad=0; if [ "$r" = OK ] || cmp -s "$src" "$TMP/fx-$which.gradle.kts"; then bad=1; fi
+  out="$r"; check "crd_heavy_filter_pinned_mutant[$name]" "$bad" "mutant accepted or not applied: $r"
+}
+kcase setExcludePatterns shared "$T" "$T"$'\n    filter.setExcludePatterns("*CrdIntegrationTest")'
+kcase excludeTest shared "$T" "$T"$'\n    filter.excludeTest("com.clauderemote.integration.CrdIntegrationTest", null)'
+kcase "apply setIncludePatterns" shared "$T" "$T"$'\n    filter.apply { setIncludePatterns("*Light*") }'
+kcase "excludeTest through a local" shared "$T" "$T"$'\n    val f = this.filter\n    f.excludeTest("com.clauderemote.integration.CrdIntegrationTest", null)'
+kcase "another filter property" shared "$T" "$T"$'\n    filter.isFailOnNoDiscoveredTests = false'
+kcase "filter block" shared "$T" "$T"$'\n    filter { includeTestsMatching("*Light*") }'
+kcase "exclude(pattern)" shared "$T" "$T"$'\n    exclude("**/TxCrdIntegrationTest*")'
+kcase "exclude {}" shared "$T" "$T"$'\n    exclude { it.name.startsWith("TxCrd") }'
+kcase excludeCategories shared "$T" '    useJUnit { excludeCategories("com.clauderemote.Heavy") }'
+kcase onlyIf shared "$T" "$T"$'\n    onlyIf { System.getenv("CI") == null }'
+kcase "enabled =" shared "$T" "$T"$'\n    enabled = providers.environmentVariable("GITHUB_ACTIONS").orNull == null'
+kcase "return before the block" shared "$B" $'    if (System.getenv("CI") != null) return@registering\n'"$B"
+kcase "block in /* */" shared "$B" $'    /*\n'"$B" "$E" "$E"$'    */\n'
+kcase "block in if {}" shared "$B" $'    if (System.getenv("GITHUB_ACTIONS") == null) {\n'"$B" "$E" "$E"$'    }\n'
+kcase "block in run {}" shared "$B" $'    run {\n'"$B" "$E" "$E"$'    }\n'
+kcase "withType<Test> filter" shared "" $'\ntasks.withType<Test>().configureEach { exclude("**/TxCrd*") }\n'
+kcase "named integrationTest onlyIf" shared "" $'\ntasks.named("integrationTest") { onlyIf { false } }\n'
+kcase "root excludeTestsMatching" root '        environment.remove("TMUX_PANE")' $'        environment.remove("TMUX_PANE")\n        filter.excludeTestsMatching("*TxCrdIntegrationTest")'
+kcase "root setIncludePatterns" root '        environment.remove("TMUX_PANE")' $'        environment.remove("TMUX_PANE")\n        filter.setIncludePatterns("*Light*")'
+kcase "root exclude(pattern)" root '        environment.remove("TMUX_PANE")' $'        environment.remove("TMUX_PANE")\n        exclude("**/TxCrdIntegrationTest*")'
 
 if [ "${LIVE:-0}" = 1 ]; then
   LSHA=18faa58d38ab6afc09d86cc7d6af911ac3fd962f

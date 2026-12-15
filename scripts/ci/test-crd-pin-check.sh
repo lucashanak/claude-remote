@@ -65,15 +65,21 @@ PY
 dex() { dexb "L$CLS;" "Landroid/Foo;" "$1" "$2" "$3"; }   # the dex that defines the pin class, with the three values
 # cls STRING... : a class file whose pool of constants holds the STRINGs as CONSTANT_Utf8 entries, each followed by a
 # Class, an Integer and a Long (which takes two slots); escaped for mk. BADMAGIC=1: without the class magic.
+# RTGc-2: the pool opens with what a real kotlinc class has before them (CrdReleaseGenerated.class: a Utf8 of 4 000 B, the
+# installer's text, and String, Fieldref, Methodref and NameAndType constants) and a MethodHandle: a parser that takes one
+# of their sizes wrong, or the length of a Utf8 from one byte, no longer reads the values.
 cls() {
   python3 -I - "$@" <<'PY'
 import os, struct, sys
 strs = sys.argv[1:]
-pool = b""
+text = ("#!/bin/sh\n" + "x" * 300).encode()   # 310 B: the low byte of its length is 0x36
+# 1 Utf8, 2 String -> 1, 3 Class -> 1, 4 NameAndType (1, 1), 5 Fieldref (3, 4), 6 Methodref (3, 4), 7 MethodHandle -> 6
+pool = (b"\x01" + struct.pack(">H", len(text)) + text + b"\x08\x00\x01" + b"\x07\x00\x01" + b"\x0c\x00\x01\x00\x01"
+        + b"\x09\x00\x03\x00\x04" + b"\x0a\x00\x03\x00\x04" + b"\x0f\x06\x00\x06")
 for x in strs:
     b = x.encode()
     pool += b"\x01" + struct.pack(">H", len(b)) + b + b"\x07\x00\x01" + b"\x03" + bytes(4) + b"\x05" + bytes(8)
-out = (b"\xca\xfe\xba\xbf" if os.environ.get("BADMAGIC") else b"\xca\xfe\xba\xbe") + b"\x00\x00\x00\x3d" + struct.pack(">H", 1 + 5 * len(strs)) + pool + bytes(8)
+out = (b"\xca\xfe\xba\xbf" if os.environ.get("BADMAGIC") else b"\xca\xfe\xba\xbe") + b"\x00\x00\x00\x3d" + struct.pack(">H", 8 + 5 * len(strs)) + pool + bytes(8)
 sys.stdout.write("".join("\\x%02x" % c for c in out))
 PY
 }
