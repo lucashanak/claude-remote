@@ -301,6 +301,7 @@ func TestTxReSubKeepsTheWindow(t *testing.T) {
 	if err := tx.Ack(c, crp.Obj{"w": last}); err != nil {
 		t.Fatal(err)
 	}
+	tx.flushWG.Wait() // the ACK's pieces go on the flusher's goroutine (crd 0.2.1, KCH-14)
 	if more := c.take(); len(more) == 0 {
 		t.Fatal("nothing flowed after the ACK of the window")
 	}

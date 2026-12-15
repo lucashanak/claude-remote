@@ -93,10 +93,10 @@ func (e *evProvider) Info() (crp.Obj, bool) {
 	return e.seq.info(), true
 }
 func (e *evProvider) Sub(c daemon.Conn, h crp.Obj) (string, error) {
-	r, _ := e.seq.subscribe(c, posOf(c, "ev", h)) // an ev SNAP always renders
+	r, _ := e.seq.subscribe(c, e.seq.pos(c, "ev", h)) // an ev SNAP always renders
 	return r, nil
 }
-func (e *evProvider) Unsub(c daemon.Conn, _ crp.Obj)     { e.seq.unsubscribe(c) }
+func (e *evProvider) Unsub(c daemon.Conn, _ crp.Obj)     { e.seq.unsubscribeClient(c) }
 func (e *evProvider) Ack(c daemon.Conn, a crp.Obj) error { return e.seq.ack(c, a) }
 func (e *evProvider) Gone(c daemon.Conn)                 { e.seq.unsubscribe(c) }
 func (e *evProvider) SetOff(off bool) {

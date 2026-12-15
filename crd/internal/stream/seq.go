@@ -16,6 +16,8 @@ type seqStream struct {
 	mu   sync.Mutex
 	ring *Ring
 	subs map[string]*seqSub
+	// dropped: connections whose client sent UNSUB; their HELLO.resume no longer counts (pos). Cleared by Gone.
+	dropped map[string]struct{}
 	// itemFrame renders one item; snapFrames renders SNAP (and its backlog EVs) for reason, under mu, or nil when the
 	// stream cannot render one (sess: a table over the header limit, review N-9). refused tells a subscriber that
 	// lost its subscription that way mid-connection (sess: ERR re:"SUB"); nil for a stream that always renders.
@@ -39,7 +41,7 @@ type sentItem struct {
 }
 
 func newSeqStream(name string, ring *Ring) *seqStream {
-	return &seqStream{name: name, ring: ring, subs: map[string]*seqSub{}}
+	return &seqStream{name: name, ring: ring, subs: map[string]*seqSub{}, dropped: map[string]struct{}{}}
 }
 
 func (s *seqSub) full() bool {
@@ -64,6 +66,39 @@ func posOf(c daemon.Conn, st string, h crp.Obj) *Pos {
 		return &Pos{ep, seq}
 	}
 	return nil
+}
+
+// pos is posOf for a stream that forgets HELLO.resume once its client unsubscribed (crd 0.2.1, KBK-1): the daemon
+// answered a SUB without a position from the connection's HELLO.resume, after an UNSUB too, so the "new" subscription
+// replayed from the old position (up to a whole ring) instead of starting with a SNAP.
+func (st *seqStream) pos(c daemon.Conn, name string, h crp.Obj) *Pos {
+	st.mu.Lock()
+	_, dropped := st.dropped[c.ID()]
+	st.mu.Unlock()
+	if dropped {
+		ep, ok1 := crp.Str(h, "ep")
+		seq, ok2 := crp.Int(h, "seq")
+		if ok1 && ok2 {
+			return &Pos{ep, seq}
+		}
+		return nil
+	}
+	return posOf(c, name, h)
+}
+
+// unsubscribeClient is the client's own UNSUB: unsubscribe, and HELLO.resume no longer counts for this connection.
+// An UNSUB dispatched after the connection ended (Gone runs from closeConn on another goroutine) leaves no mark: Gone
+// has cleaned up and nothing would clear it again (crd 0.2.1, RAG-5/RKG-8; like subscribe, K-F4).
+func (st *seqStream) unsubscribeClient(c daemon.Conn) {
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	delete(st.subs, c.ID())
+	select {
+	case <-c.Done():
+		return
+	default:
+	}
+	st.dropped[c.ID()] = struct{}{}
 }
 
 // subscribe registers c and returns WELCOME.resumed's value. A SUB of a stream c already follows changes nothing (no
@@ -211,6 +246,7 @@ func (st *seqStream) drain(sub *seqSub) {
 func (st *seqStream) unsubscribe(c daemon.Conn) {
 	st.mu.Lock()
 	delete(st.subs, c.ID())
+	delete(st.dropped, c.ID()) // the connection ended (Gone): nothing to keep
 	st.mu.Unlock()
 }
 

@@ -240,6 +240,7 @@ func TestTxSparseResumeHoldsARangeNotThePieces(t *testing.T) {
 		if err := tx.Ack(c, crp.Obj{"w": next}); err != nil {
 			t.Fatal(err)
 		}
+		tx.flushWG.Wait() // the ACK's pieces go on the flusher's goroutine (crd 0.2.1, KCH-14)
 	}
 	for _, fr := range c.take() { // what the last ACK let through
 		next, _ = crp.Int(fr.Header, "o")
