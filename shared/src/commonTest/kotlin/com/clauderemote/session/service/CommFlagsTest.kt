@@ -493,4 +493,21 @@ class CommFlagsTest {
         assertFalse(CommFlags.effectiveFor("c").crd)
         assertTrue(CommFlags.effectiveFor("a,b").crd)
     }
+
+    // ---- Kolo 3 (dodatek B2bc-5 §2.1) ----
+
+    /**
+     * (c) RT2b-5 (probe PF1): after the server's opt-in, `effectiveFor` (CLAUDE.md: every per-server decision) agrees with the live
+     * flow — for each lever alone and both. Green on BASE3; mutant F1 "`effectiveFor` without `serverOn`" red.
+     */
+    @Test fun effectiveForAgreesWithTheFlowAfterAnOptIn() {
+        CommFlags.set(allOn)
+        for (on in listOf(setOf(CommFlags.CRD_EV), setOf(CommFlags.CRD_TX), setOf(CommFlags.CRD_EV, CommFlags.CRD_TX))) {
+            CommFlags.applyServerOn("s1", on)
+            val flow = CommFlags.effectiveFlow("s1").value
+            assertEquals(CommFlags.CRD_EV in on, flow.crdEv, "$on")
+            assertEquals(CommFlags.CRD_TX in on, flow.crdTx, "$on")
+            assertEquals(flow, CommFlags.effectiveFor("s1"), "$on")
+        }
+    }
 }

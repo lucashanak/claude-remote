@@ -275,4 +275,65 @@ class CrpLinkAtomicityTest {
             r.scope.cancel()
         }
     }
+
+    // ---- Kolo 3 (dodatek B2bc-5 §2.1): the probes of review testy B2b/B2c, kept ----
+
+    /**
+     * (c) RT2b-1 = RT2c-8 (probe PL2 / `probeRt2cAnEndWhileASubWaitsForTheWriteLockAnswersFalse`): the link ends while a SUB of a held
+     * wid waits for the write lock (the flusher holds it) — false, never `tx-resub` (RAKc-5). Green on BASE3; mutant M02/L2 "no
+     * `isEnded` under the lock" red.
+     */
+    @Test fun aLinkThatEndsWhileTheSubWaitsForTheWriteLockAnswersFalse() = runTest {
+        val (h, c) = linkUp()
+        assertTrue(h.link.sub("tx", txSub())); runCurrent()
+        val link = h.link
+        c.writeDelayMs = 100
+        link.ack(null, mapOf("w1" to 10L)); runCurrent() // the flusher holds the write lock
+        var out = "none"
+        val j = launch { out = runCatching { link.sub("tx", txSub(uu = uuid2)) }.fold({ "$it" }, { "threw $it" }) }
+        runCurrent()
+        c.eof(); runCurrent()
+        advanceTimeBy(500); runCurrent()
+        c.writeDelayMs = 0
+        j.join()
+        assertEquals("false", out)
+    }
+
+    /**
+     * (c) RT2b-2 (probe PL5): the `refused/tx-resub` counter and line come after the write lock, like the refused-ACK line (K2-3) — a
+     * log callback that UNSUBs from another thread gets its frame out within 2 s. Green on BASE3; mutant L5 "line under the lock" red.
+     */
+    @Test fun theResubLineIsWrittenOutsideTheWriteLock() = runBlocking {
+        val fromLog = java.util.concurrent.CopyOnWriteArrayList<String>()
+        val r = realLink { sl, _, kind, _ ->
+            if (kind == "sub" && sl != null) {
+                val t = Thread { fromLog += runBlocking { withTimeoutOrNull(2_000) { sl.unsub("tx", txUnsub("w9")) } }.toString() }
+                t.start(); t.join()
+            }
+        }
+        try {
+            assertTrue(r.sl.sub("tx", txSub()))
+            assertFailsWith<CrpStreamInvalid> { r.sl.sub("tx", txSub(uu = uuid2)) }
+            withTimeout(10_000) { while (fromLog.isEmpty()) kotlinx.coroutines.delay(10) }
+            assertEquals(listOf("true"), fromLog.toList(), "the UNSUB from the log callback went out (null = it waited for the lock)")
+            assertEquals(1, r.sl.refusedResubs.get())
+        } finally {
+            r.sl.end(); r.scope.cancel()
+        }
+    }
+
+    /**
+     * (a1) RK2c-6: an ended link answers false to an ACK before its rules, as `sub`/`unsub` do (RAKc-5) — an empty `ep`, a bad wid and
+     * a negative `o` on an ended link are no `CrpStreamInvalid`. On BASE3: `ack-ev`.
+     */
+    @Test fun anEndedLinkAnswersFalseToAnAckBeforeItsRules() = runTest {
+        val (h, c) = linkUp()
+        val link = h.link
+        c.eof(); runCurrent()
+        assertIs<CrpState.Down>(h.conn.state.value)
+        val bad = com.clauderemote.session.service.crp.conn.CrpEvPos("", 0)
+        assertEquals("false", runCatching { link.ack(bad, null) }.fold({ "$it" }, { "threw $it" }))
+        assertEquals("false", runCatching { link.ack(null, mapOf("bad wid!" to -1L)) }.fold({ "$it" }, { "threw $it" }))
+        assertEquals("false", runCatching { link.ack(null, null) }.fold({ "$it" }, { "threw $it" }))
+    }
 }

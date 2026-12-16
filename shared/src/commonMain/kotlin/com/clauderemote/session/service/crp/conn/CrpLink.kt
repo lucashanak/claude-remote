@@ -312,7 +312,9 @@ internal class CrpStreamLinkImpl(
         return sent
     }
 
+    /** RK2c-6: an ended link answers false first, before any rule (as [sub]/[unsub], RAKc-5). */
     override fun ack(ev: CrpEvPos?, tx: Map<String, Long>?): Boolean {
+        if (link.isEnded) return false
         if (ev != null) {
             if (CrpSt.EV !in feats) invalid("ack-ev-not-negotiated")
             if (ev.ep.isEmpty() || ev.ep.length > MAX_EP || ev.seq < 0 || ev.seq > MAX_INT) invalid("ack-ev")
@@ -324,7 +326,6 @@ internal class CrpStreamLinkImpl(
                 if (o < 0 || o > MAX_INT) invalid("ack-tx-o")
             }
         }
-        if (link.isEnded) return false
         if (ev == null && tx.isNullOrEmpty()) return true
         synchronized(lock) {
             if (ev != null) ackEv = ev

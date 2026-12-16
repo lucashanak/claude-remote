@@ -121,7 +121,10 @@ internal class CrpConnection(
     private val streamsOff: () -> Boolean = { false },
     /** R2: the layer was released — terminal, no Up is announced and the end of an attempt is [CrpStreamEnd.RELEASED]. */
     private val released: () -> Boolean = { false },
-    /** R1: an attempt that reached Up ended with [CrpStreamEnd.RETRY] at [nowMs]; true = it was the 6th flap within 10 min. */
+    /**
+     * R1: an attempt that reached Up ended with [CrpStreamEnd.RETRY] at [nowMs]; true = it was the 6th counted flap within 10 min.
+     * The layer counts a flap only while crd and at least one stream lever are on at that moment (RA2b-1).
+     */
     private val recordFlap: (nowMs: Long) -> Boolean = { false },
 ) {
     companion object {

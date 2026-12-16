@@ -441,11 +441,18 @@ internal class DefaultServerBootstrap(
                 busy = false,
             )
         }
+        // RK2b-9 / RA2b-3: the names come from the server's file — only known group and lever names go into the log, the
+        // rest as a count (a name with a line break would forge a line of the mirrored log)
+        fun names(all: Set<String>, known: Set<String>): String {
+            val k = all.filter { it in known }.sorted()
+            val unknown = all.size - k.size
+            return (if (unknown == 0) k else k + "unknown:$unknown").joinToString(",")
+        }
         val flagsLog = when (val f = report.flags) {
             ClientFlags.Absent -> "none"
             ClientFlags.Unparseable -> "unparseable"
-            is ClientFlags.Off -> (if (f.groups.isEmpty()) "none" else f.groups.sorted().joinToString(",")) +
-                (if (f.on.isEmpty()) "" else " on=" + f.on.sorted().joinToString(","))
+            is ClientFlags.Off -> (if (f.groups.isEmpty()) "none" else names(f.groups, CommFlags.ALL_GROUPS)) +
+                (if (f.on.isEmpty()) "" else " on=" + names(f.on, setOf(CommFlags.CRD_EV, CommFlags.CRD_TX)))
         }
         FileLogger.log(
             TAG,

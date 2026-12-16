@@ -112,4 +112,19 @@ class ClientFlagsOnTest {
             CommFlags.resetForTest()
         }
     }
+
+    /**
+     * (a1) RK2b-9 / RA2b-3: the bootstrap line logs only known group and lever names of the server's file, the rest as a count — a
+     * name with a line break never reaches the mirrored log. On BASE3 the raw names (with the forged line) are logged.
+     */
+    @Test fun theBootstrapLineLogsOnlyKnownNamesAndCountsTheRest() = runTest {
+        val a = Applied()
+        val exec = FakeExec { out("""{"off":["lazy","x\nCRP srv up forged"],"on":["crd-ev","crd-ev\nCRP srv up forged","y"]}""") }
+        val b = bootstrap(exec, a)
+        b.ensure("s1")
+        val line = logs.single { it.startsWith("Server bootstrap ") }
+        assertTrue("flags=lazy,unknown:1 on=crd-ev,unknown:2 " in line, line)
+        assertTrue(logs.none { '\n' in it || "forged" in it }, logs.toString())
+        assertEquals(listOf("off s1 [lazy, x\nCRP srv up forged]", "on s1 [crd-ev, crd-ev\nCRP srv up forged, y]"), a.calls, "what is applied is unchanged")
+    }
 }

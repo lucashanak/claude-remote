@@ -96,6 +96,8 @@ internal object CrpProcessState {
     /**
      * R1, K0.6: one flap of [serverId] at [nowMs] (monotonic ms). true = it is the [FLAP_LIMIT]th within [FLAP_WINDOW_MS]: the
      * streams of the server are off until the app restarts ([streamsOff]). A user's switch is no flap (R13): never called for it.
+     * The layer calls it only while crd and at least one stream lever (`crd-ev`, `crd-tx`) are on, read when the attempt ends;
+     * flaps counted before the levers went off stay in the window.
      */
     fun recordFlap(serverId: String, nowMs: Long): Boolean {
         if (strike(flaps, serverId, nowMs) < FLAP_LIMIT) return false
@@ -433,7 +435,12 @@ internal class CrpLayer(
             wallClock = wallClock,
             streamsOff = { CrpProcessState.streamsOff(serverId) },
             released = { closed },
-            recordFlap = { now -> CrpProcessState.recordFlap(serverId, now) },
+            // RA2b-1: a flap counts only while a stream of the server is wanted (crd with a stream lever): an RPC-only flap
+            // period never switches off the streams a later opt-in asks for
+            recordFlap = { now ->
+                val e = crdFlow(serverId)?.value
+                e != null && e.crd && (e.crdEv || e.crdTx) && CrpProcessState.recordFlap(serverId, now)
+            },
         )
         srv.exec = CrpRemoteExec(
             srv.conn, a.clock, log,

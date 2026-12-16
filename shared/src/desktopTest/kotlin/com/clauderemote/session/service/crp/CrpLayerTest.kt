@@ -889,4 +889,75 @@ class CrpLayerTest {
             CommFlags.resetForTest()
         }
     }
+
+    // ---- Kolo 3 (dodatek B2bc-5 §2.1) ----
+
+    /**
+     * (a1) RA2b-1 (probe P1 of review adv B2b, here through the layer's production `recordFlap`): six RETRY flaps while crd is on
+     * but no stream lever is (the default without the server's opt-in) count no flap — every Down is RETRY and the streams stay on,
+     * so the server's later opt-in still gets them: the next attempt announces Up. On BASE3 the 6th Down is STREAMS_OFF (mutant
+     * "recordFlap without the lever check").
+     */
+    @Test fun flapsWhileNoStreamLeverIsOnNeverPutTheStreamsOff() = runTest {
+        val src = newSrc()
+        val l = streamLayer(src)
+        l.flag.value = effective(true, crdEv = false, crdTx = false)
+        assertTrue(l.layer.ensure(server))
+        val backoff = listOf(5_000L, 10_000L, 20_000L, 40_000L, 60_000L)
+        for (i in 0 until 6) {
+            val c = welcomeStreams(l)
+            c.eof(); runCurrent()
+            if (i < 5) { advanceTimeBy(backoff[i] + 1); runCurrent() }
+        }
+        val retry = com.clauderemote.session.service.crp.conn.CrpStreamEnd.RETRY
+        assertEquals(List(6) { retry }, src.ev.downs.map { it.end })
+        assertFalse(CrpProcessState.streamsOff(server))
+        assertTrue(synchronized(logs) { logs.none { "streams off" in it } }, synchronized(logs) { logs.toString() })
+        l.flag.value = effective(true) // the server's opt-in (crd stays on: the same connection goes on)
+        advanceTimeBy(300_001); runCurrent() // the 7th attempt within 10 min waits the reconnect cap (300 s)
+        welcomeStreams(l)
+        assertEquals(7, src.ev.ups.size, "the attempt after the opt-in announces Up to ev")
+        assertEquals(7, src.tx.ups.size, "...and to tx")
+        src.ev.assertClean(); src.tx.assertClean()
+    }
+
+    /**
+     * (c) RA2b-1, the other side: with one lever on (tx only) the flaps still count — the 6th Down is STREAMS_OFF (mutant "a flap
+     * counts only with crdEv": green with crdEv off would hide it).
+     */
+    @Test fun withOnlyTheTxLeverOnTheSixthFlapStillPutsTheStreamsOff() = runTest {
+        val src = newSrc()
+        val l = streamLayer(src)
+        l.flag.value = effective(true, crdEv = false, crdTx = true)
+        assertTrue(l.layer.ensure(server))
+        val backoff = listOf(5_000L, 10_000L, 20_000L, 40_000L, 60_000L)
+        for (i in 0 until 6) {
+            val c = welcomeStreams(l)
+            c.eof(); runCurrent()
+            if (i < 5) { advanceTimeBy(backoff[i] + 1); runCurrent() }
+        }
+        val retry = com.clauderemote.session.service.crp.conn.CrpStreamEnd.RETRY
+        assertEquals(List(5) { retry } + com.clauderemote.session.service.crp.conn.CrpStreamEnd.STREAMS_OFF, src.tx.downs.map { it.end })
+        assertTrue(CrpProcessState.streamsOff(server))
+    }
+
+    /**
+     * (c) RV3K3-1 = RA3K3-1: the same with the ev lever alone, the first stage of the rollout — the 6th Down is STREAMS_OFF (mutant
+     * "a flap counts only with crdTx").
+     */
+    @Test fun withOnlyTheEvLeverOnTheSixthFlapStillPutsTheStreamsOff() = runTest {
+        val src = newSrc()
+        val l = streamLayer(src)
+        l.flag.value = effective(true, crdEv = true, crdTx = false)
+        assertTrue(l.layer.ensure(server))
+        val backoff = listOf(5_000L, 10_000L, 20_000L, 40_000L, 60_000L)
+        for (i in 0 until 6) {
+            val c = welcomeStreams(l)
+            c.eof(); runCurrent()
+            if (i < 5) { advanceTimeBy(backoff[i] + 1); runCurrent() }
+        }
+        val retry = com.clauderemote.session.service.crp.conn.CrpStreamEnd.RETRY
+        assertEquals(List(5) { retry } + com.clauderemote.session.service.crp.conn.CrpStreamEnd.STREAMS_OFF, src.ev.downs.map { it.end })
+        assertTrue(CrpProcessState.streamsOff(server))
+    }
 }

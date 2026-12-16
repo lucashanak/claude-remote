@@ -110,4 +110,51 @@ class ServerBootstrapEnsuredTest {
     private companion object {
         const val BACKOFF_PAST = 11_000L
     }
+
+    // ---- Kolo 3 (dodatek B2bc-5 §2.1): the probes of review testy B2b, kept ----
+
+    /**
+     * (c) RT2b-3 (probe PB1): `onEnsured` runs outside the bootstrap's lock (KDoc, K2-1) — another thread takes it (`invalidate`) while
+     * the callback waits for that thread. Green on BASE3; mutant B1 "`ensured` inside `synchronized(lock)`" red (bounded join: no hang).
+     */
+    @Test fun onEnsuredRunsOutsideTheLock() = runTest {
+        var b: DefaultServerBootstrap? = null
+        var free: Boolean? = null
+        b = bootstrap(FakeExec { ok() }) {
+            val t = Thread { b!!.invalidate("x") }
+            t.start(); t.join(2_000)
+            free = !t.isAlive
+        }
+        b.ensure("a")
+        assertEquals(true, free, "another thread could take the bootstrap's lock while onEnsured ran")
+    }
+
+    /**
+     * (c) RT2b-4 (probe PB2): a `VirtualMachineError` of `onEnsured` goes on out of `ensure` (KDoc), it is neither logged nor dropped.
+     * Green on BASE3; mutant B2 "VirtualMachineError logged and swallowed" red.
+     */
+    @Test fun aVirtualMachineErrorOfOnEnsuredGoesOn() = runTest {
+        // its own scope: the error must reach `ensure`'s caller, not fail the test's background scope
+        val own = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.test.StandardTestDispatcher(testScheduler))
+        val b = DefaultServerBootstrap(
+            scope = own, exec = FakeExec { ok() }, serverName = { "srv-$it" }, applyServerOff = { _, _ -> },
+            installRequests = MutableSharedFlow(), removeRequests = MutableSharedFlow(), control = HookInstallControl(),
+            clock = { testScheduler.currentTime }, onEnsured = { throw StackOverflowError("probe") },
+        )
+        val r = runCatching { b.ensure("a") }
+        assertTrue(r.exceptionOrNull() is StackOverflowError, "ensure: $r logs=$logs")
+        assertTrue(logs.none { "onEnsured failed" in it }, "$logs")
+    }
+
+    /**
+     * (c) RT2b-12: `crpRetryOnEnsured` reads `crp()` at every call, never once when it is made (KDoc: the layer may come later or go).
+     * Green on BASE3; mutant B4 "`crp()` read once at creation" red.
+     */
+    @Test fun crpRetryOnEnsuredReadsTheLayerAtEveryCall() {
+        var reads = 0
+        val f = crpRetryOnEnsured { reads++; null }
+        assertEquals(0, reads, "nothing read before the first call")
+        f("a"); f("b")
+        assertEquals(2, reads)
+    }
 }
