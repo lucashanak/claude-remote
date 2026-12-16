@@ -41,6 +41,16 @@ class CrpEvStreamTest {
         assertEquals(EvVerdict.Process, a.onItem(ep, 6))
     }
 
+    /** RA3EV-3 (D18 a1): only an epoch SNAP nothing awaits, of the same ep, that leaves out items after the position is a hole. */
+    @Test fun anUnawaitedEpochSnapThatLeavesAHoleIsAGap() {
+        fun at3() = CrpEvStream(CrpEvPos(ep, 3), 3)
+        assertEquals(SnapVerdict.Gap("snap-hole"), at3().onSnap(ep, 9, 5, "epoch"))
+        assertIs<SnapVerdict.Accepted>(at3().onSnap(ep, 9, 4, "epoch"), "the backlog goes on right after the position")
+        assertIs<SnapVerdict.Accepted>(at3().onSnap(ep, 9, 5, "overflow"), "the ring lost them: a resume would not bring them")
+        assertIs<SnapVerdict.Accepted>(at3().onSnap("0badc0de", 9, 5, "epoch"), "another ep")
+        assertIs<SnapVerdict.Accepted>(at3().also { it.expectSnap() }.onSnap(ep, 9, 5, "epoch"), "the answer of our SUB")
+    }
+
     @Test fun anEmptyBacklogIsAPositionAtOnce() {
         val a = CrpEvStream(CrpEvPos("old", 9), 4000)
         val s = assertIs<SnapVerdict.Accepted>(a.onSnap(ep, 4000, 4001, "overflow"))

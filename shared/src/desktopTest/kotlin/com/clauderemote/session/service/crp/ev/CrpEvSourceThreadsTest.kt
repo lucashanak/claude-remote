@@ -117,24 +117,38 @@ class CrpEvSourceThreadsTest {
     }
 
     @Test fun anAckTheLinkRefusesToBuildIsNotAskedForAgainAndEachFaultLogsOncePerSeries() {
-        // BP11 (RKBP-6): a CrpStreamInvalid from ack() must not spin the worker; consumer faults are a series, not a flood
+        // BP11 (RKBP-6): a CrpStreamInvalid from ack() must not spin the worker. Round 3 (RA2b-2): the refused ACK (here the
+        // one of the empty SNAP's position) ends the attempt (gap `ack-invalid`), so nothing after it is delivered
         val r = EvRig(scope, Dispatchers.IO, { System.nanoTime() / 1_000_000 })
         val c = RecConsumer(); val l = FakeEvLink(1)
         l.ackThrows = CrpStreamInvalid("ack-ev")
-        c.throwOnLine = true
         r.src.open(c); r.up(l, streamInfo(EP, 0)); r.frames(1, snapFrame(0, 1, "new"))
         for (q in 1L..100L) r.frames(1, evFrame(q))
         Thread.sleep(2_000)
         val calls = l.ackCalls
+        assertEquals(1, calls, "ack() asked $calls times in 2 s")
+        assertEquals(listOf(CrpCause.GAP to "ev-gap"), l.failures.toList(), "the attempt ends once")
+        assertTrue(c.lines.isEmpty(), "nothing after the end of the attempt: ${c.lines.size}")
+        val faults = r.logs.filter { it.contains("ack-invalid") || it.contains("worker-error") }
+        assertEquals(listOf("CRP srv-1 ev gap why=ack-invalid"), faults, faults.take(5).toString())
+    }
+
+    @Test fun faultsOfTheConsumerAreOneSeriesNotAFlood() {
+        // BP11 (RKBP-6), split off the test above in round 3: 100 lines the consumer throws on are 100 deliveries and one line
+        val r = EvRig(scope, Dispatchers.IO, { System.nanoTime() / 1_000_000 })
+        val c = RecConsumer(); val l = FakeEvLink(1)
+        c.throwOnLine = true
+        r.src.open(c); r.up(l, streamInfo(EP, 0)); r.frames(1, snapFrame(0, 1, "new"))
+        for (q in 1L..100L) r.frames(1, evFrame(q))
+        Thread.sleep(2_000)
         assertEquals(100, c.lines.size)
-        assertTrue(calls in 1..5, "ack() asked $calls times in 2 s")
-        val faults = r.logs.filter { it.contains("ack-invalid") || it.contains("consumer-error") || it.contains("worker-error") }
-        assertTrue(faults.size <= 2, faults.take(5).toString())
-        assertEquals(1, faults.count { it.contains("consumer-error") }, faults.toString())
+        assertEquals(1, r.logs.count { it.contains("consumer-error") }, r.logs.toString())
+        assertTrue(l.failures.isEmpty(), "${l.failures}")
     }
 
     @Test fun anAckThatThrowsAnythingIsNotAskedForAgain() {
-        // BPc4 (RABPb-3 q3): a fault of the link in ack() other than CrpStreamInvalid spun the worker 1.8 M times in 2 s
+        // BPc4 (RABPb-3 q3): a fault of the link in ack() other than CrpStreamInvalid spun the worker 1.8 M times in 2 s.
+        // Round 3 (RA2b-2): it ends the attempt like a refused ACK
         val r = EvRig(scope, Dispatchers.IO, { System.nanoTime() / 1_000_000 })
         val c = RecConsumer(); val l = FakeEvLink(1)
         l.ackThrows = IllegalStateException("link bug")
@@ -142,10 +156,10 @@ class CrpEvSourceThreadsTest {
         for (q in 1L..100L) r.frames(1, evFrame(q))
         Thread.sleep(2_000)
         val calls = l.ackCalls
-        assertEquals(100, c.lines.size)
-        assertTrue(calls in 1..5, "ack() asked $calls times in 2 s")
+        assertEquals(1, calls, "ack() asked $calls times in 2 s")
+        assertEquals(listOf(CrpCause.GAP to "ev-gap"), l.failures.toList(), "the attempt ends once")
         val faults = r.logs.filter { it.contains("ack-invalid") || it.contains("worker-error") }
-        assertTrue(faults.size <= 2, faults.take(5).toString())
+        assertEquals(1, faults.size, faults.take(5).toString())
         assertTrue(r.logs.none { it.contains("link bug") }, "never the message")
     }
 

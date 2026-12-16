@@ -105,7 +105,7 @@ class CrdRetryNowIntegrationTest {
             parent = scope, manager = m, lease = { channels.leaseCrp(it) }, crdOn = { true }, crdFlow = { levers },
             log = { logs += it },
         )
-        layer.attach(CrpAttach(store, "desktop-d14d0402", { System.nanoTime() / 1_000_000 }, "1.0.600"))
+        layer.attach(CrpAttach(store, "desktop-rn000001", { System.nanoTime() / 1_000_000 }, "1.0.600"))
         bootstrap = DefaultServerBootstrap(
             scope = scope,
             exec = PooledRemoteExec(channels),

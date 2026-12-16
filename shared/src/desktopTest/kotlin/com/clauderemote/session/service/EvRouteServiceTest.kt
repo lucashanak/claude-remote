@@ -184,6 +184,11 @@ class EvRouteServiceTest {
         assertEquals("invalidate", h.bootstrapCalls.first(), "${h.bootstrapCalls}")
     }
 
+    /** RV3EV-3 (mutant N11 of the round-3 verification): the debounce is a test seam now; its production value stays 5 s. */
+    @Test fun theNeedsInputDebounceIsFiveSecondsUnlessATestMovesIt() {
+        assertEquals(5_000L, harness(EvFakeHost()).service.notifyDebounceMs)
+    }
+
     /** N11: with hooks off for the server, CRP's road is a hooks-off road: Jarvis is not told the tail is connected. */
     @Test fun hooksOffMakesCrpsRoadAHooksOffRoad() {
         val host = EvFakeHost(); val h = harness(host, hooksOn = false)

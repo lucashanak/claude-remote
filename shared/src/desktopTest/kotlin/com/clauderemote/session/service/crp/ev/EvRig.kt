@@ -40,6 +40,8 @@ internal class FakeEvLink(
     /** Thrown by `failAttempt` after it was recorded (a foreign cancellation that reaches the worker loop). */
     @Volatile var failThrows: Throwable? = null
     @Volatile var ackThrows: Throwable? = null
+    /** What `ack` answers: false = the attempt already ended (the contract's word), no refusal. */
+    @Volatile var ackReturns = true
     @Volatile var ackCalls = 0
 
     override suspend fun sub(st: String, hdr: JsonObject): Boolean {
@@ -59,6 +61,7 @@ internal class FakeEvLink(
     override fun ack(ev: CrpEvPos?, tx: Map<String, Long>?): Boolean {
         ackCalls++
         ackThrows?.let { throw it }
+        if (!ackReturns) return false
         if (ev != null) { acks += ev; calls += "ack:${ev.ep}/${ev.seq}" }
         return true
     }

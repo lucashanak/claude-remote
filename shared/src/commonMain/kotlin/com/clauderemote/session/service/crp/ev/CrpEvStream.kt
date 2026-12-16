@@ -41,6 +41,9 @@ internal sealed interface SnapVerdict {
  *    ([welcomeLast] + [SNAP_HEADROOM]) holds only for the SNAP that answers a subscription made at the Up (a fresh WELCOME,
  *    after [expectSnap]); a later SUB of the same attempt or a mid-connection `overflow` is held only to `S >= pos` of the
  *    same `ep` (the client cannot know what the daemon appended meanwhile, dodatek B2bc-2 BP4);
+ *  - `reason=epoch` answers a subscription, so one that nothing awaits proves that the SNAP taken before it answered an earlier
+ *    SUB of the attempt (RA3EV-3: two sentinel SUBs in a row get the same reason). When it leaves out items after the position
+ *    (`from > pos + 1` of the same `ep`), the attempt ends and the resume from the position brings them;
  *  - inside a backlog of the current `ep` an item `seq <= pos` was already processed: [EvVerdict.Seen], not delivered again;
  *    the item `S` ends the backlog and sets the position to `S` even then, as `gen.py ClientStream` does (after
  *    `SNAP reason=ahead` the next live item is `S + 1`, vector 27 C). Erratum R17 (dodatek B2bc-3 W6): `gen.py` processes
@@ -70,6 +73,7 @@ internal class CrpEvStream(resume: CrpEvPos?, private val welcomeLast: Long?) {
         if (s < 0 || from < 1 || from > s + 1) return SnapVerdict.Gap("snap-range")
         if (reason == "overflow" && snapEp == ep && s < pos) return SnapVerdict.Gap("snap-behind")
         if (awaitingSnap && bound != null && s > bound) return SnapVerdict.Gap("snap-beyond")
+        if (!awaitingSnap && reason == "epoch" && snapEp == ep && from > pos + 1) return SnapVerdict.Gap("snap-hole")
         awaitingSnap = false
         val target = CrpEvPos(snapEp, s)
         if (from > s) {

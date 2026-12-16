@@ -849,7 +849,8 @@ internal class NotificationService(
     // tail reader, which reads markers in file order, so the chain is FIFO.
     private val sessionNotifyChain = java.util.concurrent.ConcurrentHashMap<String, kotlinx.coroutines.Job>()
     private val sessionNotifyChainLock = Any()
-    private val notifyDebounceMs = 5_000L
+    /** The per-session debounce of needs-input alerts; a test seam (the K5 acceptance counts every Stop marker's alert, RK2b-7). */
+    @Volatile internal var notifyDebounceMs = 5_000L
     /**
      * How long to wait for the transcript to produce this turn's answer before
      * sending the generic hint instead.

@@ -13,6 +13,7 @@ import com.clauderemote.session.service.crp.conn.CrpStreamDown
 import com.clauderemote.session.service.crp.conn.CrpStreamEnd
 import com.clauderemote.session.service.crp.conn.CrpStreamInvalid
 import com.clauderemote.session.service.crp.conn.CrpStreamLink
+import com.clauderemote.session.service.crp.conn.CrpStreamLinkImpl
 import com.clauderemote.session.service.crp.conn.CrpStreamUp
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -108,6 +109,8 @@ internal class CrpEvSourceImpl(
         var clockSent = false
         /** A SUB went out on this attempt and its SNAP has not come yet: only then is an `ERR re:SUB` ours (RKBPc-2). */
         var subPending = false
+        /** The SUB of [subPending] carried the sentinel: only `SNAP{reason:"epoch"}` answers it (RA3EV-3). */
+        var sentinelSub = false
         /** An UNSUB of this attempt threw something the contract does not name: the daemon may still send ev (RKBPc-1). */
         var unsubUncertain = false
         /** The position the consumer of this generation returned from: the only one an ACK names (BP10). */
@@ -321,19 +324,25 @@ internal class CrpEvSourceImpl(
             emit(EvPhase.Refused(a.up.attempt, "invalid"))
             return
         } catch (_: CancellationException) {
-            // RABPc-2: a foreign cancellation out of the link is the attempt's end (its Down follows), not a refusal of ev
+            // RABPc-2: a foreign cancellation out of the link is the attempt's end (its Down follows), not a refusal of ev.
+            // RK2b-10: the ev frame has no cancellation atomicity in the link, so the SUB may have gone out all the same
             currentCoroutineContext().ensureActive()
+            subUncertain(a)
             logOnce("sub-cancel")
             return
         } catch (e: VirtualMachineError) {
             throw e
         } catch (_: Throwable) {
-            subFailed(a) // a fault of the link (BPc4): no SUB went out, the attempt has no ev
+            // a fault of the link (BPc4): the attempt has no ev. RK2b-4 (dodatek B2bc-4 §0.4): whether the SUB went out is
+            // unknown, so the daemon may hold it
+            subUncertain(a)
+            subFailed(a)
             return
         }
         a.everSubscribed = true
         a.subscribed = true
         a.subPending = true
+        a.sentinelSub = sentinel
         a.replay = false
         a.published = null
         a.ackedPos = null
@@ -348,12 +357,17 @@ internal class CrpEvSourceImpl(
         if (!currentGen()) return
         val ep = f.str("ep")
         val seq = f.int("seq")
-        if (ep == null || seq == null) { gap(a, "frame", CrpCause.PROTO); return }
+        // RA2b-2: an ep the link may not acknowledge (empty, over MAX_EP) would never be ACKed: the daemon's window stalls
+        if (ep == null || ep.isEmpty() || ep.length > CrpStreamLinkImpl.MAX_EP || seq == null) { gap(a, "frame", CrpCause.PROTO); return }
         when (f.type) {
             CrpType.SNAP -> {
                 val from = f.int("from")
                 val reason = f.str("reason")
                 if (from == null || reason == null) { gap(a, "frame", CrpCause.PROTO); return }
+                // RA3EV-3: the daemon answers a sentinel SUB with reason=epoch, always (CrpEvPos.SENTINEL); another SNAP before
+                // it is the answer to an earlier SUB of this attempt, still in the air when that one was closed (an earlier
+                // sentinel SUB's has the same reason: CrpEvStream ends the attempt if that leaves a hole)
+                if (a.subPending && a.sentinelSub && reason != "epoch") return
                 when (val v = auto.onSnap(ep, seq, from, reason)) {
                     is SnapVerdict.Gap -> gap(a, v.why)
                     is SnapVerdict.Accepted -> {
@@ -518,6 +532,16 @@ internal class CrpEvSourceImpl(
         try { block() } catch (e: VirtualMachineError) { throw e } catch (_: Throwable) { logOnce("consumer-error") }
     }
 
+    /**
+     * A SUB whose fate is unknown (a fault or a foreign cancellation out of the link, dodatek B2bc-4 §0.4): the daemon may
+     * hold it and drops a second SUB without an answer, so the next SUB of this attempt sends UNSUB first and carries the
+     * sentinel (RK2b-4, RK2b-10).
+     */
+    private fun subUncertain(a: Attempt) {
+        a.unsubUncertain = true
+        a.everSubscribed = true
+    }
+
     private fun subFailed(a: Attempt) {
         a.refused = true
         logOnce("sub-error")
@@ -576,18 +600,23 @@ internal class CrpEvSourceImpl(
         val p = a.published ?: return
         if (p == a.ackedPos) return
         if (!force && !wOpen) return
-        try {
+        val taken = try {
             a.link.ack(p, null)
+            true
         } catch (e: VirtualMachineError) {
             throw e
         } catch (_: Throwable) {
-            // the link did not take this ACK (CrpStreamInvalid, or a fault of the link, BPc4): do not ask again for this
-            // position (no busy loop, BP11)
-            logOnce("ack-invalid")
+            false
         }
+        // do not ask again for this position (no busy loop, BP11)
         a.ackedPos = p
         a.sinceAck = 0
         a.lastAckAt = deps.clock()
+        if (taken) return
+        // the link did not take this ACK (CrpStreamInvalid, or a fault of the link, BPc4): no later ACK of this attempt
+        // would be taken either and the daemon's window stalls, so the attempt ends (RA2b-2); an attempt already ending
+        // (the forced ACK of gap/failUnsub) only logs
+        if (a.failed) logOnce("ack-invalid") else gap(a, "ack-invalid")
     }
 
     private companion object {

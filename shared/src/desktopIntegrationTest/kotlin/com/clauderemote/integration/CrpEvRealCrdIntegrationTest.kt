@@ -84,7 +84,8 @@ class CrpEvRealCrdIntegrationTest {
     @After fun tearDown() {
         runCatching { wires.forEach { it.kill() } }
         runCatching { scope.cancel() }
-        runCatching { fx?.close() }
+        // RK2b-6: the fixture's leak alarm (a process of the root outlived its SIGKILL) fails the test, never swallowed
+        fx?.close()
     }
 
     private val cache: File get() = File(f.home, ".cache/claude-remote").apply { mkdirs() }

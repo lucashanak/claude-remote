@@ -810,4 +810,38 @@ class EvRouteTest {
         r.ev.phase(down(1, CrpStreamEnd.RELEASED)); runCurrent()
         assertEquals("hold false", r.side.lastHold(), "${r.side.calls}")
     }
+
+    // ---- round 3 (dodatek B2bc-5 §2.2): the review's probes as tests ----
+    /** RT2b-11 (probe PE4, mutant E4 `stopOverlap` not on a hand-over; D18 c): after a hand-over and a Down(RETRY), the new overlap gets its own full cap (KBK-21). */
+    @Test fun anOverlapAfterAHandOverAndADownRunsItsOwnFullCap() = runTest {
+        val r = rig(); r.register(); runCurrent()
+        crpLive(r)
+        assertEquals(EvRoute.Mode.CRP, r.route.mode)
+        advanceTimeBy(EvRoute.OVERLAP_MAX_MS - 5_000); runCurrent()
+        r.ev.phase(down(1, CrpStreamEnd.RETRY)); runCurrent()
+        r.ev.phase(backlog(2)); runCurrent()
+        advanceTimeBy(10_000); runCurrent()
+        assertEquals(0, r.ev.closes.get(), "the new overlap's cap counts from its own start: ${r.logs}")
+        assertTrue(r.logs.none { it.startsWith("ev handover-timeout") }, "${r.logs}")
+        advanceTimeBy(EvRoute.OVERLAP_MAX_MS); runCurrent()
+        assertEquals(1, r.ev.closes.get(), "and it still caps: ${r.logs}")
+    }
+
+    /** RT2b-10 (probe PE1, mutant E1 VME of close() logged; D18 c): a VirtualMachineError of close() goes on out of the actor (W3), never logged and dropped. */
+    @Test fun aVirtualMachineErrorOfCloseGoesOutOfTheActor() = runTest {
+        val caught = CopyOnWriteArrayList<Throwable>()
+        val own = CoroutineScope(SupervisorJob() + CoroutineExceptionHandler { _, t -> caught += t })
+        val fake = EvFakeHost()
+        val inner = fake.events
+        val wrapped = object : CrpEvents by inner { override fun close() { inner.close(); throw StackOverflowError("probe") } }
+        val host = object : CrpStreamHost by fake { override fun events(serverId: String): CrpEvents? = wrapped }
+        val side = Side(RecSink()); val logs = CopyOnWriteArrayList<String>()
+        val route = EvRoute(sid, side, { host }, own, StandardTestDispatcher(testScheduler), clock = { testScheduler.currentTime }, log = { logs += it })
+        side.sessions += "sess-1"; route.registered("sess-1"); runCurrent()
+        assertEquals(1, inner.opens.get())
+        side.sessions -= "sess-1"; route.unregistered("sess-1"); runCurrent()
+        own.cancel()
+        assertTrue(caught.any { it is StackOverflowError }, "the actor swallowed a VirtualMachineError of close(): caught=$caught logs=$logs")
+        assertTrue(logs.none { it.startsWith("ev route error") }, "$logs")
+    }
 }

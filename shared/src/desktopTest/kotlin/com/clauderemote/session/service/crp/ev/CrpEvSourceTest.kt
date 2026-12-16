@@ -115,7 +115,7 @@ class CrpEvSourceTest {
         assertEquals(listOf("ack:$EP/3", "fail:gap"), l.calls.drop(before), "the processed position goes before the close")
         assertEquals(listOf("line-1", "line-2", "line-3"), c.texts(), "a frame after the gap is not delivered either")
         val l2 = FakeEvLink(2); r.down(1); r.up(l2, streamInfo(EP, 3)); runCurrent()
-        r.frames(2, snapFrame(3, 4, "new"), evFrame(4, ep = other)); runCurrent()
+        r.frames(2, snapFrame(3, 4, "epoch"), evFrame(4, ep = other)); runCurrent()   // the HELLO had a position: a sentinel SUB
         assertEquals(listOf(CrpCause.GAP to "ev-gap"), l2.failures, "an ep that no SNAP announced")
     }
 
@@ -1096,5 +1096,202 @@ class CrpEvSourceTest {
         assertTrue(c.phases.none { it == EvPhase.Live(2) }, "Live before the SNAP: ${c.phases}")
         r.frames(2, snapFrame(3, 4, "new")); runCurrent()
         assertEquals(EvPhase.Live(2), r.src.phase.value)
+    }
+
+    // ---- round 3 (dodatek B2bc-5 §2.2): the review's probes as tests ----
+    /** RT2b-6 (probe PS1, mutant S1 `subPending` kept after the SNAP; D18 c): an ERR re:SUB after our SUB's SNAP refuses nothing (RKBPc-2 "or after its SNAP"). */
+    @Test fun anErrReSubAfterItsSnapRefusesNothing() = runTest {
+        val r = rig(); val c = RecConsumer(); val l = FakeEvLink(1)
+        r.src.open(c); runCurrent(); r.up(l, streamInfo(EP, 0)); runCurrent()
+        r.frames(1, snapFrame(0, 1, "new"), evFrame(1)); runCurrent()
+        val before = c.texts().size
+        r.src.onSubRefused(1, errFrame("E_BUSY", "SUB")); runCurrent()
+        assertTrue(c.phases.none { it is EvPhase.Refused }, "${c.phases}")
+        r.frames(1, evFrame(2)); runCurrent()
+        assertTrue(c.texts().size > before, "${c.texts()}")
+    }
+
+    /** RT2b-9 (probe PS12, mutant S12 any `re` refuses a waiting SUB; D18 c): an ERR re:ACK while our SUB waits for its SNAP is no refusal of the SUB. */
+    @Test fun anErrReAckWhileOurSubWaitsRefusesNothing() = runTest {
+        val r = rig(); val c = RecConsumer(); val l = FakeEvLink(1)
+        r.src.open(c); runCurrent(); r.up(l, streamInfo(EP, 0)); runCurrent()
+        r.src.onSubRefused(1, errFrame("E_PROTO", "ACK")); runCurrent()
+        assertTrue(c.phases.none { it is EvPhase.Refused }, "${c.phases}")
+        r.frames(1, snapFrame(0, 1, "new"), evFrame(1), evFrame(2)); runCurrent()
+        assertTrue(c.texts().isNotEmpty(), "${c.phases}")
+    }
+
+    /** RT2b-8 (probe PS6, mutant S6 the daemon's `re` in key and line; D18 c): the err limiter key and the line never carry the daemon's `re` word (W8, RKBPc-3). */
+    @Test fun errsOfManyReWordsAreOneSeriesAndNeverLogTheWord() = runTest {
+        val r = rig(); val c = RecConsumer(); val l = FakeEvLink(1)
+        r.src.open(c); runCurrent(); r.up(l, streamInfo(EP, 0)); runCurrent()
+        r.frames(1, snapFrame(0, 1, "new")); runCurrent()
+        for (i in 1..50) r.src.onSubRefused(1, errFrame("E_X", "WORD$i"))
+        runCurrent()
+        assertEquals(1, r.logs.count { it.contains(" ev err ") }, r.logs.filter { it.contains(" ev err ") }.take(5).toString())
+        assertTrue(r.logs.none { it.contains("WORD") }, r.logs.toString())
+    }
+
+    /** RT2b-7 (probe PS5, mutant S5 `unsubUncertain` kept after the repeated UNSUB; D18 c): after the repeated UNSUB went out, a later clean close/open sends one UNSUB, not two. */
+    @Test fun afterTheRepeatedUnsubTheNextReSubIsNotPrecededByAnotherUnsub() = runTest {
+        val r = rig(); val c = RecConsumer(); val l = FakeEvLink(1)
+        r.src.open(c); runCurrent(); r.up(l, streamInfo(EP, 0)); runCurrent()
+        r.frames(1, snapFrame(0, 1, "new"), evFrame(1)); runCurrent()
+        l.unsubThrowsOnce = IllegalStateException("writer gone")
+        r.src.close(); runCurrent(); r.src.open(RecConsumer()); runCurrent()
+        r.src.close(); runCurrent(); r.src.open(RecConsumer()); runCurrent()
+        assertEquals(listOf("sub", "unsub", "sub:/0", "unsub", "sub:/0"), l.calls.filter { it == "unsub" || it.startsWith("sub") })
+    }
+
+    /** RK2b-4 (D18 a1): a fault of the link out of sub() leaves it unknown whether the SUB went out: UNSUB, then the sentinel. */
+    @Test fun aSubThatFaultedMayHaveGoneOutSoTheNextSubUnsubscribesFirstAndCarriesTheSentinel() = runTest {
+        val r = rig(); val c = RecConsumer(); val l = FakeEvLink(1)
+        l.subThrows = IllegalStateException("writer died after the frame")
+        r.src.open(c); runCurrent(); r.up(l, streamInfo(EP, 0)); runCurrent()
+        assertEquals(EvPhase.Refused(1, "invalid"), r.src.phase.value)
+        l.subThrows = null
+        r.src.close(); runCurrent(); r.src.open(RecConsumer()); runCurrent()
+        assertEquals(listOf("unsub", "sub:/0"), l.calls, "the daemon may hold the first SUB: UNSUB first, and the re-SUB carries the sentinel")
+    }
+
+    /** RK2b-10 (D18 a1): a foreign cancellation out of sub() — the ev frame may be out — leaves the subscription uncertain too. */
+    @Test fun aForeignCancellationOutOfSubLeavesTheSubscriptionUncertain() = runTest {
+        val r = rig(); val c = RecConsumer(); val l = FakeEvLink(1)
+        l.subThrows = CancellationException("the caller of the write was cancelled after its frame began")
+        r.src.open(c); runCurrent(); r.up(l, streamInfo(EP, 0)); runCurrent()
+        assertTrue(c.phases.none { it is EvPhase.Refused }, "${c.phases}")
+        l.subThrows = null
+        r.src.close(); runCurrent(); r.src.open(RecConsumer()); runCurrent()
+        assertEquals(listOf("unsub", "sub:/0"), l.calls)
+    }
+
+    /** RA2b-2 (probe P3 turned round; D18 a1): an ep the link may not acknowledge ends the attempt as PROTO, nothing delivered. */
+    @Test fun aFrameWhoseEpTheLinkCannotAcknowledgeEndsTheAttemptAsProto() = runTest {
+        for (bad in listOf("", "e".repeat(257))) {
+            val r = rig(); val c = RecConsumer(); val l = FakeEvLink(1)
+            r.src.open(c); runCurrent(); r.up(l, streamInfo(EP, 3)); runCurrent()
+            r.frames(1, snapFrame(3, 1, "new", ep = bad), evFrame(1, ep = bad), evFrame(2, ep = bad)); runCurrent()
+            assertEquals(listOf(CrpCause.PROTO to "ev-proto"), l.failures.toList(), "ep of ${bad.length} characters")
+            assertTrue(c.lines.isEmpty(), "nothing of ep of ${bad.length} characters delivered")
+            assertTrue(c.phases.none { it is EvPhase.Live }, "${c.phases}")
+        }
+        val r = rig(); val c = RecConsumer(); val l = FakeEvLink(1)
+        val edge = "e".repeat(256)
+        r.src.open(c); runCurrent(); r.up(l, streamInfo(edge, 1)); runCurrent()
+        r.frames(1, snapFrame(1, 1, "new", ep = edge), evFrame(1, ep = edge)); runCurrent()
+        assertTrue(l.failures.isEmpty(), "an ep of 256 characters is one the link acknowledges: ${l.failures}")
+        assertEquals(listOf("line-1"), c.texts())
+    }
+
+    /** RA2b-2 (D18 a1): an ACK the link refuses on the current attempt ends it (gap `ack-invalid`): no silent window stall. */
+    @Test fun anAckTheLinkRefusesEndsTheAttemptAsAGap() = runTest {
+        for (t in listOf<Throwable>(CrpStreamInvalid("ack-ev"), IllegalStateException("link bug"))) {
+            val r = rig(); val c = RecConsumer(); val l = FakeEvLink(1)
+            l.ackThrows = t
+            r.src.open(c); runCurrent(); r.up(l, streamInfo(EP, 3)); runCurrent()
+            r.frames(1, snapFrame(3, 1, "new"), evFrame(1), evFrame(2), evFrame(3)); runCurrent()
+            advanceTimeBy(5_000); runCurrent()
+            assertEquals(listOf(CrpCause.GAP to "ev-gap"), l.failures.toList(), "${t::class.simpleName}")
+            assertEquals(1, l.ackCalls, "asked once, never again (BP11)")
+            assertEquals(1, r.logs.count { it.contains("ev gap why=ack-invalid") }, r.logs.toString())
+            assertTrue(c.phases.none { it is EvPhase.Live }, "${c.phases}")
+            assertTrue(r.logs.none { it.contains("link bug") }, "never the message")
+        }
+    }
+
+    /** RA2b-2 (D18 c): an ACK refused while the attempt already ends (the forced ACK of a gap) only logs, no second end. */
+    @Test fun anAckRefusedWhileTheAttemptAlreadyEndsEndsItOnce() = runTest {
+        val r = rig(); val c = RecConsumer(); val l = FakeEvLink(1)
+        r.src.open(c); runCurrent(); r.up(l, streamInfo(EP, 0)); runCurrent()
+        r.frames(1, snapFrame(0, 1, "new")); runCurrent()                // Live; the ACK of the SNAP's position goes out at once
+        l.ackThrows = CrpStreamInvalid("ack-ev")
+        r.frames(1, evFrame(1), evFrame(3)); runCurrent()                 // 1 published, then a hole: the gap's forced ACK of 1 is refused
+        assertEquals(listOf(CrpCause.GAP to "ev-gap"), l.failures.toList())
+        assertTrue(r.logs.any { it.contains("ev ack-invalid") }, r.logs.toString())
+    }
+
+    // ---- round 3b (dodatek B2bc-6 §3): the probes of the round-3 verification as tests ----
+    /** RA3EV-3 (probe p3; D18 a1): a SNAP of the SUB before close() is not the answer to the sentinel SUB after open(): nothing of it is delivered, no early Live. */
+    @Test fun aSnapOfAnEarlierSubIsNotTheAnswerToTheSentinelSub() = runTest {
+        val r = rig(); val l = FakeEvLink(1)
+        r.src.open(RecConsumer()); runCurrent(); r.up(l, streamInfo(EP, 3)); runCurrent()
+        r.src.close(); runCurrent(); val c = RecConsumer(); r.src.open(c); runCurrent()
+        assertEquals(listOf("sub", "unsub", "sub:/0"), l.calls)
+        r.frames(1, snapFrame(3, 1, "new"), evFrame(1), evFrame(2)); runCurrent()   // the first SUB's answer, cut by the UNSUB
+        assertTrue(c.lines.isEmpty(), "the earlier subscription's backlog: ${c.texts()}")
+        r.frames(1, snapFrame(3, 4, "new")); runCurrent()                           // and an empty one would be Live at once
+        assertTrue(c.phases.none { it is EvPhase.Live }, "${c.phases}")
+        r.frames(1, snapFrame(4, 1, "epoch"), evFrame(1), evFrame(2), evFrame(3), evFrame(4)); runCurrent()
+        assertEquals(listOf("line-1", "line-2", "line-3", "line-4"), c.texts(), "each once, from the answer of our SUB")
+        assertEquals(EvPhase.Live(1), r.src.phase.value)
+        r.frames(1, snapFrame(90, 66, "overflow"), evFrame(66)); runCurrent()       // answered: a later SNAP of any reason counts
+        assertEquals("line-66", c.texts().last())
+        assertTrue(l.failures.isEmpty(), "${l.failures}")
+    }
+
+    /** RA3EV-3 (fuzz seed 3563; D18 a1): the answer of an earlier SENTINEL SUB is taken (same reason); the next one shows the hole: the attempt ends, the resume brings the lines. */
+    @Test fun aSecondEpochSnapThatLeavesAHoleEndsTheAttemptAndTheResumeFillsIt() = runTest {
+        val r = rig(); val l = FakeEvLink(1)
+        r.src.open(RecConsumer()); runCurrent(); r.up(l, streamInfo(EP, 2)); runCurrent()
+        r.src.close(); runCurrent(); r.src.open(RecConsumer()); runCurrent()
+        r.src.close(); runCurrent(); val c = RecConsumer(); r.src.open(c); runCurrent()
+        assertEquals(listOf("sub", "unsub", "sub:/0", "unsub", "sub:/0"), l.calls)
+        r.frames(1, snapFrame(2, 1, "new"), evFrame(1), evFrame(2))                  // SUB 1
+        r.frames(1, snapFrame(3, 1, "epoch"), evFrame(1), evFrame(2), evFrame(3))    // SUB 2
+        r.frames(1, snapFrame(9, 7, "epoch"), evFrame(7), evFrame(8), evFrame(9)); runCurrent()   // SUB 3, ours: 4..6 left out
+        assertEquals(listOf("line-1", "line-2", "line-3"), c.texts())
+        assertEquals(listOf(CrpCause.GAP to "ev-gap"), l.failures.toList())
+        r.down(1, CrpCause.GAP); val l2 = FakeEvLink(2); val hello = r.up(l2, streamInfo(EP, 9), "replay"); runCurrent()
+        assertEquals("3", hello?.get("seq").toString())
+        for (q in 4L..9L) r.frames(2, evFrame(q)); runCurrent()
+        assertEquals((1..9).map { "line-$it" }, c.texts(), "each once, no hole")
+        assertEquals(EvPhase.Live(2), r.src.phase.value)
+    }
+
+    /** RA3EV-2 (mutant m11 `ep` checked on EV only; D18 c): an empty SNAP with an ep the link may not acknowledge is never Live. */
+    @Test fun anEmptySnapWhoseEpTheLinkCannotAcknowledgeEndsTheAttemptWithoutLive() = runTest {
+        for (bad in listOf("", "e".repeat(257))) {
+            val r = rig(); val c = RecConsumer(); val l = FakeEvLink(1)
+            r.src.open(c); runCurrent(); r.up(l, streamInfo(EP, 3)); runCurrent()
+            r.frames(1, snapFrame(3, 4, "new", ep = bad)); runCurrent()
+            assertEquals(listOf(CrpCause.PROTO to "ev-proto"), l.failures.toList(), "ep of ${bad.length} characters")
+            assertTrue(c.phases.none { it is EvPhase.Live }, "${c.phases}")
+        }
+    }
+
+    /** RA3EV-2 (mutant m13 `false` taken for a refusal; D18 c): `ack() == false` = the attempt already ended: no gap, no line. */
+    @Test fun anAckOfAnAttemptThatAlreadyEndedIsNoRefusal() = runTest {
+        val r = rig(); val c = RecConsumer(); val l = FakeEvLink(1)
+        l.ackReturns = false
+        r.src.open(c); runCurrent(); r.up(l, streamInfo(EP, 0)); runCurrent()
+        r.frames(1, snapFrame(0, 1, "new"), evFrame(1)); runCurrent(); advanceTimeBy(2_000); runCurrent()
+        assertTrue(l.ackCalls > 0, "an ACK was asked for")
+        assertTrue(l.failures.isEmpty(), "${l.failures}")
+        assertTrue(r.logs.none { it.contains("ack-invalid") }, r.logs.toString())
+    }
+
+    /** RV3EV-1 (probe, mutant N10; D18 c): the forced ACK of close() refused by the link ends the attempt, as any refused ACK does (RA2b-2). */
+    @Test fun anAckRefusedAtCloseEndsTheAttempt() = runTest {
+        val r = rig(); val l = FakeEvLink(1)
+        r.src.open(RecConsumer()); runCurrent(); r.up(l, streamInfo(EP, 0)); runCurrent()
+        r.frames(1, snapFrame(0, 1, "new"), evFrame(1)); runCurrent()
+        assertTrue(l.failures.isEmpty(), "${l.failures}")
+        l.ackThrows = CrpStreamInvalid("ack-ev")
+        r.src.close(); runCurrent()
+        assertEquals(listOf(CrpCause.GAP to "ev-gap"), l.failures.toList())
+        assertTrue("unsub" !in l.calls, "nothing more on an attempt that ends: ${l.calls}")
+    }
+
+    /** RV3EV-3 (probe, mutant N7; D18 c): a VirtualMachineError out of ack() leaves the worker (W3), it is no refused ACK. */
+    @Test fun aVirtualMachineErrorOfAckIsNotSwallowed() = runTest {
+        val escaped = CopyOnWriteArrayList<Throwable>()
+        val own = CoroutineScope(SupervisorJob() + CoroutineExceptionHandler { _, t -> escaped += t })
+        val r = EvRig(own, StandardTestDispatcher(testScheduler), { testScheduler.currentTime }); val l = FakeEvLink(1)
+        l.ackThrows = StackOverflowError("link")
+        r.src.open(RecConsumer()); runCurrent(); r.up(l, streamInfo(EP, 0)); runCurrent()
+        r.frames(1, snapFrame(0, 1, "new")); runCurrent()
+        assertEquals(listOf("StackOverflowError"), escaped.map { it::class.simpleName })
+        assertTrue(l.failures.isEmpty(), "${l.failures}")
+        own.cancel()
     }
 }
