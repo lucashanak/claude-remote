@@ -211,9 +211,12 @@ internal class TxCrdRig(
         scope.cancel()
         sessions.forEach { runCatching { it.disconnect() } }
         FileLogger.platformLog = savedLog
-        runCatching { fx.close() }
+        // RA3EV-4 (as EvCrdRig): CrdFixture.close() throws when a process of the root outlived its SIGKILL — the one leak
+        // alarm: the rest of the cleanup runs, then it goes on
+        val leak = runCatching { fx.close() }.exceptionOrNull()
         CrpProcessState.resetForTest()
         CommFlags.resetForTest()
+        if (leak != null) throw leak
     }
 
     internal class Manager(private val s: Session) : ExecTransportManager {
@@ -234,8 +237,18 @@ internal class TxCrdRig(
     class Delta(val id: String, val u: String, val f: Long?, val o: Long, val z: Boolean, val bytes: ByteArray)
 
     inner class RawDaemon : AutoCloseable {
+        // RK2c-8: the fixture's environment, not the JVM's — no live TMUX/CLAUDE_CONFIG_DIR, the sandbox PATH, and the mark of
+        // this root, so CrdFixture.close() finds the process like every other child of the fixture
         val p: Process = ProcessBuilder("python3", File(f.home, ".claude-remote/streamd.py").path)
-            .apply { environment()["HOME"] = f.home.path; redirectError(ProcessBuilder.Redirect.DISCARD) }
+            .apply {
+                environment().apply {
+                    listOf("TMUX", "TMUX_PANE", "CLAUDE_CONFIG_DIR").forEach { remove(it) }
+                    put("HOME", f.home.path)
+                    put("CRD_TEST_ROOT", f.root.absolutePath)
+                    put("PATH", f.sandboxPath)
+                }
+                redirectError(ProcessBuilder.Redirect.DISCARD)
+            }
             .start()
         val deltas = CopyOnWriteArrayList<Delta>()
         val rawLines = CopyOnWriteArrayList<String>()

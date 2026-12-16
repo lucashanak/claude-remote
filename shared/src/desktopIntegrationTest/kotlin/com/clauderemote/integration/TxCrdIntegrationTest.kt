@@ -1,7 +1,6 @@
 package com.clauderemote.integration
 
 import com.clauderemote.session.service.TxRoute
-import com.clauderemote.session.service.TxVia
 import com.clauderemote.session.service.GatedExecChannels
 import com.clauderemote.session.service.TranscriptSink
 import com.clauderemote.session.service.crp.conn.CrpCause
@@ -30,13 +29,13 @@ import kotlin.test.assertTrue
  * ([TxCrdRig]: real `TranscriptService` + `CrpLayer` + CT over [CrdFixture], private HOME/`CRD_TEST_ROOT`, foreground).
  *
  * - Lockstep parity with the K1b reference (the raw NDJSON of the base's `streamd.py` on the same files): append, a 1.5 MB line,
- *   a delta over 2 MiB, a truncation, a pending reset (truncation only, KCT-17), a rotation in the middle of a burst, resume after
+ *   a delta over 3 MiB, a truncation, a pending reset (truncation only, KCT-17), a rotation in the middle of a burst, resume after
  *   `SIGSTOP` of the own daemon, gzip on and off — per step the bytes of `[f, o)` and the range compared byte for byte.
  * - N3 (KCT-2 b): an old file ≥ 6 MiB SUBscribed at 4 MiB, a rotation while its backlog flows: ≥ 3 MiB of the new file within 10 s.
  * - 65 watches: one `limit` fallback, 64 flow; the host limit of 256 (4 helper connections × 64): the next SUB `busy`.
  * - A bad uuid / wid / cwd never leaves (0 BYE, 0 Down for every shape, KCH-6).
  *
- * Every test asserts that the data rode CRP (`tx stats route=crp deltas=` > 0, every delta `TxVia.CRP`); the mutant "levers
+ * Every test asserts that the data rode CRP (`tx stats route=crp deltas=` > 0 with CT's counters); the mutant "levers
  * off" (`crdFlow = { null }` in the rig) turns each red. Cap 10 min (dodatek 4 §1.3), enforced at 1.5 × by the class rule.
  */
 class TxCrdIntegrationTest {
@@ -61,12 +60,19 @@ class TxCrdIntegrationTest {
         """{"type":"user","uuid":"$id","timestamp":"2026-12-15T10:00:00.000Z","message":{"role":"user","content":"hello $id${"x".repeat(pad)}"}}"""
     private fun lines(prefix: String, n: Int, pad: Int = 0) = (0 until n).joinToString("") { userLine("$prefix$it", pad) + "\n" }
 
-    /** The data rode CRP: the sink's CRP route delivered deltas, and every delta CT handed over is a CRP one. */
+    /**
+     * The data rode CRP: CT handed deltas to the sink and the sink's CRP route delivered some. (Every delta CT hands over is
+     * `TxVia.CRP` by construction, RT2c-12: no assertion of its own.) RT2c-6: the CRP lines carry CT's counters through the
+     * production wiring (`TranscriptService`'s `ctStats`), and CT counted the pieces it received.
+     */
     private fun assertCrpCarried(r: TxCrdRig) {
         assertTrue(r.recs.isNotEmpty(), "CT handed deltas to the sink")
-        assertTrue(r.recs.all { it.route.via == TxVia.CRP }, "every delta of CT is TxVia.CRP")
         val d = r.flushStats("crp")
         assertTrue(d > 0, "tx stats route=crp deltas=$d: ${r.statsLines}")
+        val crpLines = r.statsLines.filter { " route=crp " in it }
+        assertTrue(crpLines.all { " unheld=" in it }, "every CRP stats line carries CT's counters: $crpLines")
+        val pieces = crpLines.sumOf { Regex(""" pieces=(\d+)""").find(it)?.groupValues?.get(1)?.toLong() ?: 0L }
+        assertTrue(pieces > 0, "CT's pieces in the CRP stats lines: $crpLines")
     }
 
     private fun concat(bs: List<ByteArray>): ByteArray = java.io.ByteArrayOutputStream().also { o -> bs.forEach { o.write(it) } }.toByteArray()
@@ -100,6 +106,10 @@ class TxCrdIntegrationTest {
     @Test fun eightParityScenariosOverRealCrdMatchStreamdByteForByte() {
         val r = TxCrdRig().also { rig = it }
         r.RawDaemon().use { raw ->
+            // RK2c-8: the reference streamd runs in the fixture's environment and carries this root's mark (CrdFixture.close())
+            val env = File("/proc/${raw.p.pid()}/environ").readText().split('\u0000')
+            assertTrue("CRD_TEST_ROOT=${r.f.root.absolutePath}" in env, "the mark of this root")
+            assertTrue(env.none { it.startsWith("TMUX=") || it.startsWith("TMUX_PANE=") || it.startsWith("CLAUDE_CONFIG_DIR=") }, "no live tmux or claude dir")
             // append (and a line waiting for its newline)
             val u1 = uuid(1); val f1 = start(r, raw, "p1", u1, lines("a", 2))
             val add = lines("b", 3)
@@ -114,11 +124,12 @@ class TxCrdIntegrationTest {
             val big = userLine("big", pad = 1_500_000) + "\n"
             step(r, raw, "p2", u2, f2.length() + big.length, "1.5 MB line") { f2.appendText(big) }
 
-            // a delta over 2 MiB (the daemon's window: ACK only after the whole delta would stall it)
+            // a delta over 3 MiB (the daemon's window: ACK only after the whole delta would stall it; RT2c-11: over the 1 MiB of
+            // an ACK cap plus the daemon's 2 MiB window, so a cap of the ACK value at 1 MiB stalls here too)
             val u3 = uuid(3); val f3 = start(r, raw, "p3", u3, lines("e", 1))
-            val huge = lines("h", 30, pad = 100_000)
-            assertTrue(huge.length > 2 * 1024 * 1024)
-            step(r, raw, "p3", u3, f3.length() + huge.length, "delta over 2 MiB") { f3.appendText(huge) }
+            val huge = lines("h", 40, pad = 100_000)
+            assertTrue(huge.length > 3 * 1024 * 1024 + 512 * 1024)
+            step(r, raw, "p3", u3, f3.length() + huge.length, "delta over 3 MiB") { f3.appendText(huge) }
 
             // truncation: read again from 0
             val u4 = uuid(4); val f4 = start(r, raw, "p4", u4, lines("t", 4))
@@ -230,7 +241,9 @@ class TxCrdIntegrationTest {
         files.forEachIndexed { i, f -> f.appendText(userLine("${ids[i]}-more") + "\n") }
         waitUntil(60_000, "64 sessions got their line over CRP") { ids.count { id -> r.crpRecs(id).isNotEmpty() } == 64 }
         assertEquals(emptyList(), r.crpRecs(off.single()).map { it.o }, "the 65th never rode CRP")
-        assertTrue(r.logs.none { Regex("""err code=\S+ re=SUB""").containsMatchIn(it) }, "the daemon refused no SUB: the 65th never left")
+        // RK2c-5: a tx ERR re:SUB shows as CT's fallback `refused`/`busy` (CrpConnection hands it to onSubRefused), never as `err code=`
+        assertTrue(r.logs.none { Regex("""tx fallback wid=\S+ cause=(refused|busy)""").containsMatchIn(it) },
+            "the daemon refused no SUB, the 65th never left: ${r.logs.filter { "fallback" in it }}")
         assertTrue(r.downs().isEmpty(), "the connection lived: ${r.downs()}")
         assertCrpCarried(r)
     }
@@ -299,10 +312,14 @@ class TxCrdIntegrationTest {
         }
         Thread.sleep(5_000)
         for ((id, _, _) in bad) assertTrue(!r.activeOverCrp(id), "$id is not watched over CRP")
-        assertTrue(r.logs.none { Regex("""err code=""").containsMatchIn(it) }, "the daemon refused nothing: ${r.logs.filter { "err code" in it }}")
+        // RK2c-5: each shape is refused by the client itself (`invalid`), none by the daemon (`refused`/`busy` = an ERR re:SUB)
+        for ((id, _, _) in bad) assertTrue(r.logs.any { "tx fallback wid=$id cause=invalid" in it }, "$id fell back as invalid: ${r.logs.filter { "fallback" in it }}")
+        assertTrue(r.logs.none { Regex("""tx fallback wid=.* cause=(refused|busy)""").containsMatchIn(it) }, "the daemon refused nothing: ${r.logs.filter { "fallback" in it }}")
         assertEquals(1, r.ups(), "no new attempt"); assertTrue(r.downs().isEmpty(), "no Down: ${r.downs()}")
-        val crd = r.fx.daemonOut?.readTextOrEmpty() ?: ""
-        assertTrue(!crd.contains("E_PROTO") && !crd.contains("bye"), "the daemon said no BYE: ${crd.takeLast(2000)}")
+        // crd logs a connection's end as `ev=conn-close … cause=` (a BYE included): the app's one connection never closed
+        val conn = r.crdLog().lines().filter { "dev=desktop-7e1f0c22" in it }
+        assertEquals(1, conn.count { "ev=conn-open" in it }, "one connection of the app: $conn")
+        assertEquals(emptyList(), conn.filter { "ev=conn-close" in it }, "the daemon closed no connection of the app (no BYE)")
         gf.appendText(userLine("g-more") + "\n")
         waitUntil(30_000, "the valid session still flows") { r.crpRecs("good").isNotEmpty() }
         assertCrpCarried(r)

@@ -655,7 +655,7 @@ internal class TranscriptService(
             override fun onTxDown(serverId: String, attempt: Long, cause: CrpCause, end: CrpStreamEnd) =
                 txServer(serverId).owner.onTxDown(attempt, end)
             override fun onWidFallback(serverId: String, sessionId: String, cause: String, forLife: Boolean) {
-                txServer(serverId).owner.onWidFallback(sessionId, forLife)
+                txServer(serverId).owner.onWidFallback(sessionId, forLife, cause)
                 FileLogger.log(TAG, "tx $serverId fallback to poll cause=$cause forLife=$forLife")
             }
         })

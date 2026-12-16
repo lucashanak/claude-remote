@@ -1,5 +1,6 @@
 package com.clauderemote.session.service
 
+import com.clauderemote.session.service.crp.conn.CrpLogLimiter
 import com.clauderemote.session.service.crp.tx.TxSourceStats
 import com.clauderemote.session.transcript.TranscriptStream
 import com.clauderemote.util.DataMeter
@@ -68,6 +69,8 @@ internal class TxSinkImpl(
 
     private val queues = ConcurrentHashMap<String, ServerQueue>()
     private val stats = ConcurrentHashMap<String, TxStats>()
+    /** RK2c-3: the sink's own lines go through a limiter with fixed keys (per server, class), like every line of CT and K. */
+    private val limiter = CrpLogLimiter(clock)
 
     private fun statsOf(serverId: String, via: TxVia): TxStats =
         stats.computeIfAbsent("$serverId/${via.name}") {
@@ -145,11 +148,15 @@ internal class TxSinkImpl(
         }
     }
 
-    /** A delivery that threw: dropped and counted (the safety poll reads it), one line without content. */
+    /** A delivery that threw: dropped and counted (the safety poll reads it), one line without content, at most one a minute per class. */
     private fun workerError(serverId: String, item: Item, e: Throwable) {
         statsOf(serverId, item.route.via).dropped()
-        log("tx sink worker of $serverId: ${e::class.simpleName} on a delivery, the delta is dropped (the safety poll reads it)")
+        val name = e::class.simpleName ?: "Throwable"
+        val held = limiter.admit("$serverId/sink-error/$name") ?: return
+        log("tx sink worker of $serverId: $name on a delivery, the delta is dropped (the safety poll reads it)" + repeated(held))
     }
+
+    private fun repeated(held: Int) = if (held > 0) " repeated=$held" else ""
 
     private suspend fun deliver(serverId: String, q: ServerQueue, item: Item) {
         val st = statsOf(serverId, item.route.via)
@@ -165,7 +172,8 @@ internal class TxSinkImpl(
             val have = stream.offsetFor(item.u)
             if (item.o < 0 || (have > 0 && item.o - item.bytes.size > have)) {
                 st.dropped()
-                log("tx delta of ${item.sessionId} dropped: an unknown start with an end beyond the stream's offset")
+                val held = limiter.admit("$serverId/sink-unknown-start")
+                if (held != null) log("tx delta of ${item.sessionId} dropped: an unknown start with an end beyond the stream's offset" + repeated(held))
                 return
             }
         }
@@ -237,37 +245,46 @@ internal class TxStats(
     private var deltas = 0; private var bytes = 0L; private var wire = 0L; private var dropped = 0; private var resets = 0
     private val lags = ArrayList<Long>()
 
-    fun delivered(n: Int, wireBytes: Int, reset: Boolean, lagMs: Long?) = write(synchronized(this) {
-        deltas++; bytes += n; wire += wireBytes
-        if (reset) resets++
-        if (lagMs != null) lags += lagMs
-        tick()
-    })
-
-    fun dropped() = write(synchronized(this) { dropped++; tick() })
-
-    /** Under the monitor: the line of a window that is over, else null. */
-    private fun tick(): String? {
-        val now = clock()
-        if (windowStart < 0) { windowStart = now; return null }
-        return if (now - windowStart >= WINDOW_MS) emitLocked(now) else null
+    fun delivered(n: Int, wireBytes: Int, reset: Boolean, lagMs: Long?) {
+        val c = ctNow()
+        write(synchronized(this) {
+            deltas++; bytes += n; wire += wireBytes
+            if (reset) resets++
+            if (lagMs != null) lags += lagMs
+            tick(c)
+        })
     }
 
-    fun emit() = write(synchronized(this) { emitLocked(clock()) })
+    fun dropped() { val c = ctNow(); write(synchronized(this) { dropped++; tick(c) }) }
+
+    /** RK2c-7: CT's counters are read BEFORE the monitor — the injected lambda never runs under it. */
+    private fun ctNow(): TxSourceStats? = ct?.invoke()
+
+    /** Under the monitor: the line of a window that is over, else null. */
+    private fun tick(c: TxSourceStats?): String? {
+        val now = clock()
+        if (windowStart < 0) { windowStart = now; return null }
+        return if (now - windowStart >= WINDOW_MS) emitLocked(now, c) else null
+    }
+
+    fun emit() { val c = ctNow(); write(synchronized(this) { emitLocked(clock(), c) }) }
 
     /** Without an event: write the window if it is over (the worker's idle tick). */
-    fun tickIdle() = write(synchronized(this) { val now = clock(); if (windowStart >= 0 && now - windowStart >= WINDOW_MS) emitLocked(now) else null })
+    fun tickIdle() {
+        val c = ctNow()
+        write(synchronized(this) { val now = clock(); if (windowStart >= 0 && now - windowStart >= WINDOW_MS) emitLocked(now, c) else null })
+    }
 
     /** Outside the monitor. */
     private fun write(line: String?) { if (line != null) log(line) }
 
-    /** Under the monitor: closes the window and gives back its line (null = it counted nothing). */
-    private fun emitLocked(now: Long): String? {
+    /** Under the monitor: closes the window and gives back its line (null = it counted nothing); [snap] = CT's counters, read before the monitor. */
+    private fun emitLocked(now: Long, snap: TxSourceStats?): String? {
         if (deltas == 0 && dropped == 0) { windowStart = now; return null }
         val sorted = lags.sorted()
         fun pct(p: Int): String = if (sorted.isEmpty()) "-" else sorted[((sorted.size - 1) * p) / 100].toString()
         var line = "tx stats server=$serverId route=$route deltas=$deltas bytes=$bytes wire=$wire dropped=$dropped reset=$resets lag_p50=${pct(50)} lag_p95=${pct(95)}"
-        ct?.invoke()?.let { c ->
+        snap?.let { c ->
             val unheld = c.unheld; val pieces = c.pieces; val resetsCt = c.resets
             line += " unheld=${unheld - ctUnheld} pieces=${pieces - ctPieces} ct_resets=${resetsCt - ctResets} peak_partial=${c.peakPartialBytes}"
             ctUnheld = unheld; ctPieces = pieces; ctResets = resetsCt

@@ -76,8 +76,8 @@ class TxLogTest {
             val secret = """{"type":"user","uuid":"11111111-2222-3333-4444-555555555555","timestamp":"2026-12-10T10:00:00.000Z","cwd":"/srv/secret/project","message":{"role":"user","content":"top secret text"}}""" + "\n"
             assertTrue(sink.onDelta("srv-1", TxRoute(TxVia.STREAMD, run), "s1", "u-1", 100, 100L + secret.length, secret.toByteArray(), false, 42))
             val end = System.currentTimeMillis() + 3_000
-            while (stream.entries.value.isEmpty() && System.currentTimeMillis() < end) Thread.sleep(10)
-            sink.flushStats()
+            // the worker counts the delta only after the stream took it: flush until its line is there (kolo 3b, a race of this test)
+            while (logs.none { it.startsWith("tx stats") } && System.currentTimeMillis() < end) { sink.flushStats(); Thread.sleep(20) }
             val line = logs.single { it.startsWith("tx stats") }
             assertTrue(line.matches(Regex("""tx stats server=srv-1 route=streamd deltas=1 bytes=\d+ wire=42 dropped=0 reset=0 lag_p50=\d+ lag_p95=\d+""")), line)
             for (leak in listOf("secret", "11111111", "2026-12", "/srv", "project", "cwd", "timestamp")) assertFalse(line.contains(leak), "$leak in $line")
@@ -216,5 +216,59 @@ class TxLogTest {
             val line = logs.single { it.contains("route=crp") }
             assertTrue(line.endsWith(" unheld=0 pieces=4 ct_resets=0 peak_partial=0"), line)
         } finally { scope.cancel() }
+    }
+
+    // ---- kolo 3 (dodatek B2bc-5 §2.3). D18 against BASE3 06ea0405 in B2bc-rozhodnuti-TX.md (Kolo 3) ----
+
+    /** RT2c-7 (c, probe of the tests review, mutant M35): the streamd line of the same server never carries CT's counters. */
+    @Test fun theStreamdLineOfACrpServerCarriesNoCtCounters() {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        try {
+            val logs = CopyOnWriteArrayList<String>()
+            val ct = com.clauderemote.session.service.crp.tx.TxSourceStats().also { it.pieces = 4 }
+            val noop = object : TxOwnerEffects {
+                override fun stopStreamd() {}; override fun startStreamd() {}; override fun watchAllOverCrp(attempt: Long) {}
+                override fun unwatchAllOverCrp() {}
+            }
+            val owner = TxOwner(scope, noop, graceMs = 60_000)
+            val run = owner.beginStreamdRun()!!
+            val sink = TxSinkImpl(scope, { owner }, { null }, { logs += it }, ctStats = { if (it == "srv-1") ct else null })
+            sink.onDelta("srv-1", TxRoute(TxVia.STREAMD, run), "gone", "u", 0, 2, "x\n".toByteArray(), false, 2)
+            val end = System.currentTimeMillis() + 3_000
+            while (System.currentTimeMillis() < end && logs.none { it.contains("route=streamd") }) { sink.flushStats(); Thread.sleep(20) }
+            val line = logs.single { it.contains("route=streamd") }
+            assertFalse(line.contains("unheld="), line)
+        } finally { scope.cancel() }
+    }
+
+    /** RK2c-7 (a1): CT's counters are read before the stats' monitor — the injected lambda never runs under it. */
+    @Test fun ctsCountersAreReadOutsideTheStatsMonitor() {
+        var now = 0L
+        val underMonitor = CopyOnWriteArrayList<Boolean>()
+        val ct = com.clauderemote.session.service.crp.tx.TxSourceStats().also { it.pieces = 1 }
+        lateinit var st: TxStats
+        st = TxStats("srv-9", "crp", { now }, { }, ct = { underMonitor += Thread.holdsLock(st); ct })
+        st.delivered(1, 1, false, null); now = TxStats.WINDOW_MS
+        st.dropped()                                    // closes the window: the line reads CT's counters
+        st.delivered(1, 1, false, null); st.emit()
+        st.delivered(1, 1, false, null); now = 3 * TxStats.WINDOW_MS; st.tickIdle()
+        assertTrue(underMonitor.isNotEmpty(), "the lambda was asked")
+        assertEquals(emptyList(), underMonitor.filter { it }, "CT's counters read while the stats' monitor was held")
+    }
+
+    /**
+     * RV3TX-3 (c, probe of the verification; mutants N12b/N12a): a window that ends with a delivery (the usual way of the line) and
+     * one that ends in the worker's idle tick both carry CT's counters, like `dropped` and `emit`.
+     */
+    @Test fun everyWayAWindowEndsCarriesCtsCounters() {
+        var now = 0L; val lines = ArrayList<String>()
+        val ct = com.clauderemote.session.service.crp.tx.TxSourceStats().also { it.pieces = 4 }
+        val st = TxStats("srv-9", "crp", { now }, { lines += it }, ct = { ct })
+        st.delivered(1, 1, false, null); now += TxStats.WINDOW_MS; st.delivered(1, 1, false, null)
+        assertTrue(lines.single().contains(" pieces=4 "), lines.toString())
+        ct.pieces = 6
+        st.delivered(1, 1, false, null); now += TxStats.WINDOW_MS; st.tickIdle()
+        assertEquals(2, lines.size, lines.toString())
+        assertTrue(lines.last().contains(" pieces=2 "), lines.toString())
     }
 }

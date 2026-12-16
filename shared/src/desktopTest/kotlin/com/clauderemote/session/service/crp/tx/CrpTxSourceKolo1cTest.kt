@@ -316,11 +316,19 @@ class CrpTxSourceKolo1cTest {
         assertEquals("invalid", e.listener.fallbacks.single().cause)
     }
 
-    /** N02 holds against a daemon that breaks the rule (crd 0.2.0 always sends the uuid of the SUB). */
+    /**
+     * N02 holds against a daemon that breaks the rule (crd 0.2.0 always sends the uuid of the SUB): no ACK, nothing delivered.
+     * Kolo 3 (RA2c-2, dodatek B2bc-5 §2.3): and the held wid goes to the poll as `invalid` with its UNSUB — the frozen window of
+     * that wid on the daemon and `active()` still true were the hole (`CrpTxSourceKolo3Test.aForeignUuidOnAHeldWidSendsTheSessionToThePoll`).
+     */
     @Test fun aPieceWithAForeignUuidOnTheHeldWidGetsNothing() = runTest {
         val e = TxEnv(this, feats = TX); e.open(); e.watch("a"); e.up()
+        val wire = e.wire("a")
         e.text("a", 0, L1, u = U2)
         assertEquals(0, e.link.acks.size); assertEquals(0, e.sink.deltas.size)
+        assertEquals(listOf(wire), e.link.unsubs)
+        assertEquals("invalid", e.listener.fallbacks.single().cause)
+        assertFalse(e.src.active("a"))
     }
 
     // ---------------------------------------------------------------- CTc8: active() after close() (RACTb-2)

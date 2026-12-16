@@ -471,4 +471,36 @@ class TxOwnerTest {
         o.onTxDown(1, CrpStreamEnd.RETRY); o.onTxUp(2)
         assertFalse(o.pollOnly("a"))
     }
+
+    // ---- kolo 3 (dodatek B2bc-5 §2.3). D18 against BASE3 06ea0405 in B2bc-rozhodnuti-TX.md (Kolo 3) ----
+
+    /**
+     * RK2c-4 ((b) new parameter, mutant "limit is poll-only"): a `limit` fallback is no refusal — CT brings the wid back by itself
+     * once one of the 64 places is free — so it never becomes poll-only; `busy`/`refused`/`invalid` still do.
+     */
+    @Test fun aLimitFallbackIsNoPollOnlyRefusal() {
+        val (o, _) = owner(TestScope())
+        o.onTxUp(1)
+        o.onWidFallback("a", forLife = false, cause = "limit")
+        assertFalse(o.pollOnly("a"))
+        assertTrue(o.daemonActive("a", streamdLive = false) { true }, "back on CRP: CT's own answer counts")
+        assertFalse(o.daemonActive("a", streamdLive = false) { false }, "while it waits for a place: polled")
+        o.onWidFallback("b", forLife = false, cause = "busy")
+        assertTrue(o.pollOnly("b"))
+        o.onTxDown(1, CrpStreamEnd.RETRY)
+        o.onWidFallback("c", forLife = false, cause = "limit")
+        o.onTxUp(2)
+        assertFalse(o.pollOnly("c"), "nor told while no attempt is live")
+    }
+
+    /** RV3TX-4 (c, probe of the verification, mutant N19): every other cause is a refusal and stays poll-only. */
+    @Test fun everyFallbackButALimitIsPollOnly() {
+        val (o, _) = owner(TestScope())
+        o.onTxUp(1)
+        for (c in listOf("invalid", "refused", "busy", "broken", "oversize")) {
+            o.onWidFallback(c, forLife = false, cause = c)
+            assertTrue(o.pollOnly(c), c)
+        }
+        assertFalse(o.pollOnly("x"))
+    }
 }

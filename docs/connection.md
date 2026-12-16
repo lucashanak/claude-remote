@@ -1464,6 +1464,16 @@ channel each: `reconcile`, `git.status`, `health`, `redraw`, `probe.has-session`
   pinned by `JschCrpPipeTest`). sshd sends WINDOW_ADJUST only after more than 96 KiB consumed, so a smaller limit
   would wait forever; 128 KiB at 7 KB/s is 18.7 s, below the 35 s dead limit. The window is end to end, so this holds
   over Cloudflare as well. A PING "goes out" only once at most 128 KiB lies in front of it.
+- **Known limit: an RPC behind a transcript catch-up (P5).** The other direction has no bound of its own: the CRP channel
+  opens with JSch's default local window (1 MiB), and crd puts an answer in front of TX only in its own queue. While tx
+  catches up over a slow link, an RPC on the same channel waits behind the bytes already under way: at 1 Mbit/s p95 ~13 s
+  with incompressible data and ~12 s with ordinary text; ~0.2 s only while the whole catch-up fits the window, as the
+  repeated sentence of `TxBurstMeasureTest` does (outside CI; its latency limit stays red until this is solved). A smaller
+  window is no way out (measured: 64 KiB still p95 5.3 s, but at most 665 kB/s at an RTT of 80 ms). During a catch-up crd
+  closes the connection (`write-timeout`) after an outage of 6 s or more with either window; an outage is survived only
+  when all that is left fits the window. Where the rest waits is not measured;
+  that, a bound on TX in flight in crd, and crd's `WriteTimeout` (10 s, the client waits 35 s) are a crd batch of their
+  own. Until then `crd-tx` stays off on the live server; `crd-ev` is not affected by that.
 - **Silence (W-02).** CRP silence counts from the last frame received (or the grace of a return to the foreground)
   without the time the first PING since then waited in the writer behind a frame that was moving; a further PING
   waiting behind a PING that already went out unanswered counts as silence. A connection is therefore `hung` at the

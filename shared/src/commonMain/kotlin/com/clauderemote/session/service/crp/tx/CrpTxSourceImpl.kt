@@ -17,13 +17,15 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
-import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.selects.onTimeout
 import kotlinx.coroutines.selects.select
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
@@ -136,8 +138,13 @@ internal class CrpTxSourceImpl(private val deps: CrpStreamDeps) : CrpTxSource, C
     private var nextSeq = 0L
     private var nextGen = 0L
 
-    /** When the last piece of any wid arrived (the worker only): "silence since the SUB" is silence of the whole tx stream (R6, P5). */
-    private var lastPieceAt = Long.MIN_VALUE
+    /**
+     * When the last piece of the WAVE arrived (the worker only): "silence since the SUB" is silence of the wave's stream (R6, P5).
+     * Only the first piece after a SUB and the pieces of a backlog (`more`, the last one included) count, whatever the wid's state
+     * (dodatek B2bc-6 §2, RA3TX-3): a live tail (a line without `more` every few hundred ms) is no backlog in front of the wave and
+     * must not hold its slots for [TxLimits.WAVE_STALL_MS], neither of a SUBBED session nor of one that works inside the wave.
+     */
+    private var lastWavePieceAt = Long.MIN_VALUE
     private var link: CrpStreamLink? = null
     private var attempt = -1L
     @Volatile private var txUp = false
@@ -291,15 +298,15 @@ internal class CrpTxSourceImpl(private val deps: CrpStreamDeps) : CrpTxSource, C
 
     /**
      * R6: 1.5 s of quiet after a piece without `more`, or 1.5 s of silence after the SUB; never later than [TxLimits.WAVE_STALL_MS]
-     * after the SUB. Silence after the SUB is silence of the whole tx stream (P5): over a slow link the wid's first piece queues
-     * behind the pieces of the wids before it, so "nothing came for this wid" freed a slot every 1.5 s, all 51 wids were SUBscribed
-     * within seconds and crd's queue overflowed (`conn-overflow type=TX` at 1 Mbit/s with incompressible backlogs).
+     * after the SUB. Silence after the SUB is silence of the wave's stream (P5, [lastWavePieceAt]): over a slow link the wid's first
+     * piece queues behind the pieces of the wids before it, so "nothing came for this wid" freed a slot every 1.5 s, all 51 wids were
+     * SUBscribed within seconds and crd's queue overflowed (`conn-overflow type=TX` at 1 Mbit/s with incompressible backlogs).
      */
     private fun releaseAt(w: W): Long {
         val quiet = when {
             w.gotPiece && w.lastMore -> Long.MAX_VALUE
             w.gotPiece -> w.lastActAt + TxLimits.QUIET_MS
-            else -> maxOf(w.lastActAt, lastPieceAt) + TxLimits.QUIET_MS
+            else -> maxOf(w.lastActAt, lastWavePieceAt) + TxLimits.QUIET_MS
         }
         return minOf(quiet, w.subAt + TxLimits.WAVE_STALL_MS)
     }
@@ -393,7 +400,9 @@ internal class CrpTxSourceImpl(private val deps: CrpStreamDeps) : CrpTxSource, C
     private suspend fun onWatch(op: Op.Watch) {
         val old = wids[op.sessionId]
         if (old != null) {
-            if (old.uuid == op.uuid) return // R8: the same watch on a live wid is nothing
+            // R8: the same watch on a live wid sends nothing; RK2c-9: its offset (and cwd) are the newest registration's — a
+            // re-registration of the same id hands CT a new stream, and the next SUB must read that one, never the disposed one
+            if (old.uuid == op.uuid) { old.cwd = op.cwd; old.offset = op.offset; return }
             old.uuid = op.uuid; old.cwd = op.cwd; old.offset = op.offset
             if (old.st == St.FALLBACK && old.cause == "invalid" && !old.life && !isBad(old)) { old.st = St.WAITING; old.cause = "" }
             if (old.wire == null) {
@@ -554,8 +563,10 @@ internal class CrpTxSourceImpl(private val deps: CrpStreamDeps) : CrpTxSource, C
             return Sub.REFUSED
         } catch (e: Throwable) {
             // RACTc-5 (defence in depth, dodatek 4 §0.4): any other throwable leaves it open whether the SUB left — UNSUB that
-            // wid at once (an UNSUB of a wid the daemon never saw is nothing to it); our own cancellation sends nothing (contract)
-            if (e !is VirtualMachineError && (e !is CancellationException || currentCoroutineContext().isActive)) unsubQuietly(l, wire)
+            // wid at once (an UNSUB of a wid the daemon never saw is nothing to it). RK2c-2 (dodatek B2bc-5 §1.3): the contract lets
+            // a CancellationException come also AFTER the started pair, so our own cancellation UNSUBs too — under NonCancellable
+            // (else the UNSUB would end at its first suspension) and bounded, so a link that never answers cannot hold a release
+            if (e !is VirtualMachineError) withContext(NonCancellable) { withTimeoutOrNull(TxLimits.UNSUB_ON_CANCEL_MS) { unsubQuietly(l, wire) } }
             throw e
         }
         if (!sent) return Sub.ENDED
@@ -579,7 +590,10 @@ internal class CrpTxSourceImpl(private val deps: CrpStreamDeps) : CrpTxSource, C
     private suspend fun onPiece(at: Long, f: CrpFrame) {
         if (at != attempt || !txUp) return
         val w = f.str("wid")?.let { held[it] }
-        if (w == null || f.str("u") != w.uuid) { dropUnheld(); return } // V3 3: a wid this source does not hold: no ACK
+        if (w == null) { dropUnheld(); return } // V3 3: a wid this source does not hold: no ACK
+        // RA2c-2: the held wid carries the uuid of its SUB; another `u` breaks the receive rules (KCH-11). Dropping it without ACK
+        // would freeze the wid's window on the daemon while `active()` stays true: UNSUB + poll instead, no ACK, nothing delivered
+        if (f.str("u") != w.uuid) { fallback(w, "invalid"); return }
         val fo = f.int("f"); val oo = f.int("o")
         if (fo == null || oo == null) { fallback(w, "invalid"); return }
         val data = when (val r = TxPieceCheck.check(fo, oo, f.str("enc"), w.enc, f.blob)) {
@@ -588,9 +602,10 @@ internal class CrpTxSourceImpl(private val deps: CrpStreamDeps) : CrpTxSource, C
         }
         stats.pieces++
         w.lastActAt = deps.clock()
-        lastPieceAt = w.lastActAt
+        val more = f.bool("more") == true
+        if (!w.gotPiece || w.lastMore || more) lastWavePieceAt = w.lastActAt
         w.gotPiece = true
-        w.lastMore = f.bool("more") == true
+        w.lastMore = more
         val wire = f.blob?.size ?: 0
         val reset = f.bool("reset") == true
         val rebase = reset && w.maxO > 0 // V3 4: the daemon went back to a new base after this SUB already acknowledged something

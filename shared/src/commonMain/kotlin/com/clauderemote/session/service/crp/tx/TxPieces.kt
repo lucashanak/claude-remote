@@ -24,6 +24,9 @@ internal object TxLimits {
     /** An ACK the link threw on goes again at the latest this long after, also when no piece comes (RKCTb-5). */
     const val ACK_RETRY_MS = 1_000L
 
+    /** The UNSUB of a SUB whose `sub` ended in our own cancellation waits at most this long (RK2c-2): a release never hangs on it. */
+    const val UNSUB_ON_CANCEL_MS = 5_000L
+
     /** The daemon's piece size (`crp.Piece`): a piece larger than this is a violation (KCH-11). */
     const val PIECE_MAX = 49_152L
 

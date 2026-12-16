@@ -424,4 +424,55 @@ class TxSinkTest {
             assertTrue(errs.single() is StackOverflowError)
         } finally { sc.cancel() }
     }
+
+    // ---- kolo 3 (dodatek B2bc-5 §2.3). D18 against BASE3 06ea0405 in B2bc-rozhodnuti-TX.md (Kolo 3) ----
+
+    /**
+     * RK2c-3 (a1): the sink's own lines go through a limiter with fixed keys: a delivery that keeps throwing, and unknown-start
+     * deltas that keep pointing past the offset, write one line a minute each (then one with `repeated=`), never one per delta.
+     */
+    @Test fun theSinksOwnLinesAreLimitedPerServerAndClass() {
+        val a = stream("a")
+        var now = 1_000L
+        val sink = TxSinkImpl(scope, { owner }, { streams[it] }, { logs += it }, clock = { now },
+            serverOf = { sid -> if (sid == "boom") throw IllegalStateException("boom") else "srv-1" })
+        val dq = AtomicInteger(); sink.onDequeued = { _, _ -> dq.incrementAndGet() }
+        val route = TxRoute(TxVia.STREAMD, owner.beginStreamdRun()!!)
+        val l = (userLine("q1") + "\n").toByteArray()
+        repeat(5) { assertTrue(sink.onDelta("srv-1", route, "boom", "u-b", 0, l.size.toLong(), l, false, l.size)) }
+        repeat(4) { sink.onDelta("srv-1", route, "a", "u-a", TxSinkImpl.F_UNKNOWN, 100L + l.size + 1, l, false, l.size) }
+        assertTrue(waitFor(3_000) { dq.get() == 9 })
+        Thread.sleep(100)
+        val err = { logs.filter { "IllegalStateException on a delivery" in it } }
+        val far = { logs.filter { "an unknown start with an end beyond" in it } }
+        assertEquals(1, err().size, logs.toString())
+        assertEquals(1, far().size, logs.toString())
+        now += 60_000
+        assertTrue(sink.onDelta("srv-1", route, "boom", "u-b", 0, l.size.toLong(), l, false, l.size))
+        sink.onDelta("srv-1", route, "a", "u-a", TxSinkImpl.F_UNKNOWN, 100L + l.size + 1, l, false, l.size)
+        assertTrue(waitFor(3_000) { dq.get() == 11 && err().size == 2 && far().size == 2 }, logs.toString())
+        assertTrue(err().last().endsWith(" repeated=4"), err().last())
+        assertTrue(far().last().endsWith(" repeated=3"), far().last())
+        assertEquals(100L, a.offsetFor("u-a"))
+    }
+
+    /**
+     * RV3TX-2 (c, probe of the verification; mutants N8s no server in the key, N8c no class in the key, N16 a limited one is not
+     * counted): the error line is limited per server AND per class of the error, and every thrown delivery counts as dropped.
+     */
+    @Test fun theSinkErrorLineIsLimitedPerServerAndPerClass() {
+        val sink = TxSinkImpl(scope, { owner }, { streams[it] }, { logs += it }, clock = { 1_000L },
+            serverOf = { if (it == "ise") throw IllegalStateException("x") else throw IllegalArgumentException("x") })
+        val dq = AtomicInteger(); sink.onDequeued = { _, _ -> dq.incrementAndGet() }
+        val l = (userLine("q") + "\n").toByteArray(); val route = TxRoute(TxVia.STREAMD, owner.beginStreamdRun()!!)
+        for ((srv, sid) in listOf("s1" to "ise", "s1" to "ise", "s1" to "iae", "s2" to "ise")) {
+            assertTrue(sink.onDelta(srv, route, sid, "u", 0, l.size.toLong(), l, false, l.size))
+        }
+        val lines = { logs.filter { "on a delivery" in it }.map { it.substringAfter("worker of ").substringBefore(" on a delivery") } }
+        assertTrue(waitFor(3_000) { dq.get() == 4 && lines().size >= 3 }, logs.toString())
+        Thread.sleep(200)
+        assertEquals(listOf("s1: IllegalArgumentException", "s1: IllegalStateException", "s2: IllegalStateException"), lines().sorted())
+        sink.flushStats()
+        assertTrue(waitFor(3_000) { logs.any { "server=s1" in it && " dropped=3 " in it } }, "every thrown delivery counts, the limited ones too: $logs")
+    }
 }

@@ -189,10 +189,16 @@ internal class TxOwner(
         }
     }
 
-    /** `onWidFallback`: [sessionId] is polled from now on ([forLife] = until restart). */
-    fun onWidFallback(sessionId: String, forLife: Boolean) = synchronized(lock) {
+    /**
+     * `onWidFallback`: [sessionId] is polled from now on ([forLife] = until restart). RK2c-4: a `limit` fallback (the 65th wid of
+     * a connection, KCH-10) is no refusal: CT brings it back by itself once one of the 64 places is free, and no listener event
+     * says so. It is polled while it waits all the same (CT's `active` is false for it), so it never becomes poll-only here —
+     * else it stayed on the poll and its re-registrations never reached CT until the next Up.
+     */
+    fun onWidFallback(sessionId: String, forLife: Boolean, cause: String = "") = synchronized(lock) {
         when {
             forLife -> pollOnlyForLife += sessionId
+            cause == LIMIT -> {}
             liveAttempt < 0 -> { pollOnlyNextUp += sessionId; pollOnlyNow += sessionId }
             else -> pollOnlyNow += sessionId
         }
@@ -268,5 +274,7 @@ internal class TxOwner(
     companion object {
         /** R1: tx waits this long on a retry before streamd takes over again; an Up inside it goes back to CRP. */
         const val GRACE_MS = 10_000L
+        /** CT's cause of a fallback that only waits for a free place of the 64 (RK2c-4). */
+        const val LIMIT = "limit"
     }
 }

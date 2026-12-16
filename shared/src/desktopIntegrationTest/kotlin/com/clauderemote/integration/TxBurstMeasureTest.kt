@@ -19,10 +19,15 @@ import java.util.concurrent.TimeUnit
 import kotlin.test.assertTrue
 
 /**
- * TX-2 = P5 (dodatek 1 §3.6, dodatek B2bc-4 §1.3): 51 watches with non-zero offsets catch up over ONE CRP connection through a
- * 1 Mbit/s [ThrottleRelay] — once with gzip on compressible lines, once on incompressible ones. Limits: crd logs no
- * `conn-overflow` (stdout of `crd serve` and its `crd.log`), the connection never drops, no `hung`, and the p95 of `probe.has-session` during the burst stays ≤ 2× its p95
- * without the burst (measured in the same run). Mutant "waves off" (`TxLimits.WAVE_K` = ∞) ⇒ red.
+ * TX-2 = P5 (dodatek 1 §3.6, dodatek B2bc-4 §1.3, dodatky B2bc-5 §1.1 and B2bc-6 §1): 51 watches with non-zero offsets catch up
+ * over ONE CRP connection through a 1 Mbit/s [ThrottleRelay] — once with gzip on compressible lines, once on incompressible ones.
+ * Two kinds of limits, reported apart (RA3TX-4), each on its own `P5 HARD` / `P5 LATENCY` line and in the failure:
+ *  - HARD — red is a regression: crd logs no `conn-overflow` (stdout of `crd serve` and its `crd.log`), the connection never
+ *    drops, no `hung`, every backlog arrives whole and over CRP, no probe fails or falls to Stage A. Mutant "waves off"
+ *    (`TxLimits.WAVE_K` = ∞) ⇒ red here.
+ *  - LATENCY — the target, red today (the known limit in `docs/connection.md`: p95 ~13 s on the incompressible run; its fix is a
+ *    crd batch of its own): for BOTH runs the `probe.has-session` round trips during the burst keep p95 ≤ the p95 without the burst
+ *    (measured in the same run) + [P95_OVER_BASELINE_MS] and max ≤ [MAX_MS].
  *
  * Outside the normal integration run: the filter of C0i-5 in `shared/build.gradle.kts` excludes this class unless
  * `-PcrBurst=true` (`--tests '*TxBurstMeasureTest'` ⇒ tests 1, skipped 0). Cap 20 min, rule 1.5 ×.
@@ -33,6 +38,10 @@ class TxBurstMeasureTest {
         private const val STAGE_A = -1L
         private const val FAILED = -2L
         private const val MAX_IN_FLIGHT = 4
+        /** P5: p95 during the burst at most this much over the baseline p95 (dodatek B2bc-5 §1.1). */
+        private const val P95_OVER_BASELINE_MS = 1_500L
+        /** P5: no round trip during the burst over this (dodatek B2bc-5 §1.1). */
+        private const val MAX_MS = 3_000L
     }
 
     private var rig: TxCrdRig? = null
@@ -40,7 +49,7 @@ class TxBurstMeasureTest {
 
     @get:Rule val dumpOnFailure = object : TestWatcher() {
         override fun failed(e: Throwable?, description: Description?) { rig?.let { println(it.dump()) } }
-        override fun finished(description: Description?) { rig?.close(); relay?.close() }
+        override fun finished(description: Description?) { try { rig?.close() } finally { relay?.close() } }
     }
 
     private fun uuid(run: Int, n: Int) = "%08x-0000-4000-8000-%012x".format(0xc0000000L + run * 1000 + n, n)
@@ -85,7 +94,7 @@ class TxBurstMeasureTest {
     }
 
     /** 51 sessions SUBscribed at non-zero offsets with [backlog] bytes behind each; probes while they catch up. */
-    private fun run(r: TxCrdRig, run: Int, compressible: Boolean, backlog: Int, baseline: Long, problems: MutableList<String>): String {
+    private fun run(r: TxCrdRig, run: Int, compressible: Boolean, backlog: Int, baseline: Long, hard: MutableList<String>, latency: MutableList<String>): String {
         val rnd = java.util.Random(run.toLong())
         val ids = (0 until 51).map { "b${run}x$it" }
         val files = ids.mapIndexed { i, id ->
@@ -104,13 +113,13 @@ class TxBurstMeasureTest {
         val done = { ids.withIndex().all { (i, id) -> r.crpRecs(id).lastOrNull()?.o == files[i].first.length() } }
         val skipped = IntArray(1)
         val all = probing(r, 500, skipped) { !done() && System.nanoTime() < deadline }
-        check(done()) { "the 51 backlogs did not arrive in 15 min: ${ids.count { r.crpRecs(it).isNotEmpty() }} started" }
+        check(done()) { "P5 HARD: the 51 backlogs did not arrive in 15 min: ${ids.count { r.crpRecs(it).isNotEmpty() }} started" }
         val ms = (System.nanoTime() - t0) / 1_000_000
         val wire = relay!!.down.get() - wire0
         for ((i, id) in ids.withIndex()) {
             val f = files[i].first
             val got = java.io.ByteArrayOutputStream().also { o -> r.crpRecs(id).forEach { o.write(it.bytes) } }.toByteArray()
-            if (!got.contentEquals(f.readBytes().copyOfRange(files[i].second.toInt(), f.length().toInt()))) problems += "run $run: $id: the backlog is not whole"
+            if (!got.contentEquals(f.readBytes().copyOfRange(files[i].second.toInt(), f.length().toInt()))) hard += "run $run: $id: the backlog is not whole"
         }
         val during = all.filter { it >= 0 }.sorted()
         val stageA = all.count { it == STAGE_A }
@@ -119,9 +128,10 @@ class TxBurstMeasureTest {
         val summary = "run=$run gzip_data=$compressible backlog=${51L * backlog} B in $ms ms, wire=$wire B, probes=${during.size} " +
             "(stageA=$stageA failed=$failed skipped_at_${MAX_IN_FLIGHT}_in_flight=${skipped[0]}), p50=${during.getOrNull(during.size / 2)} ms, p95=$p ms, max=${during.lastOrNull()} ms (baseline p95 $baseline ms)"
         println("P5 $summary")
-        if (during.size < 5) problems += "fewer than 5 probes during the burst: $summary"
-        if (stageA != 0 || failed != 0) problems += "a probe fell to Stage A or failed: $summary"
-        if (p > 2 * baseline) problems += "p95 of probe.has-session during the burst > 2x without: $summary"
+        if (during.size < 5) hard += "fewer than 5 probes during the burst: $summary"
+        if (stageA != 0 || failed != 0) hard += "a probe fell to Stage A or failed: $summary"
+        if (p > baseline + P95_OVER_BASELINE_MS) latency += "p95 of probe.has-session during the burst > baseline + $P95_OVER_BASELINE_MS ms: $summary"
+        if ((during.lastOrNull() ?: 0L) > MAX_MS) latency += "a probe.has-session during the burst took over $MAX_MS ms: $summary"
         ids.forEach { r.svc.unregisterStreamWatch(r.serverId, it) }
         return summary
     }
@@ -135,19 +145,23 @@ class TxBurstMeasureTest {
         assertTrue(base.size >= 30, "baseline probes: ${base.size}")
         val baseline = maxOf(p95(base), 1L)
         println("P5 baseline p95=$baseline ms over ${base.size} probes")
-        val problems = ArrayList<String>()
-        val a = run(r, 1, compressible = true, backlog = 1 shl 20, baseline = baseline, problems = problems)
-        val b = run(r, 2, compressible = false, backlog = 1 shl 20, baseline = baseline, problems = problems)
+        val hard = ArrayList<String>(); val latency = ArrayList<String>()
+        val a = run(r, 1, compressible = true, backlog = 1 shl 20, baseline = baseline, hard = hard, latency = latency)
+        val b = run(r, 2, compressible = false, backlog = 1 shl 20, baseline = baseline, hard = hard, latency = latency)
         val crd = (r.fx.daemonOut?.readTextOrEmpty() ?: "") + r.crdLog()
         println("P5 crd.log conn lines:\n" + r.crdLog().lines().filter { "conn-" in it }.joinToString("\n"))
-        if ("conn-overflow" in crd) problems += "crd logged conn-overflow: ${crd.lines().filter { "overflow" in it }.take(5)}"
-        if (r.downs().isNotEmpty()) problems += "the connection dropped: ${r.downs()}"
-        if (r.logs.any { "hung" in it }) problems += "hung: ${r.logs.filter { "hung" in it }}"
-        if (r.ups() != 1) problems += "ups=${r.ups()}, want 1"
-        assertTrue(r.recs.isNotEmpty() && r.recs.all { it.route.via == TxVia.CRP }, "CT's deltas are TxVia.CRP")
+        if ("conn-overflow" in crd) hard += "crd logged conn-overflow: ${crd.lines().filter { "overflow" in it }.take(5)}"
+        if (r.downs().isNotEmpty()) hard += "the connection dropped: ${r.downs()}"
+        if (r.logs.any { "hung" in it }) hard += "hung: ${r.logs.filter { "hung" in it }}"
+        if (r.ups() != 1) hard += "ups=${r.ups()}, want 1"
+        if (r.recs.isEmpty() || r.recs.any { it.route.via != TxVia.CRP }) hard += "CT's deltas are not TxVia.CRP"
         val d = r.flushStats("crp")
-        assertTrue(d > 0, "tx stats route=crp deltas=$d")
+        if (d <= 0) hard += "tx stats route=crp deltas=$d"
         println("P5 RESULT\n$a\n$b\ncrp_deltas=$d conn_overflow=${"conn-overflow" in crd} downs=${r.downs().size} hung=${r.logs.count { "hung" in it }}")
-        assertTrue(problems.isEmpty(), "P5 limits:\n" + problems.joinToString("\n"))
+        val verdict = "P5 HARD (red = a regression): ${hard.ifEmpty { listOf("ok") }.joinToString("\n  ")}\n" +
+            "P5 LATENCY (red = the known limit, docs/connection.md): ${latency.ifEmpty { listOf("ok") }.joinToString("\n  ")}"
+        println(verdict)
+        assertTrue(hard.isEmpty(), verdict)
+        assertTrue(latency.isEmpty(), verdict)
     }
 }

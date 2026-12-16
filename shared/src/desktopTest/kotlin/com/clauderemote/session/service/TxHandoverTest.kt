@@ -998,4 +998,77 @@ class TxHandoverTest {
         assertEquals(0, synchronized(successor) { successor.size() }, "nothing went into the successor's stdin: ${successor.toString(Charsets.UTF_8)}")
         assertTrue(x.logLines.drop(before).none { it.contains("streamd live") }, x.logLines.drop(before).toString())
     }
+
+    // ---- kolo 3 (dodatek B2bc-5 §2.3). D18 against BASE3 06ea0405 in B2bc-rozhodnuti-TX.md (Kolo 3) ----
+
+    /**
+     * RK2c-4 (a1): a session CT put on `limit` (the 65th of a connection) and later brought back by itself is CRP's again for CS:
+     * `daemonActive` is CT's answer, and its rotation reaches CT — no stale poll-only until the next Up.
+     */
+    @Test fun aSessionBackFromALimitFallbackIsCrpsAgainBeforeTheNextUp() {
+        val x = harness()
+        liveStreamd(x, "s1", "s2")
+        bridged(x)
+        up(x, 1)
+        assertTrue(x.waitFor(3_000) { w.calls.any { it.startsWith("watch s2") } })
+        w.listener!!.onWidFallback("srv-1", "s2", "limit", false)
+        w.activeIds += "s1"
+        assertFalse(x.svc.daemonActiveFor("srv-1", "s2"), "waiting for a place: polled")
+        w.activeIds += "s2"                                    // CT promoted it: a place of the 64 was free
+        assertTrue(x.svc.daemonActiveFor("srv-1", "s2"), "back on CRP: CT's answer")
+        x.stream("s2").primeForTest("u-new", 0)
+        x.svc.registerStreamWatch("s2")
+        assertTrue(x.waitFor(3_000) { w.calls.contains("watch s2 u-new /work off=-1") }, "the rotation reaches CT: ${w.calls}")
+    }
+
+    /**
+     * RT2c-1 (c, mutant M22): a reader detached by a hand-over that unwinds only after its successor started (its read was stuck)
+     * leaves the successor alone: exactly one reader, one more LONG open — never a third reader beside the live one.
+     */
+    @Test fun aDetachedReaderThatEndsAfterItsSuccessorStartedStartsNoThirdReader() {
+        val x = harness(unblock = false)                       // a disconnect does not end a blocked read
+        val ch1 = liveStreamd(x, "s1")
+        bridged(x)
+        w.crpUp(1)                                             // hand-over to CRP: the reader is cancelled, its read stays blocked
+        assertTrue(x.waitFor(3_000) { x.svc.txOwnerState("srv-1") == TxOwnerState.CRP && ch1.disconnectCalls > 0 })
+        val ch2 = x.prepare()
+        down(1, CrpStreamEnd.STOPPED)                          // streamd again: a successor starts beside the stuck one
+        assertTrue(x.waitFor(5_000) { ch2.connectCalls == 1 }, "the successor opened its channel")
+        ch2.feed("""{"t":"hello","v":1}""")
+        assertTrue(x.waitFor(5_000) { x.daemonLive() })
+        val before = x.logLines.count { it.contains("streamd stopped for server") }
+        ch1.endInput()                                         // the detached reader unwinds now, after its successor started
+        assertTrue(x.waitFor(5_000) { x.logLines.count { it.contains("streamd stopped for server") } > before }, x.logLines.toString())
+        Thread.sleep(500)
+        assertEquals(2, x.opened.size, "two reader channels in all: ${x.opened.map { it.kind }}")
+        assertTrue(x.daemonJobActive() && x.daemonLive(), "the successor still runs and is live")
+    }
+
+    /**
+     * RT2c-3 (c, mutant M23): under streamd, an unregister whose CT call waits behind the CT order while the same id registers again
+     * still unwatches it in CT — the re-registration went to streamd, CT must not keep the wid (V5).
+     */
+    @Test fun anUnregisterUnderStreamdRacingARegistrationLeavesCtHoldingNothing() {
+        val x = harness()
+        repeat(3) { x.prepare() }
+        x.addSession("s1", "u-s1", 100); x.svc.registerStreamWatch("s1")
+        bridged(x)
+        w.crpUp(1)
+        assertTrue(x.waitFor(3_000) { x.svc.txOwnerState("srv-1") == TxOwnerState.CRP && w.held.toSet() == setOf("s1") }, w.calls.toString())
+        down(1, CrpStreamEnd.STOPPED)                          // streamd owns again; CT still holds s1 (it keeps wids across attempts)
+        assertTrue(x.waitFor(3_000) { x.svc.txOwnerState("srv-1") == TxOwnerState.STREAMD })
+        assertEquals(setOf("s1"), w.held.toSet())
+        val txs = TranscriptService::class.java.getDeclaredField("txServers").also { it.isAccessible = true }.get(x.svc) as Map<*, *>
+        val tx = txs["srv-1"]!!
+        val order = tx.javaClass.getDeclaredField("ctOrder").also { it.isAccessible = true }.get(tx)
+        val holding = java.util.concurrent.CountDownLatch(1); val release = java.util.concurrent.CountDownLatch(1)
+        val holder = Thread { synchronized(order) { holding.countDown(); release.await() } }.apply { isDaemon = true; start() }
+        holding.await()
+        val unreg = Thread({ x.svc.unregisterStreamWatch("srv-1", "s1") }, "T-unreg").apply { isDaemon = true; start() }
+        assertTrue(x.waitFor(3_000) { unreg.state == Thread.State.BLOCKED }, "the unregister waits for the CT order")
+        x.svc.registerStreamWatch("s1")                        // under streamd: a streamd watch, no CT call
+        release.countDown(); holder.join(3_000); unreg.join(3_000)
+        assertFalse(unreg.isAlive)
+        assertEquals(emptySet(), w.held.toSet(), "CT holds nothing under streamd: ${w.calls}")
+    }
 }
