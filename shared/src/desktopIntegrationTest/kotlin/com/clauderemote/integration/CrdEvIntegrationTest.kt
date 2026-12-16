@@ -384,9 +384,12 @@ class CrdEvIntegrationTest {
         if (!rotated.exists()) rotated.writeText("")
         rotated.setLastModified(stale)
         val crdBefore = crdRotations()
+        // its ev lever goes on only after that: on a slow machine CRP was Live before the watcher opened, and nothing rotated
         val second = rig(dev = "android-ev000002", existing = r.fx)
+        second.levers.value = second.levers.value.copy(crdEv = false)
         second.start()
         second.await("the second device's Stage A rotated") { fresh() }
+        second.levers.value = second.levers.value.copy(crdEv = true)
         assertTrue(r.eventsFile.readLines().size <= 200, "Stage A kept its tail: ${r.eventsFile.readLines().size} lines")
         assertEquals(crdBefore, crdRotations(), "crd rotated in (a): ${crdLog.readTextOrEmpty().takeLast(600)}")
         second.handedOver(60_000)
@@ -444,7 +447,7 @@ class CrdEvIntegrationTest {
         r.rotatedFile.writeText("")                           // a fresh stamp: nobody rotates yet
         r.start(); r.handedOver()
         r.await("Stage A ended") { r.stageAChannel() == null }
-        assertEquals(1, r.settledSessions(), "CRP's channel alone")
+        r.await("CRP's channel alone") { r.settledSessions() == 1 }   // sshd reaps the watcher's session a moment after we let it go
         val owners = r.owners.size
         val seed = (1..1_100).map { r.hookEvent() }           // over 1000 lines
         r.await("the seed came over CRP") { seed.all { r.crpAts.containsKey(it) } }
