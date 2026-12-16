@@ -1408,14 +1408,17 @@ channel each: `reconcile`, `git.status`, `health`, `redraw`, `probe.has-session`
   ended yet; probes use the exec channel (shim-held)", lines `CRP <server> held|released cause=shim-held`): no
   attempt opens, no strike counts, no `E_DENIED`, the probes take Stage A; once the permit went back the connection
   goes on as usual — `down` (`idle`) while it waits for its transport, never `shim-held` any more (dodatek B2a-5 S5) (`CrpLayerTest.aStuckShimHoldsTheLeaseWithoutCloseStuckOrANewAttemptUntilItEnds`,
-  `CrdIntegrationTest.aShimStuckBehindAStoppedDaemonKeepsItsPermitWhileSshdHoldsItsSession`: SIGSTOP of the test's own
-  daemon, the permit held, sshd refuses nothing, the transport is the same throughout). When the transport goes while
+  `CrdIntegrationTest.aShimBehindAStoppedDaemonGivesUpAndThePermitNeverComesBackBeforeSshdLetsGo`: SIGSTOP of the
+  test's own daemon, sshd refuses nothing, the transport is the same throughout). When the transport goes while
   the shim still runs, the permit goes back at once and the channel's disconnect runs on its own: it may wait for JSch's
   lock behind a write stuck in the dead socket, and sshd's session belongs to the dead connection (dodatek B2a-5 S3,
   `JschCrpPipeTest.aHeldShimsLeaseGoesBackWithItsTransportEvenWhileTheDisconnectBlocks`). The hold has no time limit
   of its own (a decided limit, verification B2a-2 V2-4): a daemon that stays alive but never reads again keeps the
   server `shim-held` until the app restarts or the transport's generation ends — no functional loss, the probes take
-  Stage A; the fix is the Go side, a write deadline in the shim (B2b). An attempt cancelled while its channel opens (crd
+  Stage A. The shim of crd 0.2.1 and later has that write deadline (30 s without progress, `docs/crd.md`): behind a
+  daemon that stopped reading it ends, sshd lets its session go and the attempt ends as `eof` after ~35 s, before the
+  client's own stall limit; the permit comes back the usual way and the next attempts back off as after any `eof`.
+  `shim-held` is then left for a shim that hangs elsewhere. An attempt cancelled while its channel opens (crd
   switched off, the layer released) lets the open finish, then closes the pipe and only so gives the lease back
   (`JschCrpTransport.open`; `crdOffAndOnWhileTheChannelOpensNeverMakesSshdRefuse`). A switch of the flag changes the
   caps of new requests only.
@@ -1464,16 +1467,15 @@ channel each: `reconcile`, `git.status`, `health`, `redraw`, `probe.has-session`
   pinned by `JschCrpPipeTest`). sshd sends WINDOW_ADJUST only after more than 96 KiB consumed, so a smaller limit
   would wait forever; 128 KiB at 7 KB/s is 18.7 s, below the 35 s dead limit. The window is end to end, so this holds
   over Cloudflare as well. A PING "goes out" only once at most 128 KiB lies in front of it.
-- **Known limit: an RPC behind a transcript catch-up (P5).** The other direction has no bound of its own: the CRP channel
-  opens with JSch's default local window (1 MiB), and crd puts an answer in front of TX only in its own queue. While tx
-  catches up over a slow link, an RPC on the same channel waits behind the bytes already under way: at 1 Mbit/s p95 ~13 s
-  with incompressible data and ~12 s with ordinary text; ~0.2 s only while the whole catch-up fits the window, as the
-  repeated sentence of `TxBurstMeasureTest` does (outside CI; its latency limit stays red until this is solved). A smaller
-  window is no way out (measured: 64 KiB still p95 5.3 s, but at most 665 kB/s at an RTT of 80 ms). During a catch-up crd
-  closes the connection (`write-timeout`) after an outage of 6 s or more with either window; an outage is survived only
-  when all that is left fits the window. Where the rest waits is not measured;
-  that, a bound on TX in flight in crd, and crd's `WriteTimeout` (10 s, the client waits 35 s) are a crd batch of their
-  own. Until then `crd-tx` stays off on the live server; `crd-ev` is not affected by that.
+- **An RPC behind a transcript catch-up (P5).** The other direction has no bound in the transport: the CRP channel opens
+  with JSch's default local window (1 MiB), and crd puts an answer in front of TX only in its own queue, so an RPC waits
+  behind the TX bytes already under way. crd bounds those itself: from 0.2.2 a connection has at most 144 KiB of TX
+  unacknowledged (`docs/crd.md`, limits). Over 1 Mbit/s a `probe.has-session` during a catch-up of 51 MiB has p95 ~1 s
+  and max ~1.4 s (`TxBurstMeasureTest`, outside CI); an outage of 14 s during a catch-up and a link of 40 kB/s keep the
+  connection. With crd 0.2.0/0.2.1 (16 MiB, plus a piece per watch) the same probe had p95 11–13 s with incompressible
+  data and ~12 s with ordinary text, and crd closed the connection (`write-timeout`) after an outage of 6 s or on a link
+  below ~50 kB/s: `crd-tx` stays off on a server whose crd is older than 0.2.2. A smaller channel window was no way out
+  (measured: 64 KiB still p95 5.3 s, and at most 665 kB/s at an RTT of 80 ms).
 - **Silence (W-02).** CRP silence counts from the last frame received (or the grace of a return to the foreground)
   without the time the first PING since then waited in the writer behind a frame that was moving; a further PING
   waiting behind a PING that already went out unanswered counts as silence. A connection is therefore `hung` at the

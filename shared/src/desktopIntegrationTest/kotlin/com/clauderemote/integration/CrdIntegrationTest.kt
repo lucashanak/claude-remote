@@ -622,17 +622,15 @@ class CrdIntegrationTest {
     private fun signalOwnDaemon(sig: String) = crdFixture!!.signalOwnDaemon(sig)
 
     /**
-     * Dodatek B2a-3 Q1 (VA-1, probe `probeVA1_stuckShim`): the daemon stops (SIGSTOP of this test's own `crd serve`) while
-     * RPCs with 30 KiB of stdin keep coming — the shim hangs in its write to the socket, sshd stops taking the channel's
-     * data, the client ends the attempt (`hung`, window-stall). The shim never ends while the daemon stays stopped, so sshd
-     * keeps its session: the CRP permit stays held the whole time (never `crpHeld = 0` while sshd has a session open), and
-     * the full budget next to it — SHORT 5 + LONG 2 + two orphans outside the gate — makes sshd refuse nothing. After
-     * SIGCONT the shim ends, the permit comes back, CRP comes up again.
-     *
-     * Dodatek B2a-4 R1: meanwhile the transport is never replaced for it (0 × closeStuck, the same session up all along),
-     * the server shows `down (shim-held)`, no further CRP lease is asked for and no strike counts beyond the `hung` itself.
+     * Dodatek B2a-3 Q1 (VA-1, probe `probeVA1_stuckShim`), with crd 0.2.1 and later: the daemon stops (SIGSTOP of this
+     * test's own `crd serve`) while RPCs with 30 KiB of stdin keep coming. The shim hangs in its write to the socket and
+     * gives up after 30 s without progress (crd 0.2.1; 0.2.0 hung for good and the client ended the attempt as
+     * window-stall with the permit held, `shim-held`): it ends, sshd lets its session go, and the client sees `eof`
+     * before its own stall limit. The CRP permit is never back while sshd still has that session open, the full budget
+     * next to it makes sshd refuse nothing, the transport is never replaced for it, and after SIGCONT CRP comes up
+     * again. `shim-held` itself is held by `CrpLayerTest.aStuckShimHoldsTheLeaseWithoutCloseStuckOrANewAttemptUntilItEnds`.
      */
-    @Test fun aShimStuckBehindAStoppedDaemonKeepsItsPermitWhileSshdHoldsItsSession() = runBlocking {
+    @Test fun aShimBehindAStoppedDaemonGivesUpAndThePermitNeverComesBackBeforeSshdLetsGo() = runBlocking {
         withTimeout(210_000) {
             assertEquals("pong\n", viaCrp(TaggedExec.HEALTH, TaggedExec.HEALTH_CMD).stdout)
             assertEquals(1, sshdOpenSessions(), "only the CRP channel is open")
@@ -670,24 +668,17 @@ class CrdIntegrationTest {
                     delay(50)
                 }
                 val downMs = (System.nanoTime() - t0) / 1_000_000
-                val leasesAtEnd = crpLeases.get()
-                val strikesAtEnd = CrpProcessState.policy(server).strikes(System.nanoTime() / 1_000_000)
                 println("Q1 stuck shim: down after $downMs ms, sent=$sent, ${logs.filter { "fallback" in it }}")
-                assertTrue(logs.any { it == "CRP $server fallback cause=hung code=window-stall" }, "the attempt ended as window-stall: $logs")
-                // the daemon stays stopped: the shim keeps sshd's session, and the permit with it
-                val holdEnd = System.nanoTime() + 6_000_000_000
-                while (System.nanoTime() < holdEnd) {
-                    assertTrue(sshdOpenSessions() >= 1, "the stuck shim's session is still open in sshd")
-                    delay(200)
-                }
-                assertEquals(1, channels.crpHeld(server), "the permit is held for it")
-                // R1: held, not replaced — no closeStuck, no new attempt, no strike, the state says why
+                assertTrue(logs.any { it == "CRP $server fallback cause=eof" }, "the shim gave up and the attempt ended as eof: $logs")
+                assertTrue(logs.none { "cause=hung" in it }, "the shim ends before the client's stall limit: $logs")
+                assertTrue(downMs in 25_000..60_000, "the shim's 30 s without progress: down after $downMs ms")
                 assertEquals(0, mgr.stuck.get(), "a stuck shim never closes the transport (R1)")
-                assertTrue(logs.any { it == "CRP $server held cause=shim-held" }, "$logs")
-                assertEquals("down" to "shim-held", layer.status(server).let { it.kind to it.cause })
-                assertEquals(leasesAtEnd, crpLeases.get(), "no further CRP lease while the shim holds one")
-                assertEquals(1, strikesAtEnd, "the window-stall's hung is the one strike")
-                // the full budget next to it: sshd sees 1 (stuck shim) + 2 orphans + SHORT 5 + LONG 2 = 10, refuses none
+                // the permit came back only once sshd let the shim's session go. Sampled up to here only: from now on the
+                // permit is legitimately free between attempts while sshd holds the sessions of the load below
+                delay(3_000)
+                sampler.cancel()
+                assertEquals(0, worst.get(), "a moment with the permit back while sshd still held the shim's session")
+                // the full budget next to it: sshd sees at most 1 (a shim of a new attempt) + 2 orphans + SHORT 5 + LONG 2 = 10, refuses none
                 val refusedBefore = f.refusedChannelOpens()
                 val orphans = listOf(orphan(), orphan())
                 val load = (1..5).map { async(Dispatchers.IO) { exec.run(server, "sleep 1; echo s", totalMs = 15_000, kind = ExecKind.SHORT) } } +
@@ -695,9 +686,6 @@ class CrdIntegrationTest {
                 load.awaitAll().forEach { assertTrue(it.stdout == "s\n" || it.stdout == "l\n") }
                 orphans.forEach { it.disconnect() }
                 assertEquals(refusedBefore, f.refusedChannelOpens(), "sshd refused a channel next to the stuck shim")
-                assertEquals(0, worst.get(), "a moment with the permit back while sshd still held the shim's session")
-                assertEquals(leasesAtEnd, crpLeases.get(), "still no further CRP lease")
-                assertEquals(1, CrpProcessState.policy(server).strikes(System.nanoTime() / 1_000_000), "holding counts no strike")
                 signalOwnDaemon("CONT")
                 stopped = false
                 // the shim ends, sshd lets its session go, the permit comes back — and only then can CRP open again (cap 1)
@@ -710,13 +698,11 @@ class CrdIntegrationTest {
                 if (stopped) signalOwnDaemon("CONT")
                 sampler.cancel()
             }
-            assertEquals(0, worst.get(), "a moment with the permit back while sshd still held the shim's session")
             assertEquals(0, f.refusedChannelOpens())
             // R1: the same transport all along — never replaced for the stuck shim
             assertEquals(0, mgr.stuck.get(), "no closeStuck")
             assertTrue(session!!.isConnected && mgr.session(server) === session, "the fixture's transport is the same and up")
             assertEquals(1L, mgr.generation(server))
-            assertTrue(logs.any { it == "CRP $server released cause=shim-held" }, "$logs")
             assertEquals("up", layer.status(server).kind)
         }
     }

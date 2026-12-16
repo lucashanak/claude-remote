@@ -164,4 +164,45 @@ class TxBurstMeasureTest {
         assertTrue(hard.isEmpty(), verdict)
         assertTrue(latency.isEmpty(), verdict)
     }
+
+    /**
+     * B3 N2: 51 watches with [backlog] incompressible bytes each over a link of [rate] B/s; from [pauseAt] ms the link carries nothing for
+     * [pauseMs]. Watched for [secs] s: the connection never drops, crd never times a write out, and bytes keep arriving afterwards.
+     */
+    private fun slowLink(name: String, rate: Long, backlog: Int, secs: Int, pauseAt: Long = -1, pauseMs: Long = 0) {
+        val r = TxCrdRig(crpPort = { fx -> ThrottleRelay(fx.port, downBytesPerSec = rate, upBytesPerSec = rate).also { relay = it }.port }).also { rig = it }
+        r.addSession("warm", uuid(9, 999).also { r.transcript(it).writeText("") }, 0)
+        waitUntil(60_000, "CRP owns") { r.crpOwns() }
+        val rnd = java.util.Random(7)
+        val fs = (0 until 51).map { i ->
+            val f = r.transcript(uuid(9, i)); val sb = StringBuilder(line("o$i-h", false, rnd)); val off = sb.length
+            while (sb.length - off < backlog) sb.append(line("o$i-${sb.length}", false, rnd)); f.writeText(sb.toString()); off.toLong()
+        }
+        val t0 = System.nanoTime(); val ms = { (System.nanoTime() - t0) / 1_000_000 }
+        fs.forEachIndexed { i, off -> r.addSession("o$i", uuid(9, i), off) }
+        var p0 = -1L; var p1 = -1L; var atResume = -1L
+        while (ms() < secs * 1000L && r.downs().isEmpty()) {
+            if (pauseAt >= 0 && p0 < 0 && ms() >= pauseAt) { relay!!.pause(true, true); p0 = ms() }
+            if (p0 >= 0 && p1 < 0 && ms() - p0 >= pauseMs) { relay!!.pause(false, false); p1 = ms(); atResume = relay!!.down.get() }
+            Thread.sleep(20)
+        }
+        val crd = (r.fx.daemonOut?.readTextOrEmpty() ?: "") + r.crdLog()
+        val closes = crd.lines().filter { "write-timeout" in it || "conn-overflow" in it }
+        val after = relay!!.down.get() - maxOf(atResume, 0)
+        println("P5 $name rate=$rate pause=$p0..$p1 downs=${r.downs()} bytes=${relay!!.down.get()} after_resume=$after crd=$closes")
+        assertTrue(r.downs().isEmpty(), "$name: the connection dropped: ${r.downs()} crd=$closes")
+        assertTrue(closes.isEmpty(), "$name: crd closed a connection: $closes")
+        assertTrue(r.logs.none { "hung" in it }, "$name: hung: ${r.logs.filter { "hung" in it }}")
+        assertTrue(r.ups() == 1, "$name: ups=${r.ups()}, want 1")
+        if (pauseAt >= 0) assertTrue(p1 >= 0 && after > 4 * rate, "$name: after the outage only $after bytes arrived")
+        else assertTrue(relay!!.down.get() > rate * (secs - 15), "$name: only ${relay!!.down.get()} bytes in $secs s")
+    }
+
+    /** crd 0.2.1 closed the connection (write-timeout) after an outage of 6 s or more during a catch-up (RA3bTX-1). */
+    @Test fun anOutageOfFourteenSecondsDuringACatchUpKeepsTheConnection() =
+        slowLink("outage14", rate = 125_000, backlog = 1 shl 20, secs = 50, pauseAt = 16_000, pauseMs = 14_000)
+
+    /** Below ~50 kB/s crd 0.2.1 closed the connection even without an outage (RA3bTX-4). */
+    @Test fun aLinkOfFortyKilobytesPerSecondKeepsCatchingUp() =
+        slowLink("slow40k", rate = 40_000, backlog = 1 shl 20, secs = 75)
 }
