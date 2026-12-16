@@ -379,9 +379,11 @@ class CrdEvIntegrationTest {
         fun fresh() = rotated.lastModified() > stale + 3_600_000L
 
         // (a) Stage A of the second device: its command rotates at its start (> 1000 lines, a stamp older than 24 h)
+        // a fresh stamp while the seed is written: without one crd's own periodic check rotated the 1 100 lines first on a slow
+        // machine (the file had 200 lines left, so Stage A of the second device had nothing to rotate)
+        rotated.writeText("")
         val seed = (1..1_100).map { r.hookEvent() }
         r.await("the seed went through") { seed.all { r.applied.containsKey(it) } }
-        if (!rotated.exists()) rotated.writeText("")
         rotated.setLastModified(stale)
         val crdBefore = crdRotations()
         // its ev lever goes on only after that: on a slow machine CRP was Live before the watcher opened, and nothing rotated
