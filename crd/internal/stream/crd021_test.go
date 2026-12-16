@@ -59,7 +59,7 @@ func lastO(t *testing.T, fs []crp.Frame) int64 {
 
 // KCK-1 (P4/P5, PROBE-A of the critique): 51 watches with 2.2 MiB each, nobody acknowledges: before 0.2.1 every watch
 // sent its own 2 MiB window (100 MiB, the writer's queue is 32 MiB); now the connection as a whole stops at
-// MaxTxConnBytes, plus at most the one piece each watch with an empty window still gets (RAG-2). After an ACK of the
+// its cap (16 MiB in these tests, txcap_test.go; the production value has txcap022_test.go). After an ACK of the
 // watch that sent the most, the connection goes on.
 func TestTxConnectionCapSumsTheWindows(t *testing.T) {
 	root := testenv.NewRoot(t)
@@ -80,14 +80,6 @@ func TestTxConnectionCapSumsTheWindows(t *testing.T) {
 	const capB = 16 << 20 // the documented number (docs/crd.md), not the constant under test
 	if sent > capB+n*crp.Piece || sent < capB-crp.Piece {
 		t.Fatalf("%d watches sent %d bytes with no ACK, want the connection's cap %d plus at most a piece per watch", n, sent, capB)
-	}
-	perWid := map[string]bool{}
-	for _, f := range fs {
-		w, _ := crp.Str(f.Header, "wid")
-		perWid[w] = true
-	}
-	if len(perWid) != n {
-		t.Fatalf("%d of %d watches got a piece under the cap: a watch with nothing in flight waits behind the others", len(perWid), n)
 	}
 	// acknowledge everything of the watch that sent the most: the cap leaves room, another watch (or the same) sends on
 	byWid := map[string]int64{}
@@ -564,31 +556,6 @@ func TestTxPollTriesADeltaHeldBackByTheCapAgain(t *testing.T) {
 	}
 }
 
-// G3 (RAG-2, RTG-3): a watch with nothing in flight gets one piece under a full cap, and only one.
-func TestTxAnIdleWatchGetsOnePieceUnderAFullCap(t *testing.T) {
-	root := testenv.NewRoot(t)
-	env := evEnv(t, root)
-	s, _ := newTx(env)
-	tx := s.(*txProvider)
-	c := newConn("c")
-	for i := 0; i < 10; i++ {
-		bigTranscript(t, env, uuidN(i), 22)
-	}
-	for i := 0; i < 9; i++ {
-		subTx(t, tx, c, fmt.Sprintf("w%d", i), uuidN(i))
-	}
-	tx.pollAll()
-	if full := blobBytes(c.take()); full < 16<<20-crp.Piece {
-		t.Fatalf("9 watches filled %d bytes, want the cap", full)
-	}
-	subTx(t, tx, c, "w9", uuidN(9))
-	tx.pollAll()
-	fs := c.take()
-	if got, all := bytesOf(fs, "w9"), blobBytes(fs); got == 0 || got > crp.Piece || all != got {
-		t.Fatalf("under a full cap the new watch sent %d bytes (all watches %d), want one piece of its own", got, all)
-	}
-}
-
 // G4 (RKG-3, RAG-3): after a re-SUB with another uuid, a late ACK of the old file's offsets above anything the new
 // window sent is ignored (logged once): it used to free the new window, 4 MB in flight that nobody received.
 func TestTxAckAboveWhatTheWindowSentIsIgnored(t *testing.T) {
@@ -941,7 +908,8 @@ func TestTxAPieceReadForAReplacedWatchGoesBackToTheWindow(t *testing.T) {
 func sumOf(tx *txProvider, c daemon.Conn) (sum int64, retired int) {
 	tx.mu.Lock()
 	defer tx.mu.Unlock()
-	return tx.connSentB(c), retiredEntries(tx, c.ID())
+	_, all := tx.connSentB(c)
+	return all, retiredEntries(tx, c.ID())
 }
 
 // retiredEntries counts the entries that hold conn's retired windows (t.mu held): one per window when they are a list,
@@ -1313,7 +1281,8 @@ func TestTxAReplacedReadLeavesTheWindowExact(t *testing.T) {
 	for _, p := range win.sentO {
 		pieces += p.n
 	}
-	sentB, sum, ret := win.sentB, tx.connSentB(c), retiredEntries(tx, "c")
+	_, sum := tx.connSentB(c)
+	sentB, ret := win.sentB, retiredEntries(tx, "c")
 	tx.mu.Unlock()
 	if sentB != pieces || sum != sentB || ret != 0 {
 		t.Fatalf("window sentB %d, its pieces %d, connection sum %d, retired entries %d", sentB, pieces, sum, ret)
@@ -1351,7 +1320,8 @@ func TestTxAReplacedReadWithBytesInFlightRetiresNothing(t *testing.T) {
 	tx.flushWG.Wait()
 	tx.mu.Lock()
 	win := tx.watches["c"]["w"].win
-	sentB, sum, ret := win.sentB, tx.connSentB(c), retiredEntries(tx, "c")
+	_, sum := tx.connSentB(c)
+	sentB, ret := win.sentB, retiredEntries(tx, "c")
 	tx.mu.Unlock()
 	if sentB == 0 || sum != sentB || ret != 0 {
 		t.Fatalf("window %d, connection sum %d, retired entries %d", sentB, sum, ret)
@@ -1650,9 +1620,9 @@ func TestAdvC3SteadyChurn(t *testing.T) {
 	ret, n := retiredSum(tx, "c"), retiredEntries(tx, "c")
 	tx.mu.Unlock()
 	t.Logf("W got %d KiB/turn in the last 20 of %d turns, retired %d bytes in %d entries", steady/20/1024, turns, ret, n)
-	if ret > MaxTxConnBytes || steady < 20<<20 {
+	if ret > txConnCap || steady < 20<<20 {
 		t.Fatalf("%d turns of a rotation per turn, ACK one turn late: W got %d KiB/turn in the last 20 turns (want over 1 MiB), "+
-			"retired %d bytes in %d entries (cap %d)", turns, steady/20/1024, ret, n, MaxTxConnBytes)
+			"retired %d bytes in %d entries (cap %d)", turns, steady/20/1024, ret, n, txConnCap)
 	}
 }
 

@@ -42,6 +42,9 @@ func TestStrTxWatchLimitRefusesTheSubOnly(t *testing.T) {
 		case crp.TX:
 			w, _ := crp.Str(f.Header, "wid")
 			tx[w] = true
+			// the connection's cap is three pieces (crd 0.2.2): the next watch sends once this piece is acknowledged
+			o, _ := crp.Int(f.Header, "o")
+			c.send(crp.ACK, crp.Obj{"acks": crp.Obj{"tx": crp.Obj{w: o}}}, nil)
 		case crp.ERR:
 			if f.Header["code"] != crp.EBusy || f.Header["re"] != "SUB" || f.Header["st"] != "tx" || f.Header["wid"] != "one-more" {
 				t.Fatalf("ERR %v", f.Header)

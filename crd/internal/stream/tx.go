@@ -25,18 +25,20 @@ const (
 	MaxTxWatchesPerConn = 64
 	MaxTxWatchesHost    = 256
 	MaxWidLen           = 128
-	// MaxTxConnBytes bounds what one connection's tx watches have sent and the client has not acknowledged, summed
-	// (crd 0.2.1, KCK-1/KCH-1): a burst of resumes (every watch with its own 2 MiB window) used to fill the writer's
-	// 32 MiB queue and close the connection, the RPCs on it included. 8 full windows. The sum also holds the windows
-	// a re-SUB with another uuid, an UNSUB or a reset took from their watch (txProvider.retired, RTG-2, RAGb-1). A
-	// watch whose own window is empty still gets one piece over it (RAG-2), so no watch waits behind the others for
-	// good. What is in flight on a connection is therefore at most this plus one piece for every time a watch's window
-	// was empty while the sum stood at the cap — after a SUB, after a reset, or once all its pieces were acknowledged
-	// (RKGc-2): a client that rotates (or UNSUBs and SUBs again) without ever acknowledging can still fill the writer's
-	// queue of its own connection, and only that connection ends (conn-overflow; dodatek B2bc-3 W7, RAGb-3/RKGb-1). A
-	// hard cap without that exception would stall for good a client whose bytes in flight are all retired windows: no
-	// current piece, no ACK, no proof.
-	MaxTxConnBytes = 16 << 20
+	// MaxTxConnBytes bounds what one connection's tx watches have sent and the client has not acknowledged, summed,
+	// the windows a re-SUB with another uuid, an UNSUB or a reset took from their watch included (txProvider.retired,
+	// RTG-2, RAGb-1). It is what an RPC's answer waits behind: the writer puts RPCRES before TX only in its own queue,
+	// and what already left for the shim, sshd and the channel window nothing overtakes. Three pieces (crd 0.2.2,
+	// measured with TxBurstMeasureTest over 1 Mbit/s: probe p95 0.9-1.0 s, 16 MiB gave 11-13 s). They also fit the
+	// buffers on the way, so a write never waits for the link: 0.2.1 closed the connection (write-timeout) after an
+	// outage of 6 s during a catch-up and on any link below ~50 kB/s. The price is a catch-up of at most this per
+	// round trip of an ACK (480 kB/s at 300 ms).
+	// The cap is hard, with one exception: while no piece of a current watch is in flight, one piece goes whatever the
+	// retired windows sum up to. Without it a connection whose bytes in flight are all retired would stall for good:
+	// no current piece, no ACK, no proof. 0.2.1 let every watch with an empty window send a piece over the cap
+	// (RAG-2): with 51 watches that was 2.4 MiB. No watch waits for good behind the others without that either: the
+	// flusher takes the watches in map order, and every ACK frees room for whichever comes first.
+	MaxTxConnBytes = 3 * crp.Piece
 )
 
 var widRe = regexp.MustCompile(`^[A-Za-z0-9._-]{1,128}$`)
@@ -381,16 +383,19 @@ func (t *txProvider) kickFlush() {
 
 // connSentB is what the connection's watches, and the windows retired from them, have sent and not had acknowledged
 // (t.mu held).
-func (t *txProvider) connSentB(c daemon.Conn) int64 {
-	var n int64
+func (t *txProvider) connSentB(c daemon.Conn) (cur, all int64) {
 	for _, x := range t.watches[c.ID()] {
-		n += x.win.sentB
+		cur += x.win.sentB
 	}
+	all = cur
 	for _, r := range t.retired[c.ID()] {
-		n += r.sentB
+		all += r.sentB
 	}
-	return n
+	return cur, all
 }
+
+// txConnCap is MaxTxConnBytes (a test lowers it).
+var txConnCap int64 = MaxTxConnBytes
 
 // open opens a transcript for reading: never blocking and only a regular file of this uid (review R-1: a FIFO
 // stopped tx for every device). In test mode through daemon.OpenBeneath (review R-4): below the test root, no link
@@ -511,7 +516,7 @@ func (t *txProvider) reserve(w *txWatch) (TxPiece, *txWindow, uint64, bool) {
 	if win.sentB != 0 && win.sentB+n > daemon.MaxUnackedTxBytes {
 		return TxPiece{}, nil, 0, false
 	}
-	if win.sentB != 0 && t.connSentB(w.c)+n > MaxTxConnBytes {
+	if cur, all := t.connSentB(w.c); cur != 0 && all+n > txConnCap {
 		return TxPiece{}, nil, 0, false // the connection's own cap; an ACK sends this one on (also one that proves retired windows written)
 	}
 	p := TxPiece{F: r.F, O: o, Reset: r.Reset, More: o < r.O}
