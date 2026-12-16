@@ -916,10 +916,15 @@ done
 # the body has no `return` at its top level. No other test filter (case does not matter: `setExcludePatterns`,
 # `excludeTest`, `filter { … }`, `useJUnit { excludeCategories … }`, `isFailOnNoMatchingTests`) anywhere in
 # shared/build.gradle.kts or the root build.gradle.kts; and in the task's body, in any block that configures all Test
-# tasks or integrationTest by name (`withType<Test>`, `named("integrationTest")`, `tasks.matching`, …) and anywhere
-# in the root build.gradle.kts, no class-file filter (`exclude(…)`, `exclude { … }`, `include…`), `onlyIf`, `enabled =`
-# or other `testClassesDirs` either. Known limits: a filter set through a script plugin, an init script or a helper
-# function defined elsewhere in the file is not seen.
+# tasks or integrationTest by name (`withType<Test>`, `withType<AbstractTestTask>`, also with a package,
+# `named("integrationTest")`, `findByName(…)`, `tasks["integrationTest"]`, `integrationTest.get()`, `tasks.matching`,
+# `tasks.named { … }`, …, the calls chained on the lines below it included) and anywhere in the root build.gradle.kts, no
+# class-file filter (`exclude(…)`, `exclude { … }`, `include…`, also qualified as `this.exclude(…)` or through
+# `excludes.add(…)`/`getExcludes()`), `onlyIf`, `enabled =`/`setEnabled(…)`, `ignoreFailures` (failed tests, green job)
+# or other `testClassesDirs` either. Known limits: a filter set through a script plugin, an init script, a helper
+# function or a local variable defined elsewhere in the file, `gradle.taskGraph.whenReady`, a block typed by another
+# supertype or interface of Test (`withType<Task>`, `withType<PatternFilterable>`) or a task looked up by path
+# (`getByPath(…)`) is not seen.
 cat > "$TMP/kts.py" <<'PY'
 import re
 
@@ -1001,9 +1006,15 @@ DEPTH = [1, 1, 1, 2, 2, 2, 2, 2]  # relative to the task's own line
 FILTER = re.compile(r"testsmatching|includepatterns|excludepatterns|(?:include|exclude)test\b|failonnomatchingtests"
                     r"|(?<![.\w])filter\b|categories|scanfortestclasses|crdheavy|critheavy|crburst", re.I)
 # class-file filters and switches of a Test task (only where a Test task is configured: fileTree { include(…) } is fine)
-TASKWIDE = re.compile(r"(?<![.\w])(?:set)?(?:ex|in)cludes?\s*(?:[({=]|\+=)|onlyif|(?<![.\w])(?:is)?enabled\s*=|testclassesdirs", re.I)
-TESTTASK = re.compile(r"withType\s*(?:<\s*Test\s*>|\(\s*Test::class)|(?:named|getByName|withName|getAt)\s*(?:<[^>]*>)?\s*"
-                      r"\(\s*\"integrationTest\"|\bintegrationTest\s*(?:\.\s*configure|\{)|\btasks\s*\.\s*(?:matching|all|configureEach|whenTaskAdded)\b")
+# also qualified (`this.exclude(…)`, `).exclude(…)`, `it.enabled =`) and as accessors (`setEnabled(…)`, `excludes.add(…)`,
+# `getExcludes().add(…)`)
+TASKWIDE = re.compile(r"(?<!\w)(?:get|set)?(?:ex|in)cludes?\s*(?:[({=.]|\+=)|onlyif|(?<!\w)(?:is|set)?enabled\s*[=(]"
+                      r"|ignorefailures|testclassesdirs", re.I)
+TYPE = r"(?:[\w.]+\.)?(?:Test|AbstractTestTask)"  # a package before the type is the same type
+TESTTASK = re.compile(r"withType\s*(?:<\s*" + TYPE + r"\s*>|\(\s*" + TYPE + r"::class)"
+                      r"|(?:named|getByName|findByName|withName|getAt)\s*(?:<[^>]*>)?\s*\(\s*\"integrationTest\""
+                      r"|\btasks\s*\[\s*\"integrationTest\"|\bintegrationTest\s*(?:\??\.|\{)"
+                      r"|\btasks\s*\.\s*(?:(?:matching|all|configureEach|whenTaskAdded)\b|named\s*\{)")
 errs = []
 heads = [i for i, (c, d) in enumerate(lines) if c.strip() == HEAD and d == 0]
 if len(heads) != 1:
@@ -1023,8 +1034,13 @@ else:
     errs += ["a return at the top level of the integrationTest task: %r" % c for _, c, d in code
              if d == 1 and re.search(r"\breturn\b", c)]
 wide = set(body)
-for k, (c, _) in enumerate(lines):
-    if TESTTASK.search(c): wide |= set(kts_block(lines, k))
+src = "\n".join(c for c, _ in lines)
+for m in TESTTASK.finditer(src):
+    j = src.count("\n", 0, m.end())
+    while True:  # the call may go on below: `\n    .configureEach { … }`, `\n) { … }`
+        r = kts_block(lines, j); wide |= set(r); j = r[-1] + 1
+        while j < len(lines) and not lines[j][0].strip(): j += 1
+        if j == len(lines) or not re.match(r"\s*(?:\)|\??\.)", lines[j][0]): break
 bad = [c.strip() for k, (c, _) in enumerate(lines) if k not in block and FILTER.search(c)]
 bad += [c.strip() for k, (c, _) in enumerate(lines) if k in wide and k not in block and TASKWIDE.search(c)
         and c.strip() not in ("testClassesDirs = compilation.output.classesDirs",)]
@@ -1129,6 +1145,61 @@ kcase "named integrationTest onlyIf" shared "" $'\ntasks.named("integrationTest"
 kcase "root excludeTestsMatching" root '        environment.remove("TMUX_PANE")' $'        environment.remove("TMUX_PANE")\n        filter.excludeTestsMatching("*TxCrdIntegrationTest")'
 kcase "root setIncludePatterns" root '        environment.remove("TMUX_PANE")' $'        environment.remove("TMUX_PANE")\n        filter.setIncludePatterns("*Light*")'
 kcase "root exclude(pattern)" root '        environment.remove("TMUX_PANE")' $'        environment.remove("TMUX_PANE")\n        exclude("**/TxCrdIntegrationTest*")'
+# RC16-1/RC16-2 (C16 review): qualified and accessor forms, and more ways to reach the task; each branch has a case.
+R='        environment.remove("TMUX_PANE")'
+kcase "this.exclude" shared "$T" "$T"$'\n    this.exclude("**/TxCrdIntegrationTest*")'
+kcase "this.enabled =" shared "$T" "$T"$'\n    this.enabled = false'
+kcase "setEnabled(false)" shared "$T" "$T"$'\n    setEnabled(false)'
+kcase "isEnabled =" shared "$T" "$T"$'\n    isEnabled = false'
+kcase "excludes.add" shared "$T" "$T"$'\n    this.excludes.add("**/TxCrdIntegrationTest*")'
+kcase "getExcludes().add" shared "$T" "$T"$'\n    getExcludes().add("**/TxCrdIntegrationTest*")'
+kcase "setExcludes" shared "$T" "$T"$'\n    setExcludes(listOf("**/TxCrd*"))'
+kcase "excludes =" shared "$T" "$T"$'\n    excludes = setOf("**/TxCrd*")'
+kcase "excludes +=" shared "$T" "$T"$'\n    excludes += "**/TxCrd*"'
+kcase "withType<Test> this.exclude" shared "" $'\ntasks.withType<Test>().configureEach { this.exclude("**/TxCrdIntegrationTest*") }\n'
+kcase "root this.exclude" root "$R" "$R"$'\n        this.exclude("**/TxCrdIntegrationTest*")'
+kcase "root this.enabled =" root "$R" "$R"$'\n        if (name == "integrationTest") this.enabled = false'
+kcase "root excludes.add" root "$R" "$R"$'\n        excludes.add("**/TxCrdIntegrationTest*")'
+kcase 'tasks["integrationTest"]' shared "" $'\ntasks["integrationTest"].enabled = false\n'
+kcase "integrationTest.get()" shared "" $'\nintegrationTest.get().onlyIf { false }\n'
+kcase "withType<AbstractTestTask>" shared "" $'\ntasks.withType<AbstractTestTask>().configureEach { onlyIf { false } }\n'
+kcase "withType<qualified Test>" shared "" $'\ntasks.withType<org.gradle.api.tasks.testing.Test>().configureEach { exclude("**/TxCrd*") }\n'
+kcase "withType(qualified Test::class)" shared "" $'\ntasks.withType(org.gradle.api.tasks.testing.Test::class.java) { exclude("**/TxCrd*") }\n'
+kcase "getByName(…).exclude" shared "" $'\nafterEvaluate { tasks.getByName<Test>("integrationTest").exclude("**/TxCrdIntegrationTest*") }\n'
+kcase "findByName(…)?.enabled" shared "" $'\ntasks.findByName("integrationTest")?.enabled = false\n'
+# RV3G3-1..3 (round 3 check): a call chained or broken over lines, more ways to reach the task, ignoreFailures.
+kcase "withType<Test>, chained on the next line" shared "" $'\ntasks.withType<Test>()\n    .configureEach { exclude("**/TxCrdIntegrationTest*") }\n'
+kcase "named, chained on the next line" shared "" $'\ntasks.named("integrationTest")\n    .configure { enabled = false }\n'
+kcase "getByName, chained on the next line" shared "" $'\nafterEvaluate {\n    tasks.getByName<Test>("integrationTest")\n        .exclude("**/TxCrdIntegrationTest*")\n}\n'
+kcase "chained behind a comment and a block" shared "" $'\ntasks.withType<Test>()\n    // all\n\n    .matching {\n        true\n    }\n    ?.configureEach { onlyIf { false } }\n'
+kcase "tasks, .matching on the next line" shared "" $'\ntasks\n    .matching { it.name == "integrationTest" }\n    .configureEach { enabled = false }\n'
+kcase "named, argument on its own line" shared "" $'\ntasks.named(\n    "integrationTest"\n) { enabled = false }\n'
+kcase "integrationTest.orNull?." shared "" $'\nintegrationTest.orNull?.enabled = false\n'
+kcase "integrationTest?." shared "" $'\nintegrationTest?.configure { enabled = false }\n'
+kcase "integrationTest {}" shared "" $'\nintegrationTest { enabled = false }\n'
+kcase "tasks.named {}" shared "" $'\ntasks.named { it == "integrationTest" }.configureEach { enabled = false }\n'
+kcase "withName" shared "" $'\ntasks.withName("integrationTest").enabled = false\n'
+kcase "getAt" shared "" $'\ntasks.getAt("integrationTest").enabled = false\n'
+kcase "ignoreFailures" shared "$T" "$T"$'\n    ignoreFailures = true'
+kcase "root ignoreFailures" root "$R" "$R"$'\n        ignoreFailures = true'
+# the chain ends with its own call: a fileTree filter in the next statement is no Test filter
+kmut "$SHARED_BUILD" "$TMP/fx-shared.gradle.kts" "" $'\ntasks.withType<Test>()\n    .configureEach { maxHeapSize = "1g" }\n\nval kts = fileTree("src") {\n    include("**/*.kt")\n}\n'
+r=$(crd_heavy_pinned "$TMP/fx-shared.gradle.kts" "$ROOT_BUILD"); bad=0
+if [ "$r" != OK ] || cmp -s "$SHARED_BUILD" "$TMP/fx-shared.gradle.kts"; then bad=1; fi
+out="$r"; check "crd_heavy_filter_pinned_mutant[fileTree after a chain is fine]" "$bad" "want OK, got $r"
+# RC16-3: the older branches that had no case of their own.
+BLK=$(sed -n '/^    val crdHeavy = listOf(/,/^    }$/p' "$SHARED_BUILD")
+kcase "nested comment before the block" shared "$B" $'    /* x /* y */\n'"$B"
+kcase "tasks.configureEach" shared "" $'\ntasks.configureEach { if (this is Test) exclude("**/TxCrd*") }\n'
+kcase "tasks.all" shared "" $'\ntasks.all { if (this is Test) onlyIf { false } }\n'
+kcase "tasks.matching" shared "" $'\ntasks.matching { it.name == "integrationTest" }.forEach { it.enabled = false }\n'
+kcase "tasks.whenTaskAdded" shared "" $'\ntasks.whenTaskAdded { if (name == "integrationTest") enabled = false }\n'
+kcase "testClassesDirs = files()" shared "$T" "$T"$'\n    testClassesDirs = files()'
+kcase "isScanForTestClasses" shared "$T" "$T"$'\n    isScanForTestClasses = false'
+kcase "task inside a block" shared 'val integrationTest by tasks.registering(Test::class) {' $'if (System.getenv("CI") == null) run {\nval integrationTest by tasks.registering(Test::class) {' "" $'\n}\n'
+kcase "block moved to a later top-level block" shared "$BLK"$'\n' "" "" $'\nrun {\n'"$BLK"$'\n}\n'
+kcase "block in run {} behind a template" shared "$B" $'    run { val s = "${"}"}"\n'"$B" "$E" "$E"$'    }\n'
+kcase "block in run {} behind a char" shared "$B" $'    run { val c = \'}\'\n'"$B" "$E" "$E"$'    }\n'
 
 if [ "${LIVE:-0}" = 1 ]; then
   LSHA=18faa58d38ab6afc09d86cc7d6af911ac3fd962f
