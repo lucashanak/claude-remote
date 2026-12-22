@@ -731,6 +731,58 @@ fun TerminalScreen(
                     confirmButton = {},
                     text = {
                             Column {
+                                // The session's own actions first: they are what the menu is opened for.
+                                if (activeSession != null) {
+                                    TextButton(onClick = {
+                                        moreMenu = false
+                                        renameText = activeSession.alias.ifBlank { activeSession.displayLabel }
+                                        showRenameDialog = true
+                                    }, modifier = Modifier.fillMaxWidth()) { Text("Rename session", color = c.text) }
+                                    if (onSwitchAccount != null && accounts.size > 1) {
+                                        TextButton(onClick = {
+                                            moreMenu = false
+                                            showSwitchAccountDialog = true
+                                        }, modifier = Modifier.fillMaxWidth()) {
+                                            val currentLabel = accounts.firstOrNull {
+                                                (if (it.isDefault) null else it.slug) == activeSession.accountSlug
+                                            }?.label
+                                            Text(
+                                                if (currentLabel != null) "Switch account ($currentLabel)" else "Switch account",
+                                                color = c.text,
+                                            )
+                                        }
+                                    }
+                                    if (activeSession.status == SessionStatus.DISCONNECTED || activeSession.status == SessionStatus.ERROR) {
+                                        TextButton(onClick = { moreMenu = false; onReconnect?.invoke(activeSession.id) },
+                                            modifier = Modifier.fillMaxWidth()) { Text("Reconnect", color = c.text) }
+                                    }
+                                    if (onRestartClaude != null) {
+                                        // Shown for every session, disabled rather
+                                        // than hidden when it can't run. A menu
+                                        // entry that silently isn't there reads as
+                                        // "this build can't do it" — which is
+                                        // exactly how it was reported from macOS,
+                                        // where the same code hid it because the
+                                        // session simply wasn't ACTIVE at the time.
+                                        val canRestart = activeSession.status == SessionStatus.ACTIVE
+                                        TextButton(
+                                            onClick = { moreMenu = false; showRestartConfirm = true },
+                                            enabled = canRestart,
+                                            modifier = Modifier.fillMaxWidth(),
+                                        ) {
+                                            Text(
+                                                if (canRestart) "Restart Claude Code"
+                                                else "Restart Claude Code (session not connected)",
+                                                color = if (canRestart) c.text else c.textDim,
+                                            )
+                                        }
+                                    }
+                                    TextButton(onClick = { moreMenu = false; onTabClose(activeSession.id) },
+                                        modifier = Modifier.fillMaxWidth()) {
+                                        Text("Close session", color = c.disconnected)
+                                    }
+                                    HorizontalDivider(color = c.border, modifier = Modifier.padding(vertical = 4.dp))
+                                }
                                 // CommandPaletteDialog is a custom in-window Box overlay (not
                                 // a FloatingDialog) — see its own doc comment for why: a past
                                 // Compose Desktop / macOS bug where system Dialog content never
@@ -914,57 +966,6 @@ fun TerminalScreen(
                                     TextButton(onClick = { moreMenu = false; showControlBar = !showControlBar },
                                         modifier = Modifier.fillMaxWidth()) {
                                         Text(if (showControlBar) "Hide control bar" else "Show control bar", color = c.text)
-                                    }
-                                }
-                                if (activeSession != null) {
-                                    HorizontalDivider(color = c.border, modifier = Modifier.padding(vertical = 4.dp))
-                                    TextButton(onClick = {
-                                        moreMenu = false
-                                        renameText = activeSession.alias.ifBlank { activeSession.displayLabel }
-                                        showRenameDialog = true
-                                    }, modifier = Modifier.fillMaxWidth()) { Text("Rename session", color = c.text) }
-                                    if (onSwitchAccount != null && accounts.size > 1) {
-                                        TextButton(onClick = {
-                                            moreMenu = false
-                                            showSwitchAccountDialog = true
-                                        }, modifier = Modifier.fillMaxWidth()) {
-                                            val currentLabel = accounts.firstOrNull {
-                                                (if (it.isDefault) null else it.slug) == activeSession.accountSlug
-                                            }?.label
-                                            Text(
-                                                if (currentLabel != null) "Switch account ($currentLabel)" else "Switch account",
-                                                color = c.text,
-                                            )
-                                        }
-                                    }
-                                    if (activeSession.status == SessionStatus.DISCONNECTED || activeSession.status == SessionStatus.ERROR) {
-                                        TextButton(onClick = { moreMenu = false; onReconnect?.invoke(activeSession.id) },
-                                            modifier = Modifier.fillMaxWidth()) { Text("Reconnect", color = c.text) }
-                                    }
-                                    if (onRestartClaude != null) {
-                                        // Shown for every session, disabled rather
-                                        // than hidden when it can't run. A menu
-                                        // entry that silently isn't there reads as
-                                        // "this build can't do it" — which is
-                                        // exactly how it was reported from macOS,
-                                        // where the same code hid it because the
-                                        // session simply wasn't ACTIVE at the time.
-                                        val canRestart = activeSession.status == SessionStatus.ACTIVE
-                                        TextButton(
-                                            onClick = { moreMenu = false; showRestartConfirm = true },
-                                            enabled = canRestart,
-                                            modifier = Modifier.fillMaxWidth(),
-                                        ) {
-                                            Text(
-                                                if (canRestart) "Restart Claude Code"
-                                                else "Restart Claude Code (session not connected)",
-                                                color = if (canRestart) c.text else c.textDim,
-                                            )
-                                        }
-                                    }
-                                    TextButton(onClick = { moreMenu = false; onTabClose(activeSession.id) },
-                                        modifier = Modifier.fillMaxWidth()) {
-                                        Text("Close session", color = c.disconnected)
                                     }
                                 }
                             }

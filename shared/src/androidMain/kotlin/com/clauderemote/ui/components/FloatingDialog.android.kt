@@ -1,5 +1,8 @@
 package com.clauderemote.ui.components
 
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
@@ -30,7 +33,9 @@ actual fun FloatingDialog(
             modifier = modifier,
             dismissButton = dismissButton,
             title = title,
-            text = text,
+            // AlertDialog's text slot shrinks but does not scroll: on a low or landscape screen the end of the "..."
+            // menu would be out of reach.
+            text = text?.let { content -> { Column(Modifier.verticalScroll(rememberScrollState())) { content() } } },
             containerColor = CRTheme.colors.surface,
         )
     }
