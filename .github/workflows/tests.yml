@@ -51,7 +51,7 @@ jobs:
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v4
         with:
-          cache-read-only: ${{ matrix.shard != 1 }}
+          cache-read-only: ${{ matrix.shard != 1 || github.ref != 'refs/heads/main' }}
 
       # :shared applies com.android.library, so Gradle configuration needs the
       # Android SDK even to run the desktop-only test tasks.
@@ -109,7 +109,7 @@ jobs:
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v4
         with:
-          cache-read-only: ${{ matrix.shard != 1 }}
+          cache-read-only: ${{ matrix.shard != 1 || github.ref != 'refs/heads/main' }}
 
       - name: Setup Android SDK
         uses: android-actions/setup-android@v3

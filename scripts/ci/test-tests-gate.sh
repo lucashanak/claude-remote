@@ -806,6 +806,23 @@ PY
 )
 bad=0; [ "$tw" = OK ] || bad=1; out="$tw"; check tests_yml_crd_job_invariants "$bad" "$tw"
 
+# The script behind those calls: its test commands as they are, nothing narrowed or tolerated.
+CGT="$HERE/crd-go-test.sh"; bad=0; msg=""
+while IFS= read -r l; do [ "$(grep -cxF -- "$l" "$CGT")" = 1 ] || { bad=1; msg="$msg missing: $l"; }; done <<'LINES'
+set -euo pipefail
+    race) CGO_ENABLED=1 go test -race -count=1 -timeout 10m "$@" ;;
+    nocgo) CGO_ENABLED=0 go test -count=1 -timeout 10m "$@" ;;
+    all=$(go list ./...)
+    mapfile -t pkgs < <(grep -v "$INSTALL\$" <<<"$all")
+    gotest "${2:?race or nocgo}" "${pkgs[@]}" ;;
+    all=$(go test -list '.*' ".$INSTALL")
+    names=$(grep -E '^(Test|Example|Fuzz)' <<<"$all" | awk -v i="$i" -v n="$n" 'NR % n == i % n' | paste -sd'|')
+    gotest race -run "^($names)\$" ".$INSTALL"
+    gotest nocgo -run "^($names)\$" ".$INSTALL" ;;
+LINES
+if grep -nE '\|\| *(true|:)|set \+e|-skip|-short|exit 0' "$CGT"; then bad=1; msg="$msg tolerated or narrowed"; fi
+out="$msg"; check crd_go_test_script_pinned "$bad" "$msg"
+
 # tests.yml split of the test lanes. The jobs `unit` and `integration` are matrices whose part i of n runs
 # -PtestShard=<i>/<n>: the matrix must list exactly 1..n of the n in the command (a missing part would drop its classes
 # unseen), with nothing conditional or tolerated. The integration lane (B2 C0i-5) besides: the job `integration` runs :shared:integrationTest with
