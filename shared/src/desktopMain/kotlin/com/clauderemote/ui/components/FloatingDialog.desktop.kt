@@ -20,10 +20,13 @@ import androidx.compose.foundation.rememberScrollbarAdapter
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.layout.layout
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.DpSize
@@ -75,18 +78,36 @@ actual fun FloatingDialog(
         return
     }
     val maxHeight = remember { maxDialogHeight() }
+    val state = rememberDialogState(
+        position = WindowPosition.Aligned(Alignment.Center),
+        size = DpSize(DIALOG_WIDTH, Dp.Unspecified), // an unspecified height packs the window around its content
+    )
     DialogWindow(
         onCloseRequest = onDismiss,
-        state = rememberDialogState(
-            position = WindowPosition.Aligned(Alignment.Center),
-            size = DpSize(DIALOG_WIDTH, Dp.Unspecified), // an unspecified height packs the window around its content
-        ),
+        state = state,
         title = "Claude Remote",
         resizable = true,
     ) {
+        val scroll = rememberScrollState()
+        val density = LocalDensity.current
+        // Compose packs a window once. Content that grows later (a list that loaded, a warning, an editor) would push the
+        // buttons below the edge, so the window grows with it. Only growth counts: a window the user made smaller stays.
+        LaunchedEffect(scroll) {
+            var known = 0
+            snapshotFlow { if (scroll.maxValue == Int.MAX_VALUE) 0 else scroll.maxValue + scroll.viewportSize }.collect { content ->
+                if (known in 1 until content && scroll.maxValue > 0) {
+                    val target = minOf(state.size.height + with(density) { scroll.maxValue.toDp() }, maxHeight)
+                    if (target > state.size.height) {
+                        state.size = DpSize(state.size.width, target)
+                        state.position = WindowPosition.Aligned(Alignment.Center)
+                    }
+                }
+                if (content > 0) known = content
+            }
+        }
         theme.reprovide {
             Box(Modifier.packedDialogSize(DIALOG_WIDTH, maxHeight).background(theme.colors.surface)) {
-                FloatingDialogCard(theme, modifier, title, text, dismissButton, confirmButton)
+                FloatingDialogCard(theme, modifier, title, text, dismissButton, confirmButton, scroll)
             }
         }
     }
