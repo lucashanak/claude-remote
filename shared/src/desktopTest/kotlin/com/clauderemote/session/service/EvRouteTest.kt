@@ -198,13 +198,58 @@ class EvRouteTest {
         assertEquals(2, r.ev.opens.get(), "a new open 5 min later (KBK-21)")
     }
 
-    @Test fun theOverlapCapCountsFromTheFirstRefusedOrDownNotFromEachOne() = runTest {
+    @Test fun theOverlapCapAddsUpOverBouncesNotFromEachOne() = runTest {
         val r = rig(); r.register(); runCurrent()
         r.ev.phase(EvPhase.Refused(1, "not-offered")); runCurrent()
         advanceTimeBy(20_000); runCurrent()
-        r.ev.phase(backlog(2)); r.ev.phase(down(2, CrpStreamEnd.RETRY)); runCurrent()
-        advanceTimeBy(10_001); runCurrent()
-        assertEquals(1, r.ev.closes.get(), "30 s from the first Refused, not from the latest bounce")
+        r.ev.phase(down(1, CrpStreamEnd.RETRY)); r.ev.phase(backlog(2)); runCurrent()
+        advanceTimeBy(9_000); runCurrent()
+        assertEquals(0, r.ev.closes.get(), "29 s spent")
+        advanceTimeBy(1_001); runCurrent()
+        assertEquals(1, r.ev.closes.get(), "30 s of both attempts together, not from the latest one")
+    }
+
+    /**
+     * N5 (the phone, 2026-12-17 07:32-07:50): a connection lost for longer than the cap is no overlap. On v1.0.602 the cap ran
+     * from the Down, closed the subscription while the phone slept and kept ev on Stage A for 5 more minutes after the wake-up.
+     */
+    @Test fun aConnectionLostForLongerThanTheCapHandsOverAsSoonAsItIsBack() = runTest {
+        val r = rig(); r.register(); runCurrent(); crpLive(r)
+        r.ev.phase(down(1, CrpStreamEnd.RETRY)); runCurrent()
+        advanceTimeBy(EvRoute.OVERLAP_MAX_MS * 20); runCurrent()
+        assertEquals(0, r.ev.closes.get(), "closed without a connection: ${r.logs}")
+        assertTrue(r.logs.none { it.startsWith("ev handover-timeout") }, "${r.logs}")
+        assertTrue(r.side.stageA, "Stage A reads meanwhile")
+        crpLive(r, 2)
+        assertEquals(EvRoute.Mode.CRP, r.route.mode, "the next attempt hands over at once")
+        assertFalse(r.side.stageA)
+    }
+
+    /** N5: a connection lost in the middle of a hand-over stops the cap; the next attempt has what is left of it. */
+    @Test fun aConnectionLostDuringAHandOverPausesTheCap() = runTest {
+        val r = rig(); r.register(); runCurrent()
+        r.ev.phase(backlog(1)); runCurrent(); advanceTimeBy(10_000); runCurrent()
+        r.ev.phase(down(1, CrpStreamEnd.RETRY)); runCurrent()
+        advanceTimeBy(EvRoute.OVERLAP_MAX_MS * 20); runCurrent()
+        assertEquals(0, r.ev.closes.get(), "the cap ran without a connection: ${r.logs}")
+        r.ev.phase(backlog(2)); runCurrent()
+        advanceTimeBy(19_999); runCurrent()
+        assertEquals(0, r.ev.closes.get(), "20 s were left")
+        advanceTimeBy(2); runCurrent()
+        assertEquals(1, r.ev.closes.get(), "10 s + 20 s of overlap")
+    }
+
+    /** N5: a hand-over clears what earlier bounces spent, so the overlap after the next Down has the whole cap again. */
+    @Test fun aHandOverGivesTheWholeCapBack() = runTest {
+        val r = rig(); r.register(); runCurrent()
+        r.ev.phase(backlog(1)); runCurrent(); advanceTimeBy(25_000); runCurrent()
+        r.ev.phase(down(1, CrpStreamEnd.RETRY)); runCurrent()
+        crpLive(r, 2)
+        r.ev.phase(down(2, CrpStreamEnd.RETRY)); r.ev.phase(backlog(3)); runCurrent()
+        advanceTimeBy(EvRoute.OVERLAP_MAX_MS - 1); runCurrent()
+        assertEquals(0, r.ev.closes.get(), "${r.logs}")
+        advanceTimeBy(2); runCurrent()
+        assertEquals(1, r.ev.closes.get(), "and it still caps")
     }
 
     @Test fun theLeverOffClosesAndGivesStageA() = runTest {
@@ -555,14 +600,17 @@ class EvRouteTest {
         assertEquals(listOf("live CRP 1 true hooks=true", "clock CRP 1 42", "line CRP 1 events y"), r.sink.calls.toList())
     }
 
-    /** BAc12 N21 (RTBAb-3; killed by "a RETRY Down starts no overlap"): with nothing after a RETRY, the cap closes 30 s later. */
-    @Test fun aRetryDownStartsTheOverlapCap() = runTest {
+    /** BAc12 N21, changed by N5: a RETRY waits for the next attempt without a cap; that attempt's Backlog starts it. */
+    @Test fun theAttemptAfterARetryDownIsCappedFromItsBacklog() = runTest {
         val r = rig(); r.register(); runCurrent(); crpLive(r)
         assertEquals(EvRoute.Mode.CRP, r.route.mode)
         r.ev.phase(down(1, CrpStreamEnd.RETRY)); runCurrent()
         assertEquals(EvRoute.Mode.HANDING_OVER, r.route.mode)
+        advanceTimeBy(EvRoute.OVERLAP_MAX_MS * 3); runCurrent()
+        assertEquals(0, r.ev.closes.get(), "a cap without an attempt: ${r.logs}")
+        r.ev.phase(backlog(2)); runCurrent()
         advanceTimeBy(EvRoute.OVERLAP_MAX_MS + 1); runCurrent()
-        assertEquals(1, r.ev.closes.get(), "no cap after a RETRY Down")
+        assertEquals(1, r.ev.closes.get(), "no cap after the Backlog of the next attempt")
     }
 
     /**

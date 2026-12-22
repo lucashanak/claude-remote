@@ -53,9 +53,10 @@ internal interface EvRouteSide {
  * Rules: CRP `Live` ⇒ the state goes to CRP, Stage A is stopped (its channel closes off the actor); CRP `Down` (RETRY,
  * STREAMS_OFF, CONN_OFF, STOPPED) ⇒ the state goes back to Stage A at once (R1), the bootstrap is repaired only when CRP owned
  * it and the end was not a stop (KBH-10); `RELEASED` ⇒ nothing, ever again (R2). While Stage A owns the state and CRP is on
- * its way (`HANDING_OVER`) both roads feed the sink; that overlap is capped at [overlapMaxMs] from its first `Backlog`,
- * `Refused` or `Down`, after which the subscription is closed and opened again [reopenAfterMs] later (KBK-21; BP sends the
- * sentinel). An unregistration that leaves the watcher without sessions closes the subscription and, under CRP, ends CRP's
+ * its way (`HANDING_OVER`) both roads feed the sink; that overlap is capped at [overlapMaxMs], after which the subscription
+ * is closed and opened again [reopenAfterMs] later (KBK-21; BP sends the sentinel). Only time with an attempt up counts, from
+ * its `Backlog` or `Refused` to its `Down`: a client without a connection (a phone asleep) has no overlap, so it spends
+ * nothing of the cap (N5). What bounces spent adds up until a hand-over or a close. An unregistration that leaves the watcher without sessions closes the subscription and, under CRP, ends CRP's
  * road in the sink (KBH-6). Every end after which the mode is not CRP gives the state back through [EvRouteSide.setOwner]
  * (W5), so the sink and the mode never part. A throw of foreign code (host, source, side) is logged and the next message
  * is read (W3).
@@ -97,6 +98,9 @@ internal class EvRoute(
     private var reopenAt = Long.MIN_VALUE
     private var overlapToken = 0
     private var overlapRunning = false
+    /** What the attempts since the last hand-over or close spent of the cap, and when the running one began (N5). */
+    private var overlapSpentMs = 0L
+    private var overlapSince = 0L
     @Volatile var mode = Mode.STAGE_A
         private set
 
@@ -217,7 +221,7 @@ internal class EvRoute(
                 val owned = mode == Mode.CRP
                 if (!owned) { bounces++; dirty() }
                 backToStageA(repair = owned && p.end != CrpStreamEnd.STOPPED, attempt = p.attempt)
-                if (p.end == CrpStreamEnd.RETRY && events != null) { mode = Mode.HANDING_OVER; startOverlap() }
+                if (p.end == CrpStreamEnd.RETRY && events != null) { mode = Mode.HANDING_OVER; pauseOverlap() }
             }
             is EvPhase.Refused -> {
                 bounces++; dirty()
@@ -329,11 +333,20 @@ internal class EvRoute(
     private fun startOverlap() {
         if (overlapRunning) return
         overlapRunning = true
+        overlapSince = clock()
         val token = ++overlapToken
-        later(overlapMaxMs, Msg.OverlapOver(token))
+        later((overlapMaxMs - overlapSpentMs).coerceAtLeast(0), Msg.OverlapOver(token))
     }
 
-    private fun stopOverlap() { overlapRunning = false; overlapToken++ }
+    /** The attempt is down and the source tries again: the cap waits for the next one, what was spent stays spent (N5). */
+    private fun pauseOverlap() {
+        if (!overlapRunning) return
+        overlapSpentMs += (clock() - overlapSince).coerceAtLeast(0)
+        overlapRunning = false
+        overlapToken++
+    }
+
+    private fun stopOverlap() { overlapRunning = false; overlapToken++; overlapSpentMs = 0 }
 
     private fun dirty() {
         if (statsPending) return
