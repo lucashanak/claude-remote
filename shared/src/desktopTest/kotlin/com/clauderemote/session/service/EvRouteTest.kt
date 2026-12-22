@@ -230,13 +230,44 @@ class EvRouteTest {
         val r = rig(); r.register(); runCurrent()
         r.ev.phase(backlog(1)); runCurrent(); advanceTimeBy(10_000); runCurrent()
         r.ev.phase(down(1, CrpStreamEnd.RETRY)); runCurrent()
-        advanceTimeBy(EvRoute.OVERLAP_MAX_MS * 20); runCurrent()
+        advanceTimeBy(EvRoute.OVERLAP_MAX_MS * 4); runCurrent()
         assertEquals(0, r.ev.closes.get(), "the cap ran without a connection: ${r.logs}")
         r.ev.phase(backlog(2)); runCurrent()
         advanceTimeBy(19_999); runCurrent()
         assertEquals(0, r.ev.closes.get(), "20 s were left")
         advanceTimeBy(2); runCurrent()
         assertEquals(1, r.ev.closes.get(), "10 s + 20 s of overlap")
+    }
+
+    /** N5, review: a park (`Down(STOPPED)`) in the middle of a hand-over stops the cap like a lost connection does. */
+    @Test fun aParkDuringAHandOverPausesTheCap() = runTest {
+        val r = rig(); r.register(); runCurrent()
+        r.ev.phase(backlog(1)); runCurrent(); advanceTimeBy(10_000); runCurrent()
+        r.ev.phase(down(1, CrpStreamEnd.STOPPED)); runCurrent()
+        advanceTimeBy(100_000); runCurrent()
+        assertEquals(0, r.ev.closes.get(), "the cap ran while parked: ${r.logs}")
+        r.ev.phase(backlog(2)); runCurrent()
+        advanceTimeBy(19_999); runCurrent()
+        assertEquals(0, r.ev.closes.get(), "20 s were left")
+        advanceTimeBy(2); runCurrent()
+        assertEquals(1, r.ev.closes.get())
+    }
+
+    /** N5, review: a close, and a break as long as a close would have waited, both give the whole cap back. */
+    @Test fun aCloseOrALongBreakGivesTheWholeCapBack() = runTest {
+        for (close in listOf(true, false)) {
+            val r = rig(); r.register(); runCurrent()
+            r.ev.phase(backlog(1)); runCurrent(); advanceTimeBy(25_000); runCurrent()
+            r.ev.phase(down(1, CrpStreamEnd.RETRY)); runCurrent()
+            if (close) { r.host.lever.value = false; runCurrent(); r.host.lever.value = true; runCurrent() }
+            else { advanceTimeBy(EvRoute.REOPEN_AFTER_MS); runCurrent() }
+            val closes = r.ev.closes.get()
+            r.ev.phase(backlog(2)); runCurrent()
+            advanceTimeBy(EvRoute.OVERLAP_MAX_MS - 1); runCurrent()
+            assertEquals(closes, r.ev.closes.get(), "close=$close: less than the whole cap")
+            advanceTimeBy(2); runCurrent()
+            assertEquals(closes + 1, r.ev.closes.get(), "close=$close: and it still caps")
+        }
     }
 
     /** N5: a hand-over clears what earlier bounces spent, so the overlap after the next Down has the whole cap again. */
