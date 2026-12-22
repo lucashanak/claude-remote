@@ -25,8 +25,8 @@ import kotlin.test.assertTrue
  *  - HARD — red is a regression: crd logs no `conn-overflow` (stdout of `crd serve` and its `crd.log`), the connection never
  *    drops, no `hung`, every backlog arrives whole and over CRP, no probe fails or falls to Stage A. Mutant "waves off"
  *    (`TxLimits.WAVE_K` = ∞) ⇒ red here.
- *  - LATENCY — the target, red today (the known limit in `docs/connection.md`: p95 ~13 s on the incompressible run; its fix is a
- *    crd batch of its own): for BOTH runs the `probe.has-session` round trips during the burst keep p95 ≤ the p95 without the burst
+ *  - LATENCY — the target, met since crd 0.2.2 (`docs/connection.md`, P5; 0.2.1 had p95 ~13 s on the incompressible run): for
+ *    BOTH runs the `probe.has-session` round trips during the burst keep p95 ≤ the p95 without the burst
  *    (measured in the same run) + [P95_OVER_BASELINE_MS] and max ≤ [MAX_MS].
  *
  * Outside the normal integration run: the filter of C0i-5 in `shared/build.gradle.kts` excludes this class unless
@@ -113,7 +113,8 @@ class TxBurstMeasureTest {
         val done = { ids.withIndex().all { (i, id) -> r.crpRecs(id).lastOrNull()?.o == files[i].first.length() } }
         val skipped = IntArray(1)
         val all = probing(r, 500, skipped) { !done() && System.nanoTime() < deadline }
-        check(done()) { "P5 HARD: the 51 backlogs did not arrive in 15 min: ${ids.count { r.crpRecs(it).isNotEmpty() }} started" }
+        // no throw here (RA3bTX-5): the verdict lines at the end say why (an overflow, a dropped connection)
+        if (!done()) hard += "run $run: the 51 backlogs did not arrive in 15 min: ${ids.count { r.crpRecs(it).isNotEmpty() }} started"
         val ms = (System.nanoTime() - t0) / 1_000_000
         val wire = relay!!.down.get() - wire0
         for ((i, id) in ids.withIndex()) {
@@ -159,7 +160,7 @@ class TxBurstMeasureTest {
         if (d <= 0) hard += "tx stats route=crp deltas=$d"
         println("P5 RESULT\n$a\n$b\ncrp_deltas=$d conn_overflow=${"conn-overflow" in crd} downs=${r.downs().size} hung=${r.logs.count { "hung" in it }}")
         val verdict = "P5 HARD (red = a regression): ${hard.ifEmpty { listOf("ok") }.joinToString("\n  ")}\n" +
-            "P5 LATENCY (red = the known limit, docs/connection.md): ${latency.ifEmpty { listOf("ok") }.joinToString("\n  ")}"
+            "P5 LATENCY (red = the target of docs/connection.md is missed): ${latency.ifEmpty { listOf("ok") }.joinToString("\n  ")}"
         println(verdict)
         assertTrue(hard.isEmpty(), verdict)
         assertTrue(latency.isEmpty(), verdict)
