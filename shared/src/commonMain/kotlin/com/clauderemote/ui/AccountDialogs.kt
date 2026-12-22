@@ -230,7 +230,8 @@ fun SwitchAccountDialog(
             Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Text(
                     "Claude restarts in this session to switch accounts — the conversation " +
-                        "itself is preserved and resumes right after.",
+                        "itself is preserved and resumes right after. The new account gets a copy of its " +
+                        "history, which that account's organization may be able to read.",
                     style = CRType.bodyDim, color = c.textDim,
                 )
                 if (offPolicy) {

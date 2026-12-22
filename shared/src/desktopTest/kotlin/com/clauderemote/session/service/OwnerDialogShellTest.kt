@@ -34,9 +34,9 @@ class OwnerDialogShellTest {
 
     private val box = "────────────────────\n❯ \n────────────────────"
 
-    private class Run(val result: OwnerDialog.Result, val entered: Boolean, val out: String)
+    private class Run(val result: OwnerDialog.Result, val entered: Boolean, val out: String, val keys: List<String>)
 
-    private fun run(screen: String, slug: String? = "acc", email: String? = em, after: String = "", maxSec: Int = 3, width: Int = 100, delaySec: Int = 0): Run {
+    private fun run(screen: String, slug: String? = "acc", email: String? = em, after: String = "", maxSec: Int = 3, width: Int = 100, delaySec: Int = 0, program: String? = null): Run {
         val root = java.nio.file.Files.createTempDirectory("crown").toFile()
         val home = File(root, "home").apply { mkdirs() }
         val tmp = File(root, "t").apply { mkdirs() }
@@ -59,13 +59,14 @@ class OwnerDialogShellTest {
             val marker = File(root, "got")
             val fake = File(root, "claude").apply {
                 writeText("#!/usr/bin/env bash\nclear; sleep $delaySec; cat '${File(root, "screen")}'; IFS= read -r x; echo got > '${marker.absolutePath}'; clear; cat '${File(root, "after")}'; sleep 60\n")
+                if (program != null) writeText("#!/usr/bin/env bash\n" + program.replace("KEYS", "'${File(root, "keys")}'").replace("AFTER", "'${File(root, "after")}'") + "\n")
                 setExecutable(true)
             }
             assertEquals(0, sh("tmux", "-f", "/dev/null", "new-session", "-d", "-x", "$width", "-y", "30", "-s", "claude-server-t", fake.absolutePath).first)
             Thread.sleep(400)
             val (_, out) = sh("bash", "-c", OwnerDialog.confirmScript("claude-server-t", slug, maxSec = maxSec, boxSec = 1, minSec = 1))
             Thread.sleep(300)
-            return Run(OwnerDialog.parse(out), marker.isFile, out)
+            return Run(OwnerDialog.parse(out), marker.isFile, out, File(root, "keys").takeIf { it.isFile }?.readLines().orEmpty())
         } finally {
             sh("tmux", "kill-server")
             safeDeleteTree(root)
@@ -76,6 +77,47 @@ class OwnerDialogShellTest {
         val r = run(dialog(" ❯ Copy to $em (Org) and continue"), after = box)
         assertTrue(r.entered, r.out)
         assertEquals(OwnerDialog.Result.CONFIRMED, r.result, r.out)
+    }
+
+    /** Claude Code 2.1.355: both dialogs, live menus, a conversation with `❯` rows above; prints the keys' outcome. */
+    private fun live(second: String = em, stuck: Boolean = false, pause: Int = 0) = """
+        opts=("Exit Claude Code" "Change login" "Copy to $em (Org) and continue"); f=0; d=1
+        draw() { clear; printf '❯ an earlier prompt\n● ok\n▔▔▔▔\n'
+          if [ ${'$'}d = 1 ]; then printf '  This session belongs to another account\n\n  Started as    another account\n  Logged in as  $em (Org)\n\n'
+          else printf '  Copy this session to $second (Org)?\n\n  Continuing this conversation in a new account shares its history.\n\n'; fi
+          for i in "${'$'}{!opts[@]}"; do [ ${'$'}i = ${'$'}f ] && printf '  ❯ %s\n' "${'$'}{opts[i]}" || printf '    %s\n' "${'$'}{opts[i]}"; done; }
+        draw
+        while IFS= read -rsn1 k; do
+          case "${'$'}k" in
+            ${'$'}'\e') read -rsn2 k; ${if (stuck) ":" else "case \"\$k\" in *B) [ \$f -lt \$((\${#opts[@]} - 1)) ] && f=\$((f + 1));; *A) [ \$f -gt 0 ] && f=\$((f - 1));; esac"}; sleep 0.6; draw;;
+            '') echo "${'$'}{opts[f]}" >> KEYS
+              if [ ${'$'}d = 1 ]; then d=2; opts=("Continue" "Go Back"); f=1; clear; echo Checking; sleep $pause; draw; else clear; cat AFTER; sleep 60; fi;;
+          esac
+        done
+    """.trimIndent()
+
+    @Test fun bothDialogsAreConfirmedFromTheirSafeDefaults() {
+        val r = run("", after = box, maxSec = 10, program = live())
+        assertEquals(listOf("Copy to $em (Org) and continue", "Continue"), r.keys, r.out)
+        assertEquals(OwnerDialog.Result.CONFIRMED, r.result, r.out)
+    }
+
+    @Test fun aSlowSecondDialogIsWaitedFor() {
+        val r = run("", after = box, maxSec = 10, program = live(pause = 6))
+        assertEquals(listOf("Copy to $em (Org) and continue", "Continue"), r.keys, r.out)
+        assertEquals(OwnerDialog.Result.CONFIRMED, r.result, r.out)
+    }
+
+    @Test fun aCopyToAnotherLoginIsNotConfirmed() {
+        val r = run("", after = box, maxSec = 8, program = live(second = "$em.evil"))
+        assertEquals(listOf("Copy to $em (Org) and continue"), r.keys, r.out)
+        assertEquals(OwnerDialog.Result.SENT, r.result, r.out)
+    }
+
+    @Test fun aMenuThatIgnoresTheArrowsGetsNoEnter() {
+        val r = run("", after = box, maxSec = 5, program = live(stuck = true))
+        assertEquals(emptyList(), r.keys, r.out)
+        assertEquals(OwnerDialog.Result.MISMATCH, r.result, r.out)
     }
 
     @Test fun theDefaultLoginReadsTheHomeConfig() {
@@ -90,7 +132,7 @@ class OwnerDialogShellTest {
         assertEquals(OwnerDialog.Result.SENT, r.result, r.out)
     }
 
-    @Test fun theFocusOnAnotherOptionSendsNothing() {
+    @Test fun aFocusThatDoesNotMoveIsNeverConfirmed() {
         for (focus in listOf(" ❯ Change login", " ❯ Exit Claude Code")) {
             val screen = dialog(focus).replace("   ${focus.substringAfter("❯ ")}\n", "") + "\n   Copy to $em (Org) and continue"
             val r = run(screen)

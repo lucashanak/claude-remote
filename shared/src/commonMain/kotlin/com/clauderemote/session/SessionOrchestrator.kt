@@ -4621,7 +4621,7 @@ class SessionOrchestrator(
     /**
      * After an account switch the user or Jarvis ordered: Claude Code 2.1.34x stops at "This session belongs to another
      * account" until the copy to the new login is confirmed ([com.clauderemote.session.service.OwnerDialog]). One run
-     * on the server waits for that dialog (up to ~30 s) and presses Enter once, only on "Copy to <the target login's
+     * on the server waits for its dialogs (up to ~42 s) and presses Enter once in each, only on "Copy to <the target login's
      * e-mail> and continue"; anything else leaves the dialog to the user. Over exec only (a mosh tab too); no route =
      * nothing sent. The copy is a new conversation id; the manifest follows it.
      */
@@ -4629,7 +4629,7 @@ class SessionOrchestrator(
         val body = com.clauderemote.session.service.OwnerDialog.confirmScript(tmux, accountSlug)
         // A one-off: a SHORT permit (the two LONG ones belong to the notify watcher and streamd for good), one check
         // per server at a time, so two switches never hold two of the SHORT slots for half a minute. The script ends
-        // by its own deadline (30 s + 10 s for the copy) inside this budget.
+        // by its own deadline (42 s at most) inside this budget.
         val out = try {
             ownerChecks.computeIfAbsent(serverId) { kotlinx.coroutines.sync.Mutex() }.withLock {
                 ownerConfirmExecOverride?.invoke(body) ?: connectionRegistry.execRun(
@@ -5414,7 +5414,7 @@ class SessionOrchestrator(
     }
 
     companion object {
-        /** [confirmOwnerAfterSwitch]: the script's 30 s wait + 10 s for the copy + the permit, the open and stalled tmux calls. */
+        /** [confirmOwnerAfterSwitch]: the script's 42 s at most + the permit, the open and stalled tmux calls. */
         internal const val OWNER_CHECK_BUDGET_MS = 60_000L
         private const val TAG = "SessionOrchestrator"
         /** How long [SessionOrchestrator.pruneStaleTabs] keeps a missing tab that drift should start again (a full relaunch takes ~2 min). */
