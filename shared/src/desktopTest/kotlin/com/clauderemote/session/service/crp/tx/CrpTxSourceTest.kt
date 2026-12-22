@@ -112,17 +112,17 @@ class CrpTxSourceTest {
         assertEquals(v.drop(1).take(8), e2.link.subs.map { it.sid }, "w000 waits behind everybody")
     }
 
-    @Test fun theSixtyFifthWidFallsBackAtOnceWithoutSubAndComesBackWhenASlotIsFree() = runTest {
+    @Test fun aWidOverTheLimitFallsBackAtOnceWithoutSubAndComesBackWhenASlotIsFree() = runTest {
         val e = TxEnv(this); e.open()
-        val w = ids(66); w.forEach { e.watch(it) }
+        val w = ids(TxLimits.WIDS_PER_CONN + 2); w.forEach { e.watch(it) }
         e.up()
-        e.advance(30_000)
-        assertEquals(w.take(64), e.link.subs.map { it.sid }, "64 SUBs, never the 65th")
-        assertEquals(listOf("w064", "w065"), e.listener.fallbacks.map { it.sessionId })
+        e.advance(60_000)
+        assertEquals(w.take(TxLimits.WIDS_PER_CONN), e.link.subs.map { it.sid }, "128 SUBs, never the 129th")
+        assertEquals(listOf("w128", "w129"), e.listener.fallbacks.map { it.sessionId })
         assertTrue(e.listener.fallbacks.all { it.cause == "limit" && !it.forLife })
-        assertFalse(e.src.active("w064"))
+        assertFalse(e.src.active("w128"))
         e.src.unwatch("w010"); e.t.runCurrent(); e.advance(1_600)
-        assertEquals("w064", e.link.subs.last().sid, "promoted when one of the 64 left")
+        assertEquals("w128", e.link.subs.last().sid, "promoted when one of the 128 left")
     }
 
     @Test fun anIdOrUuidTheDaemonWouldRefuseNeverLeaves() = runTest {

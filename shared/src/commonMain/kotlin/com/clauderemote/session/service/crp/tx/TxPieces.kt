@@ -9,8 +9,9 @@ internal object TxLimits {
     /** Wids catching up at the same time after an Up (R6; fixed, never tuned). */
     const val WAVE_K = 8
 
-    /** SUBs per connection the daemon accepts (`MaxTxWatchesPerConn`); the 65th and later never leave (KCT-3). */
-    const val WIDS_PER_CONN = 64
+    /** SUBs per connection the daemon accepts (`MaxTxWatchesPerConn`); the next one never leaves (KCT-3). A crd before 0.2.3 takes
+     * 64 and refuses the rest `busy`: no strike, those sessions poll until the next connection. */
+    const val WIDS_PER_CONN = 128
 
     /** A wave slot is freed this long after the last piece without `more`, or after the SUB when nothing came (R6). */
     const val QUIET_MS = 1_500L

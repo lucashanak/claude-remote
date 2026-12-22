@@ -32,7 +32,7 @@ import kotlin.test.assertTrue
  *   a delta over 3 MiB, a truncation, a pending reset (truncation only, KCT-17), a rotation in the middle of a burst, resume after
  *   `SIGSTOP` of the own daemon, gzip on and off — per step the bytes of `[f, o)` and the range compared byte for byte.
  * - N3 (KCT-2 b): an old file ≥ 6 MiB SUBscribed at 4 MiB, a rotation while its backlog flows: ≥ 3 MiB of the new file within 10 s.
- * - 65 watches: one `limit` fallback, 64 flow; the host limit of 256 (4 helper connections × 64): the next SUB `busy`.
+ * - 129 watches: one `limit` fallback, 128 flow; the host limit of 512 (4 helper connections × 128): the next SUB `busy`.
  * - A bad uuid / wid / cwd never leaves (0 BYE, 0 Down for every shape, KCH-6).
  *
  * Every test asserts that the data rode CRP (`tx stats route=crp deltas=` > 0 with CT's counters); the mutant "levers
@@ -67,6 +67,8 @@ class TxCrdIntegrationTest {
      */
     private fun assertCrpCarried(r: TxCrdRig) {
         assertTrue(r.recs.isNotEmpty(), "CT handed deltas to the sink")
+        // the sink queues a delta and counts it only once its stream took it: a record is there before the counter is
+        waitUntil(10_000, "the sink counted a CRP delta") { r.flushStats("crp") > 0 }
         val d = r.flushStats("crp")
         assertTrue(d > 0, "tx stats route=crp deltas=$d: ${r.statsLines}")
         val crpLines = r.statsLines.filter { " route=crp " in it }
@@ -227,31 +229,31 @@ class TxCrdIntegrationTest {
         assertCrpCarried(r)
     }
 
-    /** 65 watches on one connection: CT keeps the 65th on streamd (`limit`), never SUBs it; the other 64 flow. */
-    @Test fun sixtyFiveWatchesGiveOneLimitFallbackAndSixtyFourFlow() {
+    /** 129 watches on one connection: CT keeps the 129th on streamd (`limit`), never SUBs it; the other 128 flow. */
+    @Test fun oneWatchOverTheLimitFallsBackAndTheOthersFlow() {
         val r = TxCrdRig().also { rig = it }
-        val ids = (0 until 65).map { "w$it" }
+        val ids = (0 until 129).map { "w$it" }
         val files = ids.mapIndexed { i, id -> r.transcript(uuid(100 + i)).apply { writeText(lines(id, 1)) } }
         ids.forEachIndexed { i, id -> r.addSession(id, uuid(100 + i), files[i].length()) }
-        waitUntil(120_000, "64 active over CRP (${ids.count { r.activeOverCrp(it) }})") { ids.count { r.activeOverCrp(it) } == 64 }
+        waitUntil(120_000, "128 active over CRP (${ids.count { r.activeOverCrp(it) }})") { ids.count { r.activeOverCrp(it) } == 128 }
         Thread.sleep(3_000)
         val off = ids.filterNot { r.activeOverCrp(it) }
         assertEquals(1, off.size, "exactly one session stays off CRP: $off")
         assertTrue(r.logs.any { "tx fallback wid=${off.single()} cause=limit" in it }, r.logs.filter { "fallback" in it }.toString())
         files.forEachIndexed { i, f -> f.appendText(userLine("${ids[i]}-more") + "\n") }
-        waitUntil(60_000, "64 sessions got their line over CRP") { ids.count { id -> r.crpRecs(id).isNotEmpty() } == 64 }
-        assertEquals(emptyList(), r.crpRecs(off.single()).map { it.o }, "the 65th never rode CRP")
+        waitUntil(60_000, "128 sessions got their line over CRP") { ids.count { id -> r.crpRecs(id).isNotEmpty() } == 128 }
+        assertEquals(emptyList(), r.crpRecs(off.single()).map { it.o }, "the 129th never rode CRP")
         // RK2c-5: a tx ERR re:SUB shows as CT's fallback `refused`/`busy` (CrpConnection hands it to onSubRefused), never as `err code=`
         assertTrue(r.logs.none { Regex("""tx fallback wid=\S+ cause=(refused|busy)""").containsMatchIn(it) },
-            "the daemon refused no SUB, the 65th never left: ${r.logs.filter { "fallback" in it }}")
+            "the daemon refused no SUB, the 129th never left: ${r.logs.filter { "fallback" in it }}")
         assertTrue(r.downs().isEmpty(), "the connection lived: ${r.downs()}")
         assertCrpCarried(r)
     }
 
-    /** The host limit of 256 (4 helper connections × 64 on the fixture's socket): the next SUB is refused `busy`, the connection lives. */
-    @Test fun theHostLimitOf256RefusesTheNextSubAsBusy() {
+    /** The host limit of 512 (4 helper connections × 128 on the fixture's socket): the next SUB is refused `busy`, the connection lives. */
+    @Test fun theHostLimitRefusesTheNextSubAsBusy() {
         val r = TxCrdRig().also { rig = it }
-        val files = (0 until 64).map { i -> r.transcript(uuid(400 + i)).apply { writeText(lines("k$i", 1)) } }
+        val files = (0 until 128).map { i -> r.transcript(uuid(400 + i)).apply { writeText(lines("k$i", 1)) } }
         val ups = AtomicInteger(); val fallbacks = CopyOnWriteArrayList<String>()
         val lis = object : CrpTxListener {
             override fun onTxUp(serverId: String, attempt: Long) { ups.incrementAndGet() }
@@ -273,19 +275,19 @@ class TxCrdIntegrationTest {
             w.open(sink, lis)
             files.forEachIndexed { i, f -> w.watch("h${h}x$i", uuid(400 + i), "/work") { f.length() } }
             assertTrue(layer.ensure(r.serverId))
-            actives += { (0 until 64).count { i -> w.active("h${h}x$i") } }
+            actives += { (0 until 128).count { i -> w.active("h${h}x$i") } }
         }
-        waitUntil(180_000, "4 × 64 helper watches active (${actives.map { it() }})") { actives.sumOf { it() } == 256 }
-        assertEquals(emptyList(), fallbacks.toList(), "the helpers' 256 fit the host")
-        val u = uuid(499); val f = r.transcript(u).apply { writeText(lines("main", 1)) }
+        waitUntil(180_000, "4 × 128 helper watches active (${actives.map { it() }})") { actives.sumOf { it() } == 512 }
+        assertEquals(emptyList(), fallbacks.toList(), "the helpers' 512 fit the host")
+        val u = uuid(899); val f = r.transcript(u).apply { writeText(lines("main", 1)) }
         r.addSession("main", u, f.length())
-        waitUntil(90_000, "the 257th SUB is refused busy") { r.logs.any { "tx fallback wid=main cause=busy" in it } }
+        waitUntil(90_000, "the 513th SUB is refused busy") { r.logs.any { "tx fallback wid=main cause=busy" in it } }
         assertTrue(!r.activeOverCrp("main"))
         assertTrue(r.downs().isEmpty() && r.ups() == 1, "the connection lives: ups=${r.ups()} downs=${r.downs()}")
         // CRP carried: one helper watch goes, the main session's next connection-wide chance is the next Up; the data check is
         // the main connection's own delivery once a slot is free
         helpers.removeAt(helpers.size - 1).close()
-        waitUntil(60_000, "a free slot") { actives.take(3).sumOf { it() } == 192 }
+        waitUntil(60_000, "a free slot") { actives.take(3).sumOf { it() } == 384 }
         r.lever.value = r.effective(false); Thread.sleep(500); r.lever.value = r.effective(true)
         waitUntil(90_000, "main watched over CRP once the host has room") { r.activeOverCrp("main") }
         f.appendText(userLine("main-more") + "\n")

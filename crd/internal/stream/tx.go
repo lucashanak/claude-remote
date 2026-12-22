@@ -22,8 +22,8 @@ const TxPoll = time.Second
 // review N-3: the client leaves that wid on streamd), the connection and its other watches live on. The wid goes
 // into every TX header, so it is short and plain.
 const (
-	MaxTxWatchesPerConn = 64
-	MaxTxWatchesHost    = 256
+	MaxTxWatchesPerConn = 128 // a watch per session of the box (crd 0.2.3; 64 before)
+	MaxTxWatchesHost    = 512 // four clients of that many (256 before)
 	MaxWidLen           = 128
 	// MaxTxConnBytes bounds what one connection's tx watches have sent and the client has not acknowledged, summed,
 	// the windows a re-SUB with another uuid, an UNSUB or a reset took from their watch included (txProvider.retired,

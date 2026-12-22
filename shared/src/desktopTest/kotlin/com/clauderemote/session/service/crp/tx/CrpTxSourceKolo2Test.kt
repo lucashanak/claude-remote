@@ -130,15 +130,15 @@ class CrpTxSourceKolo2Test {
      */
     @Test fun aBadUuidOnALimitFallbackIsReportedInvalidAtTheUpWithoutAStrike() = runTest {
         val e = TxEnv(this); e.open()
-        val w = (0..64).map { "w%03d".format(it) }; w.forEach { e.watch(it) }
-        assertEquals(listOf("w064 limit"), e.listener.fallbacks.map { it.sessionId + " " + it.cause })
-        e.watch("w064", "not-a-uuid")
+        val w = (0..TxLimits.WIDS_PER_CONN).map { "w%03d".format(it) }; w.forEach { e.watch(it) }
+        assertEquals(listOf("w128 limit"), e.listener.fallbacks.map { it.sessionId + " " + it.cause })
+        e.watch("w128", "not-a-uuid")
         assertEquals(1, e.listener.fallbacks.size, "a wid on the poll stays there with its cause")
         e.up()
         val fb = e.listener.fallbacks.last()
-        assertEquals("w064 invalid", fb.sessionId + " " + fb.cause); assertFalse(fb.forLife)
-        assertEquals(0, e.strikes.count("w064"), "no strike for a uuid CT refuses itself")
-        assertTrue(e.link.subs.none { it.sid == "w064" })
+        assertEquals("w128 invalid", fb.sessionId + " " + fb.cause); assertFalse(fb.forLife)
+        assertEquals(0, e.strikes.count("w128"), "no strike for a uuid CT refuses itself")
+        assertTrue(e.link.subs.none { it.sid == "w128" })
     }
 
     private class HangOnUnsub(val d: FakeTxLink, val hang: CompletableDeferred<Boolean>) : CrpStreamLink {

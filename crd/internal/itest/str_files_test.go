@@ -19,7 +19,7 @@ import (
 	"github.com/lucashanak/claude-remote/crd/internal/testenv"
 )
 
-// N-3 (dodatek A4): the 65th watch of a connection is ERR{E_BUSY, re:"SUB", st:"tx", wid}; the connection, its 64
+// N-3 (dodatek A4): the 129th watch of a connection is ERR{E_BUSY, re:"SUB", st:"tx", wid}; the connection, its 128
 // watches and its other streams live on.
 func TestStrTxWatchLimitRefusesTheSubOnly(t *testing.T) {
 	r := testenv.NewRoot(t)
@@ -27,13 +27,13 @@ func TestStrTxWatchLimitRefusesTheSubOnly(t *testing.T) {
 	writeTranscript(t, r, 2000)
 	d := startDaemon(t, r)
 	c := dial(t, r, hello("dev-limit", link1, 1, nil))
-	for i := 0; i < 64; i++ {
+	for i := 0; i < 128; i++ {
 		c.send(crp.SUB, crp.Obj{"st": "tx", "wid": "w" + strconv.Itoa(i), "uuid": uuidT, "off": int64(0)}, nil)
 	}
 	c.send(crp.SUB, crp.Obj{"st": "tx", "wid": "one-more", "uuid": uuidT, "off": int64(0)}, nil)
 	tx, refused := map[string]bool{}, false
 	deadline := time.Now().Add(10 * time.Second)
-	for (len(tx) < 64 || !refused) && time.Now().Before(deadline) {
+	for (len(tx) < 128 || !refused) && time.Now().Before(deadline) {
 		f, err := c.next(time.Until(deadline))
 		if err != nil {
 			t.Fatalf("after %d TX, refused %v: %v", len(tx), refused, err)
@@ -54,7 +54,7 @@ func TestStrTxWatchLimitRefusesTheSubOnly(t *testing.T) {
 			t.Fatalf("BYE %v", f.Header)
 		}
 	}
-	if len(tx) != 64 || !refused || tx["one-more"] {
+	if len(tx) != 128 || !refused || tx["one-more"] {
 		t.Fatalf("%d watches streamed, refused %v", len(tx), refused)
 	}
 	c.send(crp.SUB, crp.Obj{"st": "ev"}, nil)

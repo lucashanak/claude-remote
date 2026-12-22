@@ -509,7 +509,7 @@ internal class CrpTxSourceImpl(private val deps: CrpStreamDeps) : CrpTxSource, C
         }
     }
 
-    /** A `limit` fallback comes back when a slot of the 64 is free again (KCH-10: 65 -> 64). */
+    /** A `limit` fallback comes back when one of the connection's slots is free again (KCH-10). */
     private fun promoteLimited() {
         var used = wids.values.count { it.st != St.FALLBACK }
         if (used >= TxLimits.WIDS_PER_CONN) return

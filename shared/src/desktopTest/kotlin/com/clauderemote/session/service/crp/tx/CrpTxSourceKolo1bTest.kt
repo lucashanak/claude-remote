@@ -78,7 +78,7 @@ class CrpTxSourceKolo1bTest {
         val e = TxEnv(this); e.open(); e.watch("a"); e.up()
         val w1 = e.wire("a")
         e.watch("a", "NOT-A-UUID")
-        assertEquals(listOf(w1), e.link.unsubs, "the daemon stops the old watch: it held a slot of the 64")
+        assertEquals(listOf(w1), e.link.unsubs, "the daemon stops the old watch: it held a slot of the connection")
         assertEquals(1, e.link.subs.size)
         assertEquals("invalid", e.listener.fallbacks.single().cause); assertEquals(0, e.strikes.count("a"))
     }
@@ -218,14 +218,14 @@ class CrpTxSourceKolo1bTest {
 
     // ---------------------------------------------------------------- CT13: between connections (RTCT-4)
 
-    @Test fun theSixtyFifthWaitingWidOfANewConnectionNeverLeaves() = runTest {                    // P02
+    @Test fun theWaitingWidOverTheLimitOfANewConnectionNeverLeaves() = runTest {                    // P02
         val e = TxEnv(this); e.link.autoBarrier = false; e.open()
-        ids(65).forEach { e.watch(it) }; e.up()
-        e.refuse("w000", "E_BUSY")                                       // busy frees one of the 64: w064 is promoted
+        ids(TxLimits.WIDS_PER_CONN + 1).forEach { e.watch(it) }; e.up()
+        e.refuse("w000", "E_BUSY")                                       // busy frees one slot: the last wid is promoted
         e.down(); e.up(FakeTxLink(e.log, 2))
-        e.advance(30_000)
-        assertEquals(64, e.link.subs.size, "64 SUBs on the second connection, never 65")
-        assertEquals(64, e.link.subs.map { it.sid }.toSet().size)
+        e.advance(60_000)
+        assertEquals(TxLimits.WIDS_PER_CONN, e.link.subs.size, "never one more on the second connection")
+        assertEquals(TxLimits.WIDS_PER_CONN, e.link.subs.map { it.sid }.toSet().size)
     }
 
     @Test fun theAckMaximumStartsAgainOnANewConnection() = runTest {                              // P12
