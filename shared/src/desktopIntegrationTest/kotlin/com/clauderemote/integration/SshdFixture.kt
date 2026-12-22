@@ -341,7 +341,12 @@ internal class SshdFixture private constructor(
         // [killTracked]). No pattern matching, so nothing this fixture did not
         // start can be caught in the blast radius.
         runCatching { killTracked() }
-        runCatching { safeDeleteTree(root) }
+        // A process that is just ending removes its own files (sockets, pid files) under the walk, which then throws and
+        // would leave the whole root behind: try again for up to 2 s.
+        for (attempt in 1..20) {
+            if (runCatching { safeDeleteTree(root) }.isSuccess) break
+            Thread.sleep(100)
+        }
     }
 
     /**
