@@ -67,7 +67,7 @@ structural (its own compilation), not a filter someone can forget.
 
 `CrdIntegrationTest` runs the crd binary named by `CRD_BIN` (build it with
 `crd/build.sh`): `CRD_BIN=<dir>/crd-linux-amd64 ./gradlew :shared:integrationTest`.
-Without it the class is skipped locally and FAILS when `CI` is set (the `test`
+Without it the class is skipped locally and FAILS when `CI` is set (the `integration`
 job builds crd first). `CRD_BIN` and `CI` are read through Gradle's providers
 API, so setting or changing them invalidates the configuration cache and the
 test JVM always sees this run's value — before, a configuration cache stored
@@ -83,8 +83,8 @@ with `-PcrBurst=true`, e.g. `-PcrBurst=true --tests '*TxBurstMeasureTest'`.
 `-PcrItHeavy` splits the heavy crd classes (`crdHeavy` in the task:
 `CrdEvIntegrationTest`, `TxCrdIntegrationTest`, `TxHandoverIntegrationTest`)
 from the rest: without it or with `true` everything but P5 runs (local runs,
-`full-run.sh`), `false` leaves the heavy classes out (CI job `test`), `only` runs
-just them (CI job `integration-crd`, beside `test`, so neither pushes the Tests
+`full-run.sh`), `false` leaves the heavy classes out (CI job `integration`), `only` runs
+just them (CI job `integration-crd`, beside `integration`, so neither pushes the Tests
 run past the release gate's 55 min). Any other value fails the build; `only`
 fails with "No tests found" when none of those classes exists. The filter, the
 two CI calls (exactly `./gradlew :shared:integrationTest -PcrItHeavy=false` /
@@ -241,29 +241,27 @@ anything written below the live-rewritten trees; a test that swallows the canary
 
 ## CI
 
-Tests live in their own workflow, `.github/workflows/tests.yml`, as a single
-`test` job: unit tests, the release-variant compiles, then the integration lane.
+Tests live in their own workflow, `.github/workflows/tests.yml`, split into jobs that run side by side:
 
-It is deliberately a **separate workflow with its own concurrency group** so it
-runs alongside `build-and-release` (whose builds are done in ~6 min; this one took 14:51 at
-18faa58, 4:23 of it unit tests and 8:37 integration, and the release gate waits for it). The separate group also matters because the release
-workflow uses `cancel-in-progress` on one shared group — a burst of pushes
-cancelling release runs would otherwise take the test runs down with it.
+| Job | What |
+|---|---|
+| `unit` 1..4 | `:shared:desktopTest -PtestShard=<i>/4` |
+| `integration` 1..5 | `:shared:integrationTest -PcrItHeavy=false -PtestShard=<i>/5` |
+| `integration-crd` | the heavy crd classes, `-PcrItHeavy=only` |
+| `compile` | the release-variant compiles and the Jarvis CLI tests |
+| `crd` | Go checks, `go test` with `CGO_ENABLED=0` |
+| `crd-race`, `crd-install` 1..3 | `go test -race`; the installer tests both ways (`scripts/ci/crd-go-test.sh`) |
 
-**One job, not two.** It was originally split into parallel `unit` and
-`integration` jobs at ~166s each — but only 1.1s and 8.5s of that was running
-tests. The rest was Kotlin compilation and runner setup, paid for TWICE:
-`:shared` compiled once per job (~60s each), two Android SDK installs, two
-Gradle setups. The build cache cannot fix that, because parallel jobs start
-before either has written a cache. One job does: `build/` persists across steps,
-so the release-compile and integration steps reuse the first step's
-compilation (verified — the integration step reports `compileKotlinDesktop
-UP-TO-DATE`). The lanes are serial now, so wall-clock rises slightly; that is
-free while the release takes twice as long anyway.
+It is a **separate workflow with its own concurrency group**, so it runs alongside `build-and-release` and a burst of
+pushes cancelling release runs does not take the test runs down with it.
 
-The release-compile and integration steps run under `if: !cancelled()` so one
-push surfaces every failure at once, instead of making you fix the unit tests
-and push again to discover the integration lane is broken too.
+**Shards.** One serial job had grown to 39 min (unit 16, integration 21; 2026-12-16). The repo is public, so standard
+runners are free, and each part gets a machine of its own; parallel forks on one machine would disturb the many tests
+that measure real time. `-PtestShard=<i>/<n>` (`shared/build.gradle.kts`, "CI shards") picks a class's part from its name
+alone, so every class, listed or not, runs in exactly one part. `testSeconds` there only balances the parts: when one part
+becomes much slower than the others, update the numbers from the `test-results-*` artifacts. To change the number of
+parts, change the matrix and the command together; `scripts/ci/test-tests-gate.sh` checks that they match, that no part is
+optional and that the selection is word for word the reviewed one. Each job compiles `:shared` itself.
 
 **The release gate.** `build-and-release.yml` job `tests-passed` runs `scripts/ci/tests-gate.sh SHA REPO 3300`: it polls the
 push-triggered Tests run of that exact commit and succeeds only on `success` (`cancelled`/`skipped`/`failure` fail, no run or
@@ -271,7 +269,7 @@ no result within 55 min of wall-clock fails (Tests took ~37 min on 2026-12-11; t
 deadline). On `main` it also fails if the SHA is no longer the head of `main` (a re-run of an old run must not release old code).
 The job has `timeout-minutes: 60`. `release` needs it, and only runs on `main`. `scripts/ci/test-tests-gate.sh`
 tests the script against a `gh` shim (`LIVE=1` adds one read-only API call against a real run); run it after touching the gate.
-Because Tests is now the longest leg, a release lands ~Tests-duration after the push, not ~7 min.
+A release lands about one Tests duration after the push.
 
 **The crd pin in the built apps (RA-3).** The apps carry the crd pin (version, SHA-256, URL of this release's asset) as
 `const val`s of `CrdReleaseGenerated`, compiled in from `build-crd`'s outputs. Each app build (`build-android`,

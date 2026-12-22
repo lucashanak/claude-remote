@@ -217,16 +217,11 @@ jobs:
     # Build inside an OLD-glibc image (Ubuntu 22.04 = glibc 2.35) so the binary
     # runs on Debian 12 servers / older distros — a native ubuntu-latest build
     # requires glibc 2.39 and won't start on them.
-    container: ubuntu:22.04
+    container: mirror.gcr.io/library/ubuntu:22.04 # not Docker Hub: it answered 429 for an hour (2026-12-16)
     # Best-effort: a failure here must not block the Linux desktop release —
     # the app just falls back to SSH when the bundled et is absent.
     continue-on-error: true
     steps:
-      - name: Install toolchain
-        run: |
-          apt-get update -qq
-          DEBIAN_FRONTEND=noninteractive apt-get install -y -qq \
-            git curl ca-certificates build-essential autoconf automake libtool pkg-config cmake unzip file zlib1g-dev
       - uses: actions/checkout@v4
       - name: Cache et-linux binary
         id: cache
@@ -234,6 +229,13 @@ jobs:
         with:
           path: desktopApp/src/main/resources/bin/et-linux-x64
           key: et-linux-x64-glibc235-v7.0.0-2
+      # only for a build: installing it took 3-4 min of every release
+      - name: Install toolchain
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: |
+          apt-get update -qq
+          DEBIAN_FRONTEND=noninteractive apt-get install -y -qq \
+            git curl ca-certificates build-essential autoconf automake libtool pkg-config cmake unzip file zlib1g-dev
       - name: Build patched et for linux-x64 (static)
         if: steps.cache.outputs.cache-hit != 'true'
         run: |
@@ -278,16 +280,11 @@ jobs:
     runs-on: ubuntu-latest
     # Old-glibc image so the downloaded server binaries run on Debian 12 / older
     # servers (see build-et-linux).
-    container: ubuntu:22.04
+    container: mirror.gcr.io/library/ubuntu:22.04 # not Docker Hub: it answered 429 for an hour (2026-12-16)
     # Best-effort server-side binaries (downloaded onto servers by the app's
     # etserver auto-install). A failure must not block the release.
     continue-on-error: true
     steps:
-      - name: Install toolchain
-        run: |
-          apt-get update -qq
-          DEBIAN_FRONTEND=noninteractive apt-get install -y -qq \
-            git curl ca-certificates build-essential autoconf automake libtool pkg-config cmake unzip file zlib1g-dev
       - uses: actions/checkout@v4
       - name: Cache etserver binaries
         id: cache
@@ -297,6 +294,13 @@ jobs:
             etsrv-out/etserver-linux-x64
             etsrv-out/etterminal-linux-x64
           key: etserver-linux-x64-glibc235-v7.0.0-2
+      # only for a build: installing it took 3-4 min of every release
+      - name: Install toolchain
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: |
+          apt-get update -qq
+          DEBIAN_FRONTEND=noninteractive apt-get install -y -qq \
+            git curl ca-certificates build-essential autoconf automake libtool pkg-config cmake unzip file zlib1g-dev
       - name: Build static etserver + etterminal (linux-x64)
         if: steps.cache.outputs.cache-hit != 'true'
         run: |
@@ -689,7 +693,10 @@ jobs:
           # makepkg refuses to run as root, so build inside an Arch container as
           # a dedicated unprivileged user. Native ubuntu actions already fetched
           # the repo + tarball; here we only assemble sources and run makepkg.
-          docker run --rm -v "$PWD":/work -w /work -e VER="$VER" archlinux:latest bash -euo pipefail -c '
+          # Pulled from Google's mirror (Docker Hub answers 429 to shared runners), with a few tries.
+          IMG=mirror.gcr.io/library/archlinux:latest
+          for t in 1 2 3 4 5; do docker pull -q "$IMG" && break; [ "$t" = 5 ] && exit 1; sleep $((t * 10)); done
+          docker run --rm -v "$PWD":/work -w /work -e VER="$VER" "$IMG" bash -euo pipefail -c '
             pacman -Syu --noconfirm base-devel >/dev/null
             useradd -m builder
             mkdir -p pkgbuild

@@ -300,11 +300,11 @@ val integrationTest by tasks.registering(Test::class) {
     // through the providers API (configuration-cache inputs, like CRD_BIN above).
     // - TxBurstMeasureTest (P5, ~20 min) runs only with -PcrBurst=true, e.g. `-PcrBurst=true --tests '*TxBurstMeasureTest'`.
     // - The heavy crd classes of round 2 run in their own CI job (tests.yml `integration-crd`, -PcrItHeavy=only) beside
-    //   the job `test` (-PcrItHeavy=false), so neither job pushes the Tests run past the release gate's 55 min. Without
+    //   the job `integration` (-PcrItHeavy=false), so neither job pushes the Tests run past the release gate's 55 min. Without
     //   the property (local runs) every class runs. One list for both values: the two jobs together take every class
     //   but P5, and none twice. `only` with no class matching fails the build ("No tests found"): C0i-5 goes to main only
     //   together with the round 2 classes, and a green heavy job that ran nothing is exactly what must not happen.
-    //   A pattern `*Name` matches the class, not its nested classes (`Name$Inner` stays in the job `test`). The list
+    //   A pattern `*Name` matches the class, not its nested classes (`Name$Inner` stays in the job `integration`). The list
     //   and this block are pinned word for word in scripts/ci/test-tests-gate.sh, which also checks that each pattern
     //   names exactly one file `<Name>.kt` under src/desktopIntegrationTest.
     val crdHeavy = listOf("*CrdEvIntegrationTest", "*TxCrdIntegrationTest", "*TxHandoverIntegrationTest")
@@ -371,6 +371,59 @@ val integrationTest by tasks.registering(Test::class) {
         }
     }
 }
+
+// ---- CI shards ---------------------------------------------------------------------------------------------
+// `-PtestShard=<i>/<n>` runs the i-th of n parts of desktopTest or integrationTest; tests.yml runs the parts as a
+// matrix. The part of a class is a function of its name and n alone, so every class (also one nobody listed here) is in
+// exactly one part. The seconds only balance the parts: classes measured above ~8 s on GHA (run 49883319798), the rest
+// is spread by hash. A stale number makes a part slower, never incomplete. Without the property everything runs.
+// The block and the class TestShard are pinned word for word in scripts/ci/test-tests-gate.sh.
+val testSeconds = mapOf(
+    // desktopTest
+    "StreamdReaderCharacterizationTest" to 113, "ReconnectLivenessTest" to 88, "OwnerDialogShellTest" to 58,
+    "FallbackSettleWaitTest" to 43, "BackgroundParkTest" to 40, "RenameLegacyLoopTest" to 34, "HookStateNotifyTest" to 34,
+    "TxHandoverTest" to 33, "FavoriteCommandsShellTest" to 32, "EventSinkSeamTest" to 25, "FreshCreateParseTest" to 25,
+    "ChannelBudgetSitesTest" to 21, "FullTransportTest" to 19, "StdinScriptShellTest" to 17, "RenameReconnectTest" to 17,
+    "SockhealRefusalBrakeTest" to 15, "OpenedAdoptionWiringTest" to 15, "LiveFileCanaryTest" to 13,
+    "SessionSwitchShellTest" to 12, "OrchestratorReleaseTest" to 11, "CrpEvSourceThreadsTest" to 11,
+    "CrpTxSourceThreadsTest" to 11, "GatedExecChannelsTest" to 11, "EvRouteServiceTest" to 10,
+    "WatcherCharacterizationTest" to 10, "ChannelSuspectTest" to 9, "ChannelOpenTest" to 9, "JschCrpPipeTest" to 9,
+    // integrationTest
+    "ChannelHealthIntegrationTest" to 196, "ChannelBudgetIntegrationTest" to 167, "ExecRerouteIntegrationTest" to 111,
+    "DriftV20IdentityIntegrationTest" to 94, "CrdIntegrationTest" to 80, "HasSessionNoServerIntegrationTest" to 76,
+    "DriftV20IntegrationTest" to 74, "RestoreScriptIntegrationTest" to 62, "ExecWiringIntegrationTest" to 58,
+    "RenameDriftIntegrationTest" to 42, "HookScriptIntegrationTest" to 35, "SessionOpsIntegrationTest" to 34,
+    "ReconnectLivenessIntegrationTest" to 31, "ExecRoutingIntegrationTest" to 29, "CrdFixtureSelfTest" to 27,
+    "PoolV2IntegrationTest" to 26, "DriftPrefixesIntegrationTest" to 19, "CrdRetryNowIntegrationTest" to 17,
+    "StreamdCharacterizationIntegrationTest" to 10,
+)
+
+class TestShard(private val index: Int, count: Int, seconds: Map<String, Int>) : Spec<FileTreeElement>, java.io.Serializable {
+    private val parts = count
+    private val placed = HashMap<String, Int>().also { placed ->
+        // the slowest first, each to the least loaded part; unit and integration classes are balanced apart
+        for ((_, group) in seconds.entries.groupBy { it.key.endsWith("IntegrationTest") || it.key == "CrdFixtureSelfTest" }) {
+            val load = IntArray(count)
+            for ((name, s) in group.sortedWith(compareBy({ -it.value }, { it.key }))) {
+                val part = load.indices.minByOrNull { load[it] }!!
+                placed[name] = part; load[part] += s
+            }
+        }
+    }
+    override fun isSatisfiedBy(file: FileTreeElement): Boolean {
+        if (file.isDirectory) return false
+        val name = file.name.removeSuffix(".class").substringBefore('$') // a nested class goes with its outer one
+        return (placed[name] ?: Math.floorMod(name.hashCode(), parts)) != index - 1
+    }
+}
+
+providers.gradleProperty("testShard").orNull?.let { shard ->
+    val m = Regex("([1-9])/([1-9])").matchEntire(shard) ?: throw GradleException("-PtestShard=$shard: want <i>/<n>")
+    val (index, count) = m.destructured.let { (i, n) -> i.toInt() to n.toInt() }
+    if (index > count) throw GradleException("-PtestShard=$shard: part $index of $count")
+    tasks.withType<Test>().configureEach { exclude(TestShard(index, count, testSeconds)) }
+}
+// ---- end CI shards -----------------------------------------------------------------------------------------
 
 android {
     namespace = "com.clauderemote.shared"

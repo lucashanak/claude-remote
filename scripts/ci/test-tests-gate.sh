@@ -781,21 +781,36 @@ else:
     env = c.get("env") or {}
     if env.get("GOTOOLCHAIN") != "local" or env.get("CRD_REQUIRE_TMUX") != "1": errs.append("crd env pins")
     text = "\n".join(st.get("run", "") for st in c.get("steps", []))
-    for need in ("go vet ./...", "CGO_ENABLED=1 go test -race -count=1 -timeout 10m ./...",
-                 "CGO_ENABLED=0 go test -count=1 -timeout 10m ./...", "python3 -I gen.py --check",
+    for need in ("go vet ./...", "bash ../scripts/ci/crd-go-test.sh rest nocgo", "python3 -I gen.py --check",
                  "go run ./tools/crdlint .", "bash scripts/ci/test-tests-gate.sh", "statically linked",
                  "go list -deps ./cmd/crd", "/internal/testenv$"):
         if need not in text: errs.append("crd step missing: " + need)
     if any("if" in st for st in c.get("steps", [])): errs.append("a crd step has an if")
     if "secrets." in yaml.safe_dump(c): errs.append("crd job uses secrets")
+# The rest of the Go tests: -race, and internal/installtest (both ways) in three parts. As strict as the crd job.
+for name, cmd, parts in (("crd-race", "bash scripts/ci/crd-go-test.sh rest race", None),
+                         ("crd-install", "bash scripts/ci/crd-go-test.sh install ${{ matrix.shard }}/3", [1, 2, 3])):
+    c = jobs.get(name)
+    if c is None: errs.append("no %s job" % name); continue
+    for k in ("if", "needs", "defaults"):
+        if k in c: errs.append("%s job has %s" % (name, k))
+    if c.get("timeout-minutes") != 20: errs.append(name + " timeout-minutes")
+    env = c.get("env") or {}
+    if env.get("GOTOOLCHAIN") != "local" or env.get("CRD_REQUIRE_TMUX") != "1": errs.append(name + " env pins")
+    want = None if parts is None else {"fail-fast": False, "matrix": {"shard": parts}}
+    if c.get("strategy") != want: errs.append("%s strategy is %r, want %r" % (name, c.get("strategy"), want))
+    if [st.get("run", "").strip() for st in c["steps"]].count(cmd) != 1: errs.append("%s does not run exactly %r" % (name, cmd))
+    if any(set(st) & {"if", "shell", "working-directory"} for st in c["steps"]): errs.append("a %s step has an if, shell or directory" % name)
 print("OK" if not errs else "; ".join(errs))
 PY
 )
 bad=0; [ "$tw" = OK ] || bad=1; out="$tw"; check tests_yml_crd_job_invariants "$bad" "$tw"
 
-# tests.yml split of the integration lane (B2 C0i-5): the job `test` runs :shared:integrationTest with
+# tests.yml split of the test lanes. The jobs `unit` and `integration` are matrices whose part i of n runs
+# -PtestShard=<i>/<n>: the matrix must list exactly 1..n of the n in the command (a missing part would drop its classes
+# unseen), with nothing conditional or tolerated. The integration lane (B2 C0i-5) besides: the job `integration` runs :shared:integrationTest with
 # -PcrItHeavy=false, the job `integration-crd` with -PcrItHeavy=only (both values select from one class list in
-# shared/build.gradle.kts, so together they take every class once). A job `test` without the property would run the
+# shared/build.gradle.kts, so together they take every class once). A job `integration` without the property would run the
 # heavy classes as well (Tests past the 55 min gate); an `integration-crd` without CRD_BIN, skipped (if, needs), tolerated
 # or without a timeout below the gate would lose them or block every release. Nothing in CI passes -PcrBurst (P5 is
 # run by hand). Each of the two steps must be exactly the one plain gradle call: a narrowed (`--tests`, `-x`) or
@@ -812,9 +827,11 @@ jobs = d["jobs"]
 errs = []
 BIN = "${{ runner.temp }}/crd-it/crd-linux-amd64"
 BUILD = 'bash crd/build.sh "$RUNNER_TEMP/crd-it"'
-WANT = {"test": "./gradlew :shared:integrationTest -PcrItHeavy=false",
+PARTS = {"unit": 4, "integration": 5}
+UNIT = "./gradlew :shared:desktopTest -PtestShard=${{ matrix.shard }}/%d" % PARTS["unit"]
+WANT = {"integration": "./gradlew :shared:integrationTest -PcrItHeavy=false -PtestShard=${{ matrix.shard }}/%d" % PARTS["integration"],
         "integration-crd": "./gradlew :shared:integrationTest -PcrItHeavy=only"}
-IFOK = {"test": (None, "!cancelled()"), "integration-crd": (None,)}  # allowed `if` of the setup-go, build and test steps
+IFOK = {"integration": (None,), "integration-crd": (None,)}  # allowed `if` of the setup-go, build and test steps
 # A bare word: a camel-case (or kebab-case) abbreviation of the task name, `iT`, `intTest`, `integration-test`. After a ':'
 # (a task path, any project prefix: Gradle resolves `:sh:` to `:shared:`) also a mere prefix of the name, `:shared:integ`,
 # matched without regard to case.
@@ -841,7 +858,7 @@ for path, text in walk(d, ()):
         hits.setdefault(path[1], []).append(path[3])
     else:
         errs.append("the integration task or a cr property outside a run step: %s" % "/".join(map(str, path)))
-if set(hits) != set(WANT): errs.append("integrationTest runs in jobs %r, want test and integration-crd" % sorted(hits))
+if set(hits) != set(WANT): errs.append("integrationTest runs in jobs %r, want integration and integration-crd" % sorted(hits))
 if "defaults" in d: errs.append("workflow defaults (shell or directory of the integration steps)")
 for name, want in WANT.items():
     j = jobs.get(name)
@@ -865,6 +882,16 @@ for name, want in WANT.items():
         if s.get("if") not in IFOK[name]: errs.append("%s step %r has if %r" % (name, s.get("name"), s.get("if")))
         for k in ("continue-on-error", "shell", "working-directory"):
             if k in s: errs.append("%s step %r has %s" % (name, s.get("name"), k))
+for name, n in PARTS.items():
+    j = jobs.get(name) or {}
+    if j.get("strategy") != {"fail-fast": False, "matrix": {"shard": list(range(1, n + 1))}}:
+        errs.append("%s strategy is %r, want the parts 1..%d and fail-fast off" % (name, j.get("strategy"), n))
+    for k in ("if", "needs", "defaults", "continue-on-error"):
+        if k in j: errs.append("%s job has %s" % (name, k))
+    t = j.get("timeout-minutes")
+    if type(t) is not int or not 0 < t < 55: errs.append("%s timeout-minutes %r, want below the gate's 55" % (name, t))
+u = [st for st in (jobs.get("unit") or {}).get("steps", []) if "desktopTest" in str(st.get("run", ""))]
+if len(u) != 1 or u[0]["run"].strip() != UNIT or set(u[0]) != {"name", "run"}: errs.append("unit does not run exactly %r: %r" % (UNIT, u))
 c = jobs.get("integration-crd")
 if c is not None:
     if "if" in c: errs.append("integration-crd job has an if")
@@ -886,12 +913,17 @@ ymut() { # edit -> $TMP/fx-tests.yml
 import sys, yaml
 d = yaml.safe_load(open(sys.argv[1])); m = sys.argv[3]; j = d["jobs"]
 def it(job): return next(s for s in j[job]["steps"] if "integrationTest" in str(s.get("run", "")))
-if m.startswith("step:"): j["test"]["steps"].append({"name": "Extra", "run": m[5:]})
+if m.startswith("step:"): j["integration"]["steps"].append({"name": "Extra", "run": m[5:]})
 elif m == "narrowed": it("integration-crd")["run"] += " --tests '*CrdEvIntegrationTest'"
 elif m == "tolerated": it("integration-crd")["run"] += " || true"
-elif m == "set+e": it("test")["run"] = "set +e\n" + it("test")["run"] + "\nexit 0"
-elif m == "if-false": it("test")["if"] = False
-elif m == "job-env": j["test"].setdefault("env", {})["ORG_GRADLE_PROJECT_crBurst"] = "true"
+elif m == "set+e": it("integration")["run"] = "set +e\n" + it("integration")["run"] + "\nexit 0"
+elif m == "if-false": it("integration")["if"] = False
+elif m == "part-lost": j["integration"]["strategy"]["matrix"]["shard"].pop()
+elif m == "unit-part-lost": j["unit"]["strategy"]["matrix"]["shard"].pop(0)
+elif m == "part-excluded": j["unit"]["strategy"]["matrix"]["exclude"] = [{"shard": 2}]
+elif m == "unit-narrowed": next(s for s in j["unit"]["steps"] if "desktopTest" in str(s.get("run", "")))["run"] += " --tests '*A*'"
+elif m == "unit-gone": del j["unit"]
+elif m == "job-env": j["integration"].setdefault("env", {})["ORG_GRADLE_PROJECT_crBurst"] = "true"
 elif m != "control": sys.exit("unknown edit " + m)
 yaml.safe_dump(d, open(sys.argv[2], "w"), sort_keys=False)
 PY
@@ -902,7 +934,8 @@ r=$(tests_yml_split "$TMP/fx-tests.yml"); bad=0; [ "$r" = OK ] || bad=1
 out="$r"; check "tests_yml_integration_split_mutant[control]" "$bad" "the unedited copy fails: $r"
 for m in "step:./gradlew :shared:integ" "step:./gradlew :shared:integration" "step:./gradlew :sh:iT" \
     "step:./gradlew :sha:integTest" "step:./gradlew :shared:INTEG" "step:./gradlew integration-test" \
-    "step:./gradlew iT" narrowed tolerated set+e if-false job-env; do
+    "step:./gradlew iT" narrowed tolerated set+e if-false job-env \
+    part-lost unit-part-lost part-excluded unit-narrowed unit-gone; do
   ymut "$m"; r=$(tests_yml_split "$TMP/fx-tests.yml"); bad=0
   if [ "$r" = OK ] || cmp -s "$TMP/fx-tests.control.yml" "$TMP/fx-tests.yml"; then bad=1; fi
   out="$r"; check "tests_yml_integration_split_mutant[$m]" "$bad" "edit accepted or not applied: $r"
@@ -993,6 +1026,31 @@ import re, sys
 exec(open(sys.argv[1]).read())
 lines, root = kts_lines(open(sys.argv[2]).read()), kts_lines(open(sys.argv[3]).read())
 HEAD = "val integrationTest by tasks.registering(Test::class) {"
+# The CI parts (-PtestShard): the class that decides a part and the one place that applies it, word for word. The verdict
+# depends on the class name and n alone, so the parts 1..n take every class once; the seconds (not pinned) only balance.
+SHARD = """class TestShard(private val index: Int, count: Int, seconds: Map<String, Int>) : Spec<FileTreeElement>, java.io.Serializable {
+private val parts = count
+private val placed = HashMap<String, Int>().also { placed ->
+for ((_, group) in seconds.entries.groupBy { it.key.endsWith("IntegrationTest") || it.key == "CrdFixtureSelfTest" }) {
+val load = IntArray(count)
+for ((name, s) in group.sortedWith(compareBy({ -it.value }, { it.key }))) {
+val part = load.indices.minByOrNull { load[it] }!!
+placed[name] = part; load[part] += s
+}
+}
+}
+override fun isSatisfiedBy(file: FileTreeElement): Boolean {
+if (file.isDirectory) return false
+val name = file.name.removeSuffix(".class").substringBefore('$')
+return (placed[name] ?: Math.floorMod(name.hashCode(), parts)) != index - 1
+}
+}
+providers.gradleProperty("testShard").orNull?.let { shard ->
+val m = Regex("([1-9])/([1-9])").matchEntire(shard) ?: throw GradleException("-PtestShard=$shard: want <i>/<n>")
+val (index, count) = m.destructured.let { (i, n) -> i.toInt() to n.toInt() }
+if (index > count) throw GradleException("-PtestShard=$shard: part $index of $count")
+tasks.withType<Test>().configureEach { exclude(TestShard(index, count, testSeconds)) }
+}""".split("\n")
 BLOCK = ['val crdHeavy = listOf("*CrdEvIntegrationTest", "*TxCrdIntegrationTest", "*TxHandoverIntegrationTest")',
          'if (providers.gradleProperty("crBurst").orNull != "true") filter.excludeTestsMatching("*TxBurstMeasureTest")',
          'when (val heavy = providers.gradleProperty("crItHeavy").orNull) {',
@@ -1033,6 +1091,15 @@ else:
         block = range(blk[0][0], blk[-1][0] + 1)
     errs += ["a return at the top level of the integrationTest task: %r" % c for _, c, d in code
              if d == 1 and re.search(r"\breturn\b", c)]
+full = [(k, c.strip(), d) for k, (c, d) in enumerate(lines) if c.strip()]
+at = [x for x in range(len(full)) if [c for _, c, _ in full[x:x + len(SHARD)]] == SHARD]
+shard = set()
+if len(at) != 1 or full[at[0]][2] != 0:
+    errs.append("the TestShard block is not at the top level of the file once word for word (%d)" % len(at))
+else:
+    shard = set(range(full[at[0]][0], full[at[0] + len(SHARD) - 1][0] + 1))
+if len(re.findall(r"testshard", "\n".join(c for k, (c, _) in enumerate(lines) if k not in shard), re.I)):
+    errs.append("testShard used outside its block")
 wide = set(body)
 src = "\n".join(c for c, _ in lines)
 for m in TESTTASK.finditer(src):
@@ -1041,8 +1108,8 @@ for m in TESTTASK.finditer(src):
         r = kts_block(lines, j); wide |= set(r); j = r[-1] + 1
         while j < len(lines) and not lines[j][0].strip(): j += 1
         if j == len(lines) or not re.match(r"\s*(?:\)|\??\.)", lines[j][0]): break
-bad = [c.strip() for k, (c, _) in enumerate(lines) if k not in block and FILTER.search(c)]
-bad += [c.strip() for k, (c, _) in enumerate(lines) if k in wide and k not in block and TASKWIDE.search(c)
+bad = [c.strip() for k, (c, _) in enumerate(lines) if k not in block and k not in shard and FILTER.search(c)]
+bad += [c.strip() for k, (c, _) in enumerate(lines) if k in wide and k not in block and k not in shard and TASKWIDE.search(c)
         and c.strip() not in ("testClassesDirs = compilation.output.classesDirs",)]
 if bad: errs.append("another test filter or cr property: %r" % bad)
 bad = [c.strip() for c, _ in root if FILTER.search(c) or TASKWIDE.search(c)]
@@ -1054,7 +1121,7 @@ r=$(crd_heavy_pinned "$SHARED_BUILD" "$ROOT_BUILD"); bad=0; [ "$r" = OK ] || bad
 
 # Every pattern of crdHeavy names exactly one class file `<Name>.kt` under desktopIntegrationTest, and no other file
 # there has a name the pattern matches (`*Name` is a suffix: `FooTxCrdIntegrationTest` would move to the heavy job,
-# `TxHandoverIntegrationTests` would stay in the job `test` and push it past the gate). Until round 2 brings the first
+# `TxHandoverIntegrationTests` would stay in the job `integration` and push it past the gate). Until round 2 brings the first
 # of them no file matches and the check is pending; from the first one on it holds in full. The list is read from the
 # source without its comments (a list in a comment is no list).
 crd_heavy_classes() { # build.gradle.kts integration-source-dir -> OK | PENDING | errors
@@ -1182,6 +1249,9 @@ kcase "withName" shared "" $'\ntasks.withName("integrationTest").enabled = false
 kcase "getAt" shared "" $'\ntasks.getAt("integrationTest").enabled = false\n'
 kcase "ignoreFailures" shared "$T" "$T"$'\n    ignoreFailures = true'
 kcase "root ignoreFailures" root "$R" "$R"$'\n        ignoreFailures = true'
+kcase "a part that drops a class" shared "        val name = file.name.removeSuffix" $'        if (file.name.startsWith("TxCrd")) return true\n        val name = file.name.removeSuffix'
+kcase "a part off by one" shared "!= index - 1" "!= index"
+kcase "a second TestShard" shared "" $'\ntasks.withType<Test>().configureEach { exclude(TestShard(1, 2, testSeconds)) }\n'
 # the chain ends with its own call: a fileTree filter in the next statement is no Test filter
 kmut "$SHARED_BUILD" "$TMP/fx-shared.gradle.kts" "" $'\ntasks.withType<Test>()\n    .configureEach { maxHeapSize = "1g" }\n\nval kts = fileTree("src") {\n    include("**/*.kt")\n}\n'
 r=$(crd_heavy_pinned "$TMP/fx-shared.gradle.kts" "$ROOT_BUILD"); bad=0
