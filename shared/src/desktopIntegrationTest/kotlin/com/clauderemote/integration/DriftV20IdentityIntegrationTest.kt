@@ -125,7 +125,9 @@ class DriftV20IdentityIntegrationTest {
         repeat(2) { val before = log.length(); tick(); sizes += log.length() - before }
         assertEquals(panes1, panes(), "a session was restarted between tick 1 and tick 3 (pane_pid or session_created changed)")
         assertTrue(cr.list()!!.none { it.startsWith(".drift.") || ".tmp." in it }, "a tick left files: ${cr.list()!!.toList()}")
-        Outcome(state(), panes1.map { it.substringBefore('\t') }, sizes)
+        // the relaunched sessions start side by side and log themselves in whatever order they got there
+        val state = state().mapValues { (k, v) -> if (k == "launches") v.lines().sorted().joinToString("\n") else v }
+        Outcome(state, panes1.map { it.substringBefore('\t') }, sizes)
     }
 
     private fun assertIdentity(q: Boolean, healOff: Boolean) {
