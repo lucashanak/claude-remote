@@ -6,9 +6,9 @@ watcher (`tail -F`) and streamd with durable, resumable streams (B1a) and runs t
 (`rpc exec`, B1b); the terminal and input come with B3. The normative spec is B0 revision 2 (`.omc/research/relay-design/stage-b/B0-spec.md`, kept outside
 the repo); the golden vectors in `protocol/crp/golden/` are the source of truth for the wire format since B1a.
 
-**Nothing of this runs on the dev box until the owner switches it on.** B1a/B1b are code, CI and private fixtures
-(D-B0-1): no lane or test installs the unit or runs `crd serve` against the live tmux socket, `~/.claude-remote`,
-`~/.cache/claude-remote` or `/tmp/claude-notify`. After B2 the install is opt-in per server (Settings), supervised the
+**On the dev box crd runs since 2026-12-10 (0.2.2 since 2026-12-16), installed under supervision;** the app's commands go through it,
+`ev` and `tx` only where the server's `client-flags.json` switches them on. No lane or test installs the unit or runs `crd serve` against the live tmux socket, `~/.claude-remote`,
+`~/.cache/claude-remote` or `/tmp/claude-notify`. The install is opt-in per server (Settings), supervised the
 first time ("Live install" below), and `crd.off` switches it off at once (owner decision 2026-12-05, replacing the §9
 gate).
 
@@ -176,7 +176,10 @@ Does not (later stages): `term`, `IN` and the daemon-held attaches (B3); the Kot
 Settings action that installs (B2). crd never offers `term` or `in`; a frame that needs them is `BYE E_PROTO`, and so
 is an `RPC` on a connection that did not negotiate `rpc.exec` (also when the rpc side failed to start, "rpc exec").
 
-Known limits: two identical consecutive lines can make the tail skip after a foreign rotation swallow a line (the
+Known limits: a `SNAP` of `ev` carries the newest 25 lines of each source (what Stage A's `tail -n 25` reads), so a client
+that comes without a position the ring knows — a new `SUB`, a restarted daemon — does not get older lines, and with several
+sources the hole does not show in the sequence numbers; a client that resumes with its position replays up to 4 096
+lines. Two identical consecutive lines can make the tail skip after a foreign rotation swallow a line (the
 reducer's content dedup is the backstop); a trailing partial line of an inode that is rotated away is not emitted
 from the old inode, and a kept tail that ends in a partial line is glued to the next appended line (Stage A's `tail`
 does the same); the watchdog heartbeat covers the accept loop, the stream loops and the rpc dispatcher, not the

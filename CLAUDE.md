@@ -77,9 +77,12 @@ Details live in `docs/`; this file only points at the places of truth and at the
   `docs/connection.md` "Rename".
 - **Metrics** — `tools/relay-metrics/` (extractor + hourly `snapshot.sh` from the user crontab).
 - **crd (Stage B relay daemon, Go)** — `crd/` + `docs/crd.md`; wire format CRP/1 with golden vectors in `protocol/crp/golden/` (the
-  source of truth since B1a; `python3 -I protocol/crp/golden/gen.py --check`). Not installed anywhere yet: nothing of it runs on the dev
-  box before B2 (no unit, no wants link, no `crd serve` against the live socket). Lukáš 2026-12-05 replaced the B0 §9 gate with an
-  opt-in: after B2, a supervised install, switched on per server in Settings, off at once through `crd.off`. Go 1.27.3 in
+  source of truth since B1a; `python3 -I protocol/crp/golden/gen.py --check`). **0.2.2 runs on the dev box** (`claude-remote-crd.service`, since 2026-12-16):
+  never run `crd serve` by hand against the live socket, install or replace it only on Lukáš's word through
+  `crd/install/crd-install.sh` (keeps `crd.prev`; `CRD_MODE=rollback`). The streams are off by default in the app; a server switches them on for
+  every client in `~/.claude-remote/client-flags.json` (`{"on":["crd-ev","crd-tx"]}`, read at bootstrap and every 10 min in the
+  foreground; `crd-tx` never on a crd older than 0.2.2). Way back: remove the key, or `~/.claude-remote/crd.off` for all of crd.
+  Clients log `ev stats`/`tx stats … route=crp|watcher|streamd`; the daemon logs to `~/.claude-remote/crd/crd.log`. Go 1.27.3 in
   `~/.local/go`; CI job `crd` runs `go test -race` and `CGO_ENABLED=0`, crdlint and the static-binary check.
 
 ## Traps (each one has happened)
