@@ -31,7 +31,7 @@ gate).
 | `crd/install` | installer script, unit template, CI gate (`verify-unit.sh`), systemd 252 container |
 | `crd/build.sh`, `crd/VERSION` | reproducible release build; the crd semver |
 | `crd/internal/installtest` | installer tests against `systemctl`/`curl` doubles |
-| `protocol/crp/golden` | 60 golden vectors, `index.json`, `gen.py` (reference models) |
+| `protocol/crp/golden` | 74 golden vectors, `index.json`, `gen.py` (reference models) |
 
 ## Modes
 
@@ -154,7 +154,7 @@ go vet ./... && go run ./tools/crdlint .
 nice -n 10 env GOMAXPROCS=4 CGO_ENABLED=1 go test -race -count=1 -p 4 -parallel 4 -timeout 10m ./...
 nice -n 10 env GOMAXPROCS=4 CGO_ENABLED=0 go test -count=1 -p 4 -timeout 10m ./...
 CGO_ENABLED=0 go build -trimpath -o /tmp/crd ./cmd/crd && file /tmp/crd
-(cd ../protocol/crp/golden && python3 -I gen.py --check)     # "checked 60 vectors, 0 mismatches"
+(cd ../protocol/crp/golden && python3 -I gen.py --check)     # "checked 74 vectors, 0 mismatches"
 ```
 
 - Every test package that starts a process calls `testenv.Main` from `TestMain` (crdlint fails otherwise). It
