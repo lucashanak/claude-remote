@@ -81,5 +81,44 @@ internal enum class CrpType(val code: Int, val dirs: Set<CrpDir>, val blobAllowe
     }
 }
 
+/**
+ * Feature `in.once` (batch B6, golden vectors 46–50): one IN is one whole message or one Escape, delivered at most once
+ * and never resent under CRP.
+ */
+internal object CrpInOnce {
+    const val FEAT = "in.once"
+
+    /** Largest IN blob in bytes, the Enter included. */
+    const val MAX_BLOB = 32_768
+
+    /** `exp` = the daemon's clock when the user pressed send + this; the client itself sends nothing older, by no path. */
+    const val TEXT_EXP_MS = 10_000L
+    const val ESCAPE_EXP_MS = 4_000L
+
+    /** The refusal of a message older than that; the client gives it itself too. */
+    const val EXPIRED = "E_IN_EXPIRED"
+
+    // INACK.st; any other value means UNKNOWN
+    const val APPLIED = "applied"
+    const val REFUSED = "refused"
+    const val UNKNOWN = "unknown"
+    const val DUP = "dup"
+
+    /**
+     * Codes of [REFUSED] (not one byte went into the pane) to whether Stage A may then type it, in an ACTIVE tab only.
+     * A code that is not here counts as refused without Stage A. True only where the daemon did not look at the pane: Stage A types
+     * blind, and a code read from the screen may stand for a dialog nobody recognised (E_NO_PROMPT) or would send a draft along.
+     */
+    val REFUSED_STAGE_A: Map<String, Boolean> = mapOf(
+        "E_IN_UNSUPPORTED" to false, "E_IN_SIZE" to false, "E_IN_UTF8" to false, EXPIRED to false,
+        "E_NO_SESSION" to false, "E_PANE_CMD" to false, "E_DIALOG" to false,
+        "E_PANE_MODE" to false, "E_DRAFT" to false, "E_NO_PROMPT" to false, "E_TMUX_SOCKET" to true, "E_BUSY" to true,
+        "E_OFF" to true, "E_SHUTDOWN" to true,
+    )
+
+    /** Codes of [UNKNOWN] (writing began, the result is not certain): never Stage A. */
+    val UNKNOWN_CODES: Set<String> = setOf("E_IN_STAYED", "E_IN_PARTIAL")
+}
+
 /** A receiver-rule violation (§3.2) or a client-side condition: [code] is `E_FRAME`, `E_PROTO` or `E_NO_DAEMON`. */
 internal class CrpProtoError(val code: String, detail: String) : Exception("$code: $detail")

@@ -6,6 +6,8 @@ revision 2 is the `modelInput` key: the inputs of the reference models (ring ope
 the reference negotiation parameters) recorded next to `expect`, so the Go and Kotlin tests replay them instead
 of re-typing build_vectors(). Frames, streams and expect are byte-for-byte unchanged, except the login junk of
 vector 01, which names the documentation address 192.0.2.1 (RFC 5737) instead of a LAN address (B1a review A-F18).
+Batch B6 added vectors 46-50 (feature `in.once`, the input crd really delivers); 15, 16 and 33-37 describe the durable
+`in`, which no daemon offers.
 
 Run:  python3 -I gen.py            (writes NN-*.json + index.json next to this file, then re-verifies them)
       python3 -I gen.py --check    (only verifies the files on disk; exit 1 on any mismatch)
@@ -25,6 +27,7 @@ import os
 import re
 import struct
 import sys
+import unicodedata
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 
@@ -537,6 +540,85 @@ def pacing_plan(name, data, buf_name="crp-in-1"):
     return {"ops": ops}
 
 
+# Feature `in.once` (batch B6): one IN = one whole chat message or one Escape, delivered at most once and never resent.
+# Same frames as `in`, other rules: no input.log, no outbox, no inHi, no INSKIP, no E_IN_GAP / E_IN_CONFLICT, no `orig`.
+FEAT_IN_ONCE = "in.once"
+ONCE_SERVER_FEATS = ["ev", "sess", "tx", FEAT_IN_ONCE, "rpc.exec", "gzip"]  # what crd 0.3.0 offers, in daemon order
+ONCE_MAX_BLOB = 32768
+ONCE_TEXT_EXP_MS = 10000    # exp = daemon clock at the hand-over + this
+ONCE_ESCAPE_EXP_MS = 4000
+ONCE_ESCAPE_MERGE_MS = 1000
+# `refused` = not one byte went into the pane. Value: may the client then use Stage A (only in an ACTIVE tab)? Only where the
+# daemon did not look at the pane, so its answer says nothing new: Stage A types blind, and a code that comes from the screen
+# (a draft, no input box, a foreign mode) may stand for a dialog the daemon did not recognise, or for a text that must not be sent.
+ONCE_REFUSED = {
+    "E_IN_UNSUPPORTED": False, "E_IN_SIZE": False, "E_IN_UTF8": False, "E_IN_EXPIRED": False, "E_NO_SESSION": False,
+    "E_PANE_CMD": False, "E_DIALOG": False,
+    "E_PANE_MODE": False, "E_DRAFT": False, "E_NO_PROMPT": False, "E_TMUX_SOCKET": True, "E_BUSY": True, "E_OFF": True,
+    "E_SHUTDOWN": True,
+}
+# `unknown` = writing began and the result is not certain; never Stage A.
+ONCE_UNKNOWN = ["E_IN_STAYED", "E_IN_PARTIAL"]
+
+
+def once_blob(data):
+    """None = a deliverable blob, else its refusal code; checked in this order: size, UTF-8, shape. The shapes: exactly
+    ESC, or `<text>\\r` where text is not blank and its only control characters (category Cc) are \\n and \\t."""
+    if len(data) > ONCE_MAX_BLOB:
+        return "E_IN_SIZE"
+    try:
+        s = data.decode("utf-8")
+    except UnicodeDecodeError:
+        return "E_IN_UTF8"
+    if s == "\x1b":
+        return None
+    text = s[:-1]
+    if not s.endswith("\r") or not text.strip() or any(unicodedata.category(c) == "Cc" and c not in "\n\t" for c in text):
+        return "E_IN_UNSUPPORTED"
+    return None
+
+
+def once_writes(pane, buf, data):
+    """What a delivered blob writes, in order. The text goes only over stdin, never into an argv."""
+    if data == b"\x1b":
+        return [{"tmux": ["send-keys", "-t", pane, "Escape"]}, {"sleepMs": GAP_AFTER_ESCAPE_MS}]
+    return [{"tmux": ["load-buffer", "-b", buf, "-"], "stdin": data[:-1].decode("utf-8")},
+            {"tmux": ["paste-buffer", "-p", "-r", "-d", "-b", buf, "-t", pane]},
+            {"sleepMs": GAP_BEFORE_ENTER_MS},
+            {"tmux": ["send-keys", "-t", pane, "Enter"]}]
+
+
+class InOnce:
+    """The iseq counter of ONE connection: from 1, shared by all sids, gaps allowed. Every IN moves it, a refused one too."""
+
+    def __init__(self):
+        self.last = 0
+
+    def offer(self, iseq, payload, outcome="applied"):
+        """`outcome` = what delivery of a good blob would produce: 'applied' | 'refused:E_X' | 'unknown:E_X'."""
+        if iseq <= self.last:
+            return {"st": "dup"}
+        self.last = iseq
+        code = once_blob(payload)
+        if code is not None:
+            return {"st": "refused", "code": code}
+        st, _, code = outcome.partition(":")
+        if st == "applied":
+            return {"st": st, "via": "keys"}
+        assert code in (ONCE_REFUSED if st == "refused" else ONCE_UNKNOWN), outcome
+        return {"st": st, "code": code}
+
+
+def once_escapes(at_ms):
+    """Escapes to one sid from any connection: True = typed, False = merged into the last typed one (still `applied`)."""
+    out, typed = [], None
+    for t in at_ms:
+        out.append(typed is None or t - typed >= ONCE_ESCAPE_MERGE_MS)
+        if out[-1]:
+            typed = t
+    return out
+
+
 # rpc exec deny-scan (spec 6.2). A safety net against client bugs, NOT an auth boundary. ASCII-only tokenizer, no
 # regex lookbehind (Go RE2 has none): Go and Kotlin port this function, not a regex.
 RPC_TAGS = {
@@ -984,7 +1066,7 @@ NEG_REF = {"serverProto": list(SERVER_PROTO), "serverFeats": SERVER_FEATS, "serv
 
 def in_ack(sid, iseq, r, **extra):
     h = {"sid": sid, "iseq": iseq, "st": r["st"]}
-    for k in ("code", "orig", "hi"):
+    for k in ("code", "orig", "hi", "via"):
         if k in r:
             h[k] = r[k]
     h.update(extra)
@@ -1777,9 +1859,121 @@ def build_vectors():
         expect={"negotiation": neg},
     ))
 
+    # 46-50. feature in.once (batch B6)
+    pane, buf, sid2 = "%7", "crp-in-0f1e2d3c4b5a6978", "claude-server-My Project"
+    text_exp, esc_exp = NOW + ONCE_TEXT_EXP_MS, NOW + ONCE_ESCAPE_EXP_MS
+
+    def in_once(c, sid, iseq, blob, outcome="applied", exp=text_exp, conn="A", note=None):
+        """(status, [IN, INACK]) of one IN on the connection with the counter `c`."""
+        r = c.offer(iseq, blob, outcome)
+        return r, [fr("c2s", "IN", {"sid": sid, "iseq": iseq, "exp": exp}, blob, note=note, conn=conn),
+                   fr("s2c", "INACK", in_ack(sid, iseq, r), conn=conn)]
+
+    # 46. applied
+    h = hello(feats=("rpc.exec", "ev", "tx", "gzip", FEAT_IN_ONCE))
+    neg = negotiate(h, server_feats=ONCE_SERVER_FEATS)
+    c = InOnce()
+    blobs = ["Odpověz jen slovem OK\r".encode(), "první řádek\n\tdruhý: #(date) kill-session -g;\r".encode(), b"/effort high\r"]
+    got = [in_once(c, SID, i + 1, b) for i, b in enumerate(blobs)]
+    V.append(dict(
+        id="46-in-once-applied", spec="B6 R1-R4",
+        title="in.once: one IN is one whole message; applied = Enter went through and the text left the input box",
+        description="The daemon offers in.once, not in: no inHi, inGen means nothing to it. iseq counts the INs of this "
+                    "connection from 1. The blob is `<text>` CR; all text, slash commands too, goes through load-buffer "
+                    "(stdin) and paste-buffer -p -r -d, never send-keys -l, so its content meets no argv rule. `via` is "
+                    "informative and only on applied.",
+        frames=[fr("c2s", "HELLO", h), fr("s2c", "WELCOME", W(neg, {}))] + [f for _, fs in got for f in fs],
+        expect={"negotiation": neg, "statuses": [r for r, _ in got], "writes": [once_writes(pane, buf, b) for b in blobs]},
+        modelInput={"negotiate": {"serverProto": list(SERVER_PROTO), "serverFeats": ONCE_SERVER_FEATS,
+                                  "serverMaxFrame": DEFAULT_MAX_FRAME}, "pane": pane, "buf": buf},
+    ))
+
+    # 47. refused
+    c = InOnce()
+    cases = [(b"\r", "applied"), ("ž".encode()[:1], "applied")] + [
+        (b"ano\r", "refused:" + code) for code in ONCE_REFUSED if not code.startswith("E_IN_") or code == "E_IN_EXPIRED"]
+    got = [in_once(c, SID, i + 1, b, o) for i, (b, o) in enumerate(cases)]
+    fill = lambda n, tail=b"": {"fillHex": "61", "fill": n, "tailHex": tail.hex()}
+    raw = lambda b: {"fillHex": "", "fill": 0, "tailHex": b.hex()}
+    table = [
+        (raw(b"ano\r"), "text and its Enter"), (raw(b"a\n\tb\r"), "newline and tab are the only control characters of a text"),
+        (raw(b"\x1b"), "Escape alone"), (raw(b""), "empty"), (raw(b"ano"), "no Enter"), (raw(b"\r"), "Enter alone"),
+        (raw(b" \n\t\r"), "blank text"), (raw("\u00a0\u2003\u2028\r".encode()), "blank text, Unicode spaces"),
+        (raw(b"a\rb\r"), "CR inside the text"), (raw(b"a\r\r"), "two Enters"), (raw(b"\x1b\r"), "Escape and Enter"),
+        (raw(b"\x1b\x1b"), "two Escapes"), (raw(b"a\x1b[31mb\r"), "ANSI colour"), (raw(b"a\x00\r"), "NUL"),
+        (raw(b"a\x7f\r"), "DEL"), (raw("a\u009b\r".encode()), "C1 control"),
+        (raw(b"a\xc5\r"), "broken UTF-8"), (raw(b"\xed\xa0\x80\r"), "encoded surrogate"), (raw(b"\xff\x00"), "UTF-8 before the shape"),
+        (fill(ONCE_MAX_BLOB - 1, b"\r"), "32768 bytes, Enter included"), (fill(ONCE_MAX_BLOB, b"\r"), "32769 bytes"),
+        (fill(ONCE_MAX_BLOB, b"\xff"), "size before UTF-8"),
+    ]
+    V.append(dict(
+        id="47-in-once-refused", spec="B6 R2, R3, R5, R6, R9",
+        title="in.once: refused = not one byte went into the pane, and it is final",
+        description="Every refusal moves the counter and is never resent under CRP. expect.blobs is the shape rule for both "
+                    "sides (blob = fill x fillHex + tailHex; code null = deliverable; order size, UTF-8, shape). expect.codes "
+                    "lists every refused code; stageA = the client may then type it over Stage A, only in an ACTIVE tab. A code "
+                    "the client does not know counts as refused without Stage A.",
+        excerpt=True,
+        frames=[f for _, fs in got for f in fs],
+        expect={"statuses": [r for r, _ in got],
+                "blobs": [{**b, "code": once_blob(bytes.fromhex(b["fillHex"]) * b["fill"] + bytes.fromhex(b["tailHex"])), "why": why}
+                          for b, why in table],
+                "codes": [{"code": k, "stageA": a} for k, a in ONCE_REFUSED.items()]},
+        modelInput={"outcomes": [o for _, o in cases]},
+    ))
+
+    # 48. unknown
+    c = InOnce()
+    cases = [(b"ano\r", "unknown:" + code) for code in ONCE_UNKNOWN]
+    got = [in_once(c, SID, i + 1, b, o) for i, (b, o) in enumerate(cases)]
+    V.append(dict(
+        id="48-in-once-unknown", spec="B6 R3, R5",
+        title="in.once: unknown = writing began and the result is not certain; final, no Enter after a failure",
+        description="E_IN_STAYED: Enter was sent but the text was not seen leaving the input box. E_IN_PARTIAL: a write failed or "
+                    "timed out, or the check before Enter did not find our text alone in the box; no further key is sent. The "
+                    "client shows 'may have arrived' and never sends it again by itself. A connection that ends without an "
+                    "INACK, and an unknown `st`, mean the same.",
+        excerpt=True,
+        frames=[f for _, fs in got for f in fs],
+        expect={"statuses": [r for r, _ in got], "codes": ONCE_UNKNOWN},
+        modelInput={"outcomes": [o for _, o in cases]},
+    ))
+
+    # 49. dup
+    c = InOnce()
+    steps = [(SID, 1, b"ano\r", None), (sid2, 2, b"ano\r", "the counter is shared by all sids"),
+             (SID, 2, b"ano\r", "iseq <= last, whatever the sid"), (SID, 9, b"ano\r", "a gap is fine; the same text again is a new message"),
+             (SID, 5, b"ne\r", "a skipped iseq cannot be used later")]
+    got = [in_once(c, s_, i, b, note=n) for s_, i, b, n in steps]
+    V.append(dict(
+        id="49-in-once-dup", spec="B6 R1",
+        title="in.once: iseq rises over the whole connection; an iseq not above the last one is dup and types nothing",
+        description="No payload hash, no E_IN_GAP, no E_IN_CONFLICT and no `orig`: dup says only that this frame typed nothing "
+                    "(a client bug; the client shows it as unknown). expect.typed = the iseqs that were delivered.",
+        excerpt=True,
+        frames=[f for _, fs in got for f in fs],
+        expect={"statuses": [r for r, _ in got], "typed": [s_[1] for s_, (r, _) in zip(steps, got) if r["st"] == "applied"]},
+    ))
+
+    # 50. escape
+    conns, at = {"A": InOnce(), "B": InOnce()}, [0, 600, 1500]
+    got = [in_once(conns[cn], SID, i, b"\x1b", exp=esc_exp + t, conn=cn) for (cn, i), t in zip([("A", 1), ("B", 1), ("A", 2)], at)]
+    typed = once_escapes(at)
+    V.append(dict(
+        id="50-in-once-escape", spec="B6 R2, R5",
+        title="in.once: Escape alone; a second one to the same sid within 1 s is applied without a key",
+        description="Two devices (conn A and B, each with its own iseq) press Escape at 0, 600 and 1500 ms (modelInput.atMs, "
+                    "daemon clock). The window runs from the last TYPED Escape, so the one at 600 is merged and the one at 1500 is "
+                    "typed. exp is 4 s. A dialog does not stop Escape; the sid's queue then waits 300 ms.",
+        excerpt=True,
+        frames=[f for _, fs in got for f in fs],
+        expect={"statuses": [r for r, _ in got], "writes": [once_writes(pane, buf, b"\x1b") if t else [] for t in typed]},
+        modelInput={"atMs": at, "pane": pane, "buf": buf},
+    ))
+
     for v in V:
         if any(f["type"] == "HELLO" for f in v["frames"]):
-            v.setdefault("modelInput", {})["negotiate"] = NEG_REF
+            v.setdefault("modelInput", {}).setdefault("negotiate", NEG_REF)
     return V
 
 

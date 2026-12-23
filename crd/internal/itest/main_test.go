@@ -23,6 +23,9 @@ import (
 )
 
 func TestMain(m *testing.M) {
+	if dir := os.Getenv("ITEST_CLAUDE_TUI"); dir != "" {
+		claudeTUI(dir)
+	}
 	if os.Getenv("CRD_TEST_EXEC") == "1" {
 		if os.Getenv("ITEST_RPC_INIT_FAILS") == "1" {
 			// the rpc side fails at start like a fail-closed login shell (TestRPCInitFailureOverTheSocket)

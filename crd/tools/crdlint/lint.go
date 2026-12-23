@@ -113,7 +113,7 @@ var allow = map[string][]string{
 	// the gate's own negative table: these words must reach Check to be refused there
 	"internal/tmuxgate/gate_test.go:TestCheckAllowsOnlySpecShapes":     {ruleTmuxVerb},
 	"internal/tmuxgate/gate_test.go:TestRunRefusesAPathOutsideTheRoot": {ruleTmuxVerb},
-	"internal/tmuxgate/gate.go:Run":                                    {ruleExec},
+	"internal/tmuxgate/gate.go:start":                                  {ruleExec},
 	"internal/tmuxgate/gate.go:checkVersion":                           {ruleExec},
 	// the gate's own tests put a fake binary named tmux first on PATH (timeout, version)
 	"internal/tmuxgate/gate_test.go:fakeTmux":   {ruleTmuxLit},
@@ -162,6 +162,13 @@ var allow = map[string][]string{
 	"internal/itest/rpc_exec_test.go:TestRPCOverTheSocket":               {ruleTmuxVerb},
 	"internal/itest/rpc_exec_test.go:TestRandomOpsWithRPCLeaveTmuxAlone": {ruleTmuxVerb},
 	"internal/itest/rpc_exec_test.go:TestProbeRPCMix":                    {ruleTmuxVerb},
+	// in.once (B6): messages whose text looks like a tmux command, the "tmux" key of the vectors, and the private pane
+	// the tests' claude runs in
+	"internal/input/input_test.go:TestAppliedText":           {ruleTmuxVerb},
+	"internal/tmuxgate/input_test.go:TestBuffersAreOnlyOurs": {ruleTmuxVerb},
+	"internal/goldentest/input_golden_test.go:init":          {ruleTmuxLit},
+	"internal/itest/input_test.go:TestInputIsDelivered":      {ruleTmuxVerb},
+	"internal/itest/input_test.go:claude":                    {ruleTmuxVerb},
 }
 
 var tmuxVerbs = []string{"new-session", "start-server", "kill-server", "kill-session", "set-option", "resize-window", "window-size"}
@@ -246,7 +253,7 @@ func Lint(files map[string][]byte) []Violation {
 					report(scope, pos, ruleProcKill, w+" is forbidden (identity before signal, D-H5)")
 				}
 			}
-			if scope == "Run" && name == "internal/tmuxgate/gate.go" && s == "-N" {
+			if scope == "start" && name == "internal/tmuxgate/gate.go" && s == "-N" {
 				gateHasN = true
 			}
 		}
@@ -335,7 +342,7 @@ func Lint(files map[string][]byte) []Violation {
 		}
 	}
 	if _, ok := files["internal/tmuxgate/gate.go"]; ok && !gateHasN {
-		out = append(out, Violation{"internal/tmuxgate/gate.go", 0, ruleTmuxN, "gate function Run has no \"-N\""})
+		out = append(out, Violation{"internal/tmuxgate/gate.go", 0, ruleTmuxN, "gate function start has no \"-N\""})
 	}
 	dirs := make([]string, 0, len(pkgs))
 	for d := range pkgs {

@@ -1,0 +1,189 @@
+{
+  "id": "49-in-once-dup",
+  "title": "in.once: iseq rises over the whole connection; an iseq not above the last one is dup and types nothing",
+  "spec": "B6 R1",
+  "description": "No payload hash, no E_IN_GAP, no E_IN_CONFLICT and no `orig`: dup says only that this frame typed nothing (a client bug; the client shows it as unknown). expect.typed = the iseqs that were delivered.",
+  "framing": "every frame: u32be len | u8 type | u8 flags | u16be hlen | header JSON | blob; each (conn, dir) stream starts with the 8-byte magic",
+  "frames": [
+    {
+      "conn": "A",
+      "dir": "c2s",
+      "hex": "000000544001004c7b22657870223a313739333939303031303030302c2269736571223a312c22736964223a22636c617564652d7365727665722d636c617564652d72656d6f74652d2d6372746573742d31227d616e6f0d",
+      "type": 64,
+      "typeName": "IN",
+      "header": {
+        "sid": "claude-server-claude-remote--crtest-1",
+        "iseq": 1,
+        "exp": 1793990010000
+      },
+      "blobHex": "616e6f0d",
+      "blobText": "ano\r"
+    },
+    {
+      "conn": "A",
+      "dir": "s2c",
+      "hex": "00000058410000547b2269736571223a312c22736964223a22636c617564652d7365727665722d636c617564652d72656d6f74652d2d6372746573742d31222c227374223a226170706c696564222c22766961223a226b657973227d",
+      "type": 65,
+      "typeName": "INACK",
+      "header": {
+        "sid": "claude-server-claude-remote--crtest-1",
+        "iseq": 1,
+        "st": "applied",
+        "via": "keys"
+      }
+    },
+    {
+      "conn": "A",
+      "dir": "c2s",
+      "hex": "000000474001003f7b22657870223a313739333939303031303030302c2269736571223a322c22736964223a22636c617564652d7365727665722d4d792050726f6a656374227d616e6f0d",
+      "type": 64,
+      "typeName": "IN",
+      "header": {
+        "sid": "claude-server-My Project",
+        "iseq": 2,
+        "exp": 1793990010000
+      },
+      "blobHex": "616e6f0d",
+      "blobText": "ano\r",
+      "note": "the counter is shared by all sids"
+    },
+    {
+      "conn": "A",
+      "dir": "s2c",
+      "hex": "0000004b410000477b2269736571223a322c22736964223a22636c617564652d7365727665722d4d792050726f6a656374222c227374223a226170706c696564222c22766961223a226b657973227d",
+      "type": 65,
+      "typeName": "INACK",
+      "header": {
+        "sid": "claude-server-My Project",
+        "iseq": 2,
+        "st": "applied",
+        "via": "keys"
+      }
+    },
+    {
+      "conn": "A",
+      "dir": "c2s",
+      "hex": "000000544001004c7b22657870223a313739333939303031303030302c2269736571223a322c22736964223a22636c617564652d7365727665722d636c617564652d72656d6f74652d2d6372746573742d31227d616e6f0d",
+      "type": 64,
+      "typeName": "IN",
+      "header": {
+        "sid": "claude-server-claude-remote--crtest-1",
+        "iseq": 2,
+        "exp": 1793990010000
+      },
+      "blobHex": "616e6f0d",
+      "blobText": "ano\r",
+      "note": "iseq <= last, whatever the sid"
+    },
+    {
+      "conn": "A",
+      "dir": "s2c",
+      "hex": "00000047410000437b2269736571223a322c22736964223a22636c617564652d7365727665722d636c617564652d72656d6f74652d2d6372746573742d31222c227374223a22647570227d",
+      "type": 65,
+      "typeName": "INACK",
+      "header": {
+        "sid": "claude-server-claude-remote--crtest-1",
+        "iseq": 2,
+        "st": "dup"
+      }
+    },
+    {
+      "conn": "A",
+      "dir": "c2s",
+      "hex": "000000544001004c7b22657870223a313739333939303031303030302c2269736571223a392c22736964223a22636c617564652d7365727665722d636c617564652d72656d6f74652d2d6372746573742d31227d616e6f0d",
+      "type": 64,
+      "typeName": "IN",
+      "header": {
+        "sid": "claude-server-claude-remote--crtest-1",
+        "iseq": 9,
+        "exp": 1793990010000
+      },
+      "blobHex": "616e6f0d",
+      "blobText": "ano\r",
+      "note": "a gap is fine; the same text again is a new message"
+    },
+    {
+      "conn": "A",
+      "dir": "s2c",
+      "hex": "00000058410000547b2269736571223a392c22736964223a22636c617564652d7365727665722d636c617564652d72656d6f74652d2d6372746573742d31222c227374223a226170706c696564222c22766961223a226b657973227d",
+      "type": 65,
+      "typeName": "INACK",
+      "header": {
+        "sid": "claude-server-claude-remote--crtest-1",
+        "iseq": 9,
+        "st": "applied",
+        "via": "keys"
+      }
+    },
+    {
+      "conn": "A",
+      "dir": "c2s",
+      "hex": "000000534001004c7b22657870223a313739333939303031303030302c2269736571223a352c22736964223a22636c617564652d7365727665722d636c617564652d72656d6f74652d2d6372746573742d31227d6e650d",
+      "type": 64,
+      "typeName": "IN",
+      "header": {
+        "sid": "claude-server-claude-remote--crtest-1",
+        "iseq": 5,
+        "exp": 1793990010000
+      },
+      "blobHex": "6e650d",
+      "blobText": "ne\r",
+      "note": "a skipped iseq cannot be used later"
+    },
+    {
+      "conn": "A",
+      "dir": "s2c",
+      "hex": "00000047410000437b2269736571223a352c22736964223a22636c617564652d7365727665722d636c617564652d72656d6f74652d2d6372746573742d31222c227374223a22647570227d",
+      "type": 65,
+      "typeName": "INACK",
+      "header": {
+        "sid": "claude-server-claude-remote--crtest-1",
+        "iseq": 5,
+        "st": "dup"
+      }
+    }
+  ],
+  "streams": [
+    {
+      "conn": "A",
+      "dir": "c2s",
+      "excerpt": true,
+      "maxFrame": 1048576,
+      "hex": "894352500d0a1a0a000000544001004c7b22657870223a313739333939303031303030302c2269736571223a312c22736964223a22636c617564652d7365727665722d636c617564652d72656d6f74652d2d6372746573742d31227d616e6f0d000000474001003f7b22657870223a313739333939303031303030302c2269736571223a322c22736964223a22636c617564652d7365727665722d4d792050726f6a656374227d616e6f0d000000544001004c7b22657870223a313739333939303031303030302c2269736571223a322c22736964223a22636c617564652d7365727665722d636c617564652d72656d6f74652d2d6372746573742d31227d616e6f0d000000544001004c7b22657870223a313739333939303031303030302c2269736571223a392c22736964223a22636c617564652d7365727665722d636c617564652d72656d6f74652d2d6372746573742d31227d616e6f0d000000534001004c7b22657870223a313739333939303031303030302c2269736571223a352c22736964223a22636c617564652d7365727665722d636c617564652d72656d6f74652d2d6372746573742d31227d6e650d"
+    },
+    {
+      "conn": "A",
+      "dir": "s2c",
+      "excerpt": true,
+      "maxFrame": 1048576,
+      "hex": "894352500d0a1a0a00000058410000547b2269736571223a312c22736964223a22636c617564652d7365727665722d636c617564652d72656d6f74652d2d6372746573742d31222c227374223a226170706c696564222c22766961223a226b657973227d0000004b410000477b2269736571223a322c22736964223a22636c617564652d7365727665722d4d792050726f6a656374222c227374223a226170706c696564222c22766961223a226b657973227d00000047410000437b2269736571223a322c22736964223a22636c617564652d7365727665722d636c617564652d72656d6f74652d2d6372746573742d31222c227374223a22647570227d00000058410000547b2269736571223a392c22736964223a22636c617564652d7365727665722d636c617564652d72656d6f74652d2d6372746573742d31222c227374223a226170706c696564222c22766961223a226b657973227d00000047410000437b2269736571223a352c22736964223a22636c617564652d7365727665722d636c617564652d72656d6f74652d2d6372746573742d31222c227374223a22647570227d"
+    }
+  ],
+  "expect": {
+    "statuses": [
+      {
+        "st": "applied",
+        "via": "keys"
+      },
+      {
+        "st": "applied",
+        "via": "keys"
+      },
+      {
+        "st": "dup"
+      },
+      {
+        "st": "applied",
+        "via": "keys"
+      },
+      {
+        "st": "dup"
+      }
+    ],
+    "typed": [
+      1,
+      2,
+      9
+    ]
+  }
+}

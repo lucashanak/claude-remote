@@ -347,12 +347,12 @@ func TestStatsLineInLog(t *testing.T) {
 		if !strings.HasPrefix(l, "crd stats") {
 			continue
 		}
-		if strings.Contains(l, "in_") || strings.Contains(l, "attaches") {
-			t.Fatalf("field B1b does not have: %q", l)
+		if strings.Contains(l, "attaches") {
+			t.Fatalf("field crd does not have: %q", l)
 		}
-		for _, f := range []string{" rpc=", " denied=", " pids=", " orphans="} { // B1b: rpc exec fields
+		for _, f := range []string{" rpc=", " denied=", " pids=", " orphans=", " in_applied=", " in_refused=", " in_unknown="} { // rpc.exec, in.once
 			if !strings.Contains(l, f) {
-				t.Fatalf("rpc field %q missing: %q", f, l)
+				t.Fatalf("field %q missing: %q", f, l)
 			}
 		}
 	}

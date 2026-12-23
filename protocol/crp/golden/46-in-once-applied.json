@@ -1,0 +1,312 @@
+{
+  "id": "46-in-once-applied",
+  "title": "in.once: one IN is one whole message; applied = Enter went through and the text left the input box",
+  "spec": "B6 R1-R4",
+  "description": "The daemon offers in.once, not in: no inHi, inGen means nothing to it. iseq counts the INs of this connection from 1. The blob is `<text>` CR; all text, slash commands too, goes through load-buffer (stdin) and paste-buffer -p -r -d, never send-keys -l, so its content meets no argv rule. `via` is informative and only on applied.",
+  "framing": "every frame: u32be len | u8 type | u8 flags | u16be hlen | header JSON | blob; each (conn, dir) stream starts with the 8-byte magic",
+  "frames": [
+    {
+      "conn": "A",
+      "dir": "c2s",
+      "hex": "000000d0010000cc7b22617070223a22312e302e353630222c22617474223a372c22646576223a22616e64726f69642d3730366362643762222c226665617473223a5b227270632e65786563222c226576222c227478222c22677a6970222c22696e2e6f6e6365225d2c226667223a747275652c226965223a2235663163306539613762336432633431222c226c696e6b223a2235623165326630633961376433653431222c226d61784672616d65223a313034383537362c2270696e674d73223a31353030302c2270726f746f223a5b315d7d",
+      "type": 1,
+      "typeName": "HELLO",
+      "header": {
+        "proto": [
+          1
+        ],
+        "dev": "android-706cbd7b",
+        "link": "5b1e2f0c9a7d3e41",
+        "att": 7,
+        "ie": "5f1c0e9a7b3d2c41",
+        "app": "1.0.560",
+        "feats": [
+          "rpc.exec",
+          "ev",
+          "tx",
+          "gzip",
+          "in.once"
+        ],
+        "maxFrame": 1048576,
+        "fg": true,
+        "pingMs": 15000
+      }
+    },
+    {
+      "conn": "A",
+      "dir": "s2c",
+      "hex": "000000e3020000df7b22636f6e6e223a22632d30303031222c226665617473223a5b226576222c227478222c22696e2e6f6e6365222c227270632e65786563222c22677a6970225d2c22686f7374223a7b22626f6f74223a22622d37376531222c226964223a223966326334316161222c22746d7578506964223a333136373230387d2c22696e47656e223a223665326139316630222c226d61784672616d65223a313034383537362c226e6f77223a313739333939303030303030302c2270726f746f223a312c22737276223a2263726420302e312e30222c2273747265616d73223a7b7d7d",
+      "type": 2,
+      "typeName": "WELCOME",
+      "header": {
+        "proto": 1,
+        "conn": "c-0001",
+        "srv": "crd 0.1.0",
+        "feats": [
+          "ev",
+          "tx",
+          "in.once",
+          "rpc.exec",
+          "gzip"
+        ],
+        "maxFrame": 1048576,
+        "now": 1793990000000,
+        "host": {
+          "id": "9f2c41aa",
+          "boot": "b-77e1",
+          "tmuxPid": 3167208
+        },
+        "streams": {},
+        "inGen": "6e2a91f0"
+      }
+    },
+    {
+      "conn": "A",
+      "dir": "c2s",
+      "hex": "000000674001004c7b22657870223a313739333939303031303030302c2269736571223a312c22736964223a22636c617564652d7365727665722d636c617564652d72656d6f74652d2d6372746573742d31227d4f64706f76c49b7a206a656e20736c6f76656d204f4b0d",
+      "type": 64,
+      "typeName": "IN",
+      "header": {
+        "sid": "claude-server-claude-remote--crtest-1",
+        "iseq": 1,
+        "exp": 1793990010000
+      },
+      "blobHex": "4f64706f76c49b7a206a656e20736c6f76656d204f4b0d",
+      "blobText": "Odpověz jen slovem OK\r"
+    },
+    {
+      "conn": "A",
+      "dir": "s2c",
+      "hex": "00000058410000547b2269736571223a312c22736964223a22636c617564652d7365727665722d636c617564652d72656d6f74652d2d6372746573742d31222c227374223a226170706c696564222c22766961223a226b657973227d",
+      "type": 65,
+      "typeName": "INACK",
+      "header": {
+        "sid": "claude-server-claude-remote--crtest-1",
+        "iseq": 1,
+        "st": "applied",
+        "via": "keys"
+      }
+    },
+    {
+      "conn": "A",
+      "dir": "c2s",
+      "hex": "000000814001004c7b22657870223a313739333939303031303030302c2269736571223a322c22736964223a22636c617564652d7365727665722d636c617564652d72656d6f74652d2d6372746573742d31227d7072766ec3ad20c599c3a164656b0a0964727568c3bd3a2023286461746529206b696c6c2d73657373696f6e202d673b0d",
+      "type": 64,
+      "typeName": "IN",
+      "header": {
+        "sid": "claude-server-claude-remote--crtest-1",
+        "iseq": 2,
+        "exp": 1793990010000
+      },
+      "blobHex": "7072766ec3ad20c599c3a164656b0a0964727568c3bd3a2023286461746529206b696c6c2d73657373696f6e202d673b0d",
+      "blobText": "první řádek\n\tdruhý: #(date) kill-session -g;\r"
+    },
+    {
+      "conn": "A",
+      "dir": "s2c",
+      "hex": "00000058410000547b2269736571223a322c22736964223a22636c617564652d7365727665722d636c617564652d72656d6f74652d2d6372746573742d31222c227374223a226170706c696564222c22766961223a226b657973227d",
+      "type": 65,
+      "typeName": "INACK",
+      "header": {
+        "sid": "claude-server-claude-remote--crtest-1",
+        "iseq": 2,
+        "st": "applied",
+        "via": "keys"
+      }
+    },
+    {
+      "conn": "A",
+      "dir": "c2s",
+      "hex": "0000005d4001004c7b22657870223a313739333939303031303030302c2269736571223a332c22736964223a22636c617564652d7365727665722d636c617564652d72656d6f74652d2d6372746573742d31227d2f6566666f727420686967680d",
+      "type": 64,
+      "typeName": "IN",
+      "header": {
+        "sid": "claude-server-claude-remote--crtest-1",
+        "iseq": 3,
+        "exp": 1793990010000
+      },
+      "blobHex": "2f6566666f727420686967680d",
+      "blobText": "/effort high\r"
+    },
+    {
+      "conn": "A",
+      "dir": "s2c",
+      "hex": "00000058410000547b2269736571223a332c22736964223a22636c617564652d7365727665722d636c617564652d72656d6f74652d2d6372746573742d31222c227374223a226170706c696564222c22766961223a226b657973227d",
+      "type": 65,
+      "typeName": "INACK",
+      "header": {
+        "sid": "claude-server-claude-remote--crtest-1",
+        "iseq": 3,
+        "st": "applied",
+        "via": "keys"
+      }
+    }
+  ],
+  "streams": [
+    {
+      "conn": "A",
+      "dir": "c2s",
+      "excerpt": false,
+      "maxFrame": 1048576,
+      "hex": "894352500d0a1a0a000000d0010000cc7b22617070223a22312e302e353630222c22617474223a372c22646576223a22616e64726f69642d3730366362643762222c226665617473223a5b227270632e65786563222c226576222c227478222c22677a6970222c22696e2e6f6e6365225d2c226667223a747275652c226965223a2235663163306539613762336432633431222c226c696e6b223a2235623165326630633961376433653431222c226d61784672616d65223a313034383537362c2270696e674d73223a31353030302c2270726f746f223a5b315d7d000000674001004c7b22657870223a313739333939303031303030302c2269736571223a312c22736964223a22636c617564652d7365727665722d636c617564652d72656d6f74652d2d6372746573742d31227d4f64706f76c49b7a206a656e20736c6f76656d204f4b0d000000814001004c7b22657870223a313739333939303031303030302c2269736571223a322c22736964223a22636c617564652d7365727665722d636c617564652d72656d6f74652d2d6372746573742d31227d7072766ec3ad20c599c3a164656b0a0964727568c3bd3a2023286461746529206b696c6c2d73657373696f6e202d673b0d0000005d4001004c7b22657870223a313739333939303031303030302c2269736571223a332c22736964223a22636c617564652d7365727665722d636c617564652d72656d6f74652d2d6372746573742d31227d2f6566666f727420686967680d"
+    },
+    {
+      "conn": "A",
+      "dir": "s2c",
+      "excerpt": false,
+      "maxFrame": 1048576,
+      "hex": "894352500d0a1a0a000000e3020000df7b22636f6e6e223a22632d30303031222c226665617473223a5b226576222c227478222c22696e2e6f6e6365222c227270632e65786563222c22677a6970225d2c22686f7374223a7b22626f6f74223a22622d37376531222c226964223a223966326334316161222c22746d7578506964223a333136373230387d2c22696e47656e223a223665326139316630222c226d61784672616d65223a313034383537362c226e6f77223a313739333939303030303030302c2270726f746f223a312c22737276223a2263726420302e312e30222c2273747265616d73223a7b7d7d00000058410000547b2269736571223a312c22736964223a22636c617564652d7365727665722d636c617564652d72656d6f74652d2d6372746573742d31222c227374223a226170706c696564222c22766961223a226b657973227d00000058410000547b2269736571223a322c22736964223a22636c617564652d7365727665722d636c617564652d72656d6f74652d2d6372746573742d31222c227374223a226170706c696564222c22766961223a226b657973227d00000058410000547b2269736571223a332c22736964223a22636c617564652d7365727665722d636c617564652d72656d6f74652d2d6372746573742d31222c227374223a226170706c696564222c22766961223a226b657973227d"
+    }
+  ],
+  "expect": {
+    "negotiation": {
+      "result": "WELCOME",
+      "proto": 1,
+      "feats": [
+        "ev",
+        "tx",
+        "in.once",
+        "rpc.exec",
+        "gzip"
+      ],
+      "maxFrame": 1048576
+    },
+    "statuses": [
+      {
+        "st": "applied",
+        "via": "keys"
+      },
+      {
+        "st": "applied",
+        "via": "keys"
+      },
+      {
+        "st": "applied",
+        "via": "keys"
+      }
+    ],
+    "writes": [
+      [
+        {
+          "tmux": [
+            "load-buffer",
+            "-b",
+            "crp-in-0f1e2d3c4b5a6978",
+            "-"
+          ],
+          "stdin": "Odpověz jen slovem OK"
+        },
+        {
+          "tmux": [
+            "paste-buffer",
+            "-p",
+            "-r",
+            "-d",
+            "-b",
+            "crp-in-0f1e2d3c4b5a6978",
+            "-t",
+            "%7"
+          ]
+        },
+        {
+          "sleepMs": 60
+        },
+        {
+          "tmux": [
+            "send-keys",
+            "-t",
+            "%7",
+            "Enter"
+          ]
+        }
+      ],
+      [
+        {
+          "tmux": [
+            "load-buffer",
+            "-b",
+            "crp-in-0f1e2d3c4b5a6978",
+            "-"
+          ],
+          "stdin": "první řádek\n\tdruhý: #(date) kill-session -g;"
+        },
+        {
+          "tmux": [
+            "paste-buffer",
+            "-p",
+            "-r",
+            "-d",
+            "-b",
+            "crp-in-0f1e2d3c4b5a6978",
+            "-t",
+            "%7"
+          ]
+        },
+        {
+          "sleepMs": 60
+        },
+        {
+          "tmux": [
+            "send-keys",
+            "-t",
+            "%7",
+            "Enter"
+          ]
+        }
+      ],
+      [
+        {
+          "tmux": [
+            "load-buffer",
+            "-b",
+            "crp-in-0f1e2d3c4b5a6978",
+            "-"
+          ],
+          "stdin": "/effort high"
+        },
+        {
+          "tmux": [
+            "paste-buffer",
+            "-p",
+            "-r",
+            "-d",
+            "-b",
+            "crp-in-0f1e2d3c4b5a6978",
+            "-t",
+            "%7"
+          ]
+        },
+        {
+          "sleepMs": 60
+        },
+        {
+          "tmux": [
+            "send-keys",
+            "-t",
+            "%7",
+            "Enter"
+          ]
+        }
+      ]
+    ]
+  },
+  "modelInput": {
+    "negotiate": {
+      "serverProto": [
+        1,
+        1
+      ],
+      "serverFeats": [
+        "ev",
+        "sess",
+        "tx",
+        "in.once",
+        "rpc.exec",
+        "gzip"
+      ],
+      "serverMaxFrame": 1048576
+    },
+    "pane": "%7",
+    "buf": "crp-in-0f1e2d3c4b5a6978"
+  }
+}

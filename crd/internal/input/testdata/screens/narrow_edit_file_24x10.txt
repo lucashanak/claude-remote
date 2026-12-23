@@ -1,0 +1,11 @@
+0:0:0:0:1:0:
+      to [1maccept edits [0m
+      [1m(auto-approve [0m
+      [1mfile edits and [0m
+      [1mcommon file [0m
+      [1mcommands)[0m for
+      this session
+      [1m(shift+tab)[0m
+[38;5;220m ↑ 14 more lines [39m
+ [38;5;248mtab to amend · esc to [39m
+ [38;5;248mcancel[39m

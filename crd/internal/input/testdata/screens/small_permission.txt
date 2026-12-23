@@ -1,0 +1,15 @@
+0:0:0:0:1:5:
+[38;5;239m╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
+[39m touch /srv/demo/x
+ chpad/b6-go/APPROVED
+[38;5;239m╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
+[39m Do you want to proceed?
+ [38;5;153m❯[39m [38;5;248m1. [38;5;153mYes[39m
+   [38;5;248m2. [39mYes, and always allow access to
+      [1m/srv/demo/xc[0m
+      [1mhpad/b6-go[0m from this project
+   [38;5;248m3. [39mYes, and switch to auto mode[38;5;248m · auto [39m
+      [38;5;248mmode handles these prompts for you[39m
+   [38;5;248m4. [39mNo
+[38;5;220m ↑ 3 more lines [39m
+ [38;5;248mtab to amend · esc to cancel[39m

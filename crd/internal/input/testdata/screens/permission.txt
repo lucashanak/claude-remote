@@ -1,0 +1,41 @@
+0:0:0:0:1:34:
+
+
+[38;5;248m✻[39m [38;5;248mCooked for 0s · done 7:56 PM
+
+[48;5;236m❯ [38;5;231mLIST please[39m
+
+[38;5;231m[49m●[39m Pick one:
+
+  1. First thing
+  2. Second thing
+  3. Third thing
+     done
+
+[38;5;248m✻[39m [38;5;248mBrewed for 0s · done 7:56 PM[39m
+
+[38;5;248m[48;5;236m❯ [38;5;231mASKQ please[39m
+
+[38;5;248m[49m●[39m Declined to answer Claude's questions:
+[38;5;248m  ⎿  · Which colour? (Red / Blue)[39m
+
+[38;5;248m[48;5;236m❯ [38;5;231mRUNTOOL please[39m
+[49m
+[38;5;248m●[39m Making file
+[38;5;248m  ⎿  $ touch /srv/demo/APPROVED[39m
+
+[38;5;153m────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+[39m [1m[38;5;153mBash command[0m
+ [38;5;248mmake file[39m
+
+[38;5;239m╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
+[39m touch /srv/demo/APPROVED
+[38;5;239m╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
+
+[39m Do you want to proceed?
+ [38;5;153m❯[39m [38;5;248m1. [38;5;153mYes[39m
+   [38;5;248m2. [39mYes, and always allow access to [1m/srv/demo[0m from this project
+   [38;5;248m3. [39mYes, and switch to auto mode[38;5;248m · auto mode handles these prompts for you[39m
+   [38;5;248m4. [39mNo
+
+ [38;5;248mtab to amend · esc to cancel[39m

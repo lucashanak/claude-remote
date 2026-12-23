@@ -1,0 +1,41 @@
+0:0:0:0:3:37:
+
+[38;5;174m ▐[48;5;16m▛███▛█[39m[49m   [1mClaude Code[0m [38;5;248mv2.1.356[39m
+[38;5;174m▝▜[48;5;16m█████[49m█▀[39m  [38;5;248mOpus 5.6 · API Usage Billing[39m
+[38;5;174m ▝▝   ▝▝ [39m  [38;5;248m/srv/demo/w[39m
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  [38;5;153m❯ /add-dir                    Add a working directory[39m
+  [38;5;248m  /auto-mode-setup            Teach auto mode about your environment[39m
+  [38;5;248m  /autocompact                Set how full the context gets before auto-summarizing[39m
+  [38;5;248m  /background                 Send this session to the background and free the terminal[39m
+  [38;5;248m  /branch                     Create a branch of the current conversation at this point[39m
+[38;5;244m────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+[39m❯ /[7m [0m
+[38;5;244m────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+[39m  [38;5;248m⏸ manual mode on[39m

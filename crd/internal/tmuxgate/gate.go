@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"regexp"
@@ -25,12 +26,12 @@ var denied = []string{"new-session", "start-server", "kill-server", "kill-sessio
 	"window-size", "-A", "-g"}
 
 var (
-	bufRe    = regexp.MustCompile(`^crp-in-[0-9]+$`)
 	ttyRe    = regexp.MustCompile(`^/dev/pts/[0-9]+$`)
 	sizeFlag = map[string]bool{"ignore-size": true, "!ignore-size": true}
 )
 
-// Check validates a full argv after the binary name (spec §6.5).
+// Check validates a full argv after the binary name (spec §6.5). The verbs that write into a pane or a buffer are not
+// here: they go only through the typed calls of input.go (batch B6, R7), which build their own argv.
 func Check(sock string, argv []string) error {
 	if len(argv) < 4 || argv[0] != "-N" || argv[1] != "-S" || argv[2] != sock || sock == "" {
 		return errors.New("global flags must be exactly -N -S <guarded path>")
@@ -48,7 +49,7 @@ func Check(sock string, argv []string) error {
 			return errors.New("format with #( (shell command)")
 		}
 	}
-	flags, rest, err := parseFlags(args, map[string]bool{"-F": true, "-t": true, "-b": true, "-S": true, "-E": true, "-f": true})
+	flags, rest, err := parseFlags(args, map[string]bool{"-F": true, "-t": true, "-S": true, "-E": true, "-f": true})
 	if err != nil {
 		return err
 	}
@@ -117,23 +118,6 @@ func Check(sock string, argv []string) error {
 			return errors.New("refresh-client -f only ignore-size|!ignore-size")
 		}
 		return first(allow("-t", "-f"), noRest())
-	case "send-keys":
-		return first(allow("-t", "-l"), target(true, true))
-	case "load-buffer":
-		if !bufRe.MatchString(flags["-b"]) || len(rest) != 1 || rest[0] != "-" {
-			return errors.New("load-buffer only -b crp-in-<n> -")
-		}
-		return allow("-b")
-	case "paste-buffer":
-		if !bufRe.MatchString(flags["-b"]) {
-			return errors.New("paste-buffer only with -b crp-in-<n>")
-		}
-		return first(allow("-b", "-t", "-p", "-d"), target(true, true), noRest())
-	case "delete-buffer":
-		if !bufRe.MatchString(flags["-b"]) {
-			return errors.New("delete-buffer only with -b crp-in-<n>")
-		}
-		return first(allow("-b"), noRest())
 	}
 	return fmt.Errorf("verb %q not allowed", verb)
 }
@@ -217,10 +201,16 @@ func binary() (string, error) { return exec.LookPath("tmux") }
 
 // Run executes one checked call.
 func (g *Gate) Run(args ...string) ([]byte, error) {
-	argv := append([]string{"-N", "-S", g.Sock}, args...)
-	if err := Check(g.Sock, argv); err != nil {
+	if err := Check(g.Sock, append([]string{"-N", "-S", g.Sock}, args...)); err != nil {
 		return nil, err
 	}
+	return g.start(nil, nil, args)
+}
+
+// start is the one place that starts tmux for a call: Run after Check, and the typed calls of input.go, whose argv is
+// fixed there. stdin nil = none; env is appended to the child's environment.
+func (g *Gate) start(stdin io.Reader, env []string, args []string) ([]byte, error) {
+	argv := append([]string{"-N", "-S", g.Sock}, args...)
 	if g.Allowed != nil && !g.Allowed(g.Sock) {
 		return nil, errors.New("guarded socket outside the allowed root")
 	}
@@ -234,7 +224,8 @@ func (g *Gate) Run(args ...string) ([]byte, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), CallTimeout)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, bin, argv...)
-	cmd.Env = childEnv()
+	cmd.Env = append(childEnv(), env...)
+	cmd.Stdin = stdin
 	// a SIGKILLed crd leaves no tmux client behind (spec §8.4.4)
 	cmd.SysProcAttr = &syscall.SysProcAttr{Pdeathsig: syscall.SIGKILL}
 	g.Calls.Add(1)

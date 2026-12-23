@@ -1,0 +1,662 @@
+{
+  "id": "47-in-once-refused",
+  "title": "in.once: refused = not one byte went into the pane, and it is final",
+  "spec": "B6 R2, R3, R5, R6, R9",
+  "description": "Every refusal moves the counter and is never resent under CRP. expect.blobs is the shape rule for both sides (blob = fill x fillHex + tailHex; code null = deliverable; order size, UTF-8, shape). expect.codes lists every refused code; stageA = the client may then type it over Stage A, only in an ACTIVE tab. A code the client does not know counts as refused without Stage A.",
+  "framing": "every frame: u32be len | u8 type | u8 flags | u16be hlen | header JSON | blob; each (conn, dir) stream starts with the 8-byte magic",
+  "frames": [
+    {
+      "conn": "A",
+      "dir": "c2s",
+      "hex": "000000514001004c7b22657870223a313739333939303031303030302c2269736571223a312c22736964223a22636c617564652d7365727665722d636c617564652d72656d6f74652d2d6372746573742d31227d0d",
+      "type": 64,
+      "typeName": "IN",
+      "header": {
+        "sid": "claude-server-claude-remote--crtest-1",
+        "iseq": 1,
+        "exp": 1793990010000
+      },
+      "blobHex": "0d",
+      "blobText": "\r"
+    },
+    {
+      "conn": "A",
+      "dir": "s2c",
+      "hex": "00000065410000617b22636f6465223a22455f494e5f554e535550504f52544544222c2269736571223a312c22736964223a22636c617564652d7365727665722d636c617564652d72656d6f74652d2d6372746573742d31222c227374223a2272656675736564227d",
+      "type": 65,
+      "typeName": "INACK",
+      "header": {
+        "sid": "claude-server-claude-remote--crtest-1",
+        "iseq": 1,
+        "st": "refused",
+        "code": "E_IN_UNSUPPORTED"
+      }
+    },
+    {
+      "conn": "A",
+      "dir": "c2s",
+      "hex": "000000514001004c7b22657870223a313739333939303031303030302c2269736571223a322c22736964223a22636c617564652d7365727665722d636c617564652d72656d6f74652d2d6372746573742d31227dc5",
+      "type": 64,
+      "typeName": "IN",
+      "header": {
+        "sid": "claude-server-claude-remote--crtest-1",
+        "iseq": 2,
+        "exp": 1793990010000
+      },
+      "blobHex": "c5"
+    },
+    {
+      "conn": "A",
+      "dir": "s2c",
+      "hex": "0000005e4100005a7b22636f6465223a22455f494e5f55544638222c2269736571223a322c22736964223a22636c617564652d7365727665722d636c617564652d72656d6f74652d2d6372746573742d31222c227374223a2272656675736564227d",
+      "type": 65,
+      "typeName": "INACK",
+      "header": {
+        "sid": "claude-server-claude-remote--crtest-1",
+        "iseq": 2,
+        "st": "refused",
+        "code": "E_IN_UTF8"
+      }
+    },
+    {
+      "conn": "A",
+      "dir": "c2s",
+      "hex": "000000544001004c7b22657870223a313739333939303031303030302c2269736571223a332c22736964223a22636c617564652d7365727665722d636c617564652d72656d6f74652d2d6372746573742d31227d616e6f0d",
+      "type": 64,
+      "typeName": "IN",
+      "header": {
+        "sid": "claude-server-claude-remote--crtest-1",
+        "iseq": 3,
+        "exp": 1793990010000
+      },
+      "blobHex": "616e6f0d",
+      "blobText": "ano\r"
+    },
+    {
+      "conn": "A",
+      "dir": "s2c",
+      "hex": "000000614100005d7b22636f6465223a22455f494e5f45585049524544222c2269736571223a332c22736964223a22636c617564652d7365727665722d636c617564652d72656d6f74652d2d6372746573742d31222c227374223a2272656675736564227d",
+      "type": 65,
+      "typeName": "INACK",
+      "header": {
+        "sid": "claude-server-claude-remote--crtest-1",
+        "iseq": 3,
+        "st": "refused",
+        "code": "E_IN_EXPIRED"
+      }
+    },
+    {
+      "conn": "A",
+      "dir": "c2s",
+      "hex": "000000544001004c7b22657870223a313739333939303031303030302c2269736571223a342c22736964223a22636c617564652d7365727665722d636c617564652d72656d6f74652d2d6372746573742d31227d616e6f0d",
+      "type": 64,
+      "typeName": "IN",
+      "header": {
+        "sid": "claude-server-claude-remote--crtest-1",
+        "iseq": 4,
+        "exp": 1793990010000
+      },
+      "blobHex": "616e6f0d",
+      "blobText": "ano\r"
+    },
+    {
+      "conn": "A",
+      "dir": "s2c",
+      "hex": "000000614100005d7b22636f6465223a22455f4e4f5f53455353494f4e222c2269736571223a342c22736964223a22636c617564652d7365727665722d636c617564652d72656d6f74652d2d6372746573742d31222c227374223a2272656675736564227d",
+      "type": 65,
+      "typeName": "INACK",
+      "header": {
+        "sid": "claude-server-claude-remote--crtest-1",
+        "iseq": 4,
+        "st": "refused",
+        "code": "E_NO_SESSION"
+      }
+    },
+    {
+      "conn": "A",
+      "dir": "c2s",
+      "hex": "000000544001004c7b22657870223a313739333939303031303030302c2269736571223a352c22736964223a22636c617564652d7365727665722d636c617564652d72656d6f74652d2d6372746573742d31227d616e6f0d",
+      "type": 64,
+      "typeName": "IN",
+      "header": {
+        "sid": "claude-server-claude-remote--crtest-1",
+        "iseq": 5,
+        "exp": 1793990010000
+      },
+      "blobHex": "616e6f0d",
+      "blobText": "ano\r"
+    },
+    {
+      "conn": "A",
+      "dir": "s2c",
+      "hex": "0000005f4100005b7b22636f6465223a22455f50414e455f434d44222c2269736571223a352c22736964223a22636c617564652d7365727665722d636c617564652d72656d6f74652d2d6372746573742d31222c227374223a2272656675736564227d",
+      "type": 65,
+      "typeName": "INACK",
+      "header": {
+        "sid": "claude-server-claude-remote--crtest-1",
+        "iseq": 5,
+        "st": "refused",
+        "code": "E_PANE_CMD"
+      }
+    },
+    {
+      "conn": "A",
+      "dir": "c2s",
+      "hex": "000000544001004c7b22657870223a313739333939303031303030302c2269736571223a362c22736964223a22636c617564652d7365727665722d636c617564652d72656d6f74652d2d6372746573742d31227d616e6f0d",
+      "type": 64,
+      "typeName": "IN",
+      "header": {
+        "sid": "claude-server-claude-remote--crtest-1",
+        "iseq": 6,
+        "exp": 1793990010000
+      },
+      "blobHex": "616e6f0d",
+      "blobText": "ano\r"
+    },
+    {
+      "conn": "A",
+      "dir": "s2c",
+      "hex": "0000005d410000597b22636f6465223a22455f4449414c4f47222c2269736571223a362c22736964223a22636c617564652d7365727665722d636c617564652d72656d6f74652d2d6372746573742d31222c227374223a2272656675736564227d",
+      "type": 65,
+      "typeName": "INACK",
+      "header": {
+        "sid": "claude-server-claude-remote--crtest-1",
+        "iseq": 6,
+        "st": "refused",
+        "code": "E_DIALOG"
+      }
+    },
+    {
+      "conn": "A",
+      "dir": "c2s",
+      "hex": "000000544001004c7b22657870223a313739333939303031303030302c2269736571223a372c22736964223a22636c617564652d7365727665722d636c617564652d72656d6f74652d2d6372746573742d31227d616e6f0d",
+      "type": 64,
+      "typeName": "IN",
+      "header": {
+        "sid": "claude-server-claude-remote--crtest-1",
+        "iseq": 7,
+        "exp": 1793990010000
+      },
+      "blobHex": "616e6f0d",
+      "blobText": "ano\r"
+    },
+    {
+      "conn": "A",
+      "dir": "s2c",
+      "hex": "000000604100005c7b22636f6465223a22455f50414e455f4d4f4445222c2269736571223a372c22736964223a22636c617564652d7365727665722d636c617564652d72656d6f74652d2d6372746573742d31222c227374223a2272656675736564227d",
+      "type": 65,
+      "typeName": "INACK",
+      "header": {
+        "sid": "claude-server-claude-remote--crtest-1",
+        "iseq": 7,
+        "st": "refused",
+        "code": "E_PANE_MODE"
+      }
+    },
+    {
+      "conn": "A",
+      "dir": "c2s",
+      "hex": "000000544001004c7b22657870223a313739333939303031303030302c2269736571223a382c22736964223a22636c617564652d7365727665722d636c617564652d72656d6f74652d2d6372746573742d31227d616e6f0d",
+      "type": 64,
+      "typeName": "IN",
+      "header": {
+        "sid": "claude-server-claude-remote--crtest-1",
+        "iseq": 8,
+        "exp": 1793990010000
+      },
+      "blobHex": "616e6f0d",
+      "blobText": "ano\r"
+    },
+    {
+      "conn": "A",
+      "dir": "s2c",
+      "hex": "0000005c410000587b22636f6465223a22455f4452414654222c2269736571223a382c22736964223a22636c617564652d7365727665722d636c617564652d72656d6f74652d2d6372746573742d31222c227374223a2272656675736564227d",
+      "type": 65,
+      "typeName": "INACK",
+      "header": {
+        "sid": "claude-server-claude-remote--crtest-1",
+        "iseq": 8,
+        "st": "refused",
+        "code": "E_DRAFT"
+      }
+    },
+    {
+      "conn": "A",
+      "dir": "c2s",
+      "hex": "000000544001004c7b22657870223a313739333939303031303030302c2269736571223a392c22736964223a22636c617564652d7365727665722d636c617564652d72656d6f74652d2d6372746573742d31227d616e6f0d",
+      "type": 64,
+      "typeName": "IN",
+      "header": {
+        "sid": "claude-server-claude-remote--crtest-1",
+        "iseq": 9,
+        "exp": 1793990010000
+      },
+      "blobHex": "616e6f0d",
+      "blobText": "ano\r"
+    },
+    {
+      "conn": "A",
+      "dir": "s2c",
+      "hex": "000000604100005c7b22636f6465223a22455f4e4f5f50524f4d5054222c2269736571223a392c22736964223a22636c617564652d7365727665722d636c617564652d72656d6f74652d2d6372746573742d31222c227374223a2272656675736564227d",
+      "type": 65,
+      "typeName": "INACK",
+      "header": {
+        "sid": "claude-server-claude-remote--crtest-1",
+        "iseq": 9,
+        "st": "refused",
+        "code": "E_NO_PROMPT"
+      }
+    },
+    {
+      "conn": "A",
+      "dir": "c2s",
+      "hex": "000000554001004d7b22657870223a313739333939303031303030302c2269736571223a31302c22736964223a22636c617564652d7365727665722d636c617564652d72656d6f74652d2d6372746573742d31227d616e6f0d",
+      "type": 64,
+      "typeName": "IN",
+      "header": {
+        "sid": "claude-server-claude-remote--crtest-1",
+        "iseq": 10,
+        "exp": 1793990010000
+      },
+      "blobHex": "616e6f0d",
+      "blobText": "ano\r"
+    },
+    {
+      "conn": "A",
+      "dir": "s2c",
+      "hex": "000000634100005f7b22636f6465223a22455f544d55585f534f434b4554222c2269736571223a31302c22736964223a22636c617564652d7365727665722d636c617564652d72656d6f74652d2d6372746573742d31222c227374223a2272656675736564227d",
+      "type": 65,
+      "typeName": "INACK",
+      "header": {
+        "sid": "claude-server-claude-remote--crtest-1",
+        "iseq": 10,
+        "st": "refused",
+        "code": "E_TMUX_SOCKET"
+      }
+    },
+    {
+      "conn": "A",
+      "dir": "c2s",
+      "hex": "000000554001004d7b22657870223a313739333939303031303030302c2269736571223a31312c22736964223a22636c617564652d7365727665722d636c617564652d72656d6f74652d2d6372746573742d31227d616e6f0d",
+      "type": 64,
+      "typeName": "IN",
+      "header": {
+        "sid": "claude-server-claude-remote--crtest-1",
+        "iseq": 11,
+        "exp": 1793990010000
+      },
+      "blobHex": "616e6f0d",
+      "blobText": "ano\r"
+    },
+    {
+      "conn": "A",
+      "dir": "s2c",
+      "hex": "0000005c410000587b22636f6465223a22455f42555359222c2269736571223a31312c22736964223a22636c617564652d7365727665722d636c617564652d72656d6f74652d2d6372746573742d31222c227374223a2272656675736564227d",
+      "type": 65,
+      "typeName": "INACK",
+      "header": {
+        "sid": "claude-server-claude-remote--crtest-1",
+        "iseq": 11,
+        "st": "refused",
+        "code": "E_BUSY"
+      }
+    },
+    {
+      "conn": "A",
+      "dir": "c2s",
+      "hex": "000000554001004d7b22657870223a313739333939303031303030302c2269736571223a31322c22736964223a22636c617564652d7365727665722d636c617564652d72656d6f74652d2d6372746573742d31227d616e6f0d",
+      "type": 64,
+      "typeName": "IN",
+      "header": {
+        "sid": "claude-server-claude-remote--crtest-1",
+        "iseq": 12,
+        "exp": 1793990010000
+      },
+      "blobHex": "616e6f0d",
+      "blobText": "ano\r"
+    },
+    {
+      "conn": "A",
+      "dir": "s2c",
+      "hex": "0000005b410000577b22636f6465223a22455f4f4646222c2269736571223a31322c22736964223a22636c617564652d7365727665722d636c617564652d72656d6f74652d2d6372746573742d31222c227374223a2272656675736564227d",
+      "type": 65,
+      "typeName": "INACK",
+      "header": {
+        "sid": "claude-server-claude-remote--crtest-1",
+        "iseq": 12,
+        "st": "refused",
+        "code": "E_OFF"
+      }
+    },
+    {
+      "conn": "A",
+      "dir": "c2s",
+      "hex": "000000554001004d7b22657870223a313739333939303031303030302c2269736571223a31332c22736964223a22636c617564652d7365727665722d636c617564652d72656d6f74652d2d6372746573742d31227d616e6f0d",
+      "type": 64,
+      "typeName": "IN",
+      "header": {
+        "sid": "claude-server-claude-remote--crtest-1",
+        "iseq": 13,
+        "exp": 1793990010000
+      },
+      "blobHex": "616e6f0d",
+      "blobText": "ano\r"
+    },
+    {
+      "conn": "A",
+      "dir": "s2c",
+      "hex": "000000604100005c7b22636f6465223a22455f53485554444f574e222c2269736571223a31332c22736964223a22636c617564652d7365727665722d636c617564652d72656d6f74652d2d6372746573742d31222c227374223a2272656675736564227d",
+      "type": 65,
+      "typeName": "INACK",
+      "header": {
+        "sid": "claude-server-claude-remote--crtest-1",
+        "iseq": 13,
+        "st": "refused",
+        "code": "E_SHUTDOWN"
+      }
+    }
+  ],
+  "streams": [
+    {
+      "conn": "A",
+      "dir": "c2s",
+      "excerpt": true,
+      "maxFrame": 1048576,
+      "hex": "894352500d0a1a0a000000514001004c7b22657870223a313739333939303031303030302c2269736571223a312c22736964223a22636c617564652d7365727665722d636c617564652d72656d6f74652d2d6372746573742d31227d0d000000514001004c7b22657870223a313739333939303031303030302c2269736571223a322c22736964223a22636c617564652d7365727665722d636c617564652d72656d6f74652d2d6372746573742d31227dc5000000544001004c7b22657870223a313739333939303031303030302c2269736571223a332c22736964223a22636c617564652d7365727665722d636c617564652d72656d6f74652d2d6372746573742d31227d616e6f0d000000544001004c7b22657870223a313739333939303031303030302c2269736571223a342c22736964223a22636c617564652d7365727665722d636c617564652d72656d6f74652d2d6372746573742d31227d616e6f0d000000544001004c7b22657870223a313739333939303031303030302c2269736571223a352c22736964223a22636c617564652d7365727665722d636c617564652d72656d6f74652d2d6372746573742d31227d616e6f0d000000544001004c7b22657870223a313739333939303031303030302c2269736571223a362c22736964223a22636c617564652d7365727665722d636c617564652d72656d6f74652d2d6372746573742d31227d616e6f0d000000544001004c7b22657870223a313739333939303031303030302c2269736571223a372c22736964223a22636c617564652d7365727665722d636c617564652d72656d6f74652d2d6372746573742d31227d616e6f0d000000544001004c7b22657870223a313739333939303031303030302c2269736571223a382c22736964223a22636c617564652d7365727665722d636c617564652d72656d6f74652d2d6372746573742d31227d616e6f0d000000544001004c7b22657870223a313739333939303031303030302c2269736571223a392c22736964223a22636c617564652d7365727665722d636c617564652d72656d6f74652d2d6372746573742d31227d616e6f0d000000554001004d7b22657870223a313739333939303031303030302c2269736571223a31302c22736964223a22636c617564652d7365727665722d636c617564652d72656d6f74652d2d6372746573742d31227d616e6f0d000000554001004d7b22657870223a313739333939303031303030302c2269736571223a31312c22736964223a22636c617564652d7365727665722d636c617564652d72656d6f74652d2d6372746573742d31227d616e6f0d000000554001004d7b22657870223a313739333939303031303030302c2269736571223a31322c22736964223a22636c617564652d7365727665722d636c617564652d72656d6f74652d2d6372746573742d31227d616e6f0d000000554001004d7b22657870223a313739333939303031303030302c2269736571223a31332c22736964223a22636c617564652d7365727665722d636c617564652d72656d6f74652d2d6372746573742d31227d616e6f0d"
+    },
+    {
+      "conn": "A",
+      "dir": "s2c",
+      "excerpt": true,
+      "maxFrame": 1048576,
+      "hex": "894352500d0a1a0a00000065410000617b22636f6465223a22455f494e5f554e535550504f52544544222c2269736571223a312c22736964223a22636c617564652d7365727665722d636c617564652d72656d6f74652d2d6372746573742d31222c227374223a2272656675736564227d0000005e4100005a7b22636f6465223a22455f494e5f55544638222c2269736571223a322c22736964223a22636c617564652d7365727665722d636c617564652d72656d6f74652d2d6372746573742d31222c227374223a2272656675736564227d000000614100005d7b22636f6465223a22455f494e5f45585049524544222c2269736571223a332c22736964223a22636c617564652d7365727665722d636c617564652d72656d6f74652d2d6372746573742d31222c227374223a2272656675736564227d000000614100005d7b22636f6465223a22455f4e4f5f53455353494f4e222c2269736571223a342c22736964223a22636c617564652d7365727665722d636c617564652d72656d6f74652d2d6372746573742d31222c227374223a2272656675736564227d0000005f4100005b7b22636f6465223a22455f50414e455f434d44222c2269736571223a352c22736964223a22636c617564652d7365727665722d636c617564652d72656d6f74652d2d6372746573742d31222c227374223a2272656675736564227d0000005d410000597b22636f6465223a22455f4449414c4f47222c2269736571223a362c22736964223a22636c617564652d7365727665722d636c617564652d72656d6f74652d2d6372746573742d31222c227374223a2272656675736564227d000000604100005c7b22636f6465223a22455f50414e455f4d4f4445222c2269736571223a372c22736964223a22636c617564652d7365727665722d636c617564652d72656d6f74652d2d6372746573742d31222c227374223a2272656675736564227d0000005c410000587b22636f6465223a22455f4452414654222c2269736571223a382c22736964223a22636c617564652d7365727665722d636c617564652d72656d6f74652d2d6372746573742d31222c227374223a2272656675736564227d000000604100005c7b22636f6465223a22455f4e4f5f50524f4d5054222c2269736571223a392c22736964223a22636c617564652d7365727665722d636c617564652d72656d6f74652d2d6372746573742d31222c227374223a2272656675736564227d000000634100005f7b22636f6465223a22455f544d55585f534f434b4554222c2269736571223a31302c22736964223a22636c617564652d7365727665722d636c617564652d72656d6f74652d2d6372746573742d31222c227374223a2272656675736564227d0000005c410000587b22636f6465223a22455f42555359222c2269736571223a31312c22736964223a22636c617564652d7365727665722d636c617564652d72656d6f74652d2d6372746573742d31222c227374223a2272656675736564227d0000005b410000577b22636f6465223a22455f4f4646222c2269736571223a31322c22736964223a22636c617564652d7365727665722d636c617564652d72656d6f74652d2d6372746573742d31222c227374223a2272656675736564227d000000604100005c7b22636f6465223a22455f53485554444f574e222c2269736571223a31332c22736964223a22636c617564652d7365727665722d636c617564652d72656d6f74652d2d6372746573742d31222c227374223a2272656675736564227d"
+    }
+  ],
+  "expect": {
+    "statuses": [
+      {
+        "st": "refused",
+        "code": "E_IN_UNSUPPORTED"
+      },
+      {
+        "st": "refused",
+        "code": "E_IN_UTF8"
+      },
+      {
+        "st": "refused",
+        "code": "E_IN_EXPIRED"
+      },
+      {
+        "st": "refused",
+        "code": "E_NO_SESSION"
+      },
+      {
+        "st": "refused",
+        "code": "E_PANE_CMD"
+      },
+      {
+        "st": "refused",
+        "code": "E_DIALOG"
+      },
+      {
+        "st": "refused",
+        "code": "E_PANE_MODE"
+      },
+      {
+        "st": "refused",
+        "code": "E_DRAFT"
+      },
+      {
+        "st": "refused",
+        "code": "E_NO_PROMPT"
+      },
+      {
+        "st": "refused",
+        "code": "E_TMUX_SOCKET"
+      },
+      {
+        "st": "refused",
+        "code": "E_BUSY"
+      },
+      {
+        "st": "refused",
+        "code": "E_OFF"
+      },
+      {
+        "st": "refused",
+        "code": "E_SHUTDOWN"
+      }
+    ],
+    "blobs": [
+      {
+        "fillHex": "",
+        "fill": 0,
+        "tailHex": "616e6f0d",
+        "code": null,
+        "why": "text and its Enter"
+      },
+      {
+        "fillHex": "",
+        "fill": 0,
+        "tailHex": "610a09620d",
+        "code": null,
+        "why": "newline and tab are the only control characters of a text"
+      },
+      {
+        "fillHex": "",
+        "fill": 0,
+        "tailHex": "1b",
+        "code": null,
+        "why": "Escape alone"
+      },
+      {
+        "fillHex": "",
+        "fill": 0,
+        "tailHex": "",
+        "code": "E_IN_UNSUPPORTED",
+        "why": "empty"
+      },
+      {
+        "fillHex": "",
+        "fill": 0,
+        "tailHex": "616e6f",
+        "code": "E_IN_UNSUPPORTED",
+        "why": "no Enter"
+      },
+      {
+        "fillHex": "",
+        "fill": 0,
+        "tailHex": "0d",
+        "code": "E_IN_UNSUPPORTED",
+        "why": "Enter alone"
+      },
+      {
+        "fillHex": "",
+        "fill": 0,
+        "tailHex": "200a090d",
+        "code": "E_IN_UNSUPPORTED",
+        "why": "blank text"
+      },
+      {
+        "fillHex": "",
+        "fill": 0,
+        "tailHex": "c2a0e28083e280a80d",
+        "code": "E_IN_UNSUPPORTED",
+        "why": "blank text, Unicode spaces"
+      },
+      {
+        "fillHex": "",
+        "fill": 0,
+        "tailHex": "610d620d",
+        "code": "E_IN_UNSUPPORTED",
+        "why": "CR inside the text"
+      },
+      {
+        "fillHex": "",
+        "fill": 0,
+        "tailHex": "610d0d",
+        "code": "E_IN_UNSUPPORTED",
+        "why": "two Enters"
+      },
+      {
+        "fillHex": "",
+        "fill": 0,
+        "tailHex": "1b0d",
+        "code": "E_IN_UNSUPPORTED",
+        "why": "Escape and Enter"
+      },
+      {
+        "fillHex": "",
+        "fill": 0,
+        "tailHex": "1b1b",
+        "code": "E_IN_UNSUPPORTED",
+        "why": "two Escapes"
+      },
+      {
+        "fillHex": "",
+        "fill": 0,
+        "tailHex": "611b5b33316d620d",
+        "code": "E_IN_UNSUPPORTED",
+        "why": "ANSI colour"
+      },
+      {
+        "fillHex": "",
+        "fill": 0,
+        "tailHex": "61000d",
+        "code": "E_IN_UNSUPPORTED",
+        "why": "NUL"
+      },
+      {
+        "fillHex": "",
+        "fill": 0,
+        "tailHex": "617f0d",
+        "code": "E_IN_UNSUPPORTED",
+        "why": "DEL"
+      },
+      {
+        "fillHex": "",
+        "fill": 0,
+        "tailHex": "61c29b0d",
+        "code": "E_IN_UNSUPPORTED",
+        "why": "C1 control"
+      },
+      {
+        "fillHex": "",
+        "fill": 0,
+        "tailHex": "61c50d",
+        "code": "E_IN_UTF8",
+        "why": "broken UTF-8"
+      },
+      {
+        "fillHex": "",
+        "fill": 0,
+        "tailHex": "eda0800d",
+        "code": "E_IN_UTF8",
+        "why": "encoded surrogate"
+      },
+      {
+        "fillHex": "",
+        "fill": 0,
+        "tailHex": "ff00",
+        "code": "E_IN_UTF8",
+        "why": "UTF-8 before the shape"
+      },
+      {
+        "fillHex": "61",
+        "fill": 32767,
+        "tailHex": "0d",
+        "code": null,
+        "why": "32768 bytes, Enter included"
+      },
+      {
+        "fillHex": "61",
+        "fill": 32768,
+        "tailHex": "0d",
+        "code": "E_IN_SIZE",
+        "why": "32769 bytes"
+      },
+      {
+        "fillHex": "61",
+        "fill": 32768,
+        "tailHex": "ff",
+        "code": "E_IN_SIZE",
+        "why": "size before UTF-8"
+      }
+    ],
+    "codes": [
+      {
+        "code": "E_IN_UNSUPPORTED",
+        "stageA": false
+      },
+      {
+        "code": "E_IN_SIZE",
+        "stageA": false
+      },
+      {
+        "code": "E_IN_UTF8",
+        "stageA": false
+      },
+      {
+        "code": "E_IN_EXPIRED",
+        "stageA": false
+      },
+      {
+        "code": "E_NO_SESSION",
+        "stageA": false
+      },
+      {
+        "code": "E_PANE_CMD",
+        "stageA": false
+      },
+      {
+        "code": "E_DIALOG",
+        "stageA": false
+      },
+      {
+        "code": "E_PANE_MODE",
+        "stageA": false
+      },
+      {
+        "code": "E_DRAFT",
+        "stageA": false
+      },
+      {
+        "code": "E_NO_PROMPT",
+        "stageA": false
+      },
+      {
+        "code": "E_TMUX_SOCKET",
+        "stageA": true
+      },
+      {
+        "code": "E_BUSY",
+        "stageA": true
+      },
+      {
+        "code": "E_OFF",
+        "stageA": true
+      },
+      {
+        "code": "E_SHUTDOWN",
+        "stageA": true
+      }
+    ]
+  },
+  "modelInput": {
+    "outcomes": [
+      "applied",
+      "applied",
+      "refused:E_IN_EXPIRED",
+      "refused:E_NO_SESSION",
+      "refused:E_PANE_CMD",
+      "refused:E_DIALOG",
+      "refused:E_PANE_MODE",
+      "refused:E_DRAFT",
+      "refused:E_NO_PROMPT",
+      "refused:E_TMUX_SOCKET",
+      "refused:E_BUSY",
+      "refused:E_OFF",
+      "refused:E_SHUTDOWN"
+    ]
+  }
+}

@@ -1,0 +1,11 @@
+0:0:0:0:8:3:
+           [38;5;248m~/proj[39m
+
+▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔
+  [1mHelp[0m [1m[38;5;16m[48;5;153m General [0m
+   Commands
+   Custom commands
+
+  Claude understands
+  your codebase, makes
+  edits with your      [38;5;248m↓

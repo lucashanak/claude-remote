@@ -3,7 +3,8 @@
 `crd` is one Go daemon per host under `systemd --user`. The app talks to it through **one counted exec channel**
 running `crd --stdio` (the shim), which relays CRP/1 frames to the daemon's unix socket. It replaces the notify
 watcher (`tail -F`) and streamd with durable, resumable streams (B1a) and runs the app's tagged one-off commands
-(`rpc exec`, B1b); the terminal and input come with B3. The normative spec is B0 revision 2 (`.omc/research/relay-design/stage-b/B0-spec.md`, kept outside
+(`rpc exec`, B1b) and, since 0.3.0, delivers whole chat messages and Escape (`in.once`, B6); the terminal and the durable
+input come with B3. The normative spec is B0 revision 2 (`.omc/research/relay-design/stage-b/B0-spec.md`, kept outside
 the repo); the golden vectors in `protocol/crp/golden/` are the source of truth for the wire format since B1a.
 
 **On the dev box crd runs since 2026-12-10 (0.2.2 since 2026-12-16), installed under supervision;** the app's commands go through it,
@@ -22,6 +23,7 @@ gate).
 | `crd/internal/stream` | durable streams: resume ring and ack guard, `ev` sources with seeding and rotation, `sess`, `tx` |
 | `crd/internal/tmuxgate` | the only tmux caller (argv gate, `-N -S <guarded>`) and the socket guard |
 | `crd/internal/rpc` | `rpc exec`: checks and `deny_scan`, the child, the one signalling function, `state/children` and the reap |
+| `crd/internal/input` | `in.once`: the queues, the delivery plan, the reading of Claude's screen (recorded screens in `testdata/screens`) |
 | `crd/internal/client` | client side: shim prelude, handshake, client stream state machine, `crd probe` |
 | `crd/internal/cli` | the modes of the binary (`serve`, `--stdio`, `version`, `selftest`, `probe`) |
 | `crd/internal/testenv` | the Go test harness (imported only by `_test.go` files) |
@@ -29,7 +31,7 @@ gate).
 | `crd/install` | installer script, unit template, CI gate (`verify-unit.sh`), systemd 252 container |
 | `crd/build.sh`, `crd/VERSION` | reproducible release build; the crd semver |
 | `crd/internal/installtest` | installer tests against `systemctl`/`curl` doubles |
-| `protocol/crp/golden` | 55 golden vectors, `index.json`, `gen.py` (reference models) |
+| `protocol/crp/golden` | 60 golden vectors, `index.json`, `gen.py` (reference models) |
 
 ## Modes
 
@@ -117,6 +119,8 @@ runtime a memory limit (test mode has none, see Limits); outside it every `CRD_*
 | shim write to the daemon's socket | 30 s without progress per write, the deadline moves after every write that went through (crd 0.2.1) | the shim ends (rc 1) and so does its sshd session; before, a daemon that stopped reading held it until the client's connection died |
 | `tx` scan | one poll scans at most 8 MiB per direction for the last newline | the delta is cut short; the rest follows in later polls |
 | `tx` reads | pieces of 48 KiB, each cut from the watch's pending range and read when it is sent, within the 2 MiB window | a watch holds the range, never a list of its pieces: a resume into a sparse 128 GiB transcript costs no memory |
+| `in.once` blob | 32 768 B, the Enter included | `refused E_IN_SIZE` |
+| `in.once` queues | 8 waiting per connection, 32 per host; one runs per session, 8 per host | `refused E_BUSY`, the `iseq` is used up |
 | `BYE.msg` | 256 B | cut |
 
 A panic in a connection's goroutine (reader or writer) closes that connection and logs `CRITICAL`; the daemon goes on.
@@ -130,7 +134,7 @@ go vet ./... && go run ./tools/crdlint .
 nice -n 10 env GOMAXPROCS=4 CGO_ENABLED=1 go test -race -count=1 -p 4 -parallel 4 -timeout 10m ./...
 nice -n 10 env GOMAXPROCS=4 CGO_ENABLED=0 go test -count=1 -p 4 -timeout 10m ./...
 CGO_ENABLED=0 go build -trimpath -o /tmp/crd ./cmd/crd && file /tmp/crd
-(cd ../protocol/crp/golden && python3 -I gen.py --check)     # "checked 55 vectors, 0 mismatches"
+(cd ../protocol/crp/golden && python3 -I gen.py --check)     # "checked 60 vectors, 0 mismatches"
 ```
 
 - Every test package that starts a process calls `testenv.Main` from `TestMain` (crdlint fails otherwise). It
@@ -172,9 +176,12 @@ Does (B1b): `rpc exec` (below) and `rpc.exec` in WELCOME; the streams fixes of B
 the connection limits of R-3/R-5/R-6/S-5 (Limits); the installer, the unit template and the reproducible release
 build; `crd version` from `crd/VERSION`.
 
-Does not (later stages): `term`, `IN` and the daemon-held attaches (B3); the Kotlin client, the release job and the
+Does (B6, 0.3.0): `in.once` ("in.once" below).
+
+Does not (later stages): `term`, the durable `in` and the daemon-held attaches (B3); the Kotlin client, the release job and the
 Settings action that installs (B2). crd never offers `term` or `in`; a frame that needs them is `BYE E_PROTO`, and so
-is an `RPC` on a connection that did not negotiate `rpc.exec` (also when the rpc side failed to start, "rpc exec").
+is an `RPC` on a connection that did not negotiate `rpc.exec` (also when the rpc side failed to start, "rpc exec") and an
+`IN` on one that did not negotiate `in.once`.
 
 Known limits: a `SNAP` of `ev` carries the newest 25 lines of each source (what Stage A's `tail -n 25` reads), so a client
 that comes without a position the ring knows — a new `SUB`, a restarted daemon — does not get older lines, and with several
@@ -488,6 +495,73 @@ client treats them as a lost link (`hung`/EOF → reconnect with `resume`):
 
 Every other end of a connection sends a BYE with an existing code (`BYE E_BUSY{retryMs}` at the connection limit is
 dodatek 1 bod 10, see the spec errata); this list adds none.
+
+## in.once
+
+One `IN` is one whole chat message (`<text>` CR) or one Escape (`0x1b`), typed into the session's claude at most once.
+Nothing is written to a disk and nothing is sent again. The one answer is `INACK{sid, iseq, st}` with `via:"keys"` when
+applied and a `code` when refused or unknown. Vectors 46-50 hold the rules.
+
+| `st` | Meaning |
+|---|---|
+| `applied` | Enter went through and the text left the input box, or Escape was pressed (or merged, below) |
+| `refused` | not one byte went into the pane |
+| `unknown` | writing began and the result is not certain (`E_IN_PARTIAL`, `E_IN_STAYED`); no further key was sent |
+| `dup` | `iseq` is not above the last one of this connection; this frame typed nothing |
+
+`iseq` belongs to the connection, not to the session. It rises, gaps are fine, and every `IN` uses its number up, a
+refused one too. `exp` is the daemon's clock; crd cuts it to 10 s ahead for a text and 4 s for an Escape.
+
+**Plan of a text.**
+1. Socket guard; the first pane (`list-panes -a`) of the session with exactly that name, by its `%N`.
+2. A process named `claude` or by a version number is in the foreground process group of the pane's terminal, else
+   `E_PANE_CMD`. The group, not its leader: in a session made by `restore.sh` claude runs under bash.
+3. One look at the pane (`display-message` and `capture-pane -p -e` in one call). `copy-mode` and `view-mode` are ended,
+   any other mode is `E_PANE_MODE`. A dialog is `E_DIALOG`, a draft `E_DRAFT`, anything but an empty input box with the
+   cursor in it `E_NO_PROMPT`. Three looks 40 ms apart come before a refusal: one can fall into a redraw. "What counts as a
+   dialog" is below.
+4. `load-buffer -b crp-in-<16 hex> -` with the text on stdin; then the socket is still the same one and `exp` not passed.
+5. `paste-buffer -p -r -d`; 60 ms; the box holds our text and nothing else (up to 2 s for a claude that draws late), claude
+   is still there; `send-keys Enter`.
+6. The text left the box within 0.7 s, else `E_IN_STAYED`.
+
+From step 5 on every failure is `unknown`. No step starts later than 7.5 s after the plan began.
+
+**What counts as a dialog.** Without the input box: the hint line ("esc to cancel", "enter to select"…), read over the whole
+screen without white space because a narrow pane wraps it; a numbered option; the count of hidden rows (`↑ 23 mor…`); the top
+edge of a panel (`▔▔▔`, `/model` and `/help`). An answer of Claude that ends in a numbered list is therefore `E_DIALOG` too in a
+pane too low to show the box; either way nothing is typed. With the box: options or hidden rows under a rule, or the line of a
+dialog put aside ("You can answer in a moment", "Send or clear your message to answer"). That line counts only whole, or cut
+with `…`, and at most 3 rows of notices above the box. An answer that starts with the same words is no dialog.
+
+**Escape** needs only steps 1 to 3 without the box: a dialog does not stop it. The session's queue then waits 300 ms, or
+the next byte would be read as Alt+key. A second Escape to the same session within 1 s of the last typed one, from any
+connection, is `applied` with no key (two Escapes open Claude's rewind), unless a text went in between.
+
+**What Claude makes of it** (measured on 2.1.356). It composes to NFC, turns a tab into 4 spaces and drops newlines
+at the end. A paste of about 5 rows or 800 characters reaches the model inside `<pasted_content id="…">` tags, like any paste at
+the terminal.
+
+**Known limits.**
+- A text that ends with `\` ends as `unknown E_IN_STAYED` ("may have arrived"): Enter makes a new line and the text stays in the
+  box. The next message gets `E_DRAFT` until somebody clears the box.
+- A text with invisible characters (measured: U+200B and U+202E in one message) ends the same way.
+- The client may announce the same dialog again after an `E_DIALOG` in a session without hooks (not measured).
+- An answer whose last row is exactly the line of a dialog put aside gets `E_DIALOG` although no dialog waits.
+
+**The gate.** The writing calls are methods of `tmuxgate.Gate` that build their whole argv from a `%N`, a `crp-in-` name and
+one of two keys. `Run` refuses `send-keys`, `load-buffer`, `paste-buffer` and `delete-buffer`. The text is never in an
+argv, an error or the log. Buffers a killed crd left behind are deleted at the start.
+
+**Stop.** SIGTERM and `crd.off` refuse what waits and what comes (`E_SHUTDOWN`, `E_OFF`), give the running plans 3 s, wait up
+to 500 ms until the `INACK`s are written, and only then send the `BYE`. A connection that ends takes its waiting inputs with
+it; its running one ends normally.
+
+**Log and stats.** `ev=in conn sid iseq len st code ms`; stats `in_applied`, `in_refused`, `in_unknown`.
+
+**After a Claude update** record its screens again and add them to `testdata/screens`: a changed box or dialog
+is refused (`E_NO_PROMPT`), a changed hint line of a dialog without a box too, but the line above the box while a dialog waits
+("You can answer in a moment") is known only by its exact words. Record narrow panes too (24x10, 15x30, 10x40, 10x5).
 
 ## Installer
 

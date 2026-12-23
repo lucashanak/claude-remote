@@ -11,7 +11,7 @@ import (
 	"github.com/lucashanak/claude-remote/crd/internal/testenv"
 )
 
-func TestMain(m *testing.M) { testenv.Main(m, testenv.Options{}) }
+func TestMain(m *testing.M) { testenv.Main(m, testenv.Options{TmuxLock: true}) }
 
 const S = "/x/tmux-1/default"
 
@@ -29,10 +29,6 @@ func TestCheckAllowsOnlySpecShapes(t *testing.T) {
 		argv("capture-pane", "-p", "-t", "=s:"),
 		argv("attach-session", "-t", "=s", "-f", "!ignore-size"),
 		argv("refresh-client", "-t", "/dev/pts/3", "-f", "ignore-size"),
-		argv("send-keys", "-t", "=s:", "-l", "hello"),
-		argv("load-buffer", "-b", "crp-in-1", "-"),
-		argv("paste-buffer", "-b", "crp-in-1", "-t", "=s:", "-p"),
-		argv("delete-buffer", "-b", "crp-in-1"),
 	}
 	for _, a := range ok {
 		if err := Check(S, a); err != nil {
@@ -58,8 +54,12 @@ func TestCheckAllowsOnlySpecShapes(t *testing.T) {
 		"display no -p":       argv("display-message", "-t", "=s:", "x"),
 		"display #(":          argv("display-message", "-p", "-t", "=s:", "#(id)"),
 		"format #(":           argv("list-sessions", "-F", "#(rm -rf /)"),
-		"send-keys no colon":  argv("send-keys", "-t", "=s", "x"),
-		"load-buffer file":    argv("load-buffer", "-b", "crp-in-1", "/etc/passwd"),
+		"send-keys":           argv("send-keys", "-t", "=s:", "x"), // B6 R7: writing only through the typed calls
+		"send-keys -l":        argv("send-keys", "-t", "=s:", "-l", "hello"),
+		"load-buffer":         argv("load-buffer", "-b", "crp-in-0123456789abcdef", "-"),
+		"paste-buffer":        argv("paste-buffer", "-b", "crp-in-0123456789abcdef", "-t", "=s:", "-p"),
+		"delete-buffer":       argv("delete-buffer", "-b", "crp-in-0123456789abcdef"),
+		"copy-mode":           argv("copy-mode", "-t", "=s:"),
 		"other buffer":        argv("delete-buffer", "-b", "mine"),
 		"refresh other":       argv("refresh-client", "-t", "=s"),
 		"resize-window":       argv("resize-window", "-x", "10"),

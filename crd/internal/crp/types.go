@@ -159,6 +159,33 @@ const (
 	EBusy    = "E_BUSY"
 	EOutput  = "E_OUTPUT"
 	ETimeout = "E_TIMEOUT"
+	// Input of FeatInOnce (vectors 46-50). refused: not one byte went into the pane (with it also E_IN_UNSUPPORTED,
+	// E_NO_SESSION, E_TMUX_SOCKET, E_BUSY, E_OFF, E_SHUTDOWN).
+	EInSize    = "E_IN_SIZE"
+	EInUTF8    = "E_IN_UTF8"
+	EInExpired = "E_IN_EXPIRED"
+	EPaneCmd   = "E_PANE_CMD"
+	EPaneMode  = "E_PANE_MODE"
+	EDialog    = "E_DIALOG"
+	EDraft     = "E_DRAFT"
+	ENoPrompt  = "E_NO_PROMPT"
+	// unknown: writing began and the result is not certain.
+	EInStayed  = "E_IN_STAYED"  // Enter went out, the text was not seen leaving the input box
+	EInPartial = "E_IN_PARTIAL" // a write failed or the check before Enter did not hold; no further key is sent
+)
+
+// Feature in.once (batch B6): one IN is one whole message or one Escape, at most once, never resent.
+const (
+	FeatInOnce = "in.once"
+	MaxInBlob  = 32768 // the Enter included; over it refused E_IN_SIZE
+)
+
+// INACK.st of in.once.
+const (
+	InApplied = "applied"
+	InRefused = "refused"
+	InUnknown = "unknown"
+	InDup     = "dup"
 )
 
 // ProtoError is a receiver-rule violation; Code is E_FRAME, E_PROTO or E_NO_DAEMON.

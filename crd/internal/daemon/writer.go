@@ -192,6 +192,20 @@ func (w *writer) finish() {
 	w.mu.Unlock()
 }
 
+// waitFirstClass waits until no frame of the first class (INACK) is queued, or until the time: the one taken off the
+// queue last is written before a BYE anyway.
+func (w *writer) waitFirstClass(until time.Time) {
+	for {
+		w.mu.Lock()
+		done := len(w.q[0]) == 0 || w.closed || w.bye != nil
+		w.mu.Unlock()
+		if done || !time.Now().Before(until) {
+			return
+		}
+		time.Sleep(2 * time.Millisecond)
+	}
+}
+
 // pending is the number of queued frames (stats, tests).
 func (w *writer) pending() int {
 	w.mu.Lock()

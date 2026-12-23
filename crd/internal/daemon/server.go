@@ -49,7 +49,8 @@ type Server struct {
 	table   *ConnTable
 	streams []Stream
 	byName  map[string]Stream
-	rpc     RPCHandler // nil when package rpc is not linked in
+	rpc     RPCHandler   // nil when package rpc is not linked in
+	input   InputHandler // nil when package input is not linked in
 	feats   []string
 	ep      string
 	inGen   string
@@ -157,7 +158,14 @@ func Serve(p Paths, stderr io.Writer) int {
 			s.rpc = h
 		}
 	}
-	s.feats = offeredAll(s.streams, s.rpc != nil)
+	if inputFactory != nil {
+		if h, err := inputFactory(&InputEnv{Paths: p, Log: lg}); err != nil {
+			lg.Log("CRITICAL", "input-init-failed", TruncUTF8(err.Error(), 200)) // like rpc: the feature is not offered
+		} else {
+			s.input = h
+		}
+	}
+	s.feats = offeredAll(s.streams, s.rpc != nil, s.input != nil)
 	if s.ln, err = listen(p.Sock); err != nil {
 		lg.Log("listen-failed", "err", err)
 		return 1
@@ -170,6 +178,9 @@ func Serve(p Paths, stderr io.Writer) int {
 	for _, st := range s.streams {
 		go st.Start(s.stop)
 	}
+	if s.input != nil {
+		go s.input.Start()
+	}
 	go s.watchOff()
 	go s.acceptLoop()
 	go s.statsLoop()
@@ -181,8 +192,8 @@ func Serve(p Paths, stderr io.Writer) int {
 	return 0
 }
 
-// shutdown is the graceful stop of spec §7.2 (without the IN part, B3): stop accepting, BYE E_SHUTDOWN on every
-// connection, flush, exit. A connection still in its handshake is woken (read deadline now) and answers
+// shutdown is the graceful stop of spec §7.2: stop accepting, end the input plans and the rpc children, BYE E_SHUTDOWN
+// on every connection, flush, exit. A connection still in its handshake is woken (read deadline now) and answers
 // E_SHUTDOWN itself (review A-F13).
 func (s *Server) shutdown() {
 	s.mu.Lock()
@@ -197,9 +208,7 @@ func (s *Server) shutdown() {
 	s.mu.Unlock()
 	_ = sdNotify("STOPPING=1")
 	s.ln.Close()
-	if s.rpc != nil {
-		s.rpc.Stop() // running children end first (TERM, 1 s, KILL), then only BYE E_SHUTDOWN (dodatek 1 A6)
-	}
+	s.stopWork(crp.EShutdown, conns)
 	bye := ShutdownBye()
 	for _, c := range conns {
 		c.terminate(&bye, "shutdown")
@@ -272,14 +281,10 @@ func (s *Server) tmuxPid() (int64, bool) {
 	return 0, false
 }
 
-// offeredAll is offered plus rpc.exec when the rpc handler is linked in, in ProductFeats order.
-func offeredAll(ss []Stream, rpc bool) []string {
-	base := offered(ss)
-	if !rpc {
-		return base
-	}
-	have := map[string]bool{"rpc.exec": true}
-	for _, f := range base {
+// offeredAll is offered plus rpc.exec and in.once when their handlers are linked in, in ProductFeats order.
+func offeredAll(ss []Stream, rpc, input bool) []string {
+	have := map[string]bool{"rpc.exec": rpc, crp.FeatInOnce: input}
+	for _, f := range offered(ss) {
 		have[f] = true
 	}
 	var out []string
@@ -352,6 +357,9 @@ func (s *Server) setOff(off bool) {
 	}
 	s.mu.Unlock()
 	s.Log.Log("crd-off", "on", off, "conns", len(conns))
+	if off && s.input != nil {
+		s.input.Refuse(crp.EOff) // before the wait for the providers: no message starts after crd.off
+	}
 	// The providers first, so a round already reading ends before a client hears E_OFF (review A-F3); but never more
 	// than offWait: a provider that hangs must not keep the BYE, or the way back when crd.off goes away, from
 	// happening (review R-1). Each provider in its own goroutine, so one that hangs does not hold up the others.
@@ -367,17 +375,45 @@ func (s *Server) setOff(off bool) {
 	case <-time.After(offWait):
 		s.Log.Log("crd-off-slow", "on", off, "waited_ms", offWait.Milliseconds())
 	}
-	if s.rpc != nil {
-		if off {
-			s.rpc.Stop() // TERM, 1 s, KILL to every running group, then only BYE E_OFF (dodatek 1 A6)
-		} else {
-			s.rpc.Resume()
-		}
-	}
 	if off {
+		s.stopWork(crp.EOff, conns)
 		bye := Bye(crp.EOff, MsgOff)
 		for _, c := range conns {
 			c.terminate(&bye, "off")
+		}
+		return
+	}
+	if s.rpc != nil {
+		s.rpc.Resume()
+	}
+	if s.input != nil {
+		s.input.Resume()
+	}
+}
+
+// ackFlush bounds the wait for the INACKs of the last inputs to be written (B6 R6).
+const ackFlush = 500 * time.Millisecond
+
+// stopWork ends what runs for the clients before their BYE: the rpc children (TERM, 1 s, KILL; dodatek 1 A6) and, at
+// the same time, the input: what has not started is refused with code, a running plan ends within 3 s. A BYE drops
+// what is still queued, so the INACKs go out first: a message that arrived must not end as "may have arrived" (K8).
+func (s *Server) stopWork(code string, conns []*conn) {
+	var wg sync.WaitGroup
+	if s.rpc != nil {
+		wg.Add(1)
+		go func() { defer wg.Done(); s.rpc.Stop() }()
+	}
+	if s.input != nil {
+		s.input.Stop(code)
+	}
+	wg.Wait()
+	if s.input == nil {
+		return
+	}
+	until := time.Now().Add(ackFlush)
+	for _, c := range conns {
+		if c.feats[crp.FeatInOnce] {
+			c.w.waitFirstClass(until)
 		}
 	}
 }
@@ -402,7 +438,7 @@ func (s *Server) statsLoop() {
 	}
 }
 
-// StatsLine is `crd stats …` with the fields crd has, in spec order (§7.6); in/attach fields are left out.
+// StatsLine is `crd stats …` with the fields crd has, in spec order (§7.6); attach fields are left out.
 func (s *Server) StatsLine() string {
 	s.mu.Lock()
 	n := len(s.conns)
@@ -416,8 +452,11 @@ func (s *Server) StatsLine() string {
 	if s.rpc != nil {
 		s.rpc.Stats(func(k, v string) { vals[k] = v })
 	}
+	if s.input != nil {
+		s.input.Stats(func(k, v string) { vals[k] = v })
+	}
 	for _, k := range []string{"ev_seq", "ring_bytes", "ev_dropped", "tx_watches", "tmux_pid", "rpc", "rpc_p50_ms",
-		"rpc_p90_ms", "denied", "pids", "orphans"} {
+		"rpc_p90_ms", "denied", "pids", "orphans", "in_applied", "in_refused", "in_unknown"} {
 		if v, ok := vals[k]; ok {
 			fmt.Fprintf(&b, " %s=%s", k, v)
 		}
@@ -760,6 +799,9 @@ func (s *Server) closeConn(c *conn) {
 		if s.rpc != nil {
 			s.rpc.Gone(c)
 		}
+		if s.input != nil {
+			s.input.Gone(c)
+		}
 		c.w.terminate(nil)
 		s.Log.Log("conn-close", "conn", c.id, "dev", c.dev, "link", c.link, "att", c.att, "cause", c.cause())
 	})
@@ -896,7 +938,7 @@ func (c *conn) readLoop(rd *crp.Reader) {
 }
 
 // featureOf maps the types whose feature B1a never offers (dodatek R4).
-var featureOf = map[crp.Type]string{crp.TSIZE: "term", crp.IN: "in", crp.INSKIP: "in", crp.RPC: "rpc.exec"}
+var featureOf = map[crp.Type]string{crp.TSIZE: "term", crp.INSKIP: "in", crp.RPC: "rpc.exec"}
 
 func (c *conn) dispatch(f crp.Frame) error {
 	if f.Ignored {
@@ -963,6 +1005,11 @@ func (c *conn) dispatch(f crp.Frame) error {
 			return errors.New("RPC without feature rpc.exec")
 		}
 		return c.s.rpc.Exec(c, f)
+	case crp.IN:
+		if c.s.input == nil || !c.feats[crp.FeatInOnce] {
+			return errors.New("IN without feature " + crp.FeatInOnce)
+		}
+		c.s.input.In(c, f)
 	case crp.HELLO:
 		return errors.New("HELLO after the handshake")
 	default:

@@ -11,7 +11,7 @@ import (
 
 // Version is the crd semver, the same string as crd/VERSION (TestVersionMatchesVersionFile). It is a constant, not an
 // -ldflags value: the binary depends only on the sources under crd/, never on the app version (dodatek 2 bod 4).
-const Version = "0.2.3"
+const Version = "0.3.0"
 
 // Srv is WELCOME.srv (spec §2.3: app version + crd semver; B1a sends the crd part only, the app part is in `version`).
 func Srv() string { return "crd " + Version }

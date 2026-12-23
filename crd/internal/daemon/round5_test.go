@@ -143,12 +143,16 @@ func TestWriteDeadlinePerChunk(t *testing.T) {
 func TestCrdOffSeenByInotify(t *testing.T) {
 	old := offPoll
 	offPoll = time.Hour
-	defer func() { offPoll = old }()
+	defer func() { offPoll = old }() // runs last, when watchOff no longer reads it
 	s := testServer(t, nil)
 	r := testenv.NewRoot(t)
 	s.P = Paths{CR: r.Home, Off: filepath.Join(r.Home, "crd.off")}
-	go s.watchOff()
-	defer s.stopOnce.Do(func() { close(s.stop) })
+	ended := make(chan struct{})
+	go func() { s.watchOff(); close(ended) }()
+	defer func() {
+		s.stopOnce.Do(func() { close(s.stop) })
+		<-ended // it writes to the log, whose LogMax the next test changes
+	}()
 	time.Sleep(100 * time.Millisecond) // the watch is in place
 	for _, on := range []bool{true, false, true} {
 		if on {

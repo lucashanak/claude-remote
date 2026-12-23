@@ -6,4 +6,4 @@ import "os/exec"
 
 func binary() string { p, _ := exec.LookPath("tmux"); return p }
 
-func Run(path string, a ...string) error { return exec.Command(binary(), append([]string{"-S", path}, a...)...).Run() }
+func start(path string, a ...string) error { return exec.Command(binary(), append([]string{"-S", path}, a...)...).Run() }

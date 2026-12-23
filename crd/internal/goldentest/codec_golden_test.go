@@ -101,6 +101,11 @@ var owners = map[string]map[string]string{
 	"43-state-fg":                      {"daemonCloseAfterMs": "celek2", "clientDeadAfterMs": "out: client liveness (Kotlin B2)"},
 	"44-bye-off-shutdown":              {"client": "out: client prose (Kotlin B2)"},
 	"45-hello-maxframe-too-small":      {"negotiation": "celek2"},
+	"46-in-once-applied":               {"negotiation": "celek2", "statuses": "celek6", "writes": "celek6"},
+	"47-in-once-refused":               {"statuses": "celek6", "blobs": "celek6", "codes": "celek6"},
+	"48-in-once-unknown":               {"statuses": "celek6", "codes": "celek6"},
+	"49-in-once-dup":                   {"statuses": "celek6", "typed": "celek6"},
+	"50-in-once-escape":                {"statuses": "celek6", "writes": "celek6"},
 	"90-neg-frame-too-large":           {"error": "celek1", "decoded": "celek1"},
 	"91-neg-reserved-flags":            {"error": "celek1", "decoded": "celek1"},
 	"92-neg-unknown-core-type":         {"error": "celek1", "decoded": "celek1"},
@@ -157,11 +162,11 @@ func loadAll(t *testing.T) []*Vector {
 	return vs
 }
 
-// B5: the vectors are enumerated from the directory; index.json must agree (55, same ids).
+// B5: the vectors are enumerated from the directory; index.json must agree (60, same ids).
 func TestGoldenDirectoryAndIndex(t *testing.T) {
 	vs := loadAll(t)
-	if len(vs) != 55 {
-		t.Fatalf("%d vectors, want 55", len(vs))
+	if len(vs) != 60 {
+		t.Fatalf("%d vectors, want 60", len(vs))
 	}
 	var idx struct {
 		Count   int `json:"count"`
@@ -185,7 +190,7 @@ func TestGoldenDirectoryAndIndex(t *testing.T) {
 	}
 	sort.Strings(a)
 	sort.Strings(c)
-	if idx.Count != 55 || strings.Join(a, ",") != strings.Join(c, ",") {
+	if idx.Count != 60 || strings.Join(a, ",") != strings.Join(c, ",") {
 		t.Fatalf("index.json (%d) does not match the directory", idx.Count)
 	}
 }

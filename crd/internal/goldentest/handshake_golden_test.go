@@ -80,7 +80,7 @@ func welcomeFrom(t *testing.T, n daemon.Negotiation, rec crp.Obj, streams crp.Ob
 
 func init() {
 	celekPresent["celek2"] = true
-	for _, id := range []string{"02-handshake-fresh", "03-version-mismatch", "04-version-downlevel", "25-tx-line-pieces", "45-hello-maxframe-too-small"} {
+	for _, id := range []string{"02-handshake-fresh", "03-version-mismatch", "04-version-downlevel", "25-tx-line-pieces", "45-hello-maxframe-too-small", "46-in-once-applied"} {
 		register("celek2", id, "negotiation", func(t *testing.T, v *Vector) {
 			n := negotiateRef(t, v, firstHello(t, v, "A"))
 			sameJSON(t, "negotiation", negJSON(n), expectJSON(t, v, "negotiation"))
@@ -137,7 +137,7 @@ func init() {
 			sameFrame(t, "WELCOME "+w.Conn, welcomeFrom(t, n, header(t, w), nil), w)
 		}
 	}
-	for _, id := range []string{"04-version-downlevel", "24-ping-pong-superseded", "31-hello-two-links", "32-hello-stale-att"} {
+	for _, id := range []string{"04-version-downlevel", "24-ping-pong-superseded", "31-hello-two-links", "32-hello-stale-att", "46-in-once-applied"} {
 		frameCheckers[id] = append(frameCheckers[id], welcomes)
 	}
 	pongs := func(t *testing.T, v *Vector) {

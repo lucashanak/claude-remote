@@ -3,7 +3,7 @@
   "revision": 2,
   "magicHex": "894352500d0a1a0a",
   "generator": "gen.py",
-  "count": 55,
+  "count": 60,
   "vectors": [
     {
       "id": "01-preamble-junk",
@@ -318,6 +318,41 @@
       "title": "maxFrame below 65536 is refused at the handshake",
       "spec": "2.6, 3.2",
       "frames": 2,
+      "expectError": null
+    },
+    {
+      "id": "46-in-once-applied",
+      "title": "in.once: one IN is one whole message; applied = Enter went through and the text left the input box",
+      "spec": "B6 R1-R4",
+      "frames": 8,
+      "expectError": null
+    },
+    {
+      "id": "47-in-once-refused",
+      "title": "in.once: refused = not one byte went into the pane, and it is final",
+      "spec": "B6 R2, R3, R5, R6, R9",
+      "frames": 26,
+      "expectError": null
+    },
+    {
+      "id": "48-in-once-unknown",
+      "title": "in.once: unknown = writing began and the result is not certain; final, no Enter after a failure",
+      "spec": "B6 R3, R5",
+      "frames": 4,
+      "expectError": null
+    },
+    {
+      "id": "49-in-once-dup",
+      "title": "in.once: iseq rises over the whole connection; an iseq not above the last one is dup and types nothing",
+      "spec": "B6 R1",
+      "frames": 10,
+      "expectError": null
+    },
+    {
+      "id": "50-in-once-escape",
+      "title": "in.once: Escape alone; a second one to the same sid within 1 s is applied without a key",
+      "spec": "B6 R2, R5",
+      "frames": 6,
       "expectError": null
     },
     {

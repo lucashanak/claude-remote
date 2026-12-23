@@ -8,7 +8,7 @@ CHECK="${1:-$HERE/crd-pin-check.sh}"
 TMP="$(mktemp -d)"
 trap 'rm -rf "${TMP:?}"' EXIT
 fail=0
-VER=0.2.3
+VER=0.3.0
 SHA=$(printf 'a%.0s' $(seq 64))
 URL=https://github.com/o/r/releases/download/v1.0.9/crd-linux-amd64
 OTHER=$(printf 'b%.0s' $(seq 64))

@@ -1,0 +1,101 @@
+{
+  "id": "48-in-once-unknown",
+  "title": "in.once: unknown = writing began and the result is not certain; final, no Enter after a failure",
+  "spec": "B6 R3, R5",
+  "description": "E_IN_STAYED: Enter was sent but the text was not seen leaving the input box. E_IN_PARTIAL: a write failed or timed out, or the check before Enter did not find our text alone in the box; no further key is sent. The client shows 'may have arrived' and never sends it again by itself. A connection that ends without an INACK, and an unknown `st`, mean the same.",
+  "framing": "every frame: u32be len | u8 type | u8 flags | u16be hlen | header JSON | blob; each (conn, dir) stream starts with the 8-byte magic",
+  "frames": [
+    {
+      "conn": "A",
+      "dir": "c2s",
+      "hex": "000000544001004c7b22657870223a313739333939303031303030302c2269736571223a312c22736964223a22636c617564652d7365727665722d636c617564652d72656d6f74652d2d6372746573742d31227d616e6f0d",
+      "type": 64,
+      "typeName": "IN",
+      "header": {
+        "sid": "claude-server-claude-remote--crtest-1",
+        "iseq": 1,
+        "exp": 1793990010000
+      },
+      "blobHex": "616e6f0d",
+      "blobText": "ano\r"
+    },
+    {
+      "conn": "A",
+      "dir": "s2c",
+      "hex": "000000604100005c7b22636f6465223a22455f494e5f535441594544222c2269736571223a312c22736964223a22636c617564652d7365727665722d636c617564652d72656d6f74652d2d6372746573742d31222c227374223a22756e6b6e6f776e227d",
+      "type": 65,
+      "typeName": "INACK",
+      "header": {
+        "sid": "claude-server-claude-remote--crtest-1",
+        "iseq": 1,
+        "st": "unknown",
+        "code": "E_IN_STAYED"
+      }
+    },
+    {
+      "conn": "A",
+      "dir": "c2s",
+      "hex": "000000544001004c7b22657870223a313739333939303031303030302c2269736571223a322c22736964223a22636c617564652d7365727665722d636c617564652d72656d6f74652d2d6372746573742d31227d616e6f0d",
+      "type": 64,
+      "typeName": "IN",
+      "header": {
+        "sid": "claude-server-claude-remote--crtest-1",
+        "iseq": 2,
+        "exp": 1793990010000
+      },
+      "blobHex": "616e6f0d",
+      "blobText": "ano\r"
+    },
+    {
+      "conn": "A",
+      "dir": "s2c",
+      "hex": "000000614100005d7b22636f6465223a22455f494e5f5041525449414c222c2269736571223a322c22736964223a22636c617564652d7365727665722d636c617564652d72656d6f74652d2d6372746573742d31222c227374223a22756e6b6e6f776e227d",
+      "type": 65,
+      "typeName": "INACK",
+      "header": {
+        "sid": "claude-server-claude-remote--crtest-1",
+        "iseq": 2,
+        "st": "unknown",
+        "code": "E_IN_PARTIAL"
+      }
+    }
+  ],
+  "streams": [
+    {
+      "conn": "A",
+      "dir": "c2s",
+      "excerpt": true,
+      "maxFrame": 1048576,
+      "hex": "894352500d0a1a0a000000544001004c7b22657870223a313739333939303031303030302c2269736571223a312c22736964223a22636c617564652d7365727665722d636c617564652d72656d6f74652d2d6372746573742d31227d616e6f0d000000544001004c7b22657870223a313739333939303031303030302c2269736571223a322c22736964223a22636c617564652d7365727665722d636c617564652d72656d6f74652d2d6372746573742d31227d616e6f0d"
+    },
+    {
+      "conn": "A",
+      "dir": "s2c",
+      "excerpt": true,
+      "maxFrame": 1048576,
+      "hex": "894352500d0a1a0a000000604100005c7b22636f6465223a22455f494e5f535441594544222c2269736571223a312c22736964223a22636c617564652d7365727665722d636c617564652d72656d6f74652d2d6372746573742d31222c227374223a22756e6b6e6f776e227d000000614100005d7b22636f6465223a22455f494e5f5041525449414c222c2269736571223a322c22736964223a22636c617564652d7365727665722d636c617564652d72656d6f74652d2d6372746573742d31222c227374223a22756e6b6e6f776e227d"
+    }
+  ],
+  "expect": {
+    "statuses": [
+      {
+        "st": "unknown",
+        "code": "E_IN_STAYED"
+      },
+      {
+        "st": "unknown",
+        "code": "E_IN_PARTIAL"
+      }
+    ],
+    "codes": [
+      "E_IN_STAYED",
+      "E_IN_PARTIAL"
+    ]
+  },
+  "modelInput": {
+    "outcomes": [
+      "unknown:E_IN_STAYED",
+      "unknown:E_IN_PARTIAL"
+    ]
+  }
+}
