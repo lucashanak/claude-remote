@@ -515,7 +515,7 @@ class TranscriptStream(
         val out = withContext(Dispatchers.IO) {
             try {
                 // C1: floor, detached open and the transport's health (ChannelOpen)
-                com.clauderemote.connection.ChannelOpen.connect(ch, 10_000)
+                com.clauderemote.connection.ChannelOpen.connect(ch, 10_000, com.clauderemote.connection.ChannelUse("transcript"))
             } catch (e: com.jcraft.jsch.JSchException) {
                 tabChannels.channelOpenFailed(SKIP_SOURCE, sess, ch.exitStatus, e)
                 com.clauderemote.connection.ChannelOpen.disconnect(ch)

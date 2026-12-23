@@ -782,7 +782,7 @@ internal class TranscriptService(
                 val reader = ch.inputStream.bufferedReader()
                 d.channel = ch
                 // S4: through ChannelOpen (a late-confirmed open is closed, its slot comes back once settled), on IO
-                kotlinx.coroutines.withContext(Dispatchers.IO) { ChannelOpen.connect(ch, 5000) }
+                kotlinx.coroutines.withContext(Dispatchers.IO) { ChannelOpen.connect(ch, 5000, com.clauderemote.connection.ChannelUse("streamd")) }
                 // RKCSb-3: a hand-over may have detached this run meanwhile (`run` moved on): the flags are no longer its own
                 synchronized(d) { if (d.run == run) d.stdin = stdin }
                 d.lastEventAt = System.currentTimeMillis()

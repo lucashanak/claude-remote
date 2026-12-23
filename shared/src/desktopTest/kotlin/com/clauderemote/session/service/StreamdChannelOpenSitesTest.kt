@@ -44,7 +44,7 @@ class StreamdChannelOpenSitesTest {
 
     @Test fun theStreamdRegionOfTheSourceHasNoBareConnectOrDisconnectOfItsChannel() {
         val src = File("src/commonMain/kotlin/com/clauderemote/session/service/TranscriptService.kt").readText()
-        assertTrue(src.contains("ChannelOpen.connect(ch, 5000)"))
+        assertTrue(src.contains("ChannelOpen.connect(ch, 5000, "))
         assertFalse(Regex("""\bch\.connect\(""").containsMatchIn(src), "a bare ch.connect( is an unaccounted open")
         assertFalse(Regex("""\bchRef\.disconnect\(\)""").containsMatchIn(src), "a bare disconnect of the reader's channel")
         assertFalse(Regex("""\bch\.disconnect\(\)""").containsMatchIn(src))

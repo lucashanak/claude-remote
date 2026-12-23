@@ -38,7 +38,7 @@ class WatcherChannelOpenSitesTest {
 
     @Test fun theWatcherOpensItsChannelOnlyThroughChannelOpen() {
         for (f in watcherFunctions) assertFalse(bareConnect.containsMatchIn(body(f)), "a bare connect( in $f")
-        assertEquals(1, Regex("""ChannelOpen\.connect\(ch, 5000\)""").findAll(body("runServerNotifyWatcher")).count())
+        assertEquals(1, Regex("""ChannelOpen\.connect\(ch, 5000, """).findAll(body("runServerNotifyWatcher")).count())
     }
 
     @Test fun theWatcherClosesItsChannelOnlyThroughChannelOpen() {

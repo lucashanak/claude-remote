@@ -25,6 +25,8 @@ internal suspend fun execReadWithWatchdog(
     cmd: String,
     connectMs: Int = 5000,
     totalMs: Long = 15_000,
+    /** For the channel log; made in the caller's frame. */
+    use: com.clauderemote.connection.ChannelUse = com.clauderemote.connection.ChannelUse("read"),
 ): String = kotlinx.coroutines.coroutineScope {
     val ch = sshSession.openChannel("exec") as com.jcraft.jsch.ChannelExec
     ch.setCommand(cmd)
@@ -38,7 +40,7 @@ internal suspend fun execReadWithWatchdog(
     }
     try {
         kotlinx.coroutines.withContext(Dispatchers.IO) {
-            com.clauderemote.connection.ChannelOpen.connect(ch, connectMs.toLong())
+            com.clauderemote.connection.ChannelOpen.connect(ch, connectMs.toLong(), use)
             input.bufferedReader().readText()
         }
     } finally {
@@ -64,7 +66,10 @@ internal suspend fun execReadWithWatchdog(
  * [CRP] is the one `crd --stdio` channel of a server with crd on (B2a E2): a lease held for a whole CRP connection
  * attempt ([GatedExecChannels.leaseCrp]), only ever on the exec transport — never a tab fallback, never [RemoteExec.run].
  */
-internal enum class ExecKind { SHORT, LONG, SFTP, POLL, CRP }
+internal enum class ExecKind { SHORT, LONG, SFTP, POLL, CRP;
+    /** The reason the channel log gives for an untagged exec of this kind. */
+    val logWord: String get() = "exec-" + name.lowercase()
+}
 
 /**
  * B2a E1d: the transports on which some channel is pumping stdin right now (an upload, the restore installer, a Stage-A
@@ -190,6 +195,22 @@ internal interface RemoteExec {
     ): ExecResult
 }
 
+/**
+ * [RemoteExec.run] for a caller that says what the channel log is to name ([use]). Not a member of the interface: only
+ * [PooledRemoteExec] opens channels, and a wrapper made by delegation would pass such a member by its own `run`.
+ */
+internal suspend fun RemoteExec.runAs(
+    use: com.clauderemote.connection.ChannelUse,
+    serverId: String,
+    cmd: String,
+    stdin: ByteArray?,
+    totalMs: Long,
+    kind: ExecKind,
+    paceStdin: Pace,
+): ExecResult =
+    if (this is PooledRemoteExec) runNamed(use, serverId, cmd, stdin, totalMs, kind, paceStdin)
+    else run(serverId, cmd, stdin, totalMs, kind, paceStdin)
+
 internal interface ExecChannels {
     /**
      * Scoped channel use. The block receives a freshly OPENED, not yet connected
@@ -273,7 +294,11 @@ internal class PooledRemoteExec(
     /** Pause before the single retry of a spillable refusal. */
     private val refusedRetryDelayMs: Long = 200,
 ) : RemoteExec {
-    override suspend fun run(
+    override suspend fun run(serverId: String, cmd: String, stdin: ByteArray?, totalMs: Long, kind: ExecKind, paceStdin: Pace): ExecResult =
+        runNamed(com.clauderemote.connection.ChannelUse(kind.logWord), serverId, cmd, stdin, totalMs, kind, paceStdin)
+
+    suspend fun runNamed(
+        use: com.clauderemote.connection.ChannelUse,
         serverId: String,
         cmd: String,
         stdin: ByteArray?,
@@ -289,7 +314,7 @@ internal class PooledRemoteExec(
             val remainingMs = (deadline - System.nanoTime()) / 1_000_000
             if (remainingMs <= 0) throw ExecUnavailable(ExecUnavailableReason.TIMEOUT, "exec timed out after $totalMs ms")
             try {
-                return runOnce(serverId, cmd, stdin, deadline, totalMs, kind, paceStdin)
+                return runOnce(use, serverId, cmd, stdin, deadline, totalMs, kind, paceStdin)
             } catch (e: ExecUnavailable) {
                 // Spill: `channel is not opened.` + exit status 1/2 = MaxSessions. A sibling channel may
                 // have closed a moment later, so retry exactly once inside the same wall-clock bound.
@@ -305,6 +330,7 @@ internal class PooledRemoteExec(
     }
 
     private suspend fun runOnce(
+        use: com.clauderemote.connection.ChannelUse,
         serverId: String,
         cmd: String,
         stdin: ByteArray?,
@@ -340,7 +366,7 @@ internal class PooledRemoteExec(
                 val input = ch.inputStream
                 // never wait for the connect longer than what is left of the bound; below the route's floor no open at
                 // all, and an open the bound gave up on goes on detached and is closed when it lands (ChannelOpen)
-                com.clauderemote.connection.ChannelOpen.connect(ch, minOf(CONNECT_MS, leftMs))
+                com.clauderemote.connection.ChannelOpen.connect(ch, minOf(CONNECT_MS, leftMs), use)
                 if (stdin != null && out != null) {
                     // E1d: while stdin is pumped, the transport's queue carries our bytes (the CRP liveness knows it)
                     val transport = TransportBusy.sessionOf(ch)

@@ -112,7 +112,7 @@ object TmuxManager {
             // K5-1: the OPEN is never interrupted. jsch gives up a channel interrupted before the server confirmed it
             // without sending CLOSE (it has no recipient yet), so a late confirmation left sshd a session nobody ever
             // closed: one MaxSessions slot gone for the life of the transport. Opened, the channel is closed below.
-            withContext(kotlinx.coroutines.NonCancellable) { channel.connect(5000) }
+            withContext(kotlinx.coroutines.NonCancellable) { ChannelMeter.connect(channel, 5000, "fresh-name") }
             parseFreshNameListing(kotlinx.coroutines.runInterruptible { input.bufferedReader().readText() })
         } finally {
             try { channel.disconnect() } catch (_: Exception) {}
@@ -223,7 +223,7 @@ object TmuxManager {
         channel.inputStream = null
         val input = channel.inputStream
         try {
-            channel.connect(5000)
+            ChannelMeter.connect(channel, 5000, "tmux")
             return input.bufferedReader().readText()
         } finally {
             // also when the read is interrupted (listForFreshName's timeout) or throws: never leak the channel

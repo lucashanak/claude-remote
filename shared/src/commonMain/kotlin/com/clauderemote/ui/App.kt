@@ -1469,7 +1469,7 @@ fun App(
                                                 // getter must precede connect().
                                                 ch.setInputStream(null)
                                                 val input = ch.getInputStream()
-                                                ch.connect(8000)
+                                                com.clauderemote.connection.ChannelMeter.connect(ch, 8000, "ui-exec")
                                                 // Bounded read: MAX_DIRS is
                                                 // enforced only by `head` INSIDE
                                                 // the remote command, i.e. only by

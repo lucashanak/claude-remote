@@ -148,7 +148,7 @@ class SshKeyManager(private val prefs: KeyValueStore) {
                 val ch = sess.openChannel("exec") as com.jcraft.jsch.ChannelExec
                 ch.setCommand(command)
                 ch.inputStream = null
-                ch.connect(5000)
+                ChannelMeter.connect(ch, 5000, "key-install")
                 ch.inputStream.bufferedReader().readText()
                 ch.disconnect()
                 sess.disconnect()

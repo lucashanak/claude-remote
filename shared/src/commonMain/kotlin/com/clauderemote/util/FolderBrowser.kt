@@ -26,7 +26,7 @@ object FolderBrowser {
         channel.setCommand("echo \$HOME")
         channel.inputStream = null
         val input = channel.inputStream
-        channel.connect(5000)
+        com.clauderemote.connection.ChannelMeter.connect(channel, 5000, "folder-home")
         val home = input.bufferedReader().readText().trim()
         channel.disconnect()
         home.ifBlank { "~" }

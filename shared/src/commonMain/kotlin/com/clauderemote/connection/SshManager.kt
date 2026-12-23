@@ -66,6 +66,8 @@ class SshManager(
         onConnectionLost: () -> Unit,
         initialCols: Int = 80,
         initialRows: Int = 24,
+        /** Made in the caller's frame, so the channel log names who connects (a launch, a reconnect, an ET carrier). */
+        use: ChannelUse = ChannelUse("shell"),
     ): Session = withContext(Dispatchers.IO) {
         disconnected = false
         this@SshManager.onConnectionLost = onConnectionLost
@@ -137,7 +139,7 @@ class SshManager(
                 c.setPtySize(initialCols, initialRows, initialCols * 8, initialRows * 16)
                 inputStream = c.inputStream
                 outputStream = c.outputStream
-                c.connect(connectTimeout)
+                ChannelMeter.connect(c, connectTimeout, use)
                 ch = c
                 break
             } catch (e: Exception) {
@@ -354,7 +356,7 @@ class SshManager(
         ch.inputStream = null
         val os = ch.outputStream
         FileLogger.log(TAG, "uploadFile: connecting exec channel...")
-        ch.connect(5000)
+        ChannelMeter.connect(ch, 5000, "upload")
         FileLogger.log(TAG, "uploadFile: exec channel connected, writing ${bytes.size} bytes")
         try {
             // Throttle writes — sending large bursts through Cloudflare

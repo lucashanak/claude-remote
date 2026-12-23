@@ -135,7 +135,7 @@ class LogShipper(
                 // chatty install can't grow it unbounded.
                 ch.setCommand(remoteAppendCommand(appId))
                 val os = ch.outputStream
-                ch.connect(5_000)
+                com.clauderemote.connection.ChannelMeter.connect(ch, 5_000, com.clauderemote.connection.ChannelMeter.LOGSHIP)
                 try {
                     // SimpleDateFormat (not java.time) — same minSdk-safe
                     // choice as FileLogger itself.

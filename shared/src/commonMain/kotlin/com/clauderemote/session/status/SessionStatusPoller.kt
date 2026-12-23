@@ -206,7 +206,7 @@ class SessionStatusPoller(
             withContext(Dispatchers.IO) {
                 try {
                     // C1: floor, detached open and the transport's health (ChannelOpen)
-                    com.clauderemote.connection.ChannelOpen.connect(ch, 8_000)
+                    com.clauderemote.connection.ChannelOpen.connect(ch, 8_000, com.clauderemote.connection.ChannelUse("status"))
                 } catch (e: com.jcraft.jsch.JSchException) {
                     tabChannels.channelOpenFailed(SKIP_SOURCE, sess, ch.exitStatus, e)
                     throw e

@@ -74,7 +74,7 @@ class EtServerInstallScriptTest {
         val body = src.substring(start, end).lines().filterNot { it.trim().startsWith("//") }.joinToString("\n")
         assertTrue(Regex("""(?<!ChannelOpen)\.connect\(""").find(body) == null, "no bare .connect( in execCapture:\n$body")
         assertTrue(Regex("""(?<!ChannelOpen)\.disconnect\(""").find(body) == null, "no bare .disconnect( in execCapture:\n$body")
-        assertTrue("com.clauderemote.connection.ChannelOpen.connect(ch, 10_000)" in body, "the open goes through ChannelOpen:\n$body")
+        assertTrue("com.clauderemote.connection.ChannelOpen.connect(ch, 10_000, " in body, "the open goes through ChannelOpen:\n$body")
         assertTrue("com.clauderemote.connection.ChannelOpen.disconnect(ch)" in body, "and so does the close:\n$body")
     }
 

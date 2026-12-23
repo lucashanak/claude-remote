@@ -8,6 +8,7 @@ import com.clauderemote.connection.ServerTransportPool
 import com.clauderemote.connection.SshManager
 import com.clauderemote.model.SshServer
 import com.clauderemote.session.TabManager
+import com.clauderemote.session.service.term.TerminalLink
 import com.clauderemote.storage.ServerStorage
 import com.clauderemote.util.FileLogger
 import com.jcraft.jsch.Session
@@ -114,6 +115,37 @@ internal class ConnectionRegistry(
     fun et(sessionId: String): EtManager? = etConnections[sessionId]
     fun putEt(sessionId: String, mgr: EtManager) { etConnections[sessionId] = mgr }
     fun removeEt(sessionId: String): EtManager? = etConnections.remove(sessionId)
+
+    /**
+     * What carries the terminal of [sessionId] now, or null: a live ET client, then a live mosh client, then the tab's own
+     * live SSH shell. The one place that knows this order (B7). An ET carrier is never a terminal (kolo 4, adv N2): it is a
+     * hidden login shell whose output is dropped. It says nothing about the tab's status: who may type is the caller's rule.
+     */
+    fun terminal(sessionId: String): TerminalLink? {
+        et(sessionId)?.let { if (it.isConnected) return EtLink(it) }
+        mosh(sessionId)?.let { if (it.isConnected) return MoshLink(sessionId, it) }
+        if (isEtCarrier(sessionId)) return null
+        return ssh(sessionId)?.let { if (it.isConnected) SshLink(it) else null }
+    }
+
+    private class EtLink(private val et: EtManager) : TerminalLink {
+        override fun text(data: String) = et.sendInput(data)
+        override fun bytes(data: ByteArray) = et.sendBytes(data)
+        override fun resize(cols: Int, rows: Int) = et.resize(cols, rows)
+    }
+
+    /** mosh cannot be resized from outside; a shell left beside it still learns the size, as it always did. */
+    private inner class MoshLink(private val sessionId: String, private val mosh: MoshManager) : TerminalLink {
+        override fun text(data: String) = mosh.sendInput(data)
+        override fun bytes(data: ByteArray) = mosh.sendBytes(data)
+        override fun resize(cols: Int, rows: Int) { ssh(sessionId)?.resize(cols, rows) }
+    }
+
+    private class SshLink(private val ssh: SshManager) : TerminalLink {
+        override fun text(data: String) = ssh.sendInput(data)
+        override fun bytes(data: ByteArray) = ssh.sendBytes(data)
+        override fun resize(cols: Int, rows: Int) = ssh.resize(cols, rows)
+    }
 
     /** Takes every mosh and ET client out of the registry and returns how to stop each (`disconnect`), for `shutdown()`. */
     fun takeMoshAndEt(): List<suspend () -> Unit> {
@@ -490,11 +522,11 @@ internal class ConnectionRegistry(
      * callers that must not fail just because the exec transport is down (the bootstrap). Null = no tab
      * transport has room. With routing off it is the legacy tab session, as before.
      */
-    internal suspend fun execOnTab(serverId: String, cmd: String, totalMs: Long): String? =
+    internal suspend fun execOnTab(serverId: String, cmd: String, totalMs: Long, use: com.clauderemote.connection.ChannelUse = com.clauderemote.connection.ChannelUse("exec-tab")): String? =
         if (needsRoom(serverId)) Budget(totalMs).let { b ->
-            onFallbackTab(serverId, ExecKind.SHORT, maxWaitMs = b::waitMs) { execReadWithWatchdog(it, cmd, totalMs = b.leftMs()) }?.value
+            onFallbackTab(serverId, ExecKind.SHORT, maxWaitMs = b::waitMs) { execReadWithWatchdog(it, cmd, totalMs = b.leftMs(), use = use) }?.value
         }
-        else tabServerSession(serverId)?.let { execReadWithWatchdog(it, cmd, totalMs = totalMs) }
+        else tabServerSession(serverId)?.let { execReadWithWatchdog(it, cmd, totalMs = totalMs, use = use) }
 
     /** Reconcile execs issued so far, over every server (the load figure of `data/60s exec=`). */
     internal fun reconcileExecCount(): Int = (reconciler as? ExecServerReconciler)?.execCount?.get() ?: 0
@@ -562,6 +594,8 @@ internal class ConnectionRegistry(
          * time CRP took (dodatek B2a-5 S1: nothing when CRP did not run).
          */
         tag: String? = null,
+        /** For the channel log; made in the caller's frame. */
+        use: com.clauderemote.connection.ChannelUse = com.clauderemote.connection.ChannelUse(tag ?: kind.logWord),
     ): ExecResult? {
         val routed = remoteExec
         if (routed != null && execActive(serverId)) {
@@ -572,7 +606,7 @@ internal class ConnectionRegistry(
             val left = afterCrp(totalMs, tag, crpStarted)
             val started = System.nanoTime()
             try {
-                return routed.run(serverId, cmd, stdin, left, kind, paceStdin)
+                return routed.runAs(use, serverId, cmd, stdin, left, kind, paceStdin)
                     .also { if (tag != null) stat(serverId, ExecStatsRoute.EXEC, tag, started) }
             } catch (e: ExecUnavailable) {
                 if (e.reason != ExecUnavailableReason.NOT_UP) throw e
@@ -584,18 +618,18 @@ internal class ConnectionRegistry(
             val b = Budget(left)
             val tabStarted = System.nanoTime()
             return onFallbackTab(serverId, kind, transfer, maxWaitMs = if (periodic) NO_WAIT else b::waitMs) { tab ->
-                PooledRemoteExec(UngatedExecChannels { tab }).run(serverId, cmd, stdin, b.leftMs(), kind, paceStdin)
+                PooledRemoteExec(UngatedExecChannels { tab }).runAs(use, serverId, cmd, stdin, b.leftMs(), kind, paceStdin)
             }?.value?.also { if (tag != null) stat(serverId, ExecStatsRoute.TAB, tag, tabStarted) }
         }
         if (needsRoom(serverId)) {
             // routing switched off while shells are still packed 8 to a transport: the same counted fallback
             val b = Budget(totalMs)
             return onFallbackTab(serverId, kind, transfer, maxWaitMs = if (periodic) NO_WAIT else b::waitMs) { tab ->
-                PooledRemoteExec(UngatedExecChannels { tab }).run(serverId, cmd, stdin, b.leftMs(), kind, paceStdin)
+                PooledRemoteExec(UngatedExecChannels { tab }).runAs(use, serverId, cmd, stdin, b.leftMs(), kind, paceStdin)
             }?.value
         }
         val tab = tabServerSession(serverId) ?: return null
-        return PooledRemoteExec(UngatedExecChannels { tab }).run(serverId, cmd, stdin, totalMs, kind, paceStdin)
+        return PooledRemoteExec(UngatedExecChannels { tab }).runAs(use, serverId, cmd, stdin, totalMs, kind, paceStdin)
     }
 
     /**
@@ -624,12 +658,14 @@ internal class ConnectionRegistry(
          * unconfirmed negative.
          */
         crpNegative: com.clauderemote.session.service.crp.layer.ProbeAnswers? = null,
+        /** For the channel log; made in the caller's frame. */
+        use: com.clauderemote.connection.ChannelUse = com.clauderemote.connection.ChannelUse(tag ?: kind.logWord),
     ): String? {
         // started where the fallback starts (N2-3): a settling slot is waited for within the budget, the read gets the rest
         var b = Budget(totalMs)
         val onTab: suspend (com.jcraft.jsch.Session) -> String = { tab ->
-            if (stdin == null) execReadWithWatchdog(tab, cmd, totalMs = b.leftMs())
-            else PooledRemoteExec(UngatedExecChannels { tab }).run(serverId, cmd, stdin, b.leftMs(), kind, Pace()).stdout
+            if (stdin == null) execReadWithWatchdog(tab, cmd, totalMs = b.leftMs(), use = use)
+            else PooledRemoteExec(UngatedExecChannels { tab }).runAs(use, serverId, cmd, stdin, b.leftMs(), kind, Pace()).stdout
         }
         val routed = remoteExec
         if (routed != null && execActive(serverId)) {
@@ -647,7 +683,7 @@ internal class ConnectionRegistry(
             val left = afterCrp(totalMs, tag, crpStarted)
             val started = System.nanoTime()
             try {
-                val out = routed.run(serverId, cmd, stdin, left, kind).stdout
+                val out = routed.runAs(use, serverId, cmd, stdin, left, kind, Pace()).stdout
                 if (tag != null) stat(serverId, ExecStatsRoute.EXEC, tag, started)
                 return parityChecked(serverId, tag, negative, crpNegative, out)
             } catch (e: ExecUnavailable) {

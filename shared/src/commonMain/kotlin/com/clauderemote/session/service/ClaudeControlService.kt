@@ -156,13 +156,7 @@ internal class ClaudeControlService(
     /** The transport a send would ride, whatever the tab's state (see [route] for what may type into it). */
     private fun transportRoute(sessionId: String): InputRoute? {
         routeOverride?.let { return it(sessionId) }
-        registry.et(sessionId)?.let { if (it.isConnected) return InputRoute(it::sendInput, it::sendBytes) }
-        registry.mosh(sessionId)?.let { if (it.isConnected) return InputRoute(it::sendInput, it::sendBytes) }
-        // Kolo 4 (adv N2): the SSH shell of an ET tab is only its carrier (a hidden bash whose output is dropped):
-        // input never goes there
-        if (registry.isEtCarrier(sessionId)) return null
-        registry.ssh(sessionId)?.let { if (it.isConnected) return InputRoute(it::sendInput, it::sendBytes) }
-        return null
+        return registry.terminal(sessionId)?.let { InputRoute(it::text, it::bytes) }
     }
 
     private fun activeInput(sessionId: String): ((String) -> Unit)? = route(sessionId)?.text

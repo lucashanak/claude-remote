@@ -30,7 +30,7 @@ object CommandFetcher {
                 channel.setCommand(SCAN_SCRIPT)
                 channel.inputStream = null
                 val input = channel.inputStream
-                channel.connect(5000)
+                com.clauderemote.connection.ChannelMeter.connect(channel, 5000, "commands")
                 val output = input.bufferedReader().readText()
                 channel.disconnect()
 

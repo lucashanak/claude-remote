@@ -63,7 +63,7 @@ object ClaudeHistoryScanner {
         channel.setCommand(command)
         channel.inputStream = null
         val input = channel.inputStream
-        channel.connect(8000)
+        com.clauderemote.connection.ChannelMeter.connect(channel, 8000, "history")
         val output = input.bufferedReader().readText()
         channel.disconnect()
         return output

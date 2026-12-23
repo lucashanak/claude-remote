@@ -211,7 +211,7 @@ internal class TmuxProbes(
                     val input = ch.inputStream
                     // keep snappy on cell links; fallback toggle covers failure. C1: ChannelOpen (floor, detached open)
                     try {
-                        com.clauderemote.connection.ChannelOpen.connect(ch, 1500)
+                        com.clauderemote.connection.ChannelOpen.connect(ch, 1500, com.clauderemote.connection.ChannelUse("refresh-client"))
                         input.bufferedReader().readText().contains("OK")
                     } finally {
                         com.clauderemote.connection.ChannelOpen.disconnect(ch)
@@ -259,7 +259,7 @@ internal class TmuxProbes(
             val input = ch.inputStream
             // fail-open probe — keep snappy on cell links. C1: ChannelOpen (floor, detached open)
             val out = try {
-                com.clauderemote.connection.ChannelOpen.connect(ch, 1500)
+                com.clauderemote.connection.ChannelOpen.connect(ch, 1500, com.clauderemote.connection.ChannelUse("tmux-probe"))
                 input.bufferedReader().readText().trim()
             } finally {
                 com.clauderemote.connection.ChannelOpen.disconnect(ch)
@@ -396,7 +396,7 @@ internal class TmuxProbes(
             val input = ch.inputStream
             // C1: ChannelOpen (floor, detached open)
             val out = try {
-                com.clauderemote.connection.ChannelOpen.connect(ch, 1500)
+                com.clauderemote.connection.ChannelOpen.connect(ch, 1500, com.clauderemote.connection.ChannelUse("tmux-probe"))
                 input.bufferedReader().readText().trim()
             } finally {
                 com.clauderemote.connection.ChannelOpen.disconnect(ch)

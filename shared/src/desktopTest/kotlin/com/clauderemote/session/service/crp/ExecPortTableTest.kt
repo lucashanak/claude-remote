@@ -9,7 +9,7 @@ import kotlin.test.fail
 
 /**
  * B2a C5 (spec §9.3, KK-04, KK-17, KH-20): the port table of every exec call site, GENERATED from the sources — a site is
- * any call of `execRun(`/`execRead(` (whatever its receiver, or none) and any `.run(` (`RemoteExec.run`: `exec.run(`,
+ * any call of `execRun(`/`execRead(` (whatever its receiver, or none) and any `.run(` (`RemoteExec.run`, or `.runAs(`, the same call named for the channel log: `exec.run(`,
  * `routed.run(`, a `PooledRemoteExec(...)` `.run(` also across a line break), outside comments and the definitions. A
  * `.run(` that is no exec is named in [NOT_EXEC_RUN] by its receiver (dodatek B2a-2 P9, RT-6: the scan goes by the call,
  * never by the receiver's name — a new `e.run(` is a new row). Each site is either
@@ -26,7 +26,7 @@ class ExecPortTableTest {
         "../androidApp/src/main/kotlin", "../desktopApp/src/main/kotlin",
     ).map { File(it) }.filter { it.isDirectory }
 
-    private val site = Regex("""\bexec(?:Run|Read)\(|\.run\(""")
+    private val site = Regex("""\bexec(?:Run|Read)\(|\.run(?:As)?\(""")
     /** A definition (`fun execRun(`, `fun CoroutineScope.run(`): the line before the name ends in `fun ` [+ receiver.]. */
     private val definition = Regex("""\bfun\s+(?:[\w.<>]+)?$""")
     private val receiver = Regex("""([A-Za-z_]\w*)\s*\??$""")

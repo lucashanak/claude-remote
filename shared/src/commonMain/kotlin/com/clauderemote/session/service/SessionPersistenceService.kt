@@ -1916,7 +1916,7 @@ fi
                 ch.inputStream = null
                 val input = ch.inputStream
                 val out = try {
-                    ch.connect(3000)
+                    com.clauderemote.connection.ChannelMeter.connect(ch, 3000, "snapshot")
                     input.bufferedReader().readText()
                 } finally {
                     try { ch.disconnect() } catch (_: Exception) {}
@@ -1958,7 +1958,7 @@ fi
                 ch.inputStream = null
                 val input = ch.inputStream
                 val out = try {
-                    ch.connect(3000)
+                    com.clauderemote.connection.ChannelMeter.connect(ch, 3000, "close-state")
                     input.bufferedReader().readText()
                 } finally {
                     try { ch.disconnect() } catch (_: Exception) {}
@@ -2008,7 +2008,7 @@ fi
                 ch.setCommand(command)
                 ch.inputStream = null
                 val input = ch.inputStream
-                ch.connect(5000)
+                com.clauderemote.connection.ChannelMeter.connect(ch, 5000, "state-file")
                 val out = java.io.ByteArrayOutputStream()
                 val buf = ByteArray(4096)
                 val deadline = System.currentTimeMillis() + waitMs
@@ -2177,7 +2177,7 @@ fi
                 ch.setCommand(ManifestCommands.pushMerge(serverId, payload.length, livePrefixes(serverId)))
                 ch.inputStream = null
                 val os = ch.outputStream
-                ch.connect(5000)
+                com.clauderemote.connection.ChannelMeter.connect(ch, 5000, "manifest-push")
                 os.write(payload.toByteArray(Charsets.UTF_8))
                 os.flush()
                 os.close()

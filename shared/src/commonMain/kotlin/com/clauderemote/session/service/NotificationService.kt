@@ -360,7 +360,8 @@ internal class NotificationService(
 
     /** Whether output of the session can reach this device at all: silence on a dead transport says nothing. */
     internal var outputLive: (String) -> Boolean = { sid ->
-        registry.et(sid)?.isConnected == true || registry.mosh(sid)?.isConnected == true || registry.ssh(sid)?.isConnected == true
+        // an ET carrier is no terminal but counts here, as it always did
+        registry.terminal(sid) != null || registry.ssh(sid)?.isConnected == true
     }
 
     internal companion object {
@@ -917,7 +918,7 @@ internal class NotificationService(
                     ch.setCommand(ENSURE_HOOK_COMMAND)
                     ch.inputStream = null
                     val input = ch.inputStream
-                    ch.connect(10_000)
+                    com.clauderemote.connection.ChannelMeter.connect(ch, 10_000, "stop-hook")
                     val out = input.bufferedReader().readText().trim()
                     ch.disconnect()
                     out
@@ -1107,7 +1108,7 @@ internal class NotificationService(
                         val reader = ch.inputStream.bufferedReader()
                         val connectStartedAt = wallClock()
                         // Through ChannelOpen (R15): a confirmation that comes after the budget is closed, not orphaned in sshd.
-                        com.clauderemote.connection.ChannelOpen.connect(ch, 5000)
+                        com.clauderemote.connection.ChannelOpen.connect(ch, 5000, com.clauderemote.connection.ChannelUse("watcher"))
 
                         // `channel` is published under the monitor BEFORE anything can observe this watcher as
                         // live, so a last-session disconnect always finds it: publishing it later left a window

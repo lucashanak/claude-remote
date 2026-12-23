@@ -358,7 +358,7 @@ internal class JschCrpTransport(
                 ch.inputStream = null
                 val input = ch.inputStream
                 try {
-                    com.clauderemote.connection.ChannelOpen.connect(ch, connectMs)
+                    com.clauderemote.connection.ChannelOpen.connect(ch, connectMs, com.clauderemote.connection.ChannelUse("crp"))
                 } catch (e: Throwable) {
                     com.clauderemote.connection.ChannelOpen.disconnect(ch)
                     throw e

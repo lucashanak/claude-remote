@@ -63,7 +63,7 @@ internal class RemoteOpsService(
                             ch.inputStream = null
                             val input = ch.inputStream
                             try {
-                                ch.connect(1500)
+                                com.clauderemote.connection.ChannelMeter.connect(ch, 1500, "scroll")
                                 input.bufferedReader().readText()
                             } finally {
                                 ch.disconnect()
@@ -111,7 +111,7 @@ internal class RemoteOpsService(
                     ch.setCommand(checkCmd)
                     ch.inputStream = null
                     val input = ch.inputStream
-                    ch.connect(4000)
+                    com.clauderemote.connection.ChannelMeter.connect(ch, 4000, "pane-cwd")
                     val out = try {
                         input.bufferedReader().readText().trim()
                     } finally {
@@ -314,7 +314,7 @@ internal class RemoteOpsService(
                     try {
                         return@withContext registry.useChannel(serverId, ExecKind.SFTP, transfer = true) { ch ->
                             val sftp = ch as com.jcraft.jsch.ChannelSftp
-                            sftp.connect(5000)
+                            com.clauderemote.connection.ChannelMeter.connect(sftp, 5000, "sftp-get")
                             try { sftpDownload(sftp, remotePath, maxBytes, timeLeft()) } finally { sftp.disconnect() }
                         }
                     } catch (e: ExecUnavailable) {
@@ -326,7 +326,7 @@ internal class RemoteOpsService(
                     val sshSession = conn.getSession() ?: return@withContext null
                     val download: suspend (com.jcraft.jsch.Session) -> ByteArray? = { s ->
                         val sftp = s.openChannel("sftp") as com.jcraft.jsch.ChannelSftp
-                        sftp.connect(5000)
+                        com.clauderemote.connection.ChannelMeter.connect(sftp, 5000, "sftp-get")
                         try {
                             sftpDownload(sftp, remotePath, maxBytes, timeLeft())
                         } finally {
@@ -432,7 +432,7 @@ internal class RemoteOpsService(
                 if (serverId != null && registry.execActive(serverId)) {
                     return@withContext registry.useChannel(serverId, ExecKind.SFTP) { ch ->
                         val sftp = ch as com.jcraft.jsch.ChannelSftp
-                        sftp.connect(5000)
+                        com.clauderemote.connection.ChannelMeter.connect(sftp, 5000, "sftp-stat")
                         try { sftpRegularFiles(sftp, remotePaths) } finally { sftp.disconnect() }
                     }
                 }
@@ -440,7 +440,7 @@ internal class RemoteOpsService(
                 val sshSession = conn.getSession() ?: return@withContext emptySet()
                 val stat: suspend (com.jcraft.jsch.Session) -> Set<String> = { s ->
                     val sftp = s.openChannel("sftp") as com.jcraft.jsch.ChannelSftp
-                    sftp.connect(5000)
+                    com.clauderemote.connection.ChannelMeter.connect(sftp, 5000, "sftp-stat")
                     try {
                         sftpRegularFiles(sftp, remotePaths)
                     } finally {

@@ -746,6 +746,26 @@ more) the cause is ours, `local: <why>`, and the first word wins. Lines:
 (`EOF`, `<Exception>: <message>`, `channel closed`) with `transport=up|down exitStatus=<n>`. This is what tells the
 `channel is not opened` failures with `exitStatus=-1` (a dead transport) apart by cause.
 
+### Which transport is the terminal (B7)
+
+`ConnectionRegistry.terminal(sessionId)` is the one place that knows the order: a live ET client, a live mosh client, the
+tab's own live SSH shell; an ET carrier shell is never one. It returns a `TerminalLink` (text, bytes, resize), asked for at
+every use and never kept. Input, resize, `hasLiveTransport` and the silence watch go through it; where they differ on
+purpose (a registered but dead ET client is no live tab, a carrier's output still counts for the silence watch) the caller
+says so, and `TerminalRouteOrderTest` pins every combination. The output side is `SessionOrchestrator.terminalEmitter`: one
+per SSH connect, kept across `autoReconnect`.
+
+### Channel meter (B7)
+
+Every SSH session channel the server confirmed writes one line, tag `SshChannel`:
+`opened exec|shell|sftp why=<reason> at=<Class.function:line> host=<host>[ late]`. `why` is the tag of a tagged exec, else
+its kind (`exec-short`, `exec-poll`, ...) or the site's fixed word; `at` is read off the stack where the call was made. The
+command never gets in: a `why` that is not a plain word is written as `?`. `late` = confirmed after its caller had given up.
+A refused or unanswered open writes nothing here (see `ChannelBudget`, `ChannelOpen`). The log shipper's own channels get no
+line, or each line would cause the next flush; they are counted into the next one (`(and N by logship)`). Not covered:
+channels inside a port forward and the ssh of the desktop's `mosh` client. A new channel site uses `ChannelMeter.connect`
+or `ChannelOpen.connect(ch, ms, ChannelUse("..."))`; `ChannelMeterSitesTest` fails otherwise.
+
 ### Channel budget
 
 `GatedExecChannels` (the real `ExecChannels`) enforces the per-server budget so the exec

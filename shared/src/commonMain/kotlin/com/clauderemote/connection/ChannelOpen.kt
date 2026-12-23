@@ -423,9 +423,9 @@ internal object ChannelOpen {
     /**
      * Open [ch] (an exec's command already set) within [budgetMs], from a blocking context. Throws what `ch.connect` threw
      * (`channel is not opened.` also when the budget ran out first, exit status -1), or [ExecUnavailable] TIMEOUT when
-     * the budget is below the route's floor.
+     * the budget is below the route's floor. [use] is what the channel log says about it once it opened ([ChannelMeter]).
      */
-    fun connect(ch: Channel, budgetMs: Long) {
+    fun connect(ch: Channel, budgetMs: Long, use: ChannelUse = ChannelUse("unnamed")) {
         val session = try { ch.session } catch (_: Exception) { null }
         val t = tuning
         val onCf = session != null && isCloudflare(session)
@@ -436,7 +436,7 @@ internal object ChannelOpen {
                 belowFloor = true)
         }
         val openMs = maxOf(if (onCf) t.openDeadCfMs else t.openDeadLanMs, budgetMs)
-        val open = Open(ch, session, onCf, openMs)
+        val open = Open(ch, session, onCf, openMs, use)
         val startedNanos = System.nanoTime()
         opened[ch] = OPENING
         synchronized(pending) { pending.add(ch) }
@@ -473,7 +473,7 @@ internal object ChannelOpen {
 
     private fun route(onCf: Boolean) = if (onCf) "cf" else "lan"
 
-    private class Open(val ch: Channel, val session: Session?, val onCf: Boolean, val openMs: Long) {
+    private class Open(val ch: Channel, val session: Session?, val onCf: Boolean, val openMs: Long, val use: ChannelUse) {
         val done = CountDownLatch(1)
         @Volatile var failure: Exception? = null
         private var resolved = false
@@ -504,6 +504,8 @@ internal object ChannelOpen {
             } finally {
                 // whatever happened above, neither the slot nor the channel may stay behind (review C1-1)
                 done.countDown()
+                // after the countdown: the caller does not wait for the log
+                if (ChannelMeter.confirmed(err)) ChannelMeter.opened(ch, use, late = gaveUp)
                 if (gaveUp) {
                     // confirmed late: connected, so the disconnect sends CLOSE and sshd frees the session (no orphan);
                     // never confirmed: there is nothing on the wire to close. The late one ran the no-op in sshd, whose

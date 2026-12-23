@@ -815,8 +815,7 @@ class SessionOrchestrator(
     private fun hasLiveTransport(sessionId: String): Boolean {
         connectionRegistry.et(sessionId)?.let { return it.isConnected }
         if (connectionRegistry.isEtCarrier(sessionId)) return false
-        return connectionRegistry.mosh(sessionId)?.isConnected == true ||
-            connectionRegistry.ssh(sessionId)?.isConnected == true
+        return connectionRegistry.terminal(sessionId) != null
     }
 
     /**
@@ -1240,7 +1239,8 @@ class SessionOrchestrator(
     internal suspend fun shipLogChunk(cmd: String, bytes: ByteArray): Boolean {
         val serverId = tabManager.tabs.value.groupingBy { it.server.id }.eachCount().maxByOrNull { it.value }?.key
         return serverId != null &&
-            connectionRegistry.execRun(serverId, cmd, bytes, totalMs = 10_000, kind = ExecKind.SHORT)?.exitStatus == 0
+            connectionRegistry.execRun(serverId, cmd, bytes, totalMs = 10_000, kind = ExecKind.SHORT,
+                use = com.clauderemote.connection.ChannelUse(com.clauderemote.connection.ChannelMeter.LOGSHIP))?.exitStatus == 0
     }
 
     /** Call from onPause/onResume to pause heavy background work and save battery. */
@@ -1353,7 +1353,7 @@ class SessionOrchestrator(
                 ch.inputStream = null
                 val input = ch.inputStream
                 val out = try {
-                    ch.connect(3000)
+                    com.clauderemote.connection.ChannelMeter.connect(ch, 3000, "session-id")
                     input.bufferedReader().readText().trim()
                 } finally {
                     // Disconnect even if connect()/readText() throws — otherwise
@@ -2101,29 +2101,11 @@ class SessionOrchestrator(
      */
     @Volatile internal var tmuxCommandSeam: ((session: ClaudeSession, isNew: Boolean, checkClosedElsewhere: Boolean) -> Boolean)? = null
 
-    private suspend fun connectSsh(
-        requested: ClaudeSession,
-        isNewTmuxSession: Boolean,
-        checkClosedElsewhere: Boolean = false,
-        forceSsh: Boolean = false,
-        requireAliveAtEnd: Boolean = false,
-    ) {
-        // V5: before the ET dispatch and the tmux decision (sendTmuxCommand)
-        val session = settledForLaunch(requested)
-        // Opt-in Eternal Terminal path: a session that prefers ET runs its
-        // terminal through the ET client (resumes over TCP) rather than the raw
-        // SSH shell. connectEt reuses this same SSH connection as its carrier,
-        // and calls back with forceSsh=true to fall back to plain SSH if the ET
-        // path can't be established (avoids recursing back into connectEt).
-        if (session.server.preferEternal && !forceSsh) { connectEt(session, isNewTmuxSession, requireAliveAtEnd); return }
-        if (connectSeam?.invoke("ssh", session, isNewTmuxSession, checkClosedElsewhere) == true) return
-        // Before the first shell of the server connects: the exec transport carries the port forwards and
-        // decides the shell cap of every lease below.
-        ensureExecTransport(session.server.id)
-        val trace = AttachTrace().also { attachTraces[session.id] = it }
-        val sshManager = SshManager(serverStorage, transportPool = connectionRegistry.transportPool(session.server.id))
-        connectionRegistry.putSsh(session.id, sshManager)
-
+    /**
+     * Where the output of [session]'s terminal goes, whatever carries it: the tab's buffer, the shown emulator, the prompt
+     * detector and the statusline readers. One per connect; it keeps the burst state, and [autoReconnect] goes on with it.
+     */
+    internal fun terminalEmitter(session: ClaudeSession): (String) -> Unit {
         // Track last output time for burst detection
         var lastOutputTime = 0L
         var burstMode = true // Start in burst mode (tmux attach sends lots of data)
@@ -2229,6 +2211,33 @@ class SessionOrchestrator(
                 }
             }
         }
+        return ::emit
+    }
+
+    private suspend fun connectSsh(
+        requested: ClaudeSession,
+        isNewTmuxSession: Boolean,
+        checkClosedElsewhere: Boolean = false,
+        forceSsh: Boolean = false,
+        requireAliveAtEnd: Boolean = false,
+    ) {
+        // V5: before the ET dispatch and the tmux decision (sendTmuxCommand)
+        val session = settledForLaunch(requested)
+        // Opt-in Eternal Terminal path: a session that prefers ET runs its
+        // terminal through the ET client (resumes over TCP) rather than the raw
+        // SSH shell. connectEt reuses this same SSH connection as its carrier,
+        // and calls back with forceSsh=true to fall back to plain SSH if the ET
+        // path can't be established (avoids recursing back into connectEt).
+        if (session.server.preferEternal && !forceSsh) { connectEt(session, isNewTmuxSession, requireAliveAtEnd); return }
+        if (connectSeam?.invoke("ssh", session, isNewTmuxSession, checkClosedElsewhere) == true) return
+        // Before the first shell of the server connects: the exec transport carries the port forwards and
+        // decides the shell cap of every lease below.
+        ensureExecTransport(session.server.id)
+        val trace = AttachTrace().also { attachTraces[session.id] = it }
+        val sshManager = SshManager(serverStorage, transportPool = connectionRegistry.transportPool(session.server.id))
+        connectionRegistry.putSsh(session.id, sshManager)
+
+        val emit = terminalEmitter(session)
 
         val sshEffective = transportResolver.resolveTransport(session.server)
         transportResolver.setConnectionLabel(session.id, sshEffective, session.server, "SSH")
@@ -2238,7 +2247,7 @@ class SessionOrchestrator(
                 sshManager.connect(
                     sshEffective,
                     onOutput = { data -> emit(data) },
-                    onConnectionLost = { onShellLost(session, ::emit) },
+                    onConnectionLost = { onShellLost(session, emit) },
                     initialCols = terminalIO.effectiveSize(session.id).first,
                     initialRows = terminalIO.effectiveSize(session.id).second,
                 )
@@ -3390,7 +3399,7 @@ class SessionOrchestrator(
                 try {
                     // D1: ChannelOpen (floor, detached open, CLOSE of a late confirmation) — a bare ch.connect(t) that
                     // times out leaks an sshd slot (JSch 0.2.21 sends no CLOSE for it)
-                    com.clauderemote.connection.ChannelOpen.connect(ch, 10_000)
+                    com.clauderemote.connection.ChannelOpen.connect(ch, 10_000, com.clauderemote.connection.ChannelUse("et-bootstrap"))
                     kotlinx.coroutines.runInterruptible { input.bufferedReader().readText() }
                 } finally {
                     com.clauderemote.connection.ChannelOpen.disconnect(ch)

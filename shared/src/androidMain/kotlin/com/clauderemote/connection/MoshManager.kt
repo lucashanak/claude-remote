@@ -41,7 +41,7 @@ actual class MoshManager {
             channel.setCommand("mosh-server new 2>&1")
             channel.inputStream = null
             val input = channel.inputStream
-            channel.connect(10000)
+            ChannelMeter.connect(channel, 10000, "mosh-server")
             val moshOutput = input.bufferedReader().readText()
             channel.disconnect()
             sshSession.disconnect()

@@ -60,9 +60,9 @@ internal class TerminalIOService(private val registry: ConnectionRegistry) {
             lastActiveViewSize = cols to rows
             firstViewSize.complete(Unit)
         }
-        val et = registry.et(sessionId)
-        if (et != null && et.isConnected) et.resize(cols, rows)
-        else registry.ssh(sessionId)?.resize(cols, rows)
+        val link = registry.terminal(sessionId)
+        // no terminal yet: a shell still connecting (or an ET carrier) keeps the size all the same
+        if (link != null) link.resize(cols, rows) else registry.ssh(sessionId)?.resize(cols, rows)
     }
 
     /**
