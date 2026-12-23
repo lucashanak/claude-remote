@@ -5,7 +5,6 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -62,13 +61,8 @@ actual class EtManager {
 
             val scope = CoroutineScope(LongReads + SupervisorJob())  // the read blocks for the process's life (see LongReads)
             readJob = scope.launch {
-                val buffer = ByteArray(8192)
                 try {
-                    while (isActive) {
-                        val len = proc.inputStream.read(buffer)
-                        if (len < 0) break
-                        onOutput(String(buffer, 0, len, Charsets.UTF_8))
-                    }
+                    readTerminal(proc.inputStream, onOutput)
                 } catch (_: Exception) {}
                 onDisconnect()
             }

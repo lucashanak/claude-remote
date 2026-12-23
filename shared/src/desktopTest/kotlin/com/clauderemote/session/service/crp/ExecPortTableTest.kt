@@ -185,6 +185,8 @@ class ExecPortTableTest {
             GitStatusService.kt#probeGitStatusOnce git.status
             RemoteOpsService.kt#tmuxScroll remote.scroll
             RemoteOpsService.kt#uploadFile stage-a
+            RemoteOpsService.kt#readClaudeMd stage-a
+            RemoteOpsService.kt#saveClaudeMd stage-a
             ServerBootstrap.kt#installSessionOps stage-a
             ServerBootstrap.kt#execText stage-a
             ServerHealthService.kt#startServerLatencyPolling health

@@ -708,7 +708,7 @@ object ClaudeConfig {
 
     fun escapeSequence(): String = ESCAPE
 
-    private fun shellEscape(path: String): String {
+    internal fun shellEscape(path: String): String {
         // POSIX-safe single-quoting that also closes the injection vector when
         // `path` is untrusted (e.g. a cwd read from a .jsonl transcript on the
         // server). The old conditional quote left embedded `'` unescaped, so a

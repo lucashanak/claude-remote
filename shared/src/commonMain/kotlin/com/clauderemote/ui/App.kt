@@ -1731,7 +1731,7 @@ fun App(
                                         null
                                     }
                                 }
-                                if (paths.isEmpty()) null else paths.joinToString("\n")
+                                paths.ifEmpty { null }
                             }
                         } else null,
                         onLoadSessionFile = { id, path ->
@@ -1777,47 +1777,8 @@ fun App(
                         onSwitchEffort = { effort ->
                             activeTabId?.let { sessionOrchestrator.switchEffort(it, effort) }
                         },
-                        onFetchClaudeMd = {
-                            val id = activeTabId
-                            if (id != null) {
-                                val conn = sessionOrchestrator.getConnection(id)
-                                val sess = conn?.getSession()
-                                if (sess != null) {
-                                    try {
-                                        val folder = tabManager.getTab(id)?.folder ?: "~"
-                                        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-                                            val ch = sess.openChannel("exec") as com.jcraft.jsch.ChannelExec
-                                            ch.setCommand("cat $folder/CLAUDE.md 2>/dev/null || cat ~/.claude/CLAUDE.md 2>/dev/null || echo '(no CLAUDE.md found)'")
-                                            ch.inputStream = null
-                                            val input = ch.inputStream
-                                            ch.connect(5000)
-                                            val content = input.bufferedReader().readText()
-                                            ch.disconnect()
-                                            content
-                                        }
-                                    } catch (_: Exception) { "(failed to read CLAUDE.md)" }
-                                } else "(no connection)"
-                            } else "(no active tab)"
-                        },
-                        onSaveClaudeMd = { content ->
-                            val id = activeTabId
-                            if (id != null) {
-                                val conn = sessionOrchestrator.getConnection(id)
-                                val sess = conn?.getSession()
-                                if (sess != null) {
-                                    val folder = tabManager.getTab(id)?.folder ?: "~"
-                                    kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-                                        val sftp = sess.openChannel("sftp") as com.jcraft.jsch.ChannelSftp
-                                        sftp.connect(5000)
-                                        try {
-                                            sftp.put(content.toByteArray(Charsets.UTF_8).inputStream(), "$folder/CLAUDE.md")
-                                        } finally {
-                                            sftp.disconnect()
-                                        }
-                                    }
-                                }
-                            }
-                        },
+                        onFetchClaudeMd = { activeTabId?.let { sessionOrchestrator.readClaudeMd(it) } },
+                        onSaveClaudeMd = { file, text -> sessionOrchestrator.saveClaudeMd(file, text) },
                         onSendEscape = {
                             activeTabId?.let { sessionOrchestrator.sendEscape(it) }
                         },

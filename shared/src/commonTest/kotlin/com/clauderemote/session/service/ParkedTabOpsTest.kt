@@ -5,6 +5,8 @@ import com.clauderemote.model.ClaudeModel
 import com.clauderemote.model.ClaudeSession
 import com.clauderemote.model.ConnectionType
 import com.clauderemote.model.SshServer
+import com.clauderemote.session.ClaudeMdFile
+import com.clauderemote.session.ClaudeMdSave
 import com.clauderemote.session.TabManager
 import com.clauderemote.storage.FakeKeyValueStore
 import com.clauderemote.storage.ServerStorage
@@ -472,6 +474,77 @@ class ParkedTabOpsTest {
         assertEquals("mkdir -p '/tmp/claude-uploads' && cat > '/tmp/claude-uploads/shot.png'", c.cmd)
         assertEquals(3, c.stdin!!.length)
         assertEquals(ExecKind.SHORT, c.kind, "an upload ends: it must not hold one of the two long-stream permits")
+    }
+
+    /** F5i I2: the path goes to Claude as the file is named; quoting belongs to the command only, once. */
+    @Test fun anUploadReturnsTheFilesRealPathWhateverItsName() = runTest {
+        for (name in listOf("it's.png", "two words.png", "příloha ž.png", "\$HOME `x` \"q\".png", "two\nlines.png", "''.png")) {
+            val exec = FakeExec()
+            val w = wire(exec)
+            val remote = RemoteOpsService(w.scope, w.registry, w.tabs).uploadFile("t1", byteArrayOf(1), name)
+            assertEquals("/tmp/claude-uploads/$name", remote)
+            assertEquals("mkdir -p '/tmp/claude-uploads' && cat > '/tmp/claude-uploads/${name.replace("'", "'\\''")}'", exec.calls.single().cmd)
+        }
+    }
+
+    // F5i I3/J1: the CLAUDE.md editor works without a shell of its own tab; "read" and "saved" are only what the server confirmed
+
+    private fun mdOut(head: String, text: String, sha: String = RemoteOpsService.sha256(text.toByteArray())) = "__CR_MD__ $head $sha\n$text"
+    private fun mdFile(text: String = "old") = ClaudeMdFile("s1", "dev", "/work", false, text, RemoteOpsService.sha256(text.toByteArray()))
+
+    @Test fun claudeMdOfAParkedTabIsReadAndSavedOverTheExecTransport() = runTest {
+        val exec = FakeExec(out = "noise of a .bashrc\n" + mdOut("project", "# Pravidla ž\nno newline"))
+        val w = wire(exec)
+        val ops = RemoteOpsService(w.scope, w.registry, w.tabs)
+        assertEquals(null, w.registry.ssh("t1")) // parked: no shell of its own
+        val file = ops.readClaudeMd("t1")!!
+        assertEquals("# Pravidla ž\nno newline", file.text)
+        assertEquals("/work/CLAUDE.md" to false, file.path to file.global)
+        assertTrue("f='/work/CLAUDE.md';" in exec.calls.single().cmd, exec.calls.single().cmd)
+        w.tabs.removeTab("t1") // the save belongs to the file, not to whatever tab is there by then
+        val saved = ops.saveClaudeMd(file, "new ž\n")
+        assertEquals(ClaudeMdSave.Saved(file.copy(text = "new ž\n", sha = RemoteOpsService.sha256("new ž\n".toByteArray()))), saved)
+        val c = exec.calls.last()
+        assertEquals("new ž\n", c.stdin)
+        assertTrue("'/work/CLAUDE.md'" in c.cmd && file.sha!! in c.cmd, c.cmd)
+        assertEquals(ExecKind.SHORT, c.kind)
+    }
+
+    @Test fun theGlobalClaudeMdIsKnownAsGlobalAndSavedBackThere() = runTest {
+        val exec = FakeExec(out = mdOut("global", "G"))
+        val w = wire(exec)
+        val ops = RemoteOpsService(w.scope, w.registry, w.tabs)
+        val file = ops.readClaudeMd("t1")!!
+        assertEquals(true to "~/.claude/CLAUDE.md", file.global to file.path)
+        ops.saveClaudeMd(file, "G2")
+        assertTrue("~/'.claude/CLAUDE.md'" in exec.calls.last().cmd && "/work" !in exec.calls.last().cmd, exec.calls.last().cmd)
+        assertEquals("/work/CLAUDE.md" to null, file.newInProject().let { it.path to it.sha })
+    }
+
+    @Test fun aClaudeMdThatWasNotReadWholeIsNoFileAndAMissingOneIsNoError() = runTest {
+        suspend fun read(exec: RemoteExec?) = wire(exec).let { RemoteOpsService(it.scope, it.registry, it.tabs) }.readClaudeMd("t1")
+        assertEquals("" to null, read(FakeExec(out = "__CR_MD__ none\n"))!!.let { it.text to it.sha })
+        assertEquals("", read(FakeExec(out = mdOut("project", "")))!!.text)
+        assertEquals(null, read(FakeExec(exit = 1)), "exit 1")
+        assertEquals(null, read(FakeExec(out = "__CR_MD__ none\n", exit = 1)), "none without exit 0")
+        for (exit in listOf(1, -1)) assertEquals(null, read(FakeExec(out = mdOut("project", "x"), exit = exit)), "whole text, exit $exit")
+        assertEquals(null, read(FakeExec(out = mdOut("project", "cut", RemoteOpsService.sha256("cut off".toByteArray())))), "cut on the way")
+        assertEquals(null, read(FakeExec(out = "")), "no answer")
+        assertEquals(null, read(null), "no transport")
+        for (reason in ExecUnavailableReason.entries) assertEquals(null, read(failing(reason)), "$reason")
+    }
+
+    private fun failing(reason: ExecUnavailableReason) = object : RemoteExec {
+        override suspend fun run(serverId: String, cmd: String, stdin: ByteArray?, totalMs: Long, kind: ExecKind, paceStdin: Pace): ExecResult =
+            throw ExecUnavailable(reason)
+    }
+
+    @Test fun aClaudeMdSaveTheServerDidNotConfirmIsNotReportedAsSaved() = runTest {
+        suspend fun save(exec: RemoteExec?) = wire(exec).let { RemoteOpsService(it.scope, it.registry, it.tabs) }.saveClaudeMd(mdFile(), "x")
+        for (exit in listOf(1, -1)) assertEquals(ClaudeMdSave.Failed, save(FakeExec(exit = exit)), "exit $exit")
+        assertEquals(ClaudeMdSave.Changed, save(FakeExec(exit = RemoteOpsService.EXIT_CHANGED)))
+        for (reason in ExecUnavailableReason.entries) assertEquals(ClaudeMdSave.Failed, save(failing(reason)), "$reason")
+        assertEquals(ClaudeMdSave.Failed, save(null), "no transport")
     }
 
     @Test fun oneShotUsageFetchUsesTheExecTransportAndReportsNoTransportAsFalse() = runTest {

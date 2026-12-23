@@ -836,7 +836,7 @@ class ServerTransportPool(
         internal const val SSHD_MAX_SESSIONS = 10
         /**
          * Channels of a shell transport that a fallback exec leaves free: the channels that are still uncounted (the
-         * close-state and peer probes of a tab's connect, the UI's one-offs on a tab session, the script install and
+         * close-state and peer probes of a tab's connect, the script install and
          * the sessions.json push) still need room when the exec transport is down. A short counted channel may take
          * one of them ([SHORT_RESERVE_SLOTS]).
          */

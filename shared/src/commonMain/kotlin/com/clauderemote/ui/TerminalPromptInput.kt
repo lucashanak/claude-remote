@@ -93,7 +93,7 @@ internal fun PromptInputBar(
     commands: List<SlashCommand>,
     onSend: (String) -> Unit,
     onSendCommand: (String) -> Unit,
-    onAttachFile: (suspend () -> String?)? = null,
+    onAttachFile: (suspend () -> List<String>?)? = null,
     inputFocusRequester: FocusRequester? = null,
     onExpand: (() -> Unit)? = null,
 ) {
@@ -131,8 +131,9 @@ internal fun PromptInputBar(
     // non-typing update (typing goes through onValueChange, which keeps the
     // user's own caret).
     fun setInput(s: String) { text = TextFieldValue(s, TextRange(s.length)) }
+    // Joined by NUL, the one character no file name holds (a newline may be in one).
     var attachedFilesRaw by rememberSaveable { mutableStateOf("") }
-    val attachedFiles: List<String> = if (attachedFilesRaw.isBlank()) emptyList() else attachedFilesRaw.split('\n')
+    val attachedFiles: List<String> = if (attachedFilesRaw.isBlank()) emptyList() else attachedFilesRaw.split("\u0000")
     var uploading by remember { mutableStateOf(false) }
     var expanded by remember { mutableStateOf(false) }
     var showTemplates by remember { mutableStateOf(false) }
@@ -241,7 +242,7 @@ internal fun PromptInputBar(
                                 trailingIcon = {
                                     Icon(Icons.Default.Close, "Remove",
                                         modifier = Modifier.size(14.dp).clickable {
-                                            attachedFilesRaw = attachedFiles.filterIndexed { i, _ -> i != idx }.joinToString("\n")
+                                            attachedFilesRaw = attachedFiles.filterIndexed { i, _ -> i != idx }.joinToString("\u0000")
                                         })
                                 },
                                 modifier = Modifier.height(26.dp)
@@ -302,8 +303,8 @@ internal fun PromptInputBar(
                                         uploading = true
                                         promptScope.launch {
                                             try {
-                                                val path = onAttachFile.invoke()
-                                                if (path != null) attachedFilesRaw = (attachedFiles + path.split('\n').filter { it.isNotEmpty() }).joinToString("\n")
+                                                val paths = onAttachFile.invoke()
+                                                if (paths != null) attachedFilesRaw = (attachedFiles + paths).joinToString("\u0000")
                                             } finally { uploading = false }
                                         }
                                     }
@@ -361,8 +362,8 @@ internal fun PromptInputBar(
                                 uploading = true
                                 promptScope.launch {
                                     try {
-                                        val path = onAttachFile.invoke()
-                                        if (path != null) attachedFilesRaw = (attachedFiles + path).joinToString("\n")
+                                        val paths = onAttachFile.invoke()
+                                        if (paths != null) attachedFilesRaw = (attachedFiles + paths).joinToString("\u0000")
                                     } finally { uploading = false }
                                 }
                             }
@@ -491,7 +492,7 @@ internal fun PromptInputBar(
                             trailingIcon = {
                                 Icon(Icons.Default.Close, "Remove",
                                     modifier = Modifier.size(14.dp).clickable {
-                                        attachedFilesRaw = attachedFiles.filterIndexed { i, _ -> i != idx }.joinToString("\n")
+                                        attachedFilesRaw = attachedFiles.filterIndexed { i, _ -> i != idx }.joinToString("\u0000")
                                     })
                             },
                             modifier = Modifier.height(24.dp)

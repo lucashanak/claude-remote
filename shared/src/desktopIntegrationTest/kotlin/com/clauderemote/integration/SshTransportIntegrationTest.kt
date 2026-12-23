@@ -80,6 +80,47 @@ class SshTransportIntegrationTest {
         }
     }
 
+    /** F5i I2: the returned path is the file's own, whatever the name; the quoting stays in the command. */
+    @Test
+    fun uploadFileReturnsThePathTheFileReallyHas() = runBlocking {
+        val manager = newManager()
+        try {
+            manager.connect(fixture.server, onOutput = {}, onConnectionLost = {})
+            val dir = File(fixture.home, "up'loads x")
+            for (name in listOf("it's.png", "two words.png", "příloha ž.png", "\$HOME `x`.png", "two\nlines.png")) {
+                val remotePath = manager.uploadFile(name.toByteArray(Charsets.UTF_8), dir.absolutePath, name)
+                assertEquals(File(dir, name).absolutePath, remotePath)
+                assertEquals(name, File(remotePath).readText(Charsets.UTF_8), "the file is where the path says")
+            }
+            assertEquals(5, dir.listFiles()!!.size, "and nothing else was created: ${dir.list()?.toList()}")
+        } finally {
+            manager.shutdownForTest()
+        }
+    }
+
+    /** F5i I1: a character whose bytes arrive in two reads of the shell channel comes out whole. */
+    @Test
+    fun aCharacterSplitBetweenTwoReadsSurvives() = runBlocking {
+        val manager = newManager()
+        val output = StringBuilder()
+        try {
+            manager.connect(
+                fixture.server,
+                onOutput = { chunk -> synchronized(output) { output.append(chunk) } },
+                onConnectionLost = {},
+            )
+            // ž = c5 be, ─ = e2 94 80, 😀 = f0 9f 98 80; the echoed command line holds the octal escapes, never the text
+            manager.sendInput(
+                "printf 'X\\305'; sleep 0.4; printf '\\276\\342\\224'; sleep 0.4; printf '\\200\\360\\237'; sleep 0.4; printf '\\230\\200Y'; echo; echo EN''D\n"
+            )
+            waitUntil(20_000, "the shell to finish printing") { synchronized(output) { output.contains("END") } }
+            val text = synchronized(output) { output.toString() }
+            assertContains(text, "Xž─😀Y")
+        } finally {
+            manager.shutdownForTest()
+        }
+    }
+
     /**
      * `disconnect()` on a session that is ACTIVELY streaming — which is what a real
      * session is (an attached claude pane emits its spinner continuously).

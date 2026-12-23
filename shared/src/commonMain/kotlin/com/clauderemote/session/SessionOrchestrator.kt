@@ -3653,6 +3653,12 @@ class SessionOrchestrator(
     suspend fun uploadFile(sessionId: String, bytes: ByteArray, fileName: String): String =
         remoteOps.uploadFile(sessionId, bytes, fileName)
 
+    /** The CLAUDE.md of the session's project, else the global one; null = not read ([RemoteOpsService.readClaudeMd]). */
+    suspend fun readClaudeMd(sessionId: String): ClaudeMdFile? = remoteOps.readClaudeMd(sessionId)
+
+    /** Save [text] into the [file] that was read ([RemoteOpsService.saveClaudeMd]). */
+    suspend fun saveClaudeMd(file: ClaudeMdFile, text: String): ClaudeMdSave = remoteOps.saveClaudeMd(file, text)
+
     /**
      * Reconnect a disconnected session. Reuses the same session config.
      */

@@ -1,7 +1,11 @@
 package com.clauderemote.session.service
 
 import com.clauderemote.connection.SshSessionHelper
+import com.clauderemote.connection.uploadCommand
 import com.clauderemote.model.SshServer
+import com.clauderemote.session.ClaudeConfig
+import com.clauderemote.session.ClaudeMdFile
+import com.clauderemote.session.ClaudeMdSave
 import com.clauderemote.session.SessionOrchestrator
 import com.clauderemote.session.TabManager
 import com.clauderemote.util.FileLogger
@@ -159,10 +163,10 @@ internal class RemoteOpsService(
                 // Exec transport: the upload needs no shell of this tab (a parked tab can upload).
                 try {
                     val remoteDir = "/tmp/claude-uploads"
-                    val remotePath = "$remoteDir/${fileName.replace("'", "'\\''")}"
+                    val remotePath = "$remoteDir/$fileName"
                     val res = registry.execRun(
                         serverId!!,
-                        "mkdir -p '$remoteDir' && cat > '$remotePath'",
+                        uploadCommand(remoteDir, remotePath),
                         stdin = bytes,
                         totalMs = 20_000L + bytes.size / 150,
                         kind = ExecKind.SHORT,
@@ -225,6 +229,59 @@ internal class RemoteOpsService(
         if (lastNoRoom) throw IllegalStateException(
             "No free SSH channel for $sessionId: the connection stayed full for ${TRANSFER_DEADLINE_MS / 1000} s, try again")
         throw lastException ?: IllegalStateException("SSH not ready for $sessionId (upload timeout)")
+    }
+
+    /**
+     * Read the CLAUDE.md of the session's folder, or the global one when the project has none, over whatever transport its
+     * server has (exec transport, else a live tab; the tab itself needs no shell). Null = not read: no confirmed exit, or
+     * the text is not what the server hashed (cut on the way, changed under the read, not UTF-8).
+     */
+    suspend fun readClaudeMd(sessionId: String): ClaudeMdFile? = withContext(Dispatchers.IO) {
+        val tab = tabManager.getTab(sessionId) ?: return@withContext null
+        val missing = ClaudeMdFile(tab.server.id, tab.server.name, tab.folder, global = false, text = "", sha = null)
+        try {
+            val res = registry.execRun(tab.server.id, readClaudeMdCmd(missing.path))
+            val out = res?.stdout?.substringAfter(CLAUDE_MD_MARK, "").orEmpty()
+            val head = out.substringBefore('\n').split(' ')
+            val text = out.substringAfter('\n', "")
+            when {
+                res?.exitStatus != 0 -> null
+                head == listOf("none") -> missing
+                head.size == 2 && head[1] == sha256(text.toByteArray(Charsets.UTF_8)) ->
+                    missing.copy(global = head[0] == "global", text = text, sha = head[1])
+                else -> null
+            }.also { if (it == null) FileLogger.log(TAG, "CLAUDE.md of $sessionId not read: ${res?.let { r -> "exit ${r.exitStatus}" } ?: "no transport"}") }
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            FileLogger.error(TAG, "CLAUDE.md of $sessionId not read: ${e.message}", e)
+            null
+        }
+    }
+
+    /**
+     * Write [text] into the very [file] that was read, over the same transports as the read. Saved only when the server
+     * confirmed the whole file; the caller must say anything else.
+     */
+    suspend fun saveClaudeMd(file: ClaudeMdFile, text: String): ClaudeMdSave = withContext(Dispatchers.IO) {
+        try {
+            val bytes = text.toByteArray(Charsets.UTF_8)
+            val sha = sha256(bytes)
+            val res = registry.execRun(
+                file.serverId, saveFileCmd(file.path, file.sha, sha), stdin = bytes, totalMs = 20_000L + bytes.size / 150,
+            )
+            if (res?.exitStatus != 0) FileLogger.log(TAG, "${file.path} not saved: ${res?.let { "exit ${it.exitStatus}" } ?: "no transport"}")
+            when (res?.exitStatus) {
+                0 -> ClaudeMdSave.Saved(file.copy(text = text, sha = sha))
+                EXIT_CHANGED -> ClaudeMdSave.Changed
+                else -> ClaudeMdSave.Failed
+            }
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            FileLogger.error(TAG, "${file.path} not saved: ${e.message}", e)
+            ClaudeMdSave.Failed
+        }
     }
 
     /**
@@ -429,6 +486,40 @@ internal class RemoteOpsService(
             val key = if (up) "page-up" else "page-down"
             return "tmux copy-mode -e -t '=$escaped:'; tmux send-keys -t '=$escaped:' -X $key"
         }
+
+        private const val CLAUDE_MD_MARK = "__CR_MD__ "
+        /** [saveFileCmd]: the file is not the one that was read. */
+        internal const val EXIT_CHANGED = 9
+
+        internal fun sha256(bytes: ByteArray): String =
+            java.security.MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
+
+        /**
+         * Prints "[CLAUDE_MD_MARK]project|global <sha256>" and the file, or "none" when neither exists. A file that is there
+         * but cannot be read, a dangling link and a folder that is gone are errors, never "missing".
+         */
+        internal fun readClaudeMdCmd(projectPath: String): String =
+            "f=${ClaudeConfig.shellEscape(projectPath)}; s=project; " +
+                "if [ ! -e \"\$f\" ]; then [ ! -L \"\$f\" ] && [ -x \"\${f%/*}/\" ] || exit 1; " +
+                "f=${ClaudeConfig.shellEscape(ClaudeMdFile.GLOBAL_PATH)}; s=global; " +
+                "if [ ! -e \"\$f\" ]; then [ ! -L \"\$f\" ] || exit 1; echo '${CLAUDE_MD_MARK}none'; exit 0; fi; fi; " +
+                "[ -f \"\$f\" ] && c=\$(sha256sum < \"\$f\") || exit 1; " +
+                "echo \"$CLAUDE_MD_MARK\$s \${c%% *}\"; cat < \"\$f\""
+
+        /**
+         * stdin → [path] (a leading `~/` expands), exit 0 only when it holds exactly the bytes of [newSha]. Written beside the
+         * real file (a link stays a link) with its mode, then renamed over it: a cut transfer or a full disk leaves the old
+         * file as it was. [EXIT_CHANGED] when the file is no longer the one of [oldSha] (null = there was none); a file
+         * that already holds the new text is a success, so a save whose answer was lost can be repeated.
+         */
+        internal fun saveFileCmd(path: String, oldSha: String?, newSha: String): String =
+            "h() { sha256sum < \"\$1\" | cut -d' ' -f1; }; " +
+                "f=\$(readlink -f -- ${ClaudeConfig.shellEscape(path)}) || exit 1; [ ! -e \"\$f\" ] || [ -f \"\$f\" ] || exit 1; " +
+                "t=\$(mktemp \"\$f.XXXXXX\") || exit 1; trap 'rm -f -- \"\$t\"' EXIT; " +
+                "if [ -e \"\$f\" ]; then cp -p -- \"\$f\" \"\$t\"; else chmod =rw \"\$t\"; fi || exit 1; " +
+                "cat > \"\$t\" && [ \"\$(h \"\$t\")\" = $newSha ] || exit 1; " +
+                "c=-; [ ! -e \"\$f\" ] || c=\$(h \"\$f\"); [ \"\$c\" != $newSha ] || exit 0; " +
+                "[ \"\$c\" = ${oldSha ?: "-"} ] || exit $EXIT_CHANGED; mv -f -- \"\$t\" \"\$f\""
 
         // Raised from 50 MB on request. The download is buffered whole in memory,
         // so this rides on androidApp's largeHeap; see the OutOfMemoryError catch.

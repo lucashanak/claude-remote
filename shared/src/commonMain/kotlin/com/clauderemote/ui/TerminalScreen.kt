@@ -131,7 +131,7 @@ fun TerminalScreen(
     onReconnect: ((String) -> Unit)? = null,
     onRestartClaude: ((String) -> Unit)? = null,
     onRenameSession: ((sessionId: String, newAlias: String) -> Unit)? = null,
-    onAttachFile: (suspend () -> String?)? = null,
+    onAttachFile: (suspend () -> List<String>?)? = null,
     onDownloadFile: (suspend (path: String) -> ByteArray?)? = null,
     /**
      * Like [onDownloadFile] but for a NAMED session. Inline images need it:
@@ -143,8 +143,10 @@ fun TerminalScreen(
     /** Narrows chat file-path candidates to the ones that are really files on the server. */
     onVerifyPaths: (suspend (List<String>) -> Set<String>)? = null,
     onSaveFile: ((bytes: ByteArray, suggestedName: String) -> Unit)? = null,
-    onFetchClaudeMd: (suspend () -> String)? = null,
-    onSaveClaudeMd: (suspend (String) -> Unit)? = null,
+    /** The active tab's CLAUDE.md; null = it could not be read. */
+    onFetchClaudeMd: (suspend () -> com.clauderemote.session.ClaudeMdFile?)? = null,
+    onSaveClaudeMd: suspend (com.clauderemote.session.ClaudeMdFile, String) -> com.clauderemote.session.ClaudeMdSave =
+        { _, _ -> com.clauderemote.session.ClaudeMdSave.Failed },
     onFetchCommands: (suspend () -> List<SlashCommand>)? = null,
     /** Current persisted terminal font size — seeds the A−/A+ control. */
     terminalFontSize: Int = 14,
@@ -329,8 +331,7 @@ fun TerminalScreen(
             try { inputFocusRequester.requestFocus() } catch (_: Exception) {}
         }
     }
-    var showClaudeMd by remember { mutableStateOf(false) }
-    var claudeMdContent by remember { mutableStateOf("") }
+    var claudeMd by remember { mutableStateOf<ClaudeMdEditor?>(null) }
     var commands by remember { mutableStateOf(CommandFetcher.getCachedOrFallback()) }
     val activeSession = tabs.find { it.id == activeTabId }
     // Which login the active session runs under, for the status bar. Resolved from
@@ -838,7 +839,7 @@ fun TerminalScreen(
                                 if (onFetchClaudeMd != null) {
                                     TextButton(onClick = {
                                         moreMenu = false
-                                        scope.launch { claudeMdContent = onFetchClaudeMd.invoke(); showClaudeMd = true }
+                                        scope.launch { claudeMd = ClaudeMdEditor(onFetchClaudeMd.invoke(), onSaveClaudeMd) }
                                     }, modifier = Modifier.fillMaxWidth()) { Text("View CLAUDE.md", color = c.text) }
                                 }
                                 if (onUsage != null) {
@@ -1238,66 +1239,7 @@ fun TerminalScreen(
                 )
 
                 // CLAUDE.md editor dialog
-                if (showClaudeMd) {
-                    var editMode by remember { mutableStateOf(false) }
-                    var editText by remember(claudeMdContent) { mutableStateOf(claudeMdContent) }
-                    var saving by remember { mutableStateOf(false) }
-                    com.clauderemote.ui.components.FloatingDialog(
-                        visible = true,
-                        onDismiss = { showClaudeMd = false; editMode = false },
-                        theme = crThemeSnapshot,
-                        confirmButton = {
-                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                if (editMode) {
-                                    TextButton(
-                                        onClick = {
-                                            saving = true
-                                            scope.launch {
-                                                onSaveClaudeMd?.invoke(editText)
-                                                saving = false
-                                                editMode = false
-                                                claudeMdContent = editText
-                                            }
-                                        },
-                                        enabled = !saving
-                                    ) { Text(if (saving) "Saving..." else "Save", color = c.accent) }
-                                    TextButton(onClick = { editMode = false; editText = claudeMdContent }) {
-                                        Text("Cancel", color = c.textDim)
-                                    }
-                                } else {
-                                    if (claudeMdContent.isNotBlank() && claudeMdContent != "(no CLAUDE.md found)" && claudeMdContent != "(no connection)") {
-                                        TextButton(onClick = { editMode = true }) { Text("Edit", color = c.accent) }
-                                    }
-                                    TextButton(onClick = { showClaudeMd = false }) { Text("Close", color = c.textDim) }
-                                }
-                            }
-                        },
-                        title = { Text(if (editMode) "Edit CLAUDE.md" else "CLAUDE.md", color = c.text) },
-                        text = {
-                            if (editMode) {
-                                OutlinedTextField(
-                                    value = editText,
-                                    onValueChange = { editText = it },
-                                    modifier = Modifier.fillMaxWidth().heightIn(min = 200.dp, max = 400.dp),
-                                    textStyle = MaterialTheme.typography.bodySmall.copy(
-                                        fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace
-                                    ),
-                                    maxLines = Int.MAX_VALUE
-                                )
-                            } else {
-                                androidx.compose.foundation.text.selection.SelectionContainer {
-                                    Text(
-                                        text = claudeMdContent.ifBlank { "(not found)" },
-                                        modifier = Modifier.heightIn(max = 400.dp).verticalScroll(rememberScrollState()),
-                                        style = MaterialTheme.typography.bodySmall,
-                                        fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace,
-                                        color = c.text
-                                    )
-                                }
-                            }
-                        }
-                    )
-                }
+                claudeMd?.let { ClaudeMdDialog(it, scope, crThemeSnapshot, onClose = { claudeMd = null }) }
 
                 // #70: thin banner shown only while the auto-switch is active.
                 if (promptAutoSwitch) {

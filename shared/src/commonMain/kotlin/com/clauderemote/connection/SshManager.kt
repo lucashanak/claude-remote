@@ -21,6 +21,12 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import java.io.OutputStream
 
+/** stdin → [remotePath] in [remoteDir]. The only place an upload's path is quoted: callers keep and return it plain. */
+internal fun uploadCommand(remoteDir: String, remotePath: String): String {
+    fun sq(s: String) = "'" + s.replace("'", "'\\''") + "'"
+    return "mkdir -p ${sq(remoteDir)} && cat > ${sq(remotePath)}"
+}
+
 class SshManager(
     private val serverStorage: ServerStorage,
     private val connectTimeout: Int = 15000,
@@ -166,19 +172,13 @@ class SshManager(
             var ended = "channel closed"
             try {
                 val buf = ByteArray(16384)
-                val decoder = java.nio.charset.StandardCharsets.UTF_8.newDecoder()
-                    .onMalformedInput(java.nio.charset.CodingErrorAction.REPLACE)
-                    .onUnmappableCharacter(java.nio.charset.CodingErrorAction.REPLACE)
-                val charBuf = java.nio.CharBuffer.allocate(16384 + 4)
+                val decoder = Utf8Chunks(buf.size)
                 while (isActive && ch.isConnected) {
                     val n = inputStream.read(buf)
                     if (n < 0) { ended = "EOF"; break }
                     if (n == 0) { delay(10); if (ch.isClosed) break; continue }
-                    val byteBuf = java.nio.ByteBuffer.wrap(buf, 0, n)
-                    charBuf.clear()
-                    decoder.decode(byteBuf, charBuf, false)
-                    charBuf.flip()
-                    if (charBuf.hasRemaining()) onOutput(charBuf.toString())
+                    val text = decoder.decode(buf, n)
+                    if (text.isNotEmpty()) onOutput(text)
                 }
             } catch (e: Exception) {
                 ended = "${e.javaClass.simpleName}: ${e.message}"
@@ -348,10 +348,9 @@ class SshManager(
     suspend fun uploadFile(bytes: ByteArray, remoteDir: String, fileName: String): String = withContext(Dispatchers.IO) {
         val sess = session ?: throw IllegalStateException("Not connected")
         FileLogger.log(TAG, "uploadFile: session.isConnected=${sess.isConnected}, bytes=${bytes.size}, file=$fileName")
-        val safeName = fileName.replace("'", "'\\''")
-        val remotePath = "$remoteDir/$safeName"
+        val remotePath = "$remoteDir/$fileName"
         val ch = sess.openChannel("exec") as com.jcraft.jsch.ChannelExec
-        ch.setCommand("mkdir -p '$remoteDir' && cat > '$remotePath'")
+        ch.setCommand(uploadCommand(remoteDir, remotePath))
         ch.inputStream = null
         val os = ch.outputStream
         FileLogger.log(TAG, "uploadFile: connecting exec channel...")

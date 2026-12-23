@@ -6,6 +6,7 @@ import com.clauderemote.model.ClaudeModel
 import com.clauderemote.model.ClaudeSession
 import com.clauderemote.model.ConnectionType
 import com.clauderemote.session.TabManager
+import com.clauderemote.session.ClaudeMdSave
 import com.clauderemote.session.service.CloseVerdict
 import com.clauderemote.session.service.CommFlags
 import com.clauderemote.session.service.ConnectionRegistry
@@ -15,6 +16,7 @@ import com.clauderemote.session.service.ExecUnavailableReason
 import com.clauderemote.session.service.ManifestCommands
 import com.clauderemote.session.service.PooledExecTransportManager
 import com.clauderemote.session.service.PooledRemoteExec
+import com.clauderemote.session.service.RemoteOpsService
 import com.clauderemote.session.service.ReconcileParse
 import com.clauderemote.session.service.UngatedExecChannels
 import com.clauderemote.session.transcript.TranscriptStream
@@ -224,6 +226,131 @@ class ExecRoutingIntegrationTest {
     // ---- exec not UP: the tab session of the server is the fallback ----------------------------
 
     /** `SshManager.disconnect` joins its blocking read loop; closing the raw session first lets that read return. */
+    // ---- F5i I2/I3: uploads and the CLAUDE.md editor of a parked tab --------------------------------
+
+    @Test fun anUploadOfAParkedTabReturnsThePathTheFileReallyHas() = runBlocking {
+        tabs.addTab(tab("t1", "claude-server-a"))
+        val ops = RemoteOpsService(CoroutineScope(Job()), registry, tabs)
+        val tag = "f5i-" + java.util.UUID.randomUUID()
+        for (name in listOf("$tag it's.png", "$tag příloha ž.png", "$tag \$HOME `x`.png", "$tag two\nlines.png")) {
+            val file = File("/tmp/claude-uploads", name)
+            try {
+                val path = ops.uploadFile("t1", name.toByteArray(Charsets.UTF_8), name)
+                assertEquals(file.path, path)
+                assertEquals(name, File(path).readText(Charsets.UTF_8))
+            } finally { file.delete() }
+        }
+    }
+
+    private fun claudeMdOps(folder: String): RemoteOpsService {
+        tabs.addTab(tab("md", "claude-server-md").copy(folder = folder))
+        return RemoteOpsService(CoroutineScope(Job()), registry, tabs)
+    }
+    private val globalMd get() = File(fixture.home, ".claude/CLAUDE.md")
+    private fun mdFolder(name: String) = File(fixture.home, name).apply { mkdirs() }
+
+    @Test fun claudeMdIsReadFromAndSavedToTheSameFileWhateverTheFolder() = runBlocking {
+        globalMd.apply { parentFile.mkdirs(); writeText("GLOBAL") }
+        val text = "# Pravidla ž ─ 😀\n\$HOME 'x' `y`\r\nno newline at the end"
+        val odd = mdFolder("it's a dir & more")
+        val cases = listOf("~" to fixture.home, "~/it's a dir & more" to odd, "rel" to mdFolder("rel"), odd.absolutePath to odd)
+        for ((folder, dir) in cases) {
+            val md = File(dir, "CLAUDE.md").apply { writeText("PROJECT of $folder") }
+            val ops = claudeMdOps(folder)
+            val read = ops.readClaudeMd("md")!!
+            assertEquals("PROJECT of $folder" to false, read.text to read.global)
+            val saved = ops.saveClaudeMd(read, text)
+            assertTrue(saved is ClaudeMdSave.Saved, folder)
+            assertEquals(text, md.readText(), folder)
+            assertEquals(saved.file, ops.readClaudeMd("md"), "what is read next is what was saved")
+            assertTrue(ops.saveClaudeMd(saved.file, "") is ClaudeMdSave.Saved, "an emptied file is a save too, and the second in a row")
+            assertEquals(0L, md.length())
+            assertEquals(listOf("CLAUDE.md"), dir.list()!!.filter { it.startsWith("CLAUDE") }, "nothing is left beside it")
+            tabs.removeTab("md")
+        }
+        assertEquals("GLOBAL", globalMd.readText())
+    }
+
+    @Test fun aProjectWithoutClaudeMdShowsTheGlobalOneAndGetsItsOwnOnlyWhenAsked() = runBlocking {
+        val md = File(mdFolder("my proj"), "CLAUDE.md")
+        val ops = claudeMdOps("~/my proj")
+        assertEquals("" to null, ops.readClaudeMd("md")!!.let { it.text to it.sha }, "neither exists")
+        globalMd.apply { parentFile.mkdirs(); writeText("GLOBAL") }
+        val global = ops.readClaudeMd("md")!!
+        assertEquals("GLOBAL" to true, global.text to global.global)
+        assertTrue(ops.saveClaudeMd(global, "GLOBAL 2") is ClaudeMdSave.Saved)
+        assertEquals("GLOBAL 2", globalMd.readText())
+        assertTrue(!md.exists(), "a save of the global file makes no project file")
+        val saved = ops.saveClaudeMd(global.newInProject(), "MINE")
+        assertTrue(saved is ClaudeMdSave.Saved)
+        assertEquals("MINE", md.readText())
+        val fresh = File(md.parentFile, "fresh").apply { writeText("") }
+        assertEquals(java.nio.file.Files.getPosixFilePermissions(fresh.toPath()), java.nio.file.Files.getPosixFilePermissions(md.toPath()), "the mode of any new file")
+        assertEquals(ClaudeMdSave.Changed, ops.saveClaudeMd(global.newInProject(), "OTHER"), "somebody made it meanwhile")
+        assertEquals("MINE", md.readText())
+    }
+
+    @Test fun aClaudeMdThatCannotBeReadIsAnErrorNotTheGlobalOne() = runBlocking {
+        globalMd.apply { parentFile.mkdirs(); writeText("GLOBAL") }
+        val dir = mdFolder("broken")
+        val md = File(dir, "CLAUDE.md")
+        val ops = claudeMdOps(dir.absolutePath)
+        md.mkdirs()
+        assertNull(ops.readClaudeMd("md"), "a directory")
+        md.delete()
+        java.nio.file.Files.createSymbolicLink(md.toPath(), File(dir, "nowhere").toPath())
+        assertNull(ops.readClaudeMd("md"), "a dangling link")
+        md.delete()
+        md.writeBytes(byteArrayOf('a'.code.toByte(), 0xFF.toByte()))
+        assertNull(ops.readClaudeMd("md"), "not UTF-8: a save would spoil it")
+        md.writeText("secret")
+        md.setReadable(false, false)
+        if (!md.canRead()) assertNull(ops.readClaudeMd("md"), "no permission") // root reads anything
+        tabs.removeTab("md")
+        assertNull(claudeMdOps("${dir.absolutePath}/gone").readClaudeMd("md"), "no such folder")
+    }
+
+    @Test fun aClaudeMdSaveKeepsTheLinkAndTheModeAndNeverOverwritesAChange() = runBlocking {
+        val dir = mdFolder("work")
+        val real = File(mdFolder("shared"), "real.md").apply { writeText("old") }
+        val mode = java.nio.file.attribute.PosixFilePermissions.fromString("rw-r-----")
+        java.nio.file.Files.setPosixFilePermissions(real.toPath(), mode)
+        val link = File(dir, "CLAUDE.md").toPath()
+        java.nio.file.Files.createSymbolicLink(link, real.toPath())
+        val ops = claudeMdOps(dir.absolutePath)
+        val read = ops.readClaudeMd("md")!!
+        assertTrue(ops.saveClaudeMd(read, "new") is ClaudeMdSave.Saved)
+        assertEquals("new", real.readText())
+        assertTrue(java.nio.file.Files.isSymbolicLink(link), "the link stays a link")
+        assertEquals(mode, java.nio.file.Files.getPosixFilePermissions(real.toPath()))
+        assertTrue(ops.saveClaudeMd(read, "new") is ClaudeMdSave.Saved, "the same save again: its answer was lost")
+        real.writeText("Claude was here")
+        assertEquals(ClaudeMdSave.Changed, ops.saveClaudeMd(read, "newer"))
+        assertEquals("Claude was here", real.readText())
+        real.delete()
+        assertEquals(ClaudeMdSave.Changed, ops.saveClaudeMd(read, "newer"), "deleted meanwhile")
+        assertEquals(listOf<String>(), real.parentFile.list()!!.toList())
+    }
+
+    /** J2: whatever step fails, the old file is as it was and nothing is left beside it. */
+    @Test fun aFailedClaudeMdSaveLeavesTheOldFile() = runBlocking {
+        val dir = mdFolder("full")
+        val md = File(dir, "CLAUDE.md").apply { writeText("old") }
+        val sha = { s: String -> RemoteOpsService.sha256(s.toByteArray()) }
+        val cmd = RemoteOpsService.saveFileCmd(md.absolutePath, sha("old"), sha("whole text"))
+        suspend fun run(cmd: String, stdin: String) = registry.execRun(serverId, cmd, stdin = stdin.toByteArray())!!.exitStatus
+        assertEquals(1, run(cmd, "whole"), "an upload cut on the way")
+        // a disk that fills up under the write: 3 bytes and an error
+        assertEquals(1, run("cat() { head -c 3; return 1; }; $cmd", "whole text"), "a full disk")
+        assertTrue(run("mv() { return 1; }; $cmd", "whole text") != 0, "the rename failed")
+        assertEquals("old", md.readText())
+        assertEquals(listOf("CLAUDE.md"), dir.list()!!.toList())
+        assertEquals(0, run(cmd, "whole text"))
+        assertEquals("whole text", md.readText())
+        val gone = RemoteOpsService.saveFileCmd("${dir.absolutePath}/gone/CLAUDE.md", null, sha("x"))
+        assertEquals(1, run(gone, "x"), "no such folder")
+    }
+
     private fun closeTab(mgr: com.clauderemote.connection.SshManager) {
         try { mgr.getSession()?.disconnect() } catch (_: Exception) {}
         runBlocking { kotlinx.coroutines.withTimeout(10_000) { mgr.disconnect() } }

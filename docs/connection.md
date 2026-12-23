@@ -1173,7 +1173,7 @@ transport, and tabs sit 8 to a transport (sshd's default `MaxSessions` is 10). A
 a transport without room, so while exec routing is on a fallback only uses a shell transport where
 `shells + reserved slots + borrowed channels + 1 + 2 <= 10` (`ServerTransportPool.fallbackHeadroom`, 2 =
 channels left for the channels that are still uncounted, `FALLBACK_RESERVE`: the close-state and peer probes of a
-tab's connect, the UI's one-offs that open a channel on a tab's session themselves (`App.kt`: CLAUDE.md read and save), the script
+tab's connect, the script
 install and the `sessions.json` push of `SessionPersistenceService`). A SHORT channel (a poll, a one-off command, the
 redraw kick, an SFTP stat, `withSession`) may take ONE slot of that reserve (`SHORT_RESERVE_SLOTS`, V9 of dávka B):
 the rule is counted by occupancy (`... + 1 + 2 - 1 <= 10`), so two short channels never sit in the reserve at once
