@@ -1,0 +1,121 @@
+REMOVED
+        MARKER="claude-remote-restore-v21"
+        trap 'rm -f "$SCRIPT.tmp.$$" "$DRIFT.tmp.$$" "$SOCKHEAL.tmp.$$" "$SCRIPT.v18.tmp.$$" "$DRIFT.v18.tmp.$$" "$SCRIPT.v19.tmp.$$" "$DRIFT.v19.tmp.$$" "$SCRIPT.v20.tmp.$$" "$DRIFT.v20.tmp.$$"' EXIT
+            -o -name 'restore.sh.v20.tmp.[0-9]*' -o -name 'drift.sh.v20.tmp.[0-9]*' \) \
+# marker-compat (do NOT remove): claude-remote-restore-v6 claude-remote-restore-v7 claude-remote-restore-v8 claude-remote-restore-v9 claude-remote-restore-v10 claude-remote-restore-v11 claude-remote-restore-v12 claude-remote-restore-v13 claude-remote-restore-v14 claude-remote-restore-v15 claude-remote-restore-v16 claude-remote-restore-v17 claude-remote-restore-v18 claude-remote-restore-v19 claude-remote-restore-v20 claude-remote-restore-v21
+                { cp -p "$SCRIPT" "$SCRIPT.v18.tmp.$$" && ! grep -qE 'claude-remote-restore-v(19|20|21)( |$)' "$SCRIPT.v18.tmp.$$" \
+                { cp -p "$SCRIPT" "$SCRIPT.v19.tmp.$$" && ! grep -qE 'claude-remote-restore-v(20|21)( |$)' "$SCRIPT.v19.tmp.$$" \
+                { cp -p "$SCRIPT" "$SCRIPT.v20.tmp.$$" && ! grep -qE 'claude-remote-restore-v(21)( |$)' "$SCRIPT.v20.tmp.$$" \
+# marker-compat (do NOT remove): claude-remote-restore-v6 claude-remote-restore-v7 claude-remote-restore-v8 claude-remote-restore-v9 claude-remote-restore-v10 claude-remote-restore-v11 claude-remote-restore-v12 claude-remote-restore-v13 claude-remote-restore-v14 claude-remote-restore-v15 claude-remote-restore-v16 claude-remote-restore-v17 claude-remote-restore-v18 claude-remote-restore-v19 claude-remote-restore-v20 claude-remote-restore-v21
+    a_sig=""; a_allow=""; a_model=""; a_pmode=""; a_sid=""; a_gm=""; a_gp=""; a_gs=""
+    sid=""; model="DEFAULT"; mode="YOLO"; acct=""
+        # null the manifest wants.
+            cfg=$(tr '\0' '\n' < "/proc/$pid/environ" 2>/dev/null \
+                | sed -n 's|^CLAUDE_CONFIG_DIR=||p' | head -1)
+    [ -n "$LIVE_TBL" ] && printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$s" "$folder" "$mode" "$model" "$alias" "$sid" "$acct" >> "$LIVE_TBL"
+            accountSlug: (if (.[6] // "")=="" then null else .[6] end)
+            | if $om[$n] == "a" then ($am[$n] | crsafe)
+             | (if $l and ($l.accountSlug != null) then . + {accountSlug:$l.accountSlug} else . end)))
+        | map(select(.tmuxSessionName as $n | ($forget | index($n)) | not))' 2>/dev/null)
+                { cp -p "$DRIFT" "$DRIFT.v18.tmp.$$" && ! grep -qE 'claude-remote-restore-v(19|20|21)( |$)' "$DRIFT.v18.tmp.$$" \
+                { cp -p "$DRIFT" "$DRIFT.v19.tmp.$$" && ! grep -qE 'claude-remote-restore-v(20|21)( |$)' "$DRIFT.v19.tmp.$$" \
+                { cp -p "$DRIFT" "$DRIFT.v20.tmp.$$" && ! grep -qE 'claude-remote-restore-v(21)( |$)' "$DRIFT.v20.tmp.$$" \
+# marker-compat (do NOT remove): claude-remote-restore-v6 claude-remote-restore-v7 claude-remote-restore-v8 claude-remote-restore-v9 claude-remote-restore-v10 claude-remote-restore-v11 claude-remote-restore-v12 claude-remote-restore-v13 claude-remote-restore-v14 claude-remote-restore-v15 claude-remote-restore-v16 claude-remote-restore-v17 claude-remote-restore-v18 claude-remote-restore-v19 claude-remote-restore-v20 claude-remote-restore-v21
+ADDED
+        MARKER="claude-remote-restore-v22"
+        trap 'rm -f "$SCRIPT.tmp.$$" "$DRIFT.tmp.$$" "$SOCKHEAL.tmp.$$" "$SCRIPT.v18.tmp.$$" "$DRIFT.v18.tmp.$$" "$SCRIPT.v19.tmp.$$" "$DRIFT.v19.tmp.$$" "$SCRIPT.v20.tmp.$$" "$DRIFT.v20.tmp.$$" "$SCRIPT.v21.tmp.$$" "$DRIFT.v21.tmp.$$"' EXIT
+            -o -name 'restore.sh.v2[01].tmp.[0-9]*' -o -name 'drift.sh.v2[01].tmp.[0-9]*' \) \
+# marker-compat (do NOT remove): claude-remote-restore-v6 claude-remote-restore-v7 claude-remote-restore-v8 claude-remote-restore-v9 claude-remote-restore-v10 claude-remote-restore-v11 claude-remote-restore-v12 claude-remote-restore-v13 claude-remote-restore-v14 claude-remote-restore-v15 claude-remote-restore-v16 claude-remote-restore-v17 claude-remote-restore-v18 claude-remote-restore-v19 claude-remote-restore-v20 claude-remote-restore-v21 claude-remote-restore-v22
+                { cp -p "$SCRIPT" "$SCRIPT.v18.tmp.$$" && ! grep -qE 'claude-remote-restore-v(19|20|21|22)( |$)' "$SCRIPT.v18.tmp.$$" \
+                { cp -p "$SCRIPT" "$SCRIPT.v19.tmp.$$" && ! grep -qE 'claude-remote-restore-v(20|21|22)( |$)' "$SCRIPT.v19.tmp.$$" \
+                { cp -p "$SCRIPT" "$SCRIPT.v20.tmp.$$" && ! grep -qE 'claude-remote-restore-v(21|22)( |$)' "$SCRIPT.v20.tmp.$$" \
+            # ---- rollback copy of restore.sh as of v21 (D6-S, v20) ----
+            if grep -qE 'claude-remote-restore-v21( |$)' "$SCRIPT" 2>/dev/null && [ ! -e "$SCRIPT.v21" ]; then
+                { cp -p "$SCRIPT" "$SCRIPT.v21.tmp.$$" && ! grep -qE 'claude-remote-restore-v(22)( |$)' "$SCRIPT.v21.tmp.$$" \
+                    && ln "$SCRIPT.v21.tmp.$$" "$SCRIPT.v21" \
+                    && echo "[$(date -u +%FT%TZ)] install: the v21 restore.sh kept as restore.sh.v21 (rollback)" >> "$HOME/.claude-remote/install.log"; } 2>/dev/null || :
+                rm -f "$SCRIPT.v21.tmp.$$"
+            fi
+            # ---- end of the rollback copy of restore.sh as of v21 ----
+# marker-compat (do NOT remove): claude-remote-restore-v6 claude-remote-restore-v7 claude-remote-restore-v8 claude-remote-restore-v9 claude-remote-restore-v10 claude-remote-restore-v11 claude-remote-restore-v12 claude-remote-restore-v13 claude-remote-restore-v14 claude-remote-restore-v15 claude-remote-restore-v16 claude-remote-restore-v17 claude-remote-restore-v18 claude-remote-restore-v19 claude-remote-restore-v20 claude-remote-restore-v21 claude-remote-restore-v22
+# ---- the config dir of a claude, and every pane of a session (v22) ----
+# The config dir an environ (one variable per line) means: CLAUDE_CONFIG_DIR, or ~/.claude of its HOME without it.
+# Empty = not known.
+config_dir_of() {
+    case $'\n'"$1" in
+        *$'\n'CLAUDE_CONFIG_DIR=*) printf '%s\n' "$1" | sed -n 's|^CLAUDE_CONFIG_DIR=||p';;
+        *) printf '%s\n' "$1" | sed -n 's|^HOME=\(.*\)$|\1/.claude|p';;
+    esac | head -1 | sed 's|/*$||'
+}
+declare -A DRIFT_PANES
+while IFS= read -r _l; do
+    is_ours "${_l#* }" && DRIFT_PANES[${_l#* }]="${DRIFT_PANES[${_l#* }]:-} ${_l%% *}"
+done < <(tmux -u list-panes -a -F '#{pane_pid} #{session_name}' 2>/dev/null)
+# ---- end of the config dir and the panes ----
+
+    # v22: a_cmd=1 when this claude is not the interactive session: the argument after its own name (argv[0], or the
+    # script's path after its interpreter) is not an option (`claude update`, `claude mcp list`; a prompt put first is
+    # not told apart), or an option prints and exits (-p, -v, -h, also in a cluster like -cp).
+    a_sig=""; a_allow=""; a_model=""; a_pmode=""; a_sid=""; a_gm=""; a_gp=""; a_gs=""; a_bin=""; a_cmd=""
+            case "$a_bin" in
+                "") case "${a##*/}" in claude) a_bin=1;; esac;;
+                1)  a_bin=2; case "$a" in -*) ;; *) a_cmd=1;; esac;;
+            esac
+                --print|--version|--help) a_cmd=1;;
+                --*) ;;
+                -*[pvh]*) a_cmd=1;;
+    sid=""; model="DEFAULT"; mode="YOLO"; acct=""; acct_known=0
+        # null the manifest wants, when acct_known says so.
+            penv=$(tr '\0' '\n' 2>/dev/null < "/proc/$pid/environ")
+            cfg=$(printf '%s\n' "$penv" | sed -n 's|^CLAUDE_CONFIG_DIR=||p' | head -1)
+            # ---- is an empty account the default login, or not known (v22) ----
+            # An empty acct clears the manifest's slug (the session moved to the default login) only when this is
+            # certain; anything else leaves acct_known=0 and the slug stays. Certain = the environ was read (a process
+            # that ended or is inside execve reads as empty) and, looked at AFTER that read, the pid is still a claude
+            # that runs (no zombie) under the parent of this tick's ps snapshot (not a reused pid); it is the interactive
+            # claude (a_cmd above); and its config dir is ~/.claude of drift's own HOME, by CLAUDE_CONFIG_DIR or by its
+            # HOME without it. Another config dir (claude-local), an empty CLAUDE_CONFIG_DIR and another HOME are
+            # neither an account nor default.
+            a_dir=$(config_dir_of "$penv")
+            a_comm=""; a_state=""; a_ppid=""
+            { read -r _ a_comm a_state a_ppid _; } 2>/dev/null < "/proc/$pid/stat"
+            if [ -n "$a_bin" ] && [ -z "$a_cmd" ] && [ "$a_comm" = "(claude)" ] \
+               && { [ -n "$acct" ] || [ "$a_dir" = "$HOME/.claude" ]; }; then
+                case "$a_state" in
+                    ""|Z|X|x) ;;
+                    *) case " ${DRIFT_KIDS[$a_ppid]:-} " in *" $pid "*) acct_known=1;; esac;;
+                esac
+            fi
+            # A claude in another pane or window of the session with another config dir: which of them is the session's
+            # changes with the active window, so the account is not known and neither is written. The panes not listed
+            # (the call failed, a session made since) = not known either.
+            case " ${DRIFT_PANES[$s]:-} " in *" $pane_pid "*) ;; *) acct_known=0;; esac
+            for a_pane in ${DRIFT_PANES[$s]:-}; do
+                [ "$a_pane" != "$pane_pid" ] || continue
+                a_other=$(find_claude_descendant "$a_pane")
+                [ -n "$a_other" ] || continue
+                a_other=$(config_dir_of "$(tr '\0' '\n' 2>/dev/null < "/proc/$a_other/environ")")
+                [ "$a_other" = "$a_dir" ] || { acct=""; acct_known=0; }
+            done
+            # ---- end of is an empty account the default login ----
+    [ -n "$LIVE_TBL" ] && printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$s" "$folder" "$mode" "$model" "$alias" "$sid" "$acct" "$acct_known" >> "$LIVE_TBL"
+            accountSlug: (if (.[6] // "")=="" then null else .[6] end),
+            acctKnown: (.[7]=="1")
+            | if $om[$n] == "a" then ($am[$n] | crsafe | del(.acctKnown))
+    # v22: acctKnown (this tick read the account for certain) lets a null accountSlug clear the old one: null used to
+    # mean both "default login" and "not known", so a session moved to the default login came back on its old account
+    # after a reboot. It lives only inside this tick and is never written.
+             | (if $l and ($l.acctKnown or $l.accountSlug != null) then . + {accountSlug:$l.accountSlug} else . end)))
+        | map(select(.tmuxSessionName as $n | ($forget | index($n)) | not) | del(.acctKnown))' 2>/dev/null)
+                { cp -p "$DRIFT" "$DRIFT.v18.tmp.$$" && ! grep -qE 'claude-remote-restore-v(19|20|21|22)( |$)' "$DRIFT.v18.tmp.$$" \
+                { cp -p "$DRIFT" "$DRIFT.v19.tmp.$$" && ! grep -qE 'claude-remote-restore-v(20|21|22)( |$)' "$DRIFT.v19.tmp.$$" \
+                { cp -p "$DRIFT" "$DRIFT.v20.tmp.$$" && ! grep -qE 'claude-remote-restore-v(21|22)( |$)' "$DRIFT.v20.tmp.$$" \
+            # ---- rollback copy of drift.sh as of v21 (D6-S, v20) ----
+            if grep -qE 'claude-remote-restore-v21( |$)' "$DRIFT" 2>/dev/null && [ ! -e "$DRIFT.v21" ]; then
+                { cp -p "$DRIFT" "$DRIFT.v21.tmp.$$" && ! grep -qE 'claude-remote-restore-v(22)( |$)' "$DRIFT.v21.tmp.$$" \
+                    && ln "$DRIFT.v21.tmp.$$" "$DRIFT.v21" \
+                    && echo "[$(date -u +%FT%TZ)] install: the v21 drift.sh kept as drift.sh.v21 (rollback)" >> "$HOME/.claude-remote/install.log"; } 2>/dev/null || :
+                rm -f "$DRIFT.v21.tmp.$$"
+            fi
+            # ---- end of the rollback copy of drift.sh as of v21 ----
+# marker-compat (do NOT remove): claude-remote-restore-v6 claude-remote-restore-v7 claude-remote-restore-v8 claude-remote-restore-v9 claude-remote-restore-v10 claude-remote-restore-v11 claude-remote-restore-v12 claude-remote-restore-v13 claude-remote-restore-v14 claude-remote-restore-v15 claude-remote-restore-v16 claude-remote-restore-v17 claude-remote-restore-v18 claude-remote-restore-v19 claude-remote-restore-v20 claude-remote-restore-v21 claude-remote-restore-v22

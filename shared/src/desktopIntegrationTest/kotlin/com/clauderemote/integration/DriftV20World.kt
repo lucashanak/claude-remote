@@ -68,6 +68,8 @@ internal class DriftWorld(val fixture: SshdFixture, val session: Session) {
     fun installV19(prefix: String): String = install(Goldens.v19Stdin(prefix), "v19")
     /** The installer v20 shipped (golden, e06acc5), as the live box ran it before v21. */
     fun installGoldenV20(prefix: String): String = install(Goldens.v20Stdin(prefix), "golden v20")
+    /** The installer v21 shipped (golden, c9f6ed2d), as the live box ran it before v22. */
+    fun installGoldenV21(prefix: String): String = install(Goldens.v21Stdin(prefix), "golden v21")
     fun installV18(): String = install(Goldens.v18Stdin(), "v18")
 
     /** One drift tick as the timer unit runs it (`env -i`, the unit's PATH, no locale); fails on a non-zero exit. */
@@ -167,8 +169,15 @@ internal object Goldens {
     /** `INSTALL_RESTORE_COMMAND` of 1bdcbd5 (marker v19). */
     val v19: String by lazy { file("restore-installer-v19.sh") }
 
-    /** `INSTALL_RESTORE_COMMAND` of e06acc5 (marker v20, what the live box runs since 2026-11-12). */
+    /** `INSTALL_RESTORE_COMMAND` of e06acc5 (marker v20, what the live box ran from 2026-11-12). */
     val v20: String by lazy { file("restore-installer-v20.sh") }
+
+    /** `INSTALL_RESTORE_COMMAND` of c9f6ed2d (marker v21, what the live box runs since 2026-12-06). */
+    val v21: String by lazy { file("restore-installer-v21.sh") }
+
+    /** v21's stdin: its installer, its prefix write (unchanged in v22: `DriftPrefixesTest`), the end line. */
+    fun v21Stdin(prefix: String): ByteArray =
+        (v21 + "\n" + SessionPersistenceService.prefixWrite(prefix) + "\n" + SessionPersistenceService.INSTALL_RESTORE_END + "\n").toByteArray()
 
     /** v20's stdin: its installer, its prefix write (unchanged in v21: `DriftPrefixesTest`), the end line. */
     fun v20Stdin(prefix: String): ByteArray =

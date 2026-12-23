@@ -401,12 +401,12 @@ class DriftV20IntegrationTest {
     }
 
     /**
-     * The step on the live box, v20 → v21 (OOMPolicy hotfix, 2026-12-06): the three scripts rewritten (install.log
+     * The step from v20 to this tree (v20 → v21 on the live box, 2026-12-06; v21 → v22 in `DriftV22IntegrationTest`): the three scripts rewritten (install.log
      * names v20's compat line), the units stay, the replaced v20 restore.sh and drift.sh kept as `.v20` byte for byte
      * (no `.v19`, no copy of tmux-sockheal.sh), a v20 client after it finds its marker in the compat line and rewrites
      * nothing, and the drift ticks over the state v20 left without starting or rewriting anything.
      */
-    @Test fun theStepFromV20KeepsTheV20ScriptsAndAV20ClientLeavesV21Alone() = world {
+    @Test fun theStepFromV20KeepsTheV20ScriptsAndAV20ClientLeavesTheNewOnesAlone() = world {
         installGoldenV20(TmuxNameParser.DEFAULT_PREFIX)
         live("claude-server-a", claude = listOf("--dangerously-skip-permissions", "--resume", uuid1))
         manifest(entry("claude-server-a", sid = uuid1))
@@ -419,7 +419,7 @@ class DriftV20IntegrationTest {
         assertFalse("DRIFT_TIMER_INSTALLED" in out || "RESTORE_UNIT_INSTALLED" in out, "the units stay: no daemon-reload\n$out")
         val log = read("install.log").substring(logBefore)
         val compat20 = "# marker-compat (do NOT remove): " + (6..20).joinToString(" ") { "claude-remote-restore-v$it" }
-        for ((name, _) in scripts) assertContains(log, "$name missing claude-remote-restore-v21 — rewriting; prior marker line: $compat20\n")
+        for ((name, _) in scripts) assertContains(log, "$name missing claude-remote-restore-v${com.clauderemote.session.service.SessionPersistenceService.MARKER_VERSION} — rewriting; prior marker line: $compat20\n")
         for ((name, eof) in scripts.take(2)) {
             assertEquals(Goldens.heredoc(Goldens.v20, eof), read("$name.v20"), "$name.v20 is the v20 script")
             assertContains(log, "install: the v20 $name kept as $name.v20 (rollback)")
@@ -429,11 +429,11 @@ class DriftV20IntegrationTest {
         val now = scripts.map { script(it.first) }
         assertEquals(scripts.map { Goldens.heredoc(v20Installer, it.second) }, now)
         val o = installGoldenV20(TmuxNameParser.DEFAULT_PREFIX)
-        assertTrue("RESTORE_SCRIPT_PRESENT" in o.lines() && o.lines().none { it.endsWith("_SCRIPT_INSTALLED") }, "a v20 client rewrote v21:\n$o")
-        assertEquals(now, scripts.map { script(it.first) }, "nothing rewritten after v21")
+        assertTrue("RESTORE_SCRIPT_PRESENT" in o.lines() && o.lines().none { it.endsWith("_SCRIPT_INSTALLED") }, "a v20 client rewrote the newer scripts:\n$o")
+        assertEquals(now, scripts.map { script(it.first) }, "nothing rewritten after the step")
         repeat(2) { tick() }
-        assertEquals(sf, read("sessions.restore.json"), "v21 rewrote the manifest v20 left")
-        assertEquals(panes, panes(), "v21 restarted a session")
+        assertEquals(sf, read("sessions.restore.json"), "the step rewrote the manifest v20 left")
+        assertEquals(panes, panes(), "the step restarted a session")
         assertEquals(emptyList(), launches())
         assertTrue(cr.list()!!.none { ".tmp." in it }, "temp files left")
     }

@@ -373,7 +373,7 @@ cr_folder() {
 # ---- end of the folder of a manifest entry ----"""
 
         /** The marker version [INSTALL_RESTORE_COMMAND] carries: `MARKER` is made of it; `DriftPrefixesTest` holds the compat lines to it. */
-        internal const val MARKER_VERSION = 21
+        internal const val MARKER_VERSION = 22
 
         /**
          * The installer's rollback copy of [name] (in `$`[variable]) as of marker v[ver]: kept once when the script the
@@ -420,7 +420,7 @@ cr_folder() {
         LOCK="${'$'}HOME/.claude-remote/sessions.lock"
         MARKER="claude-remote-restore-v$MARKER_VERSION"
         # An install cut short (set -e, a dropped SSH session) must not leave a temp script behind.
-        trap 'rm -f "${'$'}SCRIPT.tmp.${'$'}${'$'}" "${'$'}DRIFT.tmp.${'$'}${'$'}" "${'$'}SOCKHEAL.tmp.${'$'}${'$'}" "${'$'}SCRIPT.v18.tmp.${'$'}${'$'}" "${'$'}DRIFT.v18.tmp.${'$'}${'$'}" "${'$'}SCRIPT.v19.tmp.${'$'}${'$'}" "${'$'}DRIFT.v19.tmp.${'$'}${'$'}" "${'$'}SCRIPT.v20.tmp.${'$'}${'$'}" "${'$'}DRIFT.v20.tmp.${'$'}${'$'}"' EXIT
+        trap 'rm -f "${'$'}SCRIPT.tmp.${'$'}${'$'}" "${'$'}DRIFT.tmp.${'$'}${'$'}" "${'$'}SOCKHEAL.tmp.${'$'}${'$'}" "${'$'}SCRIPT.v18.tmp.${'$'}${'$'}" "${'$'}DRIFT.v18.tmp.${'$'}${'$'}" "${'$'}SCRIPT.v19.tmp.${'$'}${'$'}" "${'$'}DRIFT.v19.tmp.${'$'}${'$'}" "${'$'}SCRIPT.v20.tmp.${'$'}${'$'}" "${'$'}DRIFT.v20.tmp.${'$'}${'$'}" "${'$'}SCRIPT.v21.tmp.${'$'}${'$'}" "${'$'}DRIFT.v21.tmp.${'$'}${'$'}"' EXIT
         touch "${'$'}LOCK"
         echo "[${'$'}(date -u +%FT%TZ)] install: invoked by client" >> "${'$'}HOME/.claude-remote/install.log"
         # v20 (H10): each script missing the marker is written to its temp file first; the three renames follow back to
@@ -429,7 +429,7 @@ cr_folder() {
         # An install killed outright (SIGKILL: no trap) leaves its temp files: ours, older than an hour, go here.
         find "${'$'}HOME/.claude-remote" -maxdepth 1 -type f \( -name 'restore.sh.tmp.[0-9]*' -o -name 'drift.sh.tmp.[0-9]*' \
             -o -name 'tmux-sockheal.sh.tmp.[0-9]*' -o -name 'restore.sh.v1[89].tmp.[0-9]*' -o -name 'drift.sh.v1[89].tmp.[0-9]*' \
-            -o -name 'restore.sh.v20.tmp.[0-9]*' -o -name 'drift.sh.v20.tmp.[0-9]*' \) \
+            -o -name 'restore.sh.v2[01].tmp.[0-9]*' -o -name 'drift.sh.v2[01].tmp.[0-9]*' \) \
             -mmin +60 -delete 2>/dev/null || true
         R_NEW=0; D_NEW=0; S_NEW=0
         if ! grep -q "${'$'}MARKER" "${'$'}SCRIPT" 2>/dev/null; then
@@ -438,7 +438,7 @@ cr_folder() {
             # block by block, which could execute a mix of the old and the new script.
             cat > "${'$'}SCRIPT.tmp.${'$'}${'$'}" <<'RESTORE_EOF'
 #!/usr/bin/env bash
-# marker-compat (do NOT remove): claude-remote-restore-v6 claude-remote-restore-v7 claude-remote-restore-v8 claude-remote-restore-v9 claude-remote-restore-v10 claude-remote-restore-v11 claude-remote-restore-v12 claude-remote-restore-v13 claude-remote-restore-v14 claude-remote-restore-v15 claude-remote-restore-v16 claude-remote-restore-v17 claude-remote-restore-v18 claude-remote-restore-v19 claude-remote-restore-v20 claude-remote-restore-v21
+# marker-compat (do NOT remove): claude-remote-restore-v6 claude-remote-restore-v7 claude-remote-restore-v8 claude-remote-restore-v9 claude-remote-restore-v10 claude-remote-restore-v11 claude-remote-restore-v12 claude-remote-restore-v13 claude-remote-restore-v14 claude-remote-restore-v15 claude-remote-restore-v16 claude-remote-restore-v17 claude-remote-restore-v18 claude-remote-restore-v19 claude-remote-restore-v20 claude-remote-restore-v21 claude-remote-restore-v22
 # Makes any installed client's `grep -q ${'$'}MARKER` find its marker so it takes the
 # PRESENT no-op path and does NOT rewrite this file (reverting the fixes) nor run
 # the daemon-reload/enable reinstall that correlates with the tmux-server death.
@@ -751,13 +751,14 @@ RESTORE_EOF
 ${rollbackCopy("SCRIPT", "restore.sh", 18)}
 ${rollbackCopy("SCRIPT", "restore.sh", 19)}
 ${rollbackCopy("SCRIPT", "restore.sh", 20)}
+${rollbackCopy("SCRIPT", "restore.sh", 21)}
             R_NEW=1
         fi
         if ! grep -q "${'$'}MARKER" "${'$'}DRIFT" 2>/dev/null; then
             echo "[${'$'}(date -u +%FT%TZ)] install: drift.sh missing ${'$'}MARKER — rewriting; prior marker line: ${'$'}(grep -m1 'claude-remote-restore-v' "${'$'}DRIFT" 2>/dev/null || echo '<none/new file>')" >> "${'$'}HOME/.claude-remote/install.log"
             cat > "${'$'}DRIFT.tmp.${'$'}${'$'}" <<'DRIFT_EOF'
 #!/usr/bin/env bash
-# marker-compat (do NOT remove): claude-remote-restore-v6 claude-remote-restore-v7 claude-remote-restore-v8 claude-remote-restore-v9 claude-remote-restore-v10 claude-remote-restore-v11 claude-remote-restore-v12 claude-remote-restore-v13 claude-remote-restore-v14 claude-remote-restore-v15 claude-remote-restore-v16 claude-remote-restore-v17 claude-remote-restore-v18 claude-remote-restore-v19 claude-remote-restore-v20 claude-remote-restore-v21
+# marker-compat (do NOT remove): claude-remote-restore-v6 claude-remote-restore-v7 claude-remote-restore-v8 claude-remote-restore-v9 claude-remote-restore-v10 claude-remote-restore-v11 claude-remote-restore-v12 claude-remote-restore-v13 claude-remote-restore-v14 claude-remote-restore-v15 claude-remote-restore-v16 claude-remote-restore-v17 claude-remote-restore-v18 claude-remote-restore-v19 claude-remote-restore-v20 claude-remote-restore-v21 claude-remote-restore-v22
 # Makes any installed client's `grep -q ${'$'}MARKER` find its marker so it takes the
 # PRESENT no-op path and does NOT rewrite this file (reverting the fixes) nor run
 # the daemon-reload/enable reinstall that correlates with the tmux-server death.
@@ -919,6 +920,21 @@ find_claude_descendant() {
     done
 }
 
+# ---- the config dir of a claude, and every pane of a session (v22) ----
+# The config dir an environ (one variable per line) means: CLAUDE_CONFIG_DIR, or ~/.claude of its HOME without it.
+# Empty = not known.
+config_dir_of() {
+    case ${'$'}'\n'"${'$'}1" in
+        *${'$'}'\n'CLAUDE_CONFIG_DIR=*) printf '%s\n' "${'$'}1" | sed -n 's|^CLAUDE_CONFIG_DIR=||p';;
+        *) printf '%s\n' "${'$'}1" | sed -n 's|^HOME=\(.*\)${'$'}|\1/.claude|p';;
+    esac | head -1 | sed 's|/*${'$'}||'
+}
+declare -A DRIFT_PANES
+while IFS= read -r _l; do
+    is_ours "${'$'}{_l#* }" && DRIFT_PANES[${'$'}{_l#* }]="${'$'}{DRIFT_PANES[${'$'}{_l#* }]:-} ${'$'}{_l%% *}"
+done < <(tmux -u list-panes -a -F '#{pane_pid} #{session_name}' 2>/dev/null)
+# ---- end of the config dir and the panes ----
+
 # ---- sessions only a line of prefixes names (B1) ----
 # A session whose name starts with ${TmuxNameParser.DEFAULT_PREFIX} is ours by its name alone, as in v18 (and only such a session makes
 # the __anchor__ check above). One only a line of ~/.claude-remote/prefixes names may be somebody else's, so drift
@@ -963,11 +979,18 @@ while IFS= read -r s; do
     # prompt; model, mode and session id are the argument after --model, --permission-mode and --resume or
     # --session-id, the first of each (a prompt that names `--session-id <id>` is one argument and never matches). A
     # value that equals a flag's text counts as that flag, as claude's own parser reads it (a limit).
-    a_sig=""; a_allow=""; a_model=""; a_pmode=""; a_sid=""; a_gm=""; a_gp=""; a_gs=""
+    # v22: a_cmd=1 when this claude is not the interactive session: the argument after its own name (argv[0], or the
+    # script's path after its interpreter) is not an option (`claude update`, `claude mcp list`; a prompt put first is
+    # not told apart), or an option prints and exits (-p, -v, -h, also in a cluster like -cp).
+    a_sig=""; a_allow=""; a_model=""; a_pmode=""; a_sid=""; a_gm=""; a_gp=""; a_gs=""; a_bin=""; a_cmd=""
     if [ -n "${'$'}pid" ]; then
         a_prev=""
         while IFS= read -r -d '' a || [ -n "${'$'}a" ]; do
             [ "${'$'}a" = "--" ] && break
+            case "${'$'}a_bin" in
+                "") case "${'$'}{a##*/}" in claude) a_bin=1;; esac;;
+                1)  a_bin=2; case "${'$'}a" in -*) ;; *) a_cmd=1;; esac;;
+            esac
             case "${'$'}a_prev" in
                 --model) [ -n "${'$'}a_gm" ] || { a_gm=1; a_model=${'$'}a; };;
                 --permission-mode) [ -n "${'$'}a_gp" ] || { a_gp=1; a_pmode=${'$'}a; };;
@@ -976,6 +999,9 @@ while IFS= read -r s; do
             case "${'$'}a" in
                 --dangerously-skip-permissions) a_sig=1;;
                 --allow-dangerously-skip-permissions) a_sig=1; a_allow=1;;
+                --print|--version|--help) a_cmd=1;;
+                --*) ;;
+                -*[pvh]*) a_cmd=1;;
             esac
             a_prev=${'$'}a
         done 2>/dev/null < "/proc/${'$'}pid/cmdline"
@@ -990,18 +1016,48 @@ while IFS= read -r s; do
             fi;;
     esac
     # ---- end of a session only a line of prefixes names ----
-    sid=""; model="DEFAULT"; mode="YOLO"; acct=""
+    sid=""; model="DEFAULT"; mode="YOLO"; acct=""; acct_known=0
     if [ -n "${'$'}pid" ]; then
         # ACCOUNT: the login this pane actually runs under. The command PREFIX
         # (CLAUDE_CONFIG_DIR=... claude ...) is an env assignment, not an argv
         # token, so cmdline can't show it — the process's own environ can.
         # Empty ⇒ the default ~/.claude login (no var), which is exactly the
-        # null the manifest wants.
+        # null the manifest wants, when acct_known says so.
         cfg=""
         if [ -r "/proc/${'$'}pid/environ" ]; then
-            cfg=${'$'}(tr '\0' '\n' < "/proc/${'$'}pid/environ" 2>/dev/null \
-                | sed -n 's|^CLAUDE_CONFIG_DIR=||p' | head -1)
+            penv=${'$'}(tr '\0' '\n' 2>/dev/null < "/proc/${'$'}pid/environ")
+            cfg=${'$'}(printf '%s\n' "${'$'}penv" | sed -n 's|^CLAUDE_CONFIG_DIR=||p' | head -1)
             acct=${'$'}(printf '%s' "${'$'}cfg" | sed -n 's|.*/accounts/\([^/]*\)/*${'$'}|\1|p')
+            # ---- is an empty account the default login, or not known (v22) ----
+            # An empty acct clears the manifest's slug (the session moved to the default login) only when this is
+            # certain; anything else leaves acct_known=0 and the slug stays. Certain = the environ was read (a process
+            # that ended or is inside execve reads as empty) and, looked at AFTER that read, the pid is still a claude
+            # that runs (no zombie) under the parent of this tick's ps snapshot (not a reused pid); it is the interactive
+            # claude (a_cmd above); and its config dir is ~/.claude of drift's own HOME, by CLAUDE_CONFIG_DIR or by its
+            # HOME without it. Another config dir (claude-local), an empty CLAUDE_CONFIG_DIR and another HOME are
+            # neither an account nor default.
+            a_dir=${'$'}(config_dir_of "${'$'}penv")
+            a_comm=""; a_state=""; a_ppid=""
+            { read -r _ a_comm a_state a_ppid _; } 2>/dev/null < "/proc/${'$'}pid/stat"
+            if [ -n "${'$'}a_bin" ] && [ -z "${'$'}a_cmd" ] && [ "${'$'}a_comm" = "(claude)" ] \
+               && { [ -n "${'$'}acct" ] || [ "${'$'}a_dir" = "${'$'}HOME/.claude" ]; }; then
+                case "${'$'}a_state" in
+                    ""|Z|X|x) ;;
+                    *) case " ${'$'}{DRIFT_KIDS[${'$'}a_ppid]:-} " in *" ${'$'}pid "*) acct_known=1;; esac;;
+                esac
+            fi
+            # A claude in another pane or window of the session with another config dir: which of them is the session's
+            # changes with the active window, so the account is not known and neither is written. The panes not listed
+            # (the call failed, a session made since) = not known either.
+            case " ${'$'}{DRIFT_PANES[${'$'}s]:-} " in *" ${'$'}pane_pid "*) ;; *) acct_known=0;; esac
+            for a_pane in ${'$'}{DRIFT_PANES[${'$'}s]:-}; do
+                [ "${'$'}a_pane" != "${'$'}pane_pid" ] || continue
+                a_other=${'$'}(find_claude_descendant "${'$'}a_pane")
+                [ -n "${'$'}a_other" ] || continue
+                a_other=${'$'}(config_dir_of "${'$'}(tr '\0' '\n' 2>/dev/null < "/proc/${'$'}a_other/environ")")
+                [ "${'$'}a_other" = "${'$'}a_dir" ] || { acct=""; acct_known=0; }
+            done
+            # ---- end of is an empty account the default login ----
         fi
         case "${'$'}a_model" in
             opus)   model=OPUS;;
@@ -1043,7 +1099,7 @@ while IFS= read -r s; do
         fi
     fi
     case "${'$'}s" in *--*) alias="${'$'}{s##*--}";; *) alias="";; esac
-    [ -n "${'$'}LIVE_TBL" ] && printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "${'$'}s" "${'$'}folder" "${'$'}mode" "${'$'}model" "${'$'}alias" "${'$'}sid" "${'$'}acct" >> "${'$'}LIVE_TBL"
+    [ -n "${'$'}LIVE_TBL" ] && printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "${'$'}s" "${'$'}folder" "${'$'}mode" "${'$'}model" "${'$'}alias" "${'$'}sid" "${'$'}acct" "${'$'}acct_known" >> "${'$'}LIVE_TBL"
 done < <(tmux -u list-sessions -F '#{session_name}' 2>/dev/null)
 # ---- end of the live sessions ----
 LIVE="[]"
@@ -1053,7 +1109,8 @@ if [ -n "${'$'}LIVE_TBL" ]; then
             id: .[0], serverId: "", folder: .[1], mode: .[2], model: .[3],
             tmuxSessionName: .[0], connectionType: "SSH", alias: .[4],
             claudeSessionId: (if .[5]=="" then null else .[5] end), createdAt: 0,
-            accountSlug: (if (.[6] // "")=="" then null else .[6] end)
+            accountSlug: (if (.[6] // "")=="" then null else .[6] end),
+            acctKnown: (.[7]=="1")
         })' "${'$'}LIVE_TBL" 2>/dev/null)
     rm -f "${'$'}LIVE_TBL"
     [ -n "${'$'}LIVE" ] || LIVE="[]"
@@ -1068,7 +1125,7 @@ if [ -n "${'$'}OWN_META" ]; then
         (${'$'}app0[0] | map({key: .tmuxSessionName, value: .}) | from_entries) as ${'$'}am
         | (${'$'}own | split("\n") | map(select(length > 0) | {key: .[2:], value: .[0:1]}) | from_entries) as ${'$'}om
         | map(.tmuxSessionName as ${'$'}n
-            | if ${'$'}om[${'$'}n] == "a" then (${'$'}am[${'$'}n] | crsafe)
+            | if ${'$'}om[${'$'}n] == "a" then (${'$'}am[${'$'}n] | crsafe | del(.acctKnown))
               elif ${'$'}om[${'$'}n] == "c" then . + {serverId: ((${'$'}am[${'$'}n].serverId // "") | if type == "string" then . else "" end)}
               else . end)
         | map(select(type == "object"))' 2>/dev/null) && [ -n "${'$'}NL" ]; then
@@ -1221,15 +1278,18 @@ LIVE=${'$'}(echo "${'$'}LIVE" | jq -c 'map(.tmuxSessionName)')"
     # "forget" the session. Keep every OLD entry (refresh its live sid), append
     # live sessions not yet in the manifest, THEN subtract tombstoned names so
     # an explicit close leaves the manifest for good.
+    # v22: acctKnown (this tick read the account for certain) lets a null accountSlug clear the old one: null used to
+    # mean both "default login" and "not known", so a session moved to the default login came back on its old account
+    # after a reboot. It lives only inside this tick and is never written.
     NEW=${'$'}(jq -n --slurpfile old0 <(printf '%s' "${'$'}OLD") --slurpfile live0 <(printf '%s' "${'$'}LIVE") --argjson forget "${'$'}FORGET" '
         ${'$'}old0[0] as ${'$'}old | ${'$'}live0[0] as ${'$'}live
         | ((${'$'}live | map({key:.tmuxSessionName, value:.}) | from_entries) as ${'$'}lm
         | (${'$'}old | map(.tmuxSessionName)) as ${'$'}on
         | (${'$'}old | map(. as ${'$'}o | (${'$'}lm[${'$'}o.tmuxSessionName]) as ${'$'}l
              | (if ${'$'}l and (${'$'}l.claudeSessionId != null) then ${'$'}o + {claudeSessionId:${'$'}l.claudeSessionId} else ${'$'}o end)
-             | (if ${'$'}l and (${'$'}l.accountSlug != null) then . + {accountSlug:${'$'}l.accountSlug} else . end)))
+             | (if ${'$'}l and (${'$'}l.acctKnown or ${'$'}l.accountSlug != null) then . + {accountSlug:${'$'}l.accountSlug} else . end)))
           + (${'$'}live | map(select(.tmuxSessionName as ${'$'}n | (${'$'}on | index(${'$'}n)) | not))))
-        | map(select(.tmuxSessionName as ${'$'}n | (${'$'}forget | index(${'$'}n)) | not))' 2>/dev/null)
+        | map(select(.tmuxSessionName as ${'$'}n | (${'$'}forget | index(${'$'}n)) | not) | del(.acctKnown))' 2>/dev/null)
     NEWLEN=${'$'}(echo "${'$'}NEW" | jq 'length' 2>/dev/null || echo 0)
     OLDLEN=${'$'}(echo "${'$'}OLD" | jq 'length // 0' 2>/dev/null || echo 0)
     if [ "${'$'}SEED_HOLD" = 0 ] && [ -n "${'$'}NEW" ] && { [ "${'$'}NEW" != "${'$'}OLD" ] || [ "${'$'}{CORRUPT:-0}" = "1" ] || [ "${'$'}SEEDED" = "1" ]; }; then
@@ -1380,6 +1440,7 @@ DRIFT_EOF
 ${rollbackCopy("DRIFT", "drift.sh", 18)}
 ${rollbackCopy("DRIFT", "drift.sh", 19)}
 ${rollbackCopy("DRIFT", "drift.sh", 20)}
+${rollbackCopy("DRIFT", "drift.sh", 21)}
             D_NEW=1
         fi
         # The app's tmux anchor (ClaudeConfig.buildTmuxRunCommand) runs this before it may create a server.
@@ -1387,7 +1448,7 @@ ${rollbackCopy("DRIFT", "drift.sh", 20)}
             echo "[${'$'}(date -u +%FT%TZ)] install: tmux-sockheal.sh missing ${'$'}MARKER — rewriting; prior marker line: ${'$'}(grep -m1 'claude-remote-restore-v' "${'$'}SOCKHEAL" 2>/dev/null || echo '<none/new file>')" >> "${'$'}HOME/.claude-remote/install.log"
             cat > "${'$'}SOCKHEAL.tmp.${'$'}${'$'}" <<'SOCKHEAL_EOF'
 #!/usr/bin/env bash
-# marker-compat (do NOT remove): claude-remote-restore-v6 claude-remote-restore-v7 claude-remote-restore-v8 claude-remote-restore-v9 claude-remote-restore-v10 claude-remote-restore-v11 claude-remote-restore-v12 claude-remote-restore-v13 claude-remote-restore-v14 claude-remote-restore-v15 claude-remote-restore-v16 claude-remote-restore-v17 claude-remote-restore-v18 claude-remote-restore-v19 claude-remote-restore-v20 claude-remote-restore-v21
+# marker-compat (do NOT remove): claude-remote-restore-v6 claude-remote-restore-v7 claude-remote-restore-v8 claude-remote-restore-v9 claude-remote-restore-v10 claude-remote-restore-v11 claude-remote-restore-v12 claude-remote-restore-v13 claude-remote-restore-v14 claude-remote-restore-v15 claude-remote-restore-v16 claude-remote-restore-v17 claude-remote-restore-v18 claude-remote-restore-v19 claude-remote-restore-v20 claude-remote-restore-v21 claude-remote-restore-v22
 # claude-remote-restore-v18 — tmux socket guard for the app's own tmux anchor. The app runs it before any command
 # that may create a tmux server (a second server next to a live one is how 51 sessions got duplicated on 2026-11-02):
 #   exit 0  nothing listens on the default socket path, or the socket answers: the app goes on as before

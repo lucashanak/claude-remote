@@ -74,7 +74,7 @@ class DriftPrefixesTest {
     @Test fun forServerV20ChangedOnlyItsNamedBlocksAndTheseLines() {
         val old = (golden19() + "\n" + SessionPersistenceService.prefixWrite(TmuxNameParser.DEFAULT_PREFIX) + "\n" +
             SessionPersistenceService.INSTALL_RESTORE_END + "\n").lines()
-        // v21: the installer v20 shipped is the golden v20 (today's is v21, held to it by its own diff below)
+        // the installer v20 shipped is the golden v20 (v21 and v22 are held to it by their own diffs below)
         val new = String(SessionPersistenceService.installRestoreStdin(TmuxNameParser.DEFAULT_PREFIX), Charsets.UTF_8)
             .replace(SessionPersistenceService.INSTALL_RESTORE_COMMAND, golden20()).lines()
         val (removed, addedAt) = lineDiffAt(old, new)
@@ -123,13 +123,45 @@ class DriftPrefixesTest {
      * nothing but its compat line, tmux-sockheal.sh likewise.
      */
     @Test fun v21ChangedOnlyTheMarkerTheAnchorAndTheRollbackOfV20() {
-        val (removed, added) = lineDiff(golden20().lines(), SessionPersistenceService.INSTALL_RESTORE_COMMAND.lines())
-        val expected = goldenFile("restore-installer-v20-to-v21.diff")
-        assertEquals(expected, "REMOVED\n" + removed.joinToString("\n") + "\nADDED\n" + added.joinToString("\n") + "\n")
-        for (eof in listOf("DRIFT_EOF", "SOCKHEAL_EOF")) {
-            val (r, a) = lineDiff(heredoc(golden20(), eof).lines(), heredoc(SessionPersistenceService.INSTALL_RESTORE_COMMAND, eof).lines())
-            assertEquals(listOf(compatLine(20)), r, eof)
-            assertEquals(listOf(compatLine(21)), a, eof)
+        assertStep(golden20(), 20, golden21(), 21, "restore-installer-v20-to-v21.diff", listOf("DRIFT_EOF", "SOCKHEAL_EOF"))
+    }
+
+    /**
+     * `golden/restore-installer-v21.sh` is the installer c9f6ed2d generated: the scripts the live box runs since
+     * 2026-12-06 (v21; its three scripts were compared with the live files byte for byte when the golden was made,
+     * 2026-12-23). The base of the v22 diff below.
+     */
+    @Test fun theGoldenV21IsTheInstallerC9f6ed2dGenerated() {
+        val golden = golden21()
+        assertEquals(GOLDEN_V21_SHA256, sha256(golden.toByteArray(Charsets.UTF_8)), "the golden changed")
+        assertTrue("MARKER=\"claude-remote-restore-v21\"" in golden)
+        val base = gitShow("$BASE_V21:shared/$SPS")
+        if (base == null) {
+            println("$BASE_V21 is not in this clone (a shallow checkout): the golden is checked by its SHA-256 only")
+            return
+        }
+        assertEquals(golden, installerOf(base), "the golden is not what c9f6ed2d generated")
+        assertEquals(prefixWriteOf(base), prefixWriteOf(File(SPS).readText()), "the prefix write changed since v21")
+    }
+
+    /**
+     * v22 (F5h, 2026-12-23): the installer differs from v21's in exactly the reviewed lines of
+     * `golden/restore-installer-v21-to-v22.diff` — the marker, the compat lines, the rollback copies as of v21, and
+     * drift.sh's account: a session that certainly runs on the default login clears the manifest's slug. restore.sh
+     * and tmux-sockheal.sh change in nothing but their compat line.
+     */
+    @Test fun v22ChangedOnlyTheMarkerDriftsAccountAndTheRollbackOfV21() {
+        assertStep(golden21(), 21, SessionPersistenceService.INSTALL_RESTORE_COMMAND, 22, "restore-installer-v21-to-v22.diff", listOf("RESTORE_EOF", "SOCKHEAL_EOF"))
+    }
+
+    /** [new] (marker v[to]) differs from [old] (v[from]) in exactly the lines of the golden [diff]; the scripts [compatOnly] in their compat line alone. */
+    private fun assertStep(old: String, from: Int, new: String, to: Int, diff: String, compatOnly: List<String>) {
+        val (removed, added) = lineDiff(old.lines(), new.lines())
+        assertEquals(goldenFile(diff), "REMOVED\n" + removed.joinToString("\n") + "\nADDED\n" + added.joinToString("\n") + "\n")
+        for (eof in compatOnly) {
+            val (r, a) = lineDiff(heredoc(old, eof).lines(), heredoc(new, eof).lines())
+            assertEquals(listOf(compatLine(from)), r, eof)
+            assertEquals(listOf(compatLine(to)), a, eof)
         }
     }
 
@@ -137,12 +169,12 @@ class DriftPrefixesTest {
      * Review D2 kód K2 / adv N4, dodatek E "záloha": a script's compat line names every older marker, so "the replaced
      * script is v<ver>" also holds for a newer one (a second installer may have put it there in between). The copy
      * must then carry no newer marker: no copy from it and no temp file left. A script of that very marker is copied
-     * byte for byte, published by `ln` (which never replaces a copy). Each of the installer's four rollback blocks
-     * (restore.sh and drift.sh, as of v18 and v19), run alone in bash, over scripts of v17 … v20.
+     * byte for byte, published by `ln` (which never replaces a copy). Each of the installer's rollback blocks
+     * (restore.sh and drift.sh, as of v18 … v21), run alone in bash, over scripts of v17 … v22.
      */
     @Test fun theRollbackCopyIsOnlyOfItsOwnMarkerAndOnlyOnce() {
         fun compat(upTo: Int) = "# marker-compat (do NOT remove): " + (6..upTo).joinToString(" ") { "claude-remote-restore-v$it" }
-        for ((name, variable) in listOf("restore.sh" to "SCRIPT", "drift.sh" to "DRIFT")) for (ver in listOf(18, 19, 20)) {
+        for ((name, variable) in listOf("restore.sh" to "SCRIPT", "drift.sh" to "DRIFT")) for (ver in listOf(18, 19, 20, 21)) {
             val rollback = block(SessionPersistenceService.INSTALL_RESTORE_COMMAND,
                 "            # ---- rollback copy of $name as of v$ver (D6-S, v20) ----", "            # ---- end of the rollback copy of $name as of v$ver ----")
             assertTrue(rollback.any { "ln \"\$$variable.v$ver.tmp.\$\$\" \"\$$variable.v$ver\"" in it } && rollback.none { "mv -f" in it },
@@ -182,11 +214,11 @@ class DriftPrefixesTest {
     @Test fun theCompatLineNamesEveryMarkerAndSockhealIsV19ButForItsMarkerAndOneComment() {
         val cmd = SessionPersistenceService.INSTALL_RESTORE_COMMAND
         // one source for the marker (review E-D K-ED5): MARKER is made of MARKER_VERSION, the compat lines are held to it
-        assertEquals(21, SessionPersistenceService.MARKER_VERSION)
+        assertEquals(22, SessionPersistenceService.MARKER_VERSION)
         assertTrue("        MARKER=\"claude-remote-restore-v${SessionPersistenceService.MARKER_VERSION}\"" in cmd.lines())
         val compat = "# marker-compat (do NOT remove): " + (6..SessionPersistenceService.MARKER_VERSION).joinToString(" ") { "claude-remote-restore-v$it" }
         for (eof in listOf("RESTORE_EOF", "DRIFT_EOF", "SOCKHEAL_EOF")) assertEquals(compat, heredoc(cmd, eof).lines()[1], eof)
-        // v19 -> v20 over the goldens (v20 -> v21 changes only the compat line: v21ChangedOnlyTheMarkerTheAnchorAndTheRollbackOfV20)
+        // v19 -> v20 over the goldens (v21 and v22 change only its compat line: the tests of their diffs)
         val (removed, added) = lineDiff(heredoc(golden19(), "SOCKHEAL_EOF").lines(), heredoc(golden20(), "SOCKHEAL_EOF").lines())
         assertEquals(listOf(compatLine(19),
             "# ~/.claude-remote/drift-heal.off switches all of this off: the only rollback, since an older client never",
@@ -701,8 +733,12 @@ class DriftPrefixesTest {
 
         fun golden20(): String = goldenFile("restore-installer-v20.sh")
 
+        fun golden21(): String = goldenFile("restore-installer-v21.sh")
+
         const val GOLDEN_V20_SHA256 = "fd5587478bbe22c820f7cd5dca1ec91ecf2bf6a91f6cb8efa4b82e71e6f46c08"
         const val BASE_V20 = "e06acc5511aef558a68c6e68aa8f50322df5cc41"
+        const val GOLDEN_V21_SHA256 = "b385667277a89aa86389070039e5ebc0766e04a59adb38f5be3f76ad8989e8ab"
+        const val BASE_V21 = "c9f6ed2d78441c015c7b57677d1ba9921fb373b8"
 
         fun compatLine(upTo: Int) = "# marker-compat (do NOT remove): " + (6..upTo).joinToString(" ") { "claude-remote-restore-v$it" }
 

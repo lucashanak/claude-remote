@@ -117,6 +117,9 @@ Details live in `docs/`; this file only points at the places of truth and at the
     under supervision; OOMPolicy hotfix: restore.sh's tmux anchor asks for `OOMPolicy=continue`; drift.sh and
     tmux-sockheal.sh change only in their compat line); its installer kept the v20 scripts as `.v20`. The v20 → v21 diff is pinned in `golden/restore-installer-v20-to-v21.diff`
     (`DriftPrefixesTest`), the step itself in `DriftV20IntegrationTest.theStepFromV20…`. v21 changes no shared file format.
+  - **v22 is prepared, not installed** (F5h): drift clears `accountSlug` of a session whose claude certainly runs on the default
+    login (`acct_known` in drift.sh; anything uncertain keeps the old slug). Diff in `golden/restore-installer-v21-to-v22.diff`, step
+    and way back in `DriftV22IntegrationTest`, `.v21` copies kept; no shared file format changes. Until then the box has v21's fault.
 - **OOM and the tmux scope**: systemd's default `OOMPolicy=stop` stops a whole scope when the kernel OOM-kills one process in it;
   for the tmux server's scope that is every session (2026-12-05 19:58). Every anchor (client prelude, `cr-session`, restore.sh)
   asks for `OOMPolicy=continue` and falls back to the plain scope only while there is still no server. A running scope cannot

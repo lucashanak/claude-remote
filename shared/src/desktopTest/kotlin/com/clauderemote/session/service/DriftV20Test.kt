@@ -80,7 +80,8 @@ class DriftV20Test {
     /**
      * drift's loop over the live sessions of [version] (19 = the golden of 1bdcbd5, 20 = this tree) for one session
      * [name] whose pane runs the process [pid], with tmux and the process tree stubbed: the row it writes to the live
-     * table and the B1 tokens (`c:`/`a:`) it adds to OWN_META.
+     * table and the B1 tokens (`c:`/`a:`) it adds to OWN_META. This tree's row ends with one column more, whether the
+     * account is known (v22); it is left out here and tested in `DriftV22Test`.
      */
     private fun parse(version: Int, name: String, pid: Long, home: File = freshHome()): Pair<String, List<String>> {
         val drift = heredoc(if (version == 19) v19 else v20, "DRIFT_EOF")
@@ -91,6 +92,7 @@ class DriftV20Test {
             append("tmux() { case \"\$*\" in *list-sessions*) printf '%s\\n' \"\$CR_NAME\";; *list-panes*) echo 4242;; *display-message*) echo /w/x;; esac; }\n")
             append("find_claude_descendant() { echo \"\$CR_PID\"; }\n")
             append("is_ours() { return 0; }\napp_has() { return 1; }\n")
+            if (version != 19) append(linesBetween(drift, "# ---- the config dir of a claude, and every pane of a session (v22) ----", "# ---- end of the config dir and the panes ----").joinToString("\n")).append("\n")
             append("LIVE_TBL=\"\$HOME/live.tbl\"; : > \"\$LIVE_TBL\"; OWN_META=\"\"\n")
             append(loop.joinToString("\n")).append("\n")
             append("cat \"\$LIVE_TBL\" 2>/dev/null; printf '%s' \"\$OWN_META\" | tr ' \\n' '\\n\\n' | sed -n 's/^\\([ac]:\\)/META \\1/p'\n")
@@ -102,7 +104,7 @@ class DriftV20Test {
         assertTrue(p.waitFor(30, TimeUnit.SECONDS))
         assertEquals(0, p.exitValue(), out)
         val lines = out.lines().filter { it.isNotEmpty() }
-        return lines.filterNot { it.startsWith("META ") }.joinToString("\n") to lines.filter { it.startsWith("META ") }.map { it.removePrefix("META ") }
+        return lines.filterNot { it.startsWith("META ") }.joinToString("\n") { if (version == 19) it else it.substringBeforeLast('\t') } to lines.filter { it.startsWith("META ") }.map { it.removePrefix("META ") }
     }
 
     private val u = "aaaaaaaa-1111-2222-3333-444444444444"

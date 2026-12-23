@@ -168,7 +168,7 @@ between two attempts) changed the name in the tab, not in that snapshot. Only th
 ### Server-side scripts and the tmux socket guard
 
 `SessionPersistenceService.INSTALL_RESTORE_COMMAND` installs three scripts in `~/.claude-remote` (on the first
-launch per server and app run, `persistLaunched`) whose marker (`claude-remote-restore-v20`) is missing, each
+launch per server and app run, `persistLaunched`) whose marker (`claude-remote-restore-v<MARKER_VERSION>`) is missing, each
 written to a temp file and renamed into place (never `cat >` over a script a running bash may be reading). Since v20
 all three temp files are written first and the three renames follow back to back, the output lines only after them
 (kritika E H10: an install cut short between two renames left a box on two versions until the next launch; now only
@@ -301,8 +301,8 @@ restore.sh without jq reads the folder the same way. The names left out are logg
 `~/.claude-remote/drift.skipped`, which decides only whether to log: missing or garbled it costs one more line, never
 a relaunch decision.
 
-**The way back (v18, v19, v20).** When the installer replaces a v18, v19 or v20 `restore.sh` or `drift.sh` it first keeps
-it next to it as `restore.sh.v18` / `drift.sh.v18`, `restore.sh.v19` / `drift.sh.v19` or `restore.sh.v20` / `drift.sh.v20` (one generator,
+**The way back (v18 … v21).** When the installer replaces a v18, v19, v20 or v21 `restore.sh` or `drift.sh` it first keeps
+it next to it as `restore.sh.v<old>` / `drift.sh.v<old>` (one generator,
 `SessionPersistenceService.rollbackCopy`: copied to a temp file, which must not carry a newer marker — a newer compat
 line names every older marker, so a script a second installer has just replaced also "is v18" — then published with
 `ln`, which never replaces a copy that is there; logged to install.log). A box that comes straight from v19 gets no
@@ -559,13 +559,44 @@ Three limits of that check matter to anyone who moves a session without the UI
   account until the user opens it; its push (`pushMerge`: the client's record wins
   whole, `accountSlug` included) puts the old account back into `sessions.json`,
   and its `restartClaude`/restart-all relaunches the session on the old login.
-- **drift repairs the manifest only for a target ≠ `default`**: every tick it reads
-  `CLAUDE_CONFIG_DIR` from `/proc/<claude pid>/environ` and overwrites `accountSlug`
-  when that value is non-null (`drift.sh` ~403-412, merge ~637). A move TO `default`
-  (null) is never written by drift — a stale push keeps the old account for good.
+- **drift repairs the manifest every tick from the process** (`CLAUDE_CONFIG_DIR` in
+  `/proc/<claude pid>/environ`). Up to v21 only for a target ≠ `default`: null meant
+  both "default login" and "not known", so a move TO `default` never reached the
+  manifest and a reboot started the session on its old account (seven sessions,
+  2026-12-23). v22 (prepared, not installed yet) tells the two apart, see below.
 - So there are two writers of `sessions.json` besides the UI's own switch: drift
   (above) and every device's push of its tabs. A switch made outside the UI must
   reach every device's tab model, not only the manifest.
+
+**What drift writes as a session's account (v22, F5h).** The process decides, never the
+login shown in a dialog of it. Read from the first `claude` below the session's pane:
+- `…/accounts/<slug>`: that slug, as before.
+- The default login: null, which clears an old slug, but only when it is certain
+  (`acct_known`): the environ was read and is not empty (a process that ended or is
+  inside `execve` reads as empty); after that read the pid is still a `claude` that runs
+  (no zombie) with the parent of this tick's `ps` snapshot; it is the interactive claude:
+  its first argument is an option or there is none, and none is `-p`, `-v`, `-h` or their
+  long forms (`claude update`, `claude auth login` are not the session);
+  and its config dir is `~/.claude` of drift's own HOME, either named by
+  `CLAUDE_CONFIG_DIR` or because the variable is absent and the process has that HOME.
+- Two claudes with different config dirs in the panes and windows of one session: not
+  known. Which one is read changes with the active window, so nothing is written, a slug
+  neither (v21 wrote the slug of the active window); a new adoption gets null.
+- Everything else keeps the manifest's slug, as before: no claude in the pane, an
+  unreadable or empty environ, a config dir that is neither (claude-local, a foreign
+  path, an empty variable), another HOME. A new adoption gets null there.
+- The app's entry of a session only a line of `prefixes` names is taken as before:
+  its slug is written, its null clears nothing.
+
+`acctKnown` lives only inside the tick and is removed from every row before the
+manifest is written. `manifests/highwater.json` is rewritten only when the manifest
+grows, so it (restore.sh's last resort) may still hold an old account. Limits, all only
+in a pane whose own claude has ended: a command behind an option (`claude --verbose
+doctor`) looks like a session with a one-word prompt, and an interactive claude started by
+hand on the default login is taken as the session's; either clears the slug if a tick meets
+it. The next tick over the session's own claude writes its account again. The other way
+round, a session started by hand with its prompt first (`claude "fix it"`) is not known and
+keeps the old slug.
 
 ### Jarvis moves another session to another account (F5f, kontrakt A)
 
