@@ -78,6 +78,8 @@ type Env struct {
 	Log   *Logger
 	Now   func() time.Time
 	Ep    string // epoch of this daemon start (spec §4.2)
+	// BulkCap is the connection's cap on unacknowledged bulk that crd.env asks for (0: DefaultBulkCap).
+	BulkCap int64
 }
 
 // Factory builds a provider at start.

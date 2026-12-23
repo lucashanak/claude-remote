@@ -48,7 +48,7 @@ internal interface CrpStreamLink {
      */
     fun ack(ev: CrpEvPos?, tx: Map<String, Long>?): Boolean
 
-    /** PING barrier (KCH-10): true once a PONG answered a PING written after every frame queued before this call; false = attempt ended. It orders ERR (PONG's priority class at crd), never TX/EV/SNAP: crd writes PONG before stream frames it queued earlier. */
+    /** PING barrier (KCH-10): true once a PONG answered a PING written after every ACK queued and every SUB/UNSUB that returned before this call; false = attempt ended. The PING overtakes frames still waiting in the writer (RPC, IN, a SUB/UNSUB under way in another coroutine; [CrpWriter]). It orders ERR (PONG's priority class at crd), never TX/EV/SNAP: crd writes PONG before stream frames it queued earlier. */
     suspend fun barrier(): Boolean
 
     /**

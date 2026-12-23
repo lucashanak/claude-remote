@@ -90,7 +90,7 @@ which resolves the directory part inside an `os.Root` on the test root and opens
 and `O_NOFOLLOW`; the rotation's rename and the removal of its temp file run inside that root too. The legacy marker
 moves to `$CRD_TEST_ROOT/tmp/claude-notify`. Only in test mode the knobs `CRD_TEST_MIN_IDLE_MS`, `CRD_TEST_STATS_MS`,
 `CRD_TEST_ROTATE_MS`, `CRD_TEST_SESS_MS`, `CRD_TEST_WRITE_MS` shorten timers and `CRD_TEST_MEM_LIMIT_MB` gives the
-runtime a memory limit (test mode has none, see Limits); outside it every `CRD_*` variable is ignored and logged. The gate and the socket guard check again that the guarded path is under the root.
+runtime a memory limit (test mode has none, see Limits); outside it every `CRD_*` variable but `CRD_BULK_CAP_KB` ("Bulk cap" below) is ignored and logged. The gate and the socket guard check again that the guarded path is under the root.
 
 ## Limits (what a client or a session can make the daemon hold)
 
@@ -112,7 +112,7 @@ runtime a memory limit (test mode has none, see Limits); outside it every `CRD_*
 | `sess` records | `list-panes` carries only tmux's own fields; `cmd` is read from `/proc` | no pane process can print a record; a session group gives every session its row |
 | `tx` `wid` | 1–128 of `[A-Za-z0-9._-]` | `BYE E_PROTO` |
 | `tx` watches | 128 per connection, 512 per host (crd 0.2.3; 64 and 256 before — a newer app on an older crd gets `E_BUSY` for the rest, and those sessions poll) (a SUB of a known `wid` with the same `uuid` replaces it and takes over its unacknowledged window, including what that window sent at most; with another `uuid` it starts with a window of its own and the old window stays in the connection's sum until written (crd 0.2.1); an `UNSUB` keeps the removed watch's window in that sum the same way; a replaced or removed watch never sends again, also when the poll or the flusher had already picked it up: a piece read for it goes back to its window) | `ERR{E_BUSY, re:"SUB", st:"tx", wid}` for that SUB only |
-| `tx` unacknowledged bytes of one connection | 144 KiB (three pieces; crd 0.2.2, 16 MiB in 0.2.1) over all its watches and the windows a re-`SUB` with another `uuid`, an `UNSUB` or a reset took from them. The one exception: while no piece of a current watch is in flight, one piece goes whatever the taken windows sum up to (each watch still 2 MiB) | a piece over the cap waits for an ACK (it kicks the flusher; every poll tries a waiting delta again), also the first piece of a new watch (0.2.1 let every watch with an empty window send one over the cap: 51 watches, 2.4 MiB). This sum is what an RPC's answer waits behind on a slow link, and it fits the buffers on the way, so a write never waits for the link: over 1 Mbit/s a `probe.has-session` during a catch-up of 51 MiB has p95 ~1 s (0.2.1: 11–13 s), an outage of 14 s and a link of 40 kB/s keep the connection (0.2.1 closed it, `write-timeout`). The price: a catch-up moves at most 144 KiB per round trip of an ACK (480 kB/s at 300 ms). The taken windows of a connection are at most 8 entries in the order they were taken (one more merges the two oldest into one that waits for the later of them); an entry leaves the connection's sum when a piece reserved after it is acknowledged (the writer sends tx frames in order), or with the connection. A client that rotates, or `UNSUB`s and `SUB`s again, without acknowledging still gets a piece per rotation and can fill the writer queue (32 MiB) of its own connection, and only that connection ends (`conn-overflow`) |
+| `tx` unacknowledged bytes of one connection (the bulk cap, below) | 144 KiB (three pieces; crd 0.2.2, 16 MiB in 0.2.1) over all its watches and the windows a re-`SUB` with another `uuid`, an `UNSUB` or a reset took from them. The one exception: while no piece of a current watch is in flight, one piece goes whatever the taken windows sum up to (each watch still 2 MiB) | a piece over the cap waits for an ACK (it kicks the flusher; every poll tries a waiting delta again), also the first piece of a new watch (0.2.1 let every watch with an empty window send one over the cap: 51 watches, 2.4 MiB). This sum is what an RPC's answer waits behind on a slow link, and it fits the buffers on the way, so a write never waits for the link: over 1 Mbit/s a `probe.has-session` during a catch-up of 51 MiB has p95 ~1 s (0.2.1: 11–13 s), an outage of 14 s and a link of 40 kB/s keep the connection (0.2.1 closed it, `write-timeout`). The price: a catch-up moves at most 144 KiB per round trip of an ACK (480 kB/s at 300 ms). The taken windows of a connection are at most 8 entries in the order they were taken (one more merges the two oldest into one that waits for the later of them); an entry leaves the connection's sum when a piece reserved after it is acknowledged (the writer sends tx frames in order), or with the connection. A client that rotates, or `UNSUB`s and `SUB`s again, without acknowledging still gets a piece per rotation and can fill the writer queue (32 MiB) of its own connection, and only that connection ends (`conn-overflow`) |
 | `tx` flush after an ACK | on a goroutine of the `tx` provider, not in the ACK's dispatch; the read and gzip of a piece run without the provider's lock, which covers only reserving the piece and sending it (crd 0.2.1) | the connection's RPCs and other frames, and the ACKs, `SUB`s and `UNSUB`s of every connection, are not held up by the read and gzip of a released window |
 | `tx` ACK above what the `wid`'s window sent | — | ignored, logged once per watch (`tx-ack-beyond wid=… o=… top=…`, crd 0.2.1). A partial defence only, not a fix: a late ACK of an older watch or base of the same `wid` at or below what the window sent still frees it (telling them apart needs a generation of the watch in the ACK, a wire change outside 0.2.1). Which `wid` a `SUB` uses is the client's choice: a client that never `SUB`s one `wid` twice on a connection (the app's CT, which gives every `SUB` a `wid` of its own) does not need it |
 | `tx` reset (the transcript is shorter than the watch's offset, or a piece cannot be read) | — | the watch starts over with `reset` and a new window (crd 0.2.1); the old window's pieces no longer wait for ACKs of the new base, and stay in the connection's sum until written |
@@ -124,6 +124,26 @@ runtime a memory limit (test mode has none, see Limits); outside it every `CRD_*
 | `BYE.msg` | 256 B | cut |
 
 A panic in a connection's goroutine (reader or writer) closes that connection and logs `CRITICAL`; the daemon goes on.
+
+**Bulk cap (B7).** How long a short frame waits on a slow link is decided by the bytes already on the way, not by the order
+in the writer's queue. So one connection has one cap for all its unacknowledged bulk: 144 KiB. `tx` is the only bulk stream
+today; a later one (files) counts into the same sum. The switch is one line in `~/.claude-remote/crd/crd.env`, read at the
+start of the daemon:
+
+    CRD_BULK_CAP_KB=48
+
+- A whole number from 48 (one piece) to 144: it only lowers the cap. Log at start: `ev=bulk-cap kb=48`.
+- Without the line the daemon behaves as before. Anything else is refused (`ev=bulk-cap-refused`) and 144 KiB stand.
+- Back: remove the line and restart the unit (every connection gets `BYE E_SHUTDOWN` and comes back); the binary stays.
+- The price of 48: a catch-up moves at most 48 KiB per round trip of an ACK (160 kB/s at 300 ms).
+- The cap does not follow an active terminal by itself; that comes with `term.pty`.
+
+**The client's writer (`CrpWriter`, B7).** The other direction has classes too: HELLO, BYE, PING, PONG and STATE, then
+the short frames (SUB, UNSUB, ACK, IN, an RPC of at most 16 KiB), then an RPC over 16 KiB (a stdin). First come, first served
+within a class, so the SUB/UNSUB/ACK of a stream and the INs keep their order; two RPCs sent at once have none. A frame that
+started is finished first. The oldest waiting frame of a class lets at most 8 others pass (9 when a lower class is due too) and is then next.
+A BYE ends the write side: once it is queued, no other frame starts. Each waiting or later one is refused as "not sent", never
+as an unknown result, because the daemon reads nothing behind a BYE and the client no answer.
 
 ## Running the tests
 

@@ -52,12 +52,11 @@ import kotlin.random.Random
  *   writer behind a frame that keeps moving is no silence — the daemon cannot answer what it did not get. So the dead
  *   limit runs from the moment the PING really went out — the control writer stamps when it handed it to the pipe (a
  *   PING is one piece) — never from its queueing. Only the first PING out since the base moved has its wait discounted
- *   (dodatek 4 P15, XA-1): a later PING that waits behind frames queued after an earlier one went out unanswered waits
+ *   (dodatek 4 P15, XA-1): a later PING that waits behind a frame started after an earlier one went out unanswered waits
  *   in silence, since the daemon could have answered the earlier one. Dead is thus at the latest `2 × pingMs + 5 s`
  *   (plus a tick) after the oldest unanswered PING went out; a frame received or a granted switch covers the PINGs
- *   already out (the switch: an accepted limit, dodatek 6 P20/ZA-2 and dodatek 7 P23/QA-3, `rebase` — the chain of frames
- *   that reach the writer before the switch's PING, RPCs sent after the switch included; the stall limit and the transport
- *   window bound it).
+ *   already out (the switch: an accepted limit, dodatek 6 P20/ZA-2 and dodatek 7 P23/QA-3, `rebase` — the frames
+ *   the writer still lets go before the switch's PING; the stall limit and the transport window bound it).
  *   "Went out" = its write started, which holds only while [CrpPipe.awaitRoom]/[CrpPipe.write] keep at most 128 KiB of
  *   our own data below it (ZA-1, dodatek B2a-1 E1a); other channels' bytes on the same transport are covered by [busy]
  *   (E1d). A frame in front that stops moving is caught by the stall limit below.
@@ -65,7 +64,8 @@ import kotlin.random.Random
  *   first (dodatek 4 P16, XA-2): switches faster than the tick period (fg < 5 s, bg < 40 s) never keep the silence,
  *   stall and frozen checks from running.
  * - The event loop never waits for a write (dodatek 2 P2): HELLO, PING, PONG, STATE and BYE go through one control
- *   writer in order, RPC frames through [CrpLink.send], both over the attempt's [CrpWriter]. A write side busy without a
+ *   writer in order, the other frames through [CrpLink.send], both over the attempt's [CrpWriter], which puts the control
+ *   frames before the waiting others and starts nothing else once a BYE is queued. A write side busy without a
  *   piece going out for `2 × pingMs` is `hung` too; any write that fails (control or RPC) ends the attempt as `eof`
  *   with its up time (RK-07, VA-4).
  * - The end of an attempt never waits for the pipe (dodatek 3 P11/P13, VK-01/VA-1): the link ends and `current` is
@@ -535,15 +535,12 @@ internal class CrpConnection(
          *
          * Accepted limit (dodatek 6 P20, ZA-2; dodatek 7 P23, QA-3): a granted switch back to the foreground (RK-01) clears
          * [pingOut] too, though no frame answered that PING. The switch's own PING then waits, its wait discounted again,
-         * behind every frame that reaches the writer's lock before it: the frames queued before the switch and any RPC sent
-         * until the control writer gets to the PING. The PING lies in `ctl`, outside the lock, while the control writer still
-         * waits in the lock with the switch's STATE frames, so an RPC from [CrpLink.send] enters the lock ahead of the PING,
-         * even one sent long after the switch — at most `CrpRemoteExec.MAX_IN_FLIGHT` RPCs per control frame in front of
-         * the PING. Death thus moves by that chain of frames; the stall limit (`2 × pingMs` without a piece completing) and
-         * the transport window bound it in the end. Probe z1: a dead daemon, a 256 KiB frame at 25 s per piece, a 1 s look
-         * at another app — `hung` at 527 s instead of 35 s; probe z1d: the same with a second 256 KiB RPC sent 0.5 s or 300 s
-         * after the switch — `hung` at 952 s. The grace is given once per silence (VA-3), so it cannot repeat (probe z1c:
-         * switching every 60 s, still 527 s).
+         * behind the frame being written, the control frames before it in `ctl` (the switch's STATE) and those waiting
+         * frames that [CrpWriter] lets go first because they were overtaken [CrpWriter.MAX_OVERTAKEN] times; every other
+         * waiting RPC, whenever it was sent, goes behind it (batch B7). Death thus moves by those frames; the stall limit
+         * (`2 × pingMs` without a piece completing) and the transport window bound it in the end. Probe z1: a dead daemon, a
+         * 256 KiB frame at 25 s per piece, a 1 s look at another app — `hung` at 527 s instead of 35 s. The grace is given
+         * once per silence (VA-3), so it cannot repeat (probe z1c: switching every 60 s, still 527 s).
          */
         fun rebase() {
             held = 0

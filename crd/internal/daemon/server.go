@@ -131,15 +131,18 @@ func Serve(p Paths, stderr io.Writer) int {
 			s.writeTO = time.Duration(ms) * time.Millisecond
 		}
 	} else {
-		for _, kv := range os.Environ() {
-			if strings.HasPrefix(kv, "CRD_") {
-				lg.Log("ignored-env", "name", strings.SplitN(kv, "=", 2)[0])
-			}
+		for _, name := range ignoredEnv(os.Environ()) {
+			lg.Log("ignored-env", "name", name)
 		}
 	}
 	s.ep, s.inGen = randHex(8), randHex(8)
 	s.host.ID, s.host.Boot = hostFacts()
 	env := &Env{Paths: p, Log: lg, Now: time.Now, Ep: s.ep}
+	if env.BulkCap, err = bulkCap(os.Getenv); err != nil {
+		lg.Log("bulk-cap-refused", "name", BulkCapEnv, "why", err)
+	} else if env.BulkCap > 0 {
+		lg.Log("bulk-cap", "kb", env.BulkCap>>10)
+	}
 	for _, f := range factories {
 		st, err := f(env)
 		if err != nil {

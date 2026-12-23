@@ -38,7 +38,9 @@ const (
 	// no current piece, no ACK, no proof. 0.2.1 let every watch with an empty window send a piece over the cap
 	// (RAG-2): with 51 watches that was 2.4 MiB. No watch waits for good behind the others without that either: the
 	// flusher takes the watches in map order, and every ACK frees room for whichever comes first.
-	MaxTxConnBytes = 3 * crp.Piece
+	//
+	// It is the connection's bulk cap (daemon.DefaultBulkCap), which crd.env may lower (daemon.BulkCapEnv).
+	MaxTxConnBytes = daemon.DefaultBulkCap
 )
 
 var widRe = regexp.MustCompile(`^[A-Za-z0-9._-]{1,128}$`)
@@ -113,6 +115,7 @@ func (win *txWindow) unreserve(seq uint64) {
 type txProvider struct {
 	p       daemon.Paths
 	log     *daemon.Logger
+	cap     int64 // the connection's bulk cap
 	mu      sync.Mutex
 	watches map[string]map[string]*txWatch // conn -> wid -> watch
 	retired map[string][]retiredWin        // conn -> windows still in flight that no watch holds, seq ascending (RTG-2)
@@ -152,8 +155,11 @@ const oddKeep = time.Minute
 func (t *txProvider) current(w *txWatch) bool { return t.watches[w.c.ID()][w.wid] == w }
 
 func newTx(env *daemon.Env) (daemon.Stream, error) {
-	t := &txProvider{p: env.Paths, log: env.Log, watches: map[string]map[string]*txWatch{}, kick: make(chan struct{}, 1),
+	t := &txProvider{p: env.Paths, log: env.Log, cap: txConnCap, watches: map[string]map[string]*txWatch{}, kick: make(chan struct{}, 1),
 		odd: map[string]time.Time{}, retired: map[string][]retiredWin{}}
+	if env.BulkCap > 0 {
+		t.cap = env.BulkCap
+	}
 	t.hb.Store(time.Now().UnixNano())
 	return t, nil
 }
@@ -394,7 +400,7 @@ func (t *txProvider) connSentB(c daemon.Conn) (cur, all int64) {
 	return cur, all
 }
 
-// txConnCap is MaxTxConnBytes (a test lowers it).
+// txConnCap is the cap when crd.env sets none: MaxTxConnBytes (the tests change it).
 var txConnCap int64 = MaxTxConnBytes
 
 // open opens a transcript for reading: never blocking and only a regular file of this uid (review R-1: a FIFO
@@ -516,7 +522,7 @@ func (t *txProvider) reserve(w *txWatch) (TxPiece, *txWindow, uint64, bool) {
 	if win.sentB != 0 && win.sentB+n > daemon.MaxUnackedTxBytes {
 		return TxPiece{}, nil, 0, false
 	}
-	if cur, all := t.connSentB(w.c); cur != 0 && all+n > txConnCap {
+	if cur, all := t.connSentB(w.c); cur != 0 && all+n > t.cap {
 		return TxPiece{}, nil, 0, false // the connection's own cap; an ACK sends this one on (also one that proves retired windows written)
 	}
 	p := TxPiece{F: r.F, O: o, Reset: r.Reset, More: o < r.O}
