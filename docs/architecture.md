@@ -563,7 +563,7 @@ Three limits of that check matter to anyone who moves a session without the UI
   `/proc/<claude pid>/environ`). Up to v21 only for a target ≠ `default`: null meant
   both "default login" and "not known", so a move TO `default` never reached the
   manifest and a reboot started the session on its old account (seven sessions,
-  2026-12-23). v22 (prepared, not installed yet) tells the two apart, see below.
+  2026-12-23). v22 (on the dev box since 2026-12-23 18:31 UTC) tells the two apart, see below.
 - So there are two writers of `sessions.json` besides the UI's own switch: drift
   (above) and every device's push of its tabs. A switch made outside the UI must
   reach every device's tab model, not only the manifest.

@@ -113,11 +113,11 @@ Details live in `docs/`; this file only points at the places of truth and at the
   3 ticks `Result=success`). Each installer keeps the scripts it replaces as `.v<old>` (`rollbackCopy`); moving them back is
   the second exception to "never edit drift/restore", only with Lukáš's explicit consent that day, and lasts until the next
   client launch of the newer marker (a lasting way back is a hotfix with the next marker).
-  - The live box ran v19 from 2026-11-10, v20 (batch E) from 2026-11-12 and **runs v21 since 2026-12-06 16:17 UTC** (installed
+  - The live box ran v19 from 2026-11-10, v20 (batch E) from 2026-11-12 v21 from 2026-12-06 and **runs v22 since 2026-12-23 18:31 UTC** (v21 was installed
     under supervision; OOMPolicy hotfix: restore.sh's tmux anchor asks for `OOMPolicy=continue`; drift.sh and
     tmux-sockheal.sh change only in their compat line); its installer kept the v20 scripts as `.v20`. The v20 → v21 diff is pinned in `golden/restore-installer-v20-to-v21.diff`
     (`DriftPrefixesTest`), the step itself in `DriftV20IntegrationTest.theStepFromV20…`. v21 changes no shared file format.
-  - **v22 is prepared, not installed** (F5h): drift clears `accountSlug` of a session whose claude certainly runs on the default
+  - **v22** (F5h, installed under supervision, v21 scripts kept as `.v21`): drift clears `accountSlug` of a session whose claude certainly runs on the default
     login (`acct_known` in drift.sh; anything uncertain keeps the old slug). Diff in `golden/restore-installer-v21-to-v22.diff`, step
     and way back in `DriftV22IntegrationTest`, `.v21` copies kept; no shared file format changes. Until then the box has v21's fault.
 - **OOM and the tmux scope**: systemd's default `OOMPolicy=stop` stops a whole scope when the kernel OOM-kills one process in it;
