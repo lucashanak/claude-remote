@@ -149,6 +149,17 @@ def cmd_send(m, a, out):
                   f"Zmiň to ještě před větou návrhu, třeba: „{JW.conflict_say(c)}“\n")
 
 
+def cmd_answer(m, a, out):
+    """F5g V2: Lukáš's answer to a session's question, always a proposal."""
+    rec, why = m.answer(a.to, a.q, a.text)
+    if why:
+        raise Refused(why)
+    out.write(f"{rec['id']} odpověď navržena pro {J.short_name(rec['to'])}. "
+              + (f"Řekni Lukášovi: „{rec['ask']}“ Holé ano ji nepošle.\n" if rec["askLong"] else
+                 f"Řekni Lukášovi doslova a skonči tím tah: „{rec['ask']}“ Odejde jen po jeho ano v příští zprávě "
+                 f"(do 10 minut) a jen dokud otázka stojí (nejdéle 30 minut).\n"))
+
+
 def cmd_resume(m, a, out):
     """F5c: an automatic step. Jarvis chooses only the session; the gate (on its limit, once per episode, allowlist,
     I7, limits) and the text are the code's."""
@@ -381,6 +392,10 @@ def main(argv=None, env=None, out=None, err=None, mail=None):
     p.add_argument("--task")
     p.add_argument("--after")
     p.add_argument("text")
+    p = sub.add_parser("answer")
+    p.add_argument("--to", required=True)
+    p.add_argument("--q", required=True)
+    p.add_argument("text")
     for c in ("approve", "reject"):
         p = sub.add_parser(c)
         p.add_argument("id")
@@ -408,7 +423,7 @@ def main(argv=None, env=None, out=None, err=None, mail=None):
     a = ap.parse_args(argv)
     env = env or J.Env()
     m = mail or M.Mail(env)
-    fn = {"send": cmd_send, "status": cmd_status, "inbox": cmd_inbox, "cancel": cmd_cancel, "reply": cmd_reply,
+    fn = {"send": cmd_send, "answer": cmd_answer, "status": cmd_status, "inbox": cmd_inbox, "cancel": cmd_cancel, "reply": cmd_reply,
           "off": cmd_off, "on": cmd_on, "prompt-seen": cmd_prompt_seen, "audit": cmd_audit, "approve": cmd_decide,
           "reject": cmd_decide, "resume": cmd_resume}[a.cmd]
     old = os.umask(0o077)

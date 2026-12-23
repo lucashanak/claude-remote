@@ -168,6 +168,12 @@ WAKE_PROPOSALS = 1
 # I7: until the voice readback (F5) exists these names get nothing. Case-insensitive on purpose: `*PROD*` typed by a
 # person as `prod-api` or `Prod` is the same risk; a false refusal costs a sentence, a false pass costs production.
 HIGH_IMPACT = re.compile(r"prod|db-|deploy|proxmox", re.IGNORECASE)
+# F5g V2 `cr-mail answer`: the question's code (jarvislib.question_id) as Jarvis is shown it, how long the answer may
+# still go out, and what is never answered through him, in the question or in the answer (on yes_fold)
+QUESTION_RE = re.compile(r"(?:q-)?([0-9a-f]{16})")
+ANSWER_TTL_MS = 30 * 60 * 1000
+# "prod", "na produ", "prod_db", "prodovou", "production", but not "produkt" or "prodej" (U4, W2)
+ANSWER_STOP = re.compile(r"(?<![a-z])prod(?:u|e|em|ov\w*|uction\w*)?(?![a-z])|produkc|deploy|\bnasad|\bnasaz|proxmox")
 
 # I13 (rev-f2a MED3, lead decision): the target gets a FIXED line, never Jarvis's text, so no mode keyword of the OMC
 # detector (whose list keeps growing: "full auto", "e2e this", "think hard" …) can ever reach a prompt through mail.
@@ -229,6 +235,18 @@ def ask_sentence(name, text, after_cz=None):
         return (f"Zpráva pro {short} má {len(text)} znaků, to je na čtení nahlas moc. Schvalte ji v aplikaci, pane.",
                 True)
     return f"Do {short} pošlu{f', odloženo {after_cz}' if after_cz else ''}: „{text}“. Ano?", False
+
+
+def answer_sentence(name, text, question):
+    """ask_sentence for Lukáš's answer to a session's question (F5g V2). It says the question too (U2): the session may
+    have asked another one since the one he heard. `question` is escaped; a long one keeps its end. What does not fit into
+    one alert line whole is approved in the app, whose card shows all of it."""
+    import jarvisalert as JA
+    short = J.short_name(name)
+    ask = f"Na otázku «{JA.tail_of(question, JA.QUESTION_SAY_MAX)}» od {short} odpovím: „{text}“. Ano?"
+    if len(text) > SAY_MAX or len(ask) > JA.TEXT_MAX:
+        return f"Odpověď pro {short} je i s otázkou na čtení nahlas moc dlouhá. Schvalte ji v aplikaci, pane.", True
+    return ask, False
 
 
 def subject_of(text):
@@ -877,6 +895,66 @@ class Mail:
             return None, f"„{J.safe_name(q)}“ je nejednoznačné: " + ", ".join(sorted(hits)[:6])
         return hits[0], None
 
+    def question_now(self, name):
+        """F5g V2: the question the session stands on right now, from its registry record and its transcript, never from
+        jarvis-d's picture. (binding, (its whole text, every text of its turn)) or (None, why); why "question-gone" =
+        it asks nothing now."""
+        t = self.resolve_target(name)
+        if isinstance(t, str):
+            return None, t
+        r = t.reg
+        path = J.transcript_path(self.env, r.cfg, r.cwd, r.session_id)
+        ti = J.transcript_info(path, keep_texts=1) if path else {}
+        if not ti.get("endsWithQuestion") or not ti.get("questionHash"):
+            return None, "question-gone"
+        return {"sid": r.session_id, "pid": r.pid, "procStart": r.proc_start, "q": ti["questionHash"],
+                "at": ti.get("lastAssistantMs")}, (ti["question"], ti["turn"])
+
+    def answer(self, to, q, text, sessions=None):
+        """F5g V2 `cr-mail answer`: Lukáš's answer to the question `q` a session stands on. Always a proposal, whatever
+        he ordered; every check of `send` holds. The record is bound to this process and this question, and deliver()
+        checks both again before the paste: an answer never lands under another question."""
+        now = self.env.now_ms()
+        why = self._send_checks(to, text, None, sessions, now)
+        bind = None
+        if not isinstance(why, str):
+            (name, clean), why = why, None
+            m = QUESTION_RE.fullmatch((q or "").strip())
+            bind, got = self.question_now(name) if m else (None, None)
+            raw, whole = got if bind else (None, None)
+            short = J.short_name(name)
+            if not m:
+                why = "--q je kód otázky q-… z probuzení, delty nebo cr-sessions show"
+            elif bind is None and got != "question-gone":
+                why = f"{short} teď nejde ověřit ({got}), nic neposílám"
+            elif bind is None or bind["q"] != m.group(1):
+                why = f"otázka od {short} už neplatí, nic neposílám; řekni to Lukášovi jednou větou"
+            elif J.safe_text(raw, J.QUESTION_MAX + 1) == J.HIDDEN or len(J.safe_text(raw, 10 ** 6)) > J.QUESTION_MAX:
+                why = f"otázku od {short} nevidíš celou, odpovědět na ni jde jen v aplikaci"
+            elif ANSWER_STOP.search(yes_fold(whole + "\n" + clean)):
+                why = "otázka nebo odpověď je o produkci, nasazení nebo Proxmoxu: to Lukáš odpoví v aplikaci"
+        if why:
+            with self.lock():
+                self.log("refused", to=J.safe_name(to or "", 200), reason=why)
+            return None, why
+        return self._propose(name, clean, now, answer=bind, question=J.safe_text(raw, J.QUESTION_MAX))
+
+    def _answer_gone(self, rec, in_box=False):
+        """F5g V2: the question of this answer does not stand any more: cancelled, once told. An unreadable target is
+        left to the probe (it waits, at most ANSWER_TTL_MS). `in_box`: our line lies in its box, without its Enter."""
+        bind = rec.get("answer")
+        if not bind:
+            return False
+        cur, why = self.question_now(rec["to"])
+        if cur == bind or (cur is None and why != "question-gone"):
+            return False
+        with self.lock():
+            r = self.get(rec["id"])
+            if r and r["state"] in ("queued", "delivering", "uncertain"):
+                r["inBox"] = in_box
+                self.transition(r, "cancelled", ev="question-gone", reason="question-gone")
+        return True
+
     def send(self, to, text, task=None, sessions=None, not_before=None, after_cz=None, after_limit=False):
         """(record, None) or (None, reason). Every refusal is in the ledger (the metric of refused mail).
         F3 `not_before` (ms): approved, it waits in the queue until then (`--after limit|HH:MM`); it expires 24 h
@@ -888,6 +966,10 @@ class Mail:
                 self.log("refused", to=J.safe_name(to or "", 200), reason=why)
             return None, why
         name, clean = why
+        return self._propose(name, clean, now, task, not_before, after_cz, after_limit)
+
+    def _propose(self, name, clean, now, task=None, not_before=None, after_cz=None, after_limit=False, answer=None,
+                 question=None):
         lp = self.last_prompt() or self.wake_prompt(now) or {}
         mid = now_id("m", now)
         base, conflict = self.target_facts(name, now)
@@ -897,12 +979,16 @@ class Mail:
                "expires": max(now, not_before or 0) + EXPIRE_MS, "attempts": 0, "enters": 0, "deliveredAt": None, "pasteAt": None,
                "lastBlock": None, "reply": None, "base": base, "conflict": conflict}
         rec["ask"], rec["askLong"] = ask_sentence(name, clean, after_cz)
+        if answer:
+            rec.update(answer=answer, question=question, named=False, expires=now + ANSWER_TTL_MS)
+            rec["ask"], rec["askLong"] = answer_sentence(name, clean, question)
         if after_limit and not_before:
             rec["afterLimit"] = True  # F5c: the limit mark must not hold it after the reset (probe)
         body = (f"# Zpráva od Jarvise {mid}\n\n"
                 f"Od: Jarvis (správce Lukášových sessions), na Lukášův pokyn\n"
                 + (f"Úkol: {task}\n" if task else "")
                 + (f"Odloženo: {after_cz}\n" if after_cz else "")
+                + (f"Lukášova odpověď na tvou otázku: «{question}»\n" if answer else "")
                 + f"\n{clean}\n\n---\n"
                   f"Odpověz normálně poslední zprávou svého tahu, Jarvis si ji přečte sám. "
                   f"Nebo výslovně: cr-mail reply {mid} \"…\"\n")
@@ -1258,6 +1344,8 @@ class Mail:
 
     def expire(self, now):
         for rec in self.all():
+            if rec.get("answer") and rec["state"] in ("delivered", "uncertain"):
+                rec["expires"] = J._int(rec.get("created")) + EXPIRE_MS  # its 30 minutes were for the way there
             if rec["state"] == "proposed" and now - J._int(rec.get("created")) > PROMPT_FRESH_MS:
                 with self.lock():
                     r = self.get(rec["id"])
@@ -1440,6 +1528,8 @@ class Mail:
                         if r and r["state"] == "queued":
                             self.transition(r, "cancelled", reason="limit-gone")
                     return "cancelled"
+            if self._answer_gone(cur):
+                return "cancelled"
             after = J._int(cur.get("notBefore")) if cur.get("afterLimit") else None
             # F5f C6 a: only the switch's own record, and only within its window, passes the old limit mark
             ign = J._int(cur.get("ignoreLimitBefore")) if cur.get("auto") == "switch" and \
@@ -1462,6 +1552,8 @@ class Mail:
                     r = self.get(rec["id"])
                     self.transition(r, "queued", ev="blocked", lastBlock=t2 if isinstance(t2, str) else "pane-changed")
                 return "queued"
+            if self._answer_gone(r):
+                return "cancelled"
             return self._paste_and_enter(r, t2)
 
     def _paste_and_enter(self, rec, t):
@@ -1638,6 +1730,17 @@ class Mail:
                                                     or self.ready_for_enter(t, line))
                 if why is None and (J._int(rec.get("enters")) or 0) >= MAX_ENTERS:
                     why = "enters-used"
+                if why is None and rec.get("answer"):
+                    # U6: what was checked before the paste holds for this Enter as well
+                    if now - J._int(rec.get("created")) >= ANSWER_TTL_MS:
+                        with self.lock():
+                            r = self.get(rec["id"])
+                            if r and r["state"] == st:
+                                r["inBox"] = True
+                                self.transition(r, "expired")
+                        continue
+                    if self._answer_gone(rec, in_box=True):
+                        continue
                 with self.lock():
                     r = self.get(rec["id"])
                     if not r or r["state"] != st:
@@ -1852,7 +1955,7 @@ def digest_items(env, since_ms, now):
     for e in m.ledger(since_ms):
         max_at = max(max_at, e["at"])
         ev = e.get("ev")
-        if ev not in ("reply", "uncertain", "expired", "confirmed", "give-up", "approved", "dropped", "unread",
+        if ev not in ("question-gone", "reply", "uncertain", "expired", "confirmed", "give-up", "approved", "dropped", "unread",
                       "unread-again"):
             continue
         rec = m.get(e.get("id") or "") or {}
@@ -1890,6 +1993,7 @@ MAIL_LINE = {
     "mail-approved": "✉ {id} pro {short}: Lukáš řekl ano, je ve frontě",
     "mail-auto": "✉ {id} pro {short}: tvůj krok bez ano (pokračuj po limitu / popohnání k úkolu), je ve frontě",
     "mail-dropped": "✉ {id} pro {short}: bez Lukášova ano, zahozena",
+    "mail-question-gone": "✉ {id} pro {short}: otázka mezitím přestala platit, odpověď neodešla",
     "mail-unread": "⚠ {id} pro {short}: Lukášovo ano jsem nepřijal. Větu návrhu řekni doslova a skonči jí "
                    "(ukáže ji cr-mail status {id})",
     "mail-unread-long": "⚠ {id} pro {short}: holé ano dlouhou zprávu nepošle. Řekni Lukášovi, ať ji schválí v aplikaci",
@@ -1905,6 +2009,7 @@ MAIL_SAY = {
     "mail-approved": "Zpráva pro {spoken} je ve frontě.",
     "mail-auto": "Pokyn pro {spoken} je ve frontě.",
     "mail-dropped": "Zprávu pro {spoken} jsem zahodil.",
+    "mail-question-gone": "Otázka od {spoken} už neplatí, odpověď neodešla.",
     "mail-unread": "Ano pro {spoken} jsem nepřijal.",
     "mail-unread-long": "Dlouhou zprávu pro {spoken} schvalte v aplikaci.",
     "mail-draft": "Do {spoken} nejde doručit, má rozepsaný vstup.",

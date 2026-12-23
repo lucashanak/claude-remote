@@ -152,6 +152,8 @@ def new_request_id(ms):
 class AccountWorker:
     """jarvis-d's half. `state` rides in d-state.json; `summary` is status.json `jarvisAccount`."""
 
+    fresh_holds = staticmethod(lambda now: False)  # jarvisfresh.FreshWorker.holds_switch, set by jarvis-d
+
     def __init__(self, env, state=None, mail=None, log=None, guard=None):
         import jarvismail as M
         self.env = env
@@ -219,6 +221,8 @@ class AccountWorker:
         """None, or why no switch may be requested NOW."""
         if self.s["request"] or self.s["verify"]:
             return "probíhá"
+        if self.fresh_holds(now):
+            return "nová konverzace"  # F5g V3: the app may still hold the old conversation's id
         ls = self.s["lastSwitch"] or {}
         if (ls and now - _i(ls.get("at")) < SWITCH_GAP_MS) or now - self.s["lastOkAt"] < SWITCH_GAP_MS:
             # every `ok` holds 2 h, verified or not (rev-f5d MED1: an unverified one must not loop)

@@ -1208,7 +1208,7 @@ class StandingTest(Base):
         import jarvisacct
         self.propose()
         w = types.SimpleNamespace(s=dict.fromkeys(("request", "verify", "lastSwitch", "lastOkAt", "lastRequestAt"), 0),
-                                  mail=self.m, env=self.env)
+                                  mail=self.m, env=self.env, fresh_holds=lambda now: False)
 
         def hold():
             with mock.patch.object(jarvisacct, "CONVERSATION_MS", 0):

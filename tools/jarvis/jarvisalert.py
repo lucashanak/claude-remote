@@ -10,7 +10,8 @@ The contract, `~/.cache/claude-remote/jarvis-alerts` (append, one line per alert
       F5c: jsay = news; jblock = the batch blocks Lukáš (high priority); jask = exactly one proposal waits (action
       Ano); jblockask = both (high priority AND Ano). Old apps ignore these kinds.
   claude-remote-jarvis hb <ms>                                     every ~60 s while jarvis-d runs (the app's lease)
-`text` is one Czech sentence (a batch: "N věcí: …"), no paths, no texts written by a session. The last field is the
+`text` is one Czech sentence (a batch: "N věcí: …"), no paths. A session's own words are in it only as the question at
+the end of its answer (F5g V1: "X se ptá: «…»", escaped by `clean`, at most QUESTION_SAY_MAX). The last field is the
 one session the line is about, or a literal `-` (a batch of several, an incident, a reminder). Only jarvis-d writes
 it, under `<state>/alerts.lock`, each line with ONE os.write on an O_APPEND descriptor, and only jarvis-d rotates it:
 over 2 MB the last 2000 lines go to a tmp file that is renamed over it (a new inode, which `tail -F` follows).
@@ -21,6 +22,10 @@ What makes an alert (§3 point 1) and nothing else:
             (some tmux client had input in the last 2 min). One episode = one alert; the same session blocked again
             on the same thing within 10 min is the same item (dedup); a block that ended before its grace, or one
             older than 6 h when first seen, is never told (expiry).
+            F5g V1, a question at the end of an answer (not a dialog): its grace is 10 min whoever is present (3 min
+            in a task's session), one session's questions come 30 min apart (a later one waits, it is not dropped),
+            the same words come again only after a message of Lukáš's in that session, and a question, a limit or a
+            stuck mail that ended while its batch waited is not told at all.
 - done      what Lukáš asked to hear (HNED, §3 point 1): results of tasks given through Jarvis (a reply to a task's
             mail, told with the task's state; a session whose Stop had background tasks still runs, so it waits; a
             task's evidence `proof`; a task closed or failed by Jarvis; a task's mail that could not be delivered),
@@ -80,6 +85,12 @@ HB_EVERY_MS = 60 * 1000
 GRACE_TASK_MS = 3 * 60 * 1000
 GRACE_OTHER_MS = 15 * 60 * 1000
 GRACE_PRESENT_MS = 60 * 1000
+# F5g V1 (189 questions of 24 sessions: Lukáš answers 128 of 186 within 10 min; 137 alerts become 59, none held > 30 min)
+QUESTION_GRACE_MS = 10 * 60 * 1000
+QUESTION_GAP_MS = 30 * 60 * 1000
+QTOLD_KEEP_MS = 24 * 3600 * 1000
+QUESTION_SAY_MAX = 160
+QUESTION_SIZES = (QUESTION_SAY_MAX, 80, 40, 0)  # of each question's words in a line with other things
 PRESENT_MS = 2 * 60 * 1000
 PRESENCE_EVERY_MS = 15 * 1000
 BATCH_GAP_MS = 5 * 60 * 1000
@@ -542,23 +553,83 @@ def unread_text(e):
     return UNREAD_TEXT.get(e.get("reason")) or UNREAD_TEXT["unsaid"]
 
 
-def block_sentence(name, kind):
+def question_text(text, n=QUESTION_SAY_MAX):
+    """A session's question for a sentence (F5g V1), "" when there is none to show. A long one keeps its END, where the
+    thing asked stands."""
+    t = clean(text, TEXT_MAX)
+    return "" if t == J.HIDDEN else tail_of(t, n)
+
+
+def tail_of(t, n):
+    """At most the last `n` characters, from a whole word on, "…" before them."""
+    if len(t) > n:
+        tail = t[-(n - 1):]
+        t = "…" + (tail.partition(" ")[2] or tail)
+    return t
+
+
+def block_sentence(name, kind, text=None, n=QUESTION_SAY_MAX):
+    """`n` = the most characters of a question's words, 0 = without them."""
+    q = question_text(text, n) if kind == "question" and n else ""
+    if q:
+        return f"{J.short_name(name)} se ptá: «{q}»"
     return f"{J.short_name(name)} {BLOCK_CZ.get(kind, 'čeká na tebe')}"
 
 
-def batch_text(sentences):
-    """One sentence as it is; several as "N věcí: a; b; c." and, when that is too long, "…; a 3 další."."""
-    if len(sentences) == 1:
-        return _cap(sentences[0] + ".")
-    n = len(sentences)
-    head = f"{n} {J.plural(n, 'věc', 'věci', 'věcí')}: "
-    for k in range(n, 0, -1):
-        rest = n - k
-        more = [f"a {rest} {J.plural(rest, 'další', 'další', 'dalších')}"] if rest else []
-        t = head + "; ".join(sentences[:k] + more) + "."
-        if len(t) <= TEXT_MAX:
-            return t
-    return _cap(head + sentences[0] + ".")
+def questions_text(entries, k=None):
+    """Several questions as one line (F5g V1): how many sessions ask, the oldest one's words, the names of the rest, at
+    most `k` sessions by name."""
+    n = len(entries)
+    q = question_text(entries[0].get("data"))
+    first = J.short_name(entries[0]["name"]) + (f" «{q}»" if q else "")
+    k = n if k is None else k
+    rest = ", ".join(J.short_name(e["name"]) for e in entries[1:k])
+    return (f"{'Ptají' if n < 5 else 'Ptá'} se {J.num_f(n)} {J.plural(n, 'session', 'sessions', 'sessions')}: "
+            f"{first}" + (f"; dále {rest}" if rest else "") + (f" {_more(n - k)}" if k < n else "") + ".")
+
+
+# F5g V5: an answer that sends Lukáš to look for the question it could have said, or says only that there is one
+# (on jarvismail.yes_fold). "Tohle schvalte v aplikaci" is no such answer.
+# U6: "jestli má opravit text v aplikaci" tells what is asked, so a sentence with such a clause is no link
+EMPTY_LINK = re.compile(r"(?:^|[.!?])(?![^.!?]*\b(?:jestli|zda(?:li)?)\b)[^.!?]*"
+                        r"\b(?:zneni|otazk\w*|text\w*|podrobnost\w*|najdete|uvidite|prectete|podivejte se)\b"
+                        r"[^.!?]*\b(?:aplikac\w*|app(?:ce|ku|ky|ka)?)\b"
+                        r"|\bkonci (?:\w+ )?otazkou\s*(?:[.!]|$)")
+
+
+def _more(n):
+    return f"a {n} {J.plural(n, 'další', 'další', 'dalších')}"
+
+
+def is_question(e):
+    return e.get("src") == "block" and e.get("sub") == "question"
+
+
+def batch_line(entries):
+    """(text, said, left): one entry as it is, several as "N věcí: a; b; c.". U1: the dialogs come first and whole, the
+    words of the questions are shortened before anything is left out. `left` = what is only counted in "a N další", or
+    dialogs that would be there: not told yet (_template writes those at once on a line of their own). `said` = the shown ones, without the questions named but not quoted."""
+    n = len(entries)
+    if n == 1:
+        return _cap(entries[0]["text"] + "."), entries, []
+    if all(is_question(e) for e in entries):
+        k = next((k for k in range(n, 1, -1) if len(questions_text(entries, k)) <= TEXT_MAX), 1)
+        return (_cap(questions_text(entries, k)),
+                entries[:1] + [e for e in entries[1:k] if not question_text(e.get("data"))], entries[k:])
+    entries = sorted(entries, key=lambda e: not always_told(e))
+    dialogs = sum(always_told(e) for e in entries)
+
+    def line(k, size):
+        s = [block_sentence(e["name"], "question", e.get("data"), size) if is_question(e) else e["text"]
+             for e in entries[:k]]
+        whole = k >= dialogs  # "a N další" never stands for a dialog
+        m = n if whole else k
+        head = f"{m} {J.plural(m, 'věc', 'věci', 'věcí')}: " if m > 1 else ""
+        return head + "; ".join(s + ([_more(n - k)] if whole and k < n else [])) + "."
+    k, size = next(((k, size) for k, size in [(n, x) for x in QUESTION_SIZES] + [(k, 0) for k in range(n - 1, 1, -1)]
+                    if len(line(k, size)) <= TEXT_MAX), (1, 0))
+    return (_cap(line(k, size)),
+            [e for e in entries[:k] if size or not is_question(e) or not question_text(e.get("data"))], entries[k:])
 
 
 def _cap(t):
@@ -578,6 +649,8 @@ class AlertWorker:
     his answer to that turn becomes ONE `jsay|jblock|jask` line in his own words. The templates of the batch are the
     fallback: no paste within 3 min, no answer within 3 min of the paste, an unreadable answer; and after `[ticho]` the
     permissions and questions (and every step he took by himself) are told anyway."""
+
+    fresh_open = staticmethod(lambda: False)  # jarvisfresh.FreshWorker.open, set by jarvis-d
 
     def __init__(self, env, state=None, mail=None, log=None, presence=None, persist=None):
         import jarvismail as M
@@ -615,6 +688,8 @@ class AlertWorker:
             "autoAt": _i(st.get("autoAt")),
             "answered": d("answered"),
             "usageDay": d("usageDay"),
+            # F5g V1: {session: {at, since, seen: [hashes], over}} = the last question told; `over` = answered since
+            "qtold": d("qtold"),
         }
         self.presence_fn = presence or self._tmux_presence
         # rev-f3 LOW5: jarvis-d's d-state writer. Called BEFORE an alert line or a wake paste goes out, with the
@@ -764,6 +839,7 @@ class AlertWorker:
     def _blocks(self, sessions, now, tasks, mails):
         task_names = None
         seen = set()
+        self._qtold_over(sessions, now, mails)
         for name, s in sessions.items():
             if not isinstance(s, dict) or s.get("self"):
                 continue
@@ -773,7 +849,9 @@ class AlertWorker:
                 continue
             seen.add(name)
             since = _i(a.get("since")) or now
-            sig = f"{kind}|{a.get('text') or ''}"
+            question = kind == "question"
+            # F5g V1: the hash names the question also when its text is hidden or lost
+            sig = f"{kind}|{(s.get('questionHash') if question else None) or a.get('text') or ''}"
             # rev-f5c N1 / rev-dbg2: a limit right after Jarvis's own "pokračuj" is a relapse Lukáš must hear, even
             # when the episode kept its first hit (the "pokračuj" came in through the queue): judged on the LAST hit
             last = max(since, _i((s.get("limit") or {}).get("lastHitMs"))) if kind == "limit" else since
@@ -801,8 +879,10 @@ class AlertWorker:
                 # the same dialog seen through another signal: one episode, told or not as it was
                 b.update(kind=kind, sig=sig, since=since, last=last)
                 continue
-            r = self.s["recent"].get(name) or {}
-            told = False
+            # F5g V1: one question = (session, since), whatever its text; when it is told again is decided when it is
+            # due (_question_due), never by `recent`, which would drop it
+            r = {} if question else self.s["recent"].get(name) or {}
+            told = question and _i((self.s["qtold"].get(name) or {}).get("since")) == since
             if r.get("kind") and r.get("kind") != kind and self.same_dialog(name, kind, since, r.get("kind"),
                                                                             _i(r.get("since")), s):
                 told = True  # told a moment ago as another kind of the same dialog
@@ -844,7 +924,46 @@ class AlertWorker:
                 pass
         return J.safe_text(text, J.QUESTION_MAX if kind in ("ask", "question") else 120)
 
+    def _qtold_over(self, sessions, now, mails):
+        """F5g V1: an episode of a session's questions ends with a message of Lukáš's there, or with any mail Jarvis
+        delivered there (U3). Other machines' prompts (a background task, a teammate) end none."""
+        for name, q in self.s["qtold"].items():
+            answered = [_i(m.get("deliveredAt")) for m in mails or () if m.get("to") == name]
+            if max([_i((sessions.get(name) or {}).get("lastHumanMs")), *answered]) > _i(q.get("since")):
+                q["over"] = True
+        self.s["qtold"] = {k: q for k, q in self.s["qtold"].items() if now - _i(q.get("at")) < QTOLD_KEEP_MS}
+
+    def _question_due(self, name, b, now):
+        """F5g V1: may this question be told now? Its words were told in this episode already = never; under
+        QUESTION_GAP_MS after the session's last one = later, while it still stands."""
+        q = self.s["qtold"].get(name)
+        if not q:
+            return True
+        if not q.get("over") and b["sig"] in (q.get("seen") or ()):
+            b["told"] = True
+            return False
+        return now - _i(q.get("at")) >= QUESTION_GAP_MS
+
+    def _note_questions(self, entries, now):
+        """Lukáš is just being told (or Jarvis kept silent about) these questions. Before the persist."""
+        for e in entries:
+            if e.get("src") != "block" or e.get("sub") != "question":
+                continue
+            q = self.s["qtold"].get(e["name"]) or {}
+            seen = [] if q.get("over") else list(q.get("seen") or ())
+            self.s["qtold"][e["name"]] = {"at": now, "since": _i(e.get("since")), "seen": (seen + [e.get("sig")])[-20:]}
+
+    def _still_current(self, e):
+        """F5g V1: 12 of 43 questions were told after Lukáš had answered them. A question, a limit or a stuck mail counts
+        only while it stands as it did when its batch was made; dialogs are always told."""
+        if e.get("src") != "block" or e.get("sub") not in ("question", "limit", "mail"):
+            return True
+        b = self.s["blocks"].get(e.get("name") or "") or {}
+        return b.get("kind") == e["sub"] and _i(b.get("since")) == _i(e.get("since"))
+
     def grace(self, b, now):
+        if b.get("kind") == "question":
+            return GRACE_TASK_MS if b.get("task") else QUESTION_GRACE_MS
         if self.present(now):
             return GRACE_PRESENT_MS
         return GRACE_TASK_MS if b.get("task") else GRACE_OTHER_MS
@@ -865,9 +984,17 @@ class AlertWorker:
             ev = e.get("ev")
             if ev == "unread":  # F5g R5: his "ano" to a message was not taken; once per message, as an approval's
                 self._add(now, src="approve", sub="unread", name=e.get("to"), at=e["at"], text=unread_text(e))
+            rec = by_id.get(e.get("id") or "") or {}
+            if rec.get("answer") and (not rec.get("pasteAt") or rec.get("inBox")) and ev in ("question-gone", "expired"):
+                # F5g V2: Lukáš said yes, so he thinks his answer went out
+                short = J.short_name(rec.get("to") or "?")
+                box = " Můj řádek zůstal v jejím poli, smažte ho, prosím." if rec.get("inBox") else ""
+                self._add(now, src="approve", sub="answer", name=rec.get("to"), at=e["at"],
+                          text=f"Otázka od {short} mezitím přestala platit, vaši odpověď jsem neposlal.{box}"
+                          if ev == "question-gone" else
+                          f"Vaši odpověď pro {short} se do půl hodiny nepodařilo doručit, neposlal jsem ji.{box}")
             if ev not in ("reply", "give-up", "expired"):
                 continue
-            rec = by_id.get(e.get("id") or "") or {}
             t = tasks.get(rec.get("task") or "")
             if not t:
                 continue
@@ -1124,12 +1251,16 @@ class AlertWorker:
             for name, b in sorted(self.s["blocks"].items(), key=lambda kv: kv[1]["since"]):
                 if b.get("told") or now - b["since"] < self.grace(b, now):
                     continue
+                if b["kind"] == "question" and not self._question_due(name, b, now):
+                    continue
                 hot = self._hot_approvals(now) if hot is None else hot
                 if self._asked_now(hot, name):
                     continue  # F5g R2: Lukáš is just being asked about this very dialog
+                data = self.block_data(name, b["kind"], sessions)
                 it = {"src": "block", "sub": b["kind"], "name": name, "kind": "block",
-                      "text": block_sentence(name, b["kind"]), "since": b["since"],
-                      "data": self.block_data(name, b["kind"], sessions)}
+                      "text": block_sentence(name, b["kind"], data), "since": b["since"], "data": data}
+                if b["kind"] == "question":
+                    it.update(sig=b["sig"], q=J.question_id(sessions.get(name)))
                 if self.rules.silenced(it, now, sessions, rules):
                     continue
                 due.append((it, ("block", name)))
@@ -1151,7 +1282,7 @@ class AlertWorker:
         for e, ref in due:
             if wake_on and wake_allowed(e, mode) and self._answered(e, ref, now):
                 quiet.append((e, ref))  # r1125 P2: Jarvis answered exactly this already; neither a wake nor a line
-            elif wake_on and wake_allowed(e, mode):
+            elif wake_on and wake_allowed(e, mode) and e["src"] != "auto":  # his own step is no news to him
                 if not busy:
                     to_wake.append((e, ref))
                 elif e["src"] == "incident" or (put_off and blocking_item(e)):
@@ -1281,8 +1412,9 @@ class AlertWorker:
         self.s["answered"] = keep
 
     def _template(self, now, entries):
-        """Today's (F3) lines: every incident on its own, the rest in one batch line. Persisted before the write. F5g R2: a
-        block Lukáš is just being asked about goes back to wait, and is told when it still stands after that question."""
+        """Today's (F3) lines: every incident on its own, the rest in one batch line (U1: more when
+        the dialogs do not fit). Persisted before the write. F5g R2: a block Lukáš is just being asked
+        about goes back to wait, and is told when it still stands after that question."""
         hot = self._hot_approvals(now) if any(e["src"] == "block" for e in entries) else {}
         back = [e for e in entries if e["src"] == "block" and self._asked_now(hot, e["name"])]
         for e in back:
@@ -1297,15 +1429,27 @@ class AlertWorker:
             return
         incidents = [e for e in entries if e["src"] == "incident"]
         rest = [e for e in entries if e["src"] != "incident"]
-        if rest:
+        lines = []
+        while rest:
             self._count(now, "alerts")
+            text, said, left = batch_line(rest)
+            self._note_questions(said, now)
+            lines.append((max((e["kind"] for e in rest if e not in left), key=lambda k: SEVERITY.get(k, 0)), text,
+                          rest[0].get("name") if len(rest) == 1 else None))
+            rest = left
+            if not any(always_told(e) for e in left):  # a dialog never waits for another line's turn
+                for e in left:
+                    self._put_off(e, now)
+                break
         self._persist()
         for e in incidents:
             self._write(now, "incident", e["text"], None)
-        if rest:
-            kind = max((e["kind"] for e in rest), key=lambda k: SEVERITY.get(k, 0))
-            names = [e.get("name") for e in rest]
-            self._write(now, kind, batch_text([e["text"] for e in rest]), names[0] if len(names) == 1 else None)
+        for kind, text, name in lines:
+            self._write(now, kind, text, name)
+
+    def _put_off(self, e, now):
+        """U1: an entry its line had no room for waits for the next one."""
+        self._requeue(e if e.get("orig") or e["src"] == "block" else dict(e, orig=dict(e, at=now)))
 
     def _write(self, now, kind, text, name):
         if kind == "incident":
@@ -1386,6 +1530,8 @@ class AlertWorker:
         checks (idle, empty box, nobody typing …) come after, in the mail's probe."""
         if not self_name:
             return "no-self"
+        if self.fresh_open():
+            return "fresh"  # F5g V3: his `/clear` is under way
         if self.s["wakes"] and now - self.s["wakes"][-1] < WAKE_GAP_MS:
             return "gap"
         if self._today(now, "wakes") >= WAKE_DAY_MAX:
@@ -1422,6 +1568,8 @@ class AlertWorker:
         if not wb:
             return
         if wb["phase"] == "pending":
+            if not self._drop_ended(wb):
+                return
             if route is not None:
                 self._fallback(now, mode, wb, route)  # mail off, saver, the switch: the templates, now
                 return
@@ -1491,6 +1639,23 @@ class AlertWorker:
         if now - (_i(wb.get("enterAt")) or _i(wb.get("pasteAt"))) >= REPLY_WAIT_MS:
             self._fallback(now, mode, wb, "no-reply")
 
+    def _drop_ended(self, wb):
+        """F5g V1: what ended while the batch waited goes out of it. False = nothing is left: no wake and no line."""
+        entries = [e for e in wb["entries"] if self._still_current(e)]
+        if len(entries) == len(wb["entries"]):
+            return True
+        wb.update(entries=entries, blocking=any(blocking_item(e) for e in entries))
+        if entries:
+            self._write_batch(wb)
+            return True
+        self.s["wb"] = None
+        if self.s["lastEmit"] == wb["at"]:
+            self.s["lastEmit"] = _i(wb.get("lastEmit"))  # nothing was said, so the 5 minutes do not run
+        with self.mail.lock():
+            self.mail.log("wake-dropped", wake=wb["id"])
+        self._persist()
+        return False
+
     def _recover_enter(self, wb, self_name):
         """rev-f5c L6: a wake whose Enter got lost leaves its line in Jarvis's box: the next wake would wait on the
         "draft" for ever, and Lukáš's next words would start with `[jarvis`. One Enter per tick, at most
@@ -1518,6 +1683,7 @@ class AlertWorker:
         auto = self.auto_entries(max(_i(wb.get("pasteAt")), self.s["autoAt"]), now)
         if SILENT_RE.match(reply or ""):
             self._note_answered(now, wb)
+            self._note_questions(wb["entries"], now)
             self.s["autoAt"] = now
             must = [e for e in wb["entries"] if always_told(e)] + auto
             with self.mail.lock():
@@ -1532,6 +1698,16 @@ class AlertWorker:
             self._fallback(now, mode, wb, "unreadable")
             return
         prop, block = self._pending_one(wb), bool(wb.get("blocking"))
+        ask1 = wb["entries"][0] if len(wb["entries"]) == 1 else {}
+        if prop is None and ask1.get("sub") == "question" and question_text(ask1.get("data")) \
+                and EMPTY_LINK.search(self.M.yes_fold(text)):
+            # F5g V5: he had the question's words and sent Lukáš to look for them: the code's sentence says them
+            self.s["autoAt"] = now
+            self._note_answered(now, wb)
+            with self.mail.lock():
+                self.mail.log("wake-said", wake=wb["id"], kind="template", why="phrase")
+            self._template(now, [ask1] + auto)
+            return
         # F5g B3: a message too long to be heard is approved in the app only, so its line has no Ano
         ask = prop is not None and not prop.get("askLong")
         kind = "jblockask" if ask and block else "jask" if ask else "jblock" if block else "jsay"
@@ -1541,6 +1717,7 @@ class AlertWorker:
             text = self._approve_sentence(prop, reply) or text
         self.s["autoAt"] = now  # his own words cover the steps of his turn
         self._note_answered(now, wb)
+        self._note_questions(wb["entries"], now)
         names = {e.get("name") for e in wb["entries"]}
         one = next(iter(names)) if len(names) == 1 else None
         self._count(now, "alerts")
@@ -1612,7 +1789,7 @@ class AlertWorker:
         self.s["wb"] = None
         entries, held = [], 0
         for e in wb["entries"]:
-            if e["src"] == "round":
+            if e["src"] == "round" or not self._still_current(e):
                 continue
             if allowed_by_mode(e, mode) or always_told(e):
                 entries.append(e)
@@ -1714,8 +1891,8 @@ class AlertWorker:
             if _i(s.get("changedGen")) <= gen or _i(s.get("changedAt")) <= since:
                 continue
             k = CD.classify(s)
-            if k in ("busy", "cleared", "idle"):
-                continue
+            if k in ("busy", "cleared", "idle", "question"):
+                continue  # F5g V1: a question has its own way here, with its grace and its gap
             b = self.s["blocks"].get(name) or {}
             if k == b.get("kind") and self.answered_match(name, k, b.get("since"), b.get("sig"), b.get("relapse")):
                 continue  # r1125 P2: a block Jarvis answered and that did not change since is no news for a round

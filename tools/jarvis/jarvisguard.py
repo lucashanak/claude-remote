@@ -144,7 +144,9 @@ class Guard:
         s = self.s
         # without tmux the picture carries the last record on, `idle` and all: it says nothing about now
         ok = tmux_ok and J.alive(me)
-        if not ok:
+        # a moment of silence or a dialog clears no box: after "cannot be reached" the wakes that failed still count, until
+        # another process stands there
+        if not ok and (s["toldWhy"] != "blocked" or (tmux_ok and me.get("state") in ("dead", *ABSENT))):
             s["aliveSince"] = 0
         if not tmux_ok:
             return "closed" if s["closed"] else "tmux"

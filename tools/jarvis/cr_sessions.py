@@ -134,6 +134,7 @@ def cmd_show(env, a, out, err):
              "status": r.status, "pane": r.pane} for r in regs]
     d = dict(_row(s, now), pane=s.get("pane"), sessionId=s.get("sessionId"), version=s.get("version"),
              transcript=s.get("transcript"), teammates=s.get("teammates"), endsWithQuestion=s.get("endsWithQuestion"),
+             questionCode=J.question_id(s) if s.get("endsWithQuestion") else None,
              registry=recs)
     if a.json:
         out.write(json.dumps(d, ensure_ascii=False, indent=1) + "\n")
@@ -142,7 +143,7 @@ def cmd_show(env, a, out, err):
     out.write(f"{J.safe_name(d['name'], 120)}\n")
     for k in ("state", "waitingFor", "attention", "attentionText", "account", "folder", "model", "mode", "pid",
               "pane", "verified", "sessionId", "version", "transcript", "teammates", "title", "lastPrompt",
-              "endsWithQuestion"):
+              "endsWithQuestion", "questionCode"):
         v = d.get(k)
         if v not in (None, "", False) or k in ("state", "verified"):
             if k in QUOTED:

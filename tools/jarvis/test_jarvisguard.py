@@ -124,6 +124,13 @@ class PolicyTest(Base):
         self.run_min(30, self.me("dead", pid=None))
         self.assertEqual(len(self.lines()), 1)
 
+    def test_w3_reasons_that_take_turns_are_one_outage(self):
+        self.ok()
+        for _ in range(3):
+            self.run_min(6, self.me("dead", pid=None))
+            self.dialog(6)
+        self.assertEqual([(m, t) for m, _k, t in self.lines()], [(15, T["dialog"])])
+
     def test_only_watched_time_counts(self):
         self.ok()
         self.dialog(6)
@@ -389,6 +396,23 @@ class PolicyTest(Base):
         self.unreachable()
         self.run_min(9, self.me("dead", pid=None))
         self.ok()
+        self.assertEqual([t for _m, _k, t in self.lines()], [T["blocked"], JG.UP_BLOCKED_TEXT])
+
+    def test_w3_a_moment_without_an_answer_does_not_reach_him(self):
+        for kw in ({"me": self.me(), "tmux_ok": False}, {"me": None, "tmux_ok": False},
+                   {"me": self.me("waiting", waitingFor="dialog open")}, {"me": self.me("unknown")}):
+            self.unreachable()
+            self.run_min(1, **kw)
+            self.ok(10)
+            self.assertEqual(len(self.lines()), 1, kw)  # the draft still lies in his box
+            self.wake("wake", result="delivered")
+            self.ok(5)
+            self.assertEqual([t for _m, _k, t in self.lines()], [T["blocked"], JG.UP_BLOCKED_TEXT], kw)
+
+    def test_w3_another_process_after_unreachable_can_be_reached(self):
+        self.unreachable()
+        self.run_min(1, self.me(), tmux_ok=False)
+        self.ok(pid=12)
         self.assertEqual([t for _m, _k, t in self.lines()], [T["blocked"], JG.UP_BLOCKED_TEXT])
 
     def test_t1_a_switch_after_unreachable_may_say_he_is_down(self):

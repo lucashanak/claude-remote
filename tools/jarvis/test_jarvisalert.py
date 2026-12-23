@@ -433,10 +433,11 @@ class BatchTest(Base):
         self.tick()
         self.advance(15)
         self.tick()
-        t = self.texts()[0]
-        self.assertLessEqual(len(t), JA.TEXT_MAX)
-        self.assertTrue(t.startswith("30 věcí: "))
-        self.assertRegex(t, r"a \d+ dalších\.$")
+        # U1: a dialog is never one of "a N dalších": what does not fit gets a line of its own at once
+        for t in self.texts():
+            self.assertLessEqual(len(t), JA.TEXT_MAX)
+            self.assertNotRegex(t, r"dalších|…")
+        self.assertEqual([sum(J.short_name(n) + " chce povolení" in t for t in self.texts()) for n in names], [1] * 30)
 
 
 # ------------------------------------------------------------------------------------------------- modes, rules

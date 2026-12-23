@@ -4,6 +4,7 @@ import json
 import os
 import re
 import unittest
+from unittest import mock
 
 import jarvislib as J
 from jarvis_fixtures import Fx, T0, assistant, ev_line, tool_result, user
@@ -369,6 +370,10 @@ class RegistryTest(unittest.TestCase):
         self.assertEqual(J.read_ppid(os.getpid()), os.getppid())
 
 
+def ts(s):
+    return J.time.strftime("%Y-%m-%dT%H:%M:%SZ", J.time.gmtime(T0 / 1000 + s))
+
+
 class TranscriptTest(unittest.TestCase):
     def setUp(self):
         self.fx = Fx()
@@ -463,6 +468,75 @@ class TranscriptTest(unittest.TestCase):
                     {"state": "waiting"}, {"waitingFor": "dialog open"}, {"state": "unknown"}, {"state": "dead"},
                     {"state": "gone"}, {"state": None}):
             self.assertFalse(J.alive(dict(ok, **bad)), bad)
+
+    def test_f5g_only_lukas_message_is_a_human_one(self):
+        machine = ["<task-notification>x</task-notification>", '<teammate-message teammate_id="a">x</teammate-message>',
+                   "[jarvis m-20261106T213400-ab12] Pokračuj.", "[jarvis wake w-20261106T213400-ab12] 1 událost",
+                   "[Request interrupted by user]", "This session is being continued from a previous conversation",
+                   "<command-name>/model</command-name>", "<local-command-stdout>ok</local-command-stdout>",
+                   "Your claude.ai usage limit has reset. Continue."]
+        for text in machine:
+            i = J.transcript_info(self.fx.transcript("/w", "abcdef09-0000", [user("ahoj", ts=ts(-60)), user(text, ts=ts(-10))]))
+            self.assertEqual((i["lastHumanMs"], i["lastPromptMs"]), (T0 - 60000, T0 - 10000), text)
+        i = J.transcript_info(self.fx.transcript("/w", "abcdef09-0000", [user("ahoj", ts=ts(-60)), dict(user("x", ts=ts(-10)), origin={
+            "kind": "task-notification"})]))
+        self.assertEqual(i["lastHumanMs"], T0 - 60000)
+        i = J.transcript_info(self.fx.transcript("/w", "abcdef09-0000", [dict(user("ano, pushni", ts=ts(-10)), origin={"kind": "human"})]))
+        self.assertEqual(i["lastHumanMs"], T0 - 10000)
+
+    def test_u5_a_compaction_summary_is_no_human_message(self):
+        i = J.transcript_info(self.fx.transcript("/w", "abcdef09-0000", [
+            user("ahoj", ts=ts(-60)), user("Shrnutí dosavadní práce.", ts=ts(-10), isCompactSummary=True)]))
+        self.assertEqual((i["lastHumanMs"], i["lastPromptMs"]), (T0 - 60000, T0 - 10000))
+
+    def test_u3_the_hash_names_the_whole_last_text(self):
+        def h(t):
+            return J.transcript_info(self.fx.transcript("/w", "abcdef09-0000", [user("x"), assistant(t)]))["questionHash"]
+        self.assertNotEqual(h("Smažu /tmp/x.\n\nMám pokračovat?"), h("Smažu zálohy.\n\nMám pokračovat?"))
+        self.assertEqual(h("Hotovo.\n\nMám pokračovat?"), h("Hotovo.\n\nMám pokračovat?"))
+        self.assertIsNone(h("Hotovo."))
+
+    def turn(self, *texts, before=()):
+        """One turn: `texts`, each its own record as Claude Code writes them, a tool call and its result in between."""
+        rows = [*before, user("x")]
+        for i, t in enumerate(texts):
+            if i:
+                rows += [{"type": "assistant", "message": {"content": [{"type": "tool_use", "name": "Bash", "input": {}}]}},
+                         tool_result()]
+            rows.append(assistant(t))
+        return J.transcript_info(self.fx.transcript("/w", "abcdef09-0000", rows), keep_texts=1)
+
+    def test_w1_the_hash_names_every_text_of_the_turn(self):
+        a = self.turn("Smažu /tmp/x.", "Mám pokračovat?")
+        b = self.turn("Smažu všechny zálohy.", "Mám pokračovat?")
+        self.assertEqual((a["question"], a["turn"]), ("Mám pokračovat?", "Smažu /tmp/x.\nMám pokračovat?"))
+        self.assertNotEqual(a["questionHash"], b["questionHash"])
+        # what stood before the last prompt is another turn
+        c = self.turn("Smažu /tmp/x.", "Mám pokračovat?", before=(user("y"), assistant("Smažu zálohy.")))
+        self.assertEqual((c["turn"], c["questionHash"]), (a["turn"], a["questionHash"]))
+        # a transcript without any prompt is one turn
+        i = J.transcript_info(self.fx.transcript("/w", "abcdef09-0000", [assistant("Mám pokračovat?")]))
+        self.assertRegex(i["questionHash"], r"^[0-9a-f]{16}$")
+        self.assertGreaterEqual(J.TR_V, 5)  # status.json of version 4 holds hashes of the last text alone
+
+    def test_w1_a_turn_longer_than_the_tail_is_read_whole(self):
+        short = self.turn("Smažu zálohy.", "krok " * 200, "Mám pokračovat?")
+        with mock.patch.object(J.transcript_info, "__defaults__", (900, 0)):
+            self.assertEqual(self.turn("Smažu zálohy.", "krok " * 200, "Mám pokračovat?"), short)
+            with mock.patch.object(J, "TURN_TAIL_BYTES", 1000):  # out of reach: the question stands, without a code
+                i = self.turn("Smažu zálohy.", "krok " * 200, "Mám pokračovat?")
+                self.assertEqual((i["question"], i["endsWithQuestion"], i["questionHash"]), ("Mám pokračovat?", True, None))
+
+    def test_u5_a_cut_or_hidden_question_has_no_code(self):
+        s = {"question": "Mám?", "questionHash": "ab" * 8}
+        self.assertEqual(J.question_id(s), "q-" + "ab" * 8)
+        for bad in ({"questionCut": True}, {"question": J.HIDDEN}, {"question": None}, {"questionHash": None}):
+            self.assertIsNone(J.question_id(dict(s, **bad)), bad)
+
+    def test_f5g_a_clear_is_no_prompt(self):
+        i = J.transcript_info(self.fx.transcript("/w", "abcdef09-0000", [user("<command-name>/clear</command-name>\n  <command-message>clear"
+                                               "</command-message>", ts=ts(-10))]))
+        self.assertEqual((i["lastPrompt"], i["lastPromptMs"], i["lastHumanMs"]), (None, None, None))
 
     def test_prompt_after_question_clears_it(self):
         p = self.fx.transcript("/w", "abcdef03-0000", [user("x"), assistant("Mám pokračovat?"), user("ano")])

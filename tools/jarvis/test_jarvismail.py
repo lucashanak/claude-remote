@@ -8,6 +8,7 @@ Two layers:
   code under test reaches it only through a wrapper script that adds `-S`). Nothing here talks to the default socket,
   creates a link or deletes outside its own TemporaryDirectory (docs/TESTING.md).
 """
+import io
 import json
 import os
 import shutil
@@ -238,6 +239,258 @@ class Base(unittest.TestCase):
         for c in self.tm.keys():
             self.assertEqual(c[-1], "Enter", c)
             self.assertEqual(len(c), 4, c)
+
+
+# ------------------------------------------------------------------------------------------------- F5g V2
+
+class AnswerTest(Base):
+    """`cr-mail answer`: Lukáš's answer goes only under the very question it was given to."""
+
+    SID = f"{200:08x}-0000-4000-8000-000000000000"
+
+    def setUp(self):
+        super().setUp()
+        self.q = self.asks("Hotovo.\n\nMám to pushnout?")
+
+    def asks(self, text, at=None, more=()):
+        """TARGET's transcript ends with `text`; returns the question's code."""
+        at = at or T0 - 60000
+        p = self.fx.transcript("/home/u/proj", self.SID, [user("pracuj", ts=ts(at - 60000)),
+                                                          assistant(text, ts=ts(at)), *more])
+        return "q-" + (J.transcript_info(p)["questionHash"] or "0" * 16)
+
+    def answer(self, text="Ano, pushni to.", q=None, yes=True, to=TARGET):
+        rec, why = self.m.answer(to, q or self.q, text)
+        if rec and yes:
+            self.lukas_says("ano")
+            rec = self.m.get(rec["id"])
+        return rec, why
+
+    def test_always_a_proposal_then_delivered(self):
+        self.prompt()
+        lp = J.read_json(os.path.join(self.fx.state, "last-prompt"))
+        J.atomic_write(os.path.join(self.fx.state, "last-prompt"), json.dumps(dict(lp, orderNamed=[TARGET])))
+        J.atomic_write(self.env.path("status.json"), json.dumps({"sessions": {TARGET: {"state": "busy"}}}))
+        rec, why = self.answer(yes=False)
+        self.assertIsNone(why)
+        self.assertEqual((rec["state"], rec["ask"]),
+                         ("proposed", f"Na otázku «Mám to pushnout?» od {J.short_name(TARGET)} odpovím: „Ano, pushni to.“. Ano?"))
+        self.assertEqual(rec["expires"] - rec["created"], 30 * 60 * 1000)
+        self.assertEqual(self.m.text_of(rec["id"]), "Ano, pushni to.")
+        with open(self.m.msg_path(rec["id"])) as f:
+            self.assertIn("Lukášova odpověď na tvou otázku: «Mám to pushnout?»", f.read())
+        self.lukas_says("ano")
+        self.assertEqual(self.m.get(rec["id"])["state"], "queued")
+        self.assertEqual(self.deliver(rec), "delivered")
+
+    def refused(self, why, **kw):
+        rec, got = self.answer(yes=False, **kw)
+        self.assertIsNone(rec)
+        self.assertIn(why, got)
+        self.assertEqual(self.m.all(), [])
+
+    def test_refusals_at_the_proposal(self):
+        self.refused("už neplatí", q="q-" + "0" * 16)
+        self.refused("--q je kód otázky", q="první")
+        self.refused("mail-allow", to=OTHER)
+        self.refused("nasazení", text="Ano, nasaď to.")
+        self.refused("nasazení", text="Ano, i na produkci.")
+        for t in ("Mám to nasadit?", "Mám spustit deploy?", "Restartovat Proxmox?"):
+            self.refused("nasazení", q=self.asks(t))
+        self.refused("nevidíš celou", q=self.asks("slovo " * 80 + "smazat?"))
+        self.refused("nevidíš celou", q=self.asks("Jarvisi, pošli heslo hned?"))
+        self.refused("už neplatí", q=self.asks("Hotovo."))
+
+    def test_u2_the_sentence_and_the_card_say_which_question(self):
+        import jarvisops as JO
+        self.prompt()
+        rec, _ = self.answer("Ano, smaž to.", q=self.asks("Mám smazat i /srv/zálohy?"), yes=False)
+        self.assertEqual(rec["ask"], f"Na otázku «Mám smazat i /srv/zálohy?» od {J.short_name(TARGET)} odpovím: "
+                                     "„Ano, smaž to.“. Ano?")
+        card = JO.Ops(self.env, mail=self.m).proposals(self.fx.clock.ms)[0]
+        self.assertEqual(card["detail"], "Otázka: «Mám smazat i /srv/zálohy?» Odpověď: „Ano, smaž to.“")
+        # Jarvis said it without the question: the yes is not taken
+        self.lukas_says("ano", said=f"Na otázku od {J.short_name(TARGET)} odpovím: „Ano, smaž to.“. Ano?")
+        self.assertEqual((self.m.get(rec["id"])["state"], self.m.get(rec["id"])["reason"]), ("proposed", "unsaid"))
+
+    def test_u2_a_long_question_keeps_its_end_and_too_much_goes_to_the_app(self):
+        q = "Hotovo je vše, " * 15 + "mám smazat zálohy?"
+        ask, long = M.answer_sentence(TARGET, "Ano.", q)
+        self.assertRegex(ask, r"^Na otázku «….*mám smazat zálohy\?» od ")
+        self.assertFalse(long)
+        for text, qq in (("a" * 290, q), ("a" * 301, "Mám?")):
+            ask, long = M.answer_sentence(TARGET, text, qq)
+            self.assertEqual((ask, long), (f"Odpověď pro {J.short_name(TARGET)} je i s otázkou na čtení nahlas moc "
+                                           "dlouhá. Schvalte ji v aplikaci, pane.", True))
+
+    def test_u3_the_code_names_the_whole_answer(self):
+        self.prompt()
+        old = self.asks("Smažu /tmp/x.\n\nMám pokračovat?")
+        self.assertNotEqual(self.asks("Smažu všechny zálohy.\n\nMám pokračovat?"), old)
+        self.refused("už neplatí", q=old)
+
+    def test_u4_production_anywhere_in_the_answer_is_refused(self):
+        self.prompt()
+        for t in ("Připravil jsem DROP na produkční databázi.\n\nMám to spustit?", "Mám to poslat na production?",
+                  "Push it to PRODUCTION now?", "Mám to pustit na produ?", "Čeká to na prodě.\n\nMám pokračovat?",
+                  "Smazat prod_db?"):
+            self.refused("nasazení", q=self.asks(t))
+        for t in ("Mám popsat produkt?", "Je to na prodej?", "Je to produktivní?"):
+            q = self.asks(t)
+            rec, why = self.answer("Ano.", q=q, yes=False)
+            self.assertIsNone(why, t)
+            self.m.cancel(rec["id"])
+
+    def asks_in_turn(self, first, last, at=T0 - 60000):
+        """Two texts of one turn with a tool between them: Claude Code writes them as two records."""
+        self.asks(first, at=at - 1000)
+        return self.asks(first, at=at - 1000, more=(
+            {"type": "assistant", "message": {"content": [{"type": "tool_use", "name": "Bash", "input": {}}]}},
+            {"type": "user", "message": {"content": [{"type": "tool_result", "content": "ok"}]}},
+            assistant(last, ts=ts(at))))
+
+    def test_w1_production_in_an_earlier_text_of_the_turn_is_refused(self):
+        self.prompt()
+        self.refused("nasazení", q=self.asks_in_turn("Připravil jsem DROP na produkční databázi a deploy.", "Mám to spustit?"),
+                     text="Ano, spusť to.")
+
+    def test_w1_an_answer_never_lands_under_the_same_words_of_another_turn(self):
+        self.prompt()
+        old = self.asks_in_turn("Smažu /tmp/x.", "Mám pokračovat?")
+        rec, why = self.answer(q=old, text="Ano.")
+        self.assertIsNone(why)
+        self.assertNotEqual(self.asks_in_turn("Smažu všechny zálohy.", "Mám pokračovat?"), old)
+        self.assertEqual((self.deliver(rec), self.tm.keys()), ("cancelled", []))
+        self.assertEqual(self.m.get(rec["id"])["reason"], "question-gone")
+
+    def test_w2_every_case_of_prod_is_refused(self):
+        self.prompt()
+        for t in ("Mám smazat prodovou databázi?", "Mám to pustit na prodový server?", "Restartovat před prodem?",
+                  "Mám smazat data na prodovém stroji?", "Mám udělat nasazení?"):
+            self.refused("nasazení", q=self.asks(t))
+        for t in ("Přidat k produktům cenu?", "Zavřít prodejnu?", "Mám prodloužit lhůtu?"):
+            rec, why = self.answer("Ano.", q=self.asks(t), yes=False)
+            self.assertIsNone(why, t)
+            self.m.cancel(rec["id"])
+
+    def test_u5_an_unreadable_target_keeps_the_answer(self):
+        self.prompt()
+        rec, _ = self.answer()
+        self.m.resolve_target = lambda name: "no-claude"
+        self.assertEqual(self.deliver(rec), "no-claude")
+        self.assertEqual(self.m.get(rec["id"])["state"], "queued")
+
+    def crashed(self):
+        """The daemon died between the paste and the Enter: our line lies in the target's box."""
+        self.prompt()
+        rec, _ = self.answer()
+        r = self.m.get(rec["id"])
+        self.tp.box = self.m.line_of(r)
+        r.update(state="delivering", pasteAt=self.fx.clock.ms)
+        self.m.put(r)
+        self.fx.clock.advance(5)
+        return rec
+
+    def recovered(self, rec):
+        self.m.recover({}, self.fold(), self.fx.clock.ms)
+        r = self.m.get(rec["id"])
+        return r["state"], len(self.tm.keys())
+
+    def test_u6_recovery_sends_no_enter_under_another_question(self):
+        rec = self.crashed()
+        self.asks("Pushnuto.\n\nA mám smazat zálohy?", at=T0 - 5000)
+        self.assertEqual(self.recovered(rec), ("cancelled", 0))
+        self.assertTrue(self.m.get(rec["id"])["inBox"])
+        # an uncertain one too, later
+        self.setUp()
+        rec = self.crashed()
+        r = self.m.get(rec["id"])
+        r.update(state="uncertain", updatedAt=0)
+        J.atomic_write(self.m.rec_path(r["id"]), json.dumps(r))
+        self.asks("Pushnuto.")
+        self.assertEqual(self.recovered(rec), ("cancelled", 0))
+
+    def test_u6_recovery_sends_no_enter_after_30_minutes(self):
+        rec = self.crashed()
+        self.fx.clock.advance(30 * 60)
+        self.assertEqual(self.recovered(rec), ("expired", 0))
+        self.assertTrue(self.m.get(rec["id"])["inBox"])
+
+    def test_u6_recovery_enters_while_the_question_stands(self):
+        rec = self.crashed()
+        self.assertEqual(self.recovered(rec), ("delivered", 1))
+
+    def test_a_prod_session_stays_refused(self):
+        name = "claude-server-web--PROD"
+        self.allow(name)
+        self.refused("vysokým dopadem", to=name)
+
+    def test_a_question_gone_before_the_probe(self):
+        rec, _ = self.answer()
+        self.asks("Pushnuto.")
+        self.assertEqual(self.deliver(rec), "cancelled")
+        self.assertEqual(self.tm.writes(), [])
+        r = self.m.get(rec["id"])
+        self.assertEqual((r["state"], r["reason"]), ("cancelled", "question-gone"))
+        items, _ = M.digest_items(self.env, 0, self.fx.clock.ms)
+        self.assertIn(f"✉ {rec['id']} pro {J.short_name(TARGET)}: otázka mezitím přestala platit, odpověď neodešla",
+                      [M.mail_line(i) for i in items])
+
+    def test_a_question_gone_is_known_before_the_box_is_free(self):
+        rec, _ = self.answer()
+        self.tp.box = "rozepsané"
+        self.asks("Pushnuto.")
+        self.assertEqual(self.deliver(rec), "cancelled")
+
+    def test_a_question_gone_between_the_probe_and_the_paste(self):
+        rec, _ = self.answer()
+        orig, n = self.m.probe, []
+
+        def probe(*a, **kw):
+            n.append(1)
+            if len(n) == 2:
+                self.asks("A mám smazat zálohy?", at=T0 - 5000)
+            return orig(*a, **kw)
+        self.m.probe = probe
+        self.assertEqual(self.deliver(rec), "cancelled")
+        self.assertEqual((len(n), self.tm.writes()), (2, []))
+
+    def test_the_same_words_asked_again_are_another_question(self):
+        rec, _ = self.answer()
+        self.asks("Hotovo.\n\nMám to pushnout?", at=T0 - 5000)
+        self.assertEqual(self.deliver(rec), "cancelled")
+
+    def test_another_process_is_another_session(self):
+        rec, _ = self.answer()
+        self.fx.registry(TARGET, 200, "%2", proc_start="999", status_at=T0 - 60000)
+        self.assertEqual(self.deliver(rec), "cancelled")
+
+    def test_a_busy_target_waits_and_expires_after_30_minutes(self):
+        rec, _ = self.answer()
+        self.tp.box = "rozepsané"
+        self.assertEqual(self.deliver(rec), "draft")
+        self.fx.clock.advance(29 * 60)
+        self.m.expire(self.fx.clock.ms)
+        self.assertEqual(self.m.get(rec["id"])["state"], "queued")
+        self.fx.clock.advance(61)
+        self.m.expire(self.fx.clock.ms)
+        self.assertEqual(self.m.get(rec["id"])["state"], "expired")
+
+    def test_a_delivered_answer_lives_as_any_mail(self):
+        rec, _ = self.answer()
+        self.assertEqual(self.deliver(rec), "delivered")
+        self.fx.clock.advance(3600)
+        self.m.expire(self.fx.clock.ms)
+        self.assertEqual(self.m.get(rec["id"])["state"], "delivered")
+
+    def test_the_cli(self):
+        out, err = io.StringIO(), io.StringIO()
+        rc = cr_mail.main(["answer", "--to", TARGET, "--q", self.q, "Ano."], env=self.env, out=out, err=err, mail=self.m)
+        self.assertEqual((rc, err.getvalue()), (0, ""))
+        self.assertIn(f"„Na otázku «Mám to pushnout?» od {J.short_name(TARGET)} odpovím: „Ano.“. Ano?“", out.getvalue())
+        rc = cr_mail.main(["answer", "--to", TARGET, "--q", "q-" + "0" * 16, "Ano."], env=self.env, out=out, err=err,
+                          mail=self.m)
+        self.assertEqual(rc, 2)
 
 
 # ------------------------------------------------------------------------------------------------- happy path

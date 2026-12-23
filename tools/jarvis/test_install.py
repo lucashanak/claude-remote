@@ -34,7 +34,7 @@ class InstallTest(unittest.TestCase):
         self.assertTrue(cur.startswith(os.path.realpath(lib) + os.sep))
         self.assertEqual(sorted(os.listdir(cur)), ["SHA256SUMS", "cr_approve.py", "cr_digest.py", "cr_jarvis.py",
                                                    "cr_mail.py", "cr_rules.py", "cr_sessions.py", "cr_task.py",
-                                                   "jarvis_d.py", "jarvisacct.py", "jarvisalert.py", "jarvisapprove.py",
+                                                   "jarvis_d.py", "jarvisacct.py", "jarvisalert.py", "jarvisapprove.py", "jarvisfresh.py",
                                                    "jarvisguard.py", "jarvislib.py", "jarvismail.py", "jarvisops.py", "jarvisswitch.py",
                                                    "jarviswatch.py"])
         for b, f in (("cr-sessions", "cr_sessions.py"), ("cr-digest", "cr_digest.py"), ("jarvis-d", "jarvis_d.py"),

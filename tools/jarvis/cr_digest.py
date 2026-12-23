@@ -90,7 +90,8 @@ def item(s, kind, now, env=None):
         text = _ask_text(env, s["name"]) or text
     return {"name": s["name"], "short": s.get("short") or J.short_name(s["name"]), "kind": kind,
             "state": s.get("state"), "text": text, "title": s.get("title"),
-            "ageMs": (now - since) if since else None, "bg": bool(s.get("stopBg"))}
+            "ageMs": (now - since) if since else None, "bg": bool(s.get("stopBg")),
+            "q": J.question_id(s) if kind == "question" else None}
 
 
 def _mail_for(env):
@@ -123,7 +124,8 @@ def line_of(it):
         "back": "je zpět", "new": "nová", "cleared": "vyřízeno", "busy": "pracuje", "idle": "nečinná",
     }.get(it["kind"], it["kind"])
     title = f" «{it['title']}»" if it.get("title") and it["kind"] in ("done", "new", "question", "dead") else ""
-    return f"{mark} {it['short']}: {body.strip()}{title}{age}"
+    q = f" · odpověď {it['q']}" if it.get("q") else ""  # F5g V2: `cr-mail answer --q`
+    return f"{mark} {it['short']}: {body.strip()}{title}{age}{q}"
 
 
 def fit(lines, max_chars, tail=None):
@@ -331,6 +333,46 @@ def _standing(env, now):
     return [line] if line else []
 
 
+def _memory(env, now, sessions):
+    """F5g V3: what a fresh conversation would not know: the proposals, the open tasks, the watches and the reminders by
+    name, the last sentences Lukáš got. Each part by itself: a broken module costs only its own lines."""
+    def proposals():
+        import jarvisops as JO
+        ps = [p for p in JO.Ops(env).proposals(now) if p["kind"] != "approve"]  # those stand in _standing
+        return "Návrhy čekající na Lukášovo ano:", [f"{p['id']} {p['title'].rstrip('.')}" for p in ps]
+
+    def tasks():
+        import cr_task
+        ts = [t for t in cr_task.fold(cr_task.read_events(env)).values() if t["state"] == "open"]
+        recs, repo = M.Mail(env).all(), cr_task.repo_for(env)
+        out = []
+        for t in ts[-5:]:
+            to = f" → {J.short_name(t['to'])}" if t.get("to") else ""
+            out.append(f"{t['id']} «{J.safe_text(t.get('title'), 80)}»{to} · {JW.task_status(t, recs, sessions, repo)[0]}")
+        return "Otevřené úkoly:" if len(ts) <= 5 else f"Otevřené úkoly (posledních 5 z {len(ts)}):", out
+
+    def watches():
+        ws = [w for w in JW.Watches(env).all().values() if w["state"] == "open"]
+        return "Hlídky:" if len(ws) <= 5 else f"Hlídky (posledních 5 z {len(ws)}):", [f"{w['id']} {JW.describe(w)}" for w in ws[-5:]]
+
+    def reminders():
+        rs = sorted((r for r in JA.Reminders(env).fold().values() if r["state"] == "open"), key=lambda r: r["due"])
+        return "Připomínky:", [f"{r['id']} {JA.when_cz(r['due'], now)} «{M.data_text(r.get('text'), 80)}»" for r in rs[:5]]
+
+    def told():
+        return "Naposledy Lukáš slyšel:", [f"{_hm(a['ms'])} «{J.safe_text(a['text'], 200)}»"
+                                           for a in JA.read_alerts(env)[-5:]]
+    lines = []
+    for part in (proposals, tasks, watches, reminders, told):
+        try:
+            head, rows = part()
+        except Exception:  # noqa: BLE001
+            continue
+        if rows:
+            lines += [head] + ["  " + r for r in rows]
+    return lines
+
+
 def _ops_line(i):
     import jarvisops as JO
     return JO.ops_line(i)
@@ -417,13 +459,11 @@ def cmd_brief(env, a, now):
         lines.append("Režim upozornění: " + JA.mode_say(mode, until, now))
     fired, _ = JW.notices(env, now - JW.FIRED_SHOW_MS)
     lines += [JW.notice_line(i) for i in fired if i["kind"] != "watch-expired"]
-    open_n = sum(1 for w in JW.Watches(env).all().values() if w["state"] == "open")
-    if open_n:
-        lines.append(f"Hlídky: {open_n} aktivní (cr-task watches)")
     lines += _standing(env, now)
     if wait:
         lines.append("Čeká na Lukáše:")
         lines += ["  " + line_of(i) for i in wait]
+    lines += _memory(env, now, sessions)
     lines.append("Sessions:")
     for s in _sorted(vis):
         r = _brief_row(s, now)
@@ -522,8 +562,8 @@ def cmd_usage(env, a, now):
 
 WAKE_MARK = {"block": "!", "incident": "‼", "task": "✓", "watch": "✓", "reminder": "⏰", "stuck": "~", "crashed": "×",
              "usage": "%", "round": "·", "auto": "⚙"}
-WAKE_HEAD = ("Probudil tě jarvis-d (ne Lukáš). Posuď, co je důležité, udělej povolené kroky a napiš Lukášovi 1–3 věty: co se "
-             "děje a co jsi udělal nebo navrhuješ. Jde to do notifikace a nahlas: bez markdownu, cest a ID. Když nic "
+WAKE_HEAD = ("Probudil tě jarvis-d (ne Lukáš). Posuď, co je důležité, udělej povolené kroky a napiš Lukášovi nejvýš dvě "
+             "věty: co se děje a co po něm chce. Svůj krok zmiň, jen když jsi nějaký udělal; otázku řekni obsahem. Jde to do notifikace a nahlas: bez markdownu, cest a ID. Když nic "
              "nestojí za řeč, začni odpověď [ticho] (zbytek se zahodí). Jde jen poslední text tahu. Co jsi už řekl, "
              "neopakuj.")
 
@@ -604,6 +644,8 @@ def _wake_line(e, step, now, note=None):
             body += f" «{J.safe_text(e['data'], J.QUESTION_MAX if e.get('sub') in ('ask', 'question') else 120)}»"
         if e.get("since"):
             body += f" · {J.ago_short(now - _i(e['since']))}"
+        if e.get("q"):
+            body += f" · odpověď {e['q']}"
     elif e.get("src") == "round":
         body = (e.get("text") or "obchůzka") + ": " + "; ".join(
             line_of({"short": J.safe_name(i.get("short") or "?", 60), "kind": i.get("kind"), "text": "", "title": None,

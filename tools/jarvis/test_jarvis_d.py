@@ -302,7 +302,13 @@ class DaemonTest(unittest.TestCase):
         p = self.ask("Mám pokračovat?")
         D.Daemon(self.fx.env()).tick()
         seeded = D.Daemon(self.fx.env()).tr_cache[p][1]
-        self.assertEqual(set(J.transcript_info(p, keep_texts=3)) - {"texts"} - set(seeded), set())
+        self.assertEqual(set(J.transcript_info(p, keep_texts=3)) - {"texts", "turn"} - set(seeded), set())
+
+    def test_f5g_the_last_human_message_survives_new_runs(self):
+        self.ask("Mám pokračovat?", extra=[user("<task-notification>hotovo</task-notification>", ts=ts(-35))])
+        r = self.runs()
+        self.assertEqual([s["lastHumanMs"] for _a, s, _g in r], [T0 - 60000] * 3)
+        self.assertEqual([s["lastPromptMs"] for _a, s, _g in r], [T0 - 35000] * 3)
 
     # ---------------------------------------------------------------- the events archive (the app's rotation drops)
 

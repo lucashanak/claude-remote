@@ -8,6 +8,7 @@ Same fake box as test_jarvisalert (jarvis_fixtures.Fx, the in-memory tmux of tes
 a real tmux or deletes outside its own TemporaryDirectory. MutationTest switches each gate off and proves its tests
 then fail.
 """
+import hashlib
 import io
 import json
 import os
@@ -861,9 +862,9 @@ class BgQuestionTest(Base):
         since = self.fx.clock.ms
         self.sessions[TARGET] = sess(TARGET, "question", since, state="shell", text="Mám je pushnout?", stopBg=True)
         self.tick()
-        self.advance(14)
+        self.advance(9)
         self.tick()
-        self.assertIsNone(self.wb())  # 15 min grace, as every question
+        self.assertIsNone(self.wb())  # 10 min grace, as every question (F5g V1)
         self.advance(2)
         self.tick()
         self.assertEqual([(e["src"], e["sub"]) for e in self.wb()["entries"]], [("block", "question")])
@@ -876,6 +877,425 @@ class BgQuestionTest(Base):
         self.tick()
         self.assertEqual([e["src"] for e in self.wb()["entries"]], ["block"])
         self.assertEqual(self.w.state["stuck"], {})
+
+
+# ------------------------------------------------------------------------------------------------- F5g V1, V5
+
+class QuestionEpisodeTest(Base):
+    """F5g V1: one alert per question, from its telling to Lukáš's first message in that session."""
+
+    def ask(self, text="Mám to pushnout?", since=None, name=TARGET, **kw):
+        since = self.fx.clock.ms if since is None else since
+        self.sessions[name] = sess(name, "question", since, text=text, questionHash=hashlib.sha256(text.encode()).hexdigest()[:16],
+                                   question=text, **kw)
+        return since
+
+    def off(self):
+        open(self.env.path(JA.WAKE_OFF), "w").close()
+
+    def run_min(self, n, w=None):
+        for _ in range(n):
+            self.advance(1)
+            self.tick(w=w)
+
+    def test_the_line_says_the_question(self):
+        self.off()
+        self.ask("Mám to pushnout <hned>?")
+        self.run_min(11)
+        self.assertEqual(self.kinds(), [("block", "jarvis-test se ptá: «Mám to pushnout \"hned\"?».")])
+
+    def test_a_long_question_keeps_its_end(self):
+        t = JA.block_sentence(TARGET, "question", "Slovo " * 45 + "mám to tedy poslat?")
+        self.assertTrue(t.startswith("jarvis-test se ptá: «…Slovo "), t)
+        self.assertTrue(t.endswith("mám to tedy poslat?»"), t)
+        self.assertLessEqual(len(JA.question_text("x " * 300)), JA.QUESTION_SAY_MAX)
+
+    def test_a_hidden_or_missing_text_keeps_the_old_sentence(self):
+        for text in (J.HIDDEN, "", None):
+            self.assertEqual(JA.block_sentence(TARGET, "question", text), "jarvis-test se v odpovědi ptá")
+
+    def test_several_sessions_are_one_line(self):
+        self.off()
+        for n in (TARGET, OTHER):
+            self.ask(name=n)
+        self.run_min(11)
+        self.assertEqual(self.kinds(), [
+            ("block", f"Ptají se dvě sessions: {J.short_name(TARGET)} «Mám to pushnout?»; "
+                      f"dále {J.short_name(OTHER)}.")])
+
+    def test_present_lukas_who_answers_in_4_minutes_hears_nothing(self):
+        self.off()
+        self.ask()
+        for _ in range(4):
+            self.advance(1)
+            self.present_at = self.fx.clock.ms
+            self.tick()
+        self.sessions[TARGET] = sess(TARGET, state="busy")
+        self.run_min(20)
+        self.assertEqual(self.alerts(), [])
+
+    def test_a_question_of_a_task_of_jarviss_waits_3_minutes(self):
+        self.assertEqual(self.w.grace({"kind": "question", "task": True}, self.fx.clock.ms), JA.GRACE_TASK_MS)
+        self.assertEqual(self.w.grace({"kind": "question", "task": False}, self.fx.clock.ms), 10 * MIN)
+
+    def test_an_answered_question_is_not_told_by_the_fallback(self):
+        self.ask()
+        self.run_min(11)
+        self.assertIsNotNone(self.submitted())
+        self.sessions[TARGET] = sess(TARGET, state="busy")
+        self.run_min(5)
+        self.assertIsNone(self.wb())
+        self.assertEqual(self.alerts(), [])
+
+    def test_an_answered_question_never_reaches_the_paste(self):
+        self.pane().box = "rozepsané"  # the wake waits
+        self.ask()
+        self.run_min(11)
+        self.assertEqual(self.wb()["phase"], "pending")
+        self.pane().box = ""
+        self.sessions[TARGET] = sess(TARGET, state="busy")
+        self.run_min(5)
+        self.assertIsNone(self.submitted())
+        self.assertIsNone(self.wb())
+        self.assertEqual(self.alerts(), [])
+
+    def test_the_rest_of_a_batch_goes_on_without_the_answered_question(self):
+        self.pane().box = "rozepsané"
+        self.ask()
+        self.ask(name=OTHER)
+        self.run_min(11)
+        self.sessions[TARGET] = sess(TARGET, state="busy")
+        self.pane().box = ""
+        self.run_min(1)
+        self.assertEqual([e["name"] for e in self.wb()["entries"]], [OTHER])
+        rec = J.read_json(os.path.join(self.env.path("wakes"), self.wb()["id"] + ".json"))
+        self.assertNotIn(TARGET, json.dumps(rec))
+
+    def test_a_dialog_that_ended_is_still_told(self):
+        self.perm()
+        self.tick()
+        self.sessions[TARGET] = sess(TARGET, state="busy")
+        self.run_min(4)
+        self.assertEqual(self.kinds(), [("block", "jarvis-test chce povolení.")])
+
+    def test_a_text_that_vanishes_makes_no_second_alert(self):
+        self.off()
+        since = self.ask()
+        self.run_min(11)
+        self.sessions[TARGET] = sess(TARGET, "question", since)
+        self.run_min(1)
+        self.sessions[TARGET] = sess(TARGET, state="busy")  # a tick without it (another reading of the registry)
+        self.run_min(1)
+        self.sessions[TARGET] = sess(TARGET, "question", since)
+        self.run_min(45)
+        self.assertEqual(len(self.alerts()), 1)
+
+    def test_a_second_question_waits_30_minutes_and_comes(self):
+        self.off()
+        self.ask()
+        self.run_min(11)
+        self.run_min(1)
+        self.ask("A mám smazat větev?", lastHumanMs=self.fx.clock.ms - 1000)
+        self.run_min(27)
+        self.assertEqual(len(self.alerts()), 1)
+        self.run_min(4)
+        self.assertEqual([t for _k, t in self.kinds()][1:], ["jarvis-test se ptá: «A mám smazat větev?»."])
+
+    def test_the_same_words_come_again_only_after_a_human_message(self):
+        self.off()
+        t0 = self.fx.clock.ms
+        self.ask(lastHumanMs=t0 - MIN)
+        self.run_min(11)
+        self.ask(lastHumanMs=t0 - MIN)  # another turn of a machine's ended with the same words
+        self.run_min(60)
+        self.assertEqual(len(self.alerts()), 1)
+        self.ask(lastHumanMs=self.fx.clock.ms - MIN)
+        self.run_min(11)
+        self.assertEqual(len(self.alerts()), 2)
+
+    LONG = "Otázka číslo %d je dlouhá, protože popisuje všechno, co se stalo, a teprve potom se zeptá na to, co má být dál, tedy jestli mám pokračovat dál?"
+
+    def four(self):
+        for i, n in enumerate(("player", "import", "soniox")):
+            self.ask(self.LONG % i, name="claude-server-" + n)
+        self.perm("claude-server-infra", mins=-1, text="Bash(git push)")  # the newest
+        self.advance(20)
+        self.tick()
+
+    def test_u1_a_dialog_is_first_and_whole_among_long_questions(self):
+        self.off()
+        self.four()
+        self.run_min(80)
+        self.assertEqual(len(self.alerts()), 1)
+        text = self.kinds()[0][1]
+        self.assertTrue(text.startswith("4 věci: infra chce povolení; player se ptá: «…"), text)
+        self.assertEqual(text.count("mám pokračovat dál?»"), 3)
+        self.assertNotIn("další", text)
+        self.assertLessEqual(len(text), JA.TEXT_MAX)
+        self.assertEqual(len(self.w.state["qtold"]), 3)
+
+    def test_u1_what_the_line_had_no_room_for_comes_next(self):
+        self.off()
+        names = ["claude-server-" + f"projekt-{i:02d}-" + "x" * 30 for i in range(12)]
+        for n in names:
+            self.ask(name=n)
+        self.perm("claude-server-infra", mins=-1)
+        self.advance(20)
+        self.tick()
+        first = self.kinds()[0][1]
+        self.assertTrue(first.startswith("13 věcí: infra chce povolení; "), first)
+        self.assertRegex(first, r"; a \d+ dalších\.$")
+        out = [n for n in names if J.short_name(n) not in first]
+        self.assertTrue(out)
+        self.assertEqual([self.w.state["blocks"][n]["told"] for n in names], [n not in out for n in names])
+        self.assertEqual(self.w.state["qtold"], {})  # named without their words: none was said
+        self.run_min(12)
+        rest = " ".join(t for _k, t in self.kinds()[1:])
+        for n in out:
+            self.assertIn(J.short_name(n), rest)
+        for n in set(names) - set(out):
+            self.assertNotIn(J.short_name(n), rest)
+
+    def test_u1_a_step_of_his_with_no_room_is_told_later(self):
+        long = [{"src": "auto", "sub": "watch", "name": None, "kind": "done", "text": f"Krok {i} " + "y" * 180}
+                for i in range(3)]
+        self.w._template(self.fx.clock.ms, long)
+        self.run_min(7)
+        self.assertIsNone(self.submitted())  # his own step wakes nobody
+        self.assertEqual([sum(f"Krok {i} " in t for _k, t in self.kinds()) for i in range(3)], [1, 1, 1])
+
+    def test_u1_many_questions_are_cut_by_names(self):
+        es = [{"src": "block", "sub": "question", "name": f"claude-server-{i:02d}-" + "z" * 40, "data": "Mám?",
+               "kind": "block", "text": "?"} for i in range(20)]
+        text, said, left = JA.batch_line(es)
+        self.assertLessEqual(len(text), JA.TEXT_MAX)
+        self.assertTrue(text.endswith(f" a {len(left)} dalších."), text)
+        self.assertEqual(said, es[:1])
+        self.assertEqual([J.short_name(e["name"]) in text for e in es], [e not in left for e in es])
+
+    def test_u6_a_question_only_named_was_not_said(self):
+        self.off()
+        for n in (TARGET, OTHER):
+            self.ask(name=n)
+        self.run_min(11)
+        self.assertEqual(list(self.w.state["qtold"]), [TARGET])
+        self.ask(name=OTHER)  # the same words again, by another turn of a machine's: he never heard them
+        self.run_min(11)
+        self.assertEqual([t for _k, t in self.kinds()][1:], [f"{J.short_name(OTHER)} se ptá: «Mám to pushnout?»."])
+
+    def test_u5_what_jarvis_said_or_kept_silent_about_counts_as_told(self):
+        for reply in ("Pane, jarvis-test chce vědět, jestli má pushnout.", "[ticho]"):
+            self.setUp()
+            self.ask()
+            self.run_min(11)
+            self.answer(reply)
+            told = len(self.alerts())
+            q = self.w.state["qtold"][TARGET]
+            self.assertEqual(q["seen"], [self.w.state["blocks"][TARGET]["sig"]], reply)
+            self.ask("A mám smazat větev?")
+            self.run_min(28)
+            self.assertIsNone(self.wb(), reply)  # 30 minutes between two questions of one session
+            self.run_min(4)
+            self.assertEqual([e["data"] for e in self.wb()["entries"]], ["A mám smazat větev?"], reply)
+            self.ask()  # the first words again, nobody answered
+            self.run_min(60)
+            self.assertNotIn("Mám to pushnout?", " ".join(t for _k, t in self.kinds()[told:]))
+
+    def test_u5_a_newer_question_replaces_the_one_that_waits(self):
+        self.pane().box = "rozepsané"
+        self.ask()
+        self.run_min(11)
+        self.assertEqual(self.wb()["phase"], "pending")
+        self.ask("A mám smazat větev?")
+        self.run_min(5)
+        self.assertEqual(self.alerts(), [])
+
+    def test_u5_a_batch_that_ended_gives_its_5_minutes_back(self):
+        self.pane().box = "rozepsané"
+        self.w.state["lastEmit"] = before = self.fx.clock.ms - 60 * MIN
+        self.ask()
+        self.run_min(11)
+        self.assertGreater(self.w.state["lastEmit"], before)
+        self.sessions = {}
+        self.run_min(1)
+        self.assertEqual((self.wb(), self.w.state["lastEmit"]), (None, before))
+
+    def test_u5_a_batch_without_its_question_blocks_nobody(self):
+        q = {"src": "block", "sub": "question", "name": TARGET, "since": 1, "kind": "block", "text": "?"}
+        self.w._new_batch(self.fx.clock.ms, [q, {"src": "watch", "sub": "ci", "name": None, "kind": "done", "text": "x"}])
+        self.assertTrue(self.wb()["blocking"])
+        self.assertTrue(self.w._drop_ended(self.wb()))
+        self.assertFalse(self.wb()["blocking"])
+
+    def test_u5_a_round_leaves_questions_out(self):
+        self.tick()
+        self.w.state["roundAt"] = self.fx.clock.ms
+        self.advance(31)
+        self.ask()
+        self.sessions[TARGET].update(changedGen=99, changedAt=self.fx.clock.ms, endsWithQuestion=True)
+        self.assertEqual(cr_digest.classify(self.sessions[TARGET]), "question")
+        self.tick()
+        self.assertIsNone(self.wb())
+
+    def test_u5_a_question_a_moment_after_the_same_one_is_only_late(self):
+        self.off()
+        self.ask(lastHumanMs=self.fx.clock.ms - MIN)
+        self.run_min(11)
+        self.ask(lastHumanMs=self.fx.clock.ms - 1000)  # Lukáš wrote there; the same words within REPEAT_MS
+        self.run_min(2)
+        self.assertIs(self.w.state["blocks"][TARGET]["told"], False)
+        self.run_min(30)
+        self.assertEqual(len(self.alerts()), 2)
+
+    def test_two_daemon_runs_share_what_was_told(self):
+        self.off()
+        since = self.ask()
+        self.run_min(11)
+        state = json.loads(json.dumps(self.w.state))
+        self.assertEqual(state["qtold"][TARGET]["since"], since)
+        self.ask()
+        w = self.worker(state)
+        self.run_min(20, w)
+        self.assertEqual(len(self.alerts()), 1)
+        self.assertEqual(w.state["qtold"][TARGET]["since"], since)
+        self.sessions = {}
+        self.advance(24 * 60)
+        self.tick(w=w)
+        self.assertEqual(w.state["qtold"], {})
+
+    def test_the_same_words_with_a_hidden_text_are_the_same_question(self):
+        self.off()
+        self.ask()
+        self.run_min(11)
+        h = self.sessions[TARGET]["questionHash"]
+        self.sessions[TARGET] = sess(TARGET, "question", self.fx.clock.ms, questionHash=h)  # its text got lost
+        self.run_min(60)
+        self.assertEqual(len(self.alerts()), 1)
+
+    def test_a_dialog_and_a_question_never_hold_each_other(self):
+        self.off()
+        self.ask()
+        self.run_min(11)
+        self.perm()
+        self.run_min(6)
+        self.assertEqual([t for _k, t in self.kinds()][1:], ["jarvis-test chce povolení."])
+        self.sessions = {}
+        self.run_min(1)
+        self.perm(OTHER)
+        self.run_min(6)
+        self.ask(name=OTHER)
+        self.run_min(12)
+        self.assertEqual(len(self.alerts()), 4)
+
+    def test_dialogs_have_no_gap(self):
+        self.off()
+        for i in range(3):
+            self.perm(mins=20 - i, text=f"Bash(krok {i})")
+            self.advance(6)
+            self.tick()
+            self.sessions[TARGET] = sess(TARGET, state="busy")
+            self.tick()
+        self.assertEqual(len(self.alerts()), 3)
+
+
+class AnswerToldTest(Base):
+    """F5g V2: Jarvis is shown the question's code, and Lukáš hears when his answer did not go out."""
+
+    def told(self, ev, **rec):
+        self.m.put(dict({"v": 1, "id": "m-20261106T213400-ab12", "to": TARGET, "state": "cancelled", "answer": {"q": "x"},
+                         "created": T0}, **rec))
+        self.tick()
+        self.advance(1)
+        with self.m.lock():
+            self.m.log(ev, id="m-20261106T213400-ab12", to=TARGET)
+        self.advance(1)
+        self.tick()
+        return [t for k, t in self.kinds() if k == "jsay"]
+
+    def test_a_question_gone_is_one_sentence(self):
+        self.assertEqual(self.told("question-gone"),
+                         ["Otázka od jarvis-test mezitím přestala platit, vaši odpověď jsem neposlal."])
+
+    def test_an_answer_that_could_not_go_out(self):
+        self.assertEqual(self.told("expired"),
+                         ["Vaši odpověď pro jarvis-test se do půl hodiny nepodařilo doručit, neposlal jsem ji."])
+
+    def test_a_delivered_answer_without_a_reply_is_no_news(self):
+        self.assertEqual(self.told("expired", pasteAt=T0), [])
+
+    def test_the_wake_and_the_delta_show_the_code(self):
+        s = sess(TARGET, "question", self.fx.clock.ms - 20 * MIN, text="Mám?", question="Mám?", questionHash="ab" * 8)
+        self.sessions[TARGET] = s
+        self.tick()
+        self.assertIn("· odpověď q-" + "ab" * 8, QuestionDataTest.wake_text(self))
+        it = cr_digest.item(s, "question", self.fx.clock.ms)
+        self.assertTrue(cr_digest.line_of(it).endswith("· odpověď q-" + "ab" * 8))
+        self.assertIsNone(J.question_id(dict(s, questionCut=True)))
+        self.assertIsNone(J.question_id(dict(s, question=J.HIDDEN)))
+
+    def test_a_delivered_answer_ends_the_episode(self):
+        self.w.state["qtold"] = {TARGET: {"at": T0, "since": T0, "seen": ["s"]}}
+        for mail in ({"answer": {"q": "x"}}, {}):  # U3: any mail of Jarvis's there
+            self.w.state["qtold"][TARGET].pop("over", None)
+            self.w._qtold_over({}, T0 + MIN, [dict(mail, to=OTHER, deliveredAt=T0 + 1), dict(mail, to=TARGET)])
+            self.assertNotIn("over", self.w.state["qtold"][TARGET])
+            self.w._qtold_over({}, T0 + MIN, [dict(mail, to=TARGET, deliveredAt=T0 + 1)])
+            self.assertTrue(self.w.state["qtold"][TARGET]["over"])
+
+    def test_u6_an_answer_left_in_the_box_says_so(self):
+        box = " Můj řádek zůstal v jejím poli, smažte ho, prosím."
+        self.assertEqual(self.told("question-gone", pasteAt=T0, inBox=True),
+                         ["Otázka od jarvis-test mezitím přestala platit, vaši odpověď jsem neposlal." + box])
+        self.setUp()
+        self.assertEqual(self.told("expired", pasteAt=T0, inBox=True),
+                         ["Vaši odpověď pro jarvis-test se do půl hodiny nepodařilo doručit, neposlal jsem ji." + box])
+
+
+class EmptyLinkTest(Base):
+    """F5g V5: "znění najdete v aplikaci" over a question whose words he had."""
+
+    def said(self, reply, kind="question", text="Mám to pushnout?"):
+        self.sessions[TARGET] = sess(TARGET, kind, self.fx.clock.ms - 20 * MIN, text=text)
+        self.tick()
+        self.answer(reply)
+        return [t for _k, t in self.kinds()]
+
+    def test_the_question_goes_out_instead_of_a_link(self):
+        self.assertEqual(self.said("Pane, jarvis-test má otázku. Znění najdete v aplikaci."),
+                         ["jarvis-test se ptá: «Mám to pushnout?»."])
+        with open(self.m.ledger_path) as f:
+            r = [json.loads(ln) for ln in f if '"wake-said"' in ln][-1]
+        self.assertEqual((r["kind"], r["why"]), ("template", "phrase"))
+
+    def test_ends_with_a_question_is_a_link_too(self):
+        for t in ("Pane, jarvis-test končí otázkou.", "Pane, otázku si přečtěte v aplikaci.",
+                  "Podívejte se do aplikace, pane.", "Tu otázku si přečtěte v appce, pane.",
+                  "Ptá se, jestli má pushnout. Znění najdete v aplikaci."):
+            self.assertRegex(M.yes_fold(t), JA.EMPTY_LINK)
+        for t in ("Tohle schvalte v aplikaci.", "Pane, ptá se, zda přidat tlačítko v aplikaci.",
+                  "Ptá se, jestli má opravit text v aplikaci."):
+            self.assertNotRegex(M.yes_fold(t), JA.EMPTY_LINK)
+
+    def test_u5_a_proposal_of_his_is_never_replaced(self):
+        self.sessions[TARGET] = sess(TARGET, "question", self.fx.clock.ms - 20 * MIN, text="Mám to pushnout?")
+        self.tick()
+        ask = "Do rag pošlu: „Ahoj.“. Ano?"
+        self.m.put({"v": 1, "id": "m-20261106T213400-ab12", "to": OTHER, "state": "proposed", "ask": ask,
+                    "created": self.fx.clock.ms, "prompt": self.wb()["id"]})
+        self.answer("Znění otázky najdete v aplikaci. " + ask)
+        self.assertEqual([(k, t.endswith(ask)) for k, t in self.kinds()], [("jblockask", True)])
+
+    def test_schvalte_v_aplikaci_passes(self):
+        self.assertEqual(self.said("Pane, jarvis-test chce nasadit. Tohle schvalte v aplikaci."),
+                         ["Pane, jarvis-test chce nasadit. Tohle schvalte v aplikaci."])
+
+    def test_only_a_question_is_said_for_him(self):
+        self.assertEqual(self.said("Pane, jarvis-test stojí. Podrobnosti najdete v aplikaci.", "perm", "Bash(npm test)"),
+                         ["Pane, jarvis-test stojí. Podrobnosti najdete v aplikaci."])
+
+    def test_without_the_words_his_sentence_passes(self):
+        self.assertEqual(self.said("Pane, jarvis-test má otázku, znění najdete v aplikaci.", text=J.HIDDEN),
+                         ["Pane, jarvis-test má otázku, znění najdete v aplikaci."])
 
 
 # ------------------------------------------------------------------------------------------------- r1125 P3
@@ -1038,13 +1458,14 @@ class AnsweredTest(Base):
         self.tick()
         self.assertIsNotNone(self.wb())
 
-    def flicker(self, since):
+    def flicker(self, since, kind="question"):
         """The block goes away for a moment and comes back after the 10-min repeat window. True when a wake was
         made on the way back."""
         self.sessions[TARGET] = sess(TARGET, state="busy")
         self.tick()
         self.advance(15)
         self.question(since)
+        self.sessions[TARGET]["attention"]["kind"] = kind
         woke = False
         for _ in range(4):
             self.tick()
@@ -1076,7 +1497,11 @@ class AnsweredTest(Base):
         self.question(since)
         self.tick()
         self.answer("[ticho]")
-        self.assertTrue(self.flicker(self.fx.clock.ms + 5 * MIN))  # a new question: another Stop
+        self.advance(20)
+        since = self.fx.clock.ms + 5 * MIN  # another Stop, after Lukáš's message there (F5g V1), 30 min after the first
+        q = self.question
+        self.question = lambda s: (q(s), self.sessions[TARGET].update(lastHumanMs=since - MIN))
+        self.assertTrue(self.flicker(since))
 
     def test_a_fallback_is_no_answer(self):
         since = self.fx.clock.ms - 20 * MIN
@@ -1084,29 +1509,32 @@ class AnsweredTest(Base):
         self.tick()
         self.advance(3.1)
         self.tick()  # no answer within 3 min: the template went out, Jarvis answered nothing
-        self.assertEqual(self.kinds(), [("block", "jarvis-test se v odpovědi ptá.")])
-        self.assertTrue(self.flicker(since))
+        self.assertEqual(self.kinds(), [("block", "jarvis-test se ptá: «Mám to pushnout?».")])
+        self.assertFalse(self.flicker(since))  # F5g V1: one question of a session, one alert
+        self.assertNotIn(f"question|{TARGET}", self.w.state["answered"])
 
     def test_the_template_stays_as_before_when_the_wake_route_is_closed(self):
         since = self.fx.clock.ms - 20 * MIN
         self.question(since)
+        self.sessions[TARGET]["attention"]["kind"] = "waiting"
         self.tick()
-        self.answer("[ticho]")
+        self.answer("Pane, jarvis-test na vás čeká.")
         open(self.env.path(JA.WAKE_OFF), "w").close()
-        self.assertFalse(self.flicker(since))
-        self.assertEqual(self.kinds(), [("block", "jarvis-test se v odpovědi ptá.")])
+        self.assertFalse(self.flicker(since, "waiting"))
+        self.assertEqual(self.kinds()[1:], [("block", "jarvis-test čeká na tebe.")])
 
     def test_a_round_with_only_an_answered_block_does_not_wake(self):
         self.tick()  # the round's clock starts
         since = self.fx.clock.ms - 20 * MIN
         self.question(since, changed_gen=3)
+        self.sessions[TARGET]["attention"]["kind"] = "waiting"
         self.tick()
-        self.answer("[ticho]")
+        self.answer("Pane, jarvis-test na vás čeká.")
         self.advance(31)
         self.sessions[TARGET]["changedAt"] = self.fx.clock.ms - MIN  # the registry re-stamped it
         self.tick()
         self.assertIsNone(self.wb())
-        self.sessions[OTHER] = sess(OTHER, "question", self.fx.clock.ms - 5 * MIN, changedAt=self.fx.clock.ms - MIN,
+        self.sessions[OTHER] = sess(OTHER, "waiting", self.fx.clock.ms - 5 * MIN, changedAt=self.fx.clock.ms - MIN,
                                     changedGen=4)
         self.advance(31)
         self.sessions[TARGET]["changedAt"] = self.fx.clock.ms - MIN
@@ -1172,11 +1600,12 @@ class AnsweredTest(Base):
         self.tick()  # the round's clock starts
         since = self.fx.clock.ms - 20 * MIN
         self.question(since, changed_gen=3)
+        self.sessions[TARGET]["attention"]["kind"] = "waiting"
         self.tick()
-        self.answer("[ticho]")
+        self.answer("Pane, jarvis-test na vás čeká.")
         self.advance(31)
         # the attention moved (a re-stamp the block episode absorbed); the block still holds the answered since
-        self.sessions[TARGET] = sess(TARGET, "question", since + MIN, text="Mám to pushnout?",
+        self.sessions[TARGET] = sess(TARGET, "waiting", since + MIN, text="Mám to pushnout?",
                                      changedAt=self.fx.clock.ms - MIN, changedGen=4)
         self.w.state["blocks"][TARGET].update(since=since, told=True)
         self.w._round(self.fx.clock.ms, "normal", self.sessions, True)

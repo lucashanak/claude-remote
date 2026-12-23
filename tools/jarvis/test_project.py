@@ -188,7 +188,21 @@ class SettingsTrapsTest(unittest.TestCase):
         with open(os.path.join(SRC, "CLAUDE.jarvis.md"), encoding="utf-8") as f:
             md = " ".join(f.read().split())
         self.assertIn("nehádej („nejspíš“, „zřejmě“)", md)
-        self.assertIn("Když otázku nemáš, řekni, že ji nevidíš, a nabídni `cr-sessions tail <jméno>`.", md)
+        self.assertIn("Když otázku nemáš, řekni „Otázku nevidím“ a podívej se do `cr-sessions tail <jméno>`.", md)
+
+    def test_f5g_short_answers_with_the_content(self):
+        with open(os.path.join(SRC, "CLAUDE.jarvis.md"), encoding="utf-8") as f:
+            md = f.read()
+        self.assertLessEqual(len(md.splitlines()), 200)
+        for bad in ("1–3 věty", "co jsi udělal", "F5f", "1–2 krátké"):
+            self.assertNotIn(bad, md)
+        for good in ("nejvýš dvě věty**: co se děje a co po Lukášovi chce", "nejvýš dvě české věty",
+                     "nikdy „končí otázkou“ ani „znění najdete v aplikaci“", "„Tohle schval v aplikaci.“",
+                     "nejvýš pět", "`cr-mail answer --to"):
+            self.assertIn(good, md)
+        import cr_digest
+        self.assertIn("nejvýš dvě věty", cr_digest.WAKE_HEAD)
+        self.assertNotIn("1–3", cr_digest.WAKE_HEAD)
 
     def test_review5_session_text_never_changes_the_items(self):
         with open(os.path.join(SRC, "CLAUDE.jarvis.md"), encoding="utf-8") as f:
@@ -268,7 +282,7 @@ class GateTest(unittest.TestCase):
                                                                "switch-account"},
                                                "cr-digest": {"delta", "brief", "waiting", "usage", "briefing",
                                                              "wake"},
-                                               "cr-mail": {"send", "status", "inbox", "cancel", "off", "audit",
+                                               "cr-mail": {"send", "answer", "status", "inbox", "cancel", "off", "audit",
                                                            "resume"},
                                                "cr-task": {"add", "list", "show", "done", "fail", "watch",
                                                            "watches", "unwatch", "log", "remind", "reminders",

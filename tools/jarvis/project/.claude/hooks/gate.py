@@ -51,6 +51,9 @@ the checks, the account choice and the limits (5 per yes, 20 a day, 2 h per sess
 F5c adds `cr-digest wake w-…` (read only: the events of one wake), `cr-mail resume <name>` and `cr-task nudge t-…`,
 the two steps Jarvis takes without Lukáš's yes. Their gates and their texts are in the CLIs (jarvismail.resume_check,
 cr_task.nudge_check); Jarvis passes a name or an id, never a text.
+
+F5g V2 adds `cr-mail answer --to X --q q-… "<text>"`: Lukáš's answer to a session's question, always a proposal; the CLI
+binds it to that question and checks it again before the paste.
 """
 import json
 import re
@@ -67,7 +70,7 @@ ALLOWED = {
     "cr-sessions": frozenset({"list", "show", "tail", "open", "check-close", "close", "closed", "reopen", "stale",
                               "pick-account", "switch-account"}),
     "cr-digest": frozenset({"delta", "brief", "waiting", "usage", "briefing", "wake"}),
-    "cr-mail": frozenset({"send", "status", "inbox", "cancel", "off", "audit", "resume"}),
+    "cr-mail": frozenset({"send", "answer", "status", "inbox", "cancel", "off", "audit", "resume"}),
     "cr-task": frozenset({"add", "list", "show", "done", "fail", "watch", "watches", "unwatch", "log", "remind",
                           "reminders", "unremind", "nudge"}),
     "cr-rules": frozenset({"add", "list", "rm"}),

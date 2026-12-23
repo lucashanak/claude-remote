@@ -42,6 +42,8 @@ REGISTRY_MAX_BYTES = 65536
 # Transcript tail: ai-title and last-prompt are rewritten every turn, so the last 256 KiB hold them unless one tool
 # result alone is bigger; then the previous value is kept (daemon) or the field is empty (one-shot CLI).
 TRANSCRIPT_TAIL_BYTES = 262144
+# a question whose turn began before that tail: read this much instead, the turn is wanted whole (F5g W1)
+TURN_TAIL_BYTES = 8 * 1024 * 1024
 # How much of the events file a reader without a cursor looks at. The app rotates it at 1000 lines (~100 KB).
 EVENTS_FIRST_WINDOW = 2 * 1024 * 1024
 EVENTS_MAX_READ = 4 * 1024 * 1024
@@ -299,6 +301,13 @@ def read_json(path, default=None, max_bytes=8 * 1024 * 1024):
         return json.loads(raw.decode("utf-8"))
     except (OSError, ValueError):
         return default
+
+
+def _size(path):
+    try:
+        return os.path.getsize(path)
+    except OSError:
+        return 0
 
 
 def read_tail(path, max_bytes):
@@ -799,13 +808,17 @@ def transcript_path(env, cfg, cwd, sid):
     return None
 
 
+# `/clear` leaves this as the first entry of the new conversation (2.1.355); nobody asked anything with it (F5g V3)
+_CLEAR = "<command-name>/clear</command-name>"
+
+
 def _is_prompt(d):
-    """A user entry the human (or a paste) typed, not a tool result or a meta line."""
+    """A user entry the human (or a paste) typed, not a tool result, a meta line or the record of a `/clear`."""
     if d.get("isMeta") or d.get("isSidechain"):
         return False
     c = (d.get("message") or {}).get("content")
     if isinstance(c, str):
-        return bool(c.strip())
+        return bool(c.strip()) and not c.lstrip().startswith(_CLEAR)
     if isinstance(c, list):
         kinds = {b.get("type") for b in c if isinstance(b, dict)}
         return "text" in kinds and "tool_result" not in kinds
@@ -869,6 +882,21 @@ def _prompt_plain(d):
     if isinstance(c, list):
         return "".join(b.get("text", "") for b in c if isinstance(b, dict) and b.get("type") == "text")
     return ""
+
+
+# F5g V1: prompts no human wrote (measured on this box's transcripts, 2.1.355): background tasks, teammates, Jarvis's
+# mail, a local command and its output, an interrupt, a compaction's summary, the auto-continue after a limit
+_MACHINE = re.compile(r"\s*(?:<(?:task-notification|teammate|local-command|command-name|artifact-content|cross-session"
+                      r"|system-)|\[jarvis |\[Request interrupted|This session is being continued from"
+                      r"|Your claude\.ai usage limit has reset)")
+
+
+def _is_human(d):
+    """Is this prompt (_is_prompt) a message of Lukáš's, one that can answer a question?"""
+    o = d.get("origin")
+    if d.get("isCompactSummary") or (isinstance(o, dict) and o.get("kind") not in (None, "human")):
+        return False
+    return not _MACHINE.match(_prompt_plain(d))
 
 
 def auto_continue_ms(hm, notice_ms):
@@ -972,22 +1000,32 @@ def question_line(raw, end):
     return line, True
 
 
+def question_id(s):
+    """The hash Lukáš's answer names the question by (`cr-mail answer --q`, F5g V2), or None when its whole text cannot
+    be read: a cut or hidden question is never answered through Jarvis."""
+    s = s if isinstance(s, dict) else {}
+    ok = s.get("question") and s["question"] != HIDDEN and not s.get("questionCut")
+    return "q-" + s["questionHash"] if ok and s.get("questionHash") else None
+
+
 # The version of transcript_info's output, stored with every session (`trV`): jarvis-d seeds its transcript cache from
 # status.json only when it matches, so after an update every tail is read once again. Raise it with EVERY change of what
 # transcript_info returns or of how build_sessions stores it.
-TR_V = 2
+TR_V = 5
 
 
 def transcript_info(path, max_bytes=TRANSCRIPT_TAIL_BYTES, keep_texts=0):
-    """{title, lastPrompt, lastAssistantMs, endsWithQuestion, question, questionHash, texts?} from the transcript's
-    tail. Raw values: the caller escapes them before they go anywhere. `questionHash` names the raw question (two
-    questions hidden or cut to the same line stay two)."""
-    info = {"title": None, "lastPrompt": None, "lastPromptMs": None, "lastAssistantMs": None,
+    """{title, lastPrompt, lastAssistantMs, endsWithQuestion, question, questionHash, texts?, turn?} from the
+    transcript's tail. Raw values: the caller escapes them before they go anywhere. `turn` = every text since the last
+    prompt: Claude Code writes each block of an answer as its own record, with the tools in between. `questionHash`
+    names the question by all of it (U3, W1: "Smažu /tmp/x." and "Smažu zálohy." before one "Mám pokračovat?" are two
+    questions); None when the turn began out of reach, such a question has no code."""
+    info = {"title": None, "lastPrompt": None, "lastPromptMs": None, "lastHumanMs": None, "lastAssistantMs": None,
             "endsWithQuestion": False, "question": None, "questionEnd": -1, "questionHash": None,
             "limitHit": None}
     texts = collections.deque(maxlen=keep_texts or 1)
     custom = None
-    last_text = None
+    turn, whole = [], False
     auto_cont = None
     mail_after_hit = False
     for line in read_tail(path, max_bytes):
@@ -1008,7 +1046,9 @@ def transcript_info(path, max_bytes=TRANSCRIPT_TAIL_BYTES, keep_texts=0):
             info["lastPrompt"] = d["lastPrompt"]
         elif t == "user" and _is_prompt(d):
             info["lastPromptMs"] = _ts_ms(d.get("timestamp"))
-            last_text = None
+            if _is_human(d):
+                info["lastHumanMs"] = info["lastPromptMs"]
+            turn, whole = [], True
             if info["limitHit"] and JARVIS_MAIL_RE.search(_prompt_plain(d)):
                 mail_after_hit = True
             if auto_cont and auto_cont.get("autoContinueMs") and \
@@ -1043,20 +1083,25 @@ def transcript_info(path, max_bytes=TRANSCRIPT_TAIL_BYTES, keep_texts=0):
                 info["limitHit"] = None  # a real answer after it: the session works again
                 auto_cont = None
                 mail_after_hit = False
-                last_text = txt
+                turn.append(txt)
                 info["lastAssistantMs"] = _ts_ms(d.get("timestamp"))
                 if keep_texts:
                     texts.append({"ms": info["lastAssistantMs"], "text": txt})
     if custom:
         info["title"] = custom
-    if last_text:
-        tail = last_text.rstrip().rstrip("*_`)\"' ").rstrip()
+    if turn:
+        tail = turn[-1].rstrip().rstrip("*_`)\"' ").rstrip()
         info["endsWithQuestion"] = tail.endswith("?")
-        info["question"], info["questionEnd"] = question_of(last_text)
-        if info["question"]:
-            info["questionHash"] = hashlib.sha256(info["question"].encode("utf-8", "surrogatepass")).hexdigest()[:16]
+        info["question"], info["questionEnd"] = question_of(turn[-1])
+        if info["question"] and not whole:
+            size = _size(path)
+            if size > max_bytes and max_bytes < TURN_TAIL_BYTES:
+                return transcript_info(path, TURN_TAIL_BYTES, keep_texts)
+            whole = size <= max_bytes  # a transcript without a prompt
+        if info["question"] and whole:
+            info["questionHash"] = hashlib.sha256("\n".join(turn).encode("utf-8", "surrogatepass")).hexdigest()[:16]
     if keep_texts:
-        info["texts"] = list(texts)
+        info["texts"], info["turn"] = list(texts), "\n".join(turn)
     return info
 
 
@@ -1419,6 +1464,7 @@ def build_sessions(env, regs, panes, manifest, fold, self_name=None, tr_cache=No
             # `‹b›` -> `"b"`), and a text that changes by itself would be news in the delta (F5g).
             esc = (lambda t, _n: t or "") if ti.get("_safe") else safe_text
             s["lastPromptMs"] = ti.get("lastPromptMs")
+            s["lastHumanMs"] = ti.get("lastHumanMs")
             s["lastAssistantMs"] = ti.get("lastAssistantMs")
             s["endsWithQuestion"] = bool(ti.get("endsWithQuestion"))
             lh = ti.get("limitHit")

@@ -102,7 +102,8 @@ class Daemon:
                     "_key": s["trKey"], "_safe": True, "question": s.get("question"), "questionEnd": -1,  # cut already
                     "questionCut": s.get("questionCut"), "questionHash": s.get("questionHash"),
                     "title": s.get("title"), "lastPrompt": s.get("lastPrompt"),
-                    "lastPromptMs": s.get("lastPromptMs"), "lastAssistantMs": s.get("lastAssistantMs"),
+                    "lastPromptMs": s.get("lastPromptMs"), "lastHumanMs": s.get("lastHumanMs"),
+                    "lastAssistantMs": s.get("lastAssistantMs"),
                     "endsWithQuestion": s.get("endsWithQuestion"),
                     # live 2026-11-10: without it every new cron run dropped `limit` of a session that stands on
                     # its limit (its transcript does not change, so the seeded entry is used as it is)
@@ -144,6 +145,19 @@ class Daemon:
             self.acct = JC.AccountWorker(env, st.get("acct"), mail=self.mail.mail, log=self.log, guard=self.guard)
         except Exception:
             self.log("acct off: " + traceback.format_exc(limit=3))
+        # F5g V3: Jarvis's fresh conversation once a day (`/clear`); lazy, and only next to a working guard
+        self.fresh = None
+        self._fresh_state = st.get("fresh")
+        try:
+            import jarvisfresh as JF
+            self.fresh = JF.FreshWorker(env, st.get("fresh"), mail=self.mail.mail, log=self.log,
+                                        persist=self._write_dstate, guard=self.guard)
+            if self.alerts:
+                self.alerts.fresh_open = self.fresh.open
+            if self.acct:
+                self.acct.fresh_holds = self.fresh.holds_switch
+        except Exception:
+            self.log("fresh off: " + traceback.format_exc(limit=3))
         # F5f: another session's account switch (the app's answers, the process check, the fixed "pokračuj"); lazy
         self.switch = None
         self._switch_state = st.get("sw")
@@ -251,6 +265,14 @@ class Daemon:
                     self._write_dstate()
             except Exception:
                 self.log("acct: " + traceback.format_exc(limit=3))
+        # F5g V3: after the account (a switch he waits for goes first)
+        if self.fresh and self.alerts and self.acct and self.guard:
+            try:
+                if self.fresh.tick(sessions, self_name, self.fold, env.now_ms(), self.alerts.state, self.acct.state,
+                                   tmux_ok, self.time_left):
+                    self._write_dstate()
+            except Exception:
+                self.log("fresh: " + traceback.format_exc(limit=3))
         # F5f: after Jarvis's own account; before the mail's next tick picks up the "pokračuj" it may queue
         if self.switch:
             try:
@@ -289,6 +311,7 @@ class Daemon:
              "alerts": self.alerts.state if self.alerts else self._alerts_state,
              "acct": self.acct.state if self.acct else self._acct_state,
              "guard": self.guard.state if self.guard else self._guard_state,
+             "fresh": self.fresh.state if self.fresh else self._fresh_state,
              "sw": self.switch.state if self.switch else self._switch_state},
             separators=(",", ":")))
 

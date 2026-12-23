@@ -1193,8 +1193,11 @@ class Ops:
             created = J._int(r.get("created")) or 0
             if r["state"] == "proposed" and 0 <= now - created <= self.M.PROMPT_FRESH_MS:
                 text = self.M.data_text(self.mail.text_of(r["id"]), self.M.TEXT_MAX)
+                if r.get("question"):
+                    text = f"Otázka: «{r['question']}» Odpověď: „{text}“"
                 out.append({"id": r["id"], "kind": "mail", "target": r["to"],
-                            "title": f"Poslat zprávu do {J.short_name(r['to'])}.", "detail": text or "",
+                            "title": f"{'Odpovědět na otázku od' if r.get('answer') else 'Poslat zprávu do'} "
+                                     f"{J.short_name(r['to'])}.", "detail": text or "",
                             "created": created, "expires": created + self.M.PROMPT_FRESH_MS})
         for r in self.all():
             if r["state"] == "proposed" and now < J._int(r.get("expires")):
