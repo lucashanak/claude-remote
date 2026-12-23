@@ -121,6 +121,7 @@ func inputHello(dev, link string) crp.Obj {
 // in sends one input; iseq is given so that a test can repeat one.
 func (c *tconn) in(sid string, iseq int64, blob string) {
 	c.t.Helper()
+	_ = c.nc.SetWriteDeadline(time.Now().Add(30 * time.Second)) // dial's 5 s from the start are shorter than a test on a slow runner
 	c.send(crp.IN, crp.Obj{"sid": sid, "iseq": iseq, "exp": time.Now().Add(10 * time.Second).UnixMilli()}, []byte(blob))
 }
 
@@ -231,9 +232,11 @@ func TestInputFindsItsPane(t *testing.T) {
 		t.Fatal(got)
 	}
 	g.tmux(t, "copy-mode", "-t", "=claude-server-b:")
-	if got := in("claude-server-b", "\x1b"); got != "applied" || !strings.HasSuffix(fileText(b, "raw"), "\r\x1b") {
+	if got := in("claude-server-b", "\x1b"); got != "applied" {
 		t.Fatal(got)
 	}
+	// applied for an Escape means tmux took the key; the pane's program writes it down a moment later
+	waitFor(t, 5*time.Second, "the Escape in the pane", func() bool { return strings.HasSuffix(fileText(b, "raw"), "\r\x1b") })
 	g.tmux(t, "clock-mode", "-t", "=claude-server-b:")
 	if got := in("claude-server-b", "x\r"); got != "refused:E_PANE_MODE" {
 		t.Fatal(got)
@@ -290,6 +293,8 @@ func TestInputEscape(t *testing.T) {
 			t.Fatal(got)
 		}
 	}
+	waitFor(t, 5*time.Second, "the Escape in the pane", func() bool { return len(fileText(dir, "raw")) > n })
+	time.Sleep(200 * time.Millisecond) // a second one would be here by now
 	if raw := fileText(dir, "raw")[n:]; raw != "\x1b" {
 		t.Fatalf("the pane got %q", raw)
 	}
