@@ -27,6 +27,10 @@ import com.clauderemote.session.service.crp.tx.CrpTxWatches
 import com.clauderemote.session.service.crp.tx.newCrpTxSource
 import com.clauderemote.session.service.crp.conn.CrpState
 import com.clauderemote.session.service.crp.conn.CrpTransport
+import com.clauderemote.session.service.crp.codec.CrpInOnce
+import com.clauderemote.session.service.crp.conn.CrpLink
+import com.clauderemote.session.service.crp.input.CrpInput
+import com.clauderemote.session.service.crp.input.InOutcome
 import com.clauderemote.session.service.crp.rpc.CrpRemoteExec
 import com.clauderemote.session.service.crp.rpc.crpRefusal
 import com.clauderemote.session.service.crp.transport.CrpLeaseHold
@@ -187,7 +191,7 @@ internal class CrpLayer(
     /** The sources of the durable streams (K0.7); production: the factories of `crp/ev` and `crp/tx` (`null` = not in this build). */
     private val evFactory: (CrpStreamDeps) -> CrpEvSource? = ::newCrpEvSource,
     private val txFactory: (CrpStreamDeps) -> CrpTxSource? = ::newCrpTxSource,
-) : CrpStreamHost {
+) : CrpStreamHost, CrpInput {
     companion object {
         /** E1d: a Cloudflare queue above this is "busy". */
         const val BUSY_QUEUE_BYTES = 64L * 1024
@@ -321,6 +325,29 @@ internal class CrpLayer(
     /** The connection of [serverId] (tests, diagnostics). */
     internal fun connection(serverId: String): CrpConnection? = servers[serverId]?.conn
 
+    // ---- CrpInput (batch B6): chat messages, only over a connection that is already up ----
+
+    /**
+     * The link an IN may use now: crd and crd-in on, the connection Up and `in.once` negotiated (an IN without it is `E_PROTO`, a
+     * strike for the whole server). Never starts a connection: the tagged calls do.
+     */
+    private fun inputLink(serverId: String): CrpLink? {
+        if (closed || !crdOn(serverId) || crdFlow(serverId)?.value?.crdIn != true) return null
+        return servers[serverId]?.conn?.link()?.takeIf { CrpInOnce.FEAT in it.feats }
+    }
+
+    override fun ready(serverId: String): Boolean = inputLink(serverId) != null
+
+    override suspend fun send(serverId: String, sid: String, blob: ByteArray, ttlMs: Long): InOutcome {
+        val link = inputLink(serverId) ?: return InOutcome.NotHanded
+        val clock = attached?.clock ?: return InOutcome.NotHanded
+        val t0 = clock()
+        val len = blob.size
+        val result = link.input(sid, blob, ttlMs)
+        log("CRP $serverId in sid=${CrpLog.word(sid)} len=$len result=${CrpLog.word(result.word)} ms=${clock() - t0}")
+        return result
+    }
+
     /** The status of [serverId] for Settings. */
     fun status(serverId: String): CrpStatus = when {
         !crdOn(serverId) -> CrpStatus("inactive")
@@ -432,6 +459,8 @@ internal class CrpLayer(
             foreground = fg,
             policy = CrpProcessState.policy(serverId),
             streams = sourcesOf(serverId)?.handlers.orEmpty(),
+            // always offered (R1): flipping crd-in never reconnects; it is used only while crd-in is on
+            extraFeats = listOf(CrpInOnce.FEAT),
             wallClock = wallClock,
             streamsOff = { CrpProcessState.streamsOff(serverId) },
             released = { closed },

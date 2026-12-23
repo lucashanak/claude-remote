@@ -2,12 +2,26 @@ package com.clauderemote.session.service
 
 import com.clauderemote.model.ClaudeEffort
 import com.clauderemote.model.ClaudeModel
+import com.clauderemote.model.ClaudeSession
 import com.clauderemote.model.SessionActivity
+import com.clauderemote.model.SessionStatus
 import com.clauderemote.session.ClaudeConfig
 import com.clauderemote.session.TabManager
+import com.clauderemote.session.service.crp.codec.CrpInOnce
+import com.clauderemote.session.service.crp.input.CrpInput
+import com.clauderemote.session.service.crp.input.CrpInputText
+import com.clauderemote.session.service.crp.input.InOutcome
 import com.clauderemote.util.FileLogger
+import com.clauderemote.util.Stopwatch
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.coroutines.yield
 
 // Preserve the exact log tag the moved bodies used while they lived in
 // SessionOrchestrator, so device-log lines are byte-identical.
@@ -197,7 +211,9 @@ internal class ClaudeControlService(
         val cmd = ReplyGuard.serverCommand(tab.tmuxSessionName, expect, text, approve, emptyInput)
         val exec = replyExecOverride
         val out = try {
-            if (exec != null) exec(tab.server.id, cmd) else registry.execRead(tab.server.id, cmd, totalMs = REPLY_EXEC_MS)
+            inTurnOfChat(sessionId, tab.server.id) {
+                if (exec != null) exec(tab.server.id, cmd) else registry.execRead(tab.server.id, cmd, totalMs = REPLY_EXEC_MS)
+            }
         } catch (e: kotlinx.coroutines.CancellationException) {
             throw e
         } catch (e: ExecUnavailable) {
@@ -242,17 +258,190 @@ internal class ClaudeControlService(
      * active tab may change during the typing). A slash command goes key by key, other text as body + Enter (see the
      * reasons at [sendSlashCommand] and in TerminalScreen). Without a route: one "not sent" line, and once a part did not
      * go, nothing after it goes — never an Enter alone.
+     *
+     * With crd-in on for the server the message goes as ONE frame through crd instead ([deliver], batch B6).
      */
     fun sendMessage(sessionId: String, text: String) {
+        if (overCrd(sessionId)) return deliver(sessionId, text) { typeMessage(sessionId, text) }
         scope.launch {
-            if (text.startsWith("/") && !text.contains('\n') && text.length < 64) {
-                sendSlashCommand(sessionId, text)
-            } else {
-                if (!sendClaudeCommand(sessionId, text)) return@launch
-                kotlinx.coroutines.delay(40)
-                sendClaudeCommand(sessionId, "\r")
+            val typed = typing(sessionId) { typeMessage(sessionId, text) }
+            if (typed != Typed.ALL) showTyped(outbound.begin(sessionId, text), typed)
+        }
+    }
+
+    /** A slash-command chip or a snippet of the chat: like [sendMessage], but typed as one write with its Enter. */
+    fun sendChatCommand(sessionId: String, text: String) {
+        val type = { if (sendClaudeCommand(sessionId, text + "\r")) Typed.ALL else Typed.NOTHING }
+        if (overCrd(sessionId)) return deliver(sessionId, text) { type() }
+        type().let { if (it != Typed.ALL) showTyped(outbound.begin(sessionId, text), it) }
+    }
+
+    /** The Escape of the chat view. Every other Escape (terminal keys, the palette, "n", a login cancel) is [sendEscape]. */
+    fun sendChatEscape(sessionId: String) {
+        val type = { if (typeUser(sessionId, ClaudeConfig.escapeSequence())) Typed.ALL else Typed.NOTHING }
+        if (overCrd(sessionId)) return deliver(sessionId, null) { type() }
+        type().let { if (it != Typed.ALL) showTyped(outbound.begin(sessionId, null), it) }
+    }
+
+    /** `/limit-reset`: always typed into the terminal (R8), its caller has checked the tab's prompt just now. */
+    fun typeIntoTerminal(sessionId: String, text: String) {
+        scope.launch { typing(sessionId) { typeMessage(sessionId, text) } }
+    }
+
+    /** What of a message went into the tab's terminal; PART = some of it, but not its Enter. */
+    private enum class Typed { ALL, PART, NOTHING }
+
+    private suspend fun typeMessage(sessionId: String, text: String): Typed {
+        if (text.startsWith("/") && !text.contains('\n') && text.length < 64) return sendSlashCommand(sessionId, text)
+        if (!sendClaudeCommand(sessionId, text)) return Typed.NOTHING
+        kotlinx.coroutines.delay(40)
+        return if (sendClaudeCommand(sessionId, "\r")) Typed.ALL else Typed.PART
+    }
+
+    private fun showTyped(shown: ChatOutbound.Ticket, typed: Typed) = when (typed) {
+        Typed.ALL -> shown.arrived()
+        Typed.PART -> shown.maybe()
+        Typed.NOTHING -> shown.notSent(ChatOutbound.NOT_CONNECTED)
+    }
+
+    // ---- chat messages through crd (batch B6, R8–R10) ----
+
+    /** What the chat shows of its messages on their way. */
+    val outbound = ChatOutbound(scope)
+
+    /** The crd way (wired by the orchestrator); null or not ready = every message takes today's path. */
+    @Volatile internal var crdInput: CrpInput? = null
+
+    /** Measures a chat message's age from the moment the user pressed send (tests put a virtual one in). */
+    internal var stopwatch: Stopwatch = Stopwatch.SYSTEM
+
+    /** The tab's session may not be found under its name now (a rename without a certain answer): no IN at all. */
+    @Volatile internal var nameUncertain: (ClaudeSession) -> Boolean = { false }
+
+    /** A tab that is not ACTIVE, yet its session is known to live and nothing is happening to it (R9; wired by the orchestrator). */
+    @Volatile internal var reachableWhileDown: (ClaudeSession) -> Boolean = { false }
+
+    /** One tab's messages: [turn] = one at a time through crd, [typing] = messages being typed on today's path. */
+    private class Lane {
+        val turn = Mutex()
+        val typing = MutableStateFlow(0)
+    }
+
+    private val lanes = java.util.concurrent.ConcurrentHashMap<String, Lane>()
+
+    private fun laneOf(sessionId: String): Lane = lanes.getOrPut(sessionId) { Lane() }
+
+    /**
+     * The message joins the tab's queue: crd is ready, or a message sent through it has not ended yet (the order holds), or one of them
+     * ended unclear (then nothing may be typed blind, see [typeToday]).
+     */
+    private fun overCrd(sessionId: String): Boolean {
+        val serverId = tabManager.getTab(sessionId)?.server?.id ?: return false
+        return crdInput?.ready(serverId) == true || lanes[sessionId]?.turn?.isLocked == true ||
+            outbound.unclear(sessionId)
+    }
+
+    private suspend fun <T> typing(sessionId: String, block: suspend () -> T): T {
+        val n = laneOf(sessionId).typing
+        n.update { it + 1 }
+        try { return block() } finally { n.update { it - 1 } }
+    }
+
+    /** The tab is closed for good. */
+    fun forgetChat(sessionId: String) {
+        lanes.remove(sessionId)
+        outbound.forget(sessionId)
+    }
+
+    /**
+     * One message ([text]; null = Escape) in the tab's turn: through crd when it is ready, else (or when not one byte of it went in)
+     * [stageA], today's typing, which itself refuses a tab that is not ACTIVE. Sent once: after an unclear end nothing follows but
+     * the note in the chat. Its age counts from here, the user's press: one older than 10 s (an Escape 4 s) goes by no way any more,
+     * for it might answer a dialog that was not there.
+     */
+    private fun deliver(sessionId: String, text: String?, stageA: suspend () -> Typed) {
+        val age = stopwatch.start()
+        val ttlMs = if (text == null) CrpInOnce.ESCAPE_EXP_MS else CrpInOnce.TEXT_EXP_MS
+        val left = { ttlMs - age() }
+        val shown = outbound.begin(sessionId, text, crd = true)
+        val lane = laneOf(sessionId)
+        // UNDISPATCHED up to the lock: two messages sent one after the other queue in that order
+        scope.launch(start = CoroutineStart.UNDISPATCHED) {
+            if (!takeTurn(lane, ttlMs)) {
+                shown.notSent(ChatOutbound.reasonOf(CrpInOnce.EXPIRED))
+                return@launch
+            }
+            try {
+                yield() // off the caller's (UI) thread
+                lane.typing.first { it == 0 }
+                deliverInTurn(sessionId, text, shown, left, stageA)
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                FileLogger.log(TAG, "chat message to $sessionId: ${e::class.simpleName}")
+                shown.maybe()
+            } finally {
+                lane.turn.unlock()
             }
         }
+    }
+
+    private suspend fun deliverInTurn(sessionId: String, text: String?, shown: ChatOutbound.Ticket, left: () -> Long, stageA: suspend () -> Typed) {
+        if (left() <= 0) return shown.notSent(ChatOutbound.reasonOf(CrpInOnce.EXPIRED)) // it waited (or the device slept) too long
+        val tab = tabManager.getTab(sessionId) ?: return shown.arrived() // closed meanwhile: nothing to show it in
+        val blob = if (text == null) CrpInputText.ESCAPE else CrpInputText.blobOf(text)
+        val input = crdInput
+        val outcome = if (blob == null || input == null || !mayUseCrd(tab) || !input.ready(tab.server.id)) InOutcome.NotHanded else {
+            val hookBefore = notifications.promptDetector.hookEventAtMs(sessionId)
+            notifications.promptDetector.onUserInput(sessionId)
+            input.send(tab.server.id, tab.tmuxSessionName, blob, left()).also {
+                // the hooks may have told the turn's start (or its end) before the INACK came: then they know better
+                if (it == InOutcome.Applied && notifications.promptDetector.hookEventAtMs(sessionId) == hookBefore) {
+                    noteSent(sessionId, if (text == null) ClaudeConfig.escapeSequence() else text + "\r")
+                }
+            }
+        }
+        if (tabManager.getTab(sessionId) == null) return shown.arrived()
+        when (outcome) {
+            InOutcome.Applied -> { if (text != null) outbound.fieldWasEmpty(sessionId); shown.arrived() }
+            is InOutcome.Unknown -> shown.maybe()
+            InOutcome.NotHanded -> typeToday(sessionId, text, shown, left, stageA)
+            is InOutcome.Refused -> {
+                val why = ChatOutbound.reasonOf(outcome.code)
+                val active = tabManager.getTab(sessionId)?.status == SessionStatus.ACTIVE
+                if (active && CrpInOnce.REFUSED_STAGE_A[outcome.code] == true) typeToday(sessionId, text, shown, left, stageA) else shown.notSent(why)
+            }
+        }
+    }
+
+    /** Today's way of a message of the queue. It types blind, so only a message that is still fresh and has nothing unclear before it. */
+    private suspend fun typeToday(sessionId: String, text: String?, shown: ChatOutbound.Ticket, left: () -> Long, stageA: suspend () -> Typed) = when {
+        left() <= 0 -> shown.notSent(ChatOutbound.reasonOf(CrpInOnce.EXPIRED))
+        // an Escape has no Enter: it cannot send what waits in the field
+        text != null && outbound.unclear(sessionId) -> shown.notSent(ChatOutbound.EARLIER_UNCLEAR)
+        else -> showTyped(shown, stageA())
+    }
+
+    private fun mayUseCrd(tab: ClaudeSession): Boolean =
+        !nameUncertain(tab) && (tab.status == SessionStatus.ACTIVE ||
+            (status.currentActivity(tab.id) != SessionActivity.APPROVAL_NEEDED && reachableWhileDown(tab)))
+
+    /** False = not had within [maxMs]. */
+    private suspend fun takeTurn(lane: Lane, maxMs: Long): Boolean {
+        var had = false // not the block's result: the time may run out right after the lock was had
+        withTimeoutOrNull(maxMs) { lane.turn.lock(); had = true }
+        return had
+    }
+
+    /**
+     * K12: a checked reply and a chat message of one tab never type at once. Without crd-in (and nothing left of it in the tab's
+     * queue) [block] runs at once, as ever; a turn not had in time = nothing was sent.
+     */
+    private suspend fun <T> inTurnOfChat(sessionId: String, serverId: String, block: suspend () -> T): T {
+        val lane = laneOf(sessionId)
+        if (crdInput?.ready(serverId) != true && !lane.turn.isLocked) return block()
+        if (!takeTurn(lane, REPLY_EXEC_MS)) throw ExecUnavailable(ExecUnavailableReason.GATE_TIMEOUT)
+        try { return block() } finally { lane.turn.unlock() }
     }
 
     fun switchModel(sessionId: String, model: ClaudeModel) {
@@ -280,13 +469,14 @@ internal class ClaudeControlService(
      * ("//model opus") instead of driving the interactive picker, so nothing
      * actually switches. switchModel/switchEffort used to do exactly that.
      */
-    private suspend fun sendSlashCommand(sessionId: String, command: String) {
-        for (ch in command) {
-            if (!typeUser(sessionId, ch.toString())) return   // kolo 6 (F5): one "not sent", the rest and Enter stay
+    private suspend fun sendSlashCommand(sessionId: String, command: String): Typed {
+        command.forEachIndexed { i, ch ->
+            // kolo 6 (F5): one "not sent", the rest and Enter stay
+            if (!typeUser(sessionId, ch.toString())) return if (i == 0) Typed.NOTHING else Typed.PART
             kotlinx.coroutines.delay(15)
         }
         kotlinx.coroutines.delay(60)
-        typeUser(sessionId, "\r")
+        return if (typeUser(sessionId, "\r")) Typed.ALL else Typed.PART
     }
 
     /** Submit a pasted /login auth code: send the code, then a separate Enter so

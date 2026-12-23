@@ -8,6 +8,7 @@ import com.clauderemote.session.service.crp.codec.CrpFrame
 import com.clauderemote.session.service.crp.codec.CrpJson
 import com.clauderemote.session.service.crp.codec.CrpProtoError
 import com.clauderemote.session.service.crp.codec.CrpType
+import com.clauderemote.util.Stopwatch
 import com.clauderemote.util.FileLogger
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
@@ -107,6 +108,8 @@ internal class CrpConnection(
      */
     private val busy: () -> Boolean = { false },
     private val feats: List<String> = listOf("rpc.exec"),
+    /** Offered after the streams' feats (the order of golden vector 46): `in.once` from the layer. Empty = the HELLO unchanged. */
+    private val extraFeats: List<String> = emptyList(),
     foreground: Boolean = true,
     private val policy: CrpRetryPolicy = CrpRetryPolicy(random),
     /**
@@ -169,7 +172,7 @@ internal class CrpConnection(
     private val errLimiter = CrpLogLimiter(clock)
     private var seriesCause: CrpCause? = null
     private var seriesCount = 0
-    private val helloFeats: List<String> = (feats + streams.flatMap { it.feats }).distinct()
+    private val helloFeats: List<String> = (feats + streams.flatMap { it.feats } + extraFeats).distinct()
     private val streamLimiter = CrpLogLimiter(clock)
 
     /** Set at Up and cleared by [closeStreams], both on the event loop's coroutine: the attempt whose handlers got an `onUp`. */
@@ -681,6 +684,7 @@ internal class CrpConnection(
                         CrpType.PING -> f.int("t")?.let { t -> send(CrpType.PONG, buildJsonObject { put("t", t) }) }
                         CrpType.PONG -> f.int("t")?.let { t -> streamUp?.takeIf { it.id == id }?.link?.pong(t) } // else only the liveness
                         CrpType.RPCPART, CrpType.RPCRES -> f.int("id")?.let { link.route(it, f) }
+                        CrpType.INACK -> if (!link.onInputAck(f)) inAckDropped(f)
                         CrpType.ERR -> if (!onStreamRefusal(id, f)) onErr(link, f)
                         CrpType.EV, CrpType.SNAP, CrpType.TX -> onStreamFrame(id, type, f)
                         else -> Unit
@@ -706,7 +710,9 @@ internal class CrpConnection(
             CrpHost(CrpJson.stringValue(it["id"]), CrpJson.stringValue(it["boot"]), CrpJson.intValue(it["tmuxPid"]))
         } ?: CrpHost(null, null, null)
         val conn = f.str("conn") ?: ""
-        val l = CrpLink(id, proto, usable, maxFrame, writer, scope)
+        val welcomeNow = f.int("now")
+        val sinceWelcome = Stopwatch(clock, wallClock).start()
+        val l = CrpLink(id, proto, usable, maxFrame, writer, scope, welcomeNow?.let { n -> { n + sinceWelcome() } })
         flushSeries()
         log("CRP $serverId up ms=$handshakeMs att=$att proto=$proto feats=${usable.joinToString(",").ifEmpty { "-" }} conn=${CrpLog.word(conn)} srv=${CrpLog.srv(f.str("srv"))}")
         setState(CrpState.Up(proto, usable, maxFrame, host, conn))
@@ -778,6 +784,11 @@ internal class CrpConnection(
             return
         }
         guarded("frame", h.st) { h.onFrame(su.att, f) }
+    }
+
+    /** An INACK nobody waits for (after the 25 s, or a number we never sent): its sender was already told "unknown". */
+    private fun inAckDropped(f: CrpFrame) {
+        streamLimiter.admit("inack")?.let { log("CRP $serverId in late iseq=${f.int("iseq")} st=${CrpLog.word(f.str("st"))}") }
     }
 
     /** ERR (0x06) is non-fatal (D3): `re:"RPC"` with an id fails that call; anything else is logged and dropped. */

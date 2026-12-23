@@ -127,4 +127,26 @@ class ClientFlagsOnTest {
         assertTrue(logs.none { '\n' in it || "forged" in it }, logs.toString())
         assertEquals(listOf("off s1 [lazy, x\nCRP srv up forged]", "on s1 [crd-ev, crd-ev\nCRP srv up forged, y]"), a.calls, "what is applied is unchanged")
     }
+
+    /** Batch B6 (K16): the whole way of crd-in, from the file's text to the per-server view, and its name in the log. */
+    @Test fun crdInOfTheFileReachesThePerServerView() = runTest {
+        CommFlags.resetForTest()
+        try {
+            CommFlags.set(CommFlags.Raw(crdServers = setOf("s1")))
+            var text = """{"on":["crd-in","crd-x"]}"""
+            val b = DefaultServerBootstrap(
+                scope = backgroundScope, exec = FakeExec { out(text) }, installRequests = MutableSharedFlow(),
+                removeRequests = MutableSharedFlow(), control = HookInstallControl(), clock = { testScheduler.currentTime },
+            )
+            assertTrue(!CommFlags.effectiveFor("s1").crdIn)
+            b.ensure("s1")
+            assertTrue(CommFlags.effectiveFor("s1").crdIn && CommFlags.effectiveFlow("s1").value.crdIn)
+            assertTrue(logs.any { "on=crd-in,unknown:1 " in it }, logs.toString())
+            text = """{"on":["crd-in"],"off":["crd-in"]}"""
+            b.invalidate("s1"); b.ensure("s1")
+            assertTrue(!CommFlags.effectiveFor("s1").crdIn && CommFlags.effectiveFor("s1").crd, "the force-off wins")
+        } finally {
+            CommFlags.resetForTest()
+        }
+    }
 }

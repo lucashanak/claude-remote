@@ -76,12 +76,16 @@ in the suite guards this wiring (a known limit, B2a): it was verified by hand
 with the configuration cache on (skipped without `CRD_BIN`, run with it, failed
 with `CI` and no `CRD_BIN`), so keep `providers.environmentVariable` for both
 when editing the `integrationTest` task in `shared/build.gradle.kts`.
+`CRD_OLD_BIN` (optional, local only) names a crd 0.2.x: `InputCrdIntegrationTest`
+then also checks the client against a real daemon without `in.once`; without it only
+against the current one behind a filter that hides the feature.
 
 Two Gradle properties select the classes (B2 C0i-5; a class filter, so an excluded
 class never shows up as `skipped`). `TxBurstMeasureTest` (P5, ~20 min) runs only
 with `-PcrBurst=true`, e.g. `-PcrBurst=true --tests '*TxBurstMeasureTest'`.
 `-PcrItHeavy` splits the heavy crd classes (`crdHeavy` in the task:
-`CrdEvIntegrationTest`, `TxCrdIntegrationTest`, `TxHandoverIntegrationTest`)
+`CrdEvIntegrationTest`, `InputCrdIntegrationTest`, `TxCrdIntegrationTest`,
+`TxHandoverIntegrationTest`)
 from the rest: without it or with `true` everything but P5 runs (local runs,
 `full-run.sh`), `false` leaves the heavy classes out (CI job `integration`), `only` runs
 just them (CI job `integration-crd`, beside `integration`, so neither pushes the Tests

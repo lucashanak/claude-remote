@@ -212,6 +212,7 @@ fun App(
     val gitStatuses by sessionOrchestrator.gitStatuses.collectAsState()
     val serverHealth by sessionOrchestrator.serverHealth.collectAsState()
     val reconnectStatus by sessionOrchestrator.reconnectStatus.collectAsState()
+    val outgoingMessages by sessionOrchestrator.chatOutbound.state.collectAsState()
     val loginFlow by sessionOrchestrator.loginFlow.collectAsState()
     val loginExpiryWarnings by sessionOrchestrator.loginExpiryWarnings.collectAsState()
     // Priority sessions (★): serverId → tmux names, shared through the server (FavoriteSessionsStore)
@@ -1700,6 +1701,9 @@ fun App(
                         },
                         // kolo 6 (adv M2): the tab is read once, at the send
                         onSendMessage = { text -> activeTabId?.let { sessionOrchestrator.sendMessage(it, text) } },
+                        onSendChatCommand = { text -> activeTabId?.let { sessionOrchestrator.sendChatCommand(it, text) } },
+                        outgoing = activeTabId?.let { outgoingMessages[it] }.orEmpty(),
+                        onDropOutgoing = { id -> activeTabId?.let { sessionOrchestrator.chatOutbound.drop(it, id) } },
                         onAttachFile = if (onPickFile != null) {
                             suspend attachFile@{
                                 val id = activeTabId ?: return@attachFile null
@@ -1782,6 +1786,7 @@ fun App(
                         onSendEscape = {
                             activeTabId?.let { sessionOrchestrator.sendEscape(it) }
                         },
+                        onSendChatEscape = { activeTabId?.let { sessionOrchestrator.sendChatEscape(it) } },
                         onPageUp = {
                             activeTabId?.let { sessionOrchestrator.tmuxScroll(it, up = true) }
                         },

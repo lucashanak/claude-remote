@@ -4,7 +4,9 @@ import com.clauderemote.session.service.crp.codec.CrpCodec
 import com.clauderemote.session.service.crp.codec.CrpJson
 import com.clauderemote.session.service.crp.codec.CrpFrame
 import com.clauderemote.session.service.crp.codec.CrpProtoError
+import com.clauderemote.session.service.crp.codec.CrpInOnce
 import com.clauderemote.session.service.crp.codec.CrpType
+import com.clauderemote.session.service.crp.input.InOutcome
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
@@ -41,6 +43,8 @@ internal class CrpLink internal constructor(
     private val writer: CrpWriter,
     /** The connection's scope: a frame is written there, so a caller that gives up never stops it half-way. */
     private val scope: CoroutineScope,
+    /** The daemon's clock now: `WELCOME.now` + the time since ([com.clauderemote.util.Stopwatch]: a suspend counts); null = the WELCOME had none (no [input] then). */
+    private val daemonNow: (() -> Long)? = null,
 ) {
     private val ids = AtomicLong(0)
     private val pending = HashMap<Long, Channel<CrpFrame>>()
@@ -65,8 +69,8 @@ internal class CrpLink internal constructor(
         synchronized(pending) { pending.remove(id) }?.close()
     }
 
-    /** RPCs still waiting for their result. */
-    fun inFlight(): Int = synchronized(pending) { pending.size }
+    /** RPCs still waiting for their result and INs still waiting for their INACK. */
+    fun inFlight(): Int = synchronized(pending) { pending.size + inputs.size }
 
     val isEnded: Boolean get() = synchronized(pending) { ended }
 
@@ -81,12 +85,79 @@ internal class CrpLink internal constructor(
      * up at once — its caller gets [CrpNotSent] (`NOT_UP`) instead of waiting behind a write that may never return.
      */
     internal fun end() {
+        val unanswered: List<CompletableDeferred<InOutcome>>
         val (all, writing) = synchronized(pending) {
             ended = true
+            unanswered = inputs.values.toList()
+            inputs.clear()
             (pending.values.toList() to sends.toList()).also { pending.clear() }
         }
         all.forEach { it.close() }
+        unanswered.forEach { it.complete(InOutcome.Unknown("conn-end")) } // R10: no INACK can come any more
         writing.forEach { it.job?.cancel() } // one already being written goes on (NonCancellable) until the pipe closes
+    }
+
+    // ---- in.once (batch B6): one IN = one whole message or one Escape, at most once ----
+
+    /** `iseq` is allocated and its frame written under this lock: on the wire it only ever grows (else `dup`). */
+    private val inputLock = Mutex()
+    private var iseq = 0L
+    private val inputs = HashMap<Long, CompletableDeferred<InOutcome>>()
+
+    /**
+     * Hand [blob] to the daemon for tmux session [sid] and wait for its INACK, at most [IN_ANSWER_MS] in all. The daemon may refuse
+     * it only until `exp` = its clock at this call + [ttlMs]; a frame whose turn on the wire comes later than that is not written at
+     * all (refused, `E_IN_EXPIRED`). [InOutcome.NotHanded] = not one byte of it left; anything
+     * without a clear answer (the connection ended, no INACK in time, a broken write) is [InOutcome.Unknown]. Never repeated here.
+     */
+    suspend fun input(sid: String, blob: ByteArray, ttlMs: Long): InOutcome {
+        val now = daemonNow ?: return InOutcome.NotHanded
+        val exp = now() + ttlMs
+        val answer = CompletableDeferred<InOutcome>()
+        var seq = 0L
+        var handed = false
+        try {
+            return withTimeoutOrNull(IN_ANSWER_MS) {
+                inputLock.withLock {
+                    if (now() > exp) return@withTimeoutOrNull InOutcome.Refused(CrpInOnce.EXPIRED)
+                    val admitted = synchronized(pending) { if (ended) false else { seq = ++iseq; inputs[seq] = answer; true } }
+                    if (!admitted) return@withTimeoutOrNull InOutcome.NotHanded
+                    val header = buildJsonObject { put("sid", sid); put("iseq", seq); put("exp", exp) }
+                    handed = true
+                    try {
+                        send(CrpType.IN, header, blob)
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (_: CrpNotSent) {
+                        return@withTimeoutOrNull InOutcome.NotHanded
+                    } catch (_: Exception) {
+                        return@withTimeoutOrNull InOutcome.Unknown("write")
+                    }
+                }
+                answer.await()
+            } ?: if (handed) InOutcome.Unknown("timeout") else InOutcome.NotHanded
+        } finally {
+            synchronized(pending) { inputs.remove(seq) }
+        }
+    }
+
+    /** An INACK: its IN is found by `iseq` (they may come in another order); false = nobody waits for it (late). */
+    internal fun onInputAck(f: CrpFrame): Boolean {
+        val waiting = f.int("iseq")?.let { n -> synchronized(pending) { inputs[n] } } ?: return false
+        val code = f.str("code")
+        return waiting.complete(
+            when (f.str("st")) {
+                CrpInOnce.APPLIED -> InOutcome.Applied
+                CrpInOnce.REFUSED -> InOutcome.Refused(code ?: "")
+                CrpInOnce.DUP -> InOutcome.Unknown("dup") // our own mistake: this frame wrote nothing, an earlier one may have
+                else -> InOutcome.Unknown(code ?: "st")
+            },
+        )
+    }
+
+    companion object {
+        /** R10: without an INACK the result is unknown this long after the call at the latest. */
+        const val IN_ANSWER_MS = 25_000L
     }
 
     /** Frames handed to [send] whose write has not finished (tests: nothing is left behind). */

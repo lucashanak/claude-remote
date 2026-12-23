@@ -420,7 +420,7 @@ class SessionOrchestrator(
         val now = limitResetTarget(tab.server.id, accountSlug, preferId = tab.id)
         if (now?.id != tab.id) return "Session „${tab.alias.ifBlank { tab.tmuxSessionName }}“ teď nečeká na vstup nebo ukazuje dialog — nic jsem nenapsal."
         FileLogger.log(TAG, "limit reset: typing /limit-reset into ${tab.id} (${tab.tmuxSessionName}); Claude Code asks for the confirmation")
-        sendMessage(tab.id, "/limit-reset")
+        claudeControl.typeIntoTerminal(tab.id, "/limit-reset")
         return null
     }
 
@@ -3522,6 +3522,38 @@ class SessionOrchestrator(
     /** Kolo 6: one message of the input bar for [sessionId] (fixed by the caller at the send), see ClaudeControlService. */
     fun sendMessage(sessionId: String, text: String) = claudeControl.sendMessage(sessionId, text)
 
+    /** A slash-command chip or a snippet of the chat ([com.clauderemote.session.service.ClaudeControlService.sendChatCommand]). */
+    fun sendChatCommand(sessionId: String, text: String) = claudeControl.sendChatCommand(sessionId, text)
+
+    /** The Escape of the chat view; any other one is [sendEscape]. */
+    fun sendChatEscape(sessionId: String) = claudeControl.sendChatEscape(sessionId)
+
+    /** The chat's messages on their way or not certainly delivered (batch B6, R10). */
+    val chatOutbound: com.clauderemote.session.service.ChatOutbound get() = claudeControl.outbound
+
+    /** Sessions that were ACTIVE since this orchestrator started. */
+    private val activeOnce = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+
+    /** Server id → the tmux names its last reconcile round listed (none when the listing was not known). */
+    private val lastListed = java.util.concurrent.ConcurrentHashMap<String, Set<String>>()
+
+    /** Sessions whose claude is being replaced right now (a restart, an account switch). */
+    private val respawning = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+
+    private inline fun <T> whileRespawning(sessionId: String, block: () -> T): T {
+        respawning.add(sessionId)
+        try { return block() } finally { respawning.remove(sessionId) }
+    }
+
+    /**
+     * R9 (batch B6): whether a chat message may go through crd into a tab whose own terminal is not ACTIVE. The uncertain
+     * rename and the open dialog are asked in [com.clauderemote.session.service.ClaudeControlService] itself.
+     */
+    internal fun reachableWhileDown(tab: ClaudeSession): Boolean =
+        (tab.id in activeOnce || tab.tmuxSessionName in lastListed[tab.server.id].orEmpty()) &&
+            tab.id !in pendingCloses.state.value.hiddenIds && tab.id !in closingIds &&
+            tab.id !in respawning && !pendingAccountSwitches.containsKey(tab.id)
+
     /** Kolo 6: the terminal emulator's own answers (DA, CPR …) — not user input, see ClaudeControlService. */
     fun sendTerminalReply(sessionId: String, data: ByteArray) = claudeControl.sendTerminalReply(sessionId, data)
 
@@ -4446,6 +4478,7 @@ class SessionOrchestrator(
         connectionRegistry.mosh(sessionId)?.disconnect()
         connectionRegistry.removeMosh(sessionId)
         terminalIO.removeBuffer(sessionId)
+        claudeControl.forgetChat(sessionId); activeOnce.remove(sessionId)
         transcriptService.dispose(sessionId)
         statusService.stopPoller(sessionId)
         notificationService.promptDetector.removeSession(sessionId)
@@ -4616,7 +4649,7 @@ class SessionOrchestrator(
         // transcript stream keeps tailing the same file across the restart.
         notificationService.promptDetector.suppressFor(sessionId, 5000)
         return try {
-            execReadWithWatchdog(sshSession, cmd, totalMs = 15_000)
+            whileRespawning(sessionId) { execReadWithWatchdog(sshSession, cmd, totalMs = 15_000) }
             true
         } catch (e: Exception) {
             FileLogger.error(TAG, "restartClaude failed for $sessionId", e)
@@ -4956,10 +4989,12 @@ class SessionOrchestrator(
         // the respawn redraws the pane: the prompt detector must not misfire on it (as restartClaude)
         notificationService.promptDetector.suppressFor(sessionId, 5000)
         val res = try {
-            jarvisSwitchExecOverride?.invoke(body) ?: connectionRegistry.execRun(
-                tab.server.id, com.clauderemote.session.service.StdinScript.EXEC,
-                stdin = com.clauderemote.session.service.StdinScript.stdin(body), totalMs = 20_000,
-            )?.stdout
+            whileRespawning(sessionId) {
+                jarvisSwitchExecOverride?.invoke(body) ?: connectionRegistry.execRun(
+                    tab.server.id, com.clauderemote.session.service.StdinScript.EXEC,
+                    stdin = com.clauderemote.session.service.StdinScript.stdin(body), totalMs = 20_000,
+                )?.stdout
+            }
         } catch (e: kotlinx.coroutines.CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -5123,10 +5158,12 @@ class SessionOrchestrator(
         notificationService.promptDetector.suppressFor(tab.sessionId, 5000)
         val res = try {
             val override = sessionSwitchExecOverride
-            if (override != null) override(body) else connectionRegistry.execRun(
-                tab.serverId, com.clauderemote.session.service.StdinScript.EXEC,
-                stdin = com.clauderemote.session.service.StdinScript.stdin(body), totalMs = 20_000,
-            )?.stdout ?: return com.clauderemote.session.service.SessionSwitch.SwitchRun.Refused("no exec route")
+            whileRespawning(tab.sessionId) {
+                if (override != null) override(body) else connectionRegistry.execRun(
+                    tab.serverId, com.clauderemote.session.service.StdinScript.EXEC,
+                    stdin = com.clauderemote.session.service.StdinScript.stdin(body), totalMs = 20_000,
+                )?.stdout ?: return com.clauderemote.session.service.SessionSwitch.SwitchRun.Refused("no exec route")
+            }
         } catch (e: kotlinx.coroutines.CancellationException) {
             throw e
         } catch (e: com.clauderemote.session.service.ExecUnavailable) {
@@ -5364,11 +5401,19 @@ class SessionOrchestrator(
         reg.execChannels = channels
         reg.remoteExec = remote
         // B2a C3: the CRP layer in the same step; Off until the platform attaches it (attachCrp, E4)
-        reg.crp = com.clauderemote.session.service.crp.layer.CrpLayer(
+        val crpLayer = com.clauderemote.session.service.crp.layer.CrpLayer(
             parent = reconnectScope,
             manager = execManager,
             lease = { serverId -> channels.leaseCrp(serverId) },
         ).also { it.setForeground(!isInBackground) }
+        reg.crp = crpLayer
+        // batch B6: chat messages through crd, only where the server opted in to crd-in
+        claudeControl.crdInput = crpLayer
+        claudeControl.nameUncertain = { persistence.hasUncertainRename(it.id) }
+        claudeControl.reachableWhileDown = ::reachableWhileDown
+        launchGuarded("The record of tabs that were ACTIVE") {
+            tabManager.tabs.collect { all -> all.forEach { if (it.status == SessionStatus.ACTIVE) activeOnce.add(it.id) } }
+        }
         // Built on first use: the bootstrap listens to the process-wide install / remove requests of Settings
         // from the moment it exists, and an orchestrator that never connects anything must not hold that
         // subscription (a request nobody can serve is dropped, not queued).
@@ -5385,6 +5430,7 @@ class SessionOrchestrator(
             )
         }
         reg.reconciler = persistence.newExecReconciler(onRound = { serverId, snap, startedAt ->
+            lastListed[serverId] = snap.tmuxNames.orEmpty()
             favorites.importFromServer(serverId, snap.favorites, startedAt)
             adoptOpened(serverId, snap)
         })

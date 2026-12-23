@@ -38,6 +38,11 @@ Details live in `docs/`; this file only points at the places of truth and at the
   sent later (the offline queue is gone: after a reconnect it could confirm a different dialog). Terminal-emulator replies go through
   `sendTerminalReply`; watch/notification replies through `ReplyGuard` over exec. A reconnect never ends ACTIVE over a dead shell, the
   SSH attach line ends with `|| exit 1`, and an early death after "success" counts as a failed attempt (backoff 4 s → 60 s).
+  The one exception is the chat's own controls (input bar, slash chip, snippet, Escape in the chat view) while the server has
+  `crd-in` on: one `IN` through crd (`in.once`), also for a tab without its terminal, never repeated and never sent later; crd looks
+  at the screen first and writes nothing into a dialog, a draft or a screen it does not know. After a refusal the terminal's way
+  is allowed only for the codes in `CrpInOnce.REFUSED_STAGE_A`, never after a lost answer. A new caller of `sendMessage` joins
+  the tab's queue. `docs/connection.md` "Chat messages over crd".
 - **Tab row writes** — never write back a whole `ClaudeSession` read before a suspend point (`addTab(tab.copy(…))`, an upsert of that
   snapshot): it reverts what changed meanwhile — an ACTIVE tab went back to CONNECTING and every key ended "Not connected — not sent"
   over a live link (2026-11-11). Change fields with `TabManager.updateTab(id) { … }` and persist its result; null (tab closed or

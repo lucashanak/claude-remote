@@ -123,9 +123,16 @@ fun TerminalScreen(
      * key-by-key typing below used to re-read the active tab for every part, so a tab switch moved the rest).
      */
     onSendMessage: (String) -> Unit = {},
+    /** A slash-command chip or a snippet: one whole command with its Enter (batch B6). */
+    onSendChatCommand: (String) -> Unit = { onSendCommand(it + "\r") },
+    /** The active tab's messages on their way or not certainly delivered, and forgetting one of them. */
+    outgoing: List<com.clauderemote.session.service.OutgoingMessage> = emptyList(),
+    onDropOutgoing: (Long) -> Unit = {},
     onSwitchModel: (ClaudeModel) -> Unit,
     onSwitchEffort: ((com.clauderemote.model.ClaudeEffort) -> Unit)? = null,
     onSendEscape: () -> Unit,
+    /** The control bar's Esc while the chat is shown; every other Escape is [onSendEscape]. */
+    onSendChatEscape: () -> Unit = onSendEscape,
     onPageUp: () -> Unit = {},
     onPageDown: () -> Unit = {},
     onReconnect: ((String) -> Unit)? = null,
@@ -1521,7 +1528,7 @@ fun TerminalScreen(
                         ) {
                             snippets.forEach { snip ->
                                 AssistChip(
-                                    onClick = { onSendCommand(snip + "\r") },
+                                    onClick = { onSendChatCommand(snip) },
                                     label = {
                                         Text(
                                             if (snip.length > 20) snip.take(18) + ".." else snip,
@@ -1540,7 +1547,12 @@ fun TerminalScreen(
                     // so the field would only duplicate it. Chat view keeps it —
                     // there it is the only way to write.
                     if (activeSession != null && !(keyboardMode && effectiveTerminalView == CRTerminalView.Raw)) {
+                        var restored by remember { mutableStateOf<String?>(null) }
+                        OutgoingStrip(outgoing, onRestore = { restored = it.text; onDropOutgoing(it.id) }, onDrop = { onDropOutgoing(it.id) })
                         PromptInputBar(
+                            restored = restored,
+                            onRestored = { restored = null },
+                            onSendChatCommand = onSendChatCommand,
                             commands = commands,
                             onSend = { text ->
                                 // Two send strategies depending on whether
@@ -1602,6 +1614,7 @@ fun TerminalScreen(
                             activity = sessionActivities[activeSession.id],
                             onSendCommand = onSendCommand,
                             onSendEscape = onSendEscape,
+                            onEsc = if (effectiveTerminalView == CRTerminalView.Transcript) onSendChatEscape else onSendEscape,
                             onPageUp = onPageUp,
                             onPageDown = onPageDown,
                             onSwitchModel = onSwitchModel,

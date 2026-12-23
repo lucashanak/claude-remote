@@ -81,6 +81,8 @@ internal fun CRControlBar(
     activity: com.clauderemote.model.SessionActivity? = null,
     onSendCommand: (String) -> Unit,
     onSendEscape: () -> Unit,
+    /** The Esc button; "n" stays [onSendEscape] (it answers a dialog). */
+    onEsc: () -> Unit = onSendEscape,
     onPageUp: () -> Unit = {},
     onPageDown: () -> Unit = {},
     onSwitchModel: (ClaudeModel) -> Unit,
@@ -313,7 +315,7 @@ internal fun CRControlBar(
             CtrlButton("PgUp") { onPageUp() }
             CtrlButton("PgDn") { onPageDown() }
             // Esc
-            CtrlButton("Esc") { onSendEscape() }
+            CtrlButton("Esc") { onEsc() }
             // C-c
             CtrlButton("C-c") { onSendCommand("") }
             // y / n — emphasized when the agent is waiting for approval

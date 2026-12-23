@@ -51,13 +51,14 @@ internal class CrdFixture private constructor(val f: SshdFixture) {
          * The fixture, the daemon up. [slowMs]: a slowed shim (it starts the binary that much later), so an OFF lands while the
          * attempt still opens; [reapDelayMs]: sshd reaps every command that long after its output ended (P3/P5: a slot given back
          * at our own CLOSE shows up there); [daemonTmuxTmpDir]: the daemon in another (private) tmux environment than the shell of
-         * sshd's exec (RA-7), given the fixture.
+         * sshd's exec (RA-7), given the fixture; [binary]: another crd than `CRD_BIN` (an older version, B6).
          */
         fun start(
             sshdConfig: String = "MaxSessions 10\n",
             reapDelayMs: Long = 0,
             slowMs: Int = 0,
             daemonTmuxTmpDir: (SshdFixture) -> File = { it.tmuxTmpDir },
+            binary: File? = null,
         ): CrdFixture {
             assumeTrue(SshdFixture.unsupportedReason ?: "", SshdFixture.isSupported)
             val bin = System.getenv("CRD_BIN")?.let(::File)?.takeIf { it.canExecute() }
@@ -75,7 +76,7 @@ internal class CrdFixture private constructor(val f: SshdFixture) {
                 f.writeSandboxPs(File(f.root, "crd.pid"))
                 File(f.root, ".crd-test-root").writeText("")
                 val real = File(f.root, "crd-real")
-                bin!!.copyTo(real, overwrite = true)
+                (binary ?: bin!!).copyTo(real, overwrite = true)
                 real.setExecutable(true, true)
                 fx.real = real
                 fx.slowMs = slowMs

@@ -398,6 +398,8 @@ suspend fun launchSession(
 - **One message, one tab (kolo 6, adv M2).** The input bar's send (a slash command key by key, other text as body +
   Enter) runs in `ClaudeControlService.sendMessage` for the tab read once at the send; a part that is not sent prints
   one "not sent" and stops the rest — never an Enter alone (also for the app's own slash commands and the login code).
+  With `crd-in` on for the server the chat's messages go through crd instead ("Chat messages over crd" below); there is
+  still no queue that sends later, and a message that did not arrive is only shown, never repeated.
 - **Limit (adv M1, open).** ET and mosh clients buffer what they are given and deliver it when their link comes back;
   such a tab stays ACTIVE until its keepalive notices the loss (ET: its carrier is a pool transport — keepalive
   10 s in the foreground, 60 s in the background (`setBackgroundMode`), `serverAliveCountMax` 2, dead after 3
@@ -1382,7 +1384,8 @@ With "Use crd" switched on for a server (Settings, only while a status read at t
 and active) seven read-only probes may ride the relay daemon `crd` (`docs/crd.md`) instead of opening an exec
 channel each: `reconcile`, `git.status`, `health`, `redraw`, `probe.has-session`, `probe.transcript`, `remote.scroll`
 (`crp/layer/TaggedExec.kt`). Everything else — every write (rename, favorites, tombstones, close, launch, restore,
-`cr-session` install), `logship`, uploads, streams — stays on the exec transport ("Stage A"), and
+`cr-session` install), `logship`, uploads, streams — stays on the exec transport ("Stage A"; the chat's messages have
+their own way, "Chat messages over crd" below), and
 `ExecPortTableTest` keeps a generated table of every exec site so a new site or a moved tag fails a test.
 
 - **Permit.** A server with crd on keeps the same 8 channels it had: SHORT 5 + LONG 2 + CRP 1
@@ -1513,6 +1516,51 @@ channel each: `reconcile`, `git.status`, `health`, `redraw`, `probe.has-session`
   and hand out an `att` twice; the daemon then answers `STALE` and the client counts past it (review B2a-1 RA-6).
   The workflow gate of the crd pin checks only the workflow text — a safety net against a mistake, not a security
   boundary; checking the pin compiled into the app against `needs.build-crd.outputs` belongs to B2b (RA-3).
+
+### Chat messages over crd (`in.once`, batch B6)
+
+Off by default. It is on for a server only while crd is on there and its `~/.claude-remote/client-flags.json` lists it:
+`{"on":["crd-in"]}` (`CommFlags.CRD_IN`, `Effective.crdIn`, independent of `STREAMS_DEFAULT_ON`). `{"off":["crd-in"]}` wins over
+it. The file is read at the bootstrap and at the flags refresh (every 10 min in the foreground), so removing the opt-in is
+not instant; the instant brake is `~/.claude-remote/crd.off` on the server. With crd-in off every write into the terminal
+is what it was before (`ChatThroughCrdTest.withCrdInOffEveryWriteIsTodays`).
+
+- **What goes there.** Only the chat's own controls: a message of the input field (also the expanded one), a slash-command
+  chip, a snippet and the Esc button while the chat view is shown. Everything else stays on its way: model and effort switches,
+  `/login` and its code, `/limit-reset`, terminal keys, an empty Enter, the "y"/"n" buttons, the command palette, Jarvis, the
+  watch and the notifications.
+- **The frame.** One IN = one whole message (`<text>\r`) or one Escape byte, at most 32 768 bytes with the Enter
+  (`CrpInputText`; a longer message takes the terminal). Line ends become `\n`, other control characters go. `iseq` counts per
+  connection across all sessions and is allocated and written under one lock (`CrpLink.input`); `exp` is the daemon's clock
+  when the user pressed send + 10 s (Escape 4 s); that clock = `WELCOME.now` + the time since, the greater of the monotonic and the
+  wall one (`Stopwatch`: a sleeping computer stops the first). The daemon types it and answers with one INACK (`docs/crd.md`). The layer always offers the feature
+  `in.once`, so switching crd-in never reconnects, and an IN goes out only when the daemon took it: without it IN is `E_PROTO`,
+  a strike for the whole server.
+- **The way** (`ClaudeControlService.deliver`). crd-in on, the connection up and `in.once` negotiated ⇒ crd, else the terminal; a
+  message never waits for a connection. After crd the terminal is used only when not one byte of the frame left
+  (`CrpNotSent`) or for the refusals of `CrpInOnce.REFUSED_STAGE_A` (`E_BUSY`, `E_TMUX_SOCKET`, `E_OFF`, `E_SHUTDOWN`: the daemon did
+  not look at the pane), and only in an ACTIVE tab — never after a code read from the screen (`E_DIALOG`, `E_NO_PROMPT`, which may
+  be a dialog nobody recognised, `E_DRAFT`, `E_PANE_MODE`), `E_PANE_CMD`, `E_IN_EXPIRED`, an unclear answer or none. No
+  answer = unknown: at once when the connection ends, after 25 s at the latest.
+- **Nothing blind after "Možná došlo".** While such a message of a tab is not settled, its text may still wait in Claude's field and
+  the next Enter would send both. So no text of that tab is typed into the terminal (crd checks the field itself and may go on)
+  until the user takes the message back or throws it away, or crd delivers another text (`ChatOutbound.unclear`).
+- **Age.** A message lives 10 s from the press, an Escape 4 s, in the queue and on either way, a suspend of the device included; then
+  it is "Nedošlo: vypršel čas na doručení" and only the user can send it again.
+- **A tab that is not ACTIVE** may use crd when it was ACTIVE since the app started or the last reconcile round listed its
+  session, unless its rename is uncertain, its close waits out the undo window, claude is being restarted, an account switch is
+  pending, or a dialog is open (`SessionOrchestrator.reachableWhileDown`). An ACTIVE tab with an uncertain rename uses its terminal:
+  its name may belong to nobody.
+- **One queue per tab.** One message at a time; a message sent after the connection went away waits for the one still running
+  in crd, and an IN waits for a message still being typed. A checked reply (`sendCheckedReply`) takes the same turn and gives up
+  after 8 s ("cannot be verified", nothing sent).
+- **What the chat shows** (`ChatOutbound`, in memory; `OutgoingStrip` above the field): "Odesílá se" after 500 ms, "Nedošlo: …" or
+  "Možná došlo, zkontroluj v přepisu" with "Vrátit do pole" (joins the draft) and "Zahodit". Refusals of the terminal's way
+  are shown there too, with crd-in off as well. The activity goes to WORKING at `applied`, unless a hook event came since.
+- **Known limits.** Keys typed into the terminal and other devices may mix with a message between its paste and its Enter (the
+  daemon looks again before the Enter). The daemon recognises Claude's screen by its version; an unknown one is refused. The
+  terminal's way is not changed by this: a short message plus Enter typed into an ACTIVE tab whose dialog has just opened still
+  answers that dialog (finding N7, open).
 
 ### Reconcile
 

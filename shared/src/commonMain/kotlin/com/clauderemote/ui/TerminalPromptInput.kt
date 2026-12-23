@@ -96,6 +96,10 @@ internal fun PromptInputBar(
     onAttachFile: (suspend () -> List<String>?)? = null,
     inputFocusRequester: FocusRequester? = null,
     onExpand: (() -> Unit)? = null,
+    onSendChatCommand: (String) -> Unit = { onSendCommand(it + "\r") },
+    /** A message the user takes back from [OutgoingStrip]: joins the draft, then [onRestored]. */
+    restored: String? = null,
+    onRestored: () -> Unit = {},
 ) {
     val c = CRTheme.colors
     val m = CRTheme.metrics
@@ -131,6 +135,12 @@ internal fun PromptInputBar(
     // non-typing update (typing goes through onValueChange, which keeps the
     // user's own caret).
     fun setInput(s: String) { text = TextFieldValue(s, TextRange(s.length)) }
+    LaunchedEffect(restored) {
+        if (restored != null) {
+            setInput(com.clauderemote.session.service.ChatOutbound.restoredInto(text.text, restored))
+            onRestored()
+        }
+    }
     // Joined by NUL, the one character no file name holds (a newline may be in one).
     var attachedFilesRaw by rememberSaveable { mutableStateOf("") }
     val attachedFiles: List<String> = if (attachedFilesRaw.isBlank()) emptyList() else attachedFilesRaw.split("\u0000")
@@ -343,7 +353,7 @@ internal fun PromptInputBar(
                 ) {
                     suggestions.forEach { cmd ->
                         AssistChip(
-                            onClick = { onSendCommand(cmd.command + "\r"); setInput("") },
+                            onClick = { onSendChatCommand(cmd.command); setInput("") },
                             label = { Text(cmd.command, style = CRType.mono) }
                         )
                     }

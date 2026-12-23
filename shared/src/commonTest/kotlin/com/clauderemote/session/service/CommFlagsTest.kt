@@ -510,4 +510,21 @@ class CommFlagsTest {
             assertEquals(flow, CommFlags.effectiveFor("s1"), "$on")
         }
     }
+
+    // ---- crd-in (batch B6, R11): chat messages over crd, only by the server's opt-in ----
+
+    @Test fun crdInIsOnOnlyWhereTheServerOptedInAndCrdIsOn() {
+        assertEquals("crd-in", CommFlags.CRD_IN)
+        assertTrue(CommFlags.CRD_IN in CommFlags.ALL_GROUPS && CommFlags.CRD_IN in CommFlags.OPT_IN_GROUPS)
+        val off = CommFlags.resolve(allOn, "s1")
+        assertTrue(off.crd && !off.crdIn && !off.isOn(CommFlags.CRD_IN), "off by default")
+        assertFalse(CommFlags.resolve(allOn, "s1", serverOn = bothOn).crdIn, "the stream levers do not bring it")
+        val on = CommFlags.resolve(allOn, "s1", serverOn = setOf(CommFlags.CRD_IN))
+        assertTrue(on.crdIn && on.isOn(CommFlags.CRD_IN) && !on.crdEv && !on.crdTx, on.toString())
+        assertFalse(CommFlags.resolve(allOn, "s2", serverOn = setOf(CommFlags.CRD_IN)).crdIn, "never without crd")
+        val forced = CommFlags.resolve(allOn, "s1", setOf(CommFlags.CRD_IN), setOf(CommFlags.CRD_IN))
+        assertTrue(forced.crd && !forced.crdIn)
+        assertEquals(listOf("CommFlags: crd-in forced off because server-side force-off"), forced.notes)
+        assertFalse(CommFlags.resolve(allOn, "s1", setOf(CommFlags.CRD), setOf(CommFlags.CRD_IN)).crdIn, "crd forced off takes it along")
+    }
 }

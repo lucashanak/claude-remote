@@ -217,7 +217,7 @@ jobs:
         if: '!cancelled()'
         run: python3 -m unittest discover -s tools/jarvis -v
 
-  # B2 C0i-5: the heavy crd integration classes (CrdEvIntegrationTest, TxCrdIntegrationTest, TxHandoverIntegrationTest;
+  # B2 C0i-5: the heavy crd integration classes (CrdEvIntegrationTest, InputCrdIntegrationTest, TxCrdIntegrationTest, TxHandoverIntegrationTest;
   # list in shared/build.gradle.kts, -PcrItHeavy=only) against the crd binary built from this commit, as the
   # job `integration` does. Invariants checked by scripts/ci/test-tests-gate.sh: no `needs`, no `if`, no
   # `continue-on-error`, a timeout below the release gate's 55 min, CRD_BIN set to the binary built here, and the job

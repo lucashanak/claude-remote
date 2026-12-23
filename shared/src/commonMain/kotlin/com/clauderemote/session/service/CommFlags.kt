@@ -44,11 +44,20 @@ object CommFlags {
     const val CRD_TX = "crd-tx"
 
     /**
+     * Chat messages over crd (`in.once`, batch B6): narrows [CRD] like the stream levers, but is on ONLY where the server opts in
+     * (`client-flags.json {"on":["crd-in"]}`), whatever [STREAMS_DEFAULT_ON] says; the force-off `{"off":["crd-in"]}` wins.
+     */
+    const val CRD_IN = "crd-in"
+
+    /** What a server may opt in to (`client-flags.json` `on`, [applyServerOn]). */
+    val OPT_IN_GROUPS: Set<String> = linkedSetOf(CRD_EV, CRD_TX, CRD_IN)
+
+    /**
      * The gate of the stream levers (dodatek B2bc-4 §3, variant c): false until the live acceptance of round 2 — a lever is then on
      * only on a server whose `client-flags.json` lists it in `on`; after it, this one line becomes true (variant a: lever = crd).
      */
     const val STREAMS_DEFAULT_ON = false
-    val ALL_GROUPS: Set<String> = linkedSetOf(POOL, EXEC, HOOKS, LAZY, FG_DEADLINK, CRD, CRD_EV, CRD_TX)
+    val ALL_GROUPS: Set<String> = linkedSetOf(POOL, EXEC, HOOKS, LAZY, FG_DEADLINK, CRD, CRD_EV, CRD_TX, CRD_IN)
 
     const val WARM_TABS_MIN = 5
     const val WARM_TABS_MAX = 8
@@ -93,10 +102,12 @@ object CommFlags {
         val crdEv: Boolean = false,
         /** `tx` stream lever: [crd] ∧ ([STREAMS_DEFAULT_ON] ∨ server opt-in `crd-tx`) ∧ not force-off `crd-tx` (B2c). Never on without [crd]. */
         val crdTx: Boolean = false,
+        /** Chat messages over crd: [crd] ∧ server opt-in `crd-in` ∧ not force-off `crd-in` (B6). Never on without [crd]. */
+        val crdIn: Boolean = false,
     ) {
         val shellCap: Int get() = if (pool && exec) SHELL_CAP_V2 else SHELL_CAP_LEGACY
         fun isOn(group: String): Boolean = when (group) {
-            POOL -> pool; EXEC -> exec; HOOKS -> hooks; LAZY -> lazy; FG_DEADLINK -> fgDeadlink; CRD -> crd; CRD_EV -> crdEv; CRD_TX -> crdTx
+            POOL -> pool; EXEC -> exec; HOOKS -> hooks; LAZY -> lazy; FG_DEADLINK -> fgDeadlink; CRD -> crd; CRD_EV -> crdEv; CRD_TX -> crdTx; CRD_IN -> crdIn
             else -> false
         }
     }
@@ -110,8 +121,8 @@ object CommFlags {
      *  - fg_deadlink ⇒ pool
      *  - crd ⇒ pool ∧ exec          (crd itself only for a server in [Raw.crdServers])
      * A group that fails an implication is downgraded and a note is produced.
-     * [serverOn] is the server's opt-in (`client-flags.json` `on`): it switches on only the stream levers, only where crd is on and
-     * only while [STREAMS_DEFAULT_ON] is false; any other name in it is ignored, and the force-off wins over it.
+     * [serverOn] is the server's opt-in (`client-flags.json` `on`): it switches on only the stream levers (only while
+     * [STREAMS_DEFAULT_ON] is false) and [CRD_IN], only where crd is on; any other name in it is ignored, and the force-off wins over it.
      */
     fun resolve(raw: Raw, serverId: String? = null, serverOff: Set<String> = emptySet(), serverOn: Set<String> = emptySet()): Effective {
         val notes = mutableListOf<String>()
@@ -171,7 +182,9 @@ object CommFlags {
         var crdTx = crd && (STREAMS_DEFAULT_ON || CRD_TX in srvOn)
         if (crdEv && CRD_EV in srvOff) { crdEv = false; off(CRD_EV, "server-side force-off") }
         if (crdTx && CRD_TX in srvOff) { crdTx = false; off(CRD_TX, "server-side force-off") }
-        return Effective(pool, exec, hooks, lazy, fg, warm, grace, crd, notes, crdEv, crdTx)
+        var crdIn = crd && CRD_IN in srvOn
+        if (crdIn && CRD_IN in srvOff) { crdIn = false; off(CRD_IN, "server-side force-off") }
+        return Effective(pool, exec, hooks, lazy, fg, warm, grace, crd, notes, crdEv, crdTx, crdIn)
     }
 
     // ---- process-wide holder (platform entry points set it) ----
@@ -227,13 +240,13 @@ object CommFlags {
     }
 
     /**
-     * Server-side opt-in of the stream levers (`client-flags.json` `on`, read by the bootstrap; gate §3 c). Replaces the set for
-     * [serverId]; an empty set clears it. Only [CRD_EV] and [CRD_TX] are kept, every other name is ignored. It never switches crd
+     * Server-side opt-in of the crd levers (`client-flags.json` `on`, read by the bootstrap; gate §3 c). Replaces the set for
+     * [serverId]; an empty set clears it. Only [OPT_IN_GROUPS] are kept, every other name is ignored. It never switches crd
      * on, and the force-off ([applyServerOff]) and the legacy set still win. Kept in memory only: after a start of the app the
      * levers are off until the first bootstrap read the file (the safe direction).
      */
     fun applyServerOn(serverId: String, on: Set<String>): Unit = synchronized(lock) {
-        val known = on.filter { it == CRD_EV || it == CRD_TX }.toSet()
+        val known = on.filter { it in OPT_IN_GROUPS }.toSet()
         if (known.isEmpty()) serverOn.remove(serverId) else serverOn[serverId] = known
         publish()
     }

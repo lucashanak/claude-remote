@@ -290,7 +290,8 @@ val integrationTest by tasks.registering(Test::class) {
     // set). Both are read here through the providers API: with the configuration cache on, the environment a Test task
     // hands its JVM is the one stored with the cache entry, so a CRD_BIN set (or changed) after that never reached the
     // tests; read this way, a changed value invalidates the entry and the JVM gets exactly this run's value (or none).
-    for (name in listOf("CRD_BIN", "CI")) {
+    // CRD_OLD_BIN (optional, never in CI): a crd 0.2.x, for InputCrdIntegrationTest's daemon without `in.once`.
+    for (name in listOf("CRD_BIN", "CRD_OLD_BIN", "CI")) {
         val value = providers.environmentVariable(name).orNull
         if (value != null) environment(name, value) else environment.remove(name)
     }
@@ -307,7 +308,7 @@ val integrationTest by tasks.registering(Test::class) {
     //   A pattern `*Name` matches the class, not its nested classes (`Name$Inner` stays in the job `integration`). The list
     //   and this block are pinned word for word in scripts/ci/test-tests-gate.sh, which also checks that each pattern
     //   names exactly one file `<Name>.kt` under src/desktopIntegrationTest.
-    val crdHeavy = listOf("*CrdEvIntegrationTest", "*TxCrdIntegrationTest", "*TxHandoverIntegrationTest")
+    val crdHeavy = listOf("*CrdEvIntegrationTest", "*InputCrdIntegrationTest", "*TxCrdIntegrationTest", "*TxHandoverIntegrationTest")
     if (providers.gradleProperty("crBurst").orNull != "true") filter.excludeTestsMatching("*TxBurstMeasureTest")
     when (val heavy = providers.gradleProperty("crItHeavy").orNull) {
         null, "true" -> {}

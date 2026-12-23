@@ -452,7 +452,7 @@ internal class DefaultServerBootstrap(
             ClientFlags.Absent -> "none"
             ClientFlags.Unparseable -> "unparseable"
             is ClientFlags.Off -> (if (f.groups.isEmpty()) "none" else names(f.groups, CommFlags.ALL_GROUPS)) +
-                (if (f.on.isEmpty()) "" else " on=" + names(f.on, setOf(CommFlags.CRD_EV, CommFlags.CRD_TX)))
+                (if (f.on.isEmpty()) "" else " on=" + names(f.on, CommFlags.OPT_IN_GROUPS))
         }
         FileLogger.log(
             TAG,
