@@ -123,7 +123,7 @@ class Base(TM.Base):
         with open(os.path.join(self.fx.state, "last-prompt"), "w") as f:
             json.dump({"id": pid, "at": self.fx.clock.ms - int(age_s * 1000), "named": list(sessions),
                        "namedProjects": list(projects), "namedClosed": list(closed), "closeIntent": intent,
-                       "openIntent": intent, "reopenIntent": intent, "sendIntent": intent}, f)
+                       "openIntent": intent, "reopenIntent": intent}, f)
 
     def cli(self, mod, *argv, env=None, ops=None):
         out, err = io.StringIO(), io.StringIO()
@@ -664,7 +664,7 @@ class ProposalsTest(Base):
         self.sessions_cli("open", "rag", "--alias", "a")
         self.sessions_cli("open", "rag", "--alias", "b")
         a, b = [r["id"] for r in self.ops.all() if r["state"] == "proposed"]
-        self.lukas_says(f"jen {b}")
+        self.lukas_says(f"schval {b}")
         self.assertEqual({r["id"]: r["state"] for r in self.ops.all() if r["id"] in (a, b)}, {a: "dropped", b: "approved"})
         self.assertEqual(self.spawned, [b])
         # a proposal from two prompts ago never counts
@@ -916,9 +916,6 @@ class ReviewFixTest(Base):
                                 ("otevřený úkol", "openIntent", False), ("vrať ji", "reopenIntent", True),
                                 ("obnovení limitu", "reopenIntent", False)):
             self.assertEqual(JO.intents(text)[key], want, text)
-        for text, want in (("pošli to", True), ("ať to pushne", True), ("opravdu?", False), ("Oprav to", True),
-                           ("napsal jsi?", False), ("udělej to", True)):
-            self.assertEqual(bool(M.SEND_INTENT.search(text)), want, text)
 
     # ---- M1
     def test_m1_probe_ok_thanks_and_a_question_approves_nothing(self):
@@ -1135,9 +1132,9 @@ class MutationTest(unittest.TestCase):
             [("ReviewFixTest", "test_r1125_p5_potvrd_to_without_diacritics_runs_the_lone_action_proposal")]),
         "P5 fold": (lambda: mock.patch.object(M, "yes_fold", lambda p: p.lower()),
                     [("ReviewFixTest", "test_r1125_p5_schval_to_with_diacritics_runs_it_too")]),
-        "P5 single": (lambda: mock.patch.object(M.Mail, "_pending", lambda self: 1),
+        "P5 single": (lambda: mock.patch.object(M.Mail, "_candidates", lambda self, p, t: 1),
                       [("ReviewFixTest", "test_r1125_p5_consent_with_two_pending_approves_nothing")]),
-        "M1 single": (lambda: mock.patch.object(M.Mail, "_pending", lambda self: 1),
+        "M1 single": (lambda: mock.patch.object(M.Mail, "_candidates", lambda self, p, t: 1),
                       [("ReviewFixTest", "test_m1_bare_yes_only_for_a_lone_proposal_ids_otherwise")]),
         "M1 targets": (lambda: mock.patch.object(JO, "CLOSE_TARGETS_PER_PROMPT", 99),
                        [("ReviewFixTest", "test_m1_close_targets_per_prompt_add_up_to_five")]),

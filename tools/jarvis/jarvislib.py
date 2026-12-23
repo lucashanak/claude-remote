@@ -24,6 +24,7 @@ import json
 import os
 import re
 import subprocess
+import sys
 import tempfile
 import time
 import unicodedata
@@ -930,23 +931,60 @@ def transcript_activity_ms(path):
 # r1125 P4: "X se v odpovědi ptá" carries the question as data: the last paragraph with a "?" of the last text
 QUESTION_MAX = 300
 _PARAGRAPH = re.compile(r"\n[ \t]*\n")
+# F5g H4: a "?" inside code or inside an address ("Detaily: https://…/run?id=5") asks nothing
+# R7: only a closed block (its end carries no language) is code: a stray ``` must not swallow the question behind it
+_CODE = re.compile(r"```(?:(?!```).)*```(?!\w)|(?<!`)`[^`\n]+`(?!`)", re.S)
+_URL = re.compile(r"(?:https?://|www\.)[^\s<>]+")
+_URL_END = "?!.,;:)]}*_\"'"  # punctuation of the sentence round the address, not a part of it
+
+
+def _real_questions(text):
+    """`text` with the "?" of code and addresses blanked: the same length, the same paragraphs."""
+    def url(m):
+        core = m.group(0).rstrip(_URL_END)
+        return core.replace("?", "\0") + m.group(0)[len(core):]
+    return _URL.sub(url, _CODE.sub(lambda m: m.group(0).replace("?", "\0"), text))
 
 
 def question_of(text):
-    """The last paragraph of `text` that holds a "?", stripped, or None. Raw: the caller escapes it (safe_text)."""
+    """(the last paragraph of `text` that holds a real "?", stripped; the place of its last real "?") or (None, -1). Raw:
+    question_line escapes it. The place is found in the whole text: a paragraph alone may start inside a code block."""
     if not isinstance(text, str):
-        return None
-    for par in reversed(_PARAGRAPH.split(text)):
-        if "?" in par and par.strip():
-            return par.strip()
-    return None
+        return None, -1
+    for par, real in zip(reversed(_PARAGRAPH.split(text)), reversed(_PARAGRAPH.split(_real_questions(text)))):
+        if "?" in real:
+            return par.strip(), real.rfind("?") - (len(par) - len(par.lstrip()))
+    return None, -1
+
+
+def question_line(raw, end):
+    """(escaped question of at most QUESTION_MAX characters or None, was it cut). A long one keeps its END, up to
+    `end`, the last real "?" (question_of): that is where the thing asked stands (F5g H4: "… smazat i produkční zálohy?" was cut away). An
+    instruction anywhere in the whole paragraph still hides all of it."""
+    line = safe_text(raw, sys.maxsize)
+    if len(line) <= QUESTION_MAX:
+        return line or None, False
+    line = safe_text(raw[:end + 1], sys.maxsize)
+    if len(line) > QUESTION_MAX:
+        # 3 = our "…", which a reader that escapes again (NFKC) turns into "...": its limit must not eat the "?"
+        tail = line[-(QUESTION_MAX - 3):]
+        line = "…" + (tail.partition(" ")[2] or tail)  # from a whole word on
+    return line, True
+
+
+# The version of transcript_info's output, stored with every session (`trV`): jarvis-d seeds its transcript cache from
+# status.json only when it matches, so after an update every tail is read once again. Raise it with EVERY change of what
+# transcript_info returns or of how build_sessions stores it.
+TR_V = 2
 
 
 def transcript_info(path, max_bytes=TRANSCRIPT_TAIL_BYTES, keep_texts=0):
-    """{title, lastPrompt, lastAssistantMs, endsWithQuestion, texts?} from the transcript's tail. Raw values: the
-    caller escapes them before they go anywhere."""
+    """{title, lastPrompt, lastAssistantMs, endsWithQuestion, question, questionHash, texts?} from the transcript's
+    tail. Raw values: the caller escapes them before they go anywhere. `questionHash` names the raw question (two
+    questions hidden or cut to the same line stay two)."""
     info = {"title": None, "lastPrompt": None, "lastPromptMs": None, "lastAssistantMs": None,
-            "endsWithQuestion": False, "limitHit": None}
+            "endsWithQuestion": False, "question": None, "questionEnd": -1, "questionHash": None,
+            "limitHit": None}
     texts = collections.deque(maxlen=keep_texts or 1)
     custom = None
     last_text = None
@@ -1014,7 +1052,9 @@ def transcript_info(path, max_bytes=TRANSCRIPT_TAIL_BYTES, keep_texts=0):
     if last_text:
         tail = last_text.rstrip().rstrip("*_`)\"' ").rstrip()
         info["endsWithQuestion"] = tail.endswith("?")
-        info["question"] = question_of(last_text)
+        info["question"], info["questionEnd"] = question_of(last_text)
+        if info["question"]:
+            info["questionHash"] = hashlib.sha256(info["question"].encode("utf-8", "surrogatepass")).hexdigest()[:16]
     if keep_texts:
         info["texts"] = list(texts)
     return info
@@ -1211,6 +1251,17 @@ def _session_of(r, panes):
 # --------------------------------------------------------------------------------------------------------------------
 # The snapshot
 
+ALIVE_STATES = ("idle", "busy", "shell", "bg")
+
+
+def alive(s):
+    """F5g: a session dict whose claude provably runs and stands on no dialog: only its live registry record, keyed
+    through its pane, says so. A SessionStart event proves nothing (2026-12-09: it came, and Jarvis stood on the
+    account dialog for 13 days), nor does an `idle` inferred without a record."""
+    return bool(s.get("pid") and s.get("verified") and not s.get("noRegistry") and not s.get("waitingFor")
+                and s.get("state") in ALIVE_STATES)
+
+
 def build_sessions(env, regs, panes, manifest, fold, self_name=None, tr_cache=None, now_ms=None):
     """name -> session dict. Pure function of its inputs (+ the transcript tail, cached by size/mtime in tr_cache).
 
@@ -1363,22 +1414,30 @@ def build_sessions(env, regs, panes, manifest, fold, self_name=None, tr_cache=No
                     ti = transcript_info(tp)
                     ti["_key"] = key
                     tr_cache[tp] = (key, ti)
-            s["trKey"] = ti.get("_key")
+            s["trKey"], s["trV"] = ti.get("_key"), TR_V
+            # `_safe`: jarvis-d's seed from status.json, escaped once already. safe_text is not idempotent (`<b>` ->
+            # `‹b›` -> `"b"`), and a text that changes by itself would be news in the delta (F5g).
+            esc = (lambda t, _n: t or "") if ti.get("_safe") else safe_text
             s["lastPromptMs"] = ti.get("lastPromptMs")
             s["lastAssistantMs"] = ti.get("lastAssistantMs")
             s["endsWithQuestion"] = bool(ti.get("endsWithQuestion"))
             lh = ti.get("limitHit")
-            s["limit"] = {"ms": lh.get("ms"), "text": safe_text(lh.get("text"), 80)} if isinstance(lh, dict) else None
+            s["limit"] = {"ms": lh.get("ms"), "text": esc(lh.get("text"), 80)} if isinstance(lh, dict) else None
             if s["limit"] and isinstance(lh.get("autoContinue"), str):
                 s["limit"].update({k: lh.get(k) for k in ("autoContinue", "autoContinueMs") if lh.get(k) is not None})
             if s["limit"] and lh.get("lastHitMs"):
                 s["limit"]["lastHitMs"] = lh["lastHitMs"]
             # Stored and shown only escaped: whatever reads status.json (a model included) gets data, not instructions.
-            s["title"] = safe_text(ti.get("title"), 100) or None
-            s["lastPrompt"] = safe_text(ti.get("lastPrompt"), 160) or None
+            s["title"] = esc(ti.get("title"), 100) or None
+            s["lastPrompt"] = esc(ti.get("lastPrompt"), 160) or None
+            s["question"], s["questionCut"] = ((ti.get("question"), bool(ti.get("questionCut"))) if ti.get("_safe")
+                                               else question_line(ti.get("question"), ti.get("questionEnd")))
+            s["questionHash"] = ti.get("questionHash")
             att = _attention(s, fs, ti, now_ms)
-            if att:
-                att["text"] = safe_text(att.get("text"), QUESTION_MAX if att.get("kind") in ("ask", "question") else 160)
+            if att and att["kind"] == "question":
+                att["text"] = s["question"] or ""  # escaped above, once
+            elif att:
+                att["text"] = safe_text(att.get("text"), QUESTION_MAX if att.get("kind") == "ask" else 160)
             s["attention"] = att
             out[name] = s
         except Exception as e:  # noqa: BLE001

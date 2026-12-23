@@ -23,7 +23,8 @@ When does it act at once (Lukáš 2026-11-08, the same rule as the mail): he NAM
 project (open) in his fresh prompt himself, the facts report no BLOK, and the account is the folder's default by the
 policy. Anything else (Jarvis chose, BLOK, another account, a bulk close, outside the policy) is a PROPOSAL `x-…`,
 approved by his next short "ano" (`prompt_seen`) or by the app's card (`cr-jarvis approve`), dropped otherwise, gone
-after 10 minutes.
+after 10 minutes. F5g B1: an `approve` stands as long as its dialog does (at most 12 h, `sweep`), a prompt about
+something else does not drop it, and his "ano" counts only right after Jarvis said its sentence (`_decide_approve`).
 
 Files (under `<state>/ops/`, mode 600 / dirs 700):
   proposals.json   every action record (proposed -> approved -> running -> done | failed; dropped, rejected, expired)
@@ -52,6 +53,17 @@ FINAL = ("done", "failed", "dropped", "rejected", "expired")
 
 CR_SESSION_VERSION = "cr-session v2"
 PROPOSAL_MS = 10 * 60 * 1000
+# F5g B1: an `approve` stands as long as its dialog does, at most this long; for HOT_MS after it was made (or until
+# Lukáš says something else) it is the question he is about to answer and holds the wakes and the account switch
+APPROVE_STAND_MS = 12 * 3600 * 1000
+HOT_MS = 10 * 60 * 1000
+# his "ano" counts for a sentence Jarvis said at most this long ago (the app's ASK_MAX_AGE_MS)
+YES_MAX_MS = 30 * 60 * 1000
+STAND_CHECK_MS = 30 * 1000
+STAND_MAX = 10
+GONE_READS = 2
+# one sweep looks at dialogs at most this long (a tmux that does not answer costs 2 s a call)
+STAND_SWEEP_S = 5.0
 PROMPT_FRESH_MS = 10 * 60 * 1000
 CLOSE_PER_CONFIRM = 5
 CLOSE_PER_DAY = 20
@@ -150,14 +162,15 @@ def _norm(s):
     return " ".join(s.split()) if isinstance(s, str) else ""
 
 
-def last_turn_text(path, current=None, max_bytes=2 * 1024 * 1024):
-    """Jarvis's texts of the turn right BEFORE Lukáš's current prompt (kolo 5: only what he said after the prompt
-    before it; a turn without any text is "", never an older answer). The current prompt may already stand in the
-    transcript when the hook runs: a last prompt equal to `current` (the app's `[hlas] ` cut) is skipped."""
+def last_turn(path, current=None, max_bytes=2 * 1024 * 1024):
+    """(text, ms of the last text or 0) of Jarvis's turn right BEFORE Lukáš's current prompt (kolo 5: only what he said
+    after the prompt before it; a turn without any text is "", never an older answer). The current prompt may already
+    stand in the transcript when the hook runs: a last prompt equal to `current` (the app's `[hlas] ` cut) is
+    skipped."""
     if not isinstance(path, str) or not path:
-        return None
+        return "", 0
     import jarvismail as M
-    turns = [[None, []]]  # [prompt text, assistant texts]
+    turns = [[None, [], 0]]  # [prompt text, assistant texts, ms of the last one]
     for line in J.read_tail(path, max_bytes):
         if not line.startswith("{"):
             continue
@@ -170,22 +183,82 @@ def last_turn_text(path, current=None, max_bytes=2 * 1024 * 1024):
         if d.get("type") == "user" and J._is_prompt(d):
             c = (d.get("message") or {}).get("content")
             text = c if isinstance(c, str) else " ".join(b.get("text", "") for b in c or [] if isinstance(b, dict))
-            turns.append([text, []])
+            turns.append([text, [], 0])
         elif d.get("type") == "assistant":
             t = J._assistant_text(d)
             if t:
                 turns[-1][1].append(t)
+                turns[-1][2] = J._ts_ms(d.get("timestamp")) or 0
     if current is not None and len(turns) > 1 and not turns[-1][1] and \
             _norm(M.strip_voice(turns[-1][0])) == _norm(M.strip_voice(current)):
         turns.pop()  # the "ano" itself is already written
-    return " ".join(turns[-1][1])
+    return " ".join(turns[-1][1]), turns[-1][2]
 
 
 def said_verbatim(sentence, transcript, current=None):
     """F5e: did Jarvis's last turn before this prompt hold the proposal's sentence word for word (only blanks
     normalised)?"""
     s = _norm(sentence)
-    return bool(s) and s in _norm(last_turn_text(transcript, current) or "")
+    return bool(s) and s in _norm(last_turn(transcript, current)[0])
+
+
+_QUOTES = str.maketrans(dict.fromkeys("„“”«»", '"'))
+_ENDING = ' "*_`'
+
+
+def _spoken(s):
+    """A sentence as it is compared with what Jarvis said: blanks joined, one kind of quotes, the final "Ano?" cut."""
+    s = unicodedata.normalize("NFC", _norm(s)).translate(_QUOTES).rstrip(_ENDING)
+    return s[:-len("Ano?")].rstrip(_ENDING) if s.endswith("Ano?") else s
+
+
+def before_sentence(text, sentence):
+    """What `text` holds before the proposal's sentence when it ENDS with it (word for word, "Ano?" may follow), else
+    None."""
+    t, s = _spoken(text), _spoken(sentence)
+    if not s or not t.endswith(s):
+        return None
+    head = t[:-len(s)]
+    # "rag chce …" is not said by "new-rag chce …"
+    return None if head and (head[-1].isalnum() or head[-1] in "-_.~/") else head
+
+
+def said_last(sentence, transcript, current=None):
+    """F5g B1/B3: did Jarvis's last turn before this prompt END with the sentence? Then Lukáš's "ano" answers it and
+    not another question behind it. Returns (said, ms of that turn's last text or 0)."""
+    text, ms = last_turn(transcript, current)
+    return before_sentence(text, sentence) is not None, ms
+
+
+def said_within(sentence, transcript, current=None):
+    """Did that turn hold the sentence anywhere, compared as `said_last` does? Then "he did not say it" is not true."""
+    s = _spoken(sentence)
+    return bool(s) and s in _spoken(last_turn(transcript, current)[0])
+
+
+def heard(rec, sentence, transcript, current=None):
+    """(how, ms): did Lukáš get the sentence as the last thing before this prompt? "said" = Jarvis's last turn ended with
+    it; "asked" (F5g R5) = jarvis-d wrote it as the `jask` over that turn (`askedAt`), so the Ano stood under exactly
+    these words whatever Jarvis said. A turn after the `jask` ends that. Else None."""
+    said, ms = said_last(sentence, transcript, current)
+    if said:
+        return "said", ms
+    at = J._int(rec.get("askedAt")) or 0
+    return ("asked", at) if 0 < ms <= at else (None, ms)
+
+
+# F5g B1: a whole "no" (on M.yes_fold), the id of the proposal may stand next to it
+NO_RE = re.compile(r"(?:ne|(?:zahod|zrus|neschvaluj|zamitni|odmitni)(?:\s+to)?)\s*[.!]*")
+
+
+def standing_kind(rec):
+    """An `approve` of F5g B1 (it stands with its dialog); one written before it has no `hotUntil` and lives as the
+    other proposals do."""
+    return rec["kind"] == "approve" and rec.get("hotUntil") is not None
+
+
+def is_hot(rec, now):
+    return not standing_kind(rec) or now < J._int(rec["hotUntil"])
 
 
 def switch_order(prompt, sessions=None, accounts=None):
@@ -252,6 +325,13 @@ def intents(prompt, sessions=None, accounts=None):
     d["switchTo"] = order["to"] if order else None
     d["optionNumbers"] = option_numbers(prompt)
     return d
+
+
+def daemon_fold(env):
+    """jarvis-d's fold of the events as it last wrote it (read only): the event of a dialog that stands for hours may
+    be rotated out of the events file."""
+    d = J.read_json(env.path("d-state.json"))
+    return J.Fold(d.get("fold") if isinstance(d, dict) else None)
 
 
 def scrubbed_env(environ):
@@ -1071,14 +1151,40 @@ class Ops:
         rec = {"v": 1, "id": new_id(now), "kind": kind, "target": target, "targets": targets or [target],
                "title": title, "detail": detail, "created": now, "expires": now + PROPOSAL_MS, "state": "proposed",
                "prompt": prompt_id, "args": args, "updatedAt": now, "result": None}
-        if prompt_id and self.M.WAKE_RE.fullmatch(prompt_id) and not self.mail.claim_wake_proposal(prompt_id):
-            raise Refused("po probuzení nejvýš jeden návrh; další až po Lukášově odpovědi")  # rev-f5c L4
+        if kind == "approve":
+            rec.update(expires=now + APPROVE_STAND_MS, hotUntil=now + HOT_MS, saidAt=None, checkedAt=now)
         with self.lock():
+            same = []
             if check:
                 check()  # a cap that must hold under the lock that writes (F5f V6)
+            if kind == "approve":
+                old = [r for r in self.all() if r["kind"] == "approve" and r["state"] == "proposed"]
+                same = [r for r in old if set(r.get("targets") or ()) & set(rec["targets"])]
+                if len(old) - len(same) >= STAND_MAX:
+                    raise Refused(f"na Lukášovo ano už čeká {len(old)} dialogů, víc ne; nejdřív ať rozhodne o nich")
+            # after the caps: a refused proposal must not use up the only one of the wake (F5g L6)
+            if prompt_id and self.M.WAKE_RE.fullmatch(prompt_id) and not self.mail.claim_wake_proposal(prompt_id):
+                raise Refused("po probuzení nejvýš jeden návrh; další až po Lukášově odpovědi")  # rev-f5c L4
+            for r in same:  # one session shows one dialog: the new proposal is about what it asks now
+                self.transition(r, "dropped", reason="superseded")
             self.put(rec)
             self.log("proposed", id=rec["id"], kind=kind, target=target, prompt=prompt_id)
         return rec
+
+    def hot(self, now):
+        """How many action proposals hold the wakes, the account switch and another cr-approve: all but the standing
+        ones."""
+        return sum(1 for r in self.all() if r["state"] == "proposed" and is_hot(r, now))
+
+    def standing(self, now):
+        return [r for r in self.all() if r["state"] == "proposed" and not is_hot(r, now)
+                and now < J._int(r.get("expires"))]
+
+    def candidates(self, prompt, transcript):
+        """How many action proposals a bare "ano" may mean: an `approve` only when Lukáš just got its sentence
+        (`heard`)."""
+        return sum(1 for r in self.all() if r["state"] == "proposed" and (
+            not standing_kind(r) or heard(r, r.get("title"), transcript, prompt)[0]))
 
     def proposals(self, now):
         """Pending proposals, mail and actions, in the contract shape (oldest first)."""
@@ -1109,7 +1215,7 @@ class Ops:
                 raise Refused(f"návrh {xid} je {rec['state']}, rozhodnout jde jen o čekající")
             if now >= J._int(rec.get("expires")):
                 self.transition(rec, "expired")
-                raise Refused(f"návrh {xid} je starší než 10 minut, propadl")
+                raise Refused(f"návrh {xid} je starší než {'12 hodin' if standing_kind(rec) else '10 minut'}, propadl")
             if not ok:
                 self.transition(rec, "rejected", decidedBy=by)
                 return rec, f"{xid} zahozen"
@@ -1118,19 +1224,89 @@ class Ops:
             return rec, f"{xid} schválen"
         return self.run(xid)
 
-    def decide_on_prompt(self, prompt, prev_id, now, single=False, cur_id=None, transcript=None):
+    def newer_alert(self, since, sentence, names=()):
+        """Did Lukáš get another alert after Jarvis said the sentence? Its own `jask` (the same words) is not one, nor
+        the note that his "ano" was not taken, nor (F5g R2) the `block` template about the very session (`names`) whose
+        dialog the sentence is about. The app refuses the Ano of an older `jask` the same way."""
+        import jarvisalert as JA
+        last = None
+        for a in JA.read_alerts(self.env, since - 1):
+            if a["text"] not in JA.UNREAD_TEXT.values() and not (a["kind"] == "block" and a["name"] in names):
+                last = a
+        return last is not None and not (last["kind"] in ("jask", "jblockask") and (
+            last["text"] == JA._cap(sentence) or before_sentence(last["text"], sentence) is not None))
+
+    def _decide_approve(self, rec, prompt, now, waiting, lone, cur_id, transcript):
+        """F5g B1, under lock(): Lukáš's prompt and one standing `approve`. True = approved. It is never dropped by a
+        prompt about something else. Approved only when his whole prompt is a yes (or the order with the id, M.orders_id),
+        he got the sentence last (`heard`) at most YES_MAX_MS ago, nothing else waits for that yes and no newer alert
+        came; a yes that misses one of these waits for the sentence to be said again."""
+        named = self.M.orders_id(prompt, rec["id"])
+        said, said_at = heard(rec, rec.get("title"), transcript, prompt)
+        if not (self.M.is_yes(prompt) or named):
+            words = self.M.yes_fold(prompt)
+            no = words.replace(rec["id"].lower(), " ")
+            if NO_RE.fullmatch(no.strip(" ,:\t\n")) and (said or no != words):
+                self.transition(rec, "rejected", decidedBy="prompt")
+            elif is_hot(rec, now):
+                rec["hotUntil"] = now
+                self.transition(rec, "proposed", ev="parked")
+            return False
+        if now >= J._int(rec.get("expires")):
+            self.transition(rec, "expired")
+            return False
+        why = None
+        if not said:
+            if not named and not lone:
+                return False  # his yes belongs to something else, or to nothing we know
+            # R6: while the proposal only stands, or Jarvis asked something behind its sentence, the yes was for that
+            other = not is_hot(rec, now) or said_verbatim(rec.get("title"), transcript, prompt)
+            why = "unsaid" if named or not other else "other"
+        elif not named and waiting != 1:
+            why = "several"
+        elif not 0 <= now - said_at <= YES_MAX_MS:
+            why = "late"
+        elif self.newer_alert(said_at, rec["title"], rec.get("targets") or ()):
+            why = "newer-alert"
+        if said:
+            rec["saidAt"] = said_at
+        if why:
+            self._unread(rec, now, cur_id, why)
+            return False
+        self.transition(rec, "approved", decidedBy="prompt")
+        return True
+
+    def _unread(self, rec, now, cur_id, why):
+        """His "ano" is not taken; the proposal waits (re-keyed to this prompt) and the delta tells Jarvis to say the
+        sentence again. The first refusal is also told to Lukáš (jarvis-d, once per proposal); a yes that belonged to
+        another question ("other") is not."""
+        rec["prompt"] = cur_id
+        if why == "other":
+            self.transition(rec, "proposed", ev="unread-other", reason=why)
+            return
+        first = not rec.get("unreadAt")
+        rec["unreadAt"] = rec.get("unreadAt") or now
+        self.transition(rec, "proposed", ev="unread" if first else "unread-again", reason=why)
+
+    def decide_on_prompt(self, prompt, prev_id, now, waiting=0, cur_id=None, transcript=None):
         """Lukáš's next prompt decides every action proposal (the mail's MED4 rule): approved only when it was made
-        during the PREVIOUS prompt, within 10 minutes, and this prompt is a short yes or names its id; anything else
-        drops it. Approved ones run in a detached process, so the hook stays fast."""
+        during the PREVIOUS prompt, within 10 minutes, and this prompt is a short yes or the order with its id; anything
+        else drops it. Approved ones run in a detached process, so the hook stays fast. A standing `approve` has its own
+        rule (_decide_approve). `waiting`: how many proposals, mail and actions, the yes may mean (Mail._candidates)."""
         # M1: a bare yes (the whole prompt) approves only when exactly one proposal, mail or action, waits
-        short_yes = single and self.M.is_yes(prompt)
+        short_yes = waiting == 1 and self.M.is_yes(prompt)
         go = []
         if not os.path.exists(os.path.join(self.dir, "proposals.json")):
             return go  # nothing was ever proposed: every prompt of Lukáš's must not create files here
         with self.lock():
             props = [r for r in self.all() if r["state"] == "proposed"]
-            named = {r["id"] for r in props if isinstance(prompt, str) and r["id"] in prompt}
+            named = {r["id"] for r in props if self.M.orders_id(prompt, r["id"])}
+            lone = waiting == 0 and len(props) == 1
             for rec in props:
+                if standing_kind(rec) and isinstance(prompt, str):
+                    if self._decide_approve(rec, prompt, now, waiting, lone, cur_id, transcript):
+                        go.append(rec["id"])
+                    continue
                 ok = (isinstance(prompt, str) and prev_id is not None and rec.get("prompt") == prev_id
                       and 0 <= now - J._int(rec.get("created")) <= PROPOSAL_MS
                       and (rec["id"] in named if named else short_yes))
@@ -1139,11 +1315,7 @@ class Ops:
                     # F5e (lead): Lukáš answered what Jarvis SAID; an approval goes only when Jarvis's last answer
                     # held the code's sentence word for word. Otherwise it waits (re-keyed to this prompt) and the
                     # delta tells Jarvis to read it again
-                    rec["prompt"] = cur_id
-                    first = not rec.get("unreadAt")
-                    rec["unreadAt"] = rec.get("unreadAt") or now
-                    # the first refusal is also told to Lukáš (jarvis-d, once per proposal); later ones only to Jarvis
-                    self.transition(rec, "proposed", ev="unread" if first else "unread-again")
+                    self._unread(rec, now, cur_id, "unsaid")
                 elif ok:
                     self.transition(rec, "approved", decidedBy="prompt")
                     go.append(rec["id"])
@@ -1169,17 +1341,43 @@ class Ops:
     def _popen(*a, **kw):
         subprocess.Popen(*a, **kw)
 
-    def sweep(self, now):
-        """jarvis-d: proposals past their 10 minutes expire; an approved one nobody started for 30 s gets the detached
-        runner (rev-f4 M2: never run in the daemon's tick, an open waits seconds and the alerts and mail would wait
-        with it), at most once per 30 s."""
+    def _watch_dialogs(self, now, sessions, fold):
+        """F5g B1: {id: stands} of the standing proposals not looked at for STAND_CHECK_MS, the longest first. Reads
+        the screens, so never under lock() (the prompt hook waits for it)."""
+        import jarvisapprove as JAP
+        out, end = {}, time.monotonic() + STAND_SWEEP_S
+        due = [r for r in self.all() if r["state"] == "proposed" and standing_kind(r)
+               and now - (J._int(r.get("checkedAt")) or 0) >= STAND_CHECK_MS]
+        for r in sorted(due, key=lambda r: J._int(r.get("checkedAt")) or 0):
+            if time.monotonic() >= end:
+                break
+            out[r["id"]] = JAP.stands(self.mail, r.get("args") or {}, sessions, fold)
+        return out
+
+    def _dialog_seen(self, rec, seen, now):
+        """Under lock(), on a fresh record: two readings in a row without the dialog end the proposal, quietly."""
+        rec["checkedAt"] = now
+        if seen is not None:
+            rec["goneReads"] = 0 if seen else (J._int(rec.get("goneReads")) or 0) + 1
+        if (J._int(rec.get("goneReads")) or 0) >= GONE_READS:
+            self.transition(rec, "expired", reason="gone")
+        else:
+            self.put(rec)
+
+    def sweep(self, now, sessions=None, fold=None):
+        """jarvis-d: proposals past their time expire, an `approve` also when its dialog is gone; an approved one nobody
+        started for 30 s gets the detached runner (rev-f4 M2: never run in the daemon's tick, an open waits seconds and
+        the alerts and mail would wait with it), at most once per 30 s."""
         late = []
         if not os.path.exists(os.path.join(self.dir, "proposals.json")):
             return late  # nothing was ever proposed: no ops/ directory from the daemon's tick
+        seen = self._watch_dialogs(now, sessions, fold)
         with self.lock():
             for rec in self.all():
                 if rec["state"] == "proposed" and now >= J._int(rec.get("expires")):
                     self.transition(rec, "expired")
+                elif rec["state"] == "proposed" and rec["id"] in seen:
+                    self._dialog_seen(rec, seen[rec["id"]], now)
                 elif rec["state"] == "approved" and now - J._int(rec.get("updatedAt")) > RUN_STALE_MS \
                         and now - J._int(rec.get("spawnedAt") or 0) > RUN_STALE_MS:
                     rec["spawnedAt"] = now
@@ -1248,7 +1446,7 @@ class Ops:
         if rec["args"].get("trust"):
             ok, msg = JAP.execute_trust(self.mail, rec["args"].get("items") or [])
             return ok, msg, {"status": "answered" if ok else "not-answered"}
-        ok, msg = JAP.execute(self.mail, rec["args"]["name"], rec["args"])
+        ok, msg = JAP.execute(self.mail, rec["args"]["name"], rec["args"], fold=daemon_fold(self.env))
         return ok, msg, {"status": "answered" if ok else "not-answered"}
 
     # ---- open
@@ -1628,13 +1826,18 @@ OPS_LINE = {
     "done": "⚙ {message}",
     "failed": "⚠ {id} se nepovedlo: {message}",
     "dropped": "⚙ návrh {id} ({title}) bez Lukášova ano, zahozen",
-    "rejected": "⚙ návrh {id} ({title}) Lukáš v aplikaci zamítl",
+    "rejected": "⚙ návrh {id} ({title}) Lukáš zamítl",
     "expired": "⚙ návrh {id} ({title}) propadl",
+    # F5g B1: an `expired` whose dialog no longer stands
+    "gone": "⚙ návrh {id} ({title}) zanikl, session už na to nečeká",
     "approved": "⚙ návrh {id} ({title}): Lukáš řekl ano, provádím",
     # F5e: a bare "ano" to an approval whose sentence Jarvis did not say word for word
     "unread": "⚠ návrh {id}: Lukášovo ano jsem nepřijal. Přečti Lukášovi větu návrhu doslova a zeptej se znovu: "
               "«{title}»",
     "unread-again": "⚠ návrh {id}: Lukášovo ano jsem znovu nepřijal. Přečti Lukášovi větu návrhu doslova: «{title}»",
+    # F5g R6: the "ano" answered another question, so Lukáš hears nothing about it
+    "unread-other": "⚠ návrh {id} dál stojí: Lukášovo ano patřilo jiné otázce. Chceš-li se na něj zeptat, řekni jeho "
+                    "větu doslova a skonči jí: «{title}»",
     # F5f: what jarvis-d told Lukáš after a switch (the result itself came from the app)
     "switch-told": "⚙ přesun {id}: {message}",
 }
@@ -1660,9 +1863,27 @@ def digest_items(env, since_ms, now):
             continue  # an immediate action: Jarvis ran it himself and saw its result
         if ev in ("done", "failed") and r.get("decidedBy") not in ("prompt",) and not str(r.get("decidedBy") or "").startswith("app:"):
             continue
+        if ev == "expired" and e.get("reason") == "gone":
+            ev = "gone"
+        if ev == "dropped" and e.get("reason") == "superseded":
+            continue  # F5g L4: Jarvis has just made the one that replaced it
         items.append({"kind": "ops-" + ev, "id": e.get("id"), "title": J.safe_text(r.get("title"), 120) or r.get("kind") or "?",
                       "message": J.safe_text(e.get("message") or r.get("message"), 300) or "", "at": e["at"]})
     return items, max_at
+
+
+def standing_line(env, now):
+    """F5g B1: the standing approvals for the brief and the delta (after a compaction Jarvis knows of them from here
+    only), or None."""
+    try:
+        recs = Ops(env).standing(now)
+    except Exception:  # noqa: BLE001  the digest must never fail on this
+        return None
+    if not recs:
+        return None
+    return ("⏸ Stojí návrhy schválení, na které Lukáš neodpověděl: "
+            + ", ".join(f"{r['id']} ({', '.join(J.short_name(n) for n in r.get('targets') or [r['target']])})" for r in recs)
+            + ". Věty: cr-jarvis proposals. Jeho ano platí, až větu řekneš doslova a skončíš jí.")
 
 
 def ops_line(it):
@@ -1681,7 +1902,9 @@ def ops_say(it):
         return it["message"] or "Přesun je vyřízený."
     if k in ("unread", "unread-again"):
         return "Lukášovo ano jsem nepřijal: přečti mu větu návrhu doslova a zeptej se znovu."
-    return "Návrh jsem zahodil." if k in ("dropped", "expired") else "Návrh jste zamítl."
+    if k == "unread-other":
+        return "Návrh dál čeká na Lukášovo ano."
+    return "Návrh jsem zahodil." if k in ("dropped", "expired", "gone") else "Návrh jste zamítl."
 
 
 # ---------------------------------------------------------------------------------------------------------- stale

@@ -294,6 +294,7 @@ def cmd_delta(env, a, now):
         lines.append(SAVER_NOTE)
     if acct_note:
         lines.append(NO_ACCOUNT_NOTE)
+    lines += _standing(env, now)
     main = [i for i in items if i["kind"] != "busy"]
     busy = [i for i in items if i["kind"] == "busy"]
     body = [JW.notice_line(i) for i in done] + [_ops_line(i) for i in ops] + [_mail_line(i) for i in mail] \
@@ -318,6 +319,16 @@ def _ops_items(env, since, now):
         return JO.digest_items(env, since, now)
     except Exception:  # noqa: BLE001  a broken F4 module must not cost the delta
         return [], since
+
+
+def _standing(env, now):
+    """F5g B1: [the line of the approvals that stand with their dialogs], or []."""
+    try:
+        import jarvisops as JO
+        line = JO.standing_line(env, now)
+    except Exception:  # noqa: BLE001  a broken F4 module must not cost the digest
+        line = None
+    return [line] if line else []
 
 
 def _ops_line(i):
@@ -409,6 +420,7 @@ def cmd_brief(env, a, now):
     open_n = sum(1 for w in JW.Watches(env).all().values() if w["state"] == "open")
     if open_n:
         lines.append(f"Hlídky: {open_n} aktivní (cr-task watches)")
+    lines += _standing(env, now)
     if wait:
         lines.append("Čeká na Lukáše:")
         lines += ["  " + line_of(i) for i in wait]

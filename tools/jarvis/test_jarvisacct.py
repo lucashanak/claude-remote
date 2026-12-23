@@ -18,6 +18,7 @@ import cr_digest  # noqa: E402
 import jarvis_d  # noqa: E402
 import jarvisacct as JC  # noqa: E402
 import jarvisalert as JA  # noqa: E402
+import jarvisguard as JG  # noqa: E402
 import jarvislib as J  # noqa: E402
 import jarvismail as M  # noqa: E402
 import test_jarvismail as TM  # noqa: E402
@@ -237,6 +238,9 @@ class SwitchFlowTest(FlowBase):
         self.cur = B
         self.fx.clock.advance(20)
         self.tick()
+        self.assertIsNone(self.w.s["lastSwitch"])  # F5g: healthy only since now
+        self.fx.clock.advance(30)
+        self.tick()
         self.assertEqual(self.w.s["lastSwitch"]["to"], B)
         self.assertEqual([a["text"] for a in self.jsay()], [f"Přešel jsem na účet {B} (40 % týdne), {A} došel."])
         self.assertFalse(os.path.exists(self.env.path(JC.RESULT)))
@@ -351,8 +355,10 @@ class Review2Test(FlowBase):
         self.assertEqual(req["to"], "default")
         self.app_answers(req)
         self.tick()
-        self.w.tick({JARVIS: self.jarvis(account=A, cfgDir=os.path.join(self.fx.home, ".claude"))}, JARVIS,
-                    self.fx.clock.ms, self.fold(), None, False)
+        for _ in range(2):  # F5g: 30 s in a row
+            self.fx.clock.advance(30)
+            self.w.tick({JARVIS: self.jarvis(account=A, pid=12, cfgDir=os.path.join(self.fx.home, ".claude"))}, JARVIS,
+                        self.fx.clock.ms, self.fold(), None, False)
         self.assertEqual((self.w.s["lastSwitch"] or {}).get("to"), "default")
 
     def test_med1_an_unverified_ok_still_holds_2_h(self):
@@ -432,7 +438,7 @@ class DownTest(FlowBase):
         req = self.requested()
         self.answer(req, ok=False, error="typefail")
         self.tick(state="dead", pid=None)
-        self.assertEqual([(a["text"], a["name"]) for a in self.blocks()], [(JC.DOWN_TEXT, JARVIS)])
+        self.assertEqual([(a["text"], a["name"]) for a in self.blocks()], [("Jarvis po přepnutí účtu neběží. Spusťte ho v aplikaci, pane.", JARVIS)])
         self.fx.clock.advance(120)
         self.tick(state="dead", pid=None)
         self.assertEqual(len(self.blocks()), 1)  # once
@@ -464,6 +470,8 @@ class DownTest(FlowBase):
         self.answer(req, ok=None)
         self.cur = B
         self.tick()
+        self.fx.clock.advance(30)
+        self.tick()
         self.assertEqual((self.w.s["lastSwitch"] or {}).get("to"), B)
         self.setUp()
         req = self.requested()
@@ -473,6 +481,145 @@ class DownTest(FlowBase):
         self.tick()
         self.assertIsNone(self.w.s["lastSwitch"])
         self.assertEqual(self.blocks(), [])
+
+
+class ProofTest(DownTest):
+    """F5g A3: a switch is proven by 30 s of ONE healthy process on the target slot. 2026-12-09 "Přešel jsem na účet"
+    went out while the new instance stood on the account dialog, for 13 days."""
+
+    def setUp(self):
+        super().setUp()
+        self.guard = JG.Guard(self.env, mail=self.m)
+        self.w = JC.AccountWorker(self.env, mail=self.m, guard=self.guard)
+
+    def switched(self, **res):
+        self.answer(self.requested(), **(res or {"ok": True}))
+        self.cur = B
+
+    def step(self, seconds=5, **kw):
+        self.fx.clock.advance(seconds)
+        self.tick(**kw)
+
+    def evs(self):
+        return [e["ev"] for e in self.m.ledger() if e["ev"].startswith("acct-") and e["ev"] not in (
+            "acct-request", "acct-result")]
+
+    def test_a_dialog_is_never_a_switch_even_with_a_start_event(self):
+        self.switched()
+        for _ in range(60):
+            self.fx.append_events(TM.ev_line("start", JARVIS, self.fx.clock.ms, 11))
+            self.step(state="waiting", waitingFor="dialog open")
+        self.assertIsNone(self.w.s["lastSwitch"])
+        self.assertEqual((self.jsay(), self.evs()), ([], ["acct-unverified"]))  # said once, not in every tick
+
+    def test_idle_for_a_moment_and_then_the_dialog_is_no_switch(self):
+        self.switched()
+        self.step()
+        self.step(5)
+        for _ in range(12):
+            self.step(state="waiting", waitingFor="dialog open")
+        self.step()  # healthy again: the 30 s start from here
+        self.assertIsNone(self.w.s["lastSwitch"])
+
+    def test_two_processes_never_add_up_to_30_s(self):
+        self.switched()
+        self.step()
+        self.step(20)
+        self.step(15, pid=12)
+        self.assertIsNone(self.w.s["lastSwitch"])
+        self.step(30, pid=12)
+        self.assertEqual(self.w.s["lastSwitch"]["to"], B)
+
+    def test_a_picture_without_tmux_proves_nothing(self):
+        self.switched()
+        for _ in range(10):
+            self.fx.clock.advance(10)
+            self.w.tick({JARVIS: self.jarvis()}, JARVIS, self.fx.clock.ms, self.fold(), None, False, tmux_ok=False)
+        self.assertIsNone(self.w.s["lastSwitch"])
+
+    def test_the_late_proof_is_written_down_after_the_dialog(self):
+        self.switched()
+        self.step(state="waiting")
+        self.step(200, state="waiting")
+        self.w = JC.AccountWorker(self.env, json.loads(json.dumps(self.w.state)), mail=self.m, guard=self.guard)
+        self.step(3600, state="waiting")
+        self.assertEqual(self.w.hold(self.fx.clock.ms, {}, JARVIS, None, False), "probíhá")
+        self.step()
+        self.step(30)
+        self.assertEqual(self.w.s["lastSwitch"]["to"], B)
+        self.assertIsNone(self.w.s["verify"])
+        self.assertEqual(self.evs(), ["acct-unverified", "acct-switched"])
+        self.assertEqual(len(self.jsay()), 1)
+
+    def test_after_a_told_outage_the_switch_adds_no_second_line(self):
+        self.switched()
+        self.guard.s["toldAt"] = self.fx.clock.ms
+        self.step()
+        self.step(30)
+        self.assertEqual(self.w.s["lastSwitch"]["to"], B)
+        self.assertEqual(self.jsay(), [])
+
+    def test_late_on_another_slot_ends_the_check_without_a_switch(self):
+        self.switched()
+        self.step(state="waiting")
+        self.step(200, state="waiting")
+        self.cur = A
+        self.step()
+        self.assertIsNotNone(self.w.s["verify"])
+        self.step(30)
+        self.assertEqual((self.w.s["verify"], self.w.s["lastSwitch"]), (None, None))
+
+    def test_late_and_then_gone_is_the_guards_business(self):
+        self.switched()
+        self.step(state="waiting")
+        self.step(200, state="waiting")
+        self.step(3600, state="missing", pid=None)  # closed on purpose an hour later, say
+        self.assertEqual(self.blocks(), [])
+
+    def late(self):
+        self.setUp()
+        self.switched()
+        self.step(state="waiting")
+        self.step(200, state="waiting")
+        self.assertTrue(self.w.s["verify"]["late"])
+
+    def test_r9_a_late_check_ends_after_a_day_a_close_or_a_rename(self):
+        self.late()
+        self.step(23 * 3600, state="waiting")
+        self.assertIsNotNone(self.w.s["verify"])
+        self.step(3600, state="waiting")
+        self.assertIsNone(self.w.s["verify"])
+        self.step()
+        self.step(30)  # healthy on the target a day later: no news
+        self.assertEqual((self.w.s["lastSwitch"], self.jsay()), (None, []))
+        self.late()
+        self.guard.s["closed"] = True
+        self.step(state="missing", pid=None)
+        self.assertIsNone(self.w.s["verify"])
+        self.late()
+        self.guard.s["name"] = JARVIS
+        self.step(state="waiting")
+        self.assertIsNotNone(self.w.s["verify"])
+        self.guard.s["name"] = JARVIS + "-2"
+        self.step(state="missing", pid=None)
+        self.assertIsNone(self.w.s["verify"])
+
+    def test_a_false_answer_over_a_done_switch_still_counts(self):
+        self.switched(ok=False, error="busy")
+        self.tick()
+        self.step(30)
+        self.assertEqual((self.w.s["lastSwitch"] or {}).get("to"), B)
+
+    def test_one_outage_one_line_whoever_sees_it_first(self):
+        self.switched()
+        self.step(state="dead", pid=None)
+        self.step(61, state="dead", pid=None)
+        self.assertEqual([a["text"] for a in self.blocks()], [JC.DOWN_TEXT])
+        self.assertEqual(self.guard.state["toldAt"], self.fx.clock.ms)
+        self.w.s["verify"] = {"id": "s-20261111T000000-abcd", "from": A, "to": B, "since": 0, "ok": True}
+        self.tick(state="dead", pid=None)  # the guard was first this time
+        self.assertEqual(len(self.blocks()), 1)
+        self.assertEqual(self.evs(), ["acct-down", "acct-down"])
 
 
 class MutationTest(unittest.TestCase):
@@ -487,8 +634,29 @@ class MutationTest(unittest.TestCase):
         "gap-30min": (lambda: mock.patch.object(JC, "REQUEST_GAP_MS", 0), HoldTest),
         "conversation": (lambda: mock.patch.object(JC, "CONVERSATION_MS", 0), HoldTest),
         "holds": (lambda: mock.patch.object(JC.AccountWorker, "hold", lambda self, *a: None), HoldTest),
-        "verify": (lambda: _mut(JC, "AccountWorker", 'if slot_of(me, self.env) == ver["to"] and',
-                                'if True or slot_of(me, self.env) == ver["to"] and'), SwitchFlowTest),
+        "verify": (lambda: _mut(JC, "AccountWorker", 'on_target = slot_of(me, self.env) == ver["to"] and',
+                                'on_target = True or'), SwitchFlowTest),
+        # F5g A3
+        "F5g-waiting": (lambda: mock.patch.object(J, "alive", lambda s: bool(s.get("pid") and s.get("verified"))),
+                        ProofTest),
+        "F5g-settle": (lambda: mock.patch.object(JC, "VERIFY_STABLE_MS", 0), ProofTest),
+        "F5g-same-pid": (lambda: _mut(JC, "AccountWorker", 'elif ver.get("okPid") != me["pid"]:',
+                                      'elif not ver.get("okPid"):'), ProofTest),
+        "F5g-tmux": (lambda: _mut(JC, "AccountWorker", "if not (tmux_ok and J.alive(me)):", "if not J.alive(me):"),
+                     ProofTest),
+        "F5g-late-dropped": (lambda: _mut(JC, "AccountWorker", "                if settled:\n",
+                                          "                if True:\n"), ProofTest),
+        "F5g-late-kept": (lambda: _mut(JC, "AccountWorker", "                if settled:\n",
+                                       "                if False:\n"), ProofTest),
+        "F5g-unverified-once": (lambda: _mut(JC, "AccountWorker", 'if not ver.get("late"):', "if True:"), ProofTest),
+        "F5g-late-down": (lambda: _mut(JC, "AccountWorker", 'elif not running and not ver.get("late") and',
+                                       "elif not running and"), ProofTest),
+        "F5g-false-on-target": (lambda: _mut(JC, "AccountWorker", 'is False and running and not on_target:',
+                                             "is False and running:"), ProofTest),
+        "F5g-claim": (lambda: _mut(JC, "AccountWorker", "if self.guard is None or self.guard.claim(now):", "if True:"),
+                      ProofTest),
+        "F5g-told-switch": (lambda: _mut(JC, "AccountWorker", 'if not (self.guard and self.guard.state["toldAt"]):',
+                                         "if True:"), ProofTest),
         # rev-f5d-srv round 2
         "MED1-cfgdir": (lambda: mock.patch.object(JC, "slot_of", lambda s, env=None: (s or {}).get("account") or
                                                   "default"), Review2Test),
@@ -504,8 +672,8 @@ class MutationTest(unittest.TestCase):
         "down-alert": (lambda: mock.patch.object(JC.AccountWorker, "_down", lambda self, *a: None), DownTest),
         "down-typefail": (lambda: _mut(JC, "AccountWorker", 'if ok is False and res.get("error") == "typefail":',
                                        "if False:"), DownTest),
-        "down-after-any": (lambda: _mut(JC, "AccountWorker", "elif not running and now - _i(ver.get(\"since\")) >= "
-                                        "DOWN_GRACE_MS:", "elif False:"), DownTest),
+        "down-after-any": (lambda: _mut(JC, "AccountWorker", "elif not running and not ver.get(\"late\") and "
+                                        "now - _i(ver.get(\"since\")) >= DOWN_GRACE_MS:", "elif False:"), DownTest),
         "down-no-result": (lambda: _mut(JC, "AccountWorker", "if req.get(\"taken\"):\n", "if False:\n"), DownTest),
         "LOW-hysteresis": (lambda: _mut(J, "screen_state", "    reported = res\n    if hit and hit[1] != res:",
                                         "    reported = res\n    if False:"), Review2Test),

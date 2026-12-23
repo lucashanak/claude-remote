@@ -106,6 +106,9 @@ MIN_TIME_LEFT_S = 25
 # paste; otherwise the batch goes out as today's template lines (the fallback)
 PASTE_WAIT_MS = 3 * 60 * 1000
 REPLY_WAIT_MS = 3 * 60 * 1000
+# F5g R4: a batch that blocks nobody waits for the question Lukáš is about to answer at most this long past its deadline,
+# also when nobody can tell whether one is open (Mail._pending counts an error as a question)
+QUESTION_WAIT_MS = 10 * 60 * 1000
 # "never during Lukáš's conversation": his prompt to Jarvis, or input of a client attached to Jarvis, this fresh
 CONVERSATION_MS = 2 * 60 * 1000
 ROUND_MS = 30 * 60 * 1000
@@ -519,11 +522,24 @@ def clean(s, n):
 
 BLOCK_CZ = {"perm": "chce povolení", "ask": "se ptá", "waiting": "čeká na tebe", "question": "se v odpovědi ptá",
             "limit": "narazila na limit účtu a stojí", "mail": "zatím nedostala zprávu od Jarvise"}
-UNREAD_TEXT = "Jarvis neřekl větu návrhu doslova, nic jsem neschválil. Zeptej se ho znovu."
+# F5g R6: why Lukáš's "ano" was not taken (the `reason` of an `unread`). "přečtu" is said only where the delta of that very
+# prompt tells Jarvis to read the sentence again (jarvisops OPS_LINE, jarvismail MAIL_LINE)
+UNREAD_TEXT = {
+    "unsaid": "Jarvis návrh neřekl doslova, nic jsem neprovedl. Zeptejte se ho znovu.",
+    "not-last": "Jarvis po návrhu zprávy řekl ještě něco dalšího, proto jsem ji neposlal. Zeptejte se ho znovu.",
+    "late": "Od návrhu uplynulo víc než půl hodiny, pro jistotu ho přečtu znovu.",
+    "newer-alert": "Mezitím přišlo jiné hlášení, pro jistotu návrh přečtu znovu.",
+    "several": "Čeká víc návrhů, řekněte prosím, který.",
+    "long": "Dlouhou zprávu po samotném ano neposílám. Schvalte ji v aplikaci, pane.",
+}
 TEMPLATE_KIND = {"task": "done", "watch": "done", "reminder": "done", "incident": "incident", "closed": "done",
                  "stuck": "info", "crashed": "info", "usage": "info", "round": "info", "auto": "done", "approve": "jsay"}
 # A message approved but stuck in the queue this long is told (2026-11-09: one waited 16 h, nobody knew).
 MAIL_STUCK_MS = 10 * 60 * 1000
+
+
+def unread_text(e):
+    return UNREAD_TEXT.get(e.get("reason")) or UNREAD_TEXT["unsaid"]
 
 
 def block_sentence(name, kind):
@@ -847,6 +863,8 @@ class AlertWorker:
         for e in self.mail.ledger(_i(cur.get("mail"))):
             mx = max(mx, e["at"])
             ev = e.get("ev")
+            if ev == "unread":  # F5g R5: his "ano" to a message was not taken; once per message, as an approval's
+                self._add(now, src="approve", sub="unread", name=e.get("to"), at=e["at"], text=unread_text(e))
             if ev not in ("reply", "give-up", "expired"):
                 continue
             rec = by_id.get(e.get("id") or "") or {}
@@ -906,9 +924,9 @@ class AlertWorker:
                 self._add(now, src="closed", sub="closed", name=e["name"], at=e["at"],
                           text=f"Zavřel jsem {J.short_name(e['name'])}.")
             elif e.get("ev") == "unread" and e.get("kind") == "approve":
-                # kolo 5: Lukáš's "ano" (the jask Ano too) was not taken, Jarvis did not say the sentence word for
-                # word: never silently; once per proposal (the ops ledger writes `unread` only the first time)
-                self._add(now, src="approve", sub="unread", name=e.get("target"), at=e["at"], text=UNREAD_TEXT)
+                # kolo 5: Lukáš's "ano" (the jask Ano too) was not taken: never silently; once per proposal (the ops
+                # ledger writes `unread` only the first time)
+                self._add(now, src="approve", sub="unread", name=e.get("target"), at=e["at"], text=unread_text(e))
             elif e.get("ev") in ("done", "failed") and e.get("kind") == "approve" and isinstance(e.get("target"), str):
                 # F5e: the outcome of an approval Lukáš gave through Jarvis, in the code's words ("Schváleno: …" or
                 # "Dialog se mezitím změnil, nic jsem neschválil.")
@@ -982,7 +1000,8 @@ class AlertWorker:
         fresh = {a: u for a, u in (self.usage or {}).items()
                  if isinstance(u, dict) and (u.get("ageS") or 0) <= USAGE_FRESH_S}
         me = next((s for s in sessions.values() if isinstance(s, dict) and s.get("self")), None) or {}
-        own = me.get("account") or "default"  # as the saver reads it
+        import jarvisacct as JC
+        own = JC.slot_of(me, self.env)  # as the saver reads it
         day = time.strftime("%Y-%m-%d", time.localtime(now / 1000))
         self.s["usageDay"] = {k: v for k, v in self.s["usageDay"].items() if v == day}
         for acct, u in sorted(fresh.items()):
@@ -1015,9 +1034,12 @@ class AlertWorker:
         return False
 
     def _saver(self, now, sessions, self_name):
-        """Jarvis's own account at ≥ 95 % a week or ≥ 85 % in 5 h: no wakes (templates only) until it drops."""
+        """Jarvis's own account at ≥ 95 % a week or ≥ 85 % in 5 h: no wakes (templates only) until it drops. The
+        slot his PROCESS runs on (F5g): `account` falls back to the manifest, which on the default login named another
+        account."""
+        import jarvisacct as JC
         s = (sessions.get(self_name) if self_name else None) or {}
-        u = (self.usage or {}).get(s.get("account") or "default") or {}
+        u = (self.usage or {}).get(JC.slot_of(s, self.env)) or {}
         on = bool(u) and (u.get("ageS") or 0) <= 3 * 3600 and (
             (u.get("sevenDay") or 0) >= SAVER_7D or (u.get("fiveHour") or 0) >= SAVER_5H)
         if on and not self.s["saver"]:
@@ -1089,12 +1111,22 @@ class AlertWorker:
             for it in closed:
                 self._write(now, "jsay" if it["src"] == "approve" else "done", it["text"], it["name"])
         # an incident never waits for the 5-minute batch (F3); the rest only when the batch is due
-        gap_ok = now - self.s["lastEmit"] >= BATCH_GAP_MS
-        due = []
+        wb = self.s["wb"]
+        busy = wb is not None  # one wake at a time: what may wake waits for the next one
+        # F5g R3: a batch put off by the question Lukáš is about to answer must not hold back what blocks him, neither
+        # by being there nor by the gap it started without a line
+        put_off = busy and wb["phase"] == "pending" and not (wb.get("urgent") or wb.get("blocking")) \
+            and self._question_open()
+        last = _i(wb.get("lastEmit")) if put_off and self.s["lastEmit"] == wb["at"] else self.s["lastEmit"]
+        gap_ok = now - last >= BATCH_GAP_MS
+        due, hot = [], None
         if gap_ok:
             for name, b in sorted(self.s["blocks"].items(), key=lambda kv: kv[1]["since"]):
                 if b.get("told") or now - b["since"] < self.grace(b, now):
                     continue
+                hot = self._hot_approvals(now) if hot is None else hot
+                if self._asked_now(hot, name):
+                    continue  # F5g R2: Lukáš is just being asked about this very dialog
                 it = {"src": "block", "sub": b["kind"], "name": name, "kind": "block",
                       "text": block_sentence(name, b["kind"]), "since": b["since"],
                       "data": self.block_data(name, b["kind"], sessions)}
@@ -1115,7 +1147,6 @@ class AlertWorker:
             if it.get("task"):
                 e["task"] = it["task"]
             due.append((e, ("item", id(it))))
-        busy = self.s["wb"] is not None  # one wake at a time: what may wake waits for the next one
         to_wake, to_tpl, quiet = [], [], []
         for e, ref in due:
             if wake_on and wake_allowed(e, mode) and self._answered(e, ref, now):
@@ -1123,7 +1154,7 @@ class AlertWorker:
             elif wake_on and wake_allowed(e, mode):
                 if not busy:
                     to_wake.append((e, ref))
-                elif e["src"] == "incident":
+                elif e["src"] == "incident" or (put_off and blocking_item(e)):
                     to_tpl.append((e, ref))  # an incident never waits behind a wake
             elif allowed_by_mode(e, mode):
                 to_tpl.append((e, ref))
@@ -1140,11 +1171,37 @@ class AlertWorker:
                                             "kind": b.get("kind"), "since": b.get("since")}
         done_ids = {ref[1] for e, ref in chosen if ref[0] == "item"}
         self.s["items"] = [i for i in self.s["items"] if id(i) not in done_ids]
+        before = self.s["lastEmit"]
         if any(e["src"] != "incident" for e, _ in chosen):
             self.s["lastEmit"] = now
         if to_wake:
-            self._new_batch(now, [e for e, _ in to_wake], urgent=any(e["src"] == "incident" for e, _ in to_wake))
+            self._new_batch(now, [e for e, _ in to_wake], urgent=any(e["src"] == "incident" for e, _ in to_wake),
+                            last_emit=before)
         self._template(now, [e for e, _ in to_tpl])
+
+    # ------------------------------------------------------------------ F5g R2: the dialog Lukáš is being asked about
+
+    def _hot_approvals(self, now):
+        """{session: its approval Lukáš is about to answer}. Unknown = none: the line goes out."""
+        try:
+            import jarvisops as JO
+            return {n: r for r in JO.Ops(self.env, mail=self.mail).all() if r["state"] == "proposed"
+                    and JO.standing_kind(r) and JO.is_hot(r, now) for n in r.get("targets") or ()}
+        except Exception:  # noqa: BLE001
+            return {}
+
+    def _asked_now(self, hot, name):
+        """Is the block `name` stands on the very dialog of its hot approval (the hook's event, the registry's `waiting`
+        for it, or the folder trust)?"""
+        r, b = hot.get(name), self.s["blocks"].get(name)
+        if not r or not b:
+            return False
+        a = r.get("args") or {}
+        if a.get("trust"):
+            return b.get("sig") == "waiting|" + J.TRUST_CZ
+        ev, ms = a.get("ev"), _i(a.get("ms"))
+        return (b.get("kind"), _i(b.get("since"))) == (ev, ms) or self.same_dialog(
+            name, b.get("kind"), _i(b.get("since")), ev, ms)
 
     # ------------------------------------------------------------------ r1125 P2: what Jarvis already answered
 
@@ -1224,8 +1281,19 @@ class AlertWorker:
         self.s["answered"] = keep
 
     def _template(self, now, entries):
-        """Today's (F3) lines: every incident on its own, the rest in one batch line. Persisted before the write."""
+        """Today's (F3) lines: every incident on its own, the rest in one batch line. Persisted before the write. F5g R2: a
+        block Lukáš is just being asked about goes back to wait, and is told when it still stands after that question."""
+        hot = self._hot_approvals(now) if any(e["src"] == "block" for e in entries) else {}
+        back = [e for e in entries if e["src"] == "block" and self._asked_now(hot, e["name"])]
+        for e in back:
+            b = self.s["blocks"][e["name"]]
+            b["told"] = False
+            self.s["recent"].pop(e["name"], None)
+            self.s["answered"].pop(f"{b['kind']}|{e['name']}", None)
+        entries = [e for e in entries if e not in back]
         if not entries:
+            if back:
+                self._persist()
             return
         incidents = [e for e in entries if e["src"] == "incident"]
         rest = [e for e in entries if e["src"] != "incident"]
@@ -1266,13 +1334,14 @@ class AlertWorker:
             return "day-cap"
         return None
 
-    def _new_batch(self, now, entries, urgent=False):
+    def _new_batch(self, now, entries, urgent=False, last_emit=0):
         wid = new_id("w", now)
         for e in entries:
             if e.get("name"):
                 e["short"] = J.short_name(e["name"])
         self.s["wb"] = {"id": wid, "at": now, "phase": "pending", "urgent": bool(urgent),
-                        "blocking": any(blocking_item(e) for e in entries), "entries": entries}
+                        "blocking": any(blocking_item(e) for e in entries), "entries": entries,
+                        "lastEmit": last_emit}  # the last line before it
         self._write_batch(self.s["wb"])
 
     def _write_batch(self, wb):
@@ -1366,6 +1435,15 @@ class AlertWorker:
                 t = self.mail.probe(self_name, fold, self.mail.env.now_ms())
                 why = t if isinstance(t, str) else None
             if why:
+                if why != "time":
+                    wb["why"] = why
+                elif wb.get("why"):
+                    why = "time/" + wb["why"]  # F5g: "time" alone hid what really held it (140 of 340 in the outage)
+                # F5g B1: Lukáš is about to answer a proposal; a template now would make its Ano stale in the app, and
+                # nothing in this batch blocks him. It waits until the question cools
+                if not (wb.get("urgent") or wb.get("blocking")) and now < deadline + QUESTION_WAIT_MS \
+                        and self._question_open():
+                    return
                 if now >= deadline:
                     self._fallback(now, mode, wb, "hold:" + why)
                 return
@@ -1453,12 +1531,14 @@ class AlertWorker:
             self.s["wb"] = wb
             self._fallback(now, mode, wb, "unreadable")
             return
-        ask, block = self._pending_one(), bool(wb.get("blocking"))
+        prop, block = self._pending_one(wb), bool(wb.get("blocking"))
+        # F5g B3: a message too long to be heard is approved in the app only, so its line has no Ano
+        ask = prop is not None and not prop.get("askLong")
         kind = "jblockask" if ask and block else "jask" if ask else "jblock" if block else "jsay"
-        if ask:
+        if prop:
             # rev-f5e MED: an approval's Ano shows the CODE's sentence, never Jarvis's words about it (a dialog's text
             # could make him describe another command, and Lukáš taps Ano on what he reads)
-            text = self._approve_sentence() or text
+            text = self._approve_sentence(prop, reply) or text
         self.s["autoAt"] = now  # his own words cover the steps of his turn
         self._note_answered(now, wb)
         names = {e.get("name") for e in wb["entries"]}
@@ -1469,27 +1549,58 @@ class AlertWorker:
         self._write(now, kind, text, one)
         with self.mail.lock():
             self.mail.log("wake-said", wake=wb["id"], kind=kind)
+        if ask:
+            self._note_asked(prop, text, now)
 
-    def _approve_sentence(self):
-        """The code's sentence of the one waiting `approve` proposal, or its question for a `switch` (F5f G2: the
-        whole "Přesunu … Pozor, … Ano?", never Jarvis's retelling cut at 400), or None."""
-        try:
+    def _note_asked(self, prop, text, now):
+        """F5g R5: the `jask` carried the code's sentence whole, so an "ano" to it counts (jarvisops.heard) even when
+        Jarvis said it in other words. After the line went out: a crash in between only asks once more."""
+        import jarvisops as JO
+        is_mail = isinstance(prop.get("ask"), str)
+        if JO.before_sentence(text, prop["ask"] if is_mail else prop.get("title")) is None:
+            return
+        store = self.mail if is_mail else JO.Ops(self.env, mail=self.mail)
+        with store.lock():
+            rec = store.get(prop["id"])
+            if rec and rec["state"] == "proposed":
+                rec["askedAt"] = now
+                store.put(rec)
+
+    def _approve_sentence(self, prop, reply=""):
+        """The code's sentence of an `approve` proposal, its question for a `switch` (F5f G2: the whole "Přesunu …
+        Pozor, … Ano?", never Jarvis's retelling cut at 400) or for a message (F5g B3: its exact text; what Jarvis said
+        before it stays in front, as far as it fits), or None."""
+        ask = prop.get("ask")
+        if isinstance(ask, str):
             import jarvisops as JO
-            props = [r for r in JO.Ops(self.env, mail=self.mail).all() if r["state"] == "proposed"]
-        except Exception:  # noqa: BLE001
+            lead = jarvis_text(JO.before_sentence(reply, ask) or "")
+            room = TEXT_MAX - len(ask) - 1
+            if len(lead) > room:
+                lead = lead[:room - 1].rstrip() + "…" if room > 40 else ""
+            return _cap(f"{lead} {ask}".strip())
+        if not isinstance(prop.get("title"), str):
             return None
-        if len(props) != 1 or not isinstance(props[0].get("title"), str):
-            return None
-        if props[0].get("kind") == "approve":
-            return _cap(props[0]["title"])
-        if props[0].get("kind") == "switch":
-            ask = (props[0].get("args") or {}).get("ask")
-            return _cap(ask if isinstance(ask, str) else props[0]["title"] + " Ano?")
+        if prop.get("kind") == "approve":
+            return _cap(prop["title"])
+        if prop.get("kind") == "switch":
+            ask = (prop.get("args") or {}).get("ask")
+            return _cap(ask if isinstance(ask, str) else prop["title"] + " Ano?")
         return None
 
-    def _pending_one(self):
+    def _pending_one(self, wb):
+        """The one proposal Jarvis made on THIS wake, or None (F5g K2: an older one that still stands is not what he
+        talks about, and its question must never go out under his words)."""
         try:
-            return self.mail._pending() == 1
+            import jarvisops as JO
+            props = [r for r in self.mail.all() + JO.Ops(self.env, mail=self.mail).all()
+                     if r["state"] == "proposed" and r.get("prompt") == wb["id"]]
+        except Exception:  # noqa: BLE001
+            return None
+        return props[0] if len(props) == 1 else None
+
+    def _question_open(self):
+        try:
+            return self.mail._pending() > 0
         except Exception:  # noqa: BLE001
             return False
 

@@ -29,9 +29,10 @@ Files (all under `<state>` = ~/.claude-remote/jarvis, mode 600 / dirs 700):
   hold/<name>            no paste into <name> while it exists (for the app: respawn, account switch)
 
 States: proposed -> queued -> delivering -> delivered -> replied; proposed -> dropped (Lukáš's next prompt is not
-"ano", or 10 min pass); delivering -> uncertain; proposed|queued|uncertain -> cancelled; queued|delivered|uncertain ->
-expired (24 h). A message whose paste was STARTED (`pasteAt`) is never pasted again: recovery may only send Enter while
-the box holds exactly our line and every Enter condition holds, at most MAX_ENTERS per message (rev-f2a HIGH1).
+"ano", or 10 min pass; F5g B3: an "ano" to a sentence Jarvis did not say leaves it waiting); delivering ->
+uncertain; proposed|queued|uncertain -> cancelled; queued|delivered|uncertain -> expired (24 h). A message whose paste
+was STARTED (`pasteAt`) is never pasted again: recovery may only send Enter while the box holds exactly our line and
+every Enter condition holds, at most MAX_ENTERS per message (rev-f2a HIGH1).
 """
 import contextlib
 import datetime
@@ -100,10 +101,20 @@ MAX_ENTERS = 2
 # "potvrd to", "jasně" and "jasne" are one word. Still the whole prompt, at most a final "." or "!".
 APPROVE = re.compile(r"^\s*(ano|jo|ok|jasne|potvrd(?:\s+to)?|schval(?:\s+to)?|proved(?:\s+to)?|posli(?:\s+to)?"
                      r"|udelej\s+to)\s*[.!]*\s*$", re.IGNORECASE)
-# rev-f4 H1 (lead): naming a session is not asking to send it anything ("kolik žere rag?"). Mail to a named target
-# goes out at once only when the prompt also asks for a message (an imperative); only the flag is kept, never the text.
-SEND_INTENT = re.compile(r"(?<!\w)(?:pošli|napiš|řekni|zadej|předej|vzkaž|pushni|commitni|oprav|udělej|dokonči|"
-                         r"odpověz)(?:te)?(?!\w)|(?<!\w)ať(?!\w)", re.IGNORECASE)
+# F5g R1: an id approves only as the whole order: alone, or with one of these words before or behind it (on `yes_fold`).
+# "zamítni x-…", "x-… nedělej" and "co je x-…?" approved it while any mention did, and a list of the words that say no
+# never ends.
+ID_YES = r"(?:ano|schval|potvrd|posli|proved)"
+# F5g B2 (H1; before it any imperative anywhere was enough, so "řekni mi, na co se ptá soniox" sent soniox a message):
+# mail goes out at once only on a prompt that is, as a whole and on one line, the order "[Jarvisi,] řekni|napiš|pošli|
+# vzkaž [do] <session>, ať …" or "… <session>: …". On `yes_fold`, so the verbs are without diacritics.
+SEND_ORDER = r"(?:jarvisi\s*,?\s+)?(?:rekni|napis|posli|vzkaz)(?:te)?\s+(?:do\s+)?%s(?:\s*,?\s+at\s+|\s*:\s*)\S.*"
+# … and never when he asks for something to be told to HIM, or asks at all
+SEND_ASKS = re.compile(r"\?|(?<!\w)(?:rekni|napis|posli|vzkaz|odpovez|dej)(?:te)?\s+(?:mi|nam)(?!\w)|(?<!\w)at\s+vim(?!\w)")
+# F5g B2: a target that asks Lukáš something would take the line for the answer
+ASKING = ("question", "ask", "perm", "waiting")
+# F5g B3: a longer message cannot be approved by ear
+SAY_MAX = 300
 
 # F5a: the app's conversation mode sends what Lukáš SAID as `[hlas] <transcript>` (so Jarvis answers in one or two
 # spoken sentences). The prefix is the app's, not his: it is cut off before anything is decided, so a spoken "ano"
@@ -122,6 +133,13 @@ def is_yes(prompt):
     """r1125 P5: the ONE place that decides whether a prompt is a bare yes (mail proposals and action proposals
     alike). Only a str, and only when the whole prompt is one of APPROVE's words."""
     return isinstance(prompt, str) and bool(APPROVE.match(yes_fold(prompt)))
+
+
+def orders_id(prompt, rid):
+    """F5g R1: is the whole prompt a yes to exactly this proposal (mail or action)? See ID_YES."""
+    i = re.escape(rid.lower())
+    return isinstance(prompt, str) and bool(re.fullmatch(
+        rf"\s*(?:{ID_YES}\s*,?\s+{i}|{i}\s*[,:]?\s+{ID_YES}|{i})\s*[.!]*\s*", yes_fold(prompt)))
 
 
 def strip_voice(prompt):
@@ -188,6 +206,29 @@ def validate_text(text, max_len=TEXT_MAX, what="text"):
     if len(t) > max_len:
         return None, f"{what} je delší než {max_len} znaků ({len(t)})"
     return t, None
+
+
+def send_order(prompt, sessions):
+    """F5g B2: the one session (tmux name) a whole-prompt order SEND_ORDER sends something to, or None."""
+    if not isinstance(prompt, str) or len(prompt.strip().splitlines()) != 1:
+        return None
+    p = yes_fold(prompt.strip())
+    if SEND_ASKS.search(p):
+        return None
+    hits = {name for name, s in (sessions or {}).items() if isinstance(s, dict)
+            for key in (name, s.get("alias"), s.get("short"))
+            if isinstance(key, str) and key and re.fullmatch(SEND_ORDER % re.escape(yes_fold(key)), p)}
+    return hits.pop() if len(hits) == 1 else None
+
+
+def ask_sentence(name, text, after_cz=None):
+    """(sentence, long): F5g B3, the CODE's question for a proposed message, with its exact text; a message too long to
+    be heard gets a sentence that sends Lukáš to the app."""
+    short = J.short_name(name)
+    if len(text) > SAY_MAX:
+        return (f"Zpráva pro {short} má {len(text)} znaků, to je na čtení nahlas moc. Schvalte ji v aplikaci, pane.",
+                True)
+    return f"Do {short} pošlu{f', odloženo {after_cz}' if after_cz else ''}: „{text}“. Ano?", False
 
 
 def subject_of(text):
@@ -465,7 +506,7 @@ class Mail:
 
     def wake_prompt(self, now):
         """F5c: the wake Jarvis is answering, as a stand-in prompt for PROPOSALS only: {"id": "w-…", "at", "wake":
-        True}, or None. It has no `named`, `sendIntent` or intents, so nothing it carries can make a send or an
+        True}, or None. It has no `named`, `orderNamed` or intents, so nothing it carries can make a send or an
         action go at once: whatever Jarvis wants after a wake waits for Lukáš's "ano" (decide_proposals matches its id
         on his next prompt). `<state>/last-prompt.wake` is written by prompt_seen only for a `[jarvis wake w-…]` line
         whose batch jarvis-d wrote, and removed by every other prompt, so it never outlives the wake turn."""
@@ -564,7 +605,8 @@ class Mail:
            machine: it is not his and is not recorded (I8).
         3. Every `proposed` message is decided (MED4): it becomes `queued` only when it was proposed during the
            PREVIOUS prompt (its `prompt` id equals `last-prompt.prev`), within 10 minutes, and this prompt is Lukáš's
-           and a short yes or names the message id. Anything else drops it.
+           and a short yes or the order with the message id (orders_id). Anything else drops it. F5g: a bare yes also needs Jarvis's
+           last turn to end with the sentence (B3), and a standing `approve` has its own rule (B1, jarvisops).
         """
         prev = J.read_json(self.env.path("last-prompt.prev"))
         wake = J.read_json(self.env.path("last-prompt.wake"))
@@ -627,7 +669,7 @@ class Mail:
             pass
         J.atomic_write(self.env.path("last-prompt"), json.dumps(
             dict({"id": "p-" + h, "at": now, "by": "lukas", "silence": silence, "quiet": quiet,
-                  "named": self._named_sessions(prompt), "sendIntent": bool(SEND_INTENT.search(prompt)),
+                  "named": self._named_sessions(prompt), "orderNamed": self._ordered_session(prompt),
                   # F5f K1: a switch goes at once only for the sessions of an order "Přesuň X na Y" (`intents`)
                   "switchNamed": [], "switchTo": None,
                   "namedProjects": named_projects, "namedClosed": named_closed,
@@ -644,39 +686,48 @@ class Mail:
                 # pasted while an older proposal waits, so nothing of the held prompt is lost)
                 prev = wake
         prev_id = prev.get("id") if isinstance(prev, dict) else None
-        single = self._pending() == 1
-        self.decide_proposals(prompt, prev_id, now, single=single)
         tp = payload.get("transcript_path")
-        self._decide_ops(prompt, prev_id, now, single=single, cur_id="p-" + h,
-                         transcript=tp if isinstance(tp, str) else None)
+        tp = tp if isinstance(tp, str) else None
+        waiting = self._candidates(prompt, tp)
+        self.decide_proposals(prompt, prev_id, now, single=waiting == 1, cur_id="p-" + h, transcript=tp)
+        self._decide_ops(prompt, prev_id, now, waiting=waiting, cur_id="p-" + h, transcript=tp)
         return None
 
     def _pending(self):
-        """How many proposals (mail and actions) wait for Lukáš: a bare yes may approve only a lone one (M1)."""
+        """How many proposals (mail and actions) Lukáš is about to answer: they hold the wakes, the account switch and
+        another cr-approve. A standing `approve` (F5g B1) holds nothing."""
         n = sum(1 for r in self.all() if r["state"] == "proposed")
         try:
             import jarvisops as JO
-            n += sum(1 for r in JO.Ops(self.env, mail=self).all() if r["state"] == "proposed")
+            n += JO.Ops(self.env, mail=self).hot(self.env.now_ms())
+        except Exception:  # noqa: BLE001  unknown = something waits
+            n += 1
+        return n
+
+    def _candidates(self, prompt, transcript):
+        """How many proposals (mail and actions) a bare yes may mean: it approves only a lone one (M1)."""
+        n = sum(1 for r in self.all() if r["state"] == "proposed")
+        try:
+            import jarvisops as JO
+            n += JO.Ops(self.env, mail=self).candidates(prompt, transcript)
         except Exception:  # noqa: BLE001  unknown = assume several: then only an id approves
             n += 2
         return n
 
-    def _decide_ops(self, prompt, prev_id, now, single=False, cur_id=None, transcript=None):
+    def _decide_ops(self, prompt, prev_id, now, waiting=0, cur_id=None, transcript=None):
         """F4: the same "ano" decides the action proposals (open / close / restore). A broken jarvisops never costs
         the prompt record or the mail: then its proposals simply expire (fail closed). F5e: `cur_id` and Jarvis's
         `transcript` (the hook payload's) for the approvals' verbatim check."""
         try:
             import jarvisops as JO
             JO.Ops(self.env, mail=self, spawn=getattr(self, "ops_spawn", None)).decide_on_prompt(
-                prompt, prev_id, now, single=single, cur_id=cur_id, transcript=transcript)
+                prompt, prev_id, now, waiting=waiting, cur_id=cur_id, transcript=transcript)
         except Exception:  # noqa: BLE001
             pass
 
     def _named_sessions(self, prompt):
         """Sessions Lukáš named in this prompt by their exact name, alias or short name (whole word, any case).
-        Only the names are kept, never the text. A message to a session he named himself goes out without the extra
-        "Ano?" (Lukáš 2026-11-08: the confirmation is only worth it when Jarvis chose the target). Fails closed: any
-        error = nothing named = the old proposal path."""
+        Only the names are kept, never the text. Fails closed: any error = nothing named = the old proposal path."""
         try:
             st = J.read_json(self.env.path("status.json"), {}) or {}
             sessions = st.get("sessions") or {}
@@ -694,6 +745,28 @@ class Mail:
         except Exception:  # noqa: BLE001
             return []
 
+    def _ordered_session(self, prompt):
+        """[the session] of an order SEND_ORDER, else []: a message to it goes out without the extra "Ano?" (Lukáš
+        2026-11-08: the confirmation is only worth it when Jarvis chose the target). Fails closed."""
+        try:
+            name = send_order(prompt, (J.read_json(self.env.path("status.json"), {}) or {}).get("sessions"))
+            return [name] if name else []
+        except Exception:  # noqa: BLE001
+            return []
+
+    def _asking(self, name):
+        """F5g B2: does the session ask Lukáš something right now, in its answer or on a dialog? Unknown = yes."""
+        try:
+            s = J.read_json(self.env.path("status.json"), {})["sessions"][name]
+            kind = (s.get("attention") or {}).get("kind")
+            # F5g N4: "Mám smazat zálohy? Dejte vědět." ends with no "?", but the line would still be the answer
+            if s.get("question") and s.get("state") in ("idle", "bg", "shell"):
+                return True
+            return kind in ASKING or (kind == "limit" and bool(s.get("endsWithQuestion"))) or \
+                bool(self.fresh_events(name, None).get("open"))
+        except Exception:  # noqa: BLE001
+            return True
+
     def _limited_sessions(self):
         """F5f C2: the sessions that stood on their limit when Lukáš said "ty na limitu" (jarvis-d's picture at that
         moment, names only), so "at once" covers exactly those and nothing that hit a limit later (TOCTOU). Fails
@@ -707,19 +780,45 @@ class Mail:
         except Exception:  # noqa: BLE001
             return []
 
-    def decide_proposals(self, prompt, prev_id, now, single=False):
+    def _unheard(self, rec, prompt, transcript):
+        """F5g B3: why a bare yes cannot mean this message, or None: Jarvis's last turn did not end with its sentence
+        and no `jask` with it followed that turn (Lukáš would approve a text he never got; R5), another line came after
+        that `jask`, or it is too long to be said. A record from before B3 has no sentence and is decided as it was."""
+        if not rec.get("ask"):
+            return None
+        if rec.get("askLong"):
+            return "long"
+        try:
+            import jarvisops as JO
+            how, at = JO.heard(rec, rec["ask"], transcript, prompt)
+            if how == "asked" and JO.Ops(self.env, mail=self).newer_alert(at, rec["ask"]):
+                return "newer-alert"
+            if how:
+                return None
+            return "not-last" if JO.said_within(rec["ask"], transcript, prompt) else "unsaid"
+        except Exception:  # noqa: BLE001
+            return "unsaid"
+
+    def decide_proposals(self, prompt, prev_id, now, single=False, cur_id=None, transcript=None):
         """proposed -> queued (Lukáš said yes to it) or dropped (anything else). `single`: exactly one proposal (mail
-        or action) waits, so a bare yes means it (M1)."""
+        or action) waits, so a bare yes means it (M1). A yes to a message he did not hear leaves it waiting, re-keyed
+        to this prompt, and the delta tells Jarvis to say it."""
         short_yes = single and is_yes(prompt)
         with self.lock():
             props = [r for r in self.all() if r["state"] == "proposed"]
-            # a prompt that names ids approves exactly those ("pošli jen m-…, tu druhou ne"); a bare yes only a lone one
-            named = {r["id"] for r in props if isinstance(prompt, str) and r["id"] in prompt}
+            # an order with an id approves exactly that one, a bare yes only a lone one
+            named = {r["id"] for r in props if orders_id(prompt, r["id"])}
             for rec in props:
                 ok = (isinstance(prompt, str) and prev_id is not None and rec.get("prompt") == prev_id
                       and 0 <= now - (J._int(rec.get("created")) or 0) <= PROMPT_FRESH_MS
                       and (rec["id"] in named if named else short_yes))
-                if ok:
+                why = self._unheard(rec, prompt, transcript) if ok and rec["id"] not in named else None
+                if why:
+                    rec["prompt"] = cur_id
+                    first, rec["unreadAt"] = not rec.get("unreadAt"), rec.get("unreadAt") or now
+                    # the first one is told to Lukáš too (jarvis-d; R5), as an approval's
+                    self.transition(rec, "proposed", ev="unread" if first else "unread-again", reason=why)
+                elif ok:
                     self.transition(rec, "queued", ev="approved")
                 else:
                     self.transition(rec, "dropped", reason="no-yes")
@@ -794,9 +893,10 @@ class Mail:
         base, conflict = self.target_facts(name, now)
         rec = {"v": 1, "id": mid, "from": "jarvis", "to": name, "task": task, "prompt": lp.get("id"),
                "subject": subject_of(clean), "state": "proposed", "created": now, "notBefore": not_before or 0,
-               "named": name in (lp.get("named") or []) and bool(lp.get("sendIntent")),
+               "named": name in (lp.get("orderNamed") or []) and not self._asking(name),
                "expires": max(now, not_before or 0) + EXPIRE_MS, "attempts": 0, "enters": 0, "deliveredAt": None, "pasteAt": None,
                "lastBlock": None, "reply": None, "base": base, "conflict": conflict}
+        rec["ask"], rec["askLong"] = ask_sentence(name, clean, after_cz)
         if after_limit and not_before:
             rec["afterLimit"] = True  # F5c: the limit mark must not hold it after the reset (probe)
         body = (f"# Zpráva od Jarvise {mid}\n\n"
@@ -1752,12 +1852,15 @@ def digest_items(env, since_ms, now):
     for e in m.ledger(since_ms):
         max_at = max(max_at, e["at"])
         ev = e.get("ev")
-        if ev not in ("reply", "uncertain", "expired", "confirmed", "give-up", "approved", "dropped"):
+        if ev not in ("reply", "uncertain", "expired", "confirmed", "give-up", "approved", "dropped", "unread",
+                      "unread-again"):
             continue
         rec = m.get(e.get("id") or "") or {}
         to = rec.get("to") or e.get("to") or ""
         if ev == "approved" and e.get("decidedBy") == AUTO_BY:
             ev = "auto"  # F5c: Jarvis's own step, never "Lukáš řekl ano"
+        if ev in ("unread", "unread-again"):
+            ev = "unread-long" if rec.get("askLong") else "unread"
         items.append({"kind": "mail-" + ev, "id": e.get("id"), "to": to, "short": J.short_name(to),
                       "text": J.safe_text(rec.get("reply"), 160) if ev == "reply" else "",
                       "reason": e.get("reason"), "task": rec.get("task"), "at": e["at"]})
@@ -1787,6 +1890,9 @@ MAIL_LINE = {
     "mail-approved": "✉ {id} pro {short}: Lukáš řekl ano, je ve frontě",
     "mail-auto": "✉ {id} pro {short}: tvůj krok bez ano (pokračuj po limitu / popohnání k úkolu), je ve frontě",
     "mail-dropped": "✉ {id} pro {short}: bez Lukášova ano, zahozena",
+    "mail-unread": "⚠ {id} pro {short}: Lukášovo ano jsem nepřijal. Větu návrhu řekni doslova a skonči jí "
+                   "(ukáže ji cr-mail status {id})",
+    "mail-unread-long": "⚠ {id} pro {short}: holé ano dlouhou zprávu nepošle. Řekni Lukášovi, ať ji schválí v aplikaci",
     "mail-draft": "✉ {id} nelze doručit: v {short} je přes 30 min rozepsaný vstup",
     "mail-opened-wait": "✉ {id}: nová session {short} čeká na potvrzení důvěry ke složce (nebo jiný dialog), zadání čeká ve frontě",
 }
@@ -1799,6 +1905,8 @@ MAIL_SAY = {
     "mail-approved": "Zpráva pro {spoken} je ve frontě.",
     "mail-auto": "Pokyn pro {spoken} je ve frontě.",
     "mail-dropped": "Zprávu pro {spoken} jsem zahodil.",
+    "mail-unread": "Ano pro {spoken} jsem nepřijal.",
+    "mail-unread-long": "Dlouhou zprávu pro {spoken} schvalte v aplikaci.",
     "mail-draft": "Do {spoken} nejde doručit, má rozepsaný vstup.",
     "mail-opened-wait": "{spoken} čeká na potvrzení důvěry ke složce, zadání čeká.",
 }

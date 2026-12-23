@@ -8,8 +8,9 @@ never approves anything, and what gets approved is decided by the code from the 
   pane I1 resolves. The screen is parsed into the question, the options (number, label, description, Recommended,
   where the pointer ❯ is), the title / tool and its content, and the shape (tabs of several questions, multiSelect).
 - The fingerprint: sha256 of the hook event (`<ev> <ms>`, the app's PromptFingerprint key) and of the dialog's text
-  with the pointer and the colours taken out: a redraw or moving the pointer never changes it, another dialog
-  (another event, another text) always does.
+  with the pointer, the colours and the layout (blanks, line breaks, frames: `squash`) taken out: a redraw, moving the
+  pointer or another width of the pane never changes it, another dialog (another event, another text) always does.
+- F5g B1: `stands` says whether the dialog of a proposal still waits (True), is gone (False) or cannot be told (None).
 - Keys (Claude 2.1.322, its own "Confirmation" bindings read from the binary: enter = confirm the FOCUSED option,
   escape = no, up / down = move; there is no binding for `y` or `n`):
     approve a permission  Enter, ONLY while a fresh capture shows `❯ 1. Yes` (no navigation; anything else is stale:
@@ -50,14 +51,26 @@ POLL_S = 0.25
 STEP_S = 0.15
 
 
+# what the width of the pane decides: blanks and line breaks, and the frames Claude draws around the text
+LAYOUT = re.compile(r"[\s│─╌]+")
+
+
+def squash(text):
+    """The text without its layout, up to the footer (the last "Esc to cancel" with the hints before it, which wrap
+    too). Only for a fingerprint that holds the event or the process as well: "a b" and "ab" are one here."""
+    s = LAYOUT.sub("", text)
+    i = s.rfind("Esctocancel")
+    return re.sub(r"Enterto(?:select|confirm).{0,40}$", "", s[:i]) if i >= 0 else s
+
+
 def plain(raw):
     return ANSI.sub("", raw or "").replace(" ", " ")
 
 
 def parse_screen(raw):
     """The dialog on a captured screen, or None. {kind: perm|ask, title, content, question, options: [{n, label,
-    desc, recommended}], pointer, tabs, multi, region}. `region` is the dialog's text without the pointer, for the
-    fingerprint."""
+    desc, recommended}], pointer, tabs, multi, region}. `region` is the dialog's text without the pointer and the
+    layout, for the fingerprint."""
     lines = [l.rstrip() for l in plain(raw).splitlines()]
     foot = next((i for i in range(len(lines) - 1, -1, -1) if FOOTER_RE.search(lines[i])), None)
     if foot is None:
@@ -110,7 +123,7 @@ def parse_screen(raw):
         title = re.sub(r"[☐☒✔←→]", "", chips).strip() if chips else ""
         question = " ".join(re.sub(r"^\s*│\s?", "", l).strip() for l in head[1 if chips else 0:])
         content = ""
-    region = "\n".join(re.sub(r"\s+", " ", l.replace("❯", " ")).strip() for l in lines[start + 1:foot + 1])
+    region = squash("\n".join(lines[start + 1:foot + 1]).replace("❯", " "))
     # rev-f5e LOW: the "❯ 1. Yes" check reads the dialog's own lines only (a "❯ 1. Yes" quoted above it is no focus)
     shown = "\n".join(lines[start + 1:foot + 1])
     return {"kind": "perm" if perm else "ask", "title": title, "content": content, "question": question,
@@ -264,11 +277,12 @@ LONG = "Dlouhý příkaz, schval ho v aplikaci."
 
 
 def execute(mail, name, args, fold=None, sleep=time.sleep):
-    """(ok, message): answer the dialog exactly as approved, or nothing. `args`: {ev, ms, fp, action, n}."""
+    """(ok, message): answer the dialog exactly as approved, or nothing. `args`: args_json."""
     if mail.off():
         return False, "Jarvis je vypnutý (off), nic jsem neschválil."
     d, why = read_dialog(mail, name, fold)
-    if not d or d.ev != args.get("ev") or d.ms != args.get("ms") or d.fp != args.get("fp"):
+    if not d or d.ev != args.get("ev") or d.ms != args.get("ms") or d.fp != args.get("fp") \
+            or not same_claude(d.target, args):
         return False, CHANGED
     action, n = args.get("action"), args.get("n")
     allowed = {(a, x) for a, x, _ in d.answers()}
@@ -340,7 +354,52 @@ def _askdone_since(mail, name, since):
 
 
 def args_json(d, action, n):
-    return {"name": d.name, "ev": d.ev, "ms": d.ms, "fp": d.fp, "action": action, "n": n}
+    r = d.target.reg
+    return {"name": d.name, "ev": d.ev, "ms": d.ms, "fp": d.fp, "action": action, "n": n, "pid": d.target.pid,
+            "procStart": r.proc_start, "sessionId": r.session_id}
+
+
+def same_claude(t, args):
+    """F5g B1: the target is the claude the proposal was made for. What the record does not know is not compared."""
+    return all(args.get(k) in (None, v) for k, v in
+               (("pid", t.pid), ("procStart", t.reg.proc_start), ("sessionId", t.reg.session_id)))
+
+
+def stands(mail, args, sessions=None, fold=None):
+    """F5g B1: True = the dialog of this proposal still waits, False = it is gone or another one, None = nobody can
+    tell now (tmux silent, the screen unreadable, a limit over it). Read only; may call tmux, so never under a lock.
+    `sessions`: jarvis-d's picture of this tick."""
+    sessions = sessions or {}
+    if args.get("trust"):
+        seen = [_trust_stands(mail, i, sessions) for i in args.get("items") or []]
+        return True if True in seen else None if None in seen else False
+    name = args.get("name") or ""
+    s = sessions.get(name) or {}
+    if s.get("state") in GONE_STATES:
+        return False
+    att = s.get("attention") or {}
+    if (att.get("kind"), att.get("since")) == (args.get("ev"), args.get("ms")):
+        return True
+    # F5g L5: a permission answered in the TUI leaves no event, but the registry moves on after it (as in _attention)
+    if s.get("state") in ("busy", "idle") and not s.get("noRegistry") and att.get("kind") != "limit" \
+            and (J._int(s.get("stateSince")) or 0) > (J._int(args.get("ms")) or 0):
+        return False
+    fs = mail.fresh_events(name, fold)
+    if not fs.get("last"):
+        return None
+    op = fs.get("open") or {}
+    if (op.get("ev"), op.get("ms")) != (args.get("ev"), args.get("ms")):
+        return False
+    if att.get("kind") == "limit":
+        return None
+    t = mail.resolve_target(name)
+    if isinstance(t, str):
+        return None
+    if not same_claude(t, args):
+        return False
+    rc, raw = mail.tmux(["capture-pane", "-p", "-e", "-t", t.pane])
+    p = parse_screen(raw) if rc == 0 else None
+    return fingerprint(op["ev"], op["ms"], p) == args.get("fp") if p else None
 
 
 def dump(d):
@@ -359,6 +418,7 @@ def dump(d):
 
 OSC = re.compile(r"\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)")
 TRUST_MAX = 10
+GONE_STATES = ("gone", "dead", "missing")
 TRUST_YES = re.compile(r"^\s*❯\s*(?:\d\.\s*)?Yes, I trust this folder\s*$", re.M)
 TRUST_NO = re.compile(r"^\s*❯\s*(?:\d\.\s*)?No, exit\s*$", re.M)
 
@@ -373,7 +433,8 @@ class Pane:
 class Trust:
     def __init__(self, name, pane, path, text):
         self.name, self.target, self.path, self.text = name, pane, path, text
-        self.fp = hashlib.sha256("\n".join([path, pane.pane, str(pane.pid), str(pane.start), text]).encode(
+        # the folder is in the text ("Accessing workspace: …"), so a path the pane's width wraps changes nothing
+        self.fp = hashlib.sha256("\n".join([pane.pane, str(pane.pid), str(pane.start), squash(text)]).encode(
             "utf-8", "replace")).hexdigest()[:16]
 
     def item(self):
@@ -458,6 +519,24 @@ def trust_sentence(trusts):
     n = len(trusts)
     return (f"{n} {J.plural(n, 'session', 'sessions', 'sessions')} čeká na důvěru ke složce {trusts[0].path}: "
             + ", ".join(J.short_name(t.name) for t in trusts) + ". Potvrdit všem?")
+
+
+def _trust_stands(mail, item, sessions):
+    """`stands` for one session of a trust proposal; there is no event for it, so the screen alone decides."""
+    name = item.get("name") or ""
+    if (sessions.get(name) or {}).get("state") in GONE_STATES:
+        return False
+    t = trust_pane(mail, name)
+    if isinstance(t, str):
+        return False if t == "no-claude" else None
+    rc, raw = mail.tmux(["capture-pane", "-p", "-e", "-t", t.pane])
+    if rc != 0 or not raw.strip():
+        return None
+    got = trust_screen(raw)
+    if not got:
+        # a mark of the dialog the width wraps is no other screen
+        return None if "Accessingworkspace:" in squash(trust_plain(raw)) else False
+    return Trust(name, t, *got).fp == item.get("fp")
 
 
 def _trust_check(mail, item):

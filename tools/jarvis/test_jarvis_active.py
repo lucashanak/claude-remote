@@ -27,6 +27,7 @@ import jarvislib as J  # noqa: E402
 import jarvismail as M  # noqa: E402
 import jarviswatch as JW  # noqa: E402
 import test_jarvisalert as TA  # noqa: E402
+import test_jarvismail as TM  # noqa: E402
 from jarvis_fixtures import T0, assistant, ev_line, tool_result, user  # noqa: E402
 
 JARVIS, TARGET, OTHER = TA.JARVIS, TA.TARGET, TA.OTHER
@@ -340,6 +341,181 @@ class RelayTest(Base):
         self.assertIsNone(self.m.send(OTHER, "Zkontroluj prosím testy.")[1])
         self.answer("Mám poslat kontextě kontrolu? Ano?")
         self.assertEqual([x["kind"] for x in self.alerts()], ["jask"])
+
+    # ---- F5g (B1, B3, K2)
+    def quiet(self):
+        """A woken Jarvis with a batch that blocks nobody: a reply to his task."""
+        rec = self.task_mail(self.task())
+        self.tick()
+        self.advance(3)
+        self.reply(rec)
+
+    def woken(self):
+        self.quiet()
+        self.tick()
+        self.lukas_says(self.submitted())
+
+    def approval(self, prompt="p-old"):
+        import jarvisops as JO
+        return JO.Ops(self.env, mail=self.m).propose("approve", OTHER, "RAG chce spustit příkaz: ls.", "",
+                                                     {"name": OTHER, "ev": "perm", "ms": 1}, prompt, self.fx.clock.ms)
+
+    def test_f5g_the_ano_of_a_message_shows_its_exact_text(self):
+        self.woken()
+        self.allow(TARGET, OTHER)
+        rec, _ = self.m.send(OTHER, "Smaž starou větev.")
+        self.answer("Úkol je hotový, pane. Pošlu kontextě pozdrav. Ano?")
+        self.assertEqual([(x["kind"], x["text"]) for x in self.alerts()], [("jask", rec["ask"])])
+
+    def test_f5g_what_he_said_before_the_sentence_stays_in_front(self):
+        self.woken()
+        self.allow(TARGET, OTHER)
+        rec, _ = self.m.send(OTHER, "Smaž starou větev.")
+        self.answer("Úkol je hotový, pane. " + rec["ask"])
+        self.assertEqual(self.alerts()[0]["text"], "Úkol je hotový, pane. " + rec["ask"])
+
+    def test_f5g_a_long_lead_never_cuts_the_message(self):
+        self.woken()
+        self.allow(TARGET, OTHER)
+        rec, _ = self.m.send(OTHER, "a" * M.SAY_MAX)
+        self.answer("Slovo " * 60 + rec["ask"])
+        text = self.alerts()[0]["text"]
+        self.assertTrue(text.endswith(rec["ask"]), text)
+        self.assertLessEqual(len(text), JA.TEXT_MAX)
+
+    def test_f5g_a_message_too_long_to_hear_has_no_ano(self):
+        self.woken()
+        self.allow(TARGET, OTHER)
+        rec, _ = self.m.send(OTHER, "a" * (M.SAY_MAX + 1))
+        self.answer("Pošlu to. Ano?")
+        self.assertEqual([(x["kind"], x["text"]) for x in self.alerts()], [("jsay", rec["ask"])])
+
+    def test_f5g_an_older_standing_approval_never_speaks_for_him(self):
+        self.approval()
+        self.advance(11)
+        self.woken()
+        self.answer("Úkol je hotový, pane, čeká na důkaz.")
+        self.assertEqual([(x["kind"], x["text"]) for x in self.alerts()],
+                         [("jsay", "Úkol je hotový, pane, čeká na důkaz.")])
+
+    def test_f5g_a_quiet_batch_waits_for_the_hot_question(self):
+        self.quiet()
+        self.approval()
+        self.tick()
+        self.advance(5)
+        self.tick()
+        self.assertEqual(self.alerts(), [])  # past its 3 minutes: no template over the question
+        self.assertIsNotNone(self.wb())
+        self.advance(5.1)
+        self.tick()
+        self.assertEqual((self.wb() or {}).get("phase"), "pasted")  # cooled: Jarvis is woken as always
+
+    def test_r3_a_put_off_batch_never_holds_a_block_back(self):
+        self.quiet()
+        self.approval()
+        self.tick()
+        self.advance(1)
+        self.perm()
+        self.tick()  # at once: neither the batch nor the gap it started without a line may keep it
+        self.assertEqual(self.kinds(), [("block", "jarvis-test chce povolení.")])
+        self.assertIsNotNone(self.wb())
+        self.advance(1)
+        third = "claude-server-ucty"
+        self.sessions[third] = sess(third, "ask", self.fx.clock.ms - 20 * MIN)
+        self.tick()
+        self.assertEqual(len(self.alerts()), 1)  # a line did go out: from here the 5 minutes hold again
+        self.advance(4.1)
+        self.tick()
+        self.assertEqual(len(self.alerts()), 2)
+
+    def test_r3_a_batch_on_its_way_to_jarvis_still_takes_its_turn(self):
+        self.quiet()
+        self.pane().box = "rozepsané"  # held by something else than a question
+        self.tick()
+        self.advance(1)
+        self.perm()
+        self.tick()
+        self.assertEqual(self.alerts(), [])
+
+    def test_n3_a_batch_in_jarviss_box_is_not_put_off_by_the_question(self):
+        self.quiet()
+        self.tick()
+        self.assertEqual(self.wb()["phase"], "pasted")
+        self.approval()
+        self.advance(1)
+        self.perm()
+        self.tick()
+        self.assertEqual(self.alerts(), [])
+
+    def test_n3_a_batch_that_blocks_him_is_not_put_off_by_the_question(self):
+        self.perm()
+        self.pane().box = "rozepsané"
+        self.tick()
+        self.assertEqual((self.wb()["phase"], self.wb()["blocking"]), ("pending", True))
+        self.approval()
+        self.advance(1)
+        third = "claude-server-ucty"
+        self.sessions[third] = sess(third, "ask", self.fx.clock.ms - 20 * MIN)
+        self.tick()
+        self.assertEqual(self.alerts(), [])
+
+    def test_r4_the_wait_for_the_question_has_an_end(self):
+        import jarvisops as JO
+        self.quiet()
+        with mock.patch.object(JO.Ops, "hot", side_effect=ValueError):
+            for _ in range(12):
+                self.tick()
+                self.advance(1)
+            self.assertEqual(self.alerts(), [])
+            self.advance(2)
+            self.tick()
+        self.assertEqual([x["kind"] for x in self.alerts()], ["done"])
+        self.assertIsNone(self.wb())
+
+    def test_r5_the_ano_under_the_line_with_the_exact_text_sends(self):
+        self.woken()
+        self.allow(TARGET, OTHER)
+        rec, _ = self.m.send(OTHER, "Smaž starou větev.")
+        self.answer("Úkol je hotový, pane. Pošlu kontextě pozdrav. Ano?")
+        self.assertEqual(self.m.get(rec["id"])["askedAt"], self.fx.clock.ms)
+
+    def test_r5_a_message_for_the_app_only_is_never_asked(self):
+        self.woken()
+        self.allow(TARGET, OTHER)
+        rec, _ = self.m.send(OTHER, "a" * (M.SAY_MAX + 1))
+        self.answer("Pošlu to. Ano?")
+        self.assertIsNone(self.m.get(rec["id"]).get("askedAt"))
+
+    def test_r2_after_ticho_the_block_waits_for_the_question_and_then_comes(self):
+        import jarvisops as JO
+        self.perm()
+        self.tick()
+        self.lukas_says(self.submitted())
+        a = self.sessions[TARGET]["attention"]
+        JO.Ops(self.env, mail=self.m).propose("approve", TARGET, "test chce spustit příkaz: ls.", "", {
+            "name": TARGET, "ev": "perm", "ms": a["since"]}, self.wb()["id"], self.fx.clock.ms)
+        self.answer("[ticho]")
+        self.assertEqual(self.alerts(), [])
+        self.advance(11)
+        self.tick()  # cooled: the [ticho] was about the question, the dialog wakes him again
+        self.assertEqual([e["name"] for e in (self.wb() or {"entries": []})["entries"]], [TARGET])
+
+    def test_f5g_a_batch_put_off_by_the_hot_question_keeps_what_held_it(self):
+        self.quiet()
+        self.approval()
+        self.tick()
+        self.assertEqual((self.wb()["phase"], self.wb().get("why")), ("pending", "proposal"))
+        self.advance(10.1)
+        self.tick(time_left=5)  # cooled, but no time left in this run: the ledger still says why it waited
+        self.assertEqual([e["why"] for e in self.m.ledger() if e["ev"] == "wake-fallback"], ["hold:time/proposal"])
+
+    def test_f5g_a_blocking_batch_goes_out_over_the_hot_question(self):
+        self.perm()
+        self.approval()
+        self.tick()
+        self.advance(4)
+        self.tick()
+        self.assertEqual([x["kind"] for x in self.alerts()], ["block"])
 
     def test_h1_a_text_in_the_middle_of_the_turn_is_never_the_answer(self):
         self.perm()
@@ -1016,6 +1192,45 @@ class AnsweredTest(Base):
 
 
 # ------------------------------------------------------------------------------------------------- wake proposals
+
+class F5gMutationTest(unittest.TestCase):
+    """F5g B: (module, class, code, mutant, the test that must fail)."""
+
+    MUTANTS = {
+        "relay-mail-text": (JA, "AlertWorker", "if isinstance(ask, str):\n            import jarvisops", "if False:\n            import jarvisops",
+                            "RelayTest.test_f5g_the_ano_of_a_message_shows_its_exact_text"),
+        "relay-lead": (JA, "AlertWorker", 'jarvis_text(JO.before_sentence(reply, ask) or "")', '""',
+                       "RelayTest.test_f5g_what_he_said_before_the_sentence_stays_in_front"),
+        "relay-room": (JA, "AlertWorker", "if len(lead) > room:", "if False:",
+                       "RelayTest.test_f5g_a_long_lead_never_cuts_the_message"),
+        "relay-long": (JA, "AlertWorker", 'prop is not None and not prop.get("askLong")', "prop is not None",
+                       "RelayTest.test_f5g_a_message_too_long_to_hear_has_no_ano"),
+        "relay-other-wake": (JA, "AlertWorker", 'and r.get("prompt") == wb["id"]]', "]",
+                             "RelayTest.test_f5g_an_older_standing_approval_never_speaks_for_him"),
+        "put-off": (JA, "AlertWorker", 'or (put_off and blocking_item(e)):', ":",
+                    "RelayTest.test_r3_a_put_off_batch_never_holds_a_block_back"),
+        "put-off-gap": (JA, "AlertWorker", '_i(wb.get("lastEmit")) if put_off and', "0 if False and",
+                        "RelayTest.test_r3_a_put_off_batch_never_holds_a_block_back"),
+        "put-off-no-gap": (JA, "AlertWorker", 'if put_off and self.s["lastEmit"] == wb["at"] else', "if put_off else",
+                           "RelayTest.test_r3_a_put_off_batch_never_holds_a_block_back"),
+        "put-off-always": (JA, "AlertWorker", """ \\
+            and self._question_open()
+        last""", "\n        last", "RelayTest.test_r3_a_batch_on_its_way_to_jarvis_still_takes_its_turn"),
+        "wait-for-ever": (JA, "AlertWorker", "and now < deadline + QUESTION_WAIT_MS", "and True",
+                          "RelayTest.test_r4_the_wait_for_the_question_has_an_end"),
+        "not-noted": (JA, "AlertWorker", "if ask:\n            self._note_asked", "if False:\n            self._note_asked",
+                      "RelayTest.test_r5_the_ano_under_the_line_with_the_exact_text_sends"),
+        "ticho-answered": (JA, "AlertWorker", """self.s["answered"].pop(f"{b['kind']}|{e['name']}", None)""", "pass",
+                           "RelayTest.test_r2_after_ticho_the_block_waits_for_the_question_and_then_comes"),
+        "wake-hot": (JA, "AlertWorker", "                        and self._question_open():", "                        and False:",
+                     "RelayTest.test_f5g_a_quiet_batch_waits_for_the_hot_question"),
+        "wake-hot-blocking": (JA, "AlertWorker", 'if not (wb.get("urgent") or wb.get("blocking")) and now', "if now",
+                              "RelayTest.test_f5g_a_blocking_batch_goes_out_over_the_hot_question"),
+    }
+
+    def test_every_rule_fails_its_test_without_it(self):
+        TM.run_mutants(self, sys.modules[__name__], self.MUTANTS)
+
 
 class WakeProposalTest(Base):
     def wake(self):
@@ -2085,8 +2300,8 @@ class MutationTest(unittest.TestCase):
         "wake-file": (lambda: _mut(M, "Mail", "if wm and os.path.isfile(", "if wm or os.path.isfile("),
                       WakeProposalTest),
         "wake-proposal-only": (lambda: _mut(
-            M, "Mail", '"named": name in (lp.get("named") or []) and bool(lp.get("sendIntent")),',
-            '"named": bool(lp.get("wake")) or (name in (lp.get("named") or []) and bool(lp.get("sendIntent"))),'),
+            M, "Mail", '"named": name in (lp.get("orderNamed") or []) and not self._asking(name),',
+            '"named": bool(lp.get("wake")),'),
             WakeProposalTest),
         "stuck": (lambda: mock.patch.object(JA, "STUCK_MS", 10 ** 12), SourcesTest),
         "stuck-baseline": (lambda: _mut(JA, "AlertWorker", "if self.stuck_baseline:", "if False:"), SourcesTest),
@@ -2127,7 +2342,7 @@ class MutationTest(unittest.TestCase):
                                       'e.get("sub") in ("perm", "ask", "waiting")'), QuestionDataTest),
         "P4-attention": (lambda: _mut(J, "_attention", '"text": ti.get("question") or ""', '"text": ""'),
                          QuestionDataTest),
-        "P4-paragraph": (lambda: mock.patch.object(J, "question_of", lambda t: t), QuestionDataTest),
+        "P4-paragraph": (lambda: mock.patch.object(J, "question_of", lambda t: (t, len(t) - 1)), QuestionDataTest),
         "P4-ask-dialog": (lambda: mock.patch.object(__import__("jarvisapprove"), "ask_question", lambda *a, **k: None),
                           __import__("test_jarvisapprove").QuestionTest),
         "P4-cap": (lambda: mock.patch.object(J, "QUESTION_MAX", 120), __import__("test_cr_digest").DigestTest),

@@ -48,6 +48,9 @@ text after the Stop, the body the Stop notification shows) is written as ONE `js
 a sign of life for 30 min), crashed (gone/dead mid-work or with Jarvis's task), usage crossing 80/90 %, and a round
 every 30 min. `<state>/wake-off` switches the wakes off (templates only), the saver does the same while Jarvis's own
 account is spent (≥ 95 % 7 d / ≥ 85 % 5 h). `alerts` in status.json adds {wake: on|<why off>, saver}.
+
+F5g: jarvisguard.Guard looks at Jarvis himself in every tick (dialog, not running, no registry record, tmux silent) and
+tells Lukáš once per outage; its state is `guard` in d-state.json.
 """
 import argparse
 import fcntl
@@ -90,11 +93,15 @@ class Daemon:
         self.first = not self.prev
         self.started = env.now_ms()
         self.tr_cache = {}
-        # Seed the transcript cache from the last status: a new cron run does not re-read 50 transcript tails.
+        # Seed the transcript cache from the last status: a new cron run does not re-read 50 transcript tails. Every
+        # field of transcript_info must be here (F5g O1: `question` was not, and 119 of 121 questions came without
+        # their text); `_safe` = escaped already; another `trV` = read by an older version, so read again.
         for s in self.prev.values():
-            if isinstance(s, dict) and s.get("transcript") and s.get("trKey"):
+            if isinstance(s, dict) and s.get("transcript") and s.get("trKey") and s.get("trV") == J.TR_V:
                 self.tr_cache[s["transcript"]] = (s["trKey"], {
-                    "_key": s["trKey"], "title": s.get("title"), "lastPrompt": s.get("lastPrompt"),
+                    "_key": s["trKey"], "_safe": True, "question": s.get("question"), "questionEnd": -1,  # cut already
+                    "questionCut": s.get("questionCut"), "questionHash": s.get("questionHash"),
+                    "title": s.get("title"), "lastPrompt": s.get("lastPrompt"),
                     "lastPromptMs": s.get("lastPromptMs"), "lastAssistantMs": s.get("lastAssistantMs"),
                     "endsWithQuestion": s.get("endsWithQuestion"),
                     # live 2026-11-10: without it every new cron run dropped `limit` of a session that stands on
@@ -121,12 +128,20 @@ class Daemon:
                                          persist=self._write_dstate)
         except Exception:
             self.log("alerts off: " + traceback.format_exc(limit=3))
+        # F5g: is Jarvis himself all right (one line per outage, one when it is over); lazy like the alerts
+        self.guard = None
+        self._guard_state = st.get("guard")
+        try:
+            import jarvisguard as JG
+            self.guard = JG.Guard(env, st.get("guard"), mail=self.mail.mail, log=self.log, persist=self._write_dstate)
+        except Exception:
+            self.log("guard off: " + traceback.format_exc(limit=3))
         # F5d: Jarvis's own account (autopick among the slots in <state>/accounts); lazy like the alerts
         self.acct = None
         self._acct_state = st.get("acct")
         try:
             import jarvisacct as JC
-            self.acct = JC.AccountWorker(env, st.get("acct"), mail=self.mail.mail, log=self.log)
+            self.acct = JC.AccountWorker(env, st.get("acct"), mail=self.mail.mail, log=self.log, guard=self.guard)
         except Exception:
             self.log("acct off: " + traceback.format_exc(limit=3))
         # F5f: another session's account switch (the app's answers, the process check, the fixed "pokračuj"); lazy
@@ -198,6 +213,12 @@ class Daemon:
             "sessions": sessions,
         }
         J.atomic_write(env.path("status.json"), json.dumps(status, ensure_ascii=False, separators=(",", ":")))
+        # F5g: before d-state.json, which takes its count along, and before the mail, which may wait 20 s
+        if self.guard:
+            try:
+                self.guard.tick(sessions, self_name, panes is not None, now, self.usage)
+            except Exception:
+                self.log("guard: " + traceback.format_exc(limit=3))
         self._write_dstate()
         # after the cursor is saved, so a line is never archived twice: a tick that fails earlier keeps its lines in
         # archive_pending for the next tick of this process, and a new cron process re-reads them from the old cursor
@@ -225,7 +246,8 @@ class Daemon:
         if self.acct and self.time_left() >= JO_MIN_TIME_LEFT_S:
             try:
                 wake_open = bool(self.alerts and self.alerts.state.get("wb"))
-                if self.acct.tick(sessions, self_name, now, self.fold, self.usage or None, wake_open):
+                if self.acct.tick(sessions, self_name, now, self.fold, self.usage or None, wake_open,
+                                  tmux_ok=panes is not None):
                     self._write_dstate()
             except Exception:
                 self.log("acct: " + traceback.format_exc(limit=3))
@@ -241,7 +263,7 @@ class Daemon:
         if self.time_left() >= JO_MIN_TIME_LEFT_S:
             try:
                 import jarvisops as JO
-                JO.Ops(env, mail=self.mail.mail).sweep(now)
+                JO.Ops(env, mail=self.mail.mail).sweep(now, sessions, self.fold)
             except Exception:
                 self.log("ops: " + traceback.format_exc(limit=3))
         return status
@@ -266,6 +288,7 @@ class Daemon:
             {"v": 1, "gen": self.gen, "reader": self.reader.state(), "fold": self.fold.s,
              "alerts": self.alerts.state if self.alerts else self._alerts_state,
              "acct": self.acct.state if self.acct else self._acct_state,
+             "guard": self.guard.state if self.guard else self._guard_state,
              "sw": self.switch.state if self.switch else self._switch_state},
             separators=(",", ":")))
 

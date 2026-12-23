@@ -25,10 +25,19 @@ import cr_digest  # noqa: E402
 import cr_mail  # noqa: E402
 import cr_task  # noqa: E402
 import jarvis_d  # noqa: E402
+import jarvisalert as JA  # noqa: E402
 import jarvislib as J  # noqa: E402
 import jarvismail as M  # noqa: E402
+import jarvisops as JO  # noqa: E402
 M.Mail._orig_prompt_seen = M.Mail.prompt_seen  # for the L7 mutant
-from jarvis_fixtures import T0, Fx, ev_line  # noqa: E402
+from jarvis_fixtures import T0, Fx, assistant, ev_line, user  # noqa: E402
+
+
+
+def ts(ms):
+    """A transcript timestamp of the fake clock."""
+    return time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(ms / 1000)) + f".{ms % 1000:03d}Z"
+
 
 JARVIS = "claude-server-jarvis--jarvis"
 TARGET = "claude-server-jarvis-test--jarvis-test"
@@ -198,8 +207,16 @@ class Base(unittest.TestCase):
             rec = m.get(rec["id"])
         return rec, why
 
-    def lukas_says(self, text, m=None):
-        """What prompt-delta.sh does: move last-prompt to .prev (or drop .prev), then cr-mail prompt-seen."""
+    def heard(self, text, ago_s=0):
+        """Jarvis's last answer in his transcript, `ago_s` ago; the hook gets its path."""
+        self.say_tr = self.fx.transcript("/home/u/jarvis", "0000aaaa-0000-4000-8000-000000000000", [
+            user("ukaž"), assistant(text, ts=ts(self.fx.clock.ms - int(ago_s * 1000)))])
+
+    def lukas_says(self, text, m=None, said=None):
+        """What prompt-delta.sh does: move last-prompt to .prev (or drop .prev), then cr-mail prompt-seen. `said`:
+        what Jarvis's last answer was; by default the sentence of the newest proposed message (F5g B3)."""
+        asks = [r["ask"] for r in (m or self.m).all() if r["state"] == "proposed" and r.get("ask")]
+        self.heard(said if said is not None else "Pane, " + asks[-1] if asks else "Pane, něco jiného.")
         st = self.fx.state
         try:
             os.replace(os.path.join(st, "last-prompt"), os.path.join(st, "last-prompt.prev"))
@@ -207,7 +224,8 @@ class Base(unittest.TestCase):
             if os.path.exists(os.path.join(st, "last-prompt.prev")):
                 os.unlink(os.path.join(st, "last-prompt.prev"))
         self.fx.clock.advance(1)
-        return (m or self.m).prompt_seen({"hook_event_name": "UserPromptSubmit", "prompt": text}, self.fx.clock.ms)
+        return (m or self.m).prompt_seen({"hook_event_name": "UserPromptSubmit", "prompt": text,
+                                          "transcript_path": self.say_tr}, self.fx.clock.ms)
 
     def fold(self):
         return J.fold_events_file(self.env, ignore=JARVIS)
@@ -256,7 +274,7 @@ class DeliveryTest(Base):
         self.assertEqual(self.deliver(rec), "delivered")
 
     def test_a_long_line_wraps_and_still_matches(self):
-        rec, _ = self.send("slovo " * 60)
+        rec, _ = self.send("slovo " * 49)
         self.assertEqual(self.deliver(rec), "delivered")
         self.assertLessEqual(len(self.tp.submitted), M.LINE_MAX)
 
@@ -1464,10 +1482,11 @@ class Med4ApprovalTest(Base):
         self.named()
         self.lukas_says("kolik tokenů žere jarvis-test?")
         lp = json.load(open(os.path.join(self.fx.state, "last-prompt")))
-        self.assertEqual((lp["named"], lp["sendIntent"]), ([TARGET], False))
+        self.assertEqual((lp["named"], lp["orderNamed"]), ([TARGET], []))
         rec, _ = self.send(approve=False)
         self.assertEqual(rec["state"], "proposed")
-        for words in ("napiš do jarvis-test, ať to pushne", "jarvis-test: oprav ten test", "Řekni jarvis-test výsledek"):
+        for words in ("napiš do jarvis-test, ať to pushne", "Pošli jarvis-test: oprav ten test",
+                      "Jarvisi, řekni jarvis-test ať pushne"):
             self.lukas_says(words)
             rec, _ = self.send(approve=False)
             self.assertEqual(rec["state"], "queued", words)
@@ -1477,7 +1496,7 @@ class Med4ApprovalTest(Base):
         self.allow(TARGET, OTHER)
         a, _ = self.send("první", approve=False)
         b, _ = self.send("druhá", to=OTHER, approve=False)
-        self.lukas_says(f"pošli jen {a['id']}, tu druhou ne")
+        self.lukas_says(f"pošli {a['id']}")
         self.assertEqual((self.m.get(a["id"])["state"], self.m.get(b["id"])["state"]), ("queued", "dropped"))
 
     def test_late_yes_drops(self):
@@ -1514,6 +1533,307 @@ class Med4ApprovalTest(Base):
         kinds = {(i["kind"], i["id"]) for i in items}
         self.assertIn(("mail-approved", a["id"]), kinds)
         self.assertIn(("mail-dropped", b["id"]), kinds)
+
+
+class OrderTest(Base):
+    """F5g B2: a message goes out at once only on a whole-prompt order, and never to a session that asks Lukáš."""
+
+    def status(self, **target):
+        with open(os.path.join(self.fx.state, "status.json"), "w") as f:
+            json.dump({"sessions": {TARGET: dict({"alias": "jarvis-test", "short": "jarvis-test"}, **target),
+                                    OTHER: {"alias": "RAG", "short": "RAG"}}}, f)
+
+    def state_after(self, prompt):
+        self.lukas_says(prompt)
+        rec, why = self.send("Pushni to.", approve=False)
+        self.assertIsNone(why)
+        self.m.cancel(rec["id"])
+        return rec["state"]
+
+    def test_only_the_whole_order_goes_at_once(self):
+        self.status()
+        for p in ("Napiš jarvis-test, ať pushne", "Jarvisi, vzkaž jarvis-test, ať pushne.", "napis do JARVIS-TEST at pushne",
+                  "Pošli jarvis-test: pushni to", f"Řekni {TARGET}: pushni to"):
+            self.assertEqual(self.state_after(p), "queued", p)
+
+    def test_a_question_or_a_word_to_him_never_does(self):
+        self.status()
+        for p in ("Jarvisi, řekni mi, na co se ptá jarvis-test", "co se ptá jarvis-test, ať vím",
+                  "odpověz mi, co chce jarvis-test", "Napiš jarvis-test, ať pushne, jo?",
+                  "Napiš jarvis-test, ať pushne, a řekni mi, co na to", "Napiš jarvis-test, ať pushne, ať vím, že to je",
+                  "Napiš jarvis-test, ať pushne, a řekni nám, co na to",
+                  "Řekni jarvis-test výsledek", "jarvis-test: oprav to", "Zjisti stav a napiš jarvis-test, ať pushne",
+                  "Napiš jarvis-test,\nať pushne", "Napiš jarvis-test a RAG, ať pushnou",
+                  "Napiš RAG, ať se podívá na jarvis-test"):
+            self.assertEqual(self.state_after(p), "proposed", p)
+
+    def test_never_to_a_session_that_asks_or_stands_on_a_dialog(self):
+        order = "Napiš jarvis-test, ať pushne"
+        for kind in ("question", "ask", "perm", "waiting"):
+            self.status(attention={"kind": kind, "text": "A nebo B?", "since": T0})
+            self.assertEqual(self.state_after(order), "proposed", kind)
+        self.status(attention={"kind": "limit", "text": "", "since": T0}, endsWithQuestion=True)
+        self.assertEqual(self.state_after(order), "proposed", "a question under a limit")
+        self.status(attention={"kind": "limit", "text": "", "since": T0})
+        self.assertEqual(self.state_after(order), "queued")
+
+    def test_n4_never_to_a_session_whose_question_has_words_behind_it(self):
+        order = "Napiš jarvis-test, ať pushne"
+        for state, want in (("idle", "proposed"), ("bg", "proposed"), ("shell", "proposed"), ("busy", "queued")):
+            self.status(state=state, question="Mám smazat produkční zálohy? Dejte vědět.", endsWithQuestion=False)
+            self.assertEqual(self.state_after(order), want, state)
+
+    def test_m04_an_unknown_state_of_the_target_is_a_proposal(self):
+        self.status()
+        self.lukas_says("Napiš jarvis-test, ať pushne")
+        with open(os.path.join(self.fx.state, "status.json"), "w") as f:
+            f.write("{}")
+        self.assertEqual(self.send("Pushni to.", approve=False)[0]["state"], "proposed")
+
+    def test_never_over_a_dialog_jarvis_d_has_not_seen_yet(self):
+        self.status()
+        self.fx.append_events(ev_line("perm", TARGET, self.fx.clock.ms, 200, "Bash: ls"))
+        self.assertEqual(self.state_after("Napiš jarvis-test, ať pushne"), "proposed")
+
+
+class HeardTest(Base):
+    """F5g B3: the code composes the sentence with the exact text, and a bare "ano" counts only right after it."""
+
+    def cli(self, *argv):
+        import io
+        out, err = io.StringIO(), io.StringIO()
+        rc = cr_mail.main(list(argv), env=self.env, out=out, err=err, mail=self.m)
+        return rc, out.getvalue(), err.getvalue()
+
+    def state(self, rec):
+        return self.m.get(rec["id"])["state"]
+
+    def test_the_sentence_is_the_codes_with_the_exact_text(self):
+        rc, out, err = self.cli("send", "--to", TARGET, "Smaž starou větev a pushni.")
+        self.assertEqual(rc, 0, err)
+        self.assertIn("„Do jarvis-test pošlu: „Smaž starou větev a pushni.“. Ano?“", out)
+        rec = self.m.all()[0]
+        self.assertIn(rec["ask"], self.cli("status", rec["id"])[1])
+
+    def test_a_delayed_message_says_until_when(self):
+        rec, _ = self.send("Pusť to.", approve=False, not_before=self.fx.clock.ms + 1000, after_cz="do 15:00")
+        self.assertEqual(rec["ask"], "Do jarvis-test pošlu, odloženo do 15:00: „Pusť to.“. Ano?")
+
+    def test_a_yes_to_other_words_waits_and_the_next_one_after_the_sentence_sends(self):
+        rec, _ = self.send("Smaž starou větev a pushni.", approve=False)
+        self.lukas_says("ano", said="Mám něco poslat, pane? Ano?")
+        self.assertEqual(self.state(rec), "proposed")
+        items, _ = M.digest_items(self.env, 0, self.fx.clock.ms)
+        self.assertIn("Větu návrhu řekni doslova", M.mail_line(items[-1]))
+        self.assertTrue(M.mail_say(items[-1]))
+        self.lukas_says("ano")
+        self.assertEqual(self.state(rec), "queued")
+
+    def test_a_question_behind_the_sentence_takes_the_yes(self):
+        rec, _ = self.send(approve=False)
+        self.lukas_says("ano", said=rec["ask"] + " A RAG se ptá na větev. Chcete to?")
+        self.assertEqual(self.state(rec), "proposed")
+
+    def test_other_quotes_and_line_breaks_are_the_same_sentence(self):
+        rec, _ = self.send(approve=False)
+        self.lukas_says("ano", said="Pane,\n" + rec["ask"].replace("„", '"').replace("“", '"').replace(": ", ":\n"))
+        self.assertEqual(self.state(rec), "queued")
+
+    def test_a_long_message_needs_the_app_or_its_id(self):
+        rec, _ = self.send("a" * (M.SAY_MAX + 1), approve=False)
+        self.assertIn("Schvalte ji v aplikaci", rec["ask"])
+        self.assertIn("má 301 znaků", rec["ask"])
+        self.lukas_says("ano")
+        self.assertEqual(self.state(rec), "proposed")
+        items, _ = M.digest_items(self.env, 0, self.fx.clock.ms)
+        self.assertIn("v aplikaci", M.mail_line(items[-1]))
+        self.lukas_says(f"pošli {rec['id']}")
+        self.assertEqual(self.state(rec), "queued")
+        rec, _ = self.send("a" * M.SAY_MAX, approve=False)
+        self.assertFalse(rec["askLong"])
+
+    def test_r1_only_the_whole_order_with_the_id_sends(self):
+        for text, want in (("m-… neposílej", "dropped"), ("co je m-…?", "dropped"), ("ne, m-… zahoď", "dropped"),
+                           ("ne, m-… neposílej", "dropped"), ("pošli jen m-…, tu druhou ne", "dropped"),
+                           ("zamítni m-…", "dropped"), ("m-…", "queued"), ("pošli m-…", "queued"), ("m-… ano.", "queued")):
+            self.prompt()
+            rec, why = self.send("a" * (M.SAY_MAX + 1), approve=False)  # one he did not even hear
+            self.assertIsNone(why)
+            self.lukas_says(text.replace("m-…", rec["id"]), said="Něco jiného.")
+            self.assertEqual(self.state(rec), want, text)
+            self.m.cancel(rec["id"])
+            self.fx.clock.advance(1200)
+
+    def test_r5_an_ano_under_the_exact_jask_counts_until_a_newer_line(self):
+        for newer, want in ((False, "queued"), (True, "proposed")):
+            self.prompt()
+            rec, _ = self.send("Smaž starou větev.", approve=False)
+            at = self.fx.clock.ms
+            w = JA.AlertWorker(self.env, mail=self.m, presence=lambda: None)
+            text = "Úkol je hotový. " + rec["ask"]
+            w._write(at, "jask", text, TARGET)
+            w._note_asked(rec, text, at)
+            if newer:
+                w._write(at, "jsay", "RAG spadla.", None)  # in the same millisecond
+            self.heard("Pošlu pokyn ke smazání. Ano?", ago_s=1)
+            with mock.patch.object(self, "heard"):
+                self.lukas_says("ano")
+            self.assertEqual(self.state(rec), want)
+            self.assertEqual(self.m.get(rec["id"]).get("reason"), "newer-alert" if newer else None)
+
+    def test_r5_the_first_refused_ano_is_told_to_lukas_once(self):
+        open(os.path.join(self.fx.state, JA.WAKE_OFF), "w").close()
+        w = JA.AlertWorker(self.env, mail=self.m, presence=lambda: None)
+        w.tick([], {}, self.fold(), self.fx.clock.ms, JARVIS)
+        for text, why in (("Smaž větev.", "unsaid"), ("a" * (M.SAY_MAX + 1), "long")):
+            self.prompt()
+            rec, _ = self.send(text, approve=False)
+            n = len(JA.read_alerts(self.env, 0))
+            for _ in range(2):
+                self.lukas_says("ano", said="Pošlu to. Ano?")
+                self.fx.clock.advance(1)
+                w.tick([], {}, self.fold(), self.fx.clock.ms, JARVIS)
+            self.assertEqual([(a["kind"], a["text"], a["name"]) for a in JA.read_alerts(self.env, 0)[n:]],
+                             [("jsay", JA.UNREAD_TEXT[why], TARGET)])
+            items, _ = M.digest_items(self.env, 0, self.fx.clock.ms)
+            self.assertEqual(sum(i["id"] == rec["id"] for i in items), 2)  # Jarvis is told every time
+            self.m.cancel(rec["id"])
+
+    def test_t2_a_sentence_with_more_behind_it_was_said(self):
+        w = self.worker()
+        for said, why in (("%s A RAG se ptá na větev. Chcete to?", "not-last"),
+                          ("Pane,\n%s\nChcete to?", "not-last"), ("Pošlu to. Chcete to?", "unsaid")):
+            self.prompt()
+            rec, _ = self.send("Smaž větev.", approve=False)
+            n = len(JA.read_alerts(self.env, 0))
+            self.lukas_says("ano", said=said.replace("%s", rec["ask"]))
+            self.assertEqual((self.state(rec), self.m.get(rec["id"]).get("reason")), ("proposed", why), said)
+            self.fx.clock.advance(1)
+            w.tick([], {}, self.fold(), self.fx.clock.ms, JARVIS)
+            self.assertEqual([a["text"] for a in JA.read_alerts(self.env, 0)[n:]], [JA.UNREAD_TEXT[why]])
+            self.m.cancel(rec["id"])
+            self.fx.clock.advance(1200)
+        self.assertEqual(JA.UNREAD_TEXT["not-last"], "Jarvis po návrhu zprávy řekl ještě něco dalšího, proto jsem ji "
+                                                     "neposlal. Zeptejte se ho znovu.")
+
+    def worker(self):
+        open(os.path.join(self.fx.state, JA.WAKE_OFF), "w").close()
+        w = JA.AlertWorker(self.env, mail=self.m, presence=lambda: None)
+        w.tick([], {}, self.fold(), self.fx.clock.ms, JARVIS)
+        return w
+
+    def test_t2_no_line_of_the_docstring_runs_away(self):
+        self.assertLessEqual(max(map(len, M.__doc__.splitlines())), 120)
+
+    def test_a_record_from_before_has_no_sentence_and_goes_as_it_did(self):
+        rec, _ = self.send(approve=False)
+        with self.m.lock():
+            r = self.m.get(rec["id"])
+            del r["ask"], r["askLong"]
+            self.m.put(r)
+        self.lukas_says("ano", said="Pošlu to. Ano?")
+        self.assertEqual(self.state(rec), "queued")
+
+    def test_without_a_transcript_nothing_is_sent(self):
+        rec, _ = self.send(approve=False)
+        st = self.fx.state
+        os.replace(os.path.join(st, "last-prompt"), os.path.join(st, "last-prompt.prev"))
+        self.m.prompt_seen({"hook_event_name": "UserPromptSubmit", "prompt": "ano"}, self.fx.clock.ms)
+        self.assertEqual(self.state(rec), "proposed")
+
+
+class HeardMutationTest(unittest.TestCase):
+    """F5g B2, B3: (module, class or function, code, mutant, the test that must fail)."""
+
+    MUTANTS = {
+        "order-anywhere": (M, "send_order", "re.fullmatch(SEND_ORDER", "re.search(SEND_ORDER",
+                           "OrderTest.test_a_question_or_a_word_to_him_never_does"),
+        "order-asks": (M, "send_order", "if SEND_ASKS.search(p):", "if False:",
+                       "OrderTest.test_a_question_or_a_word_to_him_never_does"),
+        "order-lines": (M, "send_order", "len(prompt.strip().splitlines()) != 1", "False",
+                        "OrderTest.test_a_question_or_a_word_to_him_never_does"),
+        "order-named": (M, "Mail", 'name in (lp.get("orderNamed") or []) and', 'name in (lp.get("named") or []) and',
+                        "OrderTest.test_a_question_or_a_word_to_him_never_does"),
+        "order-asking": (M, "Mail", "and not self._asking(name)", "",
+                         "OrderTest.test_never_to_a_session_that_asks_or_stands_on_a_dialog"),
+        "order-limit": (M, "Mail", 'kind == "limit" and bool(', 'False and bool(',
+                        "OrderTest.test_never_to_a_session_that_asks_or_stands_on_a_dialog"),
+        "order-fresh-event": (M, "Mail", 'bool(self.fresh_events(name, None).get("open"))', "False",
+                              "OrderTest.test_never_over_a_dialog_jarvis_d_has_not_seen_yet"),
+        "mail-not-last": (M, "Mail", "if JO.said_within(", "if False and JO.said_within(",
+                          "HeardTest.test_t2_a_sentence_with_more_behind_it_was_said"),
+        "mail-not-last-always": (M, "Mail", "if JO.said_within(", "if True or JO.said_within(",
+                                 "HeardTest.test_t2_a_sentence_with_more_behind_it_was_said"),
+        "mail-within-raw": (JO, "said_within", "_spoken(last_turn(", "_norm(last_turn(",
+                            "HeardTest.test_t2_a_sentence_with_more_behind_it_was_said"),
+        "mail-said": (M, "Mail", "if how:\n                return None", "if True:\n                return None",
+                      "HeardTest.test_a_yes_to_other_words_waits_and_the_next_one_after_the_sentence_sends"),
+        "mail-ends": (JO, "said_last", "before_sentence(text, sentence) is not None", "_spoken(sentence) in _spoken(text)",
+                      "HeardTest.test_a_question_behind_the_sentence_takes_the_yes"),
+        "mail-id-anywhere": (M, "Mail", 'if orders_id(prompt, r["id"])}', 'if r["id"] in prompt}',
+                             "HeardTest.test_r1_only_the_whole_order_with_the_id_sends"),
+        "mail-asked": (JO, "heard", "if 0 < ms <= at else (None, ms)", "if False else (None, ms)",
+                       "HeardTest.test_r5_an_ano_under_the_exact_jask_counts_until_a_newer_line"),
+        "mail-asked-newer": (M, "Mail", 'if how == "asked" and JO', "if False and JO",
+                             "HeardTest.test_r5_an_ano_under_the_exact_jask_counts_until_a_newer_line"),
+        "same-ms": (JO, "Ops", "JA.read_alerts(self.env, since - 1)", "JA.read_alerts(self.env, since)",
+                    "HeardTest.test_r5_an_ano_under_the_exact_jask_counts_until_a_newer_line"),
+        "mail-unread-told": (JA, "AlertWorker", 'if ev == "unread":  #', "if False:  #",
+                             "HeardTest.test_r5_the_first_refused_ano_is_told_to_lukas_once"),
+        "mail-unread-once": (M, "Mail", 'ev="unread" if first else "unread-again"', 'ev="unread"',
+                             "HeardTest.test_r5_the_first_refused_ano_is_told_to_lukas_once"),
+        "mail-again-lost": (M, "digest_items", """"unread",
+                      "unread-again"):""", '"unread"):', "HeardTest.test_r5_the_first_refused_ano_is_told_to_lukas_once"),
+        "order-question": (M, "Mail", 'if s.get("question") and s.get("state") in ("idle", "bg", "shell"):', "if False:",
+                           "OrderTest.test_n4_never_to_a_session_whose_question_has_words_behind_it"),
+        "order-question-busy": (M, "Mail", 'and s.get("state") in ("idle", "bg", "shell"):', ":",
+                                "OrderTest.test_n4_never_to_a_session_whose_question_has_words_behind_it"),
+        "order-unknown": (M, "Mail", """get("open"))
+        except Exception:  # noqa: BLE001
+            return True""", """get("open"))
+        except Exception:  # noqa: BLE001
+            return False""", "OrderTest.test_m04_an_unknown_state_of_the_target_is_a_proposal"),
+        "order-nam": (M, "SEND_ASKS", "(?:mi|nam)", "(?:mi)", "OrderTest.test_a_question_or_a_word_to_him_never_does"),
+        "mail-quotes": (JO, "_spoken", ".translate(_QUOTES)", "",
+                        "HeardTest.test_other_quotes_and_line_breaks_are_the_same_sentence"),
+        "mail-long": (M, "ask_sentence", "if len(text) > SAY_MAX:", "if False:",
+                      "HeardTest.test_a_long_message_needs_the_app_or_its_id"),
+        "mail-long-ano": (M, "Mail", 'if rec.get("askLong"):\n            return "long"', "if False:\n            pass",
+                          "HeardTest.test_a_long_message_needs_the_app_or_its_id"),
+        "mail-rekey": (M, "Mail", 'rec["prompt"] = cur_id', "pass",
+                       "HeardTest.test_a_yes_to_other_words_waits_and_the_next_one_after_the_sentence_sends"),
+        "mail-legacy": (M, "Mail", 'if not rec.get("ask"):\n            return None',
+                        'if not rec.get("ask"):\n            return "unsaid"',
+                        "HeardTest.test_a_record_from_before_has_no_sentence_and_goes_as_it_did"),
+    }
+
+    def test_every_rule_fails_its_test_without_it(self):
+        run_mutants(self, sys.modules[__name__], self.MUTANTS)
+
+
+def run_mutants(case, tests, table):
+    """Each mutant of `table` must turn its named test red, and the test must be green without it."""
+    import types
+    survived = []
+    for what, (mod, attr, old, new, test) in table.items():
+        cls, name = test.split(".")
+        res = unittest.TestResult()
+        getattr(tests, cls)(name).run(res)
+        case.assertTrue(res.wasSuccessful(), f"{test} fails even unmutated: {res.failures + res.errors}")
+        with open(mod.__file__, encoding="utf-8") as f:
+            src = f.read()
+        case.assertEqual(src.count(old), 1, (what, old))
+        m = types.ModuleType(mod.__name__ + "_mutant")
+        m.__file__ = mod.__file__
+        exec(compile(src.replace(old, new), mod.__file__, "exec"), m.__dict__)
+        if hasattr(mod, "Refused"):
+            m.Refused = mod.Refused
+        with mock.patch.object(mod, attr, getattr(m, attr)):
+            res = unittest.TestResult()
+            getattr(tests, cls)(name).run(res)
+        if res.wasSuccessful():
+            survived.append(f"{what}: {test}")
+    case.assertEqual(survived, [], "a mutant passed its test")
 
 
 class Med5PromptTest(Base):
@@ -1693,8 +2013,8 @@ class ReviewMutationTest(unittest.TestCase):
         "MED4": (lambda: mock.patch.object(M.Mail, "decide_proposals", _approve_all), [Med4ApprovalTest]),
         "MED4-regex": (lambda: mock.patch.object(M, "APPROVE", __import__("re").compile("")), [Med4ApprovalTest]),
         # rev-f4 H1 and M1
-        "sendIntent": (lambda: mock.patch.object(M, "SEND_INTENT", __import__("re").compile("")), [Med4ApprovalTest]),
-        "single": (lambda: mock.patch.object(M.Mail, "_pending", lambda self: 1), [Med4ApprovalTest]),
+        "order": (lambda: mock.patch.object(M, "send_order", lambda p, s: TARGET), [Med4ApprovalTest]),
+        "single": (lambda: mock.patch.object(M.Mail, "_candidates", lambda self, p, t: 1), [Med4ApprovalTest]),
         "L7": (lambda: mock.patch.object(M.Mail, "prompt_seen", _prompt_seen_wake_drops), [Med4ApprovalTest]),
         "MED5": (lambda: mock.patch.object(M.Mail, "prompt_seen", _prompt_seen_without_unlink), [Med5PromptTest]),
         "LOW1": (lambda: mock.patch.object(M.Mail, "check_send_limits", _limits_without_prompt), [LowFixesTest]),

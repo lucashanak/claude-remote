@@ -20,7 +20,8 @@ sessions) or sending keys other than Enter into Jarvis's pane.
 - Then `<state>/switch-request.json` (tmp + rename); the app claims it by renaming it to
   `switch-request.<id>.taken`, switches, and writes `<state>/switch-result.json`. A request nobody took in 10 min
   is removed. After `ok` jarvis-d checks that Jarvis runs again on the new slot (its registry record lives under the
-  new config dir, keyed through its pane) and only then writes `lastSwitch` and the `jsay` line for Lukáš.
+  new config dir, keyed through its pane), without a dialog and for 30 s in a row (F5g), and only then writes
+  `lastSwitch` and the `jsay` line for Lukáš. Not proven in 3 min = `acct-unverified`, and the check goes on (`late`).
 """
 import datetime
 import json
@@ -37,9 +38,13 @@ SWITCH_GAP_MS = 2 * 3600 * 1000
 REQUEST_GAP_MS = 30 * 60 * 1000
 REQUEST_TTL_MS = 10 * 60 * 1000
 VERIFY_MS = 3 * 60 * 1000
+# F5g: claude draws its input box before the account dialog, so a healthy record counts only after this long
+VERIFY_STABLE_MS = 30 * 1000
+# … and a switch not proven within this long is no news any more (R9)
+LATE_MS = 24 * 3600 * 1000
 # after a result (or a claim that never answered) Jarvis must run again within this long, else Lukáš is told
 DOWN_GRACE_MS = 60 * 1000
-DOWN_TEXT = "Jarvis po přepnutí účtu neběží, spusť ho v aplikaci."
+DOWN_TEXT = "Jarvis po přepnutí účtu neběží. Spusťte ho v aplikaci, pane."
 CONVERSATION_MS = 2 * 60 * 1000
 SLOT_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._@+-]{0,119}")
 REQ_ID_RE = re.compile(r"s-\d{8}T\d{6}-[0-9a-f]{4}")
@@ -147,12 +152,13 @@ def new_request_id(ms):
 class AccountWorker:
     """jarvis-d's half. `state` rides in d-state.json; `summary` is status.json `jarvisAccount`."""
 
-    def __init__(self, env, state=None, mail=None, log=None):
+    def __init__(self, env, state=None, mail=None, log=None, guard=None):
         import jarvismail as M
         self.env = env
         self.M = M
         self.mail = mail or M.Mail(env)
         self.log = log or (lambda msg: None)
+        self.guard = guard  # jarvisguard.Guard: an outage is told once, by whichever sees it first
         st = state if isinstance(state, dict) else {}
         self.s = {
             "lastSwitch": st.get("lastSwitch") if isinstance(st.get("lastSwitch"), dict) else None,
@@ -170,7 +176,7 @@ class AccountWorker:
 
     # ------------------------------------------------------------------ the tick
 
-    def tick(self, sessions, self_name, now, fold=None, usage=None, wake_open=False):
+    def tick(self, sessions, self_name, now, fold=None, usage=None, wake_open=False, tmux_ok=True):
         """One pass. Returns True when the state changed (d-state.json to write)."""
         before = json.dumps(self.s, sort_keys=True)
         usage = J.read_usage(self.env, now) if usage is None else usage
@@ -178,7 +184,7 @@ class AccountWorker:
         me = (sessions or {}).get(self_name) or {} if self_name else {}
         cur = slot_of(me, self.env) if me else None
         cands = [candidate(s, usage) for s in slots]
-        self._result(now, sessions or {}, self_name, usage)
+        self._result(now, sessions or {}, self_name, usage, tmux_ok)
         why = self._decide(now, slots, cur, cands, usage, sessions or {}, self_name, fold, wake_open)
         cc = candidate(cur, usage) if cur else {}
         self.summary = {"slot": cur, "email": cc.get("email") or (slot_name(self.env, cur, usage) if cur else None),
@@ -258,7 +264,7 @@ class AccountWorker:
 
     # ------------------------------------------------------------------ the app's answer
 
-    def _result(self, now, sessions, self_name, usage):
+    def _result(self, now, sessions, self_name, usage, tmux_ok=True):
         req, ver = self.s["request"], self.s["verify"]
         if req:
             res = J.read_json(self.env.path(RESULT))
@@ -305,31 +311,51 @@ class AccountWorker:
         if ver:
             me = (sessions or {}).get(self_name) or {}
             running = bool(me.get("pid")) and me.get("state") not in ("dead", "missing", "gone")
-            if ver.get("told"):
+            on_target = slot_of(me, self.env) == ver["to"] and bool(me.get("verified"))
+            # F5g: one healthy process for VERIFY_STABLE_MS; a dialog (`waiting`) is no proof, and no `start` event is
+            if not (tmux_ok and J.alive(me)):
+                ver.update(okPid=None, okSince=None)
+            elif ver.get("okPid") != me["pid"]:
+                ver.update(okPid=me["pid"], okSince=now)
+            settled = bool(ver.get("okSince")) and now - ver["okSince"] >= VERIFY_STABLE_MS
+            if ver.get("late") and self._late_over(ver, self_name, now):
+                self.s["verify"] = None
+                self.log(f"přepnutí {ver['id']}: ověřování skončilo bez výsledku")
+            elif ver.get("told"):
                 self.s["verify"] = None  # Lukáš knows he is down (typefail): nothing more to decide
-            elif slot_of(me, self.env) == ver["to"] and me.get("pid") and me.get("verified") and me.get(
-                    "state") not in ("dead", "missing", "unknown", "gone"):
+            elif settled and on_target:
                 self.s["verify"] = None
                 self.s["lastSwitch"] = {"at": now, "from": ver["from"], "to": ver["to"], "why": ver.get("why"),
                                         "id": ver["id"]}
                 self._tell(now, ver, usage)
-            elif not running and now - _i(ver.get("since")) >= DOWN_GRACE_MS:
+            elif not running and not ver.get("late") and now - _i(ver.get("since")) >= DOWN_GRACE_MS:
                 self.s["verify"] = None
                 self._down(now, self_name, ver["id"], ver.get("error") or "down")
-            elif ver.get("ok") is False and running:
+            elif ver.get("ok") is False and running and not on_target:
                 self.s["verify"] = None  # the app gave up and he runs on: no switch, nothing to tell
             elif now - _i(ver.get("since")) > VERIFY_MS:
-                self.s["verify"] = None
-                self.log(f"přepnutí {ver['id']} se neověřilo: Jarvis neběží na {ver['to']}")
-                with self.mail.lock():
-                    self.mail.log("acct-unverified", id=ver["id"], to=ver["to"])
+                if not ver.get("late"):
+                    # said once; from here on the guard watches him, and this only waits to write the switch down
+                    ver["late"] = True
+                    self.log(f"přepnutí {ver['id']} se neověřilo: Jarvis neběží na {ver['to']}")
+                    with self.mail.lock():
+                        self.mail.log("acct-unverified", id=ver["id"], to=ver["to"])
+                if settled:
+                    self.s["verify"] = None  # he runs, on another slot: there was no switch
+
+    def _late_over(self, ver, self_name, now):
+        """R9: a late check ends after LATE_MS, and when Lukáš closed Jarvis or renamed him (`<state>/self` names no
+        session then, and an endless check would hold every next switch)."""
+        g = self.guard.state if self.guard else {}
+        return now - _i(ver.get("since")) >= LATE_MS or bool(g.get("closed")) or (g.get("name") or self_name) != self_name
 
     def _down(self, now, self_name, rid, why):
         """`jblock` template: Jarvis is offline after a switch, so this is never a wake (jarvis-d writes it itself)."""
         import jarvisalert as JA
         if self.s["verify"] and self.s["verify"].get("id") == rid:
             self.s["verify"]["told"] = True
-        JA.AlertFile(self.env).write(JA.alert_line(JA.new_id("a", now), "jblock", now, DOWN_TEXT, self_name))
+        if self.guard is None or self.guard.claim(now):
+            JA.AlertFile(self.env).write(JA.alert_line(JA.new_id("a", now), "jblock", now, DOWN_TEXT, self_name))
         self.log(f"přepnutí {rid}: Jarvis neběží ({why})")
         with self.mail.lock():
             self.mail.log("acct-down", id=rid, why=str(why)[:60])
@@ -342,9 +368,11 @@ class AccountWorker:
         text = (f"Přešel jsem na účet {slot_name(self.env, ver['to'], usage)}"
                 + (f" ({week:.0f} % týdne)" if isinstance(week, (int, float)) else "")
                 + f", {slot_name(self.env, ver['from'], usage)} došel.")
-        JA.AlertFile(self.env).write(JA.alert_line(JA.new_id("a", now), "jsay", now, text, None))
+        # after an outage the guard told, its one line about the recovery is enough
+        if not (self.guard and self.guard.state["toldAt"]):
+            JA.AlertFile(self.env).write(JA.alert_line(JA.new_id("a", now), "jsay", now, text, None))
         with self.mail.lock():
-            self.mail.log("acct-switched", id=ver["id"], frm=ver["from"], to=ver["to"])
+            self.mail.log("acct-switched", id=ver["id"], frm=ver["from"], to=ver["to"], late=bool(ver.get("late")))
 
     def _prune_taken(self, now, keep_ms=86400 * 1000):
         """Claims (`switch-request.<id>.taken`) left by an app that never answered go after a day."""

@@ -1221,5 +1221,67 @@ def _never_hold(self, *a):
     return text or "x", False
 
 
+class SlotAndReasonTest(Base):
+    """F5g A4: the saver and "his own account" go by the slot of Jarvis's PROCESS. A5: a wake that waited out its time
+    says what held it."""
+
+    def setUp(self):
+        super().setUp()
+        self.fx.account_dir("hanakl")
+        # live 2026-12-22: claude runs on the default login, the manifest (and so `account`) names another one
+        self.me = {"name": JARVIS, "short": "jarvis", "self": True, "state": "idle", "account": "hanakl",
+                   "cfgDir": os.path.join(self.fx.home, ".claude"), "stateSince": T0 - 60000}
+        self.sessions = {JARVIS: self.me}
+
+    def saver(self):
+        self.w = self.worker()
+        self.tick()
+        return bool(self.w.summary["saver"])
+
+    def test_the_saver_reads_the_slot_of_the_process(self):
+        self.fx.usage(".claude", 5, 9)
+        self.fx.usage("hanakl", 5, 96)
+        self.assertFalse(self.saver())
+        self.fx.usage(".claude", 5, 96)
+        self.fx.usage("hanakl", 5, 9)
+        self.assertTrue(self.saver())
+        self.me["cfgDir"] = self.fx.account_dir("hanakl")
+        self.assertFalse(self.saver())
+
+    def test_his_own_account_is_the_slot_of_the_process(self):
+        def told(slug):
+            for s in (".claude", "hanakl", "work"):
+                self.fx.usage(s, 10, 10)
+            self.w = self.worker()
+            self.tick()
+            self.fx.usage(slug, 10, 82)
+            self.advance(1)
+            self.tick()
+            return [i["text"] for i in self.w.state["items"]] + [a["text"] for a in self.alerts()]
+        self.assertEqual(told("hanakl"), [])  # another account, and there is room elsewhere
+        self.assertEqual(len(told(".claude")), 1)
+
+    def fallback_why(self, *lefts):
+        """The ledger's reason of a wake whose ticks had `lefts` seconds of the run left."""
+        os.unlink(os.path.join(self.fx.state, JA.WAKE_OFF))
+        self.prompt(age_s=900)
+        self.sessions[TARGET] = sess(TARGET, "perm", self.fx.clock.ms - 20 * MIN)
+        for left in lefts:
+            self.tick(time_left=left)
+            self.advance(1.6)
+        return [e["why"] for e in self.m.ledger() if e["ev"] == "wake-fallback"]
+
+    def test_time_carries_the_last_real_reason(self):
+        self.tm.panes["%1"].box = "rozepsané"
+        self.assertEqual(self.fallback_why(60, 10, 10), ["hold:time/draft"])
+
+    def test_time_alone_stays_time(self):
+        self.assertEqual(self.fallback_why(10, 10, 10), ["hold:time"])
+
+    def test_a_real_reason_at_the_deadline_stands_alone(self):
+        self.tm.panes["%1"].box = "rozepsané"
+        self.assertEqual(self.fallback_why(10, 10, 60), ["hold:draft"])
+
+
 if __name__ == "__main__":
     unittest.main()

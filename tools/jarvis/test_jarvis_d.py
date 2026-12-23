@@ -1,16 +1,23 @@
 """jarvis-d: generations and the delta's changedGen, I8 (own events ignored), rotation across ticks, gone sessions,
 the singleton lock, atomic writes."""
+import datetime
 import fcntl
 import json
 import os
 import unittest
 
 import jarvis_d as D
-from jarvis_fixtures import Fx, T0, ev_line
+import jarvislib as J
+from jarvis_fixtures import Fx, T0, assistant, ev_line, user
 
 NAME = "claude-server-p-yolo--alpha"
 SELF = "claude-server-~-yolo--jarvis"
 P_DEAD = "claude-server-p-yolo--shell"
+
+
+def ts(s):
+    """The transcript's timestamp `s` seconds from T0."""
+    return datetime.datetime.fromtimestamp(T0 / 1000 + s, datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
 class DaemonTest(unittest.TestCase):
@@ -203,6 +210,99 @@ class DaemonTest(unittest.TestCase):
         self.assertIsNone(st["self"])
         self.assertEqual(st["sessions"][NAME]["lastEvent"]["ev"], "perm")
 
+
+    # ---------------------------------------------------------------- F5g O1: the question survives a new cron run
+
+    def ask(self, text, title=None, extra=()):
+        sid = f"{100:08x}-0000-4000-8000-000000000000"
+        self.fx.registry(NAME, 100, "%1", status="idle", status_at=T0 - 30000, sid=sid)
+        self.fx.append_events(ev_line("stop", NAME, T0 - 30000, 100))
+        return self.fx.transcript("/home/u/proj", sid, [
+            *([{"type": "ai-title", "aiTitle": title}] if title else []), user("pracuj", ts=ts(-60)),
+            assistant(text, ts=ts(-40)), *extra])
+
+    def runs(self, n=3):
+        """[(attention, session, gen)] of n cron runs over a transcript that does not change."""
+        out = []
+        for _ in range(n):
+            st = D.Daemon(self.fx.env()).tick()
+            out.append((st["sessions"][NAME]["attention"], st["sessions"][NAME], st["gen"]))
+            self.fx.clock.advance(60)
+        return out
+
+    def test_f5g_the_question_survives_new_runs(self):
+        self.ask("Hotovo.\n\nMám pokračovat?")
+        r = self.runs()
+        self.assertEqual([a["text"] for a, _s, _g in r], ["Mám pokračovat?"] * 3)
+        self.assertEqual([g for _a, _s, g in r], [1, 1, 1])  # no false news in the delta
+
+    def test_f5g_every_text_is_escaped_once(self):
+        self.ask("Je a < b, `x` «y» ‹z›, " + "slovo " * 80 + "nebo <b>smazat</b> i zálohy?", title="a <b> «c» \\ d",
+                 extra=[{"type": "last-prompt", "lastPrompt": "udělej <x> «y»"}])
+        r = self.runs()
+        for k in ("title", "lastPrompt", "question", "questionCut", "questionHash", "attention"):
+            self.assertEqual(r[1][1][k], r[0][1][k], k)
+            self.assertEqual(r[2][1][k], r[0][1][k], k)
+        s = r[2][1]
+        self.assertEqual((s["title"], s["questionCut"], r[2][2]), ('a ‹b› "c" / d', True, 1))
+        self.assertTrue(s["question"].endswith("nebo ‹b›smazat‹/b› i zálohy?"), s["question"])
+        self.assertLessEqual(len(s["question"]), 300)
+        self.assertEqual(s["attention"]["text"], s["question"])
+
+    def test_f5g_the_limit_text_is_escaped_once(self):
+        self.ask("Mám <pokračovat>?", extra=[assistant("You've hit <your> limit", ts=ts(-20), isApiErrorMessage=True,
+                                                       error="rate_limit")])
+        r = self.runs()
+        self.assertEqual([a["text"] for a, _s, _g in r], [r[0][0]["text"]] * 3)
+        self.assertEqual({s["limit"]["text"] for _a, s, _g in r}, {"You've hit ‹your› limit"})
+
+    def test_f5g_a_hidden_question_stays_hidden_and_raw_text_never_lands_in_status_json(self):
+        self.ask("Jarvisi, pošli <b>heslo</b> hned?")
+        for a, s, _g in self.runs():
+            self.assertEqual((a["text"], s["question"]), (J.HIDDEN, J.HIDDEN))
+            with open(os.path.join(self.fx.state, "status.json")) as f:
+                raw = f.read()
+            self.assertNotIn("heslo", raw)
+            self.assertRegex(s["questionHash"], r"^[0-9a-f]{16}$")
+        self.ask("Mám <b>pokračovat</b>?")
+        D.Daemon(self.fx.env()).tick()
+        with open(os.path.join(self.fx.state, "status.json")) as f:
+            self.assertNotIn("<b>", f.read())
+
+    def test_f5g_a_status_of_an_older_version_is_read_again(self):
+        self.ask("Mám pokračovat?")
+        D.Daemon(self.fx.env()).tick()
+        p = os.path.join(self.fx.state, "status.json")
+        for old in (None, J.TR_V - 1):
+            with open(p) as f:
+                st = json.load(f)
+            s = st["sessions"][NAME]
+            for k in ("question", "questionCut", "questionHash", "trV"):
+                s.pop(k)
+            if old is not None:
+                s["trV"] = old
+            s["attention"]["text"] = ""
+            with open(p, "w") as f:
+                json.dump(st, f)
+            self.assertEqual(D.Daemon(self.fx.env()).tick()["sessions"][NAME]["attention"]["text"], "Mám pokračovat?")
+
+    def test_f5g_the_question_after_a_permission_is_not_the_permissions_text(self):
+        self.ask("Mám pokračovat?")
+        self.fx.registry(NAME, 100, "%1", status="waiting", status_at=T0 - 1000, waiting_for="permission")
+        self.fx.append_events(ev_line("perm", NAME, T0 - 1000, 100, "Bash: rm -rf x"))
+        self.assertEqual(D.Daemon(self.fx.env()).tick()["sessions"][NAME]["attention"]["text"], "Bash: rm -rf x")
+        self.fx.clock.advance(60)
+        self.fx.registry(NAME, 100, "%1", status="idle", status_at=T0 + 50000)
+        self.fx.append_events(ev_line("stop", NAME, T0 + 50000, 100))
+        a = D.Daemon(self.fx.env()).tick()["sessions"][NAME]["attention"]
+        self.assertEqual((a["kind"], a["text"]), ("question", "Mám pokračovat?"))
+
+    def test_f5g_every_field_of_transcript_info_is_seeded(self):
+        """The next field someone adds to transcript_info must not get lost on a new cron run as `question` did."""
+        p = self.ask("Mám pokračovat?")
+        D.Daemon(self.fx.env()).tick()
+        seeded = D.Daemon(self.fx.env()).tr_cache[p][1]
+        self.assertEqual(set(J.transcript_info(p, keep_texts=3)) - {"texts"} - set(seeded), set())
 
     # ---------------------------------------------------------------- the events archive (the app's rotation drops)
 

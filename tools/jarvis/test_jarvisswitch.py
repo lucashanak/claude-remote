@@ -2535,7 +2535,8 @@ class Round5Test(WorkerBase):
     def approve_sentence(self):
         w = object.__new__(JA.AlertWorker)
         w.env, w.mail = self.env, self.m
-        return w._approve_sentence()
+        prop = w._pending_one({"id": "p-1"})
+        return w._approve_sentence(prop) if prop else None
 
     def test_k4_s10_only_a_lone_proposal_has_the_codes_sentence(self):
         now = self.fx.clock.ms

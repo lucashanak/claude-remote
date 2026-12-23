@@ -2,7 +2,9 @@
 """cr-mail: Jarvis's mail to other sessions (F2a). The invariants live in jarvismail.py, not here.
 
     cr-mail send --to <alias|name> [--task t-…] "<text>"   Jarvis only, on a fresh prompt of Lukáš's: a PROPOSAL,
-                                                             queued only when his next prompt is "ano" or names it
+                                                             queued only when his next prompt is "ano" to the sentence
+                                                             printed here, or names it (F5g B3); at once only on his
+                                                             whole order "Napiš X, ať …" / "Pošli X: …" (B2)
     cr-mail status [<m-id>] [--json]                         the queue, or one message with its reply
     cr-mail inbox [--all] [--json]                           replies and problems of the last 24 h
     cr-mail cancel <m-id>                                    a message that is proposed, queued or uncertain
@@ -132,17 +134,19 @@ def cmd_send(m, a, out):
     later = f" {after_cz}" if after_cz else ""
     if rec.get("state") == "queued":
         out.write(f"{rec['id']} odchází do {J.short_name(rec['to'])}{(', odložená' + later) if later else ''}: "
-                  f"Lukáš ji ve své zprávě jmenoval, takže se neptej, jen řekni „Posílám do "
+                  f"Lukáš ti to ve své zprávě přímo nařídil, takže se neptej, jen řekni „Posílám do "
                   f"{J.short_name(rec['to'])}.“\n")
     else:
         out.write(f"{rec['id']} navržena pro {J.short_name(rec['to'])}{(', odložená' + later) if later else ''}. "
-                  f"Zeptej se Lukáše: „Pošlu to do {J.short_name(rec['to'])}{later}. Ano?“ Odejde jen po jeho ano "
-                  f"v příští zprávě (do 10 minut), jinak se zahodí.\n")
+                  + (f"Řekni Lukášovi: „{rec['ask']}“ Holé ano ji nepošle, jen karta v aplikaci nebo jeho zpráva s id "
+                     f"(do 10 minut).\n" if rec["askLong"] else
+                     f"Řekni Lukášovi doslova a skonči tím tah: „{rec['ask']}“ Odejde jen po jeho ano v příští zprávě "
+                     f"(do 10 minut), jinak se zahodí.\n"))
     c = rec.get("conflict")
     if c:
         # E1: only information; Lukáš decides with it in front of him
         out.write(f"Pozor, konflikt checkoutu: {JW.conflict_text(c)}.\n"
-                  f"V otázce to zmiň, třeba: „{JW.conflict_say(c)}“\n")
+                  f"Zmiň to ještě před větou návrhu, třeba: „{JW.conflict_say(c)}“\n")
 
 
 def cmd_resume(m, a, out):
@@ -239,6 +243,8 @@ def cmd_status(m, a, out):
             out.write(json.dumps(d, ensure_ascii=False, indent=1) + "\n")
             return
         out.write(f"[cr-mail: {M.DATA_NOTE}]\n{_row(r, now)}\n")
+        if r["state"] == "proposed" and r.get("ask"):
+            out.write(f"věta návrhu: „{r['ask']}“\n")
         if r.get("reason"):
             out.write(f"důvod: {r['reason']}\n")
         if r.get("conflict"):

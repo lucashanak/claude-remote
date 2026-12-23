@@ -6,8 +6,10 @@
     cr-approve propose <name> [--option N] [--deny]      a proposal `x-…` (kind approve) with a sentence the CODE
                                                           composes; Jarvis reads it verbatim and ends with it
 
-A proposal waits for Lukáš's bare "ano" (his next prompt, the Ano of the `jask` notification, the watch, the voice)
-like every other: one at a time, 10 minutes, the hook decides. ALWAYS a proposal (rev-f5e HIGH, the lead): not even
+A proposal waits for Lukáš's bare "ano" (the Ano of the `jask` notification, the watch, the voice, typed) as long as
+the dialog stands unchanged, at most 12 hours (F5g B1); the "ano" counts right after Jarvis said the sentence, the hook
+decides. A new proposal for the same session replaces the old one; another session waits while Lukáš is about to answer
+(10 minutes). ALWAYS a proposal (rev-f5e HIGH, the lead): not even
 "u pdf-prepocet schval" goes at once, so Lukáš hears the code's sentence before any key; an option number his prompt
 named ("zvol dvojku") that differs from --option is said in the sentence. A permission
 is approved with its one-time "Yes" only; a question gets one of its real options (single question, single choice);
@@ -32,7 +34,7 @@ def _dialog(m, q, fold=None):
     name, why = m.resolve_name((q or "").strip())
     if why:
         raise Refused(why)
-    d, why = JAP.read_dialog(m, name, fold)
+    d, why = JAP.read_dialog(m, name, fold or JO.daemon_fold(m.env))
     if why:
         raise Refused(why)
     return d
@@ -133,19 +135,23 @@ def cmd_propose(env, a, out, m, ops):
         d = _dialog(m, a.name)
         action, n = pick(d, a)
     ops.per_prompt(pid, now)
-    if m._pending():
+    names = [t.name for t in trusts] if trusts else [d.name]
+    # F5g B1: one session shows one dialog, so its own older proposal gives way (Ops.propose drops it)
+    own = sum(1 for r in ops.all() if r["state"] == "proposed" and r["kind"] == "approve" and JO.is_hot(r, now)
+              and set(r.get("targets") or ()) & set(names))
+    if m._pending() > own:
         raise Refused("už čeká jiný návrh; nejdřív ať Lukáš rozhodne o něm")
     # rev-f5e HIGH (lead): never at once, not even "u X schval" or from a shell (a session can unset CLAUDECODE):
     # always a proposal, so Lukáš hears the code's sentence before anything is pressed and his bare "ano" decides
     if trusts:
         say = JAP.trust_sentence(trusts)
         p = ops.propose("approve", trusts[0].name, say, "", {"trust": True, "items": [t.item() for t in trusts]},
-                        pid, now, targets=[t.name for t in trusts])
+                        pid, now, targets=names)
     else:
         say = JAP.sentence(d, action, n, said=lp.get("optionNumbers") or None)
         p = ops.propose("approve", d.name, say, "", JAP.args_json(d, action, n), pid, now)
-    out.write(f"Návrh {p['id']}. Řekni Lukášovi doslova (a nic víc o tom): „{say}“ Provede se po jeho ano "
-              f"(do 10 minut) nebo po schválení v aplikaci, jinak se zahodí.\n")
+    out.write(f"Návrh {p['id']}. Řekni Lukášovi doslova (a nic víc o tom): „{say}“ Provede se po jeho ano, "
+              f"dokud ten dialog stojí beze změny (nejvýš 12 hodin). Odpoví-li až později, větu mu nejdřív zopakuj.\n")
     return 0
 
 

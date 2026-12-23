@@ -25,9 +25,9 @@ import jarvislib as J  # noqa: E402
 import jarvismail as M  # noqa: E402
 import jarvisops as JO  # noqa: E402
 import test_jarvismail as TM  # noqa: E402
-from jarvis_fixtures import assistant, ev_line, user  # noqa: E402
+from jarvis_fixtures import T0, assistant, ev_line, user  # noqa: E402
 
-JARVIS, TARGET = TM.JARVIS, TM.TARGET
+JARVIS, TARGET, OTHER = TM.JARVIS, TM.TARGET, TM.OTHER
 MIN = 60 * 1000
 FIX = os.path.join(HERE, "fixtures")
 RULE = "─" * 80
@@ -115,6 +115,13 @@ class Base(TM.Base):
         self.fx.append_events(ev_line(ev, TARGET, self.ms, 200, extra))
         self.dt = DialogTmux(self.tm, self.fx, "%2", TARGET, 200, screen, n)
         self.m.tmux = self.dt
+
+    def second_dialog(self):
+        """OTHER asks for a permission too (the same command)."""
+        self.fx.append_events(ev_line("perm", OTHER, self.ms, 300, "Bash: ls /tmp/x"))
+        self.dt2 = DialogTmux(self.m.tmux, self.fx, "%3", OTHER, 300,
+                              lambda p: redraw(fixture("perm-always.txt"), p), 4)
+        self.m.tmux = self.dt2
 
     def ops(self, env=None):
         return JO.Ops(env or self.env, mail=self.m, spawn=lambda xid: None)
@@ -252,19 +259,21 @@ class FlowTest(Base):
         self.assertEqual(self.keys(), [])
         self.assertEqual(recs[0]["state"], "failed")
 
-    def test_no_ano_or_ano_after_10_min_does_nothing(self):
+    def test_no_ano_or_ano_after_12_h_does_nothing(self):
         self.run_cli("propose", TARGET)
         self.assertEqual(self.approve_and_run("co dělá kontexta?"), [])
+        self.assertEqual(self.approve_and_run("ne"), [])
         self.assertEqual(self.pending(), [])
         self.prompt()
         self.run_cli("propose", TARGET)
-        self.fx.clock.advance(11 * 60)
+        self.fx.clock.advance(12 * 3600 + 1)
         self.assertEqual(self.approve_and_run(), [])
         self.assertEqual(self.keys(), [])
 
     def test_one_proposal_at_a_time(self):
         self.assertEqual(self.run_cli("propose", TARGET)[0], 0)
-        rc, _, err = self.run_cli("propose", TARGET)
+        self.second_dialog()
+        rc, _, err = self.run_cli("propose", OTHER)
         self.assertEqual(rc, 2)
         self.assertIn("už čeká jiný návrh", err)
 
@@ -414,7 +423,7 @@ class Round5Test(Base):
             self.fx.clock.advance(1)
             w.tick([], {}, self.fold(), self.fx.clock.ms, JARVIS)
         js = [(a["kind"], a["text"], a["name"]) for a in self.alerts()]
-        self.assertEqual(js, [("jsay", JA.UNREAD_TEXT, TARGET)])
+        self.assertEqual(js, [("jsay", JA.UNREAD_TEXT["unsaid"], TARGET)])
         self.assertEqual(self.keys(), [])
 
     def tr(self, *entries):
@@ -729,6 +738,874 @@ class TrustTest(Base):
         self.assertIn("Tohle schval v aplikaci", err)
 
 
+def perm_wrapped(cols, cmd="cd /home/u/projekt && git stash list && git log --oneline -5 && ls -la build dist"):
+    """One Bash permission as Claude draws it in a pane `cols` wide: the command cut at the box, the footer wrapped."""
+    room, foot = cols - 4, " Esc to cancel · Tab to amend · ctrl+e to explain"
+    rows = [cmd[i:i + room] for i in range(0, len(cmd), room)]
+    return "\n".join(["─" * cols, " Bash command"] + [" │ " + r for r in rows]
+                     + [" Do you want to proceed?", " ❯ 1. Yes", "   2. No"]
+                     + [foot[i:i + cols] for i in range(0, len(foot), cols)])
+
+
+class StandingTest(Base):
+    """F5g B1: an approval stands as long as its dialog does; Lukáš's "ano" counts only right after its sentence."""
+
+    def propose(self, *argv):
+        rc, out, err = self.run_cli("propose", *(argv or (TARGET,)))
+        self.assertEqual(rc, 0, err)
+        return self.pending()[-1]
+
+    def says(self, text, prompt, ago_s=0):
+        """Jarvis's last answer was `text`, `ago_s` ago; then Lukáš's prompt. Returns the states of the actions."""
+        self.jarvis_tr = self.fx.transcript("/home/u/jarvis", f"{11:08x}-0000-4000-8000-000000000000", [
+            user("ukaž"), assistant(text, ts=TM.ts(self.fx.clock.ms - int(ago_s * 1000)))])
+        st = self.fx.state
+        if os.path.exists(os.path.join(st, "last-prompt")):
+            os.replace(os.path.join(st, "last-prompt"), os.path.join(st, "last-prompt.prev"))
+        self.m.prompt_seen({"hook_event_name": "UserPromptSubmit", "prompt": prompt,
+                            "transcript_path": self.jarvis_tr}, self.fx.clock.ms)
+        return [r["state"] for r in self.ops().all()]
+
+    def reason(self):
+        e = self.ops().ledger()[-1]
+        return e["ev"], e.get("reason")
+
+    def later(self, hours):
+        self.fx.clock.advance(hours * 3600)
+
+    def alert(self, kind, text):
+        with open(self.env.alerts_path, "a") as f:
+            f.write(JA.alert_line(JA.new_id("a", self.fx.clock.ms), kind, self.fx.clock.ms, text))
+
+    def sweep(self, sessions=None, fold=None, s=31):
+        self.fx.clock.advance(s)
+        self.ops().sweep(self.fx.clock.ms, sessions, fold)
+        return [r["state"] for r in self.ops().all()]
+
+    # ---- what a standing proposal holds
+    def test_after_10_min_it_holds_nothing_and_still_works(self):
+        p = self.propose()
+        self.assertEqual(self.m._pending(), 1)
+        self.later(3)
+        self.prompt(age_s=900)
+        self.assertEqual(self.m._pending(), 0)
+        w = JA.AlertWorker(self.env, mail=self.m, presence=lambda: None)
+        self.assertIsNone(w.wake_hold(self.fx.clock.ms, JARVIS))
+        self.assertEqual(self.says(p["title"], "ano"), ["approved"])
+        self.ops().run(p["id"])
+        self.assertEqual(self.keys(), ["Enter"])
+
+    def test_12_h_is_the_end_and_the_others_keep_10_min(self):
+        self.propose()
+        now = self.fx.clock.ms
+        for kind in ("open", "close", "restore", "switch"):
+            self.ops().propose(kind, OTHER, kind, "", {}, "p-abc", now)
+        rec, _ = self.m.send(TARGET, "Pusť testy.")
+        self.sweep(s=601, sessions={TARGET: {"attention": {"kind": "perm", "since": self.ms}}})
+        self.m.expire(self.fx.clock.ms)
+        self.assertEqual({r["kind"]: r["state"] for r in self.ops().all()},
+                         dict.fromkeys(("open", "close", "restore", "switch"), "expired") | {"approve": "proposed"})
+        approve = lambda _: [r["state"] for r in self.ops().all() if r["kind"] == "approve"]  # noqa: E731
+        self.assertEqual(self.m.get(rec["id"])["state"], "dropped")
+        live = {TARGET: {"attention": {"kind": "perm", "since": self.ms}}}
+        self.assertEqual(approve(self.sweep(live, s=12 * 3600 - 602)), ["proposed"])
+        self.assertEqual(approve(self.sweep(live, s=2)), ["expired"])
+
+    # ---- whose "ano" it is
+    def test_ano_to_a_fresh_message_sends_it_and_the_approval_stands(self):
+        self.propose()
+        self.later(3)
+        self.prompt()
+        rec, why = self.m.send(TARGET, "Pusť testy.")
+        self.assertIsNone(why)
+        self.assertEqual(self.says(rec["ask"], "ano"), ["proposed"])
+        self.assertEqual(self.m.get(rec["id"])["state"], "queued")
+        self.assertIsNone(self.pending()[0].get("unreadAt"))
+
+    def test_the_sentence_with_a_message_waiting_too_is_several(self):
+        p = self.propose()
+        self.m.send(TARGET, "Pusť testy.")
+        self.assertEqual(self.says(p["title"], "ano"), ["proposed"])
+        self.assertEqual(self.reason(), ("unread", "several"))
+
+    def test_another_question_behind_the_sentence_takes_the_ano(self):
+        p = self.propose()
+        self.assertEqual(self.says(p["title"] + " A music se ptá na větev. Chcete to?", "ano"), ["proposed"])
+        self.assertEqual(self.reason(), ("unread-other", "other"))
+
+    def test_the_sentence_of_a_longer_name_is_not_its_own(self):
+        p = self.propose()
+        self.assertEqual(self.says("new-" + p["title"], "ano"), ["proposed"])
+
+    def test_the_sentence_may_be_followed_by_ano(self):
+        p = self.propose()
+        self.assertEqual(self.says("Pane, „" + p["title"] + "“ Ano?", "jo"), ["approved"])
+
+    def test_ano_after_half_an_hour_waits_for_the_sentence_again(self):
+        p = self.propose()
+        self.later(1)
+        self.assertEqual(self.says(p["title"], "ano", ago_s=31 * 60), ["proposed"])
+        self.assertEqual(self.reason(), ("unread", "late"))
+        self.fx.clock.advance(20)
+        self.assertEqual(self.says(p["title"], "ano", ago_s=5), ["approved"])
+
+    def test_a_newer_alert_takes_the_ano_its_own_does_not(self):
+        p = self.propose()
+        self.alert("done", "před větou")
+        self.fx.clock.advance(5)
+        said = self.fx.clock.ms
+        ago = lambda: (self.fx.clock.ms - said) / 1000  # noqa: E731
+        self.fx.clock.advance(5)
+        self.alert("jask", JA._cap(p["title"]))
+        with open(self.env.alerts_path, "a") as f:
+            f.write(f"{JA.PREFIX} hb {self.fx.clock.ms}\n")
+        self.alert("jsay", "RAG spadla.")
+        self.assertEqual(self.says(p["title"], "ano", ago_s=ago()), ["proposed"])
+        self.assertEqual(self.reason(), ("unread", "newer-alert"))
+        self.fx.clock.advance(5)
+        self.alert("jask", JA._cap(p["title"]))
+        for text in JA.UNREAD_TEXT.values():
+            self.alert("jsay", text)
+        self.assertEqual(self.says(p["title"], "ano", ago_s=ago()), ["approved"])
+
+    def test_an_id_needs_the_sentence_too_and_a_no_next_to_it_never_approves(self):
+        p = self.propose()
+        self.assertEqual(self.says("Něco jiného.", f"schval {p['id']}"), ["proposed"])
+        self.assertEqual(self.reason(), ("unread", "unsaid"))
+        self.assertEqual(self.says(p["title"], f"tu {p['id']} ne, díky"), ["proposed"])
+        self.assertEqual(self.says(p["title"], f"schval {p['id']}"), ["approved"])
+
+    # ---- F5g kolo 2
+    def test_r1_only_the_whole_order_with_the_id_approves(self):
+        x = self.propose()["id"]
+        for text in (f"co přesně znamená {x}?", f"{x} nedělej", f"{x} to nechceme", f"{x} nepouštěj", f"co udělá {x}?",
+                     f"co je {x}?", f"ukaž mi {x}, než rozhodnu", f"{x} ještě ne", f"{x}?", f"ano {x}?",
+                     f"ano, ale {x} až večer", f"schval {x} a pushni", f"tu {x} ne, díky", f"neschval {x}",
+                     f"schval {x} {x}"):
+            self.assertEqual(self.says(self.ops().get(x)["title"], text), ["proposed"], text)
+        for text in (x, f"{x}.", f"ano {x}", f"Ano, {x}!", f"schval {x}", f"potvrď {x}", f"pošli {x}", f"proveď {x}",
+                     f"{x} ano", f"{x}, schval", f"  {x.upper()}  "):
+            x2 = self.propose()["id"]
+            self.assertTrue(M.orders_id(text, x), text)
+            text = text.replace(x, x2).replace(x.upper(), x2.upper())
+            self.says(self.ops().get(x2)["title"], text)
+            self.assertEqual(self.ops().get(x2)["state"], "approved", text)
+            self.fx.clock.advance(601)
+            self.prompt(pid="p-" + x2)
+
+    def test_r1_a_no_with_the_id_or_without_it_rejects(self):
+        for i, no in enumerate(("zamítni %s", "%s odmítni", "ne, %s", "%s ne", "Zamítni to!", "odmítni", "zahoď %s")):
+            self.fx.clock.advance(1)
+            self.prompt(pid=f"p-no{i}")
+            p = self.propose()
+            self.says(p["title"], no.replace("%s", p["id"]))
+            self.assertEqual(self.ops().get(p["id"])["state"], "rejected", no)
+
+    def test_r1_the_other_actions_follow_the_same_rule(self):
+        for text, want in (("%s nedělej", "dropped"), ("co je %s?", "dropped"), ("schval %s", "approved")):
+            self.fx.clock.advance(1)
+            self.prompt(pid="p-o")
+            r = self.ops().propose("close", OTHER, "Zavřít RAG.", "", {}, "p-o", self.fx.clock.ms)
+            self.says("Zavřít RAG. Ano?", text.replace("%s", r["id"]))
+            self.assertEqual(self.ops().get(r["id"])["state"], want, text)
+
+    def worker_on(self, wake=False):
+        """An AlertWorker beside the proposal, Lukáš at the computer (1 min of grace)."""
+        if not wake:
+            open(os.path.join(self.fx.state, JA.WAKE_OFF), "w").close()
+        w = JA.AlertWorker(self.env, mail=self.m, presence=lambda: self.fx.clock.ms)
+        w.s["cur"] = dict.fromkeys(("mail", "watch", "task", "ops"), self.fx.clock.ms)
+        return w
+
+    def ticks(self, w, minutes, kind="perm", since=None, text="Bash: ls /tmp/x", **s):
+        me = {"name": JARVIS, "self": True, "state": "idle"}
+        for _ in range(minutes):
+            self.fx.clock.advance(60)
+            w.tick([], {JARVIS: me, TARGET: dict({"name": TARGET, "state": "waiting", "attention": {
+                "kind": kind, "text": text, "since": since or self.ms}}, **s)}, self.fold(), self.fx.clock.ms, JARVIS)
+
+    def test_r2_the_block_of_the_very_dialog_never_takes_the_ano(self):
+        p = self.propose()
+        said, w = self.fx.clock.ms, self.worker_on()
+        self.ticks(w, 9)
+        self.assertEqual(self.told(), [])  # he is being asked about it right now
+        self.ticks(w, 3)
+        self.assertEqual(self.told(), [("block", "jarvis-test chce povolení.")])  # cooled, and it still stands
+        self.assertEqual(self.says(p["title"], "ano", ago_s=(self.fx.clock.ms - said) / 1000), ["approved"])
+
+    def test_r2_the_registrys_name_of_the_dialog_is_the_same_dialog(self):
+        self.propose()
+        self.ticks(self.worker_on(), 9, kind="waiting", since=self.ms + 500, text="permission prompt")
+        self.assertEqual(self.told(), [])
+
+    def test_r2_no_batch_is_made_of_the_dialog_he_is_asked_about(self):
+        self.propose()
+        w = self.worker_on(wake=True)
+        self.ticks(w, 2)
+        self.assertEqual((w.s["wb"], w.s["blocks"][TARGET]["told"]), (None, False))
+
+    def test_r2_another_dialog_or_another_session_is_told(self):
+        self.propose()
+        self.ticks(self.worker_on(), 3, since=self.ms + 5000)
+        self.assertEqual([k for k, _ in self.told()], ["block"])
+
+    def test_r2_a_batch_from_before_the_proposal_does_not_tell_it_either(self):
+        w = self.worker_on(wake=True)
+        self.tm.panes["%1"].box = "rozepsané"  # the wake cannot go in, its 3 minutes run
+        self.prompt(age_s=900)
+        self.ticks(w, 2)
+        self.assertIsNotNone(w.s["wb"])
+        self.prompt()
+        self.propose()
+        self.ticks(w, 6)
+        self.assertEqual((w.s["wb"], self.told()), (None, []))
+        self.ticks(w, 12)
+        self.assertEqual([k for k, _ in self.told()], ["block"])
+
+    def test_n3_a_block_given_back_is_told_even_when_its_dialog_blinked(self):
+        w = self.worker_on(wake=True)
+        self.tm.panes["%1"].box = "rozepsané"
+        self.prompt(age_s=900)
+        self.ticks(w, 2)
+        self.prompt()
+        self.propose()
+        disk = []
+        w.persist = lambda: disk.append(json.loads(json.dumps(w.state)))
+        while w.s["wb"]:
+            self.ticks(w, 1)
+        self.assertLess(self.fx.clock.ms - w.s["lastEmit"], JA.REPEAT_MS)
+        self.assertIs(disk[-1]["blocks"][TARGET]["told"], False)  # a crash right now loses nothing
+        self.fx.clock.advance(5)
+        w.tick([], {}, self.fold(), self.fx.clock.ms, JARVIS)  # one picture without the dialog
+        self.assertEqual(w.s["blocks"], {})
+        self.ticks(w, 15)
+        self.assertEqual([k for k, _ in self.told()], ["block"])
+
+    def test_n3_a_jask_about_something_else_is_a_newer_alert(self):
+        p = self.propose()
+        said = self.fx.clock.ms
+        self.fx.clock.advance(5)
+        self.alert("jask", "Mám zavřít RAG? Ano?")
+        self.fx.clock.advance(5)
+        self.assertEqual(self.says(p["title"], "ano", ago_s=(self.fx.clock.ms - said) / 1000), ["proposed"])
+        self.assertEqual(self.reason(), ("unread", "newer-alert"))
+
+    def test_r2_a_block_of_another_session_is_a_newer_alert(self):
+        p = self.propose()
+        said = self.fx.clock.ms
+        self.fx.clock.advance(5)
+        with open(self.env.alerts_path, "a") as f:
+            f.write(JA.alert_line(JA.new_id("a", self.fx.clock.ms), "block", self.fx.clock.ms, "RAG chce povolení.", OTHER))
+        self.fx.clock.advance(5)
+        self.assertEqual(self.says(p["title"], "ano", ago_s=(self.fx.clock.ms - said) / 1000), ["proposed"])
+        self.assertEqual(self.reason(), ("unread", "newer-alert"))
+
+    def asked(self, p, text, ago_s=10):
+        """jarvis-d wrote the `jask` with the sentence `ago_s` ago, over a turn of Jarvis's in other words."""
+        at = self.fx.clock.ms - ago_s * 1000
+        w = JA.AlertWorker(self.env, mail=self.m, presence=lambda: None)
+        w._write(at, "jask", text, TARGET)
+        w._note_asked(self.ops().get(p["id"]), text, at)
+
+    def test_r5_an_ano_under_the_exact_jask_counts(self):
+        p = self.propose()
+        self.asked(p, JA._cap(p["title"]))
+        self.assertEqual(self.says("Schválím to v testu. Ano?", "ano", ago_s=12), ["approved"])
+
+    def test_r5_but_not_after_another_turn_a_newer_line_or_half_an_hour(self):
+        p = self.propose()
+        self.asked(p, JA._cap(p["title"]))
+        self.assertEqual(self.says("Mám ještě něco?", "ano", ago_s=1), ["proposed"])  # he spoke after the jask
+        self.assertEqual(self.reason()[1], "unsaid")
+        self.asked(p, JA._cap(p["title"]))
+        self.alert("jsay", "RAG spadla.")
+        self.assertEqual(self.says("Schválím to. Ano?", "ano", ago_s=12), ["proposed"])
+        self.assertEqual(self.reason()[1], "newer-alert")
+        self.later(1)
+        self.asked(p, JA._cap(p["title"]), ago_s=31 * 60)
+        self.assertEqual(self.says("Schválím to. Ano?", "ano", ago_s=31 * 60 + 2), ["proposed"])
+        self.assertEqual(self.reason()[1], "late")
+
+    def test_r5_a_cut_sentence_is_not_the_exact_one(self):
+        p = self.propose()
+        self.asked(p, p["title"][:20] + "…")
+        self.assertIsNone(self.ops().get(p["id"]).get("askedAt"))
+
+    def test_r6_lukas_hears_the_true_reason(self):
+        w = self.worker_on()
+
+        def told():
+            self.fx.clock.advance(1)
+            n = len(self.told())
+            w.tick([], {}, self.fold(), self.fx.clock.ms, JARVIS)
+            return [t for _k, t in self.told()[n:]]
+
+        def fresh(i):
+            self.fx.clock.advance(601)
+            self.prompt(pid=f"p-r{i}")
+            return self.propose()
+        self.says(fresh(0)["title"][:-3], "ano")
+        self.assertEqual(told(), ["Jarvis návrh neřekl doslova, nic jsem neprovedl. Zeptejte se ho znovu."])
+        self.says(fresh(1)["title"], "ano", ago_s=31 * 60)
+        self.assertEqual(told(), ["Od návrhu uplynulo víc než půl hodiny, pro jistotu ho přečtu znovu."])
+        p = fresh(2)
+        self.fx.clock.advance(5)
+        self.alert("jsay", "RAG spadla.")
+        self.says(p["title"], "ano", ago_s=5)
+        self.assertEqual(told(), ["Mezitím přišlo jiné hlášení, pro jistotu návrh přečtu znovu."])
+        # the promise is kept by the delta of that very prompt: it holds the sentence and the order to say it
+        self.assertIn(f"Přečti Lukášovi větu návrhu doslova a zeptej se znovu: «{p['title']}»", self.digest("delta", "--peek"))
+        p = fresh(3)
+        self.m.send(TARGET, "Pusť testy.")
+        self.says(p["title"], "ano")
+        self.assertEqual(told(), ["Čeká víc návrhů, řekněte prosím, který."])
+
+    def test_r6_an_ano_to_another_question_is_only_in_the_delta(self):
+        w = self.worker_on()
+        p = self.propose()
+        self.later(5)
+        self.assertEqual(self.says("Mám ti říct i limity?", "ano"), ["proposed"])
+        self.assertEqual(self.says(p["title"] + " A mám říct i limity?", "ano"), ["proposed"])
+        self.fx.clock.advance(1)
+        w.tick([], {}, self.fold(), self.fx.clock.ms, JARVIS)
+        self.assertEqual(self.told(), [])
+        items, _ = JO.digest_items(self.env, 0, self.fx.clock.ms)
+        self.assertIn("patřilo jiné otázce", JO.ops_line(items[-1]))
+        self.assertIn("čeká", JO.ops_say(items[-1]))
+        self.says("Schválím to?", f"schval {p['id']}")  # a real refusal after it is still told
+        self.assertEqual(self.reason(), ("unread", "unsaid"))
+
+    def test_l4_a_replaced_proposal_is_no_news(self):
+        self.propose()
+        self.propose(TARGET, "--deny")
+        self.assertNotIn("bez Lukášova ano", self.digest("delta", "--peek"))
+        self.assertEqual(JO.digest_items(self.env, 0, self.fx.clock.ms)[0], [])
+
+    def test_l5_the_registry_that_moved_on_means_answered(self):
+        self.propose()
+        for state in ("busy", "idle"):
+            s = {"state": state, "stateSince": self.ms + 1}
+            args = self.pending()[0]["args"]
+            self.assertIs(JAP.stands(self.m, args, {TARGET: s}, self.fold()), False)
+            for other in ({"stateSince": self.ms}, {"noRegistry": True}, {"attention": {"kind": "limit", "since": 1}}):
+                self.assertIsNot(JAP.stands(self.m, args, {TARGET: dict(s, **other)}, self.fold()), False, other)
+
+    def test_l6_a_refusal_over_the_cap_leaves_the_wake_its_proposal(self):
+        for i in range(JO.STAND_MAX):
+            self.ops().propose("approve", f"claude-server-s{i}", f"s{i}", "", {}, "p-abc", self.fx.clock.ms)
+        w = "w-20261108T120000-abcd"
+        with self.assertRaises(JO.Refused):
+            self.ops().propose("approve", TARGET, "x", "", {}, w, self.fx.clock.ms)
+        self.ops().propose("close", OTHER, "Zavřít.", "", {}, w, self.fx.clock.ms)
+        with self.assertRaises(JO.Refused):
+            self.ops().propose("close", TARGET, "Zavřít.", "", {}, w, self.fx.clock.ms)
+
+    def test_n3_the_time_of_the_sentence_is_the_last_text_of_the_turn(self):
+        p = self.propose()
+        now = self.fx.clock.ms
+        self.jarvis_tr = self.fx.transcript("/home/u/jarvis", f"{11:08x}-0000-4000-8000-000000000000", [
+            user("ukaž"), assistant("Podívám se.", ts=TM.ts(now - 60 * MIN)), assistant(p["title"], ts=TM.ts(now - MIN))])
+        self.assertEqual(JO.last_turn(self.jarvis_tr)[1] // 1000, (now - MIN) // 1000)
+        self.assertEqual(JO.heard(p, p["title"], self.jarvis_tr)[0], "said")
+
+    def test_another_prompt_only_cools_it_and_ne_rejects_it(self):
+        p = self.propose()
+        self.assertEqual(self.says(p["title"], "Co je nového?"), ["proposed"])
+        self.assertEqual((self.reason()[0], self.m._pending()), ("parked", 0))
+        self.assertEqual(self.says("Nic nového, pane.", "ne"), ["proposed"])  # a no to something else
+        for i, no in enumerate(("ne", "Zahoď to!", "zruš", "Neschvaluj to.")):
+            self.fx.clock.advance(1)
+            self.prompt(pid=f"p-no{i}")
+            p = self.propose()
+            self.says(p["title"], no)
+            self.assertEqual(self.ops().get(p["id"])["state"], "rejected", no)
+
+    def test_a_machines_or_a_foreign_prompt(self):
+        self.propose()
+        self.lukas_says("[jarvis wake] něco")
+        self.assertEqual([r["state"] for r in self.ops().all()], ["proposed"])
+        self.m.prompt_seen({"hook_event_name": "jiné"}, self.fx.clock.ms)
+        self.assertEqual([r["state"] for r in self.ops().all()], ["dropped"])
+
+    # ---- more proposals
+    def test_a_new_one_for_the_same_session_replaces_it(self):
+        a = self.propose()
+        b = self.propose(TARGET, "--deny")
+        self.assertEqual([(r["id"], r["state"], r.get("reason")) for r in self.ops().all()],
+                         [(a["id"], "dropped", "superseded"), (b["id"], "proposed", None)])
+
+    def test_another_session_waits_only_while_it_is_hot(self):
+        self.propose()
+        self.second_dialog()
+        self.assertEqual(self.run_cli("propose", OTHER)[0], 2)
+        self.fx.clock.advance(601)
+        self.prompt()
+        self.assertEqual(self.run_cli("propose", OTHER)[0], 0)
+        self.assertEqual(len(self.pending()), 2)
+
+    def test_at_most_ten_stand(self):
+        for i in range(JO.STAND_MAX):
+            self.ops().propose("approve", f"claude-server-s{i}", f"s{i}", "", {}, "p-abc", self.fx.clock.ms)
+        self.fx.clock.advance(601)
+        self.prompt(pid="p-next")
+        rc, _, err = self.run_cli("propose", TARGET)
+        self.assertEqual(rc, 2)
+        self.assertIn("10 dialogů", err)
+
+    # ---- the dialog
+    def test_the_width_of_the_pane_changes_no_fingerprint(self):
+        def fp(raw, ms=1):
+            return JAP.fingerprint("perm", ms, JAP.parse_screen(raw))
+        wide = fp(perm_wrapped(200))
+        for cols in (100, 80, 60, 40):
+            self.assertEqual(fp(perm_wrapped(cols)), wide, cols)
+        self.assertNotEqual(fp(perm_wrapped(80, "rm -rf ~")), wide)
+        self.assertNotEqual(fp(perm_wrapped(80), ms=2), wide)
+        a, b = ("echo Esc to cancel; ls", "echo Esc to cancel; rm")  # a quoted footer hides nothing behind it
+        self.assertNotEqual(fp(perm_wrapped(80, a)), fp(perm_wrapped(80, b)))
+
+    def test_the_width_changes_no_trust_fingerprint(self):
+        pane = JAP.Pane(TARGET, "%2", 199, 200, "1")
+        text = "Accessing workspace:\n/home/u/projekt\nQuick safety check\nEnter to confirm · Esc to cancel"
+        narrow = "Accessing workspace:\n/home/u/pro\njekt\nQuick safety\ncheck\nEnter to confirm · Esc to"
+        self.assertEqual(JAP.Trust(TARGET, pane, "/home/u/projekt", text).fp,
+                         JAP.Trust(TARGET, pane, "/home/u/pro", narrow + "\ncancel").fp)
+
+    def test_the_event_rotated_out_of_the_file(self):
+        J.atomic_write(self.env.path("d-state.json"), json.dumps({"v": 1, "fold": self.fold().s}))
+        with open(self.env.events_path, "w") as f:
+            f.write(ev_line("stop", OTHER, self.fx.clock.ms, 300))
+        self.assertEqual(self.run_cli("show", TARGET)[0], 0)
+        p = self.propose()
+        self.says(p["title"], "ano")
+        self.assertEqual(self.ops().run(p["id"])[0]["state"], "done")
+        self.assertEqual(self.keys(), ["Enter"])
+
+    def test_another_claude_in_the_session_gets_no_key(self):
+        for key, other in (("pid", 999), ("procStart", "x"), ("sessionId", "x")):
+            p = self.propose()
+            self.assertIsNotNone(p["args"][key])
+            with self.ops().lock():
+                p["args"][key] = other
+                self.ops().put(p)
+            self.says(p["title"], "ano")
+            self.assertEqual(self.ops().run(p["id"])[1], JAP.CHANGED, key)
+            self.prompt()
+        self.assertEqual(self.keys(), [])
+
+    def test_ano_to_a_brief_after_a_restart_is_not_its_ano(self):
+        p = self.propose()
+        self.later(3)
+        st = self.fx.state
+        os.replace(os.path.join(st, "last-prompt"), os.path.join(st, "last-prompt.held"))
+        self.assertEqual(self.says("Pane, dobré ráno. Mám pokračovat?", "ano"), ["proposed"])
+        self.assertEqual(self.reason(), ("unread-other", "other"))
+        self.assertEqual(self.says(p["title"], "ano"), ["approved"])
+
+    def test_the_account_may_switch_over_a_standing_one(self):
+        import types
+
+        import jarvisacct
+        self.propose()
+        w = types.SimpleNamespace(s=dict.fromkeys(("request", "verify", "lastSwitch", "lastOkAt", "lastRequestAt"), 0),
+                                  mail=self.m, env=self.env)
+
+        def hold():
+            with mock.patch.object(jarvisacct, "CONVERSATION_MS", 0):
+                return jarvisacct.AccountWorker.hold(w, self.fx.clock.ms, {}, JARVIS, self.fold(), False)
+        self.assertEqual(hold(), "návrh")
+        self.fx.clock.advance(601)
+        self.assertEqual(hold(), "neznám jeho konverzaci")  # the check behind the proposals
+
+    # ---- the sweep
+    def test_jarvis_d_gives_the_sweep_its_picture_and_its_fold(self):
+        import jarvis_d
+        d = jarvis_d.Daemon(self.env)
+        with mock.patch.object(JO.Ops, "sweep") as s:
+            d.tick()
+        now, sessions, fold = s.call_args[0]
+        self.assertIsInstance(sessions, dict)
+        self.assertIs(fold, d.fold)
+        self.assertEqual(fold.s[TARGET]["open"]["ms"], self.ms)
+
+    def test_a_dialog_is_read_once_in_30_s_and_only_while_there_is_time(self):
+        self.propose()
+        reads = lambda: sum(1 for c in self.tm.calls if c[0] == "capture-pane")  # noqa: E731
+        n = reads()
+        self.sweep(fold=self.fold(), s=29)
+        self.assertEqual(reads(), n)
+        with mock.patch.object(JO, "STAND_SWEEP_S", 0):
+            self.sweep(fold=self.fold(), s=2)
+        self.assertEqual(reads(), n)
+        self.sweep(fold=self.fold(), s=1)
+        self.assertEqual(reads(), n + 1)
+        self.sweep(fold=self.fold(), s=29)
+        self.assertEqual(reads(), n + 1)
+
+    def test_it_stands_while_nobody_can_tell(self):
+        self.propose()
+        tmux = self.m.tmux
+        self.m.tmux = lambda args: (124, "")
+        for _ in range(4):
+            self.assertEqual(self.sweep(fold=self.fold()), ["proposed"])
+        self.m.tmux = tmux
+        self.dt.screen = lambda p: "nic, co by šlo přečíst"
+        for _ in range(4):
+            self.assertEqual(self.sweep(fold=self.fold()), ["proposed"])
+        self.dt.screen = perm_edit
+        limit = {TARGET: {"attention": {"kind": "limit", "since": 1}}}
+        for _ in range(4):
+            self.assertEqual(self.sweep(limit, self.fold()), ["proposed"])
+
+    def test_gone_after_two_readings_in_a_row_and_quietly(self):
+        self.propose()
+        good = self.dt.screen
+        for screen, want in ((perm_edit, "proposed"), (good, "proposed"), (perm_edit, "proposed"),
+                             (perm_edit, "expired")):
+            self.dt.screen = screen
+            self.assertEqual(self.sweep(fold=self.fold()), [want])
+        self.assertEqual(self.reason(), ("expired", "gone"))
+        items, _ = JO.digest_items(self.env, 0, self.fx.clock.ms)
+        self.assertIn("zanikl", JO.ops_line(items[-1]))
+        self.assertTrue(JO.ops_say(items[-1]))
+        self.assertEqual(self.keys(), [])
+
+    def test_an_answered_or_another_event_or_a_dead_session_is_gone(self):
+        for what in ("work", "perm", "dead"):
+            self.prompt()
+            self.propose()
+            self.fx.clock.advance(1)
+            sessions = {TARGET: {"state": "dead"}} if what == "dead" else None
+            if not sessions:
+                self.fx.append_events(ev_line(what, TARGET, self.fx.clock.ms, 200, "Bash: jiný"))
+            self.sweep(sessions, self.fold())
+            self.assertEqual(self.sweep(sessions, self.fold())[-1], "expired", what)
+            self.ms = self.fx.clock.ms
+            self.dialog("perm", lambda p: redraw(fixture("perm-always.txt"), p), 4, "Bash: ls /tmp/x")
+
+    def test_the_picture_of_jarvis_d_is_enough_and_no_screen_is_read(self):
+        self.propose()
+        n = len(self.tm.calls)
+        s = {TARGET: {"state": "waiting", "attention": {"kind": "perm", "since": self.ms}}}
+        self.assertEqual(self.sweep(s, self.fold()), ["proposed"])
+        self.assertEqual(len(self.tm.calls), n)
+
+    def test_the_screen_is_never_read_under_the_lock(self):
+        import fcntl
+        self.propose()
+        real, free = self.m.tmux, []
+
+        def tmux(args):
+            with open(os.path.join(self.ops().dir, "ops.lock"), "a+") as f:
+                try:
+                    fcntl.flock(f.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    free.append(True)
+                except OSError:
+                    free.append(False)
+            return real(args)
+        self.m.tmux = tmux
+        self.sweep(fold=self.fold())
+        self.assertTrue(free and all(free), free)
+
+    def test_a_decision_during_the_reading_stays(self):
+        p = self.propose()
+        real = self.m.tmux
+
+        def tmux(args):
+            if self.ops().get(p["id"])["state"] == "proposed":
+                self.ops().decide(p["id"], False, "app:x")
+            return real(args)
+        self.m.tmux = tmux
+        self.assertEqual(self.sweep(fold=self.fold()), ["rejected"])
+
+    # ---- together with the guard, the seeded cache and the check of an account switch (F5g A2, O1, A3)
+    def daemon(self):
+        """A new jarvis-d process, as cron starts one, with time for the sweep and the account."""
+        import jarvis_d
+        d = jarvis_d.Daemon(self.env)
+        d.mail.mail.tmux, d.mail.mail.sleep = self.m.tmux, lambda s: None
+        return d
+
+    def minutes(self, n):
+        for _ in range(n):
+            self.daemon().tick()
+            self.fx.clock.advance(60)
+
+    def told(self):
+        return [(a["kind"], a["text"]) for a in JA.read_alerts(self.env, 0)]
+
+    def test_an_outage_of_jarvis_takes_the_ano_but_never_the_proposal(self):
+        import jarvisguard as JG
+        open(os.path.join(self.fx.state, JA.WAKE_OFF), "w").close()
+        p = self.propose()
+        said = self.fx.clock.ms
+        self.minutes(3)
+        self.fx.registry(JARVIS, 11, "%1", status="waiting", waiting_for="dialog open", status_at=self.fx.clock.ms)
+        self.minutes(12)
+        self.assertIn(("jblock", JG.TEXT["dialog"]), self.told())
+        self.fx.registry(JARVIS, 11, "%1", status="idle", status_at=self.fx.clock.ms)
+        self.minutes(4)
+        self.assertEqual(self.told()[-1], ("jsay", JG.UP_TEXT))
+        ago = (self.fx.clock.ms - said) / 1000
+        self.assertEqual(self.says(p["title"], "ano", ago_s=ago), ["proposed"])
+        self.assertEqual(self.reason(), ("unread", "newer-alert"))
+        self.assertEqual(self.says(p["title"], "ano"), ["approved"])  # said again after the outage
+
+    def test_new_runs_of_jarvis_d_keep_it_until_its_dialog_goes(self):
+        p = self.propose()
+        self.minutes(2)
+        with open(self.env.events_path, "w") as f:  # rotated: only the fold of d-state.json knows the dialog now
+            f.write(ev_line("stop", OTHER, self.fx.clock.ms, 300))
+        self.minutes(3)
+        panes, self.fx.panes = self.fx.panes, None  # tmux silent, longer than the last good answer stands in
+        self.minutes(5)
+        self.fx.panes = panes
+        self.minutes(2)
+        self.assertEqual(self.ops().get(p["id"])["state"], "proposed")
+        self.fx.append_events(ev_line("work", TARGET, self.fx.clock.ms, 200))
+        self.dt.open = False
+        self.minutes(3)
+        rec = self.ops().get(p["id"])
+        self.assertEqual((rec["state"], rec["reason"]), ("expired", "gone"))
+        self.assertEqual(self.keys(), [])
+
+    def test_the_proof_of_a_switch_passes_a_hot_proposal_the_next_request_waits(self):
+        import jarvisacct as JC
+        w = JC.AccountWorker(self.env, {"verify": {"id": "s-1", "from": "x", "to": "default", "since": self.fx.clock.ms,
+                                                   "ok": True}}, mail=self.m)
+        me = {JARVIS: {"name": JARVIS, "self": True, "state": "idle", "pid": 11, "verified": True, "waitingFor": None,
+                       "sessionId": "s", "cfgDir": os.path.join(self.fx.home, ".claude")}}
+        self.propose()
+        self.assertEqual(w.hold(self.fx.clock.ms, me, JARVIS, self.fold(), False), "probíhá")
+        for _ in range(2):
+            w.tick(me, JARVIS, self.fx.clock.ms, self.fold(), {})
+            self.fx.clock.advance(31)
+        self.assertIsNone(w.s["verify"])
+        self.assertEqual(w.s["lastSwitch"]["to"], "default")
+        w.s["lastSwitch"] = None  # its 2 h are over
+        with mock.patch.object(JC, "CONVERSATION_MS", 0):
+            self.assertEqual(w.hold(self.fx.clock.ms, me, JARVIS, self.fold(), False), "návrh")
+            self.fx.clock.advance(601)
+            self.assertIsNone(w.hold(self.fx.clock.ms, me, JARVIS, self.fold(), False))
+
+    # ---- the digest, the older record
+    def test_the_brief_and_the_delta_name_the_standing_ones(self):
+        p = self.propose()
+        self.assertNotIn(p["id"], self.digest("delta", "--peek"))
+        self.fx.clock.advance(601)
+        for cmd in (("delta", "--peek"), ("brief",)):
+            self.assertIn(p["id"] + " (jarvis-test)", self.digest(*cmd), cmd)
+
+    def digest(self, *argv):
+        out = io.StringIO()
+        cr_digest.main(list(argv), env=self.env, out=out, err=out)
+        return out.getvalue()
+
+    def test_a_record_from_before_lives_as_it_did(self):
+        def old():
+            self.prompt()
+            p = self.propose()
+            with self.ops().lock():
+                for k in ("hotUntil", "saidAt", "checkedAt"):
+                    del p[k]
+                p["expires"] = p["created"] + JO.PROPOSAL_MS
+                self.ops().put(p)
+            return p
+        p = old()
+        self.assertEqual(self.says(p["title"] + " Něco dalšího?", "ano")[-1], "approved")
+        old()
+        self.assertEqual(self.says(p["title"], "co je nového?")[-1], "dropped")
+        old()
+        self.fx.clock.advance(599)
+        self.assertEqual(self.m._pending(), 1)
+        self.assertEqual(self.sweep(s=2)[-1], "expired")
+
+
+class TrustStandsTest(TrustTest):
+    """F5g B1: a trust proposal ends when none of its dialogs stands."""
+
+    def test_it_ends_with_its_last_dialog(self):
+        self.assertEqual(self.run_cli("propose", "--trust-all", self.fx.home)[0], 0)
+        x = self.pending()[0]["id"]
+
+        def sweep():
+            self.fx.clock.advance(31)
+            self.ops().sweep(self.fx.clock.ms, {}, self.fold())
+            return self.ops().get(x)["state"]
+        self.assertEqual([sweep(), sweep()], ["proposed"] * 2)
+        self.tt.state["%20"] = "trusted"
+        self.assertEqual([sweep(), sweep(), sweep()], ["proposed"] * 3)
+        self.tt.state["%21"] = "trusted"
+        real, self.m.tmux = self.m.tmux, lambda args: (124, "")
+        self.assertEqual([sweep(), sweep(), sweep()], ["proposed"] * 3)
+        self.m.tmux = real
+        self.assertEqual([sweep(), sweep()], ["proposed", "expired"])
+
+    def test_ap4_a_dialog_the_width_wraps_is_not_gone(self):
+        self.assertEqual(self.run_cli("propose", self.NAMES[0])[0], 0)
+        args = self.pending()[0]["args"]
+        real = self.m.tmux
+        for raw, want in ((" Accessing work\n space:\n /home/u\n Quick saf\n ety check", None), ("$ ls\n", False)):
+            self.m.tmux = lambda a, raw=raw: (0, raw) if a[0] == "capture-pane" else real(a)
+            self.assertIs(JAP.stands(self.m, args), want)
+
+    def test_r2_the_trust_dialog_itself_is_not_told_while_he_is_asked(self):
+        self.assertEqual(self.run_cli("propose", self.NAMES[0])[0], 0)
+        w = JA.AlertWorker(self.env, mail=self.m, presence=lambda: None)
+        for text, want in ((J.TRUST_CZ, True), ("dialog open", False)):
+            w.s["blocks"] = {self.NAMES[0]: {"kind": "waiting", "since": 1, "sig": "waiting|" + text}}
+            self.assertIs(w._asked_now(w._hot_approvals(self.fx.clock.ms), self.NAMES[0]), want)
+
+
+class StandingMutationTest(unittest.TestCase):
+    """F5g B1: (module, class or function, code, mutant, the test that must fail)."""
+
+    MUTANTS = {
+        "hot-all": (JO, "Ops", 'if r["state"] == "proposed" and is_hot(r, now))', 'if r["state"] == "proposed")',
+                    "StandingTest.test_after_10_min_it_holds_nothing_and_still_works"),
+        "stand-10-min": (JO, "Ops", "expires=now + APPROVE_STAND_MS", "expires=now + PROPOSAL_MS",
+                         "StandingTest.test_after_10_min_it_holds_nothing_and_still_works"),
+        "stand-all-kinds": (JO, "Ops", '"expires": now + PROPOSAL_MS, "state": "proposed"',
+                            '"expires": now + APPROVE_STAND_MS, "state": "proposed"',
+                            "StandingTest.test_12_h_is_the_end_and_the_others_keep_10_min"),
+        "candidates-all": (JO, "Ops", "not standing_kind(r) or heard(", "True or heard(",
+                           "StandingTest.test_ano_to_a_fresh_message_sends_it_and_the_approval_stands"),
+        "several": (JO, "Ops", "elif not named and waiting != 1:", "elif False:",
+                    "StandingTest.test_the_sentence_with_a_message_waiting_too_is_several"),
+        "said-anywhere": (JO, "said_last", "before_sentence(text, sentence) is not None", "_spoken(sentence) in _spoken(text)",
+                          "StandingTest.test_another_question_behind_the_sentence_takes_the_ano"),
+        "longer-name": (JO, "before_sentence", 'return None if head and (head[-1].isalnum() or head[-1] in "-_.~/") '
+                        "else head", "return head", "StandingTest.test_the_sentence_of_a_longer_name_is_not_its_own"),
+        "late": (JO, "Ops", "elif not 0 <= now - said_at <= YES_MAX_MS:", "elif False:",
+                 "StandingTest.test_ano_after_half_an_hour_waits_for_the_sentence_again"),
+        "newer-alert": (JO, "Ops", 'elif self.newer_alert(said_at, rec["title"], rec.get("targets") or ()):', "elif False:",
+                        "StandingTest.test_a_newer_alert_takes_the_ano_its_own_does_not"),
+        "own-jask": (JO, "Ops", 'last["kind"] in ("jask", "jblockask") and', "False and",
+                     "StandingTest.test_a_newer_alert_takes_the_ano_its_own_does_not"),
+        "unread-note": (JO, "Ops", 'if a["text"] not in JA.UNREAD_TEXT.values() and', "if",
+                        "StandingTest.test_a_newer_alert_takes_the_ano_its_own_does_not"),
+        "prompt-only": (JO, "Ops", 'said, said_at = heard(rec, rec.get("title"), transcript, prompt)',
+                        'said, said_at = rec["prompt"] is not None, now',
+                        "StandingTest.test_ano_to_a_brief_after_a_restart_is_not_its_ano"),
+        "own-is-hot": (cr_approve, "cmd_propose", "if m._pending() > own:", "if m._pending():",
+                       "StandingTest.test_a_new_one_for_the_same_session_replaces_it"),
+        "always-read": (JO, "Ops", ">= STAND_CHECK_MS]", ">= 0]",
+                        "StandingTest.test_a_dialog_is_read_once_in_30_s_and_only_while_there_is_time"),
+        "no-time-limit": (JO, "Ops", "if time.monotonic() >= end:", "if False:",
+                          "StandingTest.test_a_dialog_is_read_once_in_30_s_and_only_while_there_is_time"),
+        "id-unsaid": (JO, "Ops", "        if not said:\n", "        if not said and not named:\n",
+                      "StandingTest.test_an_id_needs_the_sentence_too_and_a_no_next_to_it_never_approves"),
+        "id-anywhere": (JO, "Ops", 'named = self.M.orders_id(prompt, rec["id"])', 'named = rec["id"] in prompt',
+                        "StandingTest.test_r1_only_the_whole_order_with_the_id_approves"),
+        "id-anywhere-ops": (JO, "Ops", 'if self.M.orders_id(prompt, r["id"])}', 'if r["id"] in prompt}',
+                            "StandingTest.test_r1_the_other_actions_follow_the_same_rule"),
+        "no-id": (JO, "Ops", 'no = words.replace(rec["id"].lower(), " ")', "no = words",
+                  "StandingTest.test_r1_a_no_with_the_id_or_without_it_rejects"),
+        "no-words": (JO, "NO_RE", "|zamitni|odmitni", "", "StandingTest.test_r1_a_no_with_the_id_or_without_it_rejects"),
+        "own-block": (JO, "Ops", 'and not (a["kind"] == "block" and a["name"] in names)', "",
+                      "StandingTest.test_r2_the_block_of_the_very_dialog_never_takes_the_ano"),
+        "any-block": (JO, "Ops", 'a["kind"] == "block" and a["name"] in names', 'a["kind"] == "block"',
+                      "StandingTest.test_r2_a_block_of_another_session_is_a_newer_alert"),
+        "hot-block-emit": (JA, "AlertWorker", "if self._asked_now(hot, name):", "if False:",
+                           "StandingTest.test_r2_no_batch_is_made_of_the_dialog_he_is_asked_about"),
+        "hot-block-template": (JA, "AlertWorker", 'if e["src"] == "block" and self._asked_now(hot, e["name"])]', "if False]",
+                               "StandingTest.test_r2_a_batch_from_before_the_proposal_does_not_tell_it_either"),
+        "hot-block-lost": (JA, "AlertWorker", """            b["told"] = False
+            self.s["recent"].pop(e["name"], None)
+            self.s["answered"]""", '            self.s["answered"]',
+                           "StandingTest.test_r2_a_batch_from_before_the_proposal_does_not_tell_it_either"),
+        "hot-any-dialog": (JA, "AlertWorker", '(b.get("kind"), _i(b.get("since"))) == (ev, ms) or', "True or",
+                           "StandingTest.test_r2_another_dialog_or_another_session_is_told"),
+        "hot-one-name": (JA, "AlertWorker", """== (ev, ms) or self.same_dialog(
+            name, b.get("kind"), _i(b.get("since")), ev, ms)""", "== (ev, ms)",
+                         "StandingTest.test_r2_the_registrys_name_of_the_dialog_is_the_same_dialog"),
+        "asked-ignored": (JO, "heard", "if 0 < ms <= at else (None, ms)", "if False else (None, ms)",
+                          "StandingTest.test_r5_an_ano_under_the_exact_jask_counts"),
+        "asked-for-ever": (JO, "heard", "if 0 < ms <= at else", "if at else",
+                           "StandingTest.test_r5_but_not_after_another_turn_a_newer_line_or_half_an_hour"),
+        "asked-cut": (JA, "AlertWorker", 'if JO.before_sentence(text, prop["ask"] if is_mail else prop.get("title")) is None:',
+                      "if False:", "StandingTest.test_r5_a_cut_sentence_is_not_the_exact_one"),
+        "reason": (JA, "unread_text", 'UNREAD_TEXT.get(e.get("reason")) or UNREAD_TEXT["unsaid"]', 'UNREAD_TEXT["unsaid"]',
+                   "StandingTest.test_r6_lukas_hears_the_true_reason"),
+        "other-told": (JO, "Ops", 'why = "unsaid" if named or not other else "other"', 'why = "unsaid"',
+                       "StandingTest.test_r6_an_ano_to_another_question_is_only_in_the_delta"),
+        "other-counts": (JO, "Ops", 'self.transition(rec, "proposed", ev="unread-other", reason=why)\n            return',
+                         'rec["unreadAt"] = now\n            self.transition(rec, "proposed", ev="unread-other", reason=why)\n'
+                         "            return", "StandingTest.test_r6_an_ano_to_another_question_is_only_in_the_delta"),
+        "superseded-told": (JO, "digest_items", 'e.get("reason") == "superseded"', "False",
+                            "StandingTest.test_l4_a_replaced_proposal_is_no_news"),
+        "answered-in-tui": (JAP, "stands", 'if s.get("state") in ("busy", "idle") and', "if False and",
+                            "StandingTest.test_l5_the_registry_that_moved_on_means_answered"),
+        "answered-limit": (JAP, "stands", 'and att.get("kind") != "limit" \\', "\\",
+                           "StandingTest.test_l5_the_registry_that_moved_on_means_answered"),
+        "answered-no-registry": (JAP, "stands", ' and not s.get("noRegistry")', "",
+                                 "StandingTest.test_l5_the_registry_that_moved_on_means_answered"),
+        "said-at-first": (JO, "last_turn", 'turns[-1][2] = J._ts_ms(', 'turns[-1][2] = turns[-1][2] or J._ts_ms(',
+                          "StandingTest.test_n3_the_time_of_the_sentence_is_the_last_text_of_the_turn"),
+        "trust-wrapped": (JAP, "_trust_stands", 'return None if "Accessingworkspace:" in squash(trust_plain(raw)) else False',
+                          "return False", "TrustStandsTest.test_ap4_a_dialog_the_width_wraps_is_not_gone"),
+        "trust-any-dialog": (JA, "AlertWorker", 'return b.get("sig") == "waiting|" + J.TRUST_CZ', "return True",
+                             "TrustStandsTest.test_r2_the_trust_dialog_itself_is_not_told_while_he_is_asked"),
+        "other-prompt-drops": (JO, "Ops", 'self.transition(rec, "proposed", ev="parked")',
+                               'self.transition(rec, "dropped", reason="no-yes")',
+                               "StandingTest.test_another_prompt_only_cools_it_and_ne_rejects_it"),
+        "stays-hot": (JO, "Ops", 'rec["hotUntil"] = now', "pass",
+                      "StandingTest.test_another_prompt_only_cools_it_and_ne_rejects_it"),
+        "no-is-nothing": (JO, "Ops", "and (said or no != words):", "and False:",
+                          "StandingTest.test_another_prompt_only_cools_it_and_ne_rejects_it"),
+        "no-to-anything": (JO, "Ops", "and (said or no != words):", "and True:",
+                           "StandingTest.test_another_prompt_only_cools_it_and_ne_rejects_it"),
+        "no-replace": (JO, "Ops", 'self.transition(r, "dropped", reason="superseded")', "pass",
+                       "StandingTest.test_a_new_one_for_the_same_session_replaces_it"),
+        "no-max": (JO, "Ops", "if len(old) - len(same) >= STAND_MAX:", "if False:",
+                   "StandingTest.test_at_most_ten_stand"),
+        "layout": (JAP, "parse_screen", 'region = squash("\\n".join(', 'region = str("\\n".join(',
+                   "StandingTest.test_the_width_of_the_pane_changes_no_fingerprint"),
+        "footer-first": (JAP, "parse_screen", 's.rfind("Esctocancel")', 's.find("Esctocancel")',
+                         "StandingTest.test_the_width_of_the_pane_changes_no_fingerprint"),
+        "no-ms": (JAP, "fingerprint", 'f"{ev} {ms}\\n', 'f"{ev}\\n',
+                  "StandingTest.test_the_width_of_the_pane_changes_no_fingerprint"),
+        "trust-layout": (JAP, "Trust", "squash(text)]", "text]",
+                         "StandingTest.test_the_width_changes_no_trust_fingerprint"),
+        "no-fold": (JO, "Ops", ", fold=daemon_fold(self.env))", ")",
+                    "StandingTest.test_the_event_rotated_out_of_the_file"),
+        "no-fold-cli": (cr_approve, "_dialog", "fold or JO.daemon_fold(m.env)", "fold",
+                        "StandingTest.test_the_event_rotated_out_of_the_file"),
+        "same-claude": (JAP, "execute", "\\\n            or not same_claude(d.target, args):", ":",
+                        "StandingTest.test_another_claude_in_the_session_gets_no_key"),
+        "unknown-is-gone": (JAP, "stands", "== args.get(\"fp\") if p else None", "== args.get(\"fp\") if p else False",
+                            "StandingTest.test_it_stands_while_nobody_can_tell"),
+        "tmux-is-gone": (JAP, "stands", "    if isinstance(t, str):\n        return None\n    if not same_claude(t, args):",
+                         "    if isinstance(t, str):\n        return False\n    if not same_claude(t, args):",
+                         "StandingTest.test_it_stands_while_nobody_can_tell"),
+        "limit-is-gone": (JAP, "stands", 'if att.get("kind") == "limit":', "if False:",
+                          "StandingTest.test_it_stands_while_nobody_can_tell"),
+        "one-reading": (JO, "Ops", ">= GONE_READS", ">= 1",
+                        "StandingTest.test_gone_after_two_readings_in_a_row_and_quietly"),
+        "not-in-a-row": (JO, "Ops", 'rec["goneReads"] = 0 if seen else', 'rec["goneReads"] = rec.get("goneReads") if '
+                         "seen else", "StandingTest.test_gone_after_two_readings_in_a_row_and_quietly"),
+        "event": (JAP, "stands", "    if (op.get(\"ev\"), op.get(\"ms\")) != (args.get(\"ev\"), args.get(\"ms\")):",
+                  "    if False:", "StandingTest.test_an_answered_or_another_event_or_a_dead_session_is_gone"),
+        "dead": (JAP, "stands", '    s = sessions.get(name) or {}\n    if s.get("state") in GONE_STATES:',
+                 "    s = sessions.get(name) or {}\n    if False:",
+                 "StandingTest.test_an_answered_or_another_event_or_a_dead_session_is_gone"),
+        "attention": (JAP, "stands", 'if (att.get("kind"), att.get("since")) ==', "if False and () ==",
+                      "StandingTest.test_the_picture_of_jarvis_d_is_enough_and_no_screen_is_read"),
+        "under-lock": (JO, "Ops", "        seen = self._watch_dialogs(now, sessions, fold)\n        with self.lock():\n",
+                       "        with self.lock():\n            seen = self._watch_dialogs(now, sessions, fold)\n",
+                       "StandingTest.test_the_screen_is_never_read_under_the_lock"),
+        "legacy": (JO, "standing_kind", 'and rec.get("hotUntil") is not None', "",
+                   "StandingTest.test_a_record_from_before_lives_as_it_did"),
+        "trust-any": (JAP, "stands", "return True if True in seen else None if None in seen else False",
+                      "return all(seen)", "TrustStandsTest.test_it_ends_with_its_last_dialog"),
+        "trust-tmux": (JAP, "stands", 'return False if t == "no-claude" else None', "return False",
+                       "TrustStandsTest.test_it_ends_with_its_last_dialog"),
+    }
+
+    def test_every_rule_fails_its_test_without_it(self):
+        TM.run_mutants(self, sys.modules[__name__], self.MUTANTS)
+
+
 class MutationTest(unittest.TestCase):
     MUTANTS = {
         "trust-yes-check": (lambda: _mut(JAP, "execute_trust", " or not TRUST_YES.search(trust_plain(raw))", ""),
@@ -748,7 +1625,7 @@ class MutationTest(unittest.TestCase):
                   FlowTest),
         "prod": (lambda: _mut(JAP, "read_dialog", '"""(Dialog, None) or (None, why in Czech)."""\n    if mail.check_high_impact(name):',
                               '"""(Dialog, None) or (None, why in Czech)."""\n    if False:'), ShowTest),
-        "one-at-a-time": (lambda: _mut(cr_approve, "cmd_propose", "if m._pending():", "if False:"), FlowTest),
+        "one-at-a-time": (lambda: _mut(cr_approve, "cmd_propose", "if m._pending() > own:", "if False:"), FlowTest),
         "always-propose": (lambda: mock.patch.object(JO.Ops, "propose", lambda self, kind, target, title, detail, args,
                                                      pid, now, targets=None: self.start_now(
             kind, target, title, detail, args, pid, "named", 1)[0]), FlowTest),
@@ -758,7 +1635,7 @@ class MutationTest(unittest.TestCase):
                                         "if False:"), QuestionTest),
         "region-yes": (lambda: _mut(JAP, "execute", 'not APPROVE_RE.search(p["shown"])',
                                     "not APPROVE_RE.search(plain(raw))"), FlowTest),
-        "relay-code-text": (lambda: mock.patch.object(JA.AlertWorker, "_approve_sentence", lambda self: None),
+        "relay-code-text": (lambda: mock.patch.object(JA.AlertWorker, "_approve_sentence", lambda self, p, r="": None),
                             RelayTextTest),
         "deny-escape": (lambda: _mut(JAP, "execute", 'mail.tmux(["send-keys", "-t", pane, "Escape"])',
                                      'mail.tmux(["send-keys", "-t", pane, "Enter"])'), FlowTest),
@@ -771,14 +1648,15 @@ class MutationTest(unittest.TestCase):
                                       "if False:"), Round4Test),
         "cut-words": (lambda: _mut(JAP, "parse_screen", "cut = len(l.rstrip()) >= width - 1", "cut = False"),
                       Round4Test),
-        "verbatim": (lambda: mock.patch.object(JO, "said_verbatim", lambda s, t, c=None: True), Round4Test),
+        "verbatim": (lambda: mock.patch.object(JO, "said_last", lambda s, t, c=None: (True, 10 ** 15)), Round4Test),
         "whole-command": (lambda: _mut(JAP, "_what", "CONTENT_MAX + 200)", "140)"), Round5Test),
         "unread-told": (lambda: _mut(JA, "AlertWorker", 'elif e.get("ev") == "unread" and e.get("kind") == "approve":',
                                      "elif False:"), Round5Test),
         "unread-once": (lambda: _mut(JO, "Ops", 'ev="unread" if first else "unread-again"', 'ev="unread"'),
                         Round5Test),
-        "last-turn": (lambda: mock.patch.object(JO, "last_turn_text", lambda p, c=None, max_bytes=0: " ".join(
-            J._assistant_text(d) for d in map(json.loads, J.read_tail(p, 10 ** 6)) if d.get("type") == "assistant")),
+        "last-turn": (lambda: mock.patch.object(JO, "last_turn", lambda p, c=None, max_bytes=0: (" ".join(
+            J._assistant_text(d) for d in map(json.loads, J.read_tail(p, 10 ** 6)) if d.get("type") == "assistant"),
+            T0 - 30000)),
             Round5Test),
         "step-check": (lambda: _mut(JAP, "_move_to", "if not p or fingerprint(d.ev, d.ms, p) != d.fp or "
                                     "p[\"pointer\"] is None:", "if not p or p[\"pointer\"] is None:"), QuestionTest),
