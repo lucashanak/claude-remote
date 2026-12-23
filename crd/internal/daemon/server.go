@@ -10,6 +10,8 @@ import (
 	"net"
 	"os"
 	"os/signal"
+	"path/filepath"
+	"runtime"
 	"runtime/debug"
 	"sort"
 	"strconv"
@@ -51,6 +53,7 @@ type Server struct {
 	byName  map[string]Stream
 	rpc     RPCHandler   // nil when package rpc is not linked in
 	input   InputHandler // nil when package input is not linked in
+	term    TermHandler  // nil when package term is not linked in
 	feats   []string
 	ep      string
 	inGen   string
@@ -66,6 +69,7 @@ type Server struct {
 	hs       map[*net.UnixConn]time.Time // connections still in the handshake, with their accept time
 	hsWG     sync.WaitGroup
 	off      bool
+	termOff  bool // crd-term.off
 	stopping bool
 	stop     chan struct{}
 	stopOnce sync.Once
@@ -168,7 +172,14 @@ func Serve(p Paths, stderr io.Writer) int {
 			s.input = h
 		}
 	}
-	s.feats = offeredAll(s.streams, s.rpc != nil, s.input != nil)
+	if termFactory != nil {
+		if h, err := termFactory(&TermEnv{Paths: p, Log: lg}); err != nil {
+			lg.Log("CRITICAL", "term-init-failed", TruncUTF8(err.Error(), 200)) // like rpc: the feature is not offered
+		} else {
+			s.term = h
+		}
+	}
+	s.feats = offeredAll(s.streams, s.rpc != nil, s.input != nil, s.term != nil)
 	if s.ln, err = listen(p.Sock); err != nil {
 		lg.Log("listen-failed", "err", err)
 		return 1
@@ -177,6 +188,9 @@ func Serve(p Paths, stderr io.Writer) int {
 	// crd.off present at start: the providers start stopped (no rotation, no polling) before their first round
 	if _, err := os.Stat(p.Off); err == nil {
 		s.setOff(true)
+	}
+	if _, err := os.Stat(p.TermOff); err == nil {
+		s.setTermOff(true)
 	}
 	for _, st := range s.streams {
 		go st.Start(s.stop)
@@ -271,6 +285,9 @@ func (s *Server) Healthy() bool {
 	if s.rpc != nil && now.Sub(s.rpc.Heartbeat()) > healthyWithin {
 		return false
 	}
+	if s.term != nil && now.Sub(s.term.Heartbeat()) > healthyWithin {
+		return false
+	}
 	return true
 }
 
@@ -284,9 +301,9 @@ func (s *Server) tmuxPid() (int64, bool) {
 	return 0, false
 }
 
-// offeredAll is offered plus rpc.exec and in.once when their handlers are linked in, in ProductFeats order.
-func offeredAll(ss []Stream, rpc, input bool) []string {
-	have := map[string]bool{"rpc.exec": rpc, crp.FeatInOnce: input}
+// offeredAll is offered plus rpc.exec, in.once and term.pty when their handlers are linked in, in ProductFeats order.
+func offeredAll(ss []Stream, rpc, input, term bool) []string {
+	have := map[string]bool{"rpc.exec": rpc, crp.FeatInOnce: input, crp.FeatTermPty: term}
 	for _, f := range offered(ss) {
 		have[f] = true
 	}
@@ -318,14 +335,14 @@ func (s *Server) watchdog() {
 	}
 }
 
-// watchOff follows crd.off (spec §1.4): inotify on ~/.claude-remote plus a 1 s stat backstop.
+// watchOff follows crd.off (spec §1.4) and crd-term.off: inotify on ~/.claude-remote plus a 1 s stat backstop.
 func (s *Server) watchOff() {
 	kick := make(chan struct{}, 1)
 	if in, err := NewInotify(); err == nil {
 		defer in.Close()
 		_ = in.AddDir(s.P.CR)
 		go in.Run(func(_, name string) {
-			if name == "crd.off" || name == "" {
+			if name == "crd.off" || name == "crd-term.off" || name == "" {
 				select {
 				case kick <- struct{}{}:
 				default:
@@ -338,12 +355,31 @@ func (s *Server) watchOff() {
 	for {
 		_, err := os.Stat(s.P.Off)
 		s.setOff(err == nil)
+		_, err = os.Stat(s.P.TermOff)
+		s.setTermOff(err == nil)
 		select {
 		case <-s.stop:
 			return
 		case <-kick:
 		case <-t.C:
 		}
+	}
+}
+
+// setTermOff switches the terminal alone (crd-term.off): its gens end with E_OFF, the connections live on.
+func (s *Server) setTermOff(off bool) {
+	s.mu.Lock()
+	same, busy := s.termOff == off, s.off || s.stopping
+	s.termOff = off
+	s.mu.Unlock()
+	if same || s.term == nil {
+		return
+	}
+	s.Log.Log("crd-term-off", "on", off)
+	if off {
+		s.term.Refuse(crp.EOff)
+	} else if !busy { // else setOff resumes it, or nobody
+		s.term.Resume()
 	}
 }
 
@@ -354,6 +390,7 @@ func (s *Server) setOff(off bool) {
 		return
 	}
 	s.off = off
+	termOff := s.termOff
 	conns := make([]*conn, 0, len(s.conns))
 	for _, c := range s.conns {
 		conns = append(conns, c)
@@ -362,6 +399,9 @@ func (s *Server) setOff(off bool) {
 	s.Log.Log("crd-off", "on", off, "conns", len(conns))
 	if off && s.input != nil {
 		s.input.Refuse(crp.EOff) // before the wait for the providers: no message starts after crd.off
+	}
+	if off && s.term != nil {
+		s.term.Refuse(crp.EOff)
 	}
 	// The providers first, so a round already reading ends before a client hears E_OFF (review A-F3); but never more
 	// than offWait: a provider that hangs must not keep the BYE, or the way back when crd.off goes away, from
@@ -392,30 +432,37 @@ func (s *Server) setOff(off bool) {
 	if s.input != nil {
 		s.input.Resume()
 	}
+	if s.term != nil && !termOff {
+		s.term.Resume()
+	}
 }
 
-// ackFlush bounds the wait for the INACKs of the last inputs to be written (B6 R6).
+// ackFlush bounds the wait for the INACKs and TINACKs of the last inputs to be written (B6 R6).
 const ackFlush = 500 * time.Millisecond
 
 // stopWork ends what runs for the clients before their BYE: the rpc children (TERM, 1 s, KILL; dodatek 1 A6) and, at
-// the same time, the input: what has not started is refused with code, a running plan ends within 3 s. A BYE drops
-// what is still queued, so the INACKs go out first: a message that arrived must not end as "may have arrived" (K8).
+// the same time, the input and the terminal: what has not started is refused with code, a running plan ends within 3 s.
+// A BYE drops what is still queued, so the INACKs and TINACKs go out first: a message that arrived must not end as "may have arrived" (K8).
 func (s *Server) stopWork(code string, conns []*conn) {
 	var wg sync.WaitGroup
 	if s.rpc != nil {
 		wg.Add(1)
 		go func() { defer wg.Done(); s.rpc.Stop() }()
 	}
+	if s.term != nil {
+		wg.Add(1)
+		go func() { defer wg.Done(); s.term.Stop(code) }()
+	}
 	if s.input != nil {
 		s.input.Stop(code)
 	}
 	wg.Wait()
-	if s.input == nil {
+	if s.input == nil && s.term == nil {
 		return
 	}
 	until := time.Now().Add(ackFlush)
 	for _, c := range conns {
-		if c.feats[crp.FeatInOnce] {
+		if c.feats[crp.FeatInOnce] || c.feats[crp.FeatTermPty] {
 			c.w.waitFirstClass(until)
 		}
 	}
@@ -464,6 +511,9 @@ func (s *Server) StatsLine() string {
 			fmt.Fprintf(&b, " %s=%s", k, v)
 		}
 	}
+	if s.term != nil {
+		s.term.Stats(func(k, v string) { fmt.Fprintf(&b, " %s=%s", k, v) })
+	}
 	fmt.Fprintf(&b, " rss_kb=%d mem_limit_kb=%d up_s=%d", rssKB(), memLimitKB(), int64(time.Since(s.started).Seconds()))
 	return b.String()
 }
@@ -502,12 +552,29 @@ func (s *Server) endHandshake(nc *net.UnixConn, once *bool) {
 	s.hsWG.Done()
 }
 
+// PanicSite says what a recovered panic was and where: the type of its value, the function, the file and the line, never
+// the value, which may hold what the user typed. Called from the deferred function that recovered.
+func PanicSite(r any) string {
+	pcs := make([]uintptr, 64)
+	frames := runtime.CallersFrames(pcs[:runtime.Callers(2, pcs)])
+	for panicked := false; ; {
+		f, more := frames.Next()
+		if panicked && !strings.HasPrefix(f.Function, "runtime.") {
+			return fmt.Sprintf("%T at %s %s:%d", r, f.Function, filepath.Base(f.File), f.Line)
+		}
+		panicked = panicked || f.Function == "runtime.gopanic"
+		if !more {
+			return fmt.Sprintf("%T", r)
+		}
+	}
+}
+
 func (s *Server) handle(nc *net.UnixConn) {
 	var c *conn
 	// The general backstop (dodatek 2 P1.1): a panic in this connection's goroutine closes this connection only.
 	defer func() {
 		if r := recover(); r != nil {
-			s.Log.Log("CRITICAL", "panic", TruncUTF8(fmt.Sprint(r), 200), "conn", connID(c))
+			s.Log.Log("CRITICAL", "panic", PanicSite(r), "conn", connID(c))
 			if c != nil {
 				s.closeConn(c)
 			}
@@ -641,6 +708,9 @@ func (s *Server) handle(nc *net.UnixConn) {
 				c.resume[st] = o
 			}
 		}
+	}
+	if c.feats[crp.FeatTermPty] {
+		c.term = NewTermTable(id, s.term, c.Send, time.Now)
 	}
 	c.w = newWriter(nc, int(neg.MaxFrame), func() { nc.Close(); close(c.wdone) })
 	c.w.deadline, c.w.kill, c.w.timeout = nc.SetWriteDeadline, func() { nc.Close() }, s.writeTO
@@ -805,6 +875,9 @@ func (s *Server) closeConn(c *conn) {
 		if s.input != nil {
 			s.input.Gone(c)
 		}
+		if c.term != nil {
+			c.term.Close()
+		}
 		c.w.terminate(nil)
 		s.Log.Log("conn-close", "conn", c.id, "dev", c.dev, "link", c.link, "att", c.att, "cause", c.cause())
 	})
@@ -820,6 +893,7 @@ type conn struct {
 	resume        map[string]crp.Obj
 	env           map[string]string // the shim prelude's environment (spec §6.4)
 	w             *writer
+	term          *TermTable // nil without term.pty
 	pingMs        atomic.Int64
 	done, wdone   chan struct{}
 	closeOnce     sync.Once
@@ -940,12 +1014,21 @@ func (c *conn) readLoop(rd *crp.Reader) {
 	}
 }
 
-// featureOf maps the types whose feature B1a never offers (dodatek R4).
-var featureOf = map[crp.Type]string{crp.TSIZE: "term", crp.INSKIP: "in", crp.RPC: "rpc.exec"}
+// termActive implements Env.TermActive.
+func (c *conn) termActive() bool { return c.term != nil && c.term.Active() }
+
+// featureOf maps the types whose feature was not negotiated (dodatek R4).
+var featureOf = map[crp.Type]string{crp.TSIZE: crp.FeatTermPty, crp.TIN: crp.FeatTermPty, crp.INSKIP: "in", crp.RPC: "rpc.exec"}
 
 func (c *conn) dispatch(f crp.Frame) error {
 	if f.Ignored {
 		return nil
+	}
+	if c.term != nil {
+		st, _ := crp.Str(f.Header, "st")
+		if f.Type == crp.TIN || f.Type == crp.TSIZE || (st == crp.FeatTermPty && (f.Type == crp.SUB || f.Type == crp.UNSUB)) {
+			return c.term.Frame(f)
+		}
 	}
 	switch f.Type {
 	case crp.PING:
@@ -986,6 +1069,12 @@ func (c *conn) dispatch(f crp.Frame) error {
 		for st, v := range acks {
 			s := c.s.byName[st]
 			a, ok := v.(map[string]any)
+			if c.term != nil && st == crp.FeatTermPty && ok {
+				if err := c.term.Ack(a); err != nil {
+					return err
+				}
+				continue
+			}
 			if s == nil || !c.feats[st] || !ok {
 				return fmt.Errorf("ACK of a stream not offered: %q", st)
 			}

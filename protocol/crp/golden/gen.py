@@ -7,7 +7,7 @@ the reference negotiation parameters) recorded next to `expect`, so the Go and K
 of re-typing build_vectors(). Frames, streams and expect are byte-for-byte unchanged, except the login junk of
 vector 01, which names the documentation address 192.0.2.1 (RFC 5737) instead of a LAN address (B1a review A-F18).
 Batch B6 added vectors 46-50 (feature `in.once`, the input crd really delivers); 15, 16 and 33-37 describe the durable
-`in`, which no daemon offers.
+`in`, which no daemon offers. Batch B7 added 51-64 (feature `term.pty`); 12-14 and 42 describe an older `term`.
 
 Run:  python3 -I gen.py            (writes NN-*.json + index.json next to this file, then re-verifies them)
       python3 -I gen.py --check    (only verifies the files on disk; exit 1 on any mismatch)
@@ -48,7 +48,7 @@ TYPES = {
     0x10: "SUB", 0x11: "UNSUB", 0x12: "ACK",
     0x20: "EV", 0x21: "SNAP", 0x22: "TX",
     0x30: "TOUT", 0x31: "TSTATE", 0x32: "TSIZE",
-    0x40: "IN", 0x41: "INACK", 0x42: "INSKIP",
+    0x40: "IN", 0x41: "INACK", 0x42: "INSKIP", 0x43: "TIN", 0x44: "TINACK",
     0x50: "RPC", 0x51: "RPCRES", 0x52: "RPCPART",
 }
 CODE = {v: k for k, v in TYPES.items()}
@@ -56,10 +56,10 @@ C2S, S2C, BOTH = {"c2s"}, {"s2c"}, {"c2s", "s2c"}
 DIRS = {
     "HELLO": C2S, "WELCOME": S2C, "BYE": BOTH, "PING": BOTH, "PONG": BOTH, "ERR": S2C, "STATE": C2S,
     "SUB": C2S, "UNSUB": C2S, "ACK": C2S, "EV": S2C, "SNAP": S2C, "TX": S2C,
-    "TOUT": S2C, "TSTATE": S2C, "TSIZE": C2S, "IN": C2S, "INACK": S2C, "INSKIP": C2S,
+    "TOUT": S2C, "TSTATE": S2C, "TSIZE": C2S, "IN": C2S, "INACK": S2C, "INSKIP": C2S, "TIN": C2S, "TINACK": S2C,
     "RPC": C2S, "RPCRES": S2C, "RPCPART": S2C,
 }
-BLOB_TYPES = {"EV", "TX", "TOUT", "IN", "RPC", "RPCRES", "RPCPART"}
+BLOB_TYPES = {"EV", "TX", "TOUT", "IN", "TIN", "RPC", "RPCRES", "RPCPART"}
 FIRST_FRAME = {"c2s": {"HELLO"}, "s2c": {"WELCOME", "BYE"}}
 
 REQUIRED = {
@@ -73,22 +73,25 @@ REQUIRED = {
     "EV": ["st", "ep", "seq"],
     "SNAP": ["st", "ep", "seq", "from", "reason"],
     "TX": ["wid", "u", "f", "o", "enc"],
-    "TOUT": ["sid", "tseq"],
+    "TOUT": ["sid"],  # and tseq (term), or gen and o (term.pty)
     "TSTATE": ["sid", "state"],
     "TSIZE": ["sid", "cols", "rows"],
     "IN": ["sid", "iseq", "exp"],
     "INACK": ["sid", "iseq", "st"],
     "INSKIP": ["sid", "to"],
+    "TIN": ["sid", "gen", "n", "k", "exp"],
+    "TINACK": ["sid", "gen", "from", "n", "st"],
     "RPC": ["id", "m", "tag", "cmd", "ms"],
     "RPCRES": ["id", "ok"],
     "RPCPART": ["id", "part"],
 }
 # Top-level header keys with a fixed JSON type wherever they appear (nested objects are not checked here).
 INT_FIELDS = {"hi", "at", "seq", "iseq", "tseq", "f", "o", "t", "maxFrame", "cols", "rows", "part", "att", "id", "ms", "to",
-              "from", "now", "pingMs", "retryMs", "min", "max", "exp"}
+              "from", "now", "pingMs", "retryMs", "min", "max", "exp", "gen", "n"}
 STR_FIELDS = {"st", "ep", "sid", "dev", "link", "ie", "code", "re", "tag", "cmd", "m", "wid", "u", "enc", "reason",
-              "state", "app", "srv", "conn", "inGen", "owner", "via", "orig", "rule", "msg"}
-BOOL_FIELDS = {"fg", "ok", "last", "more", "reset", "redraw", "active"}
+              "state", "app", "srv", "conn", "inGen", "owner", "via", "orig", "rule", "msg", "k", "marker"}
+# `resume` has no type here: in HELLO it is an object.
+BOOL_FIELDS = {"fg", "ok", "last", "more", "reset", "redraw", "active", "painted", "quiet", "renew"}
 NONNEG_INT = INT_FIELDS - {"t"}
 
 
@@ -127,8 +130,10 @@ def validate(name, header, has_blob):
             raise ProtoError("E_PROTO", f"{name}.{k} is not a boolean")
     if has_blob and name not in BLOB_TYPES:
         raise ProtoError("E_PROTO", f"{name} carries a blob")
-    if name in ("TX", "TOUT", "IN") and not has_blob:
+    if name in ("TX", "TOUT", "IN", "TIN") and not has_blob:
         raise ProtoError("E_PROTO", f"{name} without blob")
+    if name == "TOUT" and "tseq" not in header and not ("gen" in header and "o" in header):
+        raise ProtoError("E_PROTO", "TOUT needs tseq, or gen and o")
     if name == "EV":
         st = header.get("st")
         if st == "ev" and not has_blob:
@@ -617,6 +622,536 @@ def once_escapes(at_ms):
         if out[-1]:
             typed = t
     return out
+
+
+# --------------------------------------------------------------------------------------------------
+# Feature term.pty (batch B7, vectors 51-64): the terminal of a tab over crd. A `gen` is one subscription, numbered by
+# the client, rising over the whole connection. The durable `term` (12-14, 42) is an older draft no daemon offers.
+# --------------------------------------------------------------------------------------------------
+FEAT_TERM_PTY = "term.pty"
+TERM_SERVER_FEATS = ["ev", "sess", "tx", FEAT_IN_ONCE, FEAT_TERM_PTY, "rpc.exec", "gzip"]  # daemon order
+TERM_MAX_BLOB = 16384  # one TIN or TOUT
+TERM_MARKER = re.compile(r"[A-Za-z0-9._-]{1,163}")
+TERM_EXP_MS = 5000
+TERM_LOCKED = -1  # the image lock P: -1 = locked until an image ends, 0 = open, else the offset whose ACK opens it
+# TSTATE that ends a gen -> its reasons
+TERM_ENDS = {
+    "refused": ["E_NO_SESSION", "E_TMUX_SOCKET", "E_OFF", "E_SHUTDOWN", "E_BUSY", "E_TERM_TMUX", "E_TERM_IMAGE", "E_TERM_FAULT"],
+    "detached": ["external"],
+    "gone": ["ended", "server-changed"],
+}
+# TINACK refused codes (nothing went into the pane) -> how the client gets its input back: "self" (it asks at once),
+# "button" (the user does), "cause" (as the code that stopped the input; "self" when it is not known), "gen" (a new
+# gen), None (the gen ends).
+TERM_REFUSED = {
+    "E_TERM_LOCKED": "self", "E_TERM_SCROLL": "self", "E_TERM_PANE": "self", "E_TERM_HALT": "cause", "E_TERM_GEN": "gen",
+    "E_PANE_MODE": "button", "E_BUSY": "button", "E_IN_EXPIRED": "button", "E_IN_SIZE": "button",
+    "E_IN_UNSUPPORTED": "button", "E_IN_UTF8": "button",
+    "E_NO_SESSION": None, "E_TMUX_SOCKET": None, "E_OFF": None, "E_SHUTDOWN": None,
+}
+TERM_UNKNOWN = {"E_TIMEOUT": "button", "E_IN_PARTIAL": "button"}
+# Which refusal is told when several apply: the first of these groups.
+TERM_RANK = [["E_TERM_GEN"], ["E_TERM_HALT"], ["E_IN_EXPIRED"], ["E_IN_SIZE", "E_IN_UNSUPPORTED", "E_IN_UTF8"],
+             ["E_TERM_LOCKED"], ["E_BUSY"], ["E_NO_SESSION", "E_TMUX_SOCKET", "E_OFF", "E_SHUTDOWN"], ["E_TERM_PANE"],
+             ["E_PANE_MODE"], ["E_TERM_SCROLL"]]
+TERM_END_CODES = TERM_RANK[6]  # a gen refused with one of these passes it on to the inputs that have not started
+
+
+def term_first(codes):
+    """The code to tell of those that apply; None when none does."""
+    for group in TERM_RANK:
+        for c in codes:
+            if c in group:
+                return c
+    assert not any(codes), codes
+    return None
+
+
+class TermInput:
+    """One TIN with what the gen looked like when it came: an input is judged by that AND by the state at its write."""
+
+    def __init__(self, g, n, k, blob, more):
+        self.n, self.k, self.blob, self.more, self.cont = n, k, blob, more, False
+        self.rx = (g.p, g.stop, g.confirmed, g.redraws, g.ever)
+        self.started, self.st, self.code = False, None, None
+
+    @property
+    def ctrl_c(self):
+        return self.k == "k" and self.blob == b"\x03"
+
+
+class TermGen:
+    """Daemon side of one gen: image lock, stop of the input, order of the TINACKs, TSIZE. No tmux and no time in it.
+    `bind` counts the panes the gen was bound to; `confirmed` is the one whose image the client has on its display."""
+
+    def __init__(self, sid, gen, cols, rows, send):
+        self.sid, self.gen, self.cols, self.rows, self.send = sid, gen, cols, rows, send
+        self.attached = self.ended = False
+        self.sent = self.acked = self.redraws = 0
+        self.p, self.stop = TERM_LOCKED, "no"
+        self.bind, self.confirmed, self.ever = 1, 0, False
+        self.img = None  # the image that started last: {"bind", "renew", "open"}
+        self.last, self.paste, self.owed = 0, False, []
+        self.resize = self.redraw = False
+        self.later = None  # a TSIZE with renew that waits for the inputs before it: [cols, rows, last n]
+
+    # --- image ---
+    def attach(self):
+        self.attached = True
+        self.send("TSTATE", {"sid": self.sid, "gen": self.gen, "state": "attached"})
+
+    def out(self, blob, start=False, end=False):
+        assert self.attached and not self.ended and 0 < len(blob) <= TERM_MAX_BLOB
+        h = {"sid": self.sid, "gen": self.gen}
+        if self.img is None:  # the first image carries no flag and meets no request
+            self.img = {"bind": self.bind, "renew": False, "open": True}
+        elif start:
+            self.p, self.redraw = TERM_LOCKED, False
+            self.redraws += 1
+            self.img = {"bind": self.bind, "renew": self.stop == "asked", "open": True}
+            h["redraw"] = True
+            if self.img["renew"]:
+                h["renew"] = True
+        self.sent += len(blob)
+        h["o"] = self.sent
+        if end and self.img["open"]:
+            self.img["open"], self.p = False, self.sent
+            h["painted"] = True
+        self.send("TOUT", h, blob)
+
+    def rebind(self):
+        self.bind, self.confirmed = self.bind + 1, 0
+
+    def ack(self, o):
+        if o > self.sent:
+            raise ProtoError("E_PROTO", "ACK above sent")
+        if o < self.acked:
+            return
+        self.acked = o
+        if self.p > 0 and o >= self.p:
+            self.p, self.confirmed, self.ever = 0, self.img["bind"], True
+            if self.img["renew"] and self.stop == "asked":
+                self.stop = "no"
+
+    # --- input ---
+    def recv(self, n, k, blob, more=False):
+        if self.ended:
+            e = TermInput(self, n, k, blob, more)
+            e.st, e.code = "refused", "E_TERM_GEN"
+            self.owed.append(e)
+            return self.flush()
+        if n != self.last + 1:
+            raise ProtoError("E_PROTO", "TIN n out of order")
+        if self.paste and k in "km":
+            raise ProtoError("E_PROTO", "TIN k or m inside a paste")
+        self.last = n
+        e = TermInput(self, n, k, blob, more)
+        if k == "p":
+            e.cont, self.paste = self.paste, more and self.stop == "no"
+        self.owed.append(e)
+        if not self.attached:
+            self.begin([n])
+
+    def verdict(self, e, found):
+        codes = [found]
+        p, stop, confirmed, redraws, ever = e.rx
+        if e.k == "r":
+            codes += [] if self.attached else ["E_TERM_LOCKED"]
+        elif e.ctrl_c:
+            if not ever:
+                codes.append("E_TERM_LOCKED")
+            elif not confirmed == self.confirmed == self.bind:
+                codes.append("E_TERM_PANE")
+        else:
+            if stop != "no" or self.stop != "no":
+                codes.append("E_TERM_HALT")
+            if p != 0 or self.p != 0 or redraws != self.redraws:
+                codes.append("E_TERM_LOCKED")
+            if not confirmed == self.confirmed == self.bind:
+                codes.append("E_TERM_PANE")
+        return term_first(codes)
+
+    def of(self, ns):
+        return [e for e in self.owed if e.n in ns]
+
+    def begin(self, ns, found=None):
+        """Right before the write of one input (all pieces of a paste): None = write it, else it is refused with that."""
+        es = self.of(ns)
+        if self.ended:
+            return es[0].code
+        code = term_first([self.verdict(e, found) for e in es])
+        if code is None:
+            for e in es:
+                e.started = True
+        else:
+            self.settle(es, "refused", code)
+        return code
+
+    def done(self, ns, st, code=None):
+        self.settle(self.of(ns), st, code)
+
+    def settle(self, es, st, code):
+        for e in es:
+            e.st, e.code = st, code
+            if st != "applied" and e.k in "kp" and self.stop == "no" and not self.ended:
+                self.stop, self.paste = "halted", False
+        self.flush()
+        if self.later and not any(e.n <= self.later[2] and e.st is None for e in self.owed):
+            (cols, rows, _), self.later = self.later, None
+            self.apply_size(cols, rows, True)
+
+    def flush(self):
+        while self.owed and self.owed[0].st:
+            e = last = self.owed.pop(0)
+            while self.owed and (self.owed[0].st, self.owed[0].code, self.owed[0].n) == (e.st, e.code, last.n + 1):
+                last = self.owed.pop(0)
+            h = {"sid": self.sid, "gen": self.gen, "from": e.n, "n": last.n, "st": e.st}
+            if e.code:
+                h["code"] = e.code
+            self.send("TINACK", h)
+
+    # --- size ---
+    def size(self, cols, rows, renew=False):
+        if self.later:
+            self.later[:2] = [cols, rows]
+        elif renew and any(e.st is None for e in self.owed):
+            self.later = [cols, rows, self.last]
+        else:
+            self.apply_size(cols, rows, renew)
+
+    def apply_size(self, cols, rows, renew):
+        same = (cols, rows) == (self.cols, self.rows)
+        self.cols, self.rows = cols, rows
+        if not same:
+            self.resize = True
+        elif not renew:
+            self.redraw = True
+        if renew and self.stop != "asked":
+            self.stop, self.paste, self.redraw = "asked", False, True
+
+    def take(self):
+        """The daemon in LIVE takes what is asked for: first the size, then at most one forced image."""
+        r = {"cols": self.cols, "rows": self.rows, "resize": self.resize, "redraw": self.redraw}
+        self.resize = self.redraw = False
+        return r
+
+    # --- end ---
+    def end(self, state=None, reason=None):
+        if self.ended:
+            return
+        self.ended, self.paste, self.later = True, False, None
+        code = reason if state == "refused" and reason in TERM_END_CODES else "E_TERM_GEN"
+        self.settle([e for e in self.owed if not e.started and e.st is None], "refused", code)
+        if state:
+            self.send("TSTATE", {"sid": self.sid, "gen": self.gen, "state": state, "reason": reason})
+
+
+def term_sid_ok(sid):
+    return 0 < len(sid.encode()) <= 1024 and not any(c == ":" or c < " " or c == "\x7f" for c in sid)
+
+
+class TermTable:
+    """Daemon side of one connection: which gen a frame belongs to."""
+
+    def __init__(self, send):
+        self.send, self.max, self.gens = send, 0, {}
+
+    def find(self, sid, gen):
+        """The live gen, or None for one that ended (its frames are dropped)."""
+        if gen < 1 or gen > self.max:
+            raise ProtoError("E_PROTO", "gen never subscribed")
+        g = self.gens.get(gen)
+        if g is None or g.ended:
+            return None
+        if g.sid != sid:
+            raise ProtoError("E_PROTO", "gen of another sid")
+        return g
+
+    def frame(self, name, h, blob=None):
+        if name == "SUB":
+            if h["gen"] <= self.max:
+                raise ProtoError("E_PROTO", "SUB gen not above the last one")
+            if not (20 <= h["cols"] <= 500 and 5 <= h["rows"] <= 300 and TERM_MARKER.fullmatch(h["marker"])
+                    and h["marker"] not in (".", "..")):
+                raise ProtoError("E_PROTO", "bad SUB of term.pty")
+            self.max = h["gen"]
+            for g in list(self.gens.values()):
+                if g.sid == h["sid"] and not g.ended:
+                    g.end()
+            self.gens = {n: g for n, g in self.gens.items() if not g.ended or g.owed}
+            g = self.gens[h["gen"]] = TermGen(h["sid"], h["gen"], h["cols"], h["rows"], self.send)
+            if not term_sid_ok(h["sid"]):
+                g.end("refused", "E_NO_SESSION")
+        elif name == "UNSUB":
+            g = self.find(h["sid"], h["gen"])
+            if g:
+                g.end()
+        elif name == "ACK":
+            for sid, a in h["acks"][FEAT_TERM_PTY].items():
+                g = self.find(sid, a["gen"])
+                if g:
+                    g.ack(a["o"])
+        elif name == "TSIZE":
+            g = self.find(h["sid"], h["gen"])
+            if g:
+                g.size(h["cols"], h["rows"], h.get("renew", False))
+        elif name == "TIN":
+            assert h["k"] in "kpmr" and 0 < len(blob) <= TERM_MAX_BLOB and (h["k"] == "p" or not h.get("more"))
+            if self.find(h["sid"], h["gen"]):
+                self.gens[h["gen"]].recv(h["n"], h["k"], blob, h.get("more", False))
+            elif h["gen"] in self.gens:  # behind what this gen still owes
+                self.gens[h["gen"]].recv(h["n"], h["k"], blob)
+            else:
+                self.send("TINACK", {"sid": h["sid"], "gen": h["gen"], "from": h["n"], "n": h["n"], "st": "refused",
+                                     "code": "E_TERM_GEN"})
+
+
+class TermClient:
+    """Client side of one gen. It types only into an image it has ACKed, and after a hole only once the image it asked
+    for is ACKed. The verdict on a frame: "take", "drop" (an ended gen, no violation) or "broken" (UNSUB, Stage A)."""
+
+    def __init__(self):
+        self.attached = self.ended = self.ever = self.halted = self.renew = self.paste = False
+        self.locked, self.o, self.painted, self.n, self.owed, self.cause = True, 0, None, 0, [], None
+
+    @property
+    def phase(self):
+        return None if self.ended else "HALTED" if self.halted else "LOCKED" if self.locked else "LIVE"
+
+    def on_state(self, h):
+        if self.ended:
+            return "drop"
+        if ("reason" in h) == (h["state"] == "attached") or (h["state"] == "attached" and self.attached):
+            return "broken"
+        self.attached, self.ended = True, h["state"] != "attached"
+        return "take"
+
+    def on_out(self, h, size):
+        if self.ended:
+            return "drop"
+        if not self.attached or h["o"] != self.o + size or (h.get("renew") and not h.get("redraw")):
+            return "broken"
+        self.o = h["o"]
+        if h.get("redraw"):
+            self.locked, self.painted, self.renew = True, None, h.get("renew", False)
+        if h.get("painted"):
+            self.painted = self.o
+        return "take"
+
+    def on_tinack(self, h):
+        ns = [n for n, _ in self.owed]
+        if not ns or h["from"] != ns[0] or h["n"] not in ns or ("code" in h) != (h["st"] != "applied"):
+            return "broken"
+        cut = ns.index(h["n"]) + 1
+        got, self.owed = self.owed[:cut], self.owed[cut:]
+        if h["st"] != "applied" and any(k in "kp" for _, k in got) and not self.ended:
+            if not self.halted:
+                self.cause = h["code"]
+            self.halted, self.paste = True, False
+        return "take"
+
+    def may_send(self, k, blob):
+        if self.ended or not self.attached or (self.paste and k in "km"):
+            return False
+        if k == "r":
+            return True
+        if k == "k" and blob == b"\x03":
+            return self.ever
+        return not self.locked and not self.halted
+
+    def sent_in(self, n, k, more):
+        self.n = n
+        self.owed.append((n, k))
+        if k == "p":
+            self.paste = more and not self.halted
+
+    def may_renew(self):
+        return self.attached and not self.ended and not self.owed
+
+    def sent_ack(self, o):
+        if self.painted is not None and o >= self.painted:
+            self.painted, self.locked, self.ever = None, False, True
+            if self.renew:
+                self.halted, self.cause = False, None
+
+
+class TermScript:
+    """Plays a vector: the client's frames and the steps of the daemon go through TermTable, which makes the s2c frames;
+    every frame goes through the TermClient of its gen. `steps` (modelInput) replays the same against Go and Kotlin."""
+
+    def __init__(self, *conns):
+        self.frames, self.steps, self.trace, self.took, self.client, self.held = [], [], [], [], [], []
+        self.tables, self.clients, self.hold = {}, {}, False
+        for c in conns or ("A",):
+            self.tables[c] = TermTable(lambda *a, c=c: self.emit(c, *a))
+
+    def emit(self, conn, name, h, blob=None):
+        f = fr("s2c", name, h, blob, conn=conn)
+        if self.hold:
+            return self.held.append(f)
+        self.frames.append(f)
+        c = self.clients.get((conn, h.get("gen")))
+        self.client.append(None if c is None else {
+            "on": c.on_state(h) if name == "TSTATE" else c.on_out(h, len(blob)) if name == "TOUT" else c.on_tinack(h),
+            "phase": c.phase})
+
+    def step(self, conn, gen, s):
+        if conn != "A":
+            s["conn"] = conn
+        self.steps.append(s)
+        g = self.tables[conn].gens.get(gen)
+        self.trace.append([g.p, g.stop] if g and not g.ended else None)
+
+    def c(self, name, h, blob=None, conn="A", note=None):
+        """A client frame; `sends` = a client that has processed everything above would send it."""
+        t = self.tables[conn]
+        idx = len(self.frames)
+        self.frames.append(fr("c2s", name, h, blob, note=note, conn=conn))
+        gen = h.get("gen") if name != "ACK" else next(iter(h["acks"][FEAT_TERM_PTY].values()))["gen"]
+        cl = self.clients.get((conn, gen))
+        sends = True
+        if name == "SUB":
+            sends = gen > t.max
+            for g in t.gens.values():
+                if g.sid == h["sid"] and (conn, g.gen) in self.clients:
+                    self.clients[(conn, g.gen)].ended = True
+            cl = self.clients[(conn, gen)] = TermClient()
+        elif name == "UNSUB":
+            sends, cl.ended = not cl.ended, True
+        elif name == "ACK":
+            o = next(iter(h["acks"][FEAT_TERM_PTY].values()))["o"]
+            sends = not cl.ended and o <= cl.o
+            if sends:
+                cl.sent_ack(o)
+        elif name == "TSIZE":
+            sends = cl.may_renew() if h.get("renew") else not cl.ended
+        elif name == "TIN":
+            sends = cl.may_send(h["k"], blob) and h["n"] == cl.n + 1
+            cl.sent_in(h["n"], h["k"], h.get("more", False))
+        self.client.append({"sends": sends, "phase": cl.phase})
+        try:
+            t.frame(name, h, blob)
+        except ProtoError as e:
+            self.emit(conn, "BYE", {"code": e.code, "msg": str(e).split(": ", 1)[1]})
+        self.step(conn, gen, {"frame": idx})
+
+    def do(self, op, gen, conn="A", **a):
+        g = self.tables[conn].gens[gen]
+        s = {"do": op, "gen": gen}
+        if op == "attach":
+            g.attach()
+        elif op == "out":
+            blob = a.pop("blob")
+            hold = a.pop("hold", False)
+            s.update(blobHex=blob.hex(), **a)
+            self.hold = hold
+            g.out(blob, **a)
+            self.hold = False
+            if hold:
+                s["hold"] = True
+        elif op == "rebind":
+            g.rebind()
+        elif op == "begin":
+            s.update(a)
+            s["code"] = g.begin(a["ns"], a.get("found"))
+        elif op == "done":
+            s.update(a)
+            g.done(a["ns"], a["st"], a.get("code"))
+        elif op == "take":
+            self.took.append(g.take())
+        elif op == "end":
+            s.update(a)
+            g.end(a["state"], a["reason"])
+        self.step(conn, gen, s)
+
+    def release(self):
+        """The writer sends TSTATE and TINACK before TOUT: a held TOUT reaches the wire only here."""
+        held, self.held = self.held, []
+        for f in held:
+            self.emit(f["conn"], f["type"], f["header"], f["blob"])
+        self.steps.append({"do": "release"})
+        self.trace.append(None)
+
+    # --- shorthands ---
+    def sub(self, gen, sid=None, cols=120, rows=40, conn="A", **kw):
+        self.c("SUB", {"st": FEAT_TERM_PTY, "sid": sid or SID, "gen": gen, "cols": cols, "rows": rows,
+                       "marker": DEV_P + "_" + re.sub("[^A-Za-z0-9._-]", "_", sid or SID), **kw}, conn=conn)
+
+    def ack(self, gen, o=None, sid=None, conn="A", note=None):
+        o = self.tables[conn].gens[gen].sent if o is None else o
+        self.c("ACK", {"acks": {FEAT_TERM_PTY: {sid or SID: {"gen": gen, "o": o}}}}, conn=conn, note=note)
+
+    def tin(self, gen, n, k, blob, sid=None, conn="A", note=None, at=0, **kw):
+        self.c("TIN", {"sid": sid or SID, "gen": gen, "n": n, "k": k, "exp": NOW + at + TERM_EXP_MS, **kw}, blob, conn=conn, note=note)
+
+    def size(self, gen, cols=120, rows=40, note=None, **kw):
+        self.c("TSIZE", {"sid": SID, "gen": gen, "cols": cols, "rows": rows, **kw}, note=note)
+
+    def write(self, gen, ns, st="applied", code=None, conn="A"):
+        """Checked and written: what the pane check and the write itself found."""
+        self.do("begin", gen, conn, ns=ns)
+        self.do("done", gen, conn, ns=ns, st=st, **({"code": code} if code else {}))
+
+    def refuse(self, gen, ns, found=None, conn="A"):
+        self.do("begin", gen, conn, ns=ns, **({"found": found} if found else {}))
+
+    def image(self, gen, text=b"\x1b[H\x1b[2J$ ", ack=True, sid=None, conn="A"):
+        self.do("out", gen, conn, blob=text, start=True, end=True)
+        if ack:
+            self.ack(gen, sid=sid, conn=conn)
+
+    def open(self, gen, sid=None, conn="A", **kw):
+        """SUB, attached, the first image and its ACK: the gen takes keys."""
+        self.sub(gen, sid, conn=conn, **kw)
+        self.do("attach", gen, conn)
+        self.image(gen, sid=sid, conn=conn)
+
+    def renew(self, gen):
+        self.size(gen, renew=True)
+        self.do("take", gen)
+        self.image(gen)
+
+    def doc(self, vid, title, description, expect=None, model=None, **kw):
+        e = {"trace": self.trace, "client": self.client}
+        if self.took:
+            e["took"] = self.took
+        return dict(id=vid, spec="B7 12 §2", title=title, description=description, frames=self.frames,
+                    expect={**e, **(expect or {})}, modelInput={**(model or {}), "steps": self.steps}, **kw)
+
+
+_NUM = r"[0-9]{1,%d}"
+TERM_REPLIES = [re.compile(x.encode(), re.S) for x in (
+    r"\x1b\[\?" + _NUM % 3 + r"(;" + _NUM % 3 + r"){0,15}c",                    # DA
+    r"\x1b\[>" + _NUM % 5 + ";" + _NUM % 5 + ";" + _NUM % 5 + "c",              # DA2
+    r"\x1b\[" + _NUM % 3 + ";" + _NUM % 3 + "R",                                # CPR
+    r"\x1bP>\|[\x20-\x7e]{1,64}\x1b\\",                                         # XTVERSION
+    r"\x1b\](4;([0-9]|[1-9][0-9]|1[0-9][0-9]|2[0-4][0-9]|25[0-5])|1[012]);rgb:[0-9a-fA-F]{1,4}(/[0-9a-fA-F]{1,4}){2}(\x07|\x1b\\)",
+)]
+TERM_MOUSE = re.compile(rb"(\x1b\[<[0-9]+;[0-9]+;[0-9]+[Mm])+")
+TERM_KEY = re.compile(rb"\x1b\[[0-?]*[ -/]*[@-~]|\x1bO[@-~]|\x1b(?![\[O])(?=\x1b|\Z)|(\x1b(?![\[O]))?([\x00-\x1a\x1c-\x7f]|"
+                      rb"[\xc2-\xdf][\x80-\xbf]|[\xe0-\xef][\x80-\xbf]{2}|[\xf0-\xf4][\x80-\xbf]{3})")
+
+
+def term_whole(k, blob):
+    """Whether a TIN of kind `k` may carry these bytes: whole keys (k), whole SGR mouse events (m), exactly one reply of
+    a known shape (r), anything (p: a piece may end inside a character)."""
+    if k == "p":
+        return True
+    if k == "m":
+        return TERM_MOUSE.fullmatch(blob) is not None
+    if k == "r":
+        return any(r.fullmatch(blob) for r in TERM_REPLIES)
+    pos = 0
+    while pos < len(blob):
+        m = TERM_KEY.match(blob, pos)
+        if m is None or TERM_MOUSE.match(blob, pos):
+            return False
+        try:
+            m.group().decode("utf-8")
+        except UnicodeDecodeError:
+            return False
+        pos = m.end()
+    return True
 
 
 # rpc exec deny-scan (spec 6.2). A safety net against client bugs, NOT an auth boundary. ASCII-only tokenizer, no
@@ -1971,6 +2506,387 @@ def build_vectors():
         modelInput={"atMs": at, "pane": pane, "buf": buf},
     ))
 
+    # 51-64. feature term.pty (batch B7)
+    sid2, img = "claude-server-My Project", b"\x1b[?1049h\x1b[H\x1b[2J\xe2\x9d\xaf "
+    red = b"\x1b[?1049h\x1b[?1h\x1b=\x1b[?2004h\x1b[1;1H"
+
+    # 51. attach
+    h = hello(feats=("rpc.exec", "ev", "tx", "gzip", FEAT_IN_ONCE, FEAT_TERM_PTY))
+    neg = negotiate(h, server_feats=TERM_SERVER_FEATS)
+    s = TermScript()
+    s.sub(1)
+    s.do("attach", 1)
+    s.do("out", 1, blob=img[:12], start=True)
+    s.do("out", 1, blob=img[12:], end=True)
+    s.do("out", 1, blob=b"live")
+    s.ack(1, len(img), note="behind it the client types")
+    s.ack(1)
+    s.sub(2, sid2, quiet=True)
+    s.do("attach", 2)
+    s.image(2, ack=False)
+    v = s.doc(
+        "51-term-pty-attach", "term.pty: SUB, attached, the first image, its ACK; a second gen that stays quiet",
+        "`o` counts the bytes of the gen up to the end of the frame. `painted` ends exactly with the last byte of a whole "
+        "image; its ACK, sent when the emulator has processed it on a visible terminal, opens the keyboard on both sides. "
+        "The first image carries neither redraw nor renew. A quiet gen takes neither the window size nor the marker. "
+        "expect.trace = [P, stop] of the step's gen behind every step of modelInput.steps (P: -1 locked, 0 open, else the "
+        "offset whose ACK opens it; null = the gen has ended); expect.client = the client's view behind every frame below "
+        "HELLO and WELCOME.",
+        expect={"negotiation": neg},
+        model={"negotiate": {"serverProto": list(SERVER_PROTO), "serverFeats": TERM_SERVER_FEATS, "serverMaxFrame": DEFAULT_MAX_FRAME}})
+    v["frames"] = [fr("c2s", "HELLO", h), fr("s2c", "WELCOME", W(neg, {}))] + v["frames"]
+    V.append(v)
+
+    # 52. locked, renewed
+    s = TermScript()
+    s.sub(1)
+    s.tin(1, 1, "r", b"\x1b[?6c", note="before attached nothing is accepted and nothing is kept")
+    s.do("attach", 1)
+    s.image(1, img, ack=False)
+    s.tin(1, 2, "k", b"a", note="the image is painted but not ACKed")
+    s.refuse(1, [2])
+    s.tin(1, 3, "r", b"\x1b[?6c", note="a reply of the emulator does not wait for the image")
+    s.write(1, [3])
+    s.ack(1)
+    s.tin(1, 4, "k", b"b", note="the image is ACKed, but the input stands behind the hole")
+    s.refuse(1, [4])
+    s.size(1, renew=True)
+    s.do("take", 1)
+    s.do("out", 1, blob=b"tail")
+    s.ack(1, note="an ACK of plain output between the request and the new image renews nothing")
+    s.tin(1, 5, "k", b"c")
+    s.refuse(1, [5])
+    s.image(1, red)
+    s.tin(1, 6, "k", b"d")
+    s.write(1, [6])
+    s.tin(1, 7, "k", b"e", note="a second hole in the same gen")
+    s.refuse(1, [7], "E_PANE_MODE")
+    s.do("out", 1, blob=b"more")
+    s.size(1, renew=True)
+    s.ack(1, note="the last image was renewed once; that does not count twice")
+    s.tin(1, 8, "k", b"f")
+    s.refuse(1, [8])
+    s.do("take", 1)
+    s.image(1, red)
+    s.tin(1, 9, "k", b"g")
+    s.write(1, [9])
+    V.append(s.doc(
+        "52-term-pty-locked", "term.pty: no key before the ACK of the image; TSIZE renew, a new image, its ACK, then keys again",
+        "A refused key is a hole: nothing behind it is written until the client asks for a new image (TSIZE renew) and ACKs "
+        "it. Only the ACK that takes P from an offset to 0 can renew, and only for an image that began with renew.",
+        excerpt=True))
+
+    # 53. input kinds, ranges, codes
+    s = TermScript()
+    s.open(1)
+    s.tin(1, 1, "k", b"a\x1b[A")
+    s.tin(1, 2, "m", b"\x1b[<0;5;6M")
+    s.tin(1, 3, "r", b"\x1b[24;80R", note="written before 1 and 2, told after them")
+    s.write(1, [3])
+    s.tin(1, 4, "p", "vložit\nřádek".encode())
+    s.do("begin", 1, ns=[1])
+    s.do("begin", 1, ns=[2])
+    s.do("begin", 1, ns=[4])
+    s.do("done", 1, ns=[1], st="applied")
+    s.do("done", 1, ns=[2, 4], st="applied")
+    n = 5
+    for kk, code in (("m", "E_IN_UNSUPPORTED"), ("r", "E_IN_UNSUPPORTED")):
+        s.tin(1, n, kk, b"\x1b[<2;1;1M" if kk == "m" else b"\x1b]52;c;YQ==\x07", note="does not stop the input")
+        s.refuse(1, [n], code)
+        n += 1
+    for code, why in TERM_REFUSED.items():
+        if why is None or code in ("E_TERM_LOCKED", "E_TERM_HALT", "E_TERM_GEN", "E_TERM_PANE"):
+            continue
+        s.tin(1, n, "p" if code == "E_IN_SIZE" else "k", b"x")
+        s.refuse(1, [n], code)
+        s.renew(1)
+        n += 1
+    for code in TERM_UNKNOWN:
+        s.tin(1, n, "k", b"y")
+        s.write(1, [n], "unknown", code)
+        s.renew(1)
+        n += 1
+    s.tin(1, n, "k", b"z", note="the active pane changed")
+    s.do("rebind", 1)
+    s.refuse(1, [n], "E_PANE_MODE")
+    s.tin(1, n + 1, "k", b"z", note="several reasons: the order of expect.rank decides")
+    s.refuse(1, [n + 1], "E_IN_EXPIRED")
+    s.renew(1)
+    s.do("out", 1, blob=red, start=True)
+    s.tin(1, n + 2, "k", b"z")
+    s.refuse(1, [n + 2], "E_BUSY")
+    s.c("UNSUB", {"st": FEAT_TERM_PTY, "sid": SID, "gen": 1})
+    s.tin(1, n + 3, "k", b"z")
+    for i, code in enumerate(TERM_END_CODES):
+        s.open(i + 2)
+        s.tin(i + 2, 1, "k", b"a")
+        s.tin(i + 2, 2, "k", b"b")
+        s.refuse(i + 2, [1], code)
+        s.do("end", i + 2, state="refused", reason=code)
+    V.append(s.doc(
+        "53-term-pty-input", "term.pty: k, p, m, r; TINACK ranges in the order of n; every refused and unknown code",
+        "applied / refused = not one byte went into the pane / unknown = writing began and its end is not certain. A refused "
+        "or unknown k or p stops the input, m and r do not. expect.codes: how the client gets its input back (self, button, "
+        "cause = as the code that stopped it, or self when that is not known, gen = a new gen, null = the gen ends).",
+        excerpt=True,
+        expect={"codes": {"refused": TERM_REFUSED, "unknown": TERM_UNKNOWN}, "rank": TERM_RANK}))
+
+    # 54. paste
+    s = TermScript()
+    s.open(1)
+    s.tin(1, 1, "p", b"jedna ", more=True)
+    s.tin(1, 2, "r", b"\x1b[?6c", note="the only kind allowed between the pieces")
+    s.write(1, [2])
+    s.tin(1, 3, "p", "dvě ".encode(), more=True, at=100)
+    s.tin(1, 4, "p", "tři".encode(), at=200)
+    s.write(1, [1, 3, 4])
+    s.tin(1, 5, "p", b"a", more=True, note="its next piece does not come in time")
+    s.refuse(1, [5], "E_IN_EXPIRED")
+    s.tin(1, 6, "p", b"b", more=True, note="on its way when the paste was refused; it opens no paste")
+    s.tin(1, 7, "k", b"\x03", note="so this is no violation")
+    s.refuse(1, [6])
+    s.write(1, [7])
+    V.append(s.doc(
+        "54-term-pty-paste", "term.pty: one paste in pieces has one result; a missing piece refuses it",
+        "Every piece has its own n and `more` until the last one. A paste is open from a piece with more until one without "
+        "it, but no longer than the input runs: a refusal closes it. A k or m inside an open paste is a violation.",
+        excerpt=True))
+
+    # 55. redraw
+    s = TermScript()
+    s.open(1)
+    s.tin(1, 1, "k", b"a", note="the daemon has dropped output and drains: that locks nothing")
+    s.write(1, [1])
+    s.do("out", 1, blob=red, start=True)
+    s.do("out", 1, blob=b"obraz", end=True)
+    s.ack(1, len(b"\x1b[H\x1b[2J$ ") + len(red), note="not up to painted")
+    s.ack(1)
+    s.do("out", 1, blob=red, start=True, end=True)
+    s.do("out", 1, blob=b"x")
+    s.tin(1, 2, "k", b"b", note="came before the ACK, decided after it: the user had not seen this image")
+    s.ack(1)
+    s.refuse(1, [2])
+    s.renew(1)
+    s.tin(1, 3, "k", b"c", note="came before a redraw, decided after the ACK of the new image")
+    s.image(1, red)
+    s.refuse(1, [3])
+    s.renew(1)
+    s.image(1, red, ack=False)
+    old = s.tables["A"].gens[1].sent
+    s.do("out", 1, blob=red, start=True)
+    s.ack(1, old, note="the ACK of an earlier painted opens nothing behind a redraw")
+    s.tin(1, 4, "k", b"d")
+    s.refuse(1, [4])
+    V.append(s.doc(
+        "55-term-pty-redraw", "term.pty: a later image locks from its first frame (redraw), not from the drop before it",
+        "The lock begins when the first frame of the new image is sent. An input is judged as it was received and again right "
+        "before its write, and no redraw may have gone out in between. `o` has no gap: what the daemon dropped is not counted.",
+        excerpt=True))
+
+    # 56. gen
+    s = TermScript()
+    s.open(1)
+    s.open(2, sid2)
+    s.tin(2, 1, "k", b"a", sid=sid2)
+    s.write(2, [1])
+    s.do("out", 1, blob=b"stary", hold=True)
+    s.sub(3)
+    s.do("attach", 3)
+    s.release()
+    s.image(3)
+    s.tin(1, 1, "k", b"b", note="an ended gen")
+    s.tin(3, 1, "k", b"c")
+    s.do("begin", 3, ns=[1])
+    s.tin(3, 2, "k", b"d")
+    s.tin(3, 3, "r", b"\x1b[?6c")
+    s.c("UNSUB", {"st": FEAT_TERM_PTY, "sid": SID, "gen": 3})
+    s.tin(3, 9, "k", b"e", note="n is not checked any more; its answer comes behind the owed ones")
+    s.ack(3, 5)
+    s.size(3, 100, 30)
+    s.do("done", 3, ns=[1], st="applied")
+    s.tin(2, 2, "k", b"f", sid=sid2)
+    s.write(2, [2])
+    V.append(s.doc(
+        "56-term-pty-gen", "term.pty: a SUB on the same sid replaces the gen; what an ended gen owes is still answered",
+        "gen rises over the connection, across sids. A replaced or unsubscribed gen ends without TSTATE. Of its TINs the one "
+        "being written gets its real result, the rest E_TERM_GEN, in the order of n. TSTATE and TINACK overtake TOUT in the "
+        "writer: a TOUT of an ended gen that comes late is dropped and not ACKed.",
+        excerpt=True))
+
+    # 57. end
+    s = TermScript()
+    gen = 0
+    for state, reasons in TERM_ENDS.items():
+        for i, reason in enumerate(reasons):
+            gen += 1
+            if state == "refused" and i % 2 == 0:
+                s.sub(gen)
+            else:
+                s.open(gen)
+                s.tin(gen, 1, "k", b"a")
+            s.do("end", gen, state=state, reason=reason)
+    s.sub(gen + 1, "bad:name")
+    V.append(s.doc(
+        "57-term-pty-end", "term.pty: refused, gone and detached with every reason",
+        "Each of them ends the gen, before or after attached. With E_OFF, E_SHUTDOWN, E_NO_SESSION and E_TMUX_SOCKET the "
+        "inputs that have not started get that code, else E_TERM_GEN, before the TSTATE. A sid that cannot be a session name "
+        "is refused E_NO_SESSION, no violation.",
+        excerpt=True, expect={"reasons": TERM_ENDS}))
+
+    # 58. keys
+    keys = [("k", x) for x in (
+        "61", "c5be", "f09f9880", "20", "0d", "09", "00", "03", "7f", "1b", "1b1b", "1b61", "1bc5be", "1b0d", "1b7f", "1b5b41", "1b4f41",
+        "1b5b313b3541", "1b5b337e", "1b5b31353b327e", "1b5b5a", "1b5b32373b353b39393b7e", "61621b5b42c5be0d", "1b1b5b41", "1b5d", "1b50",
+        "c5", "c5be61c5", "ff", "eda080", "1b5b", "1b4f", "1b5b31", "1b5b313b", "611b5b", "1b5b3c303b353b364d")]
+    keys += [("m", x) for x in ("1b5b3c303b353b364d", "1b5b3c303b353b366d", "1b5b3c36353b313b314d1b5b3c36353b313b314d", "1b5b3c303b35",
+                                "1b5b4d202121", "1b5b3c303b353b364d61", "61")]
+    keys += [("r", x.encode().hex()) for x in (
+        "\x1b[?6c", "\x1b[?64;1;2;6;22c", "\x1b[>0;276;0c", "\x1b[24;80R", "\x1bP>|JediTerm 3.0\x1b\\", "\x1b]11;rgb:1e1e/1e1e/1e1e\x07",
+        "\x1b]4;255;rgb:ff/00/00\x1b\\", "\x1b]4;256;rgb:ff/00/00\x1b\\", "\x1b[?6c\r", "\x1b[?6c\x1b[?6c", "\x1b[24;8000R", "\x1b[?c",
+        "\x1bP>|\x1b\\", "\x1b]52;c;YQ==\x07", "\x1b]10;?\x07", "\x1b[I", "a")]
+    keys += [("p", "c5"), ("p", "1b5b3230317e")]
+    s = TermScript()
+    s.open(1)
+    for i, x in enumerate(("61621b5b42c5be0d", "1b1b5b41")):
+        s.tin(1, i + 1, "k", bytes.fromhex(x))
+        s.write(1, [i + 1])
+    V.append(s.doc(
+        "58-term-pty-keys", "term.pty: what each kind of TIN may carry",
+        "expect.keys: `whole` = the bytes are whole keys (k: characters, C0, ESC alone, ESC + character = Alt, CSI and SS3 "
+        "sequences), whole SGR mouse events (m), or exactly one reply of a known shape (r); a piece of a paste (p) is free. "
+        "The client cuts by it, the daemon refuses E_IN_UNSUPPORTED or E_IN_UTF8 what does not hold it. Whole is not yet "
+        "known: which keys and buttons the daemon types is its own table, and no tmux name is on the wire.",
+        excerpt=True, expect={"keys": [{"k": kk, "hex": x, "whole": term_whole(kk, bytes.fromhex(x))} for kk, x in keys]}))
+
+    # 59. size
+    s = TermScript()
+    s.sub(1)
+    s.size(1, note="asked for before the first image: that one does not meet it")
+    s.do("attach", 1)
+    s.do("out", 1, blob=img, start=True)
+    s.size(1, 100, 30)
+    s.size(1, 90, 30, note="only the last size counts")
+    s.do("out", 1, blob=b"$ ", end=True)
+    s.ack(1)
+    s.do("take", 1)
+    s.image(1, red)
+    s.size(1, 80, 24, note="another size in LIVE: no image, no lock")
+    s.do("take", 1)
+    s.tin(1, 1, "k", b"a")
+    s.write(1, [1])
+    s.size(1, 80, 24, note="the same size asks for an image")
+    s.do("take", 1)
+    s.size(1, 80, 24, note="met by the image that starts after it")
+    s.image(1, red)
+    s.do("take", 1)
+    s.tin(1, 2, "k", b"b")
+    s.do("begin", 1, ns=[2])
+    s.size(1, 81, 24, renew=True, note="waits for the result of 2")
+    s.size(1, 82, 24)
+    s.do("take", 1)
+    s.do("done", 1, ns=[2], st="applied")
+    s.do("take", 1)
+    s.image(1, red)
+    s.tin(1, 3, "k", b"c")
+    s.write(1, [3])
+    V.append(s.doc(
+        "59-term-pty-size", "term.pty: another size changes the PTY only; the same size asks for a new image",
+        "expect.took = what each `take` step hands to the daemon in LIVE: first the last size, then at most one image. Sizes "
+        "that come meanwhile wait. How often the daemon takes them is its own limit, not on the wire.",
+        excerpt=True))
+
+    # 62. n
+    s = TermScript("A", "B")
+    s.open(1)
+    s.tin(1, 1, "k", b"a")
+    s.write(1, [1])
+    s.tin(1, 1, "k", b"a", note="repeated")
+    s.open(1, conn="B")
+    s.tin(1, 2, "k", b"a", conn="B", note="skipped 1")
+    V.append(s.doc(
+        "62-neg-term-pty-n", "term.pty: a repeated n and a skipped n end the connection",
+        "In a live gen n goes up by exactly one from 1. The codec accepts both frames; the layer ends the connection with "
+        "E_PROTO and writes nothing.",
+        excerpt=True))
+
+    # 63. halt
+    s = TermScript()
+    s.open(1)
+    s.tin(1, 1, "k", b"ls")
+    s.tin(1, 2, "k", b"\r")
+    s.write(1, [1], "unknown", "E_TIMEOUT")
+    s.refuse(1, [2])
+    s.image(1, red)
+    s.tin(1, 3, "k", b"\r", note="a new image that nobody asked for")
+    s.refuse(1, [3])
+    s.renew(1)
+    s.tin(1, 4, "k", b"a")
+    s.write(1, [4])
+    s.tin(1, 5, "k", b"b")
+    s.write(1, [5], "unknown", "E_IN_PARTIAL")
+    s.do("out", 1, blob=b"vystup")
+    s.size(1, renew=True)
+    s.ack(1, note="plain output, in a gen that was renewed before")
+    s.tin(1, 6, "k", b"c")
+    s.refuse(1, [6])
+    s.do("take", 1)
+    s.image(1, red)
+    s.size(1, renew=True, note="not stopped: the image still says renew, or a client that believes it is would wait for ever")
+    s.do("take", 1)
+    s.image(1, red)
+    s.tin(1, 7, "k", b"d")
+    s.write(1, [7])
+    s.sub(2)
+    s.do("attach", 2)
+    s.tin(2, 1, "k", b"a")
+    s.refuse(2, [1])
+    s.size(2, renew=True)
+    s.image(2, img)
+    s.tin(2, 2, "k", b"b", note="the first image never renews, also when it was asked for before it")
+    s.refuse(2, [2])
+    s.do("take", 2)
+    s.image(2, red)
+    s.tin(2, 3, "k", b"c")
+    s.write(2, [3])
+    V.append(s.doc(
+        "63-term-pty-halt", "term.pty: nothing is written behind a hole until the client renews",
+        "Enter behind a lost key would send a mutilated command. The input stands (E_TERM_HALT) until TSIZE renew, an image "
+        "that begins with renew, and its ACK. The client asks only when every TIN of the gen is answered.",
+        excerpt=True))
+
+    # 64. ctrl-c
+    s = TermScript()
+    s.sub(1)
+    s.do("attach", 1)
+    s.image(1, img, ack=False)
+    s.tin(1, 1, "k", b"\x03", note="no image was ever ACKed")
+    s.refuse(1, [1])
+    s.ack(1)
+    s.tin(1, 2, "k", b"\x03", note="the input stands")
+    s.write(1, [2])
+    s.do("out", 1, blob=red, start=True)
+    s.tin(1, 3, "k", b"\x03", note="behind a redraw")
+    s.write(1, [3])
+    s.tin(1, 4, "k", b"\x03\r")
+    s.refuse(1, [4])
+    s.tin(1, 5, "k", b"\x1b")
+    s.refuse(1, [5])
+    s.tin(1, 6, "k", b"\x03", note="the pane changes before the write")
+    s.do("rebind", 1)
+    s.refuse(1, [6])
+    s.do("out", 1, blob=b"$ ", end=True)
+    s.ack(1, note="the image of the pane before")
+    s.tin(1, 7, "k", b"\x03")
+    s.refuse(1, [7])
+    s.image(1, red)
+    s.tin(1, 8, "k", b"\x03")
+    s.write(1, [8])
+    V.append(s.doc(
+        "64-term-pty-ctrl-c", "term.pty: Ctrl-C alone passes the lock and the stop, never into a pane the user has not seen",
+        "A TIN k of exactly 03 needs an ACKed image and the same pane at its receipt and at its write. It opens nothing and "
+        "overtakes nothing. Before the first ACK it is E_TERM_LOCKED, after a change of the pane E_TERM_PANE.",
+        excerpt=True))
+
     for v in V:
         if any(f["type"] == "HELLO" for f in v["frames"]):
             v.setdefault("modelInput", {}).setdefault("negotiate", NEG_REF)
@@ -1979,6 +2895,10 @@ def build_vectors():
 
 NEGATIVE = [
     # (id, title, raw bytes builder, decode kwargs, expected code)
+    ("60-neg-term-pty-tout", "TOUT without tseq and without gen and o",
+     lambda: MAGIC + encode("TOUT", {"sid": SID, "gen": 1}, b"x"), {"direction": "s2c", "excerpt": True}, "E_PROTO"),
+    ("61-neg-term-pty-tin-blob", "TIN without a blob",
+     lambda: MAGIC + encode("TIN", {"sid": SID, "gen": 1, "n": 1, "k": "k", "exp": EXP}), {"direction": "c2s", "excerpt": True}, "E_PROTO"),
     ("90-neg-frame-too-large", "Length field above maxFrame",
      lambda: MAGIC + struct.pack(">I", 2 << 20) + b"\x20\x01\x00\x00", {"direction": "s2c", "excerpt": True}, "E_FRAME"),
     ("91-neg-reserved-flags", "Reserved flag bits set",
@@ -2088,7 +3008,7 @@ def negative_docs():
 
 def main():
     check_only = "--check" in sys.argv[1:]
-    docs = [materialize(v) for v in build_vectors()] + negative_docs()
+    docs = sorted([materialize(v) for v in build_vectors()] + negative_docs(), key=lambda d: d["id"])
     for d in docs:
         if "frames" in d:
             verify(d)

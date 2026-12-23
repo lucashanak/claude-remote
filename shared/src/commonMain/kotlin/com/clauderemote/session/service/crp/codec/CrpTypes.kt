@@ -48,12 +48,14 @@ internal enum class CrpType(val code: Int, val dirs: Set<CrpDir>, val blobAllowe
     EV(0x20, setOf(CrpDir.S2C), true, listOf("st", "ep", "seq")),
     SNAP(0x21, setOf(CrpDir.S2C), false, listOf("st", "ep", "seq", "from", "reason")),
     TX(0x22, setOf(CrpDir.S2C), true, listOf("wid", "u", "f", "o", "enc")),
-    TOUT(0x30, setOf(CrpDir.S2C), true, listOf("sid", "tseq")),
+    TOUT(0x30, setOf(CrpDir.S2C), true, listOf("sid")), // and tseq (term), or gen and o (term.pty)
     TSTATE(0x31, setOf(CrpDir.S2C), false, listOf("sid", "state")),
     TSIZE(0x32, setOf(CrpDir.C2S), false, listOf("sid", "cols", "rows")),
     IN(0x40, setOf(CrpDir.C2S), true, listOf("sid", "iseq", "exp")),
     INACK(0x41, setOf(CrpDir.S2C), false, listOf("sid", "iseq", "st")),
     INSKIP(0x42, setOf(CrpDir.C2S), false, listOf("sid", "to")),
+    TIN(0x43, setOf(CrpDir.C2S), true, listOf("sid", "gen", "n", "k", "exp")),
+    TINACK(0x44, setOf(CrpDir.S2C), false, listOf("sid", "gen", "from", "n", "st")),
     RPC(0x50, setOf(CrpDir.C2S), true, listOf("id", "m", "tag", "cmd", "ms")),
     RPCRES(0x51, setOf(CrpDir.S2C), true, listOf("id", "ok")),
     RPCPART(0x52, setOf(CrpDir.S2C), true, listOf("id", "part"));
@@ -71,13 +73,15 @@ internal enum class CrpType(val code: Int, val dirs: Set<CrpDir>, val blobAllowe
         /** Top-level keys with a fixed JSON type wherever they appear (nested objects are not checked), as `gen.py`. */
         val INT_FIELDS = setOf(
             "hi", "at", "seq", "iseq", "tseq", "f", "o", "t", "maxFrame", "cols", "rows", "part", "att", "id", "ms", "to",
-            "from", "now", "pingMs", "retryMs", "min", "max", "exp",
+            "from", "now", "pingMs", "retryMs", "min", "max", "exp", "gen", "n",
         )
         val STR_FIELDS = setOf(
             "st", "ep", "sid", "dev", "link", "ie", "code", "re", "tag", "cmd", "m", "wid", "u", "enc", "reason",
-            "state", "app", "srv", "conn", "inGen", "owner", "via", "orig", "rule", "msg",
+            "state", "app", "srv", "conn", "inGen", "owner", "via", "orig", "rule", "msg", "k", "marker",
         )
-        val BOOL_FIELDS = setOf("fg", "ok", "last", "more", "reset", "redraw", "active")
+
+        /** `resume` has no type here: in HELLO it is an object. */
+        val BOOL_FIELDS = setOf("fg", "ok", "last", "more", "reset", "redraw", "active", "painted", "quiet", "renew")
     }
 }
 
@@ -118,6 +122,51 @@ internal object CrpInOnce {
 
     /** Codes of [UNKNOWN] (writing began, the result is not certain): never Stage A. */
     val UNKNOWN_CODES: Set<String> = setOf("E_IN_STAYED", "E_IN_PARTIAL")
+}
+
+/** Feature `term.pty` (batch B7, golden vectors 51–64): the terminal of a tab over crd, one subscription = one `gen`. */
+internal object CrpTermPty {
+    const val FEAT = "term.pty"
+
+    /** Largest blob of one TIN or TOUT in bytes. */
+    const val MAX_BLOB = 16_384
+
+    /** Most TINs of one gen without a TINACK; one more is a violation. */
+    const val MAX_OWED = 4_096
+
+    /** `exp` = the daemon's clock at the key press (a piece of a paste: when it is sent) + this. */
+    const val EXP_MS = 5_000L
+
+    // TINACK.st; any other value means UNKNOWN
+    const val APPLIED = "applied"
+    const val REFUSED = "refused"
+    const val UNKNOWN = "unknown"
+
+    /** How the input runs again after a refused or unknown key. */
+    enum class Resume {
+        /** The client asks for a new image at once (TSIZE renew). */
+        SELF,
+        /** The user does, with a button. */
+        BUTTON,
+        /** As the code that stopped the input; [SELF] when that one is not known. */
+        CAUSE,
+        /** Only in a new gen. */
+        GEN,
+        /** Not at all: the gen ends (TSTATE). */
+        END,
+    }
+
+    /** Codes of [REFUSED]: not one byte went into the pane. */
+    val REFUSED_CODES: Map<String, Resume> = mapOf(
+        "E_TERM_LOCKED" to Resume.SELF, "E_TERM_SCROLL" to Resume.SELF, "E_TERM_PANE" to Resume.SELF,
+        "E_TERM_HALT" to Resume.CAUSE, "E_TERM_GEN" to Resume.GEN,
+        "E_PANE_MODE" to Resume.BUTTON, "E_BUSY" to Resume.BUTTON, "E_IN_EXPIRED" to Resume.BUTTON,
+        "E_IN_SIZE" to Resume.BUTTON, "E_IN_UNSUPPORTED" to Resume.BUTTON, "E_IN_UTF8" to Resume.BUTTON,
+        "E_NO_SESSION" to Resume.END, "E_TMUX_SOCKET" to Resume.END, "E_OFF" to Resume.END, "E_SHUTDOWN" to Resume.END,
+    )
+
+    /** Codes of [UNKNOWN]: writing began and its end is not certain; never sent again, by no path. */
+    val UNKNOWN_CODES: Map<String, Resume> = mapOf("E_TIMEOUT" to Resume.BUTTON, "E_IN_PARTIAL" to Resume.BUTTON)
 }
 
 /** A receiver-rule violation (§3.2) or a client-side condition: [code] is `E_FRAME`, `E_PROTO` or `E_NO_DAEMON`. */

@@ -2,7 +2,6 @@ package daemon
 
 import (
 	"errors"
-	"fmt"
 	"io"
 	"sync"
 	"sync/atomic"
@@ -11,7 +10,7 @@ import (
 	"github.com/lucashanak/claude-remote/crd/internal/crp"
 )
 
-// Writer priority per connection (spec §2.6): BYE PONG ERR TSTATE INACK > TOUT > RPCRES RPCPART > EV SNAP > TX.
+// Writer priority per connection (spec §2.6): BYE PONG ERR TSTATE INACK TINACK > TOUT > RPCRES RPCPART > EV SNAP > TX.
 // WELCOME is the first frame of a connection and goes with the first class.
 const numPrio = 5
 
@@ -39,7 +38,7 @@ var (
 
 func prio(t crp.Type) int {
 	switch t {
-	case crp.WELCOME, crp.BYE, crp.PONG, crp.ERR, crp.TSTATE, crp.INACK:
+	case crp.WELCOME, crp.BYE, crp.PONG, crp.ERR, crp.TSTATE, crp.INACK, crp.TINACK:
 		return 0
 	case crp.TOUT:
 		return 1
@@ -192,7 +191,7 @@ func (w *writer) finish() {
 	w.mu.Unlock()
 }
 
-// waitFirstClass waits until no frame of the first class (INACK) is queued, or until the time: the one taken off the
+// waitFirstClass waits until no frame of the first class (INACK, TINACK) is queued, or until the time: the one taken off the
 // queue last is written before a BYE anyway.
 func (w *writer) waitFirstClass(until time.Time) {
 	for {
@@ -291,7 +290,7 @@ func (w *writer) run() {
 func (w *writer) runGuarded(lg *Logger, conn string) {
 	defer func() {
 		if r := recover(); r != nil {
-			lg.Log("CRITICAL", "panic", TruncUTF8(fmt.Sprint(r), 200), "conn", conn)
+			lg.Log("CRITICAL", "panic", PanicSite(r), "conn", conn)
 			if w.kill != nil {
 				w.kill()
 			}

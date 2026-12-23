@@ -23,7 +23,7 @@ import kotlin.test.assertTrue
 import kotlin.test.fail
 
 /**
- * B0-spec §10 / zadání 1A: every one of the 60 golden vectors. Each `(conn, dir)` stream decodes to exactly its
+ * B0-spec §10 / zadání 1A: every one of the 74 golden vectors. Each `(conn, dir)` stream decodes to exactly its
  * recorded frames (whole, byte by byte, and in random pieces), every frame re-encodes to exactly its `hex` (from the
  * recorded header and from the decoded one), and each negative vector ends in its recorded error.
  */
@@ -115,19 +115,19 @@ class CrpGoldenVectorsTest {
     fun everyVectorOfTheIndexDecodesReEncodesOrFailsAsRecorded() {
         val index = CrpGolden.index()
         val ids = CrpGolden.ids()
-        assertEquals(60, index["count"]!!.jsonPrimitive.content.toInt())
-        assertEquals(60, ids.size)
+        assertEquals(74, index["count"]!!.jsonPrimitive.content.toInt())
+        assertEquals(74, ids.size)
         var pos = 0
         var neg = 0
         for (id in ids) {
             val v = CrpGolden.load(id)
             if ("frames" in v) { checkPositive(id); pos++ } else { checkNegative(id); neg++ }
         }
-        assertEquals(50, pos)
-        assertEquals(10, neg)
-        // D7: the test read every file of the directory (60 vectors + index), not a cached subset
+        assertEquals(62, pos)
+        assertEquals(12, neg)
+        // D7: the test read every file of the directory (74 vectors + index), not a cached subset
         val onDisk = CrpGolden.dir.listFiles()!!.map { it.name }.filter { it.endsWith(".json") }.toSet()
-        assertEquals(61, onDisk.size, "files in protocol/crp/golden")
+        assertEquals(75, onDisk.size, "files in protocol/crp/golden")
         assertTrue(CrpGolden.read.containsAll(onDisk), "not read: ${onDisk - CrpGolden.read}")
     }
 
@@ -247,6 +247,35 @@ class CrpGoldenVectorsTest {
         val toutHdr = "{\"sid\":\"s\",\"tseq\":1}"
         assertNull(errorOf(CrpDir.S2C, Crp.MAGIC + frameBytes(0x30, 1, toutHdr, byteArrayOf(0x61))))
         assertEquals("E_PROTO", errorOf(CrpDir.S2C, Crp.MAGIC + frameBytes(0x30, 0, toutHdr)))
+    }
+
+    /** B7: a TOUT belongs to `term` (tseq) or to `term.pty` (gen and o); a TIN is its blob; TINACK never has one. */
+    @Test
+    fun termPtyFramesFollowTheReference() {
+        fun s2c(type: Int, h: String, blob: ByteArray? = null) =
+            errorOf(CrpDir.S2C, Crp.MAGIC + frameBytes(type, if (blob != null) 1 else 0, h, blob ?: ByteArray(0)))
+        fun c2s(type: Int, h: String, blob: ByteArray? = null) =
+            errorOf(CrpDir.C2S, Crp.MAGIC + frameBytes(type, if (blob != null) 1 else 0, h, blob ?: ByteArray(0)))
+        val x = byteArrayOf(0x61)
+        assertNull(s2c(0x30, "{\"gen\":1,\"o\":1,\"painted\":true,\"redraw\":true,\"renew\":true,\"sid\":\"s\"}", x))
+        assertEquals("E_PROTO", s2c(0x30, "{\"gen\":1,\"sid\":\"s\"}", x))
+        assertEquals("E_PROTO", s2c(0x30, "{\"o\":1,\"sid\":\"s\"}", x))
+        assertEquals("E_PROTO", s2c(0x30, "{\"painted\":1,\"sid\":\"s\",\"tseq\":1}", x))
+        val tin = "{\"exp\":1,\"gen\":1,\"k\":\"k\",\"n\":1,\"sid\":\"s\"}"
+        assertNull(c2s(0x43, tin, x))
+        assertEquals("E_PROTO", c2s(0x43, tin))
+        assertEquals("E_PROTO", s2c(0x43, tin, x))
+        assertEquals("E_PROTO", c2s(0x43, tin.replace("\"gen\":1", "\"gen\":\"1\""), x))
+        assertEquals("E_PROTO", c2s(0x43, tin.replace("\"n\":1", "\"n\":-1"), x))
+        assertEquals("E_PROTO", c2s(0x43, tin.replace("\"k\":\"k\"", "\"k\":1"), x))
+        val ack = "{\"from\":1,\"gen\":1,\"n\":2,\"sid\":\"s\",\"st\":\"applied\"}"
+        assertNull(s2c(0x44, ack))
+        assertEquals("E_PROTO", s2c(0x44, ack, x))
+        assertEquals("E_PROTO", c2s(0x44, ack))
+        assertEquals("E_PROTO", s2c(0x44, ack.replace("\"from\":1,", "")))
+        assertEquals("E_PROTO", c2s(0x10, "{\"marker\":1,\"st\":\"term.pty\"}"))
+        assertEquals("E_PROTO", c2s(0x10, "{\"quiet\":1,\"st\":\"term.pty\"}"))
+        assertEquals("E_PROTO", c2s(0x32, "{\"cols\":80,\"renew\":1,\"rows\":24,\"sid\":\"s\"}"))
     }
 
     @Test

@@ -1,0 +1,593 @@
+{
+  "id": "58-term-pty-keys",
+  "title": "term.pty: what each kind of TIN may carry",
+  "spec": "B7 12 §2",
+  "description": "expect.keys: `whole` = the bytes are whole keys (k: characters, C0, ESC alone, ESC + character = Alt, CSI and SS3 sequences), whole SGR mouse events (m), or exactly one reply of a known shape (r); a piece of a paste (p) is free. The client cuts by it, the daemon refuses E_IN_UNSUPPORTED or E_IN_UTF8 what does not hold it. Whole is not yet known: which keys and buttons the daemon types is its own table, and no tmux name is on the wire.",
+  "framing": "every frame: u32be len | u8 type | u8 flags | u16be hlen | header JSON | blob; each (conn, dir) stream starts with the 8-byte magic",
+  "frames": [
+    {
+      "conn": "A",
+      "dir": "c2s",
+      "hex": "000000a21000009e7b22636f6c73223a3132302c2267656e223a312c226d61726b6572223a22616e64726f69642d37303663626437625f636c617564652d7365727665722d636c617564652d72656d6f74652d2d6372746573742d31222c22726f7773223a34302c22736964223a22636c617564652d7365727665722d636c617564652d72656d6f74652d2d6372746573742d31222c227374223a227465726d2e707479227d",
+      "type": 16,
+      "typeName": "SUB",
+      "header": {
+        "st": "term.pty",
+        "sid": "claude-server-claude-remote--crtest-1",
+        "gen": 1,
+        "cols": 120,
+        "rows": 40,
+        "marker": "android-706cbd7b_claude-server-claude-remote--crtest-1"
+      }
+    },
+    {
+      "conn": "A",
+      "dir": "s2c",
+      "hex": "0000004e3100004a7b2267656e223a312c22736964223a22636c617564652d7365727665722d636c617564652d72656d6f74652d2d6372746573742d31222c227374617465223a226174746163686564227d",
+      "type": 49,
+      "typeName": "TSTATE",
+      "header": {
+        "sid": "claude-server-claude-remote--crtest-1",
+        "gen": 1,
+        "state": "attached"
+      }
+    },
+    {
+      "conn": "A",
+      "dir": "s2c",
+      "hex": "000000593001004c7b2267656e223a312c226f223a392c227061696e746564223a747275652c22736964223a22636c617564652d7365727665722d636c617564652d72656d6f74652d2d6372746573742d31227d1b5b481b5b324a2420",
+      "type": 48,
+      "typeName": "TOUT",
+      "header": {
+        "sid": "claude-server-claude-remote--crtest-1",
+        "gen": 1,
+        "o": 9,
+        "painted": true
+      },
+      "blobHex": "1b5b481b5b324a2420",
+      "blobText": "\u001b[H\u001b[2J$ "
+    },
+    {
+      "conn": "A",
+      "dir": "c2s",
+      "hex": "000000531200004f7b2261636b73223a7b227465726d2e707479223a7b22636c617564652d7365727665722d636c617564652d72656d6f74652d2d6372746573742d31223a7b2267656e223a312c226f223a397d7d7d7d",
+      "type": 18,
+      "typeName": "ACK",
+      "header": {
+        "acks": {
+          "term.pty": {
+            "claude-server-claude-remote--crtest-1": {
+              "gen": 1,
+              "o": 9
+            }
+          }
+        }
+      }
+    },
+    {
+      "conn": "A",
+      "dir": "c2s",
+      "hex": "00000065430100597b22657870223a313739333939303030353030302c2267656e223a312c226b223a226b222c226e223a312c22736964223a22636c617564652d7365727665722d636c617564652d72656d6f74652d2d6372746573742d31227d61621b5b42c5be0d",
+      "type": 67,
+      "typeName": "TIN",
+      "header": {
+        "sid": "claude-server-claude-remote--crtest-1",
+        "gen": 1,
+        "n": 1,
+        "k": "k",
+        "exp": 1793990005000
+      },
+      "blobHex": "61621b5b42c5be0d",
+      "blobText": "ab\u001b[Bž\r"
+    },
+    {
+      "conn": "A",
+      "dir": "s2c",
+      "hex": "00000059440000557b2266726f6d223a312c2267656e223a312c226e223a312c22736964223a22636c617564652d7365727665722d636c617564652d72656d6f74652d2d6372746573742d31222c227374223a226170706c696564227d",
+      "type": 68,
+      "typeName": "TINACK",
+      "header": {
+        "sid": "claude-server-claude-remote--crtest-1",
+        "gen": 1,
+        "from": 1,
+        "n": 1,
+        "st": "applied"
+      }
+    },
+    {
+      "conn": "A",
+      "dir": "c2s",
+      "hex": "00000061430100597b22657870223a313739333939303030353030302c2267656e223a312c226b223a226b222c226e223a322c22736964223a22636c617564652d7365727665722d636c617564652d72656d6f74652d2d6372746573742d31227d1b1b5b41",
+      "type": 67,
+      "typeName": "TIN",
+      "header": {
+        "sid": "claude-server-claude-remote--crtest-1",
+        "gen": 1,
+        "n": 2,
+        "k": "k",
+        "exp": 1793990005000
+      },
+      "blobHex": "1b1b5b41",
+      "blobText": "\u001b\u001b[A"
+    },
+    {
+      "conn": "A",
+      "dir": "s2c",
+      "hex": "00000059440000557b2266726f6d223a322c2267656e223a312c226e223a322c22736964223a22636c617564652d7365727665722d636c617564652d72656d6f74652d2d6372746573742d31222c227374223a226170706c696564227d",
+      "type": 68,
+      "typeName": "TINACK",
+      "header": {
+        "sid": "claude-server-claude-remote--crtest-1",
+        "gen": 1,
+        "from": 2,
+        "n": 2,
+        "st": "applied"
+      }
+    }
+  ],
+  "streams": [
+    {
+      "conn": "A",
+      "dir": "c2s",
+      "excerpt": true,
+      "maxFrame": 1048576,
+      "hex": "894352500d0a1a0a000000a21000009e7b22636f6c73223a3132302c2267656e223a312c226d61726b6572223a22616e64726f69642d37303663626437625f636c617564652d7365727665722d636c617564652d72656d6f74652d2d6372746573742d31222c22726f7773223a34302c22736964223a22636c617564652d7365727665722d636c617564652d72656d6f74652d2d6372746573742d31222c227374223a227465726d2e707479227d000000531200004f7b2261636b73223a7b227465726d2e707479223a7b22636c617564652d7365727665722d636c617564652d72656d6f74652d2d6372746573742d31223a7b2267656e223a312c226f223a397d7d7d7d00000065430100597b22657870223a313739333939303030353030302c2267656e223a312c226b223a226b222c226e223a312c22736964223a22636c617564652d7365727665722d636c617564652d72656d6f74652d2d6372746573742d31227d61621b5b42c5be0d00000061430100597b22657870223a313739333939303030353030302c2267656e223a312c226b223a226b222c226e223a322c22736964223a22636c617564652d7365727665722d636c617564652d72656d6f74652d2d6372746573742d31227d1b1b5b41"
+    },
+    {
+      "conn": "A",
+      "dir": "s2c",
+      "excerpt": true,
+      "maxFrame": 1048576,
+      "hex": "894352500d0a1a0a0000004e3100004a7b2267656e223a312c22736964223a22636c617564652d7365727665722d636c617564652d72656d6f74652d2d6372746573742d31222c227374617465223a226174746163686564227d000000593001004c7b2267656e223a312c226f223a392c227061696e746564223a747275652c22736964223a22636c617564652d7365727665722d636c617564652d72656d6f74652d2d6372746573742d31227d1b5b481b5b324a242000000059440000557b2266726f6d223a312c2267656e223a312c226e223a312c22736964223a22636c617564652d7365727665722d636c617564652d72656d6f74652d2d6372746573742d31222c227374223a226170706c696564227d00000059440000557b2266726f6d223a322c2267656e223a312c226e223a322c22736964223a22636c617564652d7365727665722d636c617564652d72656d6f74652d2d6372746573742d31222c227374223a226170706c696564227d"
+    }
+  ],
+  "expect": {
+    "trace": [
+      [
+        -1,
+        "no"
+      ],
+      [
+        -1,
+        "no"
+      ],
+      [
+        9,
+        "no"
+      ],
+      [
+        0,
+        "no"
+      ],
+      [
+        0,
+        "no"
+      ],
+      [
+        0,
+        "no"
+      ],
+      [
+        0,
+        "no"
+      ],
+      [
+        0,
+        "no"
+      ],
+      [
+        0,
+        "no"
+      ],
+      [
+        0,
+        "no"
+      ]
+    ],
+    "client": [
+      {
+        "sends": true,
+        "phase": "LOCKED"
+      },
+      {
+        "on": "take",
+        "phase": "LOCKED"
+      },
+      {
+        "on": "take",
+        "phase": "LOCKED"
+      },
+      {
+        "sends": true,
+        "phase": "LIVE"
+      },
+      {
+        "sends": true,
+        "phase": "LIVE"
+      },
+      {
+        "on": "take",
+        "phase": "LIVE"
+      },
+      {
+        "sends": true,
+        "phase": "LIVE"
+      },
+      {
+        "on": "take",
+        "phase": "LIVE"
+      }
+    ],
+    "keys": [
+      {
+        "k": "k",
+        "hex": "61",
+        "whole": true
+      },
+      {
+        "k": "k",
+        "hex": "c5be",
+        "whole": true
+      },
+      {
+        "k": "k",
+        "hex": "f09f9880",
+        "whole": true
+      },
+      {
+        "k": "k",
+        "hex": "20",
+        "whole": true
+      },
+      {
+        "k": "k",
+        "hex": "0d",
+        "whole": true
+      },
+      {
+        "k": "k",
+        "hex": "09",
+        "whole": true
+      },
+      {
+        "k": "k",
+        "hex": "00",
+        "whole": true
+      },
+      {
+        "k": "k",
+        "hex": "03",
+        "whole": true
+      },
+      {
+        "k": "k",
+        "hex": "7f",
+        "whole": true
+      },
+      {
+        "k": "k",
+        "hex": "1b",
+        "whole": true
+      },
+      {
+        "k": "k",
+        "hex": "1b1b",
+        "whole": true
+      },
+      {
+        "k": "k",
+        "hex": "1b61",
+        "whole": true
+      },
+      {
+        "k": "k",
+        "hex": "1bc5be",
+        "whole": true
+      },
+      {
+        "k": "k",
+        "hex": "1b0d",
+        "whole": true
+      },
+      {
+        "k": "k",
+        "hex": "1b7f",
+        "whole": true
+      },
+      {
+        "k": "k",
+        "hex": "1b5b41",
+        "whole": true
+      },
+      {
+        "k": "k",
+        "hex": "1b4f41",
+        "whole": true
+      },
+      {
+        "k": "k",
+        "hex": "1b5b313b3541",
+        "whole": true
+      },
+      {
+        "k": "k",
+        "hex": "1b5b337e",
+        "whole": true
+      },
+      {
+        "k": "k",
+        "hex": "1b5b31353b327e",
+        "whole": true
+      },
+      {
+        "k": "k",
+        "hex": "1b5b5a",
+        "whole": true
+      },
+      {
+        "k": "k",
+        "hex": "1b5b32373b353b39393b7e",
+        "whole": true
+      },
+      {
+        "k": "k",
+        "hex": "61621b5b42c5be0d",
+        "whole": true
+      },
+      {
+        "k": "k",
+        "hex": "1b1b5b41",
+        "whole": true
+      },
+      {
+        "k": "k",
+        "hex": "1b5d",
+        "whole": true
+      },
+      {
+        "k": "k",
+        "hex": "1b50",
+        "whole": true
+      },
+      {
+        "k": "k",
+        "hex": "c5",
+        "whole": false
+      },
+      {
+        "k": "k",
+        "hex": "c5be61c5",
+        "whole": false
+      },
+      {
+        "k": "k",
+        "hex": "ff",
+        "whole": false
+      },
+      {
+        "k": "k",
+        "hex": "eda080",
+        "whole": false
+      },
+      {
+        "k": "k",
+        "hex": "1b5b",
+        "whole": false
+      },
+      {
+        "k": "k",
+        "hex": "1b4f",
+        "whole": false
+      },
+      {
+        "k": "k",
+        "hex": "1b5b31",
+        "whole": false
+      },
+      {
+        "k": "k",
+        "hex": "1b5b313b",
+        "whole": false
+      },
+      {
+        "k": "k",
+        "hex": "611b5b",
+        "whole": false
+      },
+      {
+        "k": "k",
+        "hex": "1b5b3c303b353b364d",
+        "whole": false
+      },
+      {
+        "k": "m",
+        "hex": "1b5b3c303b353b364d",
+        "whole": true
+      },
+      {
+        "k": "m",
+        "hex": "1b5b3c303b353b366d",
+        "whole": true
+      },
+      {
+        "k": "m",
+        "hex": "1b5b3c36353b313b314d1b5b3c36353b313b314d",
+        "whole": true
+      },
+      {
+        "k": "m",
+        "hex": "1b5b3c303b35",
+        "whole": false
+      },
+      {
+        "k": "m",
+        "hex": "1b5b4d202121",
+        "whole": false
+      },
+      {
+        "k": "m",
+        "hex": "1b5b3c303b353b364d61",
+        "whole": false
+      },
+      {
+        "k": "m",
+        "hex": "61",
+        "whole": false
+      },
+      {
+        "k": "r",
+        "hex": "1b5b3f3663",
+        "whole": true
+      },
+      {
+        "k": "r",
+        "hex": "1b5b3f36343b313b323b363b323263",
+        "whole": true
+      },
+      {
+        "k": "r",
+        "hex": "1b5b3e303b3237363b3063",
+        "whole": true
+      },
+      {
+        "k": "r",
+        "hex": "1b5b32343b383052",
+        "whole": true
+      },
+      {
+        "k": "r",
+        "hex": "1b503e7c4a6564695465726d20332e301b5c",
+        "whole": true
+      },
+      {
+        "k": "r",
+        "hex": "1b5d31313b7267623a316531652f316531652f3165316507",
+        "whole": true
+      },
+      {
+        "k": "r",
+        "hex": "1b5d343b3235353b7267623a66662f30302f30301b5c",
+        "whole": true
+      },
+      {
+        "k": "r",
+        "hex": "1b5d343b3235363b7267623a66662f30302f30301b5c",
+        "whole": false
+      },
+      {
+        "k": "r",
+        "hex": "1b5b3f36630d",
+        "whole": false
+      },
+      {
+        "k": "r",
+        "hex": "1b5b3f36631b5b3f3663",
+        "whole": false
+      },
+      {
+        "k": "r",
+        "hex": "1b5b32343b3830303052",
+        "whole": false
+      },
+      {
+        "k": "r",
+        "hex": "1b5b3f63",
+        "whole": false
+      },
+      {
+        "k": "r",
+        "hex": "1b503e7c1b5c",
+        "whole": false
+      },
+      {
+        "k": "r",
+        "hex": "1b5d35323b633b59513d3d07",
+        "whole": false
+      },
+      {
+        "k": "r",
+        "hex": "1b5d31303b3f07",
+        "whole": false
+      },
+      {
+        "k": "r",
+        "hex": "1b5b49",
+        "whole": false
+      },
+      {
+        "k": "r",
+        "hex": "61",
+        "whole": false
+      },
+      {
+        "k": "p",
+        "hex": "c5",
+        "whole": true
+      },
+      {
+        "k": "p",
+        "hex": "1b5b3230317e",
+        "whole": true
+      }
+    ]
+  },
+  "modelInput": {
+    "steps": [
+      {
+        "frame": 0
+      },
+      {
+        "do": "attach",
+        "gen": 1
+      },
+      {
+        "do": "out",
+        "gen": 1,
+        "blobHex": "1b5b481b5b324a2420",
+        "start": true,
+        "end": true
+      },
+      {
+        "frame": 3
+      },
+      {
+        "frame": 4
+      },
+      {
+        "do": "begin",
+        "gen": 1,
+        "ns": [
+          1
+        ],
+        "code": null
+      },
+      {
+        "do": "done",
+        "gen": 1,
+        "ns": [
+          1
+        ],
+        "st": "applied"
+      },
+      {
+        "frame": 6
+      },
+      {
+        "do": "begin",
+        "gen": 1,
+        "ns": [
+          2
+        ],
+        "code": null
+      },
+      {
+        "do": "done",
+        "gen": 1,
+        "ns": [
+          2
+        ],
+        "st": "applied"
+      }
+    ]
+  }
+}

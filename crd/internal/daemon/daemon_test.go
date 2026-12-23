@@ -19,27 +19,30 @@ func TestMain(m *testing.M) { testenv.Main(m, testenv.Options{}) }
 
 func helloAll() crp.Obj {
 	return crp.Obj{"proto": []any{int64(1)}, "maxFrame": int64(1 << 20),
-		"feats": []any{"ev", "sess", "tx", "term", "in", "in.once", "rpc.exec", "gzip"}}
+		"feats": []any{"ev", "sess", "tx", "term", "in", "in.once", "term.pty", "rpc.exec", "gzip"}}
 }
 
-// the product set is [ev sess tx in.once rpc.exec gzip] in daemon order, whatever the client asks for (mutant 22).
+// the product set is [ev sess tx in.once term.pty rpc.exec gzip] in daemon order, whatever the client asks for (mutant 22).
 func TestProductFeatsNeverOfferTermInRpc(t *testing.T) {
 	n := Negotiate(helloAll(), ProtoMin, ProtoMax, ProductFeats, crp.DefaultMaxFrame)
-	if !n.OK || strings.Join(n.Feats, " ") != "ev sess tx in.once rpc.exec gzip" {
+	if !n.OK || strings.Join(n.Feats, " ") != "ev sess tx in.once term.pty rpc.exec gzip" {
 		t.Fatalf("feats %v", n.Feats)
 	}
 	if got := offered(nil); len(got) != 0 {
 		t.Fatalf("no provider registered, offered %v", got)
 	}
 	// rpc.exec only with the rpc handler linked in; term and in never (B3)
-	if got := offeredAll(nil, false, false); len(got) != 0 {
+	if got := offeredAll(nil, false, false, false); len(got) != 0 {
 		t.Fatalf("no rpc handler, offered %v", got)
 	}
-	if got := strings.Join(offeredAll(nil, true, false), " "); got != "rpc.exec" {
+	if got := strings.Join(offeredAll(nil, true, false, false), " "); got != "rpc.exec" {
 		t.Fatalf("rpc handler only, offered %q", got)
 	}
-	if got := strings.Join(offeredAll(nil, true, true), " "); got != "in.once rpc.exec" {
+	if got := strings.Join(offeredAll(nil, true, true, false), " "); got != "in.once rpc.exec" {
 		t.Fatalf("both handlers, offered %q", got)
+	}
+	if got := strings.Join(offeredAll(nil, true, true, true), " "); got != "in.once term.pty rpc.exec" {
+		t.Fatalf("all handlers, offered %q", got)
 	}
 }
 

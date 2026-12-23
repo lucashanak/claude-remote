@@ -130,8 +130,16 @@ func Validate(t Type, h Obj, hasBlob bool) error {
 	if hasBlob && !ti.blob {
 		return perr(EProto, ti.name+" carries a blob")
 	}
-	if (t == TX || t == TOUT || t == IN) && !hasBlob {
+	if (t == TX || t == TOUT || t == IN || t == TIN) && !hasBlob {
 		return perr(EProto, ti.name+" without blob")
+	}
+	if t == TOUT {
+		_, tseq := h["tseq"]
+		_, gen := h["gen"]
+		_, o := h["o"]
+		if !tseq && !(gen && o) {
+			return perr(EProto, "TOUT needs tseq, or gen and o")
+		}
 	}
 	if t == EV {
 		st, _ := h["st"].(string)

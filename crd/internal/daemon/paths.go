@@ -29,6 +29,7 @@ type Paths struct {
 	Sock     string
 	Log      string
 	Off      string // ~/.claude-remote/crd.off
+	TermOff  string // ~/.claude-remote/crd-term.off: the terminal alone
 	Cache    string // ~/.cache/claude-remote
 	Events   string
 	Notify   string
@@ -163,7 +164,7 @@ func resolveTest(getenv func(string) string) (Paths, error) {
 
 // All is every path of p but Root, in field order (TestAllCoversEveryPath keeps it complete).
 func (p Paths) All() []string {
-	return []string{p.Home, p.CR, p.CRDir, p.State, p.Run, p.Lock, p.Children, p.Sock, p.Log, p.Off, p.Cache, p.Events,
+	return []string{p.Home, p.CR, p.CRDir, p.State, p.Run, p.Lock, p.Children, p.Sock, p.Log, p.Off, p.TermOff, p.Cache, p.Events,
 		p.Notify, p.Rotated, p.RotLock, p.Legacy, p.Forget, p.Jarvis, p.Projects, p.TmuxSock}
 }
 
@@ -187,7 +188,7 @@ func derive(home, legacy, tmuxSock string) Paths {
 		Home: home, CR: cr, CRDir: crd,
 		State: filepath.Join(crd, "state"), Run: filepath.Join(crd, "run"),
 		Lock: filepath.Join(crd, "state", "crd.lock"), Children: filepath.Join(crd, "state", "children"), Sock: filepath.Join(crd, "run", "crd.sock"),
-		Log: filepath.Join(crd, "crd.log"), Off: filepath.Join(cr, "crd.off"),
+		Log: filepath.Join(crd, "crd.log"), Off: filepath.Join(cr, "crd.off"), TermOff: filepath.Join(cr, "crd-term.off"),
 		Cache: cache, Events: filepath.Join(cache, "events"), Notify: filepath.Join(cache, "notify"),
 		Rotated: filepath.Join(cache, "events.rotated"), RotLock: filepath.Join(cache, "rotate.lock"),
 		Legacy: legacy, Forget: filepath.Join(cr, "forget.log"), Jarvis: filepath.Join(cache, "jarvis-alerts"),

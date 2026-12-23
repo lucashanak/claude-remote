@@ -1,0 +1,15 @@
+{
+  "id": "61-neg-term-pty-tin-blob",
+  "title": "TIN without a blob",
+  "spec": "3.1, 3.2",
+  "streamHex": "894352500d0a1a0a0000005d430000597b22657870223a313739333939303036303030302c2267656e223a312c226b223a226b222c226e223a312c22736964223a22636c617564652d7365727665722d636c617564652d72656d6f74652d2d6372746573742d31227d",
+  "description": "Receiver behaviour on a malformed or foreign stream.",
+  "expect": {
+    "error": "E_PROTO",
+    "decoded": null
+  },
+  "decodeOptions": {
+    "direction": "c2s",
+    "excerpt": true
+  }
+}

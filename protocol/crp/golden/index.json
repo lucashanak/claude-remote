@@ -3,7 +3,7 @@
   "revision": 2,
   "magicHex": "894352500d0a1a0a",
   "generator": "gen.py",
-  "count": 60,
+  "count": 74,
   "vectors": [
     {
       "id": "01-preamble-junk",
@@ -353,6 +353,104 @@
       "title": "in.once: Escape alone; a second one to the same sid within 1 s is applied without a key",
       "spec": "B6 R2, R5",
       "frames": 6,
+      "expectError": null
+    },
+    {
+      "id": "51-term-pty-attach",
+      "title": "term.pty: SUB, attached, the first image, its ACK; a second gen that stays quiet",
+      "spec": "B7 12 §2",
+      "frames": 12,
+      "expectError": null
+    },
+    {
+      "id": "52-term-pty-locked",
+      "title": "term.pty: no key before the ACK of the image; TSIZE renew, a new image, its ACK, then keys again",
+      "spec": "B7 12 §2",
+      "frames": 32,
+      "expectError": null
+    },
+    {
+      "id": "53-term-pty-input",
+      "title": "term.pty: k, p, m, r; TINACK ranges in the order of n; every refused and unknown code",
+      "spec": "B7 12 §2",
+      "frames": 108,
+      "expectError": null
+    },
+    {
+      "id": "54-term-pty-paste",
+      "title": "term.pty: one paste in pieces has one result; a missing piece refuses it",
+      "spec": "B7 12 §2",
+      "frames": 15,
+      "expectError": null
+    },
+    {
+      "id": "55-term-pty-redraw",
+      "title": "term.pty: a later image locks from its first frame (redraw), not from the drop before it",
+      "spec": "B7 12 §2",
+      "frames": 30,
+      "expectError": null
+    },
+    {
+      "id": "56-term-pty-gen",
+      "title": "term.pty: a SUB on the same sid replaces the gen; what an ended gen owes is still answered",
+      "spec": "B7 12 §2",
+      "frames": 29,
+      "expectError": null
+    },
+    {
+      "id": "57-term-pty-end",
+      "title": "term.pty: refused, gone and detached with every reason",
+      "spec": "B7 12 §2",
+      "frames": 59,
+      "expectError": null
+    },
+    {
+      "id": "58-term-pty-keys",
+      "title": "term.pty: what each kind of TIN may carry",
+      "spec": "B7 12 §2",
+      "frames": 8,
+      "expectError": null
+    },
+    {
+      "id": "59-term-pty-size",
+      "title": "term.pty: another size changes the PTY only; the same size asks for a new image",
+      "spec": "B7 12 §2",
+      "frames": 25,
+      "expectError": null
+    },
+    {
+      "id": "60-neg-term-pty-tout",
+      "title": "TOUT without tseq and without gen and o",
+      "spec": "3.1, 3.2",
+      "frames": 0,
+      "expectError": "E_PROTO"
+    },
+    {
+      "id": "61-neg-term-pty-tin-blob",
+      "title": "TIN without a blob",
+      "spec": "3.1, 3.2",
+      "frames": 0,
+      "expectError": "E_PROTO"
+    },
+    {
+      "id": "62-neg-term-pty-n",
+      "title": "term.pty: a repeated n and a skipped n end the connection",
+      "spec": "B7 12 §2",
+      "frames": 14,
+      "expectError": null
+    },
+    {
+      "id": "63-term-pty-halt",
+      "title": "term.pty: nothing is written behind a hole until the client renews",
+      "spec": "B7 12 §2",
+      "frames": 44,
+      "expectError": null
+    },
+    {
+      "id": "64-term-pty-ctrl-c",
+      "title": "term.pty: Ctrl-C alone passes the lock and the stop, never into a pane the user has not seen",
+      "spec": "B7 12 §2",
+      "frames": 25,
       "expectError": null
     },
     {

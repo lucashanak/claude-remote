@@ -51,8 +51,11 @@ internal object CrpCodec {
             if (k in CrpType.BOOL_FIELDS && CrpJson.boolValue(v) == null) throw CrpProtoError("E_PROTO", "$name.$k is not a boolean")
         }
         if (hasBlob && !type.blobAllowed) throw CrpProtoError("E_PROTO", "$name carries a blob")
-        if ((type == CrpType.TX || type == CrpType.TOUT || type == CrpType.IN) && !hasBlob) {
+        if ((type == CrpType.TX || type == CrpType.TOUT || type == CrpType.IN || type == CrpType.TIN) && !hasBlob) {
             throw CrpProtoError("E_PROTO", "$name without blob")
+        }
+        if (type == CrpType.TOUT && "tseq" !in header && !("gen" in header && "o" in header)) {
+            throw CrpProtoError("E_PROTO", "TOUT needs tseq, or gen and o")
         }
         if (type == CrpType.EV) {
             when (CrpJson.stringValue(header["st"])) {

@@ -161,3 +161,51 @@ func TestDecoderTypedFieldRulesOnValidFrames(t *testing.T) {
 		}
 	}
 }
+
+// B7: the rules of term.pty, each with its valid twin.
+func TestTermPtyFrameRules(t *testing.T) {
+	x := []byte("x")
+	for _, tc := range []struct {
+		name string
+		typ  Type
+		dir  Dir
+		h    string
+		blob []byte
+		bad  string // "" = accepted
+	}{
+		{"tout-term", TOUT, S2C, `{"sid":"s","tseq":1}`, x, ""},
+		{"tout-pty", TOUT, S2C, `{"gen":1,"o":1,"painted":true,"redraw":true,"renew":true,"sid":"s"}`, x, ""},
+		{"tout-no-o", TOUT, S2C, `{"gen":1,"sid":"s"}`, x, "tseq, or gen and o"},
+		{"tout-no-gen", TOUT, S2C, `{"o":1,"sid":"s"}`, x, "tseq, or gen and o"},
+		{"tout-no-blob", TOUT, S2C, `{"gen":1,"o":1,"sid":"s"}`, nil, "without blob"},
+		{"tin", TIN, C2S, `{"exp":1,"gen":1,"k":"k","n":1,"sid":"s"}`, x, ""},
+		{"tin-no-blob", TIN, C2S, `{"exp":1,"gen":1,"k":"k","n":1,"sid":"s"}`, nil, "without blob"},
+		{"tin-no-n", TIN, C2S, `{"exp":1,"gen":1,"k":"k","sid":"s"}`, x, "without 'n'"},
+		{"tin-gen-string", TIN, C2S, `{"exp":1,"gen":"1","k":"k","n":1,"sid":"s"}`, x, "TIN.gen is not a valid integer"},
+		{"tin-n-negative", TIN, C2S, `{"exp":1,"gen":1,"k":"k","n":-1,"sid":"s"}`, x, "TIN.n is not a valid integer"},
+		{"tin-k-number", TIN, C2S, `{"exp":1,"gen":1,"k":1,"n":1,"sid":"s"}`, x, "TIN.k is not a string"},
+		{"tin-s2c", TIN, S2C, `{"exp":1,"gen":1,"k":"k","n":1,"sid":"s"}`, x, "in direction"},
+		{"tinack", TINACK, S2C, `{"from":1,"gen":1,"n":2,"sid":"s","st":"applied"}`, nil, ""},
+		{"tinack-no-from", TINACK, S2C, `{"gen":1,"n":2,"sid":"s","st":"applied"}`, nil, "without 'from'"},
+		{"tinack-blob", TINACK, S2C, `{"from":1,"gen":1,"n":2,"sid":"s","st":"applied"}`, x, "carries a blob"},
+		{"tinack-c2s", TINACK, C2S, `{"from":1,"gen":1,"n":2,"sid":"s","st":"applied"}`, nil, "in direction"},
+		{"sub-marker", SUB, C2S, `{"marker":1,"st":"term.pty"}`, nil, "SUB.marker is not a string"},
+		{"sub-quiet", SUB, C2S, `{"quiet":1,"st":"term.pty"}`, nil, "SUB.quiet is not a boolean"},
+		{"tsize-renew", TSIZE, C2S, `{"cols":80,"renew":1,"rows":24,"sid":"s"}`, nil, "TSIZE.renew is not a boolean"},
+		{"tout-painted", TOUT, S2C, `{"painted":1,"sid":"s","tseq":1}`, x, "TOUT.painted is not a boolean"},
+	} {
+		flags := byte(0)
+		if tc.blob != nil {
+			flags = FlagBlob
+		}
+		_, err := parseBody(frameBytes(byte(tc.typ), flags, []byte(tc.h), tc.blob)[4:], tc.dir)
+		var pe *ProtoError
+		if tc.bad == "" {
+			if err != nil {
+				t.Errorf("%s: %v", tc.name, err)
+			}
+		} else if !errors.As(err, &pe) || pe.Code != EProto || !strings.Contains(pe.Msg, tc.bad) {
+			t.Errorf("%s: want E_PROTO %q, got %v", tc.name, tc.bad, err)
+		}
+	}
+}

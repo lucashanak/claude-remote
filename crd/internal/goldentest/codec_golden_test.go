@@ -106,6 +106,20 @@ var owners = map[string]map[string]string{
 	"48-in-once-unknown":               {"statuses": "celek6", "codes": "celek6"},
 	"49-in-once-dup":                   {"statuses": "celek6", "typed": "celek6"},
 	"50-in-once-escape":                {"statuses": "celek6", "writes": "celek6"},
+	"51-term-pty-attach":               {"negotiation": "celek7", "trace": "celek7", "client": "out: the client's machine (Kotlin CrdTerminals)"},
+	"52-term-pty-locked":               {"trace": "celek7", "client": "out: the client's machine (Kotlin CrdTerminals)", "took": "celek7"},
+	"53-term-pty-input":                {"trace": "celek7", "client": "out: the client's machine (Kotlin CrdTerminals)", "took": "celek7", "codes": "celek7", "rank": "celek7"},
+	"54-term-pty-paste":                {"trace": "celek7", "client": "out: the client's machine (Kotlin CrdTerminals)"},
+	"55-term-pty-redraw":               {"trace": "celek7", "client": "out: the client's machine (Kotlin CrdTerminals)", "took": "celek7"},
+	"56-term-pty-gen":                  {"trace": "celek7", "client": "out: the client's machine (Kotlin CrdTerminals)"},
+	"57-term-pty-end":                  {"trace": "celek7", "client": "out: the client's machine (Kotlin CrdTerminals)", "reasons": "celek7"},
+	"58-term-pty-keys":                 {"trace": "celek7", "client": "out: the client's machine (Kotlin CrdTerminals)", "keys": "out: key parsers (package term, Kotlin crp/term)"},
+	"59-term-pty-size":                 {"trace": "celek7", "client": "out: the client's machine (Kotlin CrdTerminals)", "took": "celek7"},
+	"60-neg-term-pty-tout":             {"error": "celek1", "decoded": "celek1"},
+	"61-neg-term-pty-tin-blob":         {"error": "celek1", "decoded": "celek1"},
+	"62-neg-term-pty-n":                {"trace": "celek7", "client": "out: the client's machine (Kotlin CrdTerminals)"},
+	"63-term-pty-halt":                 {"trace": "celek7", "client": "out: the client's machine (Kotlin CrdTerminals)", "took": "celek7"},
+	"64-term-pty-ctrl-c":               {"trace": "celek7", "client": "out: the client's machine (Kotlin CrdTerminals)"},
 	"90-neg-frame-too-large":           {"error": "celek1", "decoded": "celek1"},
 	"91-neg-reserved-flags":            {"error": "celek1", "decoded": "celek1"},
 	"92-neg-unknown-core-type":         {"error": "celek1", "decoded": "celek1"},
@@ -162,11 +176,11 @@ func loadAll(t *testing.T) []*Vector {
 	return vs
 }
 
-// B5: the vectors are enumerated from the directory; index.json must agree (60, same ids).
+// B5: the vectors are enumerated from the directory; index.json must agree (74, same ids).
 func TestGoldenDirectoryAndIndex(t *testing.T) {
 	vs := loadAll(t)
-	if len(vs) != 60 {
-		t.Fatalf("%d vectors, want 60", len(vs))
+	if len(vs) != 74 {
+		t.Fatalf("%d vectors, want 74", len(vs))
 	}
 	var idx struct {
 		Count   int `json:"count"`
@@ -190,7 +204,7 @@ func TestGoldenDirectoryAndIndex(t *testing.T) {
 	}
 	sort.Strings(a)
 	sort.Strings(c)
-	if idx.Count != 60 || strings.Join(a, ",") != strings.Join(c, ",") {
+	if idx.Count != 74 || strings.Join(a, ",") != strings.Join(c, ",") {
 		t.Fatalf("index.json (%d) does not match the directory", idx.Count)
 	}
 }

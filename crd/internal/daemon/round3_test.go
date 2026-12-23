@@ -147,7 +147,8 @@ func TestWriterPanicClosesOnlyItsConnection(t *testing.T) {
 	default:
 		t.Fatal("the connection's socket was not closed")
 	}
-	if b, _ := os.ReadFile(lg.path); !strings.Contains(string(b), `ev=CRITICAL panic="writer bug" conn=c-0007`) {
+	if b, _ := os.ReadFile(lg.path); !strings.Contains(string(b), ` ev=CRITICAL panic="string at `) ||
+		!strings.Contains(string(b), `panicW.Write round3_test.go:`) || !strings.Contains(string(b), ` conn=c-0007`) || strings.Contains(string(b), "writer bug") {
 		t.Fatalf("log %q", b)
 	}
 }

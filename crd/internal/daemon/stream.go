@@ -82,6 +82,12 @@ type Env struct {
 	BulkCap int64
 }
 
+// TermActive: c has a terminal attached (term.pty). A provider then keeps less unacknowledged bulk on it.
+func (*Env) TermActive(c Conn) bool {
+	t, ok := c.(interface{ termActive() bool })
+	return ok && t.termActive()
+}
+
 // Factory builds a provider at start.
 type Factory func(env *Env) (Stream, error)
 
