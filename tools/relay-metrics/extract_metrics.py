@@ -255,7 +255,7 @@ ATTEMPT_RE = re.compile(r"^Auto-reconnect attempt \d+/\d+ for ")
 # an exec line is one transport, and one lost with the network ("... via TS (network lost)") is no early death.
 # The Kotlin side checks its line against this regex (TransportResolverDeathLineTest): keep it in the Java/Python subset.
 TS_DEATH_RE = re.compile(r"^(?:Tailscale transport died (\d+)ms after connect for \S+(?: on (.+?))?(?: transport=([0-9a-f]+))?(?: transport_age=(\d+)ms)?|Exec transport (.*) down after (\d+)ms via TS)$")
-TS_CONNECT_RE = re.compile(r"^(?:Transport for .* -> .* \(cf=false\)|Exec transport .* up via TS)")
+TS_CONNECT_RE = re.compile(r"^(?:Transport for .* -> .* \(cf=false\)(?!.*\[late\])|Exec transport .* up via TS)")
 # LAN vs tunnel: today's lines do not say which (the 126 "TS deaths" of the baseline went over LAN).  The
 # parser is ready for a future "route=lan|tunnel" field on the connect line; until then tunnel metrics are n/a.
 ROUTE_RE = re.compile(r"\broute=(lan|tunnel)\b")

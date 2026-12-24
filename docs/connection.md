@@ -681,7 +681,9 @@ in the denominator; the transport's age starts at its first tab's connect, not i
 `Exec transport <server> reroute probe: direct endpoint offered|still the fallback (<n>/2)`,
 `Exec transport <server> rerouted <via> -> <via> in <ms>ms route=...`,
 `Exec transport <server> reroute <via> -> <via> failed after <ms>ms, staying on <via>: ...`,
-`Transport for <server>: CLOUDFLARE (cooling down|no tailscale host|probe failed)[ [exec]]`,
+`Transport for <server>: CLOUDFLARE (cooling down|no tailscale host|probe failed|probe still running after <ms>ms)[ [exec]]`,
+`Transport for <server>: TAILSCALE -> <host> (cf=false) route=... [late]` (somebody had already gone to Cloudflare; not
+counted as a connect), `Transport probe <server> abandoned`,
 `Transport probe <server> <host>:<port> attempt <n>/2 ok after <ms>ms|failed after <ms>ms: <reason>`,
 `Transport to <host>:<port> role=shell|exec route=... ended after <ms>ms: cause=<reason>` and the tab's
 `Connection lost cause=<reason> ...` (see "Why a transport ended"). `route` says which path the
@@ -724,9 +726,27 @@ Tailscale strike rule and reconnects after a backoff.
   The tabs of ONE shared transport report its death one by one within milliseconds; they are one strike, not one
   per tab (`TransportResolver.tsStrikeDebounced`: one strike per transport identity per 1 s; two different
   transports dying together are still two). A strike for a LAN death stays: the strike rule itself is unchanged.
-- The resolver's probe is serialised per SERVER (a probe can take 14.5 s and used to hold up every other server's
-  resolve). The exec transport resolves inside `withContext(ResolveForExec)` and does not take a cached decision that
-  came from a FAILED probe (the tabs keep the one-decision-per-wave rule for 10 s): it probes again.
+- **AUTO decides at 1.8 s.** At most one probe runs per SERVER (it can take 14.5 s; it belongs to the resolver, so a
+  cancelled caller does not stop it, and it never holds up another server). A caller of a server with a Cloudflare proxy
+  waits for it at most 1.8 s from the caller's OWN arrival (`DECIDE_AFTER_MS`), then takes Cloudflare; callers wait side
+  by side. That give-up is never cached: only the probe's answer is (direct, or probe failed), for 10 s by the monotonic
+  clock AND the wall clock (deep sleep; a negative age is expired). A success after somebody gave up is logged `[late]`
+  and taken by a connect within those 10 s (later ones probe again); live tabs are not touched.
+  - Network change: `clearResolvedCache` (lost) and `onNetworkAvailable` (before the exec transports wake; a probe
+    younger than 300 ms and a direct decision stay) discard the probe: socket closed, nothing cached, its waiters START
+    OVER with a new probe and 1.8 s, never longer than 3.6 s from arrival (`DECIDE_CAP_MS`). A Tailscale failure
+    discards it the same way.
+  - Freeze: the wait runs in 200 ms slices; one that takes over 1 s longer means the process stood still, and the 1.8 s
+    start over, once per resolve (the gap does not count into the 3.6 s).
+  - A server without a Cloudflare proxy waits for the whole probe.
+  - Accepted limits: a direct path that is slower than 1.8 s without a freeze (phone log 9.-24. 12.: 4 of 436
+    successful probes) goes over Cloudflare for whoever gives up; a wave can then split over both paths (channels are
+    counted per transport, so it costs transports only). On a mobile-to-Wi-Fi start the exec transport may already have
+    taken Cloudflare before Wi-Fi appeared; it returns by its reroute probes.
+  The exec transport resolves inside `withContext(ResolveForExec)` and does not take a cached decision that
+  came from a FAILED probe (the tabs take it for 10 s): it joins the running probe or starts one, and every attempt
+  may wait its 1.8 s again. Its reroute probe adds `ResolveFully` and waits for the probe's own answer (it runs
+  detached), so a direct path slower than the deadline can still be moved back to.
 - **Back from the fallback (F1).** An exec transport that came up on the fallback endpoint (Cloudflare on the phone)
   of a server with a Tailscale/LAN host, not pinned to Cloudflare, looks for the way back from its watch loop: after
   it has lived 60 s, at most one probe (a fresh `resolve` as the exec transport) per 60 s, only in the foreground,

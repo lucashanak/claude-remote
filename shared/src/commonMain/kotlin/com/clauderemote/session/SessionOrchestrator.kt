@@ -887,6 +887,8 @@ class SessionOrchestrator(
         if (released) return
         com.clauderemote.connection.HostKeyPins.networkChanged()   // another network: check refused addresses again
         openReconnectWave()
+        // before the exec transports wake: a "probe failed" from before this network must not decide their route
+        transportResolver.onNetworkAvailable()
         execManager.onNetworkAvailable()
         ensureExecTransports()
     }

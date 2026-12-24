@@ -104,8 +104,11 @@ class ExecRerouteIntegrationTest {
         val lan = AtomicBoolean(false)
         /** Fake-clock time of every resolve call (= every probe). */
         val calls = CopyOnWriteArrayList<Long>()
+        /** Whether each resolve asked to wait for the probe's own answer. */
+        val full = CopyOnWriteArrayList<Boolean>()
         val resolve: suspend (SshServer) -> SshServer = { s ->
             calls += clock.now()
+            full += kotlin.coroutines.coroutineContext[com.clauderemote.session.service.ResolveFully] != null
             if (lan.get()) s.forTransport(ServerTransport.TAILSCALE) else s
         }
     }
@@ -160,6 +163,8 @@ class ExecRerouteIntegrationTest {
         try {
             upOn(m, server.id, "127.0.0.1")
         } finally { sampling.set(false); sampler.join(1_000) }
+        assertEquals(false, probe.full.first(), "the connect takes the deadline decision")
+        assertTrue(probe.full.size >= 3 && probe.full.drop(1).all { it }, "a reroute probe waits for the real answer: ${probe.full}")
         assertEquals(0, gaps.get(), "make-before-break: the exec session was never missing during the move")
         assertEquals(gen0 + 1, m.generation(server.id), "one move = one generation (permits of the old transport are void)")
         assertTrue(strikes.isEmpty(), "a move is no strike: $strikes")

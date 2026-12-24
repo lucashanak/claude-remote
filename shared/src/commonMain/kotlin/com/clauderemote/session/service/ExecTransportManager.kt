@@ -658,7 +658,8 @@ internal class PoolExecTransportManager(
             offered = null
             probe = scope.launch {
                 offered = try {
-                    kotlinx.coroutines.withContext(ResolveForExec) { resolve(server) }
+                    // detached, so it can wait for the probe's own answer: a slow direct path still wins its way back
+                    kotlinx.coroutines.withContext(ResolveForExec + ResolveFully) { resolve(server) }
                 } catch (c: kotlinx.coroutines.CancellationException) {
                     throw c
                 } catch (_: Exception) {

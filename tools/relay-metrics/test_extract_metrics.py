@@ -568,6 +568,12 @@ class MetricsBoundaryTest(unittest.TestCase):
         d = metrics(text)[0]["2026-11-01"]["M7"]
         self.assertEqual((d["ts_connects"], d["ts_connects_tunnel"], d["ts_connects_lan"], d["death_rate_tunnel"]), (3, 2, 1, 0.5))
 
+    def test_m7_a_late_decision_line_is_no_connect(self):
+        # Q0a: "[late]" says a probe answered after the connects went elsewhere; nothing connected with it
+        late = "07:00:00.000 D/SessionOrchestrator: Transport for box: TAILSCALE -> 192.168.1.7 (cf=false) route=lan"
+        d = metrics(batch("--- flush 2026-11-01 08:00:00 +0100 ---", late, late + " [late]"))[0]["2026-11-01"]["M7"]
+        self.assertEqual((d["ts_connects"], d["ts_connects_lan"]), (1, 1))
+
     def test_spill_counters(self):
         text = batch("--- flush 2026-11-01 08:00:00 +0100 ---",
                      "07:00:00.000 D/TranscriptStream: transcript poll error (attempt 44): channel is not opened.",

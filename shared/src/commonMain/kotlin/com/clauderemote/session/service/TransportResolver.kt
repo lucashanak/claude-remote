@@ -3,14 +3,14 @@ package com.clauderemote.session.service
 import com.clauderemote.model.ClaudeSession
 import com.clauderemote.model.SshServer
 import com.clauderemote.util.FileLogger
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
-import kotlinx.coroutines.withContext
 
 private const val TAG = "SessionOrchestrator"
 
@@ -23,6 +23,13 @@ private const val TAG = "SessionOrchestrator"
 internal class TransportResolver(
     private val scope: CoroutineScope,
     private val registry: ConnectionRegistry,
+    private val probeDispatcher: CoroutineDispatcher = Dispatchers.IO,
+    /** Monotonic ms (stands still in deep sleep): the decision deadline, the freeze detection and the cache TTL. */
+    private val clock: () -> Long = { System.nanoTime() / 1_000_000 },
+    /** Runs on in deep sleep: the cache TTL must hold by it too. */
+    private val wallClock: () -> Long = System::currentTimeMillis,
+    private val probeBanner: suspend (host: String, port: Int, onSocket: (java.io.Closeable) -> Unit) -> String? =
+        { host, port, onSocket -> sshBannerProbe(host, port, onSocket) },
 ) {
     // Human-readable "how am I connected" label per session, e.g. "Tailscale · Mosh"
     // or "Cloudflare · SSH". Surfaced as a chip in the chat status bar so the
@@ -70,18 +77,50 @@ internal class TransportResolver(
     // AUTO resolution cached per server for a short TTL: a reconnect wave used
     // to run the TS probe independently per session, straddling the cooldown
     // window — half the tabs landed on 100.x, half on CF (split-brain, two
-    // transport pools to one box, extra KEX churn). One decision per wave.
+    // transport pools to one box, extra KEX churn). One probe per wave.
+    // A wave can still split when the probe takes longer than [DECIDE_AFTER_MS]: the tabs that
+    // gave up are on Cloudflare, later ones take the probe's answer. Channels are counted per
+    // transport (pool key host/port/proxy/role), so a split costs transports, not the accounting.
     //
-    // [probeFailed]: the decision is Cloudflare because the probe failed (not a cooldown, not a missing Tailscale host).
-    // The exec transport does not take such an entry from the cache (dávka B, F2): the probe ran on a network edge
-    // (1-2 ms after onAvailable) and a second look is cheap, while a wrong "Cloudflare" there used to stick for the
-    // transport's whole life. The tabs keep the one-decision-per-wave rule.
-    private class ResolvedTransport(val at: Long, val eff: com.clauderemote.model.SshServer, val probeFailed: Boolean)
+    // Only real answers are cached (never "still probing"), and a cooldown or a missing Tailscale host.
+    // [probeFailed]: the decision is Cloudflare because the probe failed. The exec transport does not take
+    // such an entry from the cache (dávka B, F2): the probe ran on a network edge (1-2 ms after onAvailable)
+    // and a second look is cheap, while a wrong "Cloudflare" there used to stick for the transport's whole life.
+    private class ResolvedTransport(val at: Long, val wallAt: Long, val eff: com.clauderemote.model.SshServer, val probeFailed: Boolean)
     private val resolvedTransportCache = java.util.concurrent.ConcurrentHashMap<String, ResolvedTransport>()
-    // Per SERVER: a probe can take up to 14.5 s (two attempts of 3.5 s connect + 3 s banner read, 1.5 s apart), and it
-    // must not hold up the resolve of another server (it used to be one mutex for all of them).
-    private val resolveMutexes = java.util.concurrent.ConcurrentHashMap<String, Mutex>()
     private val RESOLVE_TTL_MS = 10_000L
+
+    /**
+     * How long a caller of AUTO waits for the probe before it takes Cloudflare (dávka Q0a), counted from its own
+     * arrival. From the phone log (9.-24. 12.): first attempt median 38 ms, p99 1 251 ms (a lost SYN retransmitted
+     * after 1 s); an attempt refused at once and repeated after the 1.5 s pause ends at about 1.6 s.
+     */
+    private val DECIDE_AFTER_MS = 1_800L
+    /** A probe discarded under a waiting caller starts its 1.8 s over, but no caller waits longer than this in all. */
+    private val DECIDE_CAP_MS = 3_600L
+    /** The wait is cut into slices; one that takes this much longer than planned means the process was frozen. */
+    private val DECIDE_SLICE_MS = 200L
+    private val FROZEN_GAP_MS = 1_000L
+    /** A burst of "network available" must not discard the probe the previous one has just started. */
+    private val YOUNG_PROBE_MS = 300L
+
+    private enum class Answer { DIRECT, NO_ANSWER, DISCARDED }
+
+    /**
+     * The one running probe of a server. It belongs to the resolver, not to the caller that started it. It is current
+     * while it is in [probes]; one taken out (network change, Tailscale failure) says nothing and caches nothing.
+     */
+    private class Probe(val startedAt: Long) {
+        val answer = CompletableDeferred<Answer>()
+        var job: Job? = null
+        /** Guarded by [lock], as is [missed]. */
+        var socket: java.io.Closeable? = null
+        /** A caller went to Cloudflare without waiting for the answer. */
+        var missed = false
+    }
+    private val probes = HashMap<String, Probe>()
+    /** Guards [probes], the strikes and cooldowns, and every write of [resolvedTransportCache]. */
+    private val lock = Any()
 
     private fun isTailscaleEffective(
         server: com.clauderemote.model.SshServer,
@@ -137,11 +176,16 @@ internal class TransportResolver(
     private fun recordTailscaleFailure(server: com.clauderemote.model.SshServer) {
         // A TS failure means the cached AUTO decision is wrong — drop it so
         // the next resolve re-decides instead of re-serving TS from cache.
-        resolvedTransportCache.remove(server.id)
-        val streak = (tailscaleFailStreak[server.id] ?: 0) + 1
-        tailscaleFailStreak[server.id] = streak
+        val streak = synchronized(lock) {
+            resolvedTransportCache.remove(server.id)
+            // a probe that started before this failure is older news than the failure
+            discardProbe(server.id)
+            val streak = (tailscaleFailStreak[server.id] ?: 0) + 1
+            tailscaleFailStreak[server.id] = streak
+            if (streak >= 2) tailscaleCooldownUntil[server.id] = System.currentTimeMillis() + TS_COOLDOWN_MS
+            streak
+        }
         if (streak >= 2) {
-            tailscaleCooldownUntil[server.id] = System.currentTimeMillis() + TS_COOLDOWN_MS
             FileLogger.log(TAG, "Tailscale failed ${streak}× for ${server.name} — using Cloudflare for ${TS_COOLDOWN_MS / 1000}s")
         } else {
             FileLogger.log(TAG, "Tailscale failed for ${server.name} (strike $streak/2)")
@@ -220,8 +264,7 @@ internal class TransportResolver(
             scope.launch {
                 kotlinx.coroutines.delay(TS_EARLY_DEATH_MS)
                 if (lastConnectAt[sessionId] == connectEpoch && registry.ssh(sessionId)?.isConnected == true) {
-                    tailscaleCooldownUntil.remove(server.id)
-                    tailscaleFailStreak.remove(server.id)
+                    clearStrikes(server.id)
                 }
             }
         }
@@ -298,8 +341,12 @@ internal class TransportResolver(
         eff: com.clauderemote.model.SshServer,
     ) {
         if (!isTailscaleEffective(server, eff)) return
-        tailscaleCooldownUntil.remove(server.id)
-        tailscaleFailStreak.remove(server.id)
+        clearStrikes(server.id)
+    }
+
+    private fun clearStrikes(serverId: String) = synchronized(lock) {
+        tailscaleCooldownUntil.remove(serverId)
+        tailscaleFailStreak.remove(serverId)
     }
 
     /** One CF strike, fed by post-connect EARLY DEATHS on the Cloudflare path. */
@@ -390,44 +437,118 @@ internal class TransportResolver(
             }
             return server.forTransport(com.clauderemote.model.ServerTransport.TAILSCALE)
         }
-        // AUTO: one probe + one decision per server per RESOLVE_TTL_MS window,
-        // shared by every session reconnecting in the same wave. The mutex
-        // collapses concurrent resolvers onto a single probe.
+        // AUTO: one probe per server, shared by every session reconnecting in the same wave; its answer is cached.
         // The exec transport (ResolveForExec in its context) does not take a cached FAILED probe, see ResolvedTransport.
-        val forExec = kotlinx.coroutines.currentCoroutineContext()[ResolveForExec] != null
-        fun cached(): com.clauderemote.model.SshServer? = resolvedTransportCache[server.id]
-            ?.takeIf { System.currentTimeMillis() - it.at < RESOLVE_TTL_MS && !(forExec && it.probeFailed) }?.eff
-        cached()?.let { return it }
-        return resolveMutexes.getOrPut(server.id) { Mutex() }.withLock {
-            cached()?.let { return@withLock it }
-            // Skip Tailscale entirely while cooling down from recent failures
-            // — no probe, straight to Cloudflare.
+        val context = kotlinx.coroutines.currentCoroutineContext()
+        val forExec = context[ResolveForExec] != null
+        val suffix = if (forExec) " [exec]" else ""
+        // Only a server with Cloudflare to fall back to is decided early; without it there is nothing to gain.
+        val decides = server.useCloudflareProxy && context[ResolveFully] == null
+        val entered = clock()
+        var deadline = entered + DECIDE_AFTER_MS
+        var cap = entered + DECIDE_CAP_MS
+        var thawed = false
+        var probe: Probe? = null
+        while (true) {
+            cached(server.id, forExec)?.let { return it }
+            // Skip Tailscale entirely while cooling down from recent failures — no probe, straight to Cloudflare.
             val cooling = System.currentTimeMillis() < (tailscaleCooldownUntil[server.id] ?: 0L)
-            val probed = !cooling && server.hasTailscale
-            val reachable = probed && tailscaleReachable(server)
-            val chosen = if (reachable) com.clauderemote.model.ServerTransport.TAILSCALE
+            if (cooling || !server.hasTailscale) {
+                val eff = server.forTransport(com.clauderemote.model.ServerTransport.CLOUDFLARE)
+                val first = synchronized(lock) {
+                    (cached(server.id, forExec) == null).also { if (it) cacheDecision(server.id, eff, probeFailed = false) }
+                }
+                // F2: a Cloudflare decision used to leave no line at all
+                val why = if (cooling) "cooling down" else "no tailscale host"
+                if (first) FileLogger.log(TAG, "Transport for ${server.name}: CLOUDFLARE ($why)$suffix")
+                return eff
+            }
+            val current = probeOf(server, suffix)
+            // the one we waited for was discarded: the new one gets its own time, within the cap
+            if (probe != null && current !== probe) deadline = minOf(clock() + DECIDE_AFTER_MS, cap)
+            probe = current
+            if (!decides) current.answer.await()
+            while (!current.answer.isCompleted) {
+                val slice = minOf(deadline - clock(), DECIDE_SLICE_MS)
+                if (slice <= 0) break
+                val before = clock()
+                kotlinx.coroutines.withTimeoutOrNull(slice) { current.answer.await() }
+                val gap = clock() - before - slice
+                // Frozen (cached-app freezer): the probe stood still too, so the time starts over, once.
+                if (gap > FROZEN_GAP_MS && !thawed) {
+                    thawed = true
+                    cap += gap
+                    deadline = minOf(clock() + DECIDE_AFTER_MS, cap)
+                }
+            }
+            if (!current.answer.isCompleted) {
+                // null = it answered meanwhile; true = the first to give up on it, which logs the decision
+                val first = synchronized(lock) {
+                    if (current.answer.isCompleted) null else (!current.missed).also { current.missed = true }
+                } ?: continue
+                if (first) {
+                    FileLogger.log(TAG, "Transport for ${server.name}: CLOUDFLARE (probe still running after ${clock() - entered}ms)$suffix")
+                }
+                return server.forTransport(com.clauderemote.model.ServerTransport.CLOUDFLARE)
+            }
+            when (current.answer.await()) {
+                Answer.DIRECT -> return server.forTransport(com.clauderemote.model.ServerTransport.TAILSCALE)
+                Answer.NO_ANSWER -> return server.forTransport(com.clauderemote.model.ServerTransport.CLOUDFLARE)
+                Answer.DISCARDED -> Unit
+            }
+        }
+    }
+
+    /** Young enough by both clocks: [clock] stands still in deep sleep, [wallClock] can be set back. */
+    private fun cached(serverId: String, forExec: Boolean): com.clauderemote.model.SshServer? =
+        resolvedTransportCache[serverId]?.takeIf {
+            clock() - it.at in 0 until RESOLVE_TTL_MS && wallClock() - it.wallAt in 0 until RESOLVE_TTL_MS &&
+                !(forExec && it.probeFailed)
+        }?.eff
+
+    private fun cacheDecision(serverId: String, eff: com.clauderemote.model.SshServer, probeFailed: Boolean) {
+        resolvedTransportCache[serverId] = ResolvedTransport(clock(), wallClock(), eff, probeFailed)
+    }
+
+    /** The running probe of [server], or a new one. The probe itself caches and logs its answer. */
+    private fun probeOf(server: com.clauderemote.model.SshServer, suffix: String): Probe = synchronized(lock) {
+        probes[server.id]?.takeIf { !it.answer.isCompleted }?.let { return@synchronized it }
+        val probe = Probe(clock())
+        probes[server.id] = probe
+        probe.job = scope.launch(probeDispatcher) {
+            val direct = tailscaleReachable(server, probe)
+            val chosen = if (direct) com.clauderemote.model.ServerTransport.TAILSCALE
             else com.clauderemote.model.ServerTransport.CLOUDFLARE
             val eff = server.forTransport(chosen)
-            if (!reachable) {
-                // F2: a Cloudflare decision used to leave no line at all (only a TS one logs below)
-                val why = when { cooling -> "cooling down"; !server.hasTailscale -> "no tailscale host"; else -> "probe failed" }
-                FileLogger.log(TAG, "Transport for ${server.name}: CLOUDFLARE ($why)" + if (forExec) " [exec]" else "")
+            val missed = synchronized(lock) {
+                if (probes[server.id] !== probe) return@launch
+                probes.remove(server.id)
+                cacheDecision(server.id, eff, probeFailed = !direct)
+                probe.missed
             }
-            if (eff.host != server.host || eff.useCloudflareProxy != server.useCloudflareProxy) {
-                // route=: which kind of path a NEW connection takes (a Tailscale endpoint reached over the
-                // LAN with the VPN off is not a tunnel); read from the routing table, nothing is sent.
-                // Off the caller's thread and bounded: a hostname may need a DNS lookup.
-                // A blocking DNS lookup cannot be interrupted, so the probe runs detached and we only
-                // wait for it for a bounded time; a slow lookup ends up as "unknown" and finishes on its own.
-                val probe = scope.async(Dispatchers.IO) {
-                    com.clauderemote.connection.RouteKind.probe(eff.host, eff.port, eff.useCloudflareProxy)
-                }
-                val route = kotlinx.coroutines.withTimeoutOrNull(1_500) { probe.await() } ?: "unknown"
-                FileLogger.log(TAG, "Transport for ${server.name}: $chosen -> ${eff.host} (cf=${eff.useCloudflareProxy}) route=$route")
-            }
-            resolvedTransportCache[server.id] = ResolvedTransport(System.currentTimeMillis(), eff, probeFailed = probed && !reachable)
-            eff
+            if (!direct) FileLogger.log(TAG, "Transport for ${server.name}: CLOUDFLARE (probe failed)$suffix")
+            probe.answer.complete(if (direct) Answer.DIRECT else Answer.NO_ANSWER)
+            // [late]: somebody already connected over Cloudflare; the next connect takes this one
+            if (direct) logDirect(server, eff, if (missed) " [late]" else "")
+        }.also { job ->
+            // ended by anything, an Error included: nobody waits for it forever and the next resolve probes anew
+            job.invokeOnCompletion { probe.answer.complete(Answer.NO_ANSWER) }
         }
+        probe
+    }
+
+    private suspend fun logDirect(server: com.clauderemote.model.SshServer, eff: com.clauderemote.model.SshServer, suffix: String) {
+        if (eff.host == server.host && eff.useCloudflareProxy == server.useCloudflareProxy) return
+        // route=: which kind of path a NEW connection takes (a Tailscale endpoint reached over the
+        // LAN with the VPN off is not a tunnel); read from the routing table, nothing is sent.
+        // Off the caller's thread and bounded: a hostname may need a DNS lookup.
+        // A blocking DNS lookup cannot be interrupted, so the probe runs detached and we only
+        // wait for it for a bounded time; a slow lookup ends up as "unknown" and finishes on its own.
+        val probe = scope.async(probeDispatcher) {
+            com.clauderemote.connection.RouteKind.probe(eff.host, eff.port, eff.useCloudflareProxy)
+        }
+        val route = kotlinx.coroutines.withTimeoutOrNull(1_500) { probe.await() } ?: "unknown"
+        FileLogger.log(TAG, "Transport for ${server.name}: TAILSCALE -> ${eff.host} (cf=${eff.useCloudflareProxy}) route=$route$suffix")
     }
 
     /**
@@ -439,38 +560,57 @@ internal class TransportResolver(
      * probe fired exactly then — AUTO practically never picked Tailscale on
      * a phone that had just woken up.
      */
-    private suspend fun tailscaleReachable(server: com.clauderemote.model.SshServer): Boolean =
-        withContext(Dispatchers.IO) {
-            repeat(2) { attempt ->
-                // F2 (sonda A traceru): every attempt is logged — how long, and how it ended. The network type is not
-                // logged: shared has no seam for it (MainActivity's callback owns NetworkCapabilities, B1).
-                val t0 = System.nanoTime()
-                val outcome = try {
-                    java.net.Socket().use { s ->
-                        s.connect(java.net.InetSocketAddress(server.tailscaleHost, server.port), 3_500)
-                        s.soTimeout = 3_000
-                        // sshd sends "SSH-2.0-…" immediately; any byte proves a
-                        // live, responsive daemon behind the route.
-                        if (s.getInputStream().read() > 0) null else "no banner"
-                    }
-                } catch (e: Exception) {
-                    "${e.javaClass.simpleName}: ${e.message}"
+    private suspend fun tailscaleReachable(server: com.clauderemote.model.SshServer, probe: Probe): Boolean {
+        repeat(2) { attempt ->
+            // F2 (sonda A traceru): every attempt is logged — how long, and how it ended. The network type is not
+            // logged: shared has no seam for it (MainActivity's callback owns NetworkCapabilities, B1).
+            val t0 = System.nanoTime()
+            val outcome = probeBanner(server.tailscaleHost, server.port) { socket ->
+                synchronized(lock) {
+                    probe.socket = socket
+                    if (probe.answer.isCompleted) runCatching { socket.close() }
                 }
-                val ms = (System.nanoTime() - t0) / 1_000_000
-                FileLogger.log(TAG, "Transport probe ${server.name} ${server.tailscaleHost}:${server.port} attempt ${attempt + 1}/2 " +
-                    if (outcome == null) "ok after ${ms}ms" else "failed after ${ms}ms: $outcome")
-                if (outcome == null) return@withContext true
-                if (attempt == 0) kotlinx.coroutines.delay(1_500) // let WG finish its handshake
             }
-            false
+            val ms = (System.nanoTime() - t0) / 1_000_000
+            if (probe.answer.isCompleted) {
+                // not an attempt line: its outcome is our own close, it says nothing about the path
+                FileLogger.log(TAG, "Transport probe ${server.name} abandoned")
+                return false
+            }
+            FileLogger.log(TAG, "Transport probe ${server.name} ${server.tailscaleHost}:${server.port} attempt ${attempt + 1}/2 " +
+                if (outcome == null) "ok after ${ms}ms" else "failed after ${ms}ms: $outcome")
+            if (outcome == null) return true
+            if (attempt == 0) kotlinx.coroutines.delay(1_500) // let WG finish its handshake
         }
+        return false
+    }
+
+    /** Takes the server's probe out, closes its socket and sends its waiters to start over. Called under [lock]. */
+    private fun discardProbe(serverId: String) {
+        val probe = probes.remove(serverId) ?: return
+        probe.answer.complete(Answer.DISCARDED)
+        probe.job?.cancel()
+        runCatching { probe.socket?.close() }
+    }
 
     /** Mark a self-initiated network teardown so post-teardown deaths don't
      *  count as Tailscale early-death strikes. */
     fun markNetworkTeardown() { lastNetworkTeardownAt = System.currentTimeMillis() }
 
-    /** Drop the cached AUTO transport decision for all servers. */
-    fun clearResolvedCache() { resolvedTransportCache.clear() }
+    /** The network is gone: drop the cached AUTO decision of all servers and the probes running on it. */
+    fun clearResolvedCache() = synchronized(lock) {
+        probes.keys.toList().forEach(::discardProbe)
+        resolvedTransportCache.clear()
+    }
+
+    /**
+     * A default network appeared, possibly without the old one being reported lost (mobile data, then Wi-Fi): what a
+     * probe could not reach a moment ago may be reachable now. A direct decision stays.
+     */
+    fun onNetworkAvailable(): Unit = synchronized(lock) {
+        probes.filterValues { clock() - it.startedAt >= YOUNG_PROBE_MS }.keys.toList().forEach(::discardProbe)
+        resolvedTransportCache.values.removeIf { it.probeFailed }
+    }
 
     /** Drop a disconnected session's early-death connect attribution. */
     fun clearConnectData(sessionId: String) {
@@ -487,8 +627,30 @@ internal class TransportResolver(
  * Marks a resolve made for the EXEC transport (its supervisor runs [TransportResolver.resolveTransport] inside
  * `withContext(ResolveForExec)`). The resolver's signature is the orchestrator's `resolve` lambda and B2 does not touch
  * the orchestrator (dávka B, contract K-B2), so the purpose travels in the coroutine context. Effect: a cached decision
- * that came from a FAILED probe is not served to the exec transport; it probes again.
+ * that came from a FAILED probe is not served to the exec transport; it probes again (or joins the running probe).
  */
 internal object ResolveForExec : kotlin.coroutines.CoroutineContext.Element, kotlin.coroutines.CoroutineContext.Key<ResolveForExec> {
     override val key: kotlin.coroutines.CoroutineContext.Key<*> get() = this
+}
+
+/**
+ * With [ResolveForExec]: the resolve waits for the probe's own answer instead of taking Cloudflare at the deadline.
+ * For the exec transport's reroute probe, which runs detached and only asks whether the direct path is back.
+ */
+internal object ResolveFully : kotlin.coroutines.CoroutineContext.Element, kotlin.coroutines.CoroutineContext.Key<ResolveFully> {
+    override val key: kotlin.coroutines.CoroutineContext.Key<*> get() = this
+}
+
+/** null = the SSH banner arrived; otherwise why not. Blocking, bounded by 3.5 s connect + 3 s read. */
+private fun sshBannerProbe(host: String, port: Int, onSocket: (java.io.Closeable) -> Unit): String? = try {
+    java.net.Socket().use { s ->
+        onSocket(s)
+        s.connect(java.net.InetSocketAddress(host, port), 3_500)
+        s.soTimeout = 3_000
+        // sshd sends "SSH-2.0-…" immediately; any byte proves a
+        // live, responsive daemon behind the route.
+        if (s.getInputStream().read() > 0) null else "no banner"
+    }
+} catch (e: Exception) {
+    "${e.javaClass.simpleName}: ${e.message}"
 }
