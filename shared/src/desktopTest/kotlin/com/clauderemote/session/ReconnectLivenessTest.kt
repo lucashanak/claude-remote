@@ -571,7 +571,7 @@ class ReconnectLivenessTest {
 
     private fun managerWritingTo(out: java.io.OutputStream): SshManager =
         BudgetFixture.connectedManager(storage, FakeSession()).also { m ->
-            SshManager::class.java.getDeclaredField("outputStream").also { it.isAccessible = true }.set(m, out)
+            m.openInputForTest(out)
         }
 
     /** Kolo 7 (V07): the emulator's answer never goes into an ET tab's carrier shell; into a plain SSH terminal it does. */

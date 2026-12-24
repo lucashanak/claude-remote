@@ -97,7 +97,7 @@ class OrchestratorLaunchModeTest {
         val fake = FakeSession { _ -> throw JSchException("no channel in this test") }
         val manager = BudgetFixture.connectedManager(storage, fake)
         val out = ByteArrayOutputStream()
-        SshManager::class.java.getDeclaredField("outputStream").also { it.isAccessible = true }.set(manager, out)
+        manager.openInputForTest(out)
         o.connectionRegistry.putSsh(session.id, manager)
         val m = SessionOrchestrator::class.java.declaredMethods.single { it.name == "sendTmuxCommand" && it.parameterCount == 6 }
         m.isAccessible = true

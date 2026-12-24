@@ -1,0 +1,262 @@
+package com.clauderemote.connection
+
+import com.clauderemote.storage.FakeKeyValueStore
+import com.clauderemote.storage.ServerStorage
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.runBlocking
+import java.io.ByteArrayOutputStream
+import java.io.OutputStream
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
+import kotlin.concurrent.thread
+import kotlin.coroutines.CoroutineContext
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertTrue
+
+/**
+ * The input of an SSH tab reaches the shell in the order it was sent. A coroutine per send behind a mutex did not keep
+ * it (measured on the desktop: `<AbCdEf>` arrived as `<AbCdf>E`), so an Enter could overtake the end of a message.
+ * No transport: the shell's input is a stream of the test.
+ */
+class SshManagerInputOrderTest {
+
+    /** Runs what was dispatched LAST first: whatever relies on coroutines starting in launch order comes out reversed. */
+    private class LastFirst : CoroutineDispatcher() {
+        private val queue = ArrayDeque<Runnable>()
+        override fun dispatch(context: CoroutineContext, block: Runnable) = synchronized(queue) { queue.addLast(block) }
+        fun runUntil(done: () -> Boolean) {
+            val end = System.currentTimeMillis() + 3_000
+            while (!done() && System.currentTimeMillis() < end) {
+                synchronized(queue) { queue.removeLastOrNull() }?.run() ?: Thread.sleep(1)
+            }
+        }
+    }
+
+    /** A shell input whose writes wait for [open]. */
+    private class Gated(blocked: Boolean = true) : OutputStream() {
+        val open = CountDownLatch(if (blocked) 1 else 0)
+        val entered = CountDownLatch(1)
+        private val written = ByteArrayOutputStream()
+        fun text(): String = synchronized(written) { written.toString("UTF-8") }
+        override fun write(b: Int) = write(byteArrayOf(b.toByte()), 0, 1)
+        override fun write(b: ByteArray, off: Int, len: Int) {
+            entered.countDown()
+            open.await(5, TimeUnit.SECONDS)
+            synchronized(written) { written.write(b, off, len) }
+        }
+    }
+
+    private fun manager(dispatcher: CoroutineDispatcher = Dispatchers.IO, timeoutMs: Long = 30_000, maxQueued: Long = 1_000_000) =
+        SshManager(ServerStorage(FakeKeyValueStore()), ioDispatcher = dispatcher, writeTimeoutMs = timeoutMs, maxQueuedBytes = maxQueued)
+
+    private fun waitFor(done: () -> Boolean) {
+        val end = System.currentTimeMillis() + 3_000
+        while (!done() && System.currentTimeMillis() < end) Thread.sleep(5)
+    }
+
+    @Test fun keysArriveInTheOrderOfTheCalls() {
+        val order = LastFirst()
+        val m = manager(order)
+        val out = Gated(blocked = false)
+        m.openInputForTest(out)
+        val typed = "<AbCdEf>\r"
+        typed.forEachIndexed { i, c -> if (i % 2 == 0) m.sendInput(c.toString()) else m.sendBytes(byteArrayOf(c.code.toByte())) }
+        order.runUntil { out.text().length == typed.length }
+        assertEquals(typed, out.text())
+    }
+
+    @Test fun enterFromAnotherThreadStaysBehindTheTextSentBeforeIt() {
+        val order = LastFirst()
+        val m = manager(order)
+        val out = Gated(blocked = false)
+        m.openInputForTest(out)
+        thread { m.sendInput("the message") }.join()
+        thread { m.sendBytes("\r".toByteArray()) }.join()
+        order.runUntil { out.text().length == 12 }
+        assertEquals("the message\r", out.text())
+    }
+
+    @Test fun aSlowWriteNeitherBlocksTheCallerNorReorders() {
+        val m = manager()
+        val out = Gated()
+        m.openInputForTest(out)
+        val typed = (0 until 200).joinToString("") { (it % 10).toString() }
+        val t0 = System.nanoTime()
+        typed.forEach { m.sendInput(it.toString()) }
+        assertTrue((System.nanoTime() - t0) / 1_000_000 < 1_000, "the caller waited for the write")
+        out.open.countDown()
+        waitFor { out.text().length == typed.length }
+        assertEquals(typed, out.text())
+    }
+
+    @Test fun whatIsQueuedAtDisconnectIsDroppedAndNeverReachesTheNextConnection() = runBlocking {
+        val m = manager()
+        val out = Gated()
+        m.openInputForTest(out)
+        m.sendInput("a")
+        assertTrue(out.entered.await(3, TimeUnit.SECONDS))
+        m.sendInput("bcd")
+        m.sendInput("\r")
+        val closing = async(Dispatchers.IO) { m.disconnect() }
+        Thread.sleep(100)
+        out.open.countDown()
+        closing.await()
+        val next = Gated(blocked = false)
+        m.openInputForTest(next)
+        m.sendInput("x")
+        waitFor { next.text().isNotEmpty() }
+        Thread.sleep(100)
+        assertEquals("a", out.text())
+        assertEquals("x", next.text())
+    }
+
+    /** No later key comes to notice it: the write itself is watched. */
+    @Test fun aHungWriteIsReportedLostOnceAndWhatWaitedBehindItIsDropped() {
+        val m = manager(timeoutMs = 200)
+        val lost = AtomicInteger()
+        m.onLostForTest { lost.incrementAndGet() }
+        val out = Gated()
+        m.openInputForTest(out)
+        m.sendInput("a")
+        waitFor { lost.get() > 0 }
+        val reported = lost.get()
+        m.sendInput("\r")
+        out.open.countDown()
+        Thread.sleep(200)
+        assertEquals(1, reported, "lost while the write still hangs")
+        assertEquals(1, lost.get())
+        assertEquals("a", out.text())
+    }
+
+    @Test fun anOverflowDropsTheWholeConnectionSoNoEnterFollowsAHole() {
+        val m = manager(maxQueued = 10)
+        val lost = AtomicInteger()
+        m.onLostForTest { lost.incrementAndGet() }
+        val out = Gated()
+        m.openInputForTest(out)
+        m.sendInput("12345")
+        assertTrue(out.entered.await(3, TimeUnit.SECONDS))
+        m.sendInput("67890")
+        m.sendInput("no fit")
+        m.sendInput("\r")
+        out.open.countDown()
+        waitFor { lost.get() > 0 }
+        Thread.sleep(200)
+        assertEquals("12345", out.text())
+        assertEquals(1, lost.get())
+    }
+
+    @Test fun aPasteLargerThanTheLimitAndTheEnterBehindItStillGo() {
+        val m = manager(maxQueued = 10)
+        val lost = AtomicInteger()
+        m.onLostForTest { lost.incrementAndGet() }
+        val out = Gated()
+        m.openInputForTest(out)
+        val paste = "p".repeat(100)
+        m.sendInput(paste)
+        assertTrue(out.entered.await(3, TimeUnit.SECONDS))
+        m.sendInput("\r")
+        out.open.countDown()
+        waitFor { out.text().length == 101 }
+        assertEquals(paste + "\r", out.text())
+        assertEquals(0, lost.get())
+    }
+
+    /** What has been written no longer counts against the limit. */
+    @Test fun typingFarMoreThanTheLimitOverTimeLosesNothing() {
+        val m = manager(maxQueued = 10)
+        val lost = AtomicInteger()
+        m.onLostForTest { lost.incrementAndGet() }
+        val out = Gated(blocked = false)
+        m.openInputForTest(out)
+        repeat(30) { i ->
+            m.sendInput("x")
+            waitFor { out.text().length == i + 1 }
+            Thread.sleep(2)
+        }
+        assertEquals(30, out.text().length)
+        assertEquals(0, lost.get())
+    }
+
+    @Test fun aFailedWriteReportsTheLossAndNothingElseIsWritten() {
+        val m = manager()
+        val lost = AtomicInteger()
+        m.onLostForTest { lost.incrementAndGet() }
+        val writes = AtomicInteger()
+        m.openInputForTest(object : OutputStream() {
+            override fun write(b: Int) = write(byteArrayOf(b.toByte()), 0, 1)
+            override fun write(b: ByteArray, off: Int, len: Int) {
+                writes.incrementAndGet()
+                throw java.io.IOException("broken pipe")
+            }
+        })
+        m.sendInput("a")
+        waitFor { lost.get() > 0 }
+        m.sendInput("\r")
+        Thread.sleep(100)
+        assertEquals(1, lost.get())
+        assertEquals(1, writes.get())
+    }
+
+    @Test fun aSlowLinkTakesABigInputInPiecesEachWithItsOwnTimeAndNothingGetsBetween() {
+        val m = manager(timeoutMs = 300, maxQueued = 4_000_000)
+        val lost = AtomicInteger()
+        m.onLostForTest { lost.incrementAndGet() }
+        val got = ByteArrayOutputStream()
+        val largest = AtomicInteger()
+        m.openInputForTest(object : OutputStream() {
+            override fun write(b: Int) = error("unused")
+            override fun write(b: ByteArray, off: Int, len: Int) {
+                largest.accumulateAndGet(len, ::maxOf)
+                Thread.sleep(40)   // 20 pieces: far longer than one piece's time all together
+                synchronized(got) { got.write(b, off, len) }
+            }
+        })
+        val paste = "p".repeat(20 * 32 * 1024)
+        m.sendInput(paste)
+        m.sendInput("\r")
+        val end = System.currentTimeMillis() + 10_000
+        while (synchronized(got) { got.size() } <= paste.length && lost.get() == 0 && System.currentTimeMillis() < end) Thread.sleep(5)
+        assertEquals(0, lost.get(), "a slow link is no stuck one")
+        assertEquals("$paste\r", synchronized(got) { got.toString("UTF-8") })
+        assertTrue(largest.get() <= 32 * 1024, "largest write ${largest.get()}")
+    }
+
+    @Test fun aWriteThatSucceededLeavesNoWatchdogBehind() {
+        val m = manager(timeoutMs = 200, maxQueued = 4_000_000)
+        val lost = AtomicInteger()
+        m.onLostForTest { lost.incrementAndGet() }
+        val out = Gated(blocked = false)
+        m.openInputForTest(out)
+        val paste = "p".repeat(3 * 32 * 1024 + 1)   // several pieces, then a single one
+        m.sendInput(paste)
+        m.sendInput("\r")
+        waitFor { out.text().length > paste.length }
+        assertEquals(paste.length + 1, out.text().length)
+        Thread.sleep(400)   // twice the time of one write
+        assertEquals(0, lost.get(), "a written input was reported stuck")
+    }
+
+    @Test fun oneLossIsReportedOnceWhenEightThreadsOverflowTogether() {
+        var more = 0
+        repeat(300) {
+            val m = manager(maxQueued = 1_000)
+            val lost = AtomicInteger()
+            m.onLostForTest { lost.incrementAndGet() }
+            val out = Gated()
+            m.openInputForTest(out)
+            val start = java.util.concurrent.CyclicBarrier(8)
+            (0 until 8).map { Thread { start.await(); repeat(50) { m.sendInput("0123456789") } }.apply { this.start() } }
+                .forEach { it.join() }
+            waitFor { lost.get() > 0 }
+            Thread.sleep(2)
+            if (lost.get() != 1) more++
+            out.open.countDown()
+        }
+        assertEquals(0, more, "rounds of 300 with more or less than one report")
+    }
+}

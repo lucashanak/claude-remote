@@ -401,6 +401,27 @@ suspend fun launchSession(
   tab came back (the background retry reconnects without a bound); the prompt token is gone after a loss; the UI sends
   keys as "messages"; order; a killed process. Replies from the watch, the notifications and the quick reply are not
   input of the tab: they go over exec through `sendReply` + `ReplyGuard`, unchanged.
+- **One input queue per SSH connection, in call order.** `SshManager.sendInput` / `sendBytes` only append to the
+  connection's queue (never block, never write, safe on Android's main thread); one coroutine writes it. A coroutine per
+  send behind a mutex did not keep the order (desktop: `<AbCdEf>` arrived as `<AbCdf>E`, so an Enter could overtake its
+  message). Keys, text, emulator replies and the app's own commands share it; the window-change does not.
+  - The queue dies with the connection (disconnect, read EOF, write failure): the rest is dropped and never goes into
+    another connection.
+  - An input goes out in pieces of 32 KiB under one hold of the write lock (nothing gets between them), and each piece has
+    its own 5 s watchdog, so a slow link is no stuck one. A piece not written in time (a program that does not read, or a
+    dead link) loses this connection: its own channel is closed. The pooled transport is reported dead only if the server
+    does not answer a `direct-tcpip` open within the last 2 s of those 5 (no `MaxSessions` slot; a refusal is an answer),
+    so a stuck pane does not take the sibling tabs with it as long as the server answers within those 2 s (behind a
+    congested uplink it may not, and then they go too); a dead link is still noticed after 5 s. The probe opens through
+    `ChannelMeter.connect`, on purpose not `ChannelOpen`: a refusal is an answer here and must not mark the transport
+    `full`.
+  - The loss is reported once per connection, whoever notices it first (reader, writer, full queue).
+  - Limit 4 MiB of queued or unfinished input, where one send counts for at most 2 MiB: a huge paste and the Enter behind
+    it still go, but two huge pastes not yet written leave no room for anything more. Over the limit the whole connection
+    is dropped as lost, with everything queued, never a single send: a later Enter would submit a message with a hole. The
+    transport is not reported dead. `sendInput` returns nothing for input dropped with the connection, so the chat may
+    show "delivered" for a moment.
+  - ET and mosh write to their local client's pipe in the caller's thread, so their order was never at risk (unchanged).
 - **Input only into an ACTIVE tab (kolo 5, adv N3/N4).** `ClaudeControlService.route` gives a route only while the tab
   is ACTIVE: during a reconnect its new shell is a bare login shell until the attach (a message typed then ran as a
   command in `$HOME`), and the input never goes into an ET tab's carrier shell. `reconnectSession` and `autoReconnect`

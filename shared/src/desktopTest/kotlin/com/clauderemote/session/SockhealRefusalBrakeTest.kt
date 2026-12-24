@@ -112,7 +112,7 @@ class SockhealRefusalBrakeTest {
                         }
                     }
                 }
-                SshManager::class.java.getDeclaredField("outputStream").also { it.isAccessible = true }.set(m, out)
+                m.openInputForTest(out)
                 shells += fake to System.currentTimeMillis()
             }
         }

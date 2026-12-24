@@ -95,7 +95,7 @@ class TerminalRouteOrderTest {
         val mosh = moshClient?.let { p -> MoshManager().also { set(it, "process", p) } }
         val session = FakeSession(connected = c.sshLive)
         val ssh: SshManager? = if (c.ssh == T.NONE) null
-            else BudgetFixture.connectedManager(storage, session).also { set(it, "outputStream", shellIn) }
+            else BudgetFixture.connectedManager(storage, session).also { it.openInputForTest(shellIn) }
 
         init {
             val r = o.connectionRegistry

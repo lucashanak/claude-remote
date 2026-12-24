@@ -18,7 +18,9 @@ Details live in `docs/`; this file only points at the places of truth and at the
   reconcile loop does since dávka F). One reserve slot for short channels only; transfers never take it. A new channel
   site without a token is a budget leak.
 - **Channel opening** — every SSH channel open goes through `connection/ChannelOpen.kt`: floor `MIN_OPEN_MS` (cf 1.5 s / lan 0.3 s),
-  the open keeps running detached until confirmed or `OPEN_DEAD_MS`, a late confirmation is closed. JSch 0.2.21 never sends
+  the open keeps running detached until confirmed or `OPEN_DEAD_MS`, a late confirmation is closed. The one exception is
+  the write watchdog's probe in `SshManager` (`direct-tcpip` to 127.0.0.1:1, through `ChannelMeter.connect`): its refusal is
+  the answer it wants and must never mark a transport `full`. JSch 0.2.21 never sends
   CHANNEL_CLOSE for an open that timed out, so a bare `ch.connect(t)` leaks an sshd slot. sshd counts a channel against
   MaxSessions until it reaped the command, so a counted slot comes back only once the channel settled (sshd's CLOSE, ≤ 3 s) plus
   a 200 ms grace (`afterSettled`, `ServerTransportPool.releaseChannel`); giving it back at our own CLOSE was the n3 refusal. A transport is replaced after 3
@@ -34,7 +36,8 @@ Details live in `docs/`; this file only points at the places of truth and at the
 - **Writes to JSch** — never from the Android main thread: a socket write that throws leaves the cipher one packet ahead and sshd
   drops the link (`Corrupted padlen`, `Invalid ssh2 packet type`). Resize, close and reconnect run on IO; `TransportWriteGuard` closes
   a direct transport whose write failed.
-- **Input delivery** — user input goes only to an ACTIVE tab; without a route it is dropped with "Not connected — not sent" and never
+- **Input delivery** — one queue per SSH connection keeps the order of the sends (`SshManager.InputQueue`; a coroutine per key let
+  Enter overtake its message). user input goes only to an ACTIVE tab; without a route it is dropped with "Not connected — not sent" and never
   sent later (the offline queue is gone: after a reconnect it could confirm a different dialog). Terminal-emulator replies go through
   `sendTerminalReply`; watch/notification replies through `ReplyGuard` over exec. A reconnect never ends ACTIVE over a dead shell, the
   SSH attach line ends with `|| exit 1`, and an early death after "success" counts as a failed attempt (backoff 4 s → 60 s).
