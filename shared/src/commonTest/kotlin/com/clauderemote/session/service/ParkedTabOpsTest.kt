@@ -556,16 +556,57 @@ class ParkedTabOpsTest {
         assertEquals(false, UsageService(w.scope, wire(null).registry, w.tabs, { false }, { _, _ -> }).fetchRateLimitsOnce("s1", null))
     }
 
-    @Test fun theCcusagePollOfAServerIsAShortExecNotALongStream() = runTest {
-        val exec = FakeExec(out = "{}")
+    /** F5l: the usage loops of a server never run ccusage; the dashboard's one-shot does, once per call. */
+    @Test fun ccusageRunsOnlyOnDemand() = runTest {
+        val exec = FakeExec(out = CCUSAGE_ANSWER)
         val w = wire(exec)
         val usage = UsageService(w.scope, w.registry, w.tabs, { false }, { _, _ -> })
-        usage.startServerUsagePolling("s1")
-        advanceTimeBy(5_001)
+        usage.startServerRateLimitPolling("s1")
+        usage.startServerRateLimitPolling("s1", "acc")
+        advanceTimeBy(60 * 60_000L)
+        assertTrue(exec.calls.size > 100, "the rate-limit loops ran: ${exec.calls.size}")
+        assertEquals(0, exec.calls.count { "ccusage" in it.cmd }, "an hour of the loops")
+        usage.stopPolling("s1")
+        exec.calls.clear()
+        usage.fetchTokensOnce("s1")
+        advanceTimeBy(60 * 60_000L)
         val c = exec.calls.single()
-        assertTrue("ccusage" in c.cmd)
+        assertEquals(ccusageCmd(), c.cmd)
         assertEquals(ExecKind.SHORT, c.kind, "the long permits belong to the notify watcher and the stream daemon")
     }
+
+    @Test fun aFailedTokenReadKeepsTheServersLastValueAndIsNeverZero() = runTest {
+        val exec = FakeExec(out = CCUSAGE_ANSWER)
+        val w = wire(exec)
+        val usage = UsageService(w.scope, w.registry, w.tabs, { false }, { _, _ -> })
+        val before = System.currentTimeMillis()
+        usage.fetchTokensOnce("s1")
+        val first = usage.usageTokens.value.getValue("s1")
+        assertEquals(com.clauderemote.session.CostCalculator.UsageTokens(1, 2, 3, 4), first.tokens)
+        assertTrue(first.readAtMs in (before - 120_000)..(System.currentTimeMillis() - 120_000), "its age came from the server")
+        val zeros = CCUSAGE_ANSWER.replace(Regex(": [1-4]"), ": 0")
+        for (bad in listOf("", "{}", "__cr_ccusage__ 5\n", CCUSAGE_ANSWER.dropLast(9), CCUSAGE_ANSWER.replace("cacheReadInputTokens", "x"), zeros)) {
+            exec.out = bad
+            usage.fetchTokensOnce("s1")
+            assertEquals(mapOf("s1" to first), usage.usageTokens.value, "after: $bad")
+        }
+    }
+
+    @Test fun theDashboardSaysHowOldTheTokensAreOrThatThereAreNone() {
+        fun status(ageMin: Long?, loading: Boolean = false) = com.clauderemote.ui.tokenStatus(
+            ageMin?.let { com.clauderemote.session.CostCalculator.TokenReading(com.clauderemote.session.CostCalculator.UsageTokens(1), 0) },
+            loading, (ageMin ?: 0) * 60_000,
+        )
+        assertEquals("Tokeny a cena: nedostupné", status(null))
+        assertEquals("Tokeny a cena: načítám…", status(null, loading = true))
+        assertEquals("Tokeny a cena: stav právě teď", status(0))
+        assertEquals("Tokeny a cena: stav před 12 min · obnovuji…", status(12, loading = true))
+        assertEquals("Tokeny a cena: stav před 47 h", status(47 * 60 + 5))
+        assertEquals("Tokeny a cena: stav před 3 dny", status(3 * 24 * 60))
+    }
+
+    private val CCUSAGE_ANSWER = "__cr_ccusage__ 120\n{\n \"blocks\": [ { \"tokenCounts\": { \"inputTokens\": 1, \"outputTokens\": 2, " +
+        "\"cacheCreationInputTokens\": 3, \"cacheReadInputTokens\": 4 } } ]\n}\n"
 
     @Test fun aServerWithOnlyParkedTabsReadsOnlineWhileItsExecTransportIsUp() = runTest {
         val w = wire(FakeExec())

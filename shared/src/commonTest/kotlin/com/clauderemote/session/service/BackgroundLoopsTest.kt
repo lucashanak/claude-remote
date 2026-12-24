@@ -81,14 +81,6 @@ class BackgroundLoopsTest {
         assertSleepsThenResumes(app, "git status")
     }
 
-    @Test fun ccusageSleepsInTheBackground() = runTest {
-        val w = Wiring()
-        val app = App(background = true)
-        val u = UsageService(backgroundScope, w.registry, w.tabs, app.isBackground, { _, _ -> }, app.signal)
-        u.startServerUsagePolling("srv")
-        assertSleepsThenResumes(app, "ccusage")
-    }
-
     @Test fun rateLimitPollSleepsInTheBackground() = runTest {
         val w = Wiring()
         val app = App(background = true)

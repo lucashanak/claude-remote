@@ -29,6 +29,9 @@ object CostCalculator {
         val model: String = "sonnet"
     )
 
+    /** [tokens] as the server counted them at [readAtMs]. */
+    data class TokenReading(val tokens: UsageTokens, val readAtMs: Long)
+
     fun estimateCost(usage: UsageTokens): Double {
         val pricing = PRICING[usage.model.lowercase()] ?: PRICING["sonnet"]!!
         return (usage.inputTokens * pricing.inputPerMillion +

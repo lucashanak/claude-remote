@@ -2053,13 +2053,22 @@ fun App(
 
                 Screen.USAGE_DASHBOARD -> {
                     val usageTokensState by sessionOrchestrator.usageTokens.collectAsState()
+                    var tokensLoading by remember { mutableStateOf(false) }
+                    var tokensReload by remember { mutableStateOf(0) }
+                    LaunchedEffect(activeServerId, tokensReload) {
+                        tokensLoading = activeServerId != null
+                        activeServerId?.let { sessionOrchestrator.refreshUsageTokens(it) }
+                        tokensLoading = false // not reached by a cancelled read: the next one set it to true
+                    }
                     UsageDashboardScreen(
                         sessions = visibleTabs,
                         sessionActivities = sessionActivities,
                         contextPercents = contextPercents,
                         sessionUsagePercent = activeServerId?.let { sessionUsagePercents[it] },
                         weekUsagePercent = activeServerId?.let { weekUsagePercents[it] },
-                        usageTokens = usageTokensState,
+                        tokenReading = activeServerId?.let { usageTokensState[it] },
+                        tokensLoading = tokensLoading,
+                        onRefreshTokens = { tokensReload++ },
                         // Second page now — Back goes to the accounts page, and
                         // the link that used to lead there would point at its
                         // own caller.

@@ -187,7 +187,7 @@ class SessionOrchestrator(
         reconnectScope, connectionRegistry, tabManager, { isInBackground }
     )
 
-    // 5h/week usage percents + reset minutes + usage tokens + ccusage polling.
+    // 5h/week usage percents + reset minutes + usage tokens (ccusage, on demand).
     private val usageService = com.clauderemote.session.service.UsageService(
         reconnectScope, connectionRegistry, tabManager, { isInBackground },
         { s, w -> onUsageUpdate?.invoke(s, w) }
@@ -338,8 +338,11 @@ class SessionOrchestrator(
     // Per-server reachability for the launcher health dot — owned by serverHealthService.
     val serverHealth: kotlinx.coroutines.flow.StateFlow<Map<String, ServerHealth>> get() = serverHealthService.serverHealth
 
-    // Last parsed usage tokens (for dashboard) — owned by usageService.
-    val usageTokens: StateFlow<CostCalculator.UsageTokens?> get() = usageService.usageTokens
+    // Last known usage tokens per server id (for dashboard) — owned by usageService.
+    val usageTokens: StateFlow<Map<String, CostCalculator.TokenReading>> get() = usageService.usageTokens
+
+    /** Reads the server's token counts once: the usage dashboard on open and on its refresh, never a loop. */
+    suspend fun refreshUsageTokens(serverId: String) = usageService.fetchTokensOnce(serverId)
 
     // Terminal output callback — set by the platform (Android native terminal, Desktop JediTerm)
     var onTerminalOutput: ((sessionId: String, data: String) -> Unit)? = null
@@ -531,8 +534,8 @@ class SessionOrchestrator(
     private fun attachSessionRuntime(sessionId: String, tmuxSessionName: String) {
         connectionRegistry.serverIdOf(sessionId)?.let { serverId ->
             // Per-server loops: idempotent, first session on the server starts
-            // them, later sessions just register/reuse.
-            usageService.startServerUsagePolling(serverId)
+            // them, later sessions just register/reuse. ccusage is not one of them: it
+            // runs only for the open usage dashboard ([refreshUsageTokens]).
             // Rate-limit chips are per LOGIN: idempotent per (server, account), so
             // three sessions on two accounts end up with two pollers, each reading
             // its own credentials file.

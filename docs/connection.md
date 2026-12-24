@@ -903,7 +903,7 @@ sessions whose slots the client had freed). Now:
   starts only when the settling slots would make room: with nothing settling (the slot held by a channel still running,
   8 shells and a LONG channel, a transfer that never fits) "no room" comes at once, as on 1bdcbd5. A periodic caller
   skips its turn and never waits: `ExecKind.POLL` (transcript tick, status, refresh-client), `periodic = true` on
-  `execRead`/`execRun` (`ServerHealthService` ping, `UsageService` ccusage and rate-limit polls, `GitStatusService`),
+  `execRead`/`execRun` (`ServerHealthService` ping, `UsageService` rate-limit polls, `GitStatusService`),
   the Jarvis switch polls (`jarvisRun(periodic = true)`: F5d's `switch-request.json` on the device with Jarvis' tab,
   F5f's `session-switch/` read — one exec per server this device has a tab on, every 30 s / 4 min in the background,
   and once before each manifest push, `SessionSwitchAgent` — and its process probe of a session another device moved

@@ -9,6 +9,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -36,7 +37,9 @@ fun UsageDashboardScreen(
     contextPercents: Map<String, Int>,
     sessionUsagePercent: Int?,
     weekUsagePercent: Int?,
-    usageTokens: CostCalculator.UsageTokens?,
+    tokenReading: CostCalculator.TokenReading?,
+    tokensLoading: Boolean,
+    onRefreshTokens: () -> Unit,
     daily: List<Float> = emptyList(),
     onBack: () -> Unit,
     /**
@@ -48,6 +51,12 @@ fun UsageDashboardScreen(
 ) {
     val c = CRTheme.colors
     val m = CRTheme.metrics
+
+    val usageTokens = tokenReading?.tokens
+    // moves the shown age of the token counts while the screen stays open
+    val nowMs by produceState(System.currentTimeMillis(), tokenReading) {
+        while (true) { value = System.currentTimeMillis(); kotlinx.coroutines.delay(30_000) }
+    }
 
     // Range toggle for potential chart (7d / 30d)
     var rangeIndex by remember { mutableStateOf(0) }
@@ -66,7 +75,12 @@ fun UsageDashboardScreen(
                     IconButton(onClick = onBack) {
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back", tint = c.textDim)
                     }
-                }
+                },
+                actions = {
+                    IconButton(onClick = onRefreshTokens, enabled = !tokensLoading) {
+                        Icon(Icons.Default.Refresh, "Obnovit", tint = c.textDim)
+                    }
+                },
             )
         }
     ) { padding ->
@@ -78,6 +92,8 @@ fun UsageDashboardScreen(
                 .padding(horizontal = m.sectionPad, vertical = m.sectionTopGap),
             verticalArrangement = Arrangement.spacedBy(m.cardGap)
         ) {
+            Text(tokenStatus(tokenReading, tokensLoading, nowMs), style = CRType.bodyDim, color = c.textDim)
+
             // ── 2-column summary stats ─────────────────────────────────────
             if (usageTokens != null) {
                 val cost = CostCalculator.estimateCost(usageTokens)
@@ -207,6 +223,19 @@ fun UsageDashboardScreen(
             Spacer(Modifier.height(32.dp))
         }
     }
+}
+
+/** How old the shown token counts are, or that there are none: a missing value is never shown as 0. */
+internal fun tokenStatus(reading: CostCalculator.TokenReading?, loading: Boolean, nowMs: Long): String {
+    if (reading == null) return if (loading) "Tokeny a cena: načítám…" else "Tokeny a cena: nedostupné"
+    val min = ((nowMs - reading.readAtMs) / 60_000).coerceAtLeast(0)
+    val age = when {
+        min < 1 -> "právě teď"
+        min < 60 -> "před $min min"
+        min < 48 * 60 -> "před ${min / 60} h"
+        else -> "před ${min / (24 * 60)} dny"
+    }
+    return "Tokeny a cena: stav $age" + if (loading) " · obnovuji…" else ""
 }
 
 // ── Local composables ──────────────────────────────────────────────────────

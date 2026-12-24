@@ -836,7 +836,7 @@ as before and it delegates to the services.
 | `RemoteExec` (fn) | `execReadWithWatchdog` — one-shot exec with a hard wall-clock bound. The same file also holds the new `RemoteExec` / `ExecChannels` interfaces (see *Communication seams* below). |
 | `ServerHealthService` | Launcher reachability health + per-server latency polling. |
 | `GitStatusService` | Per-session git working-dir status (branch + dirty/ahead/behind). |
-| `UsageService` | 5h/week usage %, reset mins, usage tokens, ccusage polling. |
+| `UsageService` | 5h/week usage %, reset mins, usage tokens. The minutes to reset come from the usage endpoint (statusline as a fallback), never from ccusage. `ccusage` runs only for the open usage dashboard and its refresh button (`ccusageCmd`): one run per 10 min per server, a failed one included, one at a time, in a systemd scope with 1 GB and no swap, 30 s. Otherwise the server's last result with its age, or "nedostupné". No systemd-run, flock or timeout on the server = never run. |
 | `TranscriptService` | Transcript streams (+ `transcriptLock`), context-token tracking, the shared streamd daemon. |
 | `StatusService` | Per-session activity state (`updateActivity`) + OMC remote-status pollers. |
 | `NotificationService` | Input-prompt detection, needs-input notifications, the Stop-hook watcher (and, with `comm_hooks`, the hook-event and forget.log lines), login flow. (No offline input queue since kolo 5 of batch C: input without a route is never sent later.) |

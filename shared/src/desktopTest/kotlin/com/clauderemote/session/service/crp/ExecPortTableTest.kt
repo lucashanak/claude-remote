@@ -202,7 +202,7 @@ class ExecPortTableTest {
             TmuxProbes.kt#refreshTmuxClient redraw
             TmuxProbes.kt#probeTmuxSession probe.has-session
             TmuxProbes.kt#probeTranscriptExists probe.transcript
-            UsageService.kt#startServerUsagePolling stage-a
+            UsageService.kt#fetchTokensOnce stage-a
             UsageService.kt#startServerRateLimitPolling stage-a
             UsageService.kt#fetchRateLimitsOnce stage-a
             CrdInstallService.kt#runOnce stage-a

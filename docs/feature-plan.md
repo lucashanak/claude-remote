@@ -41,7 +41,7 @@ Claude Remote is a KMP app (Android + Desktop) for remote Claude Code sessions o
 **Files:** New `UsageDashboardScreen.kt`, `App.kt` (add Screen.USAGE_DASHBOARD), `SessionOrchestrator.kt`
 
 - New screen accessible from LauncherScreen or TerminalScreen
-- Data source: existing `ccusage blocks --json` polling (already runs every 30s)
+- Data source: `ccusage blocks --json`, run only while the dashboard is opened or refreshed (F5l; never polled)
 - Extend polling to store historical data points in memory (last 24h, aggregate per session)
 - Display:
   - Current session usage bar (already have `sessionUsagePercent`)

@@ -116,11 +116,43 @@ internal fun rateLimitCmd(accountConfigDir: String): String =
         "printf '%s' \"\$OUT\" " +
         ") 9>\"\$CF.lock\""
 
+/** The first line of [ccusageCmd]'s answer: this mark and the age of the result in seconds. */
+private const val CCUSAGE_MARK = "__cr_ccusage__"
+
 /**
- * 5h/week usage percents + reset minutes + usage tokens + per-server ccusage
- * polling. Extracted verbatim from SessionOrchestrator: the state, timing,
- * ordering, locking and atomic map operations are unchanged — a pure move so
- * the public API and runtime behavior stay identical.
+ * The server's last `ccusage blocks` result with its age, after a new run when one is due. ccusage reads all of
+ * `~/.claude/projects` into memory (6.7 GB measured on 2026-12-24), so a run is
+ * - at most one in 10 minutes per server, a failed one counts too (`ccusage.tried`),
+ * - one at a time: the lock is not waited for, and ccusage inherits it, so it holds even when the client is gone,
+ * - never without its limits: [memBytes] and no swap (a systemd scope; the kernel's own numbers are read back inside it
+ *   before ccusage starts) and [limitSec]. Without systemd-run, flock or timeout nothing runs.
+ * Only a complete answer replaces the stored one. No output = there is no result yet.
+ */
+internal fun ccusageCmd(memBytes: Long = 1L shl 30, limitSec: Int = 30): String =
+    "D=\"\$HOME/.claude-remote/usage\"; mkdir -p \"\$D\" 2>/dev/null; F=\"\$D/ccusage.json\"; " +
+        "( for c in ccusage systemd-run flock timeout; do command -v \"\$c\" >/dev/null 2>&1 || exit 0; done; " +
+        "flock -n 9 || exit 0; " +
+        "N=\$(date +%s); T=\$(head -n 1 \"\$D/ccusage.tried\" 2>/dev/null); case \"\$T\" in ''|0*|*[!0-9]*) T=0;; esac; " +
+        // a time in the future (the clock went back) does not block the runs
+        "[ \"\$T\" -le \"\$N\" ] && [ \$((N - T)) -lt $CCUSAGE_MIN_INTERVAL_SEC ] && exit 0; " +
+        "echo \"\$N\" > \"\$D/ccusage.tried\" || exit 0; " +
+        "O=\$(systemd-run --user --scope --collect --quiet -p MemoryMax=$memBytes -p MemorySwapMax=0 sh -c '" +
+        "G=\"/sys/fs/cgroup\$(cut -d: -f3- /proc/self/cgroup)\"; " +
+        "[ \"\$(cat \"\$G/memory.max\")\" = $memBytes ] && [ \"\$(cat \"\$G/memory.swap.max\")\" = 0 ] && " +
+        "exec timeout -k 2 $limitSec ccusage blocks --active --json --offline --no-color' </dev/null) || exit 0; " +
+        "case \"\$O\" in '{'*'}') ;; *) exit 0;; esac; " +
+        "for k in inputTokens outputTokens cacheCreationInputTokens cacheReadInputTokens; do " +
+        "case \"\$O\" in *\"\\\"\$k\\\":\"*) ;; *) exit 0;; esac; done; " +
+        "{ date +%s; printf '%s\\n' \"\$O\"; } > \"\$F.tmp\" && mv -f \"\$F.tmp\" \"\$F\" " +
+        ") 9>\"\$D/ccusage.lock\" 2>/dev/null; " +
+        "T=\$(head -n 1 \"\$F\" 2>/dev/null); case \"\$T\" in ''|0*|*[!0-9]*) ;; " +
+        "*) echo \"$CCUSAGE_MARK \$((\$(date +%s) - T))\"; tail -n +2 \"\$F\";; esac"
+
+private const val CCUSAGE_MIN_INTERVAL_SEC = 600
+
+/**
+ * 5h/week usage percents + reset minutes (polled) and usage tokens (ccusage, only on demand:
+ * [fetchTokensOnce]). Extracted from SessionOrchestrator.
  */
 internal class UsageService(
     private val scope: CoroutineScope,
@@ -131,9 +163,9 @@ internal class UsageService(
     /** [isBackground] as a flow: a backgrounded loop sleeps on it instead of waking every tick to skip it. */
     private val backgroundSignal: kotlinx.coroutines.flow.StateFlow<Boolean> = com.clauderemote.session.AppBackground.background,
 ) {
-    // Last parsed usage tokens (for dashboard)
-    private val _usageTokens = MutableStateFlow<CostCalculator.UsageTokens?>(null)
-    val usageTokens: StateFlow<CostCalculator.UsageTokens?> = _usageTokens
+    // Last known usage tokens per server id (for dashboard)
+    private val _usageTokens = MutableStateFlow<Map<String, CostCalculator.TokenReading>>(emptyMap())
+    val usageTokens: StateFlow<Map<String, CostCalculator.TokenReading>> = _usageTokens
 
     // Usage percentages keyed by USAGE KEY = [usageKey] (server id for the
     // default account, "serverId#slug" for any other login). 5h and weekly
@@ -172,18 +204,8 @@ internal class UsageService(
         kotlinx.coroutines.flow.MutableStateFlow<Map<String, com.clauderemote.model.LimitResets>>(emptyMap())
     val limitResets: kotlinx.coroutines.flow.StateFlow<Map<String, com.clauderemote.model.LimitResets>> = _limitResets
 
-    // Per-SERVER periodic polling jobs (keyed by server id). Usage (ccusage is
-    // account-wide) and latency (all sessions share the physical link) are
-    // identical for every session on a server — at 21 sessions on one box the
-    // old per-session polls did 21× the SSH work to fetch one value.
-    // ConcurrentHashMap + compute(): every session's attach/reconnect touches
-    // its server's entry, overlapping with disconnects during a reconnect storm.
-    private val usagePollingJobs = java.util.concurrent.ConcurrentHashMap<String, kotlinx.coroutines.Job>()
-
-    // SEPARATE jobs map for the rate-limit chip poller. Kept apart from
-    // usagePollingJobs so the two loops (ccusage token totals vs. the 5h/week
-    // chips) are fully independent — different cadence, different source, and one
-    // failing/cancelling never touches the other.
+    // Jobs of the rate-limit chip poller. ConcurrentHashMap + compute(): every session's
+    // attach/reconnect touches its entry, overlapping with disconnects during a reconnect storm.
     //
     // Keyed per (server, ACCOUNT): the 5h/week limits belong to the login, so N
     // accounts on one server need N independent pollers. A data-class key (not a
@@ -192,43 +214,22 @@ internal class UsageService(
     private data class RateKey(val serverId: String, val accountSlug: String?)
     private val rateLimitPollingJobs = java.util.concurrent.ConcurrentHashMap<RateKey, kotlinx.coroutines.Job>()
 
-    fun startServerUsagePolling(serverId: String) {
-        // Idempotent: ccusage data is account-wide, one loop per server serves
-        // every session on it. Don't restart on reattach — the loop resolves a
-        // live connection fresh each tick, so it self-heals across reconnects.
-        // compute() makes check-and-launch atomic per key against a concurrent
-        // last-session teardown's remove()+cancel().
-        usagePollingJobs.compute(serverId) { _, existing ->
-            if (existing?.isActive == true) return@compute existing
-            scope.launch {
-                kotlinx.coroutines.delay(5000) // initial delay
-                while (isActive) {
-                    // Skip poll when app is in background — user can't see usage bar anyway.
-                    // A missing connection (mid-reconnect) just skips this round —
-                    // the old `?: break` exited the loop PERMANENTLY the first time
-                    // a reconnect briefly emptied the connections map, leaving the
-                    // chips dead until app restart.
-                    if (!isBackground()) {
-                        try {
-                            // 60s budget: the first run may npm-install ccusage.
-                            val output = registry.execRead(
-                                serverId,
-                                "which ccusage >/dev/null 2>&1 || npm install -g ccusage >/dev/null 2>&1; ccusage blocks --active --json --offline --no-color 2>/dev/null || echo '{}'",
-                                totalMs = 60_000,
-                                kind = ExecKind.SHORT,
-                                periodic = true,
-                            )
-                            if (output != null) parseUsageJson(output)
-                        } catch (_: Exception) {}
-                    } else {
-                        // Asleep until the app is back, then a poll within 0-3 s (not a wake every 2 min to skip it).
-                        backgroundSignal.awaitForeground(120_000, com.clauderemote.session.RETURN_JITTER_MS)
-                        continue
-                    }
-                    kotlinx.coroutines.delay(120_000) // poll every 2 min (was 30s)
-                }
-            }
+    /**
+     * Read the server's ccusage result once and publish it ([ccusageCmd] decides on the server whether ccusage runs at
+     * all). Only for the open usage dashboard and its refresh, never from a loop. Without a usable answer the last
+     * known value stays.
+     */
+    suspend fun fetchTokensOnce(serverId: String) {
+        val output = try {
+            registry.execRead(serverId, ccusageCmd(), totalMs = 45_000)
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            FileLogger.log(TAG, "ccusage read failed: ${e.message}")
+            null
         }
+        val reading = output?.let { parseTokenReading(it, System.currentTimeMillis()) } ?: return
+        _usageTokens.update { it + (serverId to reading) }
     }
 
     /**
@@ -243,7 +244,7 @@ internal class UsageService(
      * login, whose key is the bare server id (so existing UI lookups by server id
      * keep working unchanged).
      *
-     * Idempotent + self-healing exactly like startServerUsagePolling: compute()
+     * Idempotent + self-healing: compute()
      * makes check-and-launch atomic against a concurrent teardown's
      * remove()+cancel(), and a missing live session (mid-reconnect) skips the tick
      * rather than breaking the loop.
@@ -304,7 +305,7 @@ internal class UsageService(
 
     /**
      * Parse Anthropic's usage-endpoint JSON via regex (no serialization dep,
-     * same approach as parseUsageJson) and feed the chips through applyStatusline.
+     * same approach as parseTokenReading) and feed the chips through applyStatusline.
      * The `five_hour`/`seven_day` objects each carry a `utilization` percent and
      * an ISO `resets_at` (with a `+00:00` offset). Reset timestamps become
      * minutes-from-now. Only keys that parse are included; a blank/`{}`/unparseable
@@ -375,7 +376,7 @@ internal class UsageService(
     }
 
     /**
-     * Cancel + drop this server's usage + rate-limit polling jobs (last session
+     * Cancel + drop this server's rate-limit polling jobs (last session
      * left). ALL of the server's per-account rate-limit loops go, matched on the
      * key's serverId field — no string prefix matching, so a server whose id is a
      * prefix of another's is never caught in the sweep.
@@ -412,13 +413,29 @@ internal class UsageService(
     }
 
     fun stopPolling(serverId: String) {
-        usagePollingJobs.remove(serverId)?.cancel()
         rateLimitPollingJobs.keys.filter { it.serverId == serverId }.forEach { key ->
             rateLimitPollingJobs.remove(key)?.cancel()
         }
     }
 
     companion object {
+        /** [ccusageCmd]'s answer, or null: no result, a cut answer, a count missing, no tokens. Never a zero reading. */
+        internal fun parseTokenReading(output: String, nowMs: Long): CostCalculator.TokenReading? {
+            val m = Regex("(?m)^$CCUSAGE_MARK (-?\\d+)$").find(output) ?: return null
+            val ageSec = m.groupValues[1].toLongOrNull()?.coerceAtLeast(0) ?: return null
+            val json = output.substring(m.range.last + 1).trim()
+            if (!json.endsWith("}")) return null
+            fun count(key: String) = Regex("\"$key\"\\s*:\\s*(\\d+)").find(json)?.groupValues?.get(1)?.toLongOrNull()
+            val tokens = CostCalculator.UsageTokens(
+                inputTokens = count("inputTokens") ?: return null,
+                outputTokens = count("outputTokens") ?: return null,
+                cacheCreationTokens = count("cacheCreationInputTokens") ?: return null,
+                cacheReadTokens = count("cacheReadInputTokens") ?: return null,
+            )
+            if (tokens == CostCalculator.UsageTokens()) return null
+            return CostCalculator.TokenReading(tokens, nowMs - ageSec * 1000)
+        }
+
         /**
          * State-map key for one LOGIN on one server. The default account keeps the
          * bare server id, so every existing lookup (`map[activeServerId]`) behaves
@@ -489,53 +506,6 @@ internal class UsageService(
             val safe = accountSlug!!.filter { it.isLetterOrDigit() || it in "._-@" }
             if (safe.isEmpty() || safe == "." || safe == "..") return "$home/.claude"
             return "$home/${ClaudeAccount.ACCOUNTS_ROOT.removePrefix("~/")}/$safe"
-        }
-    }
-
-    private fun parseUsageJson(json: String) {
-        try {
-            if (json.isBlank() || json.trim() == "{}") return
-            // Parse token counts from ccusage blocks JSON
-            // Sum all token types for real usage
-            val inputTokens = Regex("\"inputTokens\"\\s*:\\s*(\\d+)").find(json)
-                ?.groupValues?.get(1)?.toLongOrNull() ?: 0L
-            val outputTokens = Regex("\"outputTokens\"\\s*:\\s*(\\d+)").find(json)
-                ?.groupValues?.get(1)?.toLongOrNull() ?: 0L
-            val cacheCreation = Regex("\"cacheCreationInputTokens\"\\s*:\\s*(\\d+)").find(json)
-                ?.groupValues?.get(1)?.toLongOrNull() ?: 0L
-            val cacheRead = Regex("\"cacheReadInputTokens\"\\s*:\\s*(\\d+)").find(json)
-                ?.groupValues?.get(1)?.toLongOrNull() ?: 0L
-
-            val totalUsed = inputTokens + outputTokens + cacheCreation + cacheRead
-            if (totalUsed == 0L) return
-
-            // Store for dashboard
-            _usageTokens.value = CostCalculator.UsageTokens(
-                inputTokens = inputTokens,
-                outputTokens = outputTokens,
-                cacheCreationTokens = cacheCreation,
-                cacheReadTokens = cacheRead
-            )
-
-            // Parse remaining minutes from projection
-            val remaining = Regex("\"remainingMinutes\"\\s*:\\s*(\\d+)").find(json)
-                ?.groupValues?.get(1)?.toIntOrNull()
-
-            // Estimate percentage: remaining/300min (5h) = remaining fraction
-            val pct = if (remaining != null && remaining < 300) {
-                ((1.0 - remaining.toDouble() / 300.0) * 100).toInt().coerceIn(0, 100)
-            } else {
-                // Fallback: burn rate based
-                val burnRate = Regex("\"tokensPerMinute\"\\s*:\\s*([\\d.]+)").find(json)
-                    ?.groupValues?.get(1)?.toDoubleOrNull() ?: return
-                if (burnRate <= 0) return
-                val estimatedTotal = burnRate * 300 // 5h in minutes
-                ((totalUsed.toDouble() / estimatedTotal) * 100).toInt().coerceIn(0, 100)
-            }
-            FileLogger.log(TAG, "Usage: ${totalUsed} tokens, ${remaining}min remaining, ${pct}%")
-            onUsageUpdate(pct, null)
-        } catch (e: Exception) {
-            FileLogger.error(TAG, "Usage parse failed: ${e.message}", e)
         }
     }
 }

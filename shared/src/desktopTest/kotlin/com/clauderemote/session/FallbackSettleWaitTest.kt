@@ -232,7 +232,7 @@ class FallbackSettleWaitTest {
             .containsMatchIn(src("ServerHealthService.kt")), "the health ping")
         assertTrue("execRead(serverId, cmd, totalMs = 20_000, periodic = true, tag = " in src("GitStatusService.kt"), "the git status probe")
         val usage = src("UsageService.kt")
-        assertTrue(Regex("""totalMs = 60_000,\s*kind = ExecKind.SHORT,\s*periodic = true,""").containsMatchIn(usage), "the ccusage poll")
+        assertTrue("execRead(serverId, ccusageCmd(), totalMs = 45_000)\n" in usage, "the dashboard's one-shot ccusage read (a user waits for it)")
         assertTrue("execRead(serverId, cmd, totalMs = 10_000, periodic = true)" in usage, "the rate-limit poll")
         assertTrue("execRead(serverId, rateLimitCmd(serverConfigDir(accountSlug)), totalMs = 10_000)\n" in usage,
             "the usage page's one-shot refresh (a user waits for it) keeps the default")
