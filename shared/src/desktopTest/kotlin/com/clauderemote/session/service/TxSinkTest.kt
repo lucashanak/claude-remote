@@ -139,6 +139,33 @@ class TxSinkTest {
         } finally { m.unlock() }
     }
 
+    /** What the bound dropped is only in the file: the stream is asked to poll soon, not at the end of its 60 s safety wait. */
+    @Test fun aPushThatHitTheBoundAsksItsStreamForAPoll() {
+        val a = stream("a"); val sink = sink(boundMs = 300)
+        val run = owner.beginStreamdRun()!!
+        val wanted = TranscriptStream::class.java.getDeclaredField("pollWanted").also { it.isAccessible = true }
+            .get(a) as kotlinx.coroutines.channels.Channel<*>
+        val route = TxRoute(TxVia.STREAMD, run)
+        val m = pollMutex(a); runBlocking { m.lock() }
+        try {
+            delta(sink, route, "a", 100, userLine("a1") + "\n")
+            assertTrue(waitFor(3_000) { logs.any { "timed out for a" in it } }, logs.toString())
+            assertTrue(waitFor(1_000) { wanted.tryReceive().isSuccess }, "no poll asked for")
+        } finally { m.unlock() }
+        // control: a delivered delta asks for nothing
+        assertTrue(delta(sink, route, "a", 100, userLine("a2") + "\n"))
+        assertTrue(waitFor(3_000) { a.entries.value.size == 1 })
+        assertFalse(wanted.tryReceive().isSuccess)
+        // the same when the bytes come over crd
+        owner.onTxUp(3); logs.clear()
+        runBlocking { m.lock() }
+        try {
+            assertTrue(delta(sink, TxRoute(TxVia.CRP, 3), "a", a.offsetFor("u-a"), userLine("a3") + "\n"))
+            assertTrue(waitFor(3_000) { logs.any { "crp tx push timed out for a" in it } }, logs.toString())
+            assertTrue(waitFor(1_000) { wanted.tryReceive().isSuccess }, "no poll asked for over crd")
+        } finally { m.unlock() }
+    }
+
     @Test fun aDeltaQueuedBeforeAHandOverIsNotDeliveredAfterIt() {
         val a = stream("a"); val b = stream("b"); val sink = sink(boundMs = 60_000)
         val run = owner.beginStreamdRun()!!

@@ -187,6 +187,8 @@ internal class TxSinkImpl(
             // what of this session already waits behind it would wait the bound once more each: drop it unseen (RACS-6)
             q.skipUpTo[item.sessionId] = q.seq.get()
             st.dropped()
+            // the path goes on past these bytes, so nothing but a poll brings them: soon, not at the safety cadence
+            stream.requestPoll()
             log(if (item.route.via == TxVia.STREAMD) "streamd push timed out for ${item.sessionId} (safety poll will backfill)"
                 else "crp tx push timed out for ${item.sessionId} (safety poll will backfill)")
             return

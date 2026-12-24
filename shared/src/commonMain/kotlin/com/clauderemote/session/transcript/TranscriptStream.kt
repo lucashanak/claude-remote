@@ -7,12 +7,13 @@ import com.clauderemote.session.service.ExecUnavailable
 import com.clauderemote.session.service.ExecUnavailableReason
 import com.clauderemote.session.service.PollSkipLog
 import com.clauderemote.util.FileLogger
-import com.clauderemote.util.isoToEpochMillis
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -20,6 +21,8 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.selects.onTimeout
+import kotlinx.coroutines.selects.select
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -128,6 +131,10 @@ class TranscriptStream(
     // active tail coroutine touches it, and start() cancel-and-joins the
     // previous tail before the next one runs, so no locking is needed.
     private val seenIds = HashSet<String>()
+    // Pairs a queued prompt with its `user` twin across batches: the two are
+    // written a turn apart and streamd pushes every second, so in the live path
+    // they rarely share one. Belongs to the file, like [seenIds].
+    private var twins = PromptTwins()
     // How many bytes of the .jsonl we've already consumed. Shared between the
     // steady tail loop, pollNow() and pushLines(); all advance it under
     // [pollMutex] so no path double-reads or races the offset. @Volatile only
@@ -137,7 +144,8 @@ class TranscriptStream(
     // currentUuid is already the NEW uuid while byteOffset still counts the
     // OLD file until runTail's reset runs — handing that stale offset to the
     // stream daemon made it skip the new file's head (permanent gap on
-    // /resume into a larger conversation). Seeded together with the reset.
+    // /resume into a larger conversation). Seeded under the same lock as the
+    // reset and the wipe of the old conversation's entries.
     @Volatile private var offsetUuid: String? = null
     // When the stream daemon last delivered a batch for THIS session (epoch ms,
     // 0 = never). daemonActive() is per-SERVER but gates a per-SESSION poll
@@ -154,6 +162,10 @@ class TranscriptStream(
     // pollOnce concurrently with the loop, both advancing byteOffset and losing
     // appended bytes.
     private val pollMutex = Mutex()
+    // Ends runTail's wait early: a pushed batch was dropped, so the bytes are
+    // only in the file and nobody else will read them. Conflated — a burst of
+    // dropped batches is one poll.
+    private val pollWanted = Channel<Unit>(Channel.CONFLATED)
     // Set once stop() has been called. start() is invoked outside transcriptLock
     // by the orchestrator, so it can race a concurrent disconnectSession() that
     // stops + removes this stream. Without this flag a late start() would
@@ -182,16 +194,26 @@ class TranscriptStream(
             // Under pollMutex: pushLines (daemon reader) appends concurrently
             // with this coroutine — the wipe must not interleave with an
             // in-flight append or seenIds and _entries drift apart.
-            if (uuidChanged) {
-                pollMutex.withLock {
+            // The offset is reset under the same lock: a poll that got in
+            // between the two would read the new file from the old one's offset
+            // and show its end before its beginning.
+            // A fresh tail resumes from the top of the file; the poll command
+            // echoes where it ended as `__OFFSET__<n>` so we resume from exactly
+            // there next time — only NEW bytes are sent over the wire after the
+            // initial backlog (keeps idle traffic tiny).
+            pollMutex.withLock {
+                if (uuidChanged) {
                     _entries.value = emptyList()
                     seenIds.clear()
+                    twins = PromptTwins()
                     _contextTokens.value = null
                     _status.value = null
                     _historyTruncated.value = false
-                    lastPushAt = 0L
-                    daemonMisses = 0
                 }
+                byteOffset = 0L
+                offsetUuid = claudeSessionUuid
+                lastPushAt = 0L
+                daemonMisses = 0
             }
             runTail(claudeSessionUuid)
         }
@@ -202,39 +224,36 @@ class TranscriptStream(
         streamJob?.cancelAndJoin()
         streamJob = null
         currentUuid = null
+        // The scope's own job hangs off the parent's until it is cancelled.
+        supervisor.cancel()
     }
 
+    /** Asks for one poll soon (at most one per [WANTED_POLL_MIN_MS]) instead of at the end of the current wait. Never blocks. */
+    fun requestPoll() { pollWanted.trySend(Unit) }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
     private suspend fun runTail(uuid: String) {
-        val safeFolder = cwd.replace("'", "'\\''")
-        val safeUuid = uuid.replace("'", "'\\''")
-        // Fresh tail (new start()) resumes from the top of the file; the poll
-        // command echoes the file's current size as `__OFFSET__<n>` so we
-        // resume from exactly there next time — only NEW bytes are sent over
-        // the wire after the initial backlog (keeps idle traffic tiny).
-        pollMutex.withLock {
-            byteOffset = 0L
-            offsetUuid = uuid
-            daemonMisses = 0
-            lastPushAt = 0L
-        }
         var attempt = 0
+        var skips = 0 // ticks in a row that found no way to read
         // A (re)started tail has not polled yet: it must not keep saying "connected" from the previous link.
         if (_status.value == NO_DATA_YET) _status.value = null
         while (scope.isActive) {
             attempt++
+            pollWanted.tryReceive() // this poll answers whatever was asked for so far
+            val startedAt = System.currentTimeMillis()
             try {
                 // Once a poll succeeded the note stays put: flipping it to "connecting…"/"reading…" and back on every
                 // tick recomposed the side panel ~1.4×/s on an idle desktop window (2026-12-03, every frame is a full
                 // XWayland redraw). After an error the note says "retry…", and the next tick may say "connecting…".
                 if (_entries.value.isEmpty() && _status.value != NO_DATA_YET) _status.value = "connecting…"
-                tickSkipped = false
-                doPoll(safeFolder, safeUuid, periodic = true)
+                val read = doPoll(uuid, periodic = true)
                 attempt = 0
-                // C1 (review C1-1 adv 6): a tick skipped for want of a poll permit polled nothing — the status stays
+                skips = if (read) 0 else skips + 1
+                // C1 (review C1-1 adv 6): a skipped tick (no permit, no room, no link) polled nothing — the status stays
                 // (it must not say "connected" for a link it never used)
                 // A poll that succeeded clears any transient failure note; with
                 // no entries yet, keep explaining why the view is still empty.
-                if (!tickSkipped) _status.value = if (_entries.value.isEmpty()) {
+                if (read) _status.value = if (_entries.value.isEmpty()) {
                     // Connected & polled fine, but nothing parseable yet (no
                     // transcript written, or wrong folder/uuid).
                     NO_DATA_YET
@@ -253,14 +272,26 @@ class TranscriptStream(
             // deltas arrive pushed, in background too. But only while THIS
             // session's watch is demonstrably delivering (see daemonMisses).
             val wait = when {
-                attempt > 1 -> (1_000L * attempt).coerceAtMost(10_000L)
-                _entries.value.isEmpty() -> 1_500L
+                attempt > 0 -> (1_000L * attempt).coerceAtMost(10_000L)
+                // Read nothing: try again soon, whatever asked for this poll is
+                // still unanswered. In the background less and less often — a
+                // phone without a network has every session here.
+                skips > 0 -> if (isBackground()) (SKIPPED_RETRY_MS * skips).coerceAtMost(BG_POLL_MS) else SKIPPED_RETRY_MS
+                // Nothing to show yet: look often only for somebody who is
+                // looking. Not the daemon's cadence — it pushes only past a
+                // loaded backlog.
+                _entries.value.isEmpty() && !isBackground() && isActiveTab() -> 1_500L
+                _entries.value.isEmpty() -> if (isBackground()) BG_POLL_MS else INACTIVE_POLL_MS
                 daemonActive() && StreamOffsetPolicy.daemonTrusted(daemonMisses) -> DAEMON_SAFETY_POLL_MS
                 isBackground() -> BG_POLL_MS
                 !isActiveTab() -> INACTIVE_POLL_MS
                 else -> POLL_MS
             }
-            delay(wait)
+            if (attempt > 0) {
+                delay(wait)
+            } else if (select { pollWanted.onReceive { true }; onTimeout(wait) { false } }) {
+                delay(WANTED_POLL_MIN_MS - (System.currentTimeMillis() - startedAt))
+            }
         }
     }
 
@@ -268,20 +299,19 @@ class TranscriptStream(
      * Run one incremental poll under [pollMutex] (advancing the shared
      * [byteOffset]), parse the new lines and append them. Shared by the steady
      * [runTail] loop and [pollNow] so the two never issue overlapping reads.
+     * False = the tick was skipped (no permit, no room, no link) and read
+     * nothing, so it says nothing about the link or the file either.
      */
-    /** The last periodic tick was skipped (no poll permit): it polled nothing, so it says nothing about the link. */
-    @Volatile private var tickSkipped = false
-
-    private suspend fun doPoll(safeFolder: String, safeUuid: String, periodic: Boolean = false) = pollMutex.withLock {
+    private suspend fun doPoll(uuid: String, periodic: Boolean = false): Boolean = pollMutex.withLock {
+        // The session rotated while this poll waited: the offset is not this file's (or not yet), the new tail polls itself.
+        if (uuid != currentUuid || uuid != offsetUuid) return@withLock false
+        val safeFolder = cwd.replace("'", "'\\''")
+        val safeUuid = uuid.replace("'", "'\\''")
         // Prefer the main connection (no extra SSH connection, no handshake per
         // poll); fall back to a short-lived dedicated session only when the tab
         // has no live main connection.
         val shared = liveSession()?.takeIf { it.isConnected }
-        // A poll from offset 0 asks for `tail -n INITIAL_LINES`, so a full
-        // batch means the file had at least that many lines and we are NOT
-        // looking at the start of the conversation.
-        val initialRead = byteOffset <= 0L
-        val (lines, newOffset) = if (viaExec()) {
+        val (lines, newOffset, backlog, cut) = if (viaExec()) {
             // Exec routing: exec transport (permit) → pooled transport → the tab's own
             // session → skip the tick. Never a fresh handshake of our own.
             try {
@@ -291,10 +321,10 @@ class TranscriptStream(
             } catch (e: ExecUnavailable) {
                 // C1 priority class: a tick without a poll permit is skipped quietly (no error, no backoff); pollNow
                 // (the Stop path) is not periodic and waits for its permit like any interactive caller
-                if (periodic && e.reason == ExecUnavailableReason.GATE_TIMEOUT) { tickSkipped = true; PollSkipLog.skipped(server.id, PollSkipLog.TRANSCRIPT); return@withLock }
+                if (periodic && e.reason == ExecUnavailableReason.GATE_TIMEOUT) { PollSkipLog.skipped(server.id, PollSkipLog.TRANSCRIPT); return@withLock false }
                 if (e.reason != ExecUnavailableReason.NOT_UP) throw e
-                if (shared == null) return@withLock
-                val ch = tabChannels.reserve(shared) ?: run { tabChannels.skipped(SKIP_SOURCE); return@withLock }
+                if (shared == null) return@withLock false
+                val ch = tabChannels.reserve(shared) ?: run { tabChannels.skipped(SKIP_SOURCE); return@withLock false }
                 try {
                     pollOnce(shared, safeFolder, safeUuid, byteOffset)
                 } finally {
@@ -303,7 +333,7 @@ class TranscriptStream(
             }
         } else if (shared != null) {
             // Exec routing off (kill switch, legacy server): the tab's own session, counted where the shells are packed.
-            val ch = tabChannels.reserve(shared) ?: run { tabChannels.skipped(SKIP_SOURCE); return@withLock }
+            val ch = tabChannels.reserve(shared) ?: run { tabChannels.skipped(SKIP_SOURCE); return@withLock false }
             try {
                 pollOnce(shared, safeFolder, safeUuid, byteOffset)
             } finally {
@@ -317,27 +347,27 @@ class TranscriptStream(
                     pollOnce(sess, safeFolder, safeUuid, byteOffset)
                 }
             } catch (e: ExecUnavailable) {
-                if (periodic && e.reason == ExecUnavailableReason.GATE_TIMEOUT) { tickSkipped = true; PollSkipLog.skipped(server.id, PollSkipLog.TRANSCRIPT); return@withLock }
+                if (periodic && e.reason == ExecUnavailableReason.GATE_TIMEOUT) { PollSkipLog.skipped(server.id, PollSkipLog.TRANSCRIPT); return@withLock false }
                 if (e.reason != ExecUnavailableReason.NOT_UP) throw e
                 tabChannels.skipped(SKIP_SOURCE)
-                return@withLock
+                return@withLock false
             }
         }
         // The poll asks for INITIAL_LINES + 1: getting more than we keep is
         // proof that older history exists, where `>= INITIAL_LINES` would also
         // have fired on a complete file of exactly that length and told the
         // user a whole conversation was cut.
-        val truncated = initialRead && lines.size > INITIAL_LINES
-        if (truncated) _historyTruncated.value = true
+        val surplus = backlog && lines.size > INITIAL_LINES
+        if (surplus || cut) _historyTruncated.value = true
         // Drop the surplus oldest line so the view holds exactly what it claims.
-        val kept = if (truncated) lines.subList(lines.size - INITIAL_LINES, lines.size) else lines
+        val kept = if (surplus) lines.subList(lines.size - INITIAL_LINES, lines.size) else lines
         // Daemon health for THIS session: finding bytes here that the daemon
         // should long since have pushed (and no recent push to explain the lag)
         // means its watch isn't delivering, whatever the per-server flag says.
         daemonMisses = StreamOffsetPolicy.nextDaemonMisses(
             prev = daemonMisses,
             daemonLive = daemonActive(),
-            pollFoundNewLines = lines.isNotEmpty() && !initialRead,
+            pollFoundNewLines = lines.isNotEmpty() && !backlog,
             msSinceLastPush = System.currentTimeMillis() - lastPushAt,
         )
         if (daemonMisses == StreamOffsetPolicy.DAEMON_MISS_LIMIT) {
@@ -345,15 +375,16 @@ class TranscriptStream(
         }
         if (newOffset >= 0) byteOffset = newOffset
         if (kept.isNotEmpty()) {
-            val newEntries = TranscriptParser.parseLines(kept.asSequence())
+            val newEntries = TranscriptParser.parseLines(kept.asSequence(), twins)
             if (newEntries.isNotEmpty()) {
                 _status.value = null
                 appendEntries(newEntries)
             }
             TranscriptParser.latestContextTokens(kept.asSequence())?.let {
-                _contextTokens.value = it
+                _contextTokens.value = it.takeIf { tokens -> tokens > 0L } // 0 = compacted, unknown until the next answer
             }
         }
+        true
     }
 
     /**
@@ -367,10 +398,8 @@ class TranscriptStream(
     suspend fun pollNow() {
         if (closed) return
         val uuid = currentUuid ?: return
-        val safeFolder = cwd.replace("'", "'\\''")
-        val safeUuid = uuid.replace("'", "'\\''")
         try {
-            doPoll(safeFolder, safeUuid)
+            doPoll(uuid)
         } catch (c: kotlinx.coroutines.CancellationException) {
             // Cancellation is not a poll failure. Swallowing it left callers
             // that wrap this in withTimeoutOrNull looping past their own
@@ -432,17 +461,21 @@ class TranscriptStream(
             }
             // Backlog not loaded yet (offset 0): applying a push here would
             // jump byteOffset past the initial tail read and leave a GAP the
-            // poll can never backfill. Drop the push — the ≤1.5 s startup poll
-            // fetches those bytes itself because our offset stays behind them.
+            // poll can never backfill. Drop the push — the startup poll fetches
+            // those bytes itself because our offset stays behind them.
             if (byteOffset == 0L) {
+                requestPoll()
                 FileLogger.log(TAG, "push dropped: backlog not loaded yet for $uuid")
                 return
             }
             // The batch starts beyond what we've consumed, so the bytes between
-            // are only in the file. Leave byteOffset where it is and let the
-            // safety poll re-read from there; fast-forwarding past the hole (the
-            // old behaviour) lost those lines permanently.
+            // are only in the file. Leave byteOffset where it is and let a poll
+            // re-read from there; fast-forwarding past the hole (the old
+            // behaviour) lost those lines permanently. Ask for that poll now:
+            // the daemon goes on from ITS offset, so every later batch starts
+            // past the hole too and the chat would stand still until the safety poll.
             if (StreamOffsetPolicy.dropsGapBatch(byteOffset, fromOffset)) {
+                requestPoll()
                 FileLogger.log(TAG, "push dropped: gap for $uuid — batch starts at $fromOffset, have $byteOffset")
                 return
             }
@@ -452,23 +485,32 @@ class TranscriptStream(
                 FileLogger.log(TAG, "push dropped: empty batch for $uuid at $newOffset")
                 return
             }
-            val newEntries = TranscriptParser.parseLines(lines.asSequence())
+            val newEntries = TranscriptParser.parseLines(lines.asSequence(), twins)
             if (newEntries.isNotEmpty()) {
                 _status.value = null
                 appendEntries(newEntries)
             }
             TranscriptParser.latestContextTokens(lines.asSequence())?.let {
-                _contextTokens.value = it
+                _contextTokens.value = it.takeIf { tokens -> tokens > 0L } // 0 = compacted, unknown until the next answer
             }
         }
     }
 
+    /** What one poll read. [offset] = where the next one goes on, -1 when the file/folder can't be resolved yet. */
+    private data class Read(
+        val lines: List<String>,
+        val offset: Long,
+        /** Read as a backlog (from offset 0, or the file shrank), not as a continuation. */
+        val backlog: Boolean,
+        /** A backlog that hit a byte cap: the file holds an older part we did not look at. */
+        val cut: Boolean,
+    )
+
     /**
-     * One-shot incremental read of the transcript file. Returns the new JSONL
-     * lines (since [offset]) and the file's current byte size (the next
-     * offset), or (empty, -1) when the file/folder can't be resolved yet.
+     * One-shot incremental read of the transcript file: the JSONL lines since
+     * [offset], or its backlog.
      *
-     * Uses a short exec that COMPLETES (channel closes → readText hits EOF) —
+     * Uses a short exec that COMPLETES (channel closes → the read hits EOF) —
      * the same pattern as readRealSessionId, which works on the desktop JVM
      * where a long-lived `tail -F` channel did not deliver stdout.
      */
@@ -477,7 +519,7 @@ class TranscriptStream(
         safeFolder: String,
         safeUuid: String,
         offset: Long,
-    ): Pair<List<String>, Long> {
+    ): Read {
         if (_entries.value.isEmpty() && _status.value != NO_DATA_YET) _status.value = "reading…"
         val cmd = buildString {
             // UUID is globally unique — locate the existing transcript by glob
@@ -492,27 +534,13 @@ class TranscriptStream(
             append("ENC=\$(cd \"\$F\" 2>/dev/null && pwd | sed 's|[^a-zA-Z0-9]|-|g'); ")
             append("[ -n \"\$ENC\" ] && FILE=\"\$HOME/.claude/projects/\$ENC/").append(safeUuid).append(".jsonl\"; fi; ")
             append("[ -f \"\$FILE\" ] || { echo __OFFSET__-1; exit 0; }; ")
-            append("SZ=\$(wc -c < \"\$FILE\" 2>/dev/null || echo 0); ")
-            // Initial (offset<=0) or file shrank (rotation) → last N lines;
-            // otherwise only the bytes appended since the last poll. Offsets sit
-            // on line boundaries (jsonl ends every line with \n), so appended
-            // bytes are always whole lines.
-            append("if [ ").append(offset).append(" -le 0 ] || [ \"\$SZ\" -lt ").append(offset).append(" ]; then ")
-            // One line MORE than we keep: seeing the extra line is the only way
-            // to tell "the file is exactly INITIAL_LINES long" (complete) from
-            // "there is older history we are not showing" (truncated). The
-            // surplus line is dropped before parsing; offsets are byte-based,
-            // so dropping it cannot disturb them.
-            append("tail -n ").append(INITIAL_LINES + 1).append(" \"\$FILE\" 2>/dev/null; ")
-            append("elif [ \"\$SZ\" -gt ").append(offset).append(" ]; then ")
-            append("tail -c +\$(("); append(offset.toString()); append("+1)) \"\$FILE\" 2>/dev/null; fi; ")
-            append("printf '\\n__OFFSET__%s\\n' \"\$SZ\"")
+            append(TranscriptReadCommand.body(offset, INITIAL_LINES + 1))
         }
         val ch = sess.openChannel("exec") as com.jcraft.jsch.ChannelExec
         ch.setCommand(cmd)
         ch.inputStream = null
         val inStream = ch.inputStream
-        val out = withContext(Dispatchers.IO) {
+        val raw = withContext(Dispatchers.IO) {
             try {
                 // C1: floor, detached open and the transport's health (ChannelOpen)
                 com.clauderemote.connection.ChannelOpen.connect(ch, 10_000, com.clauderemote.connection.ChannelUse("transcript"))
@@ -521,19 +549,23 @@ class TranscriptStream(
                 com.clauderemote.connection.ChannelOpen.disconnect(ch)
                 throw e
             }
-            inStream.bufferedReader(Charsets.UTF_8).readText()
+            inStream.readBytes()
         }
         com.clauderemote.connection.ChannelOpen.disconnect(ch)
         var newOffset = -1L
+        var from = 0L
         val lines = ArrayList<String>()
-        for (line in out.lineSequence()) {
+        for (line in String(raw, Charsets.UTF_8).lineSequence()) {
             if (line.startsWith("__OFFSET__")) {
-                line.removePrefix("__OFFSET__").trim().toLongOrNull()?.let { newOffset = it }
+                val numbers = line.removePrefix("__OFFSET__").trim().split(' ')
+                numbers[0].toLongOrNull()?.let { newOffset = it }
+                from = numbers.getOrNull(1)?.toLongOrNull() ?: 0L
             } else if (line.isNotBlank()) {
                 lines.add(line)
             }
         }
-        return lines to newOffset
+        val backlog = offset <= 0L || (newOffset >= 0 && from != offset)
+        return Read(lines, newOffset, backlog, cut = backlog && (from > 0L || raw.size >= TranscriptReadCommand.BACKLOG_MAX_BYTES))
     }
 
     /**
@@ -544,66 +576,8 @@ class TranscriptStream(
      * the StateFlow.update lambda, which can be retried), and seenIds is
      * bounded so a long-lived stream doesn't grow it without limit.
      */
-    /**
-     * When a queued prompt was last seen, by trimmed text. The parser dedups a
-     * queued record against its `user` twin within one parse, but the two are
-     * written a turn apart and streamd pushes every second, so in the live path
-     * they arrive in different batches with different ids — nothing downstream
-     * would catch them. Measured: all 7 queued/user pairs in the corpus split
-     * that way. Only a prompt that did NOT come from the queue is ever dropped
-     * against this, so two prompts the user really typed twice both survive.
-     */
-    private val queuedPromptTimes = HashMap<String, Long>()
-    /** The same, for prompts that came from a `user` record. */
-    private val userPromptTimes = HashMap<String, Long>()
-
-    /**
-     * Mirrors the parser's asymmetric rule, which the per-batch [ParseState]
-     * cannot apply once the pair is split across batches: a queued record is
-     * compared against both sides (it can arrive after its twin — measured once
-     * in the corpus, 193 s later, and it did render twice), a plain `user`
-     * record only against queued ones. Two plain user prompts with the same
-     * text are never deduped: those are two prompts the user really typed.
-     */
-    private fun isSplitDuplicatePrompt(entry: TranscriptEntry.UserPrompt): Boolean {
-        val at = entry.timestamp?.let { isoToEpochMillis(it) } ?: return false
-        val key = entry.text.trim()
-        val maps = if (entry.fromQueue) listOf(queuedPromptTimes, userPromptTimes)
-            else listOf(queuedPromptTimes)
-        return maps.any { seen ->
-            val before = seen[key] ?: return@any false
-            kotlin.math.abs(at - before) <= PROMPT_DEDUP_WINDOW_MS
-        }
-    }
-
-    /**
-     * Keep the newest half once the map outgrows its bound: an older prompt can
-     * no longer fall inside any future record's dedup window anyway.
-     */
-    private fun prunePromptMemory(seen: HashMap<String, Long>) {
-        if (seen.size <= QUEUED_PROMPT_MEMORY) return
-        val keep = seen.entries.sortedByDescending { it.value }
-            .take(QUEUED_PROMPT_MEMORY / 2)
-            .associate { it.key to it.value }
-        seen.clear()
-        seen.putAll(keep)
-    }
-
     private fun appendEntries(newEntries: List<TranscriptEntry>) {
-        val unique = newEntries.filter { e ->
-            if (e is TranscriptEntry.UserPrompt && isSplitDuplicatePrompt(e)) {
-                FileLogger.log(TAG, "dropping a queued prompt's duplicate user record")
-                return@filter false
-            }
-            seenIds.add(e.id)
-        }
-        for (e in unique) {
-            if (e !is TranscriptEntry.UserPrompt) continue
-            val at = e.timestamp?.let { isoToEpochMillis(it) } ?: continue
-            (if (e.fromQueue) queuedPromptTimes else userPromptTimes)[e.text.trim()] = at
-        }
-        prunePromptMemory(queuedPromptTimes)
-        prunePromptMemory(userPromptTimes)
+        val unique = newEntries.filter { seenIds.add(it.id) }
         if (unique.isEmpty()) return
         val sizeBefore = _entries.value.size
         _entries.update { prev ->
@@ -637,10 +611,6 @@ class TranscriptStream(
         internal const val NO_DATA_YET = "connected, no transcript data yet"
         // Cap initial backlog from tail to bound startup time + RAM.
         private const val INITIAL_LINES = 2000
-        /** Same rule the parser uses for a queued prompt and its `user` twin. */
-        private const val PROMPT_DEDUP_WINDOW_MS = 15L * 60L * 1000L
-        /** Bound on [queuedPromptTimes]; a long session must not grow it forever. */
-        private const val QUEUED_PROMPT_MEMORY = 256
         // Hard cap on entries held in memory; oldest get dropped when exceeded.
         private const val MAX_ENTRIES = 5000
         // Steady-state poll interval once the backlog has loaded. New content
@@ -651,8 +621,57 @@ class TranscriptStream(
         private const val INACTIVE_POLL_MS = 15_000L
         // Backstop cadence while the stream daemon pushes deltas for us.
         private const val DAEMON_SAFETY_POLL_MS = 60_000L
+        // Pause after a tick that found no way to read.
+        private const val SKIPPED_RETRY_MS = 1_500L
+        // Floor between two polls asked for by [requestPoll].
+        private const val WANTED_POLL_MIN_MS = 1_000L
         // Background poll cadence — much slower; the user isn't looking.
         private const val BG_POLL_MS = 30_000L
+    }
+}
+
+/** The part of a poll's shell command that reads the file; on its own so a test can run it. */
+internal object TranscriptReadCommand {
+    /** How far back a backlog is searched (compare: the largest transcript measured has 441 MB, the median long one 11 MB). */
+    const val BACKLOG_SCAN_BYTES = 64L * 1024 * 1024
+    /** What a backlog may send at most; the newest lines win. */
+    const val BACKLOG_MAX_BYTES = 6L * 1024 * 1024
+
+    /**
+     * Records [TranscriptParser] drops, left out before the lines are counted: they are most of a transcript (2000 raw
+     * lines held a median of 450 records the parser reads, at worst none). A list of what to drop, not of what to keep — an
+     * unknown record costs a line, a wrong guess would cost the conversation. Anchored at the record's own keys: a quoted
+     * `"attachment"` inside a text is escaped, and `[^{]*` stops at the first nested object. The one attachment the parser
+     * reads is `queued_command`, hence `[^q]`.
+     */
+    private val DROPPED = listOf(
+        "^{[^{]*\"attachment\":{\"type\":\"[^q]",
+        "^{\"type\":\"api-request",
+        "^{\"type\":\"file-history-",
+    ) + listOf(
+        "queue-operation", "last-prompt", "mode", "permission-mode", "atis-latch", "ai-title", "custom-title", "agent-name",
+        "session-owner", "pr-link", "call-started", "tools-used", "frame-link",
+    ).map { "^{\"type\":\"$it\"" }
+
+    /**
+     * Reads `$FILE`: from [offset] on, or — [offset] <= 0, or the file is shorter (rotation) — its last [maxLines] lines that
+     * matter. Ends with `__OFFSET__<next offset> <where the read began>`.
+     *
+     * The size is taken first and the read ends there, whatever is appended meanwhile. The next offset is the end of the last
+     * COMPLETE line: a record caught half-written is read again whole, a poll from its middle would lose it.
+     */
+    fun body(offset: Long, maxLines: Int): String = buildString {
+        append("SZ=\$(wc -c < \"\$FILE\" 2>/dev/null || echo 0); SZ=\$((SZ)); FROM=").append(offset.coerceAtLeast(0)).append("; ALL=; ")
+        append("if [ \"\$FROM\" -eq 0 ] || [ \"\$SZ\" -lt \"\$FROM\" ]; then ALL=1; FROM=\$((SZ-").append(BACKLOG_SCAN_BYTES)
+        append(")); [ \"\$FROM\" -gt 0 ] || FROM=0; fi; END=\$SZ; ")
+        append("part() { tail -c +\$((FROM+1)) \"\$FILE\" 2>/dev/null | head -c \$((\$1-FROM)); }; ")
+        append("if [ \"\$SZ\" -gt \"\$FROM\" ] && [ \"\$(tail -c +\$SZ \"\$FILE\" 2>/dev/null | head -c 1 | wc -l)\" -eq 0 ]; then ")
+        append("END=\$((SZ-\$(part \$SZ | tail -n 1 | wc -c))); fi; ")
+        append("if [ -n \"\$ALL\" ]; then part \$SZ | LC_ALL=C grep -av")
+        DROPPED.forEach { append(" -e '").append(it).append("'") }
+        append(" | tail -n ").append(maxLines).append(" | tail -c ").append(BACKLOG_MAX_BYTES).append("; ")
+        append("elif [ \"\$END\" -gt \"\$FROM\" ]; then part \$END; fi; ")
+        append("printf '\\n__OFFSET__%s %s\\n' \"\$END\" \"\$FROM\"")
     }
 }
 

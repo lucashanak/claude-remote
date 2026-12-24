@@ -115,7 +115,10 @@ internal class TranscriptService(
                 launch {
                     stream.entries.collect { entries ->
                         val model = latestAssistantModel(entries) ?: return@collect
-                        if (_activeModels.value[sessionId] != model) {
+                        val before = _activeModels.value[sessionId]
+                        if (before != model) {
+                            // Another model may have another window: learn it again (needsWindowCalibration).
+                            if (before != null) contextWindowTokens.remove(sessionId)
                             _activeModels.update { it + (sessionId to model) }
                         }
                     }
@@ -131,8 +134,9 @@ internal class TranscriptService(
                     if (tokens <= 0L) return@collect
                     latestContextTokens[sessionId] = tokens
                     if (sessionId !in sawWorkSinceAttach) return@collect
-                    val window = contextWindowTokens[sessionId]
-                        ?: if (tokens > 200_000L) 1_000_000L else return@collect
+                    // More tokens than the known window holds: it was the 200k tier of an earlier model.
+                    if (tokens > 200_000L) contextWindowTokens[sessionId] = 1_000_000L
+                    val window = contextWindowTokens[sessionId] ?: return@collect
                     val pct = ((tokens.toDouble() / window) * 100).toInt().coerceIn(0, 100)
                     updateContextPercent(sessionId, pct)
                     onContextUpdate(sessionId, pct)

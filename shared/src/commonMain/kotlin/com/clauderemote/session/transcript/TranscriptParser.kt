@@ -27,8 +27,8 @@ object TranscriptParser {
     /**
      * How close two identical prompt texts must be to count as one prompt seen
      * twice (queued record + its `user` twin) rather than the user typing the
-     * same thing again later. Measured gap between a true pair: 1.5 s - 160 s;
-     * between two genuine repeats: 14 h and up.
+     * same thing again later.
+     * A repeat can be closer than this, see [PromptTwins] for the rest of the rule.
      */
     internal const val DEDUP_WINDOW_MS = 15L * 60L * 1000L
 
@@ -42,9 +42,13 @@ object TranscriptParser {
         ignoreUnknownKeys = true
     }
 
-    private val slashCommandRegex = Regex(
-        "<command-name>([^<]+)</command-name>\\s*<command-message>[^<]*</command-message>\\s*<command-args>([^<]*)</command-args>",
-        RegexOption.DOT_MATCHES_ALL
+    /** The wrapper tags a slash command's record consists of, in whatever order Claude Code writes them. */
+    private val commandTags = listOf("command-name", "command-message", "command-args")
+
+    /** Wrapper tags that mark a user record as an injection, but only with their closing tag: an unclosed one was typed. */
+    private val syntheticTags = listOf(
+        "local-command-stdout", "local-command-stderr", "local-command-caveat",
+        "system-reminder", "user-prompt-submit-hook", "bash-input", "bash-stdout", "bash-stderr",
     )
 
     /**
@@ -56,49 +60,9 @@ object TranscriptParser {
      * also surface as a `user` record with the same text, so the two kinds of
      * duplicate are only visible against what has already been emitted.
      */
-    private class ParseState {
+    private class ParseState(val twins: PromptTwins) {
         val out = mutableListOf<TranscriptEntry>()
         private val ids = HashSet<String>()
-        /**
-         * Trimmed text of every queued-command prompt emitted so far, with WHEN
-         * it was emitted. The time matters: the same short text really is typed
-         * twice in a long session — "autopilot" 14.6 h apart, "status?" 16.6 h
-         * apart in this user's own transcripts — and those are two prompts, not
-         * one recorded twice. A queued record and its `user` twin, by contrast,
-         * land seconds apart (measured 1.5 s - 160 s). So dedup only inside
-         * [DEDUP_WINDOW_MS]; outside it, both are real and both are shown.
-         */
-        val queuedTexts = HashMap<String, Long?>()
-        /** Same, for prompts that came from a `user` record. */
-        val userTexts = HashMap<String, Long?>()
-
-        /**
-         * True when [text] already arrived close enough in time to be the same
-         * prompt seen twice. An unknown timestamp on either side is treated as
-         * "cannot tell" and does NOT dedup — a duplicate bubble is a cosmetic
-         * annoyance, a swallowed prompt is lost words.
-         */
-        fun isRecentDuplicate(
-            text: String,
-            timestamp: String?,
-            /**
-             * Which side to compare against. A queued record is checked against
-             * BOTH sides (it can precede or follow its `user` twin, and /resume
-             * can re-emit the attachment itself), but a `user` record is only
-             * ever checked against queued ones: two plain user records with the
-             * same text are two real prompts — Claude Code does not write the
-             * same user record twice, and id dedup covers a verbatim re-emit.
-             */
-            againstUserPrompts: Boolean,
-        ): Boolean {
-            val now = timestamp?.let { isoToEpochMillis(it) } ?: return false
-            val maps = if (againstUserPrompts) listOf(queuedTexts, userTexts) else listOf(queuedTexts)
-            for (map in maps) {
-                val seen = map[text] ?: continue
-                if (seen != null && kotlin.math.abs(now - seen) <= DEDUP_WINDOW_MS) return true
-            }
-            return false
-        }
 
         fun emit(entry: TranscriptEntry) {
             // A duplicate id is not merely redundant: the Android list keys off
@@ -106,21 +70,25 @@ object TranscriptParser {
             if (ids.add(entry.id)) out += entry
         }
 
-        /**
-         * Emits a human prompt unless the same text already arrived as a queued
-         * command — that record is the earlier and more accurate moment (it is
-         * stamped when the user hit enter, not when Claude picked the prompt up).
-         */
-        fun emitUserPrompt(id: String, timestamp: String?, text: String) {
-            val key = text.trim()
-            if (isRecentDuplicate(key, timestamp, againstUserPrompts = false)) return
-            userTexts[key] = timestamp?.let { isoToEpochMillis(it) }
-            emit(TranscriptEntry.UserPrompt(id = id, timestamp = timestamp, text = text))
+        /** Emits a human prompt unless it is the second record of one already emitted. */
+        fun emitUserPrompt(id: String, timestamp: String?, text: String, fromQueue: Boolean = false) {
+            if (!twins.admit(id, text, timestamp, fromQueue)) return
+            emit(TranscriptEntry.UserPrompt(id = id, timestamp = timestamp, text = text, fromQueue = fromQueue))
+        }
+
+        /** Escape: the turn is over, without the stop record a finished one gets. */
+        fun interrupted(id: String, timestamp: String?, text: String) {
+            twins.turnEnded(id)
+            emit(TranscriptEntry.SystemNote(id = id, timestamp = timestamp, subtype = "interrupted", text = text.trim()))
         }
     }
 
-    fun parseLines(lines: Sequence<String>): List<TranscriptEntry> {
-        val state = ParseState()
+    /**
+     * [twins] carries the pairing of queued prompts with their `user` twins across calls: a stream that parses its file
+     * batch by batch passes the same one every time (the twins are written a turn apart).
+     */
+    internal fun parseLines(lines: Sequence<String>, twins: PromptTwins): List<TranscriptEntry> {
+        val state = ParseState(twins)
         for (raw in lines) {
             val line = raw.trim()
             if (line.isEmpty()) continue
@@ -158,6 +126,8 @@ object TranscriptParser {
         return state.out
     }
 
+    fun parseLines(lines: Sequence<String>): List<TranscriptEntry> = parseLines(lines, PromptTwins())
+
     /**
      * Context size in tokens of the MOST RECENT assistant message in [lines]
      * (input + cache-creation + cache-read), or null if none carries usage.
@@ -165,19 +135,24 @@ object TranscriptParser {
      * so the app can derive the context-window percentage from the same
      * transcript it already streams instead of scraping the TUI. Updates
      * naturally per assistant message — i.e. only while Claude is working.
+     *
+     * 0 = the conversation was compacted after the last usage: the older figure
+     * no longer holds and the new one is unknown until Claude answers again.
      */
     fun latestContextTokens(lines: Sequence<String>): Long? {
         var result: Long? = null
         for (raw in lines) {
             val line = raw.trim()
             // Cheap pre-filter so we don't JSON-parse every line twice.
-            if (line.isEmpty() || !line.contains("\"usage\"")) continue
+            if (!line.contains("\"usage\"") && !line.contains("\"compact_boundary\"")) continue
             // Same per-line isolation as parseLines: every accessor below can
             // throw on an unexpected field shape, and one such record must not
             // cost us the context figure for the whole file.
             try {
                 val obj = json.parseToJsonElement(line) as? JsonObject ?: continue
-                if (obj["type"]?.jsonPrimitive?.contentOrNull != "assistant") continue
+                val type = obj["type"]?.jsonPrimitive?.contentOrNull
+                if (type == "system" && obj["subtype"]?.jsonPrimitive?.contentOrNull == "compact_boundary") result = 0L
+                if (type != "assistant") continue
                 val usage = obj["message"]?.jsonObject?.get("usage")?.jsonObject ?: continue
                 val input = usage["input_tokens"]?.jsonPrimitive?.longOrNull ?: 0L
                 val cacheCreate = usage["cache_creation_input_tokens"]?.jsonPrimitive?.longOrNull ?: 0L
@@ -204,23 +179,58 @@ object TranscriptParser {
      * in the harness would make the harness pass on a list that had rotted.
      */
     internal fun isSyntheticUserText(text: String): Boolean {
-        val t = text.trimStart()
-        return t.startsWith("<command-") ||
-            t.startsWith("<local-command-stdout>") ||
-            t.startsWith("<local-command-caveat>") ||
-            t.startsWith("<task-notification>") ||
-            t.startsWith("<system-reminder>") ||
-            t.startsWith("<user-prompt-submit-hook>") ||
-            t.startsWith("<bash-input>") ||
-            t.startsWith("<bash-stdout>") ||
-            t.startsWith("<bash-stderr>") ||
-            // OMC inter-agent coordination: another Claude session's message is
-            // injected as a user turn ("Another Claude session sent a message:
-            // <teammate-message …>…" + a permission-laundering warning). Not
-            // typed by the human — it's agent plumbing, so it shouldn't render
-            // as a USER bubble in Chat. Match anywhere (the text is prefixed by
-            // the "Another Claude session…" wrapper, not the tag itself).
-            t.contains("<teammate-message")
+        val t = text.trim()
+        // OMC inter-agent coordination: another Claude session's message is
+        // injected as a user turn ("Another Claude session sent a message:
+        // <teammate-message …>…" + a permission-laundering warning). Not
+        // typed by the human — it's agent plumbing, so it shouldn't render
+        // as a USER bubble in Chat. A prompt that only mentions the tag is.
+        if (t.startsWith("<teammate-message")) return true
+        if (t.startsWith("Another Claude session") && t.contains("<teammate-message")) return true
+        // The one injection that goes on in plain words behind its tag ("Full output: …").
+        if (t.startsWith("<task-notification>") && t.contains("</task-notification>")) return true
+        // Wrappers and nothing after them; with a text behind them somebody quotes the tags.
+        var rest = t
+        while (true) {
+            val tag = rest.takeIf { it.startsWith("<") }?.substring(1)?.substringBefore('>') ?: return false
+            if (tag !in syntheticTags && !tag.startsWith("command-")) return false
+            val end = rest.lastIndexOf("</$tag>")
+            if (end < 0) return false
+            rest = rest.substring(end + tag.length + 3).trimStart()
+            if (rest.isEmpty()) return true
+        }
+    }
+
+    /**
+     * The slash command (or `!command`) a user record stands for, or null. The
+     * tags must make up the whole text — a prompt that quotes them is a prompt.
+     * Their order varies (a skill puts command-message first) and the arguments
+     * hold whatever the user typed, `<` included, hence the LAST closing tag.
+     */
+    private fun parseCommand(id: String, timestamp: String?, text: String): TranscriptEntry.SlashCommand? {
+        var rest = text.trim()
+        if (rest.startsWith("<bash-input>") && rest.endsWith("</bash-input>")) {
+            val command = rest.removePrefix("<bash-input>").removeSuffix("</bash-input>").trim()
+            return if (command.isEmpty()) null else TranscriptEntry.SlashCommand(id, timestamp, name = "!$command", args = "")
+        }
+        val values = HashMap<String, String>()
+        while (rest.isNotEmpty()) {
+            val tag = commandTags.firstOrNull { rest.startsWith("<$it>") } ?: return null
+            val close = "</$tag>"
+            val end = if (tag == "command-args") rest.lastIndexOf(close) else rest.indexOf(close)
+            if (end < 0) return null
+            values[tag] = rest.substring(tag.length + 2, end).trim()
+            rest = rest.substring(end + close.length).trimStart()
+        }
+        // The record's name has its slash, the chat draws one itself.
+        val name = values["command-name"]?.removePrefix("/")?.takeIf { it.isNotEmpty() } ?: return null
+        return TranscriptEntry.SlashCommand(id, timestamp, name = name, args = values["command-args"].orEmpty())
+    }
+
+    /** The line Claude Code logs in the user's name when a turn is stopped with Escape ("… by user for tool use" too). */
+    private fun isInterruption(text: String): Boolean {
+        val t = text.trim()
+        return t.startsWith("[Request interrupted by user") && t.indexOf(']') == t.length - 1
     }
 
     /**
@@ -243,12 +253,7 @@ object TranscriptParser {
         val uuid = obj["uuid"]?.jsonPrimitive?.contentOrNull ?: return
         val ts = obj["timestamp"]?.jsonPrimitive?.contentOrNull
             ?: attachment["timestamp"]?.jsonPrimitive?.contentOrNull
-        val key = text.trim()
-        if (state.isRecentDuplicate(key, ts, againstUserPrompts = true)) return
-        state.queuedTexts[key] = ts?.let { isoToEpochMillis(it) }
-        state.emit(
-            TranscriptEntry.UserPrompt(id = uuid, timestamp = ts, text = text, fromQueue = true)
-        )
+        state.emitUserPrompt(uuid, ts, text, fromQueue = true)
     }
 
     private fun parseUser(obj: JsonObject, state: ParseState) {
@@ -283,16 +288,10 @@ object TranscriptParser {
         when (content) {
             is JsonPrimitive -> {
                 val text = content.contentOrNull ?: return
-                val slash = slashCommandRegex.find(text)
+                val command = parseCommand(uuid, ts, text)
                 when {
-                    slash != null -> state.emit(
-                        TranscriptEntry.SlashCommand(
-                            id = uuid,
-                            timestamp = ts,
-                            name = slash.groupValues[1].trim(),
-                            args = slash.groupValues[2].trim()
-                        )
-                    )
+                    command != null -> state.emit(command)
+                    isInterruption(text) -> state.interrupted(uuid, ts, text)
                     isSyntheticUserText(text) -> {
                         // Skip system/tool injections (local-command output,
                         // task notifications, system reminders, …) — not human input.
@@ -303,6 +302,7 @@ object TranscriptParser {
             }
             is JsonArray -> {
                 val textParts = mutableListOf<String>()
+                var images = 0
                 content.jsonArray.forEachIndexed { idx, block ->
                     val b = block as? JsonObject ?: return@forEachIndexed
                     when (b["type"]?.jsonPrimitive?.contentOrNull) {
@@ -329,14 +329,20 @@ object TranscriptParser {
                         // images, multi-part input) rather than a plain string —
                         // collect the text blocks so the prompt isn't dropped.
                         // Skip system/tool injections that arrive in array form.
-                        "text" -> b["text"]?.jsonPrimitive?.contentOrNull
-                            ?.takeUnless { isSyntheticUserText(it) }
-                            ?.let { textParts += it }
+                        "text" -> {
+                            val text = b["text"]?.jsonPrimitive?.contentOrNull ?: return@forEachIndexed
+                            if (isInterruption(text)) state.interrupted("$uuid#$idx", ts, text)
+                            else if (!isSyntheticUserText(text)) textParts += text
+                        }
+                        "image" -> images++
                         else -> {}
                     }
                 }
                 if (textParts.any { it.isNotBlank() }) {
                     state.emitUserPrompt(uuid, ts, textParts.joinToString("\n"))
+                } else if (images > 0 && images + textParts.size == content.size) {
+                    // Nothing but pictures (not a tool's result, not an injection): still a prompt.
+                    state.emitUserPrompt(uuid, ts, List(images) { "[image]" }.joinToString("\n"))
                 }
             }
             else -> {}
@@ -384,60 +390,81 @@ object TranscriptParser {
         val ts = obj["timestamp"]?.jsonPrimitive?.contentOrNull
         val message = obj["message"]?.jsonObject ?: return
         val model = message["model"]?.jsonPrimitive?.contentOrNull
-        val content = message["content"]?.jsonArray ?: return
+        val content = when (val c = message["content"]) {
+            is JsonArray -> c
+            is JsonPrimitive -> JsonArray(listOf(JsonObject(mapOf("type" to JsonPrimitive("text"), "text" to c))))
+            else -> return
+        }
         val isError = obj["isApiErrorMessage"]?.jsonPrimitive?.booleanOrNull == true
+        if (isError) state.twins.turnEnded(uuid) // the turn died, no stop record follows
 
         content.forEachIndexed { idx, block ->
-            val b = block as? JsonObject ?: return@forEachIndexed
-            when (b["type"]?.jsonPrimitive?.contentOrNull) {
-                "text" -> {
-                    val text = b["text"]?.jsonPrimitive?.contentOrNull ?: ""
-                    if (text.isNotBlank()) {
-                        state.emit(
-                            TranscriptEntry.AssistantText(
-                                id = "$uuid#$idx",
-                                timestamp = ts,
-                                text = text,
-                                model = model,
-                                isError = isError
-                            )
-                        )
-                    }
-                }
-                "thinking" -> {
-                    val text = b["thinking"]?.jsonPrimitive?.contentOrNull ?: ""
-                    if (text.isNotBlank()) {
-                        state.emit(
-                            TranscriptEntry.AssistantThinking(
-                                id = "$uuid#$idx",
-                                timestamp = ts,
-                                text = text
-                            )
-                        )
-                    }
-                }
-                "tool_use" -> {
-                    val toolUseId = b["id"]?.jsonPrimitive?.contentOrNull ?: "$uuid#$idx"
-                    val name = b["name"]?.jsonPrimitive?.contentOrNull ?: "tool"
-                    val input = b["input"] as? JsonObject
-                    val (summary, full) = summarizeToolInput(name, input)
+            // One malformed block must not take the blocks after it along.
+            try {
+                parseAssistantBlock("$uuid#$idx", ts, model, isError, block, state)
+            } catch (_: Throwable) {
+                // Skip this block.
+            }
+        }
+    }
+
+    private fun parseAssistantBlock(
+        id: String,
+        ts: String?,
+        model: String?,
+        isError: Boolean,
+        block: JsonElement,
+        state: ParseState
+    ) {
+        val b = block as? JsonObject ?: return
+        when (b["type"]?.jsonPrimitive?.contentOrNull) {
+            "text" -> {
+                val text = b["text"]?.jsonPrimitive?.contentOrNull ?: ""
+                if (text.isNotBlank()) {
                     state.emit(
-                        TranscriptEntry.ToolCall(
-                            // Key off the stable tool_use block id (toolu_…) rather
-                            // than the array index — index keys collide / shift when
-                            // Claude re-emits a line on re-tail, dropping or
-                            // duplicating tool cards.
-                            id = toolUseId,
+                        TranscriptEntry.AssistantText(
+                            id = id,
                             timestamp = ts,
-                            toolUseId = toolUseId,
-                            name = name,
-                            inputSummary = summary,
-                            fullInput = full
+                            text = text,
+                            model = model,
+                            isError = isError
                         )
                     )
                 }
-                else -> {}
             }
+            "thinking" -> {
+                val text = b["thinking"]?.jsonPrimitive?.contentOrNull ?: ""
+                if (text.isNotBlank()) {
+                    state.emit(
+                        TranscriptEntry.AssistantThinking(
+                            id = id,
+                            timestamp = ts,
+                            text = text
+                        )
+                    )
+                }
+            }
+            "tool_use" -> {
+                val toolUseId = b["id"]?.jsonPrimitive?.contentOrNull ?: id
+                val name = b["name"]?.jsonPrimitive?.contentOrNull ?: "tool"
+                val input = b["input"] as? JsonObject
+                val (summary, full) = summarizeToolInput(name, input)
+                state.emit(
+                    TranscriptEntry.ToolCall(
+                        // Key off the stable tool_use block id (toolu_…) rather
+                        // than the array index — index keys collide / shift when
+                        // Claude re-emits a line on re-tail, dropping or
+                        // duplicating tool cards.
+                        id = toolUseId,
+                        timestamp = ts,
+                        toolUseId = toolUseId,
+                        name = name,
+                        inputSummary = summary,
+                        fullInput = full
+                    )
+                )
+            }
+            else -> {}
         }
     }
 
@@ -485,7 +512,7 @@ object TranscriptParser {
         if (input.isEmpty()) return "(no arguments)" to "{}"
         val pretty = prettyJson.encodeToString(JsonObject.serializer(), input)
         val summary = when (name) {
-            "Bash" -> input["command"]?.jsonPrimitive?.contentOrNull?.lines()?.firstOrNull().orEmpty()
+            "Bash" -> input["command"]?.jsonPrimitive?.contentOrNull?.lines()?.firstOrNull { it.isNotBlank() }.orEmpty()
             "Read" -> {
                 val path = input["file_path"]?.jsonPrimitive?.contentOrNull.orEmpty()
                 val offset = input["offset"]?.jsonPrimitive?.contentOrNull
@@ -546,6 +573,7 @@ object TranscriptParser {
         // boundary — far more reliable in chat view than scraping the statusline —
         // so always emit it (with a label when blank).
         if (subtype == "stop_hook_summary") {
+            state.twins.turnEnded(uuid)
             state.emit(
                 TranscriptEntry.SystemNote(
                     id = uuid,
@@ -577,11 +605,12 @@ object TranscriptParser {
         val text = obj["summary"]?.jsonPrimitive?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() }
             ?: return
         // Summary lines reference the conversation leaf they summarise; that
-        // leafUuid is the stable id. Fall back to a content+time hash only when
+        // leafUuid is the stable id, prefixed because the leaf itself is an
+        // entry of its own under the bare one. Fall back to a content+time hash only when
         // it's absent (rare) — folding the timestamp in lowers the chance two
         // distinct summaries collide and get dropped by the stream's id dedup.
         val ts = obj["timestamp"]?.jsonPrimitive?.contentOrNull
-        val id = obj["leafUuid"]?.jsonPrimitive?.contentOrNull
+        val id = obj["leafUuid"]?.jsonPrimitive?.contentOrNull?.let { "summary:$it" }
             ?: ("summary#" + (text + (ts ?: "")).hashCode())
         state.emit(
             TranscriptEntry.SystemNote(
@@ -591,5 +620,72 @@ object TranscriptParser {
                 text = text
             )
         )
+    }
+}
+
+/**
+ * Pairs a queued prompt with the `user` record Claude Code sometimes writes for
+ * the same prompt, so it shows once. The pair may be in one batch or a turn
+ * apart, in either order, so whoever parses a file in batches keeps one
+ * instance for it. Not thread-safe.
+ *
+ * One record cancels at most one of the other kind, and none once the turn has
+ * ended (stop, Escape, API error): "ano" typed again after Claude's next question is a new answer, and a
+ * swallowed prompt is worse than a doubled bubble. Two records of the same kind
+ * are never a pair — those are two prompts. Neither is a `user` record written
+ * before the other prompt was queued: a queued record is stamped with the moment
+ * of queueing (680 of 680 measured), a twin cannot be older than that.
+ */
+internal class PromptTwins {
+    private class Prompt(val text: String, val at: Long)
+
+    /** Prompts without a twin yet, per kind. */
+    private val queued = ArrayList<Prompt>()
+    private val typed = ArrayList<Prompt>()
+    /** What was said about each record: a re-read of the file (reconnect, /resume) must get the same answer and change nothing. */
+    private val decided = LinkedHashMap<String, Boolean>()
+
+    /** False when this record is the second one of a prompt that is already shown. */
+    fun admit(id: String, text: String, timestamp: String?, fromQueue: Boolean): Boolean {
+        decided[id]?.let { return it }
+        val at = timestamp?.let { isoToEpochMillis(it) }
+        // An unknown time cannot tell a twin from a repeat: both are shown.
+        if (at == null) return remember(id, true)
+        val key = text.trim()
+        val others = if (fromQueue) typed else queued
+        val twin = others.indexOfFirst {
+            val typedAfter = if (fromQueue) it.at - at else at - it.at
+            it.text == key && typedAfter in -CLOCK_SLACK_MS..TranscriptParser.DEDUP_WINDOW_MS
+        }
+        if (twin >= 0) {
+            others.removeAt(twin)
+            return remember(id, false)
+        }
+        val own = if (fromQueue) queued else typed
+        own += Prompt(key, at)
+        if (own.size > MAX_WAITING) own.removeAt(0)
+        return remember(id, true)
+    }
+
+    /** Claude stopped (record [id]): what still waits for a twin will not get one. */
+    fun turnEnded(id: String) {
+        if (id in decided) return
+        remember(id, true)
+        queued.clear()
+        typed.clear()
+    }
+
+    private fun remember(id: String, shown: Boolean): Boolean {
+        decided[id] = shown
+        if (decided.size > MAX_DECIDED) decided.remove(decided.keys.first())
+        return shown
+    }
+
+    private companion object {
+        const val MAX_WAITING = 256
+        /** Two records of one moment may be stamped in either order. */
+        const val CLOCK_SLACK_MS = 1_000L
+        /** More than one full read of the backlog holds, so a re-read finds every record of the previous one. */
+        const val MAX_DECIDED = 8192
     }
 }

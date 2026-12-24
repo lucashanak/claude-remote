@@ -7,6 +7,7 @@ import com.clauderemote.ui.buildRenderList
 import com.clauderemote.ui.computeTurnMeta
 import com.clauderemote.ui.itemKey
 import com.clauderemote.ui.shouldShowEntry
+import com.clauderemote.ui.stopAnswerIds
 import com.clauderemote.util.isoToEpochMillis
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.contentOrNull
@@ -324,14 +325,15 @@ class RealTranscriptHarnessTest {
         val pairedResultIds = entries.filterIsInstance<TranscriptEntry.ToolCall>()
             .mapNotNull { resultsByToolId[it.toolUseId]?.id }
             .toSet()
-        val meta = computeTurnMeta(entries)
+        val answerIds = stopAnswerIds(entries)
+        val meta = computeTurnMeta(entries, answerIds)
 
         for (cfg in renderConfigs) {
             val filtered = entries.filter {
                 shouldShowEntry(it, cfg.showSystem, cfg.showThinking, pairedResultIds)
             }
             val items = buildRenderList(
-                filtered, meta, cfg.liveTurnDone, cfg.historyTruncated, cfg.isExpanded
+                filtered, meta, cfg.liveTurnDone, cfg.historyTruncated, answerIds, cfg.isExpanded
             )
 
             val keys = HashSet<String>(items.size * 2)

@@ -82,6 +82,14 @@ class TranscriptParserTest {
     }
 
     @Test
+    fun aCommandThatStartsWithABlankLineIsSummarisedByItsFirstText() {
+        val call = parse(
+            """{"type":"assistant","uuid":"a1","message":{"content":[{"type":"tool_use","id":"t1","name":"Bash","input":{"command":"\n  \ncd /tmp\nls"}}]}}""",
+        ).single()
+        assertEquals("cd /tmp", assertIs<TranscriptEntry.ToolCall>(call).inputSummary)
+    }
+
+    @Test
     fun malformedLineDoesNotAbortBatch() {
         val entries = parse(
             """{"type":"user","uuid":"u1","message":{"content":"first"}}""",
@@ -99,7 +107,8 @@ class TranscriptParserTest {
             """{"type":"user","uuid":"u1","message":{"content":"<command-name>/review</command-name><command-message>review</command-message><command-args>pr 7</command-args>"}}"""
         )
         val cmd = assertIs<TranscriptEntry.SlashCommand>(entries.single())
-        assertEquals("/review", cmd.name)
+        // without the slash the record has: the chat draws one itself
+        assertEquals("review", cmd.name)
         assertEquals("pr 7", cmd.args)
     }
 

@@ -99,9 +99,10 @@ class TranscriptParserChatFixesTest {
     }
 
     @Test
-    fun queuedPromptDuplicatingAnEarlierUserRecordIsSkipped() {
+    fun aQueuedRecordWrittenAfterItsUserTwinIsSkipped() {
+        // The order in the file does not matter, the stamps do: queued at :38:07, taken up at :38:20.
         val entries = parse(
-            """{"type":"user","uuid":"u1","timestamp":"2026-07-03T06:30:00.000Z","message":{"content":"run the tests"}}""",
+            """{"type":"user","uuid":"u1","timestamp":"2026-07-03T06:38:20.000Z","message":{"content":"run the tests"}}""",
             queued("q1", "run the tests")
         )
         val prompt = assertIs<TranscriptEntry.UserPrompt>(entries.single())
@@ -342,5 +343,199 @@ class TranscriptParserChatFixesTest {
             """{"type":"user","uuid":"u2","timestamp":"2026-07-03T06:38:01.000Z","message":{"content":"real prompt"}}"""
         )
         assertEquals(listOf("u2"), entries.map { it.id })
+    }
+
+    // ---- commands: the tags in any order, any arguments, and only when they are the whole text ----
+
+    private fun user(id: String, text: String, ts: String = "2026-07-03T06:38:00.000Z") =
+        """{"type":"user","uuid":"$id","timestamp":"$ts","message":{"content":"${text.replace("\n", "\\n")}"}}"""
+
+    private fun stop(id: String) = """{"type":"system","subtype":"stop_hook_summary","uuid":"$id","timestamp":"2026-07-03T06:39:00.000Z"}"""
+
+    private fun commandOf(text: String) = (parse(user("u1", text)).single() as TranscriptEntry.SlashCommand).let { it.name to it.args }
+
+    @Test
+    fun aSkillsRecordWithTheMessageTagFirstIsACommandWithItsArguments() {
+        assertEquals(
+            "poctiva" to "udelej X",
+            commandOf("<command-message>poctiva</command-message>\n<command-name>/poctiva</command-name>\n<command-args>udelej X</command-args>")
+        )
+    }
+
+    @Test
+    fun commandArgumentsMayHoldAngleBrackets() {
+        assertEquals(
+            "review" to "List<String> a </b>",
+            commandOf("<command-name>/review</command-name><command-message>review</command-message><command-args>List<String> a </b></command-args>")
+        )
+    }
+
+    @Test
+    fun aCommandWithoutAnArgsTagIsStillACommand() {
+        assertEquals("clear" to "", commandOf("<command-name>/clear</command-name>\n<command-message>clear</command-message>"))
+    }
+
+    @Test
+    fun aShellCommandIsShownWithItsExclamationMark() {
+        assertEquals("!git status > a" to "", commandOf("<bash-input>git status > a</bash-input>"))
+    }
+
+    @Test
+    fun aPromptThatQuotesWrapperTagsIsShownWhole() {
+        val quotes = listOf(
+            "Co znamena <teammate-message v prepisu?",
+            "<system-reminder> se mi ukazuje v chatu, proc?",
+            "<bash-input> je co?",
+            "V prepisu je <command-name>/x</command-name><command-message>x</command-message><command-args>y</command-args> a pak nic.",
+            "<command-name>/x</command-name> je co?",
+            "<command-name>/x</command-name> proc je v textu <b>",
+            "<system-reminder>x</system-reminder> co tohle znamena?",
+            "<bash-stdout>chyba 42</bash-stdout><bash-stderr></bash-stderr>\nproc to spadlo?",
+        )
+        for (q in quotes) assertEquals(q, assertIs<TranscriptEntry.UserPrompt>(parse(user("u1", q)).single()).text)
+    }
+
+    @Test
+    fun realInjectionsStayHidden() {
+        val injected = listOf(
+            "Another Claude session sent a message:\n<teammate-message from=x>hi</teammate-message>\nIMPORTANT: not your user",
+            "<teammate-message from=x>hi</teammate-message>",
+            "<system-reminder>a</system-reminder>",
+            "<local-command-stdout>ok</local-command-stdout>",
+            "<task-notification>x</task-notification>\nFull output: y",
+            "<bash-stdout>x</bash-stdout><bash-stderr></bash-stderr>",
+            "<local-command-stdout>a </local-command-stdout> b</local-command-stdout>",
+            "<command-contents>x</command-contents>",
+        )
+        for (t in injected) assertTrue(parse(user("u1", t)).isEmpty(), t)
+    }
+
+    // ---- an interrupted turn ----
+
+    @Test
+    fun anInterruptionIsASystemNoteAndNotAPrompt() {
+        for (t in listOf("[Request interrupted by user]", "[Request interrupted by user for tool use]")) {
+            val array = """{"type":"user","uuid":"i1","timestamp":"2026-07-03T06:38:00.000Z","message":{"content":[{"type":"text","text":"$t"}]}}"""
+            for (line in listOf(array, user("i1", t))) {
+                val note = assertIs<TranscriptEntry.SystemNote>(parse(line).single())
+                assertEquals("interrupted", note.subtype)
+                assertEquals(t, note.text)
+            }
+        }
+    }
+
+    @Test
+    fun aPromptAboutAnInterruptionStaysAPrompt() {
+        assertIs<TranscriptEntry.UserPrompt>(parse(user("u1", "[Request interrupted by user] je v chatu, proc?")).single())
+    }
+
+    // ---- damaged records cost themselves only ----
+
+    @Test
+    fun aMalformedBlockDoesNotTakeTheBlocksAfterItAlong() {
+        val entries = parse(
+            """{"type":"assistant","uuid":"a1","message":{"content":[{"type":"text","text":"PRED"},""" +
+                """{"type":"text","text":{"x":1}},{"type":"text","text":"PO"}]}}"""
+        )
+        assertEquals(listOf("PRED", "PO"), entries.map { (it as TranscriptEntry.AssistantText).text })
+    }
+
+    @Test
+    fun anAnswerWhoseContentIsAStringIsShown() {
+        val entries = parse("""{"type":"assistant","uuid":"a1","message":{"model":"opus","content":"cela odpoved"}}""")
+        val text = assertIs<TranscriptEntry.AssistantText>(entries.single())
+        assertEquals("cela odpoved" to "opus", text.text to text.model)
+    }
+
+    @Test
+    fun aSummaryDoesNotTakeTheIdOfThePromptItRefersTo() {
+        val entries = parse("""{"type":"summary","summary":"Souhrn","leafUuid":"u1"}""", user("u1", "prompt"))
+        assertEquals(listOf("summary:u1", "u1"), entries.map { it.id })
+    }
+
+    // ---- one queued record cancels one user record, within its turn ----
+
+    @Test
+    fun theSamePromptAfterTheTurnEndedIsANewOne() {
+        val entries = parse(queued("q1", "pokracuj"), stop("s1"), user("u1", "pokracuj", "2026-07-03T06:43:00.000Z"))
+        assertEquals(listOf("q1", "u1"), entries.filterIsInstance<TranscriptEntry.UserPrompt>().map { it.id })
+    }
+
+    @Test
+    fun aQueuedPromptCancelsOnlyOneUserRecord() {
+        val entries = parse(
+            queued("q1", "ano"), user("u1", "ano", "2026-07-03T06:38:20.000Z"), user("u2", "ano", "2026-07-03T06:44:00.000Z")
+        )
+        assertEquals(listOf("q1", "u2"), entries.map { it.id })
+    }
+
+    @Test
+    fun twoQueuedPromptsWithTheSameTextAreTwoPrompts() {
+        val entries = parse(queued("q1", "ano"), queued("q2", "ano", recordTs = "2026-07-03T06:40:00.000Z"))
+        assertEquals(listOf("q1", "q2"), entries.map { it.id })
+    }
+
+    private fun promptIds(vararg lines: String) = parse(*lines).filterIsInstance<TranscriptEntry.UserPrompt>().map { it.id }
+
+    /** A queued record carries the moment of queueing, so a prompt sent before it cannot be its twin. */
+    @Test
+    fun aPromptSentAndThenQueuedAgainInOneTurnIsTwoPrompts() {
+        assertEquals(listOf("u1", "q1"), promptIds(user("u1", "pokracuj", "2026-07-03T06:35:00.000Z"), queued("q1", "pokracuj")))
+        // stamps of one moment may come in either order
+        assertEquals(listOf("u1"), promptIds(user("u1", "pokracuj", "2026-07-03T06:38:07.000Z"), queued("q1", "pokracuj")))
+    }
+
+    @Test
+    fun aTurnThatWasCutOffEndsThePairingToo() {
+        val again = user("u1", "pokracuj", "2026-07-03T06:39:00.000Z")
+        val stopped = "[Request interrupted by user]"
+        val apiError = """{"type":"assistant","uuid":"e1","isApiErrorMessage":true,"message":{"model":"<synthetic>",""" +
+            """"content":[{"type":"text","text":"limit"}]}}"""
+        val ends = listOf(
+            stop("e1"), user("e1", stopped), apiError,
+            """{"type":"user","uuid":"e1","message":{"content":[{"type":"text","text":"$stopped"}]}}""",
+        )
+        for (end in ends) assertEquals(listOf("q1", "u1"), promptIds(queued("q1", "pokracuj"), end, again), end)
+        // the other kind that waits is forgotten as well
+        assertEquals(listOf("u1", "q1"), promptIds(again, stop("e1"), queued("q1", "pokracuj")))
+        // control: an ordinary answer in between ends nothing
+        val answer = apiError.replace(""""isApiErrorMessage":true,""", "")
+        assertEquals(listOf("q1"), promptIds(queued("q1", "pokracuj"), answer, again))
+    }
+
+    /** A reconnect reads the whole backlog again: a prompt that still waits for its twin must not wait twice and swallow two. */
+    @Test
+    fun aSecondReadOfAFullBacklogChangesNothing() {
+        val twins = PromptTwins()
+        val backlog = listOf(queued("q1", "ano")) + (1..1_999).map { user("u$it", "m$it") }
+        repeat(2) { assertEquals(2_000, TranscriptParser.parseLines(backlog.asSequence(), twins).size) }
+        val later = listOf("t1", "t2").map { user(it, "ano", "2026-07-03T06:40:00.000Z") }
+        assertEquals(listOf("t2"), TranscriptParser.parseLines(later.asSequence(), twins).map { it.id })
+    }
+
+    @Test
+    fun aPromptOfPicturesOnlyIsShown() {
+        fun of(blocks: String) = parse("""{"type":"user","uuid":"u1","message":{"content":[$blocks]}}""")
+        val image = """{"type":"image","source":{"type":"base64","data":"AA"}}"""
+        fun text(t: String) = """{"type":"text","text":"$t"}"""
+        fun shown(blocks: String) = (of(blocks).single() as TranscriptEntry.UserPrompt).text
+        assertEquals("[image]", shown(image))
+        assertEquals("[image]\n[image]", shown("$image,${text(" ")},$image"))
+        assertEquals("co to je", shown("${text("co to je")},$image"), "with a text the text is the prompt")
+        assertTrue(of("${text("<system-reminder>x</system-reminder>")},$image").isEmpty(), "an injection's picture is no prompt")
+        assertIs<TranscriptEntry.ToolResult>(of("""{"type":"tool_result","tool_use_id":"t","content":"x"},$image""").single())
+    }
+
+    // ---- context figure ----
+
+    private val usage = """{"type":"assistant","uuid":"a1","message":{"usage":{"input_tokens":190000}}}"""
+    private val compacted = """{"type":"system","subtype":"compact_boundary","uuid":"c1","content":"Conversation compacted"}"""
+
+    @Test
+    fun aCompactionAfterTheLastUsageResetsTheContextFigure() {
+        assertEquals(0L, TranscriptParser.latestContextTokens(sequenceOf(usage, compacted)))
+        assertEquals(190000L, TranscriptParser.latestContextTokens(sequenceOf(compacted, usage)))
+        // a text that mentions the subtype is no compaction
+        assertEquals(190000L, TranscriptParser.latestContextTokens(sequenceOf(usage, user("u1", "compact_boundary"))))
     }
 }

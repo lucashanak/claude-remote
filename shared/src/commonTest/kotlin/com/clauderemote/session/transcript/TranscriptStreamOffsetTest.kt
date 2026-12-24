@@ -251,19 +251,34 @@ class TranscriptStreamOffsetTest {
     }
 
     /**
-     * The one ordering the first version of this guard missed, found on real
-     * data: the `user` record arrives in the EARLIER batch and the queued twin
-     * 193 s later, so there was nothing recorded to match it against and both
-     * rendered. Mirrors the parser, which drops the queued one in this order.
+     * The other order of the two records: the `user` one arrives in the EARLIER
+     * batch. Its stamp still says it came after the queueing. (A user record
+     * stamped before it is another prompt, see [PromptTwins].)
      */
     @Test
     fun aQueuedPromptArrivingAfterItsUserTwinIsNotAppendedTwice() = withStream { s ->
         s.primeForTest("u-1", offset = 10L)
         s.pushLines("u-1", listOf(userLineAt("u-2", "nasadit sentry", "2026-06-07T10:00:00.000Z")),
             newOffset = 100L, fromOffset = 10L)
-        s.pushLines("u-1", listOf(queuedLine("a-1", "nasadit sentry", "2026-06-07T10:03:13.000Z")),
+        s.pushLines("u-1", listOf(queuedLine("a-1", "nasadit sentry", "2026-06-07T09:56:47.000Z")),
             newOffset = 200L, fromOffset = 100L)
         assertEquals(1, s.entries.value.count { it is TranscriptEntry.UserPrompt })
+    }
+
+    /** Sent, and queued again while Claude works on it: two prompts. */
+    @Test
+    fun aPromptQueuedAgainAfterItWasSentIsKeptAcrossBatches() = withStream { s ->
+        s.push(userLineAt("u-2", "pokracuj", "2026-06-07T10:00:00.000Z"), queuedLine("a-1", "pokracuj", "2026-06-07T10:03:00.000Z"))
+        assertEquals(listOf("u-2", "a-1"), s.promptIds())
+    }
+
+    /** A compaction that comes with a push, not with a poll, drops the context figure as well. */
+    @Test
+    fun aPushedCompactionDropsTheContextFigure() = withStream { s ->
+        s.push("""{"type":"assistant","uuid":"x","message":{"model":"m","usage":{"input_tokens":190000},"content":[{"type":"text","text":"hi"}]}}""")
+        assertEquals(190_000L, s.contextTokens.value)
+        s.pushLines("u-1", listOf("""{"type":"system","subtype":"compact_boundary","uuid":"y","content":"c"}"""), newOffset = 30L, fromOffset = 20L)
+        assertEquals(null, s.contextTokens.value)
     }
 
     /** Far enough apart, the queued record is a second prompt and stays. */
@@ -275,5 +290,45 @@ class TranscriptStreamOffsetTest {
         s.pushLines("u-1", listOf(queuedLine("a-1", "pokracuj", "2026-06-07T12:00:00.000Z")),
             newOffset = 200L, fromOffset = 100L)
         assertEquals(2, s.entries.value.count { it is TranscriptEntry.UserPrompt })
+    }
+
+    private fun TranscriptStream.promptIds() = entries.value.filterIsInstance<TranscriptEntry.UserPrompt>().map { it.id }
+
+    /** Pushes [batches] one after another, each contiguous with the previous one. */
+    private suspend fun TranscriptStream.push(vararg batches: String) {
+        primeForTest("u-1", offset = 10L)
+        batches.forEachIndexed { i, line -> pushLines("u-1", listOf(line), newOffset = 20L + 10 * i, fromOffset = 10L + 10 * i) }
+    }
+
+    /** "ano" queued in one turn and "ano" typed as the answer to the next question: two answers. */
+    @Test
+    fun theSamePromptAfterTheTurnEndedIsKeptAcrossBatches() = withStream { s ->
+        s.push(
+            queuedLine("a-1", "ano", "2026-06-07T10:00:00.000Z"),
+            """{"type":"system","subtype":"stop_hook_summary","uuid":"s-1"}""",
+            userLineAt("u-2", "ano", "2026-06-07T10:05:00.000Z"),
+        )
+        assertEquals(listOf("a-1", "u-2"), s.promptIds())
+    }
+
+    @Test
+    fun aQueuedPromptCancelsOnlyOneUserRecordAcrossBatches() = withStream { s ->
+        s.push(
+            queuedLine("a-1", "ano", "2026-06-07T10:00:00.000Z") + "\n",
+            userLineAt("u-2", "ano", "2026-06-07T10:00:20.000Z"),
+            userLineAt("u-3", "ano", "2026-06-07T10:06:00.000Z"),
+        )
+        assertEquals(listOf("a-1", "u-3"), s.promptIds())
+    }
+
+    /** A re-read (reconnect) must not count a record twice: neither revive a dropped twin nor forget who still waits for one. */
+    @Test
+    fun readingTheSameRecordsAgainChangesNothing() = withStream { s ->
+        val first = """{"type":"system","subtype":"stop_hook_summary","uuid":"s-1"}"""
+        val q1 = queuedLine("a-1", "ano", "2026-06-07T10:00:00.000Z")
+        val u2 = userLineAt("u-2", "ano", "2026-06-07T10:00:20.000Z")
+        val q3 = queuedLine("a-3", "dal", "2026-06-07T10:01:00.000Z")
+        s.push(first, q1, u2, q3, first, u2, q1, q3, userLineAt("u-4", "dal", "2026-06-07T10:01:30.000Z"))
+        assertEquals(listOf("a-1", "a-3"), s.promptIds())
     }
 }

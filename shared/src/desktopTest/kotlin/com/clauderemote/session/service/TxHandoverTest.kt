@@ -885,7 +885,9 @@ class TxHandoverTest {
     @Test fun aReaderThatIsEndingWhenStreamdComesBackIsFollowedByANewOne() {
         var noReader = 0; var reader = 0; var other = 0; var missed = 0
         val notes = ArrayList<String>()
-        repeat(12) { i ->
+        // A loaded box misses the interleaving more often than not: past the 12, rounds go on until enough of them reached it.
+        var i = -1
+        while (++i < 12 || (reader < 6 && i < 48)) run {
             val hst = TxFakeHost()
             val x = StreamdK1Harness(true, { hst }, 600)
             val inLog = java.util.concurrent.CountDownLatch(1); val releaseLog = java.util.concurrent.CountDownLatch(1)
@@ -917,7 +919,7 @@ class TxHandoverTest {
                 val r = Thread { x.svc.registerStreamWatch("s2") }.apply { isDaemon = true; start() }
                 holdIn.await()
                 val rBlocked = x.waitFor(500) { r.state == Thread.State.BLOCKED }
-                if (!grabbed.get() || !rBlocked) { missed++; release.countDown(); releaseLog.countDown(); r.join(2_000); return@repeat }
+                if (!grabbed.get() || !rBlocked) { missed++; release.countDown(); releaseLog.countDown(); r.join(2_000); return@run }
                 val u = Thread { hst.watches.crpUp(2) }.apply { isDaemon = true; start() }
                 x.waitFor(1_000) { u.state == Thread.State.BLOCKED }
                 release.countDown(); r.join(2_000); u.join(2_000); hThread.join(1_000)
@@ -931,7 +933,7 @@ class TxHandoverTest {
             } finally { releaseLog.countDown(); x.close(); com.clauderemote.connection.ChannelOpen.resetForTest() }
         }
         assertEquals(0, noReader, "rounds without a reader: $notes")
-        assertTrue(reader >= 6, "the interleaving was reached in at least half of the rounds: reader=$reader other=$other missed=$missed $notes")
+        assertTrue(reader >= 6, "the interleaving was reached in too few of $i rounds: reader=$reader other=$other missed=$missed $notes")
     }
 
     /**
