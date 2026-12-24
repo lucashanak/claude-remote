@@ -49,7 +49,10 @@ class ChannelMeterTest {
         ChannelOpen.resetForTest(); CommFlags.resetForTest()
     }
 
-    /** The line goes out after the caller's countdown, on the opener's thread. */
+    /**
+     * The line goes out after the caller's countdown, on the opener's thread: the lines of two channels opened one after the
+     * other may come in either order, so compare their [reasons] and not their places.
+     */
     private fun awaitLines(n: Int): List<String> {
         val end = System.currentTimeMillis() + 5_000
         while (lines.size < n && System.currentTimeMillis() < end) Thread.sleep(5)
@@ -57,6 +60,8 @@ class ChannelMeterTest {
         assertEquals(n, lines.size, "$lines")
         return lines
     }
+
+    private fun reasons(got: List<String>) = got.map { it.substringAfter("why=").substringBefore(' ') }.sorted()
 
     private fun session(failure: String? = null, openMs: Long = 0): FakeSession {
         lateinit var s: FakeSession
@@ -128,7 +133,7 @@ class ChannelMeterTest {
             r.execRead("srv", secret, tag = "git.status")
             r.execOnTab("srv", secret, 5_000)
             val got = awaitLines(5)
-            assertEquals(listOf("exec-short", "health", "exec-poll", "git.status", "exec-tab"), got.map { it.substringAfter("why=").substringBefore(' ') }, "routed=$routed")
+            assertEquals(listOf("exec-poll", "exec-short", "exec-tab", "git.status", "health"), reasons(got), "routed=$routed")
             for (l in got) assertTrue("at=ChannelMeterTest.anExecNamesItsCallerAndItsTagOrKind:" in l, "routed=$routed $l")
         }
     }
@@ -139,7 +144,7 @@ class ChannelMeterTest {
         execReadWithWatchdog(s, secret)
         val got = awaitLines(2)
         for (l in got) assertTrue("at=ChannelMeterTest.aDirectRemoteExecAndAWatchdogReadNameTheirCaller:" in l, l)
-        assertEquals(listOf("exec-short", "read"), got.map { it.substringAfter("why=").substringBefore(' ') })
+        assertEquals(listOf("exec-short", "read"), reasons(got))
     }
 
     /** The shell of a tab: who connected it (a launch, a reconnect, an ET carrier) is the frame that called the manager. */
@@ -166,7 +171,7 @@ class ChannelMeterTest {
         registry(s, routed = true).execRun("srv", secret, stdin = secret.toByteArray())
         val got = awaitLines(3)
         assertTrue(got.none { "SECRET" in it || "echo" in it || '\n' in it }, "$got")
-        assertEquals(listOf("?", "?", "exec-short"), got.map { it.substringAfter("why=").substringBefore(' ') })
+        assertEquals(listOf("?", "?", "exec-short"), reasons(got))
     }
 
     /** The shipper's channel writes no line (the line would be the next thing to ship, for ever); it is counted into the next one. */
