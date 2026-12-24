@@ -179,6 +179,8 @@ class ChatOverCrdWiringTest {
         // H1: what is picked under the chat goes the way that says so there; an empty field sends no Enter
         assertTrue("val sendKey = if (effectiveTerminalView == CRTerminalView.Transcript) onSendChatKey else onSendCommand" in screen)
         assertEquals(2, Regex("onSendCommand = sendKey,|sendKey\\(String\\(key").findAll(screen).count(), "the bar and the special keys")
+        assertTrue("sendKey(\"\\u001bc\") }," in screen && Regex("Reset terminal").findAll(screen).count() == 1, "Reset terminal of the menu")
+        assertFalse(Regex("[^=] onSendCommand\\(").containsMatchIn(screen.substringAfter("val sendKey =")), "nothing past the choice above")
         assertTrue("onSendCommand = onSendChatKey," in screen, "the palette")
         assertTrue("onSendCommand = if (effectiveTerminalView == CRTerminalView.Transcript) { _ -> } else onSendCommand," in screen)
         assertTrue("val canSubmit = loginCode.isNotBlank() && !loginSending" in screen && "loginError = onSubmitLoginCode(loginCode)" in screen)

@@ -5604,8 +5604,8 @@ class SessionOrchestrator(
         reg.crp = crpLayer
         // batch B6: chat messages through crd, only where the server opted in to crd-in
         claudeControl.crdInput = crpLayer
-        claudeControl.answerDialog = { id ->
-            sendReply(id, currentPrompt(id), com.clauderemote.session.service.ReplyGuard.Reply.APPROVE, "y")
+        claudeControl.answerDialog = { id, seen ->
+            sendReply(id, seen, com.clauderemote.session.service.ReplyGuard.Reply.APPROVE, "y")
         }
         // batch B7: the terminal of a tab through crd, only where the server opted in to crd-term
         reg.crdTerminals = crpLayer.terminals.also { it.onReady = { serverId -> crdTabs.came(serverId) } }

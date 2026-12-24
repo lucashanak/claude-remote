@@ -53,7 +53,11 @@ private const val SHIFT_TAB = "\u001b[Z"
 private val KEY_NAMES = mapOf(
     "\u001b" to "Esc", "\r" to "Enter", "\t" to "Tab", SHIFT_TAB to "Shift+Tab", "\u0003" to "Ctrl+C", "\u0004" to "Ctrl+D",
     "\u001b[A" to "Šipka nahoru", "\u001b[B" to "Šipka dolů", "\u001b[C" to "Šipka doprava", "\u001b[D" to "Šipka doleva",
+    "\u001bc" to "Reset terminal",
 )
+
+/** The keys that can say yes to a dialog: Enter, Shift+Tab and whatever is typed as text (a digit, "y"). */
+private fun mayApprove(key: String) = key == "\r" || key == SHIFT_TAB || key.none { it < ' ' }
 
 internal class ClaudeControlService(
     private val scope: CoroutineScope,
@@ -291,6 +295,7 @@ internal class ClaudeControlService(
      * One key the user picked outside the terminal (special keys, control bar, palette): typed into the tab's terminal in its turn.
      * A crd tab off the display has no terminal to type into: its Escape goes through crd, its Enter as a checked answer of the dialog,
      * a command as a message; any other key is told unsent in the chat, like Shift+Tab at a dialog (it would approve an edit).
+     * It may wait for its turn: a key that can approve goes only while the tab shows the same dialog, or none, as at the press.
      */
     fun sendChatKey(sessionId: String, key: String) {
         val escape = ClaudeConfig.escapeSequence()
@@ -300,25 +305,46 @@ internal class ClaudeControlService(
             else -> {
                 val age = stopwatch.start()
                 val shown = outbound.begin(sessionId, null, key = KEY_NAMES[key] ?: "Klávesa")
-                scope.launch(start = CoroutineStart.UNDISPATCHED) { keyInTurn(sessionId, key, shown, age) }
+                val seen = seenNow(sessionId)
+                scope.launch(start = CoroutineStart.UNDISPATCHED) { keyInTurn(sessionId, key, seen, shown, age) }
             }
         }
     }
 
-    private suspend fun keyInTurn(sessionId: String, key: String, shown: ChatOutbound.Ticket, age: () -> Long) = try {
+    /** What the tab showed when a key was pressed: [prompt] for the checked answer, [dialog] = one was open, since [sinceMs]. */
+    private class Seen(val prompt: PromptFingerprint?, val dialog: Boolean, val sinceMs: Long?)
+
+    private fun seenNow(sessionId: String): Seen {
+        val activity = status.currentActivity(sessionId)
+        return Seen(ReplyGuard.promptShown(status.promptTokens.current(sessionId)?.prompt, activity), dialogOpen(sessionId), status.activitySinceMs(sessionId))
+    }
+
+    /** No dialog then and none now, or still the same one (its hook event may have joined the prompt the screen gave). */
+    private fun stillShown(sessionId: String, seen: Seen): Boolean {
+        val now = seenNow(sessionId)
+        if (!seen.dialog || !now.dialog) return seen.dialog == now.dialog
+        val same = if (seen.prompt == null) now.prompt == null else status.promptTokens.current(sessionId)?.names(seen.prompt.key) == true
+        return same && seen.sinceMs == now.sinceMs
+    }
+
+    private suspend fun keyInTurn(sessionId: String, key: String, seen: Seen, shown: ChatOutbound.Ticket, age: () -> Long) = try {
         var answers = false
         val (had, _) = inTurn(sessionId, CrpInOnce.ESCAPE_EXP_MS) {
             yield() // off the caller's (UI) thread
             answers = key == "\r" && terminalHidden(sessionId)
             when {
                 age() >= CrpInOnce.ESCAPE_EXP_MS -> { answers = false; shown.notSent(ChatOutbound.reasonOf(CrpInOnce.EXPIRED)) }
+                mayApprove(key) && !stillShown(sessionId, seen) -> {
+                    answers = false
+                    if (dialogOpen(sessionId)) showTyped(sessionId, shown, Typed.DIALOG) else shown.notSent(RefuseReason.PROMPT_CHANGED.message)
+                }
                 answers -> Unit
                 key == SHIFT_TAB && dialogWaits(sessionId) -> showTyped(sessionId, shown, Typed.DIALOG)
                 else -> showTyped(sessionId, shown, typeKey(sessionId, key))
             }
         }
         if (!had) shown.notSent(ChatOutbound.reasonOf(CrpInOnce.EXPIRED))
-        else if (answers) when (val why = answerDialog(sessionId)) { // it takes the turn itself
+        else if (answers) when (val why = answerDialog(sessionId, seen.prompt)) { // it takes the turn itself
             null -> shown.arrived()
             RefuseReason.MAYBE_SENT -> shown.maybe()
             else -> shown.notSent(why.message)
@@ -330,8 +356,8 @@ internal class ClaudeControlService(
         shown.maybe()
     }
 
-    /** The checked "yes" to the dialog the tab shows ([ReplyGuard]); null = sent (wired by the orchestrator). */
-    internal var answerDialog: suspend (String) -> RefuseReason? = { RefuseReason.NOT_VERIFIABLE }
+    /** The checked "yes" to the prompt the tab showed at the press ([ReplyGuard]); null = sent (wired by the orchestrator). */
+    internal var answerDialog: suspend (String, PromptFingerprint?) -> RefuseReason? = { _, _ -> RefuseReason.NOT_VERIFIABLE }
 
     /** `/limit-reset`: always typed into the terminal (R8), its caller has checked the tab's prompt just now. */
     fun typeIntoTerminal(sessionId: String, text: String) = deliver(sessionId, text, crd = false) { typeMessage(sessionId, text) }
@@ -541,21 +567,21 @@ internal class ClaudeControlService(
 
     /**
      * B7: a crd tab off the display is not attached for this. Where only typing is left and it cannot be done (such a tab, or a dialog is
-     * open), the tab is left out and the user is told how many were.
+     * open), the tab is left out and the user is told: how many are hidden, which ones wait in a dialog.
      */
     private fun toAll(command: String, type: (String) -> Unit) {
         val crd = registry.crdTabs
         var hidden = 0
-        var asking = 0
+        val asking = ArrayList<String>()
         for (tab in tabManager.tabs.value) when {
             crdInput?.ready(tab.server.id) == true -> type(tab.id)
             terminalHidden(tab.id) -> hidden++
-            dialogOpen(tab.id) -> asking++
+            dialogOpen(tab.id) -> asking += tab.tabTitle
             else -> type(tab.id)
         }
         val shownIn = tabManager.activeTabId.value ?: return
         if (hidden > 0) crd?.skipped(shownIn, hidden)
-        if (hidden + asking > 0) outbound.begin(shownIn, null, key = command).notSent(ChatOutbound.skippedTabs(hidden, asking))
+        if (hidden > 0 || asking.isNotEmpty()) outbound.begin(shownIn, null, key = command).notSent(ChatOutbound.skippedTabs(hidden, asking))
     }
 
     /**

@@ -112,8 +112,8 @@ class ChatOutbound internal constructor(private val scope: CoroutineScope) {
         const val STAYED = "Claude se mezitím zeptal, text zůstal v jeho vstupu neodeslaný"
 
         /** A command for all sessions was not typed into some of them. */
-        internal fun skippedTabs(hidden: Int, asking: Int): String = listOfNotNull(
-            "$asking× čeká dialog".takeIf { asking > 0 }, "$hidden× není terminál zobrazený".takeIf { hidden > 0 },
+        internal fun skippedTabs(hidden: Int, asking: List<String>): String = listOfNotNull(
+            "$hidden× není terminál zobrazený".takeIf { hidden > 0 }, asking.joinToString(", ", prefix = "čeká dialog: ").takeIf { asking.isNotEmpty() },
         ).joinToString(", ", prefix = "vynechané záložky: ")
 
         const val EARLIER_UNCLEAR = "předchozí zpráva možná došla, nejdřív ji vyřiď (Vrátit do pole nebo Zahodit)"

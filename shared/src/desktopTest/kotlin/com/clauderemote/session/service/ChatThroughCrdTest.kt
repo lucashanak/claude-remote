@@ -318,6 +318,65 @@ class ChatThroughCrdTest {
         assertEquals("\r", r.text, "the user's own answer goes")
     }
 
+    private val approving = listOf("\r" to "Enter", "1" to "Kl\u00e1vesa", "y" to "Kl\u00e1vesa", "\u001b[Z" to "Shift+Tab")
+    private fun Rig.dialog(key: String?) {
+        if (key != null) statuses.promptTokens.note(sid, PromptFingerprint(key, PromptKind.PERMISSION))
+        statuses.updateActivity(sid, SessionActivity.APPROVAL_NEEDED)
+    }
+
+    /** A key waits up to 4 s behind a message: it must not say yes to a dialog the user had not seen when pressing it. */
+    @Test fun aKeyThatWaitedDoesNotApproveADialogOpenedMeanwhile() = runTest {
+        for ((key, name) in approving) for (under in listOf(false, true)) for (announced in listOf("perm#1", null)) {
+            val r = Rig(this).also { if (under) it.underTheChat() }
+            var asked = 0
+            r.control.answerDialog = { _, _ -> asked++; null }
+            r.control.replyExecOverride = { _, _ -> "CR_REPLY BOX" } // the screen read may be older than the dialog
+            r.control.sendMessage(sid, "ahoj"); r.run(100)
+            r.control.sendChatKey(sid, key); r.run(100)
+            r.dialog(announced); r.crd.gate.complete(InOutcome.Refused("E_DIALOG")); r.run(1_000)
+            assertEquals("" to 0, r.text to asked, "$name, crd tab $under"); assertEquals("$name: $dialog", r.lines().last())
+        }
+    }
+
+    @Test fun aKeyPressedAtOneDialogDoesNotAnswerTheNext() = runTest {
+        val changed = "Nedo\u0161lo: " + RefuseReason.PROMPT_CHANGED.message
+        for ((key, name) in approving.dropLast(1)) for (under in listOf(false, true)) for ((first, then) in listOf("perm#1" to "perm#2", "perm#1" to "at once", null to null, "perm#1" to "")) {
+            val r = Rig(this).also { if (under) it.underTheChat(); it.dialog(first) }
+            var asked = 0
+            r.control.answerDialog = { _, _ -> asked++; null }
+            r.control.sendMessage(sid, "ahoj"); runCurrent()
+            r.control.sendChatKey(sid, key); Thread.sleep(3) // the time of the activity is the real clock's
+            if (then != "at once") r.statuses.updateActivity(sid, SessionActivity.WORKING)
+            if (then != "") r.dialog(then)
+            r.crd.gate.complete(InOutcome.Refused("E_DIALOG")); r.run(1_000)
+            assertEquals("" to 0, r.text to asked, "$name, $first $then"); assertEquals("$name: ${if (then == "") changed else dialog}", r.lines().last())
+        }
+    }
+
+    /** The turn of the message before it ends the READY prompt, and the hook of a dialog joins the prompt the screen gave: no change. */
+    @Test fun aKeyThatWaitedGoesWhenNothingNewAsks() = runTest {
+        for ((key, _) in approving) {
+            val r = Rig(this).also { it.statuses.promptTokens.note(sid, PromptFingerprint("stop#1", PromptKind.READY)); it.statuses.updateActivity(sid, SessionActivity.WAITING_FOR_INPUT) }
+            r.control.sendMessage(sid, "ahoj"); runCurrent(); r.control.sendChatKey(sid, key); runCurrent()
+            r.crd.gate.complete(InOutcome.Applied); r.run(100)
+            assertEquals(key, r.text); assertTrue(r.strip().isEmpty())
+        }
+        for (under in listOf(false, true)) {
+            val r = Rig(this).also { if (under) it.underTheChat(); it.dialog("screen#1") }
+            val answered = ArrayList<PromptFingerprint?>()
+            r.control.answerDialog = { _, seen -> answered += seen; null }
+            r.control.sendMessage(sid, "ahoj"); runCurrent(); r.control.sendChatKey(sid, "\r"); runCurrent()
+            r.statuses.promptTokens.note(sid, PromptFingerprint("perm#1", PromptKind.PERMISSION)); r.statuses.promptTokens.sameDialog(sid, "perm#1")
+            r.crd.gate.complete(InOutcome.Refused("E_DIALOG")); r.run(100)
+            if (under) assertEquals(listOf<PromptFingerprint?>(PromptFingerprint("screen#1", PromptKind.PERMISSION)), answered.toList(), "the prompt of the press")
+            else assertEquals("\r", r.text)
+        }
+        for (key in listOf("\u001b", "\u0003")) { // these say no
+            val r = Rig(this); r.control.sendMessage(sid, "ahoj"); runCurrent(); r.control.sendChatKey(sid, key); r.dialog("perm#1")
+            r.crd.gate.complete(InOutcome.Refused("E_DIALOG")); r.run(100); assertEquals(key, r.text)
+        }
+    }
+
     @Test fun aDialogThatOpensDuringTheTypingGetsNoEnter() = runTest {
         for ((text, ms, typed) in listOf(Triple("ahoj", 20L, "ahoj"), Triple("/model a1", 40L, "/mo"), Triple("/a", 50L, "/a"))) {
             val r = Rig(this).also { it.crd.isReady = false }
@@ -336,14 +395,14 @@ class ChatThroughCrdTest {
         assertEquals("kod", r.text); assertTrue("neodeslan\u00fd" in code.await().orEmpty())
     }
 
-    @Test fun aCommandForAllLeavesOutTheTabsWithADialogAndSaysHowMany() = runTest {
+    @Test fun aCommandForAllLeavesOutTheTabsWithADialogAndSaysWhich() = runTest {
         val r = Rig(this).also { it.crd.isReady = false }
-        r.tabs.addTab(r.tabs.getTab(sid)!!.copy(id = "t2", tmuxSessionName = "x2")); r.tabs.updateTabStatus("t2", SessionStatus.ACTIVE)
+        r.tabs.addTab(r.tabs.getTab(sid)!!.copy(id = "t2", tmuxSessionName = "x2", alias = "Faktury")); r.tabs.updateTabStatus("t2", SessionStatus.ACTIVE)
         r.tabs.switchTab(sid)
         r.statuses.updateActivity("t2", SessionActivity.APPROVAL_NEEDED)
         r.control.switchModelForAllSessions(ClaudeModel.OPUS); r.run(1_000)
         assertEquals("/model opus\r", r.text, "one of the two")
-        assertEquals(listOf("/model opus: Nedo\u0161lo: vynechan\u00e9 z\u00e1lo\u017eky: 1\u00d7 \u010dek\u00e1 dialog"), r.lines())
+        assertEquals(listOf("/model opus: Nedo\u0161lo: vynechan\u00e9 z\u00e1lo\u017eky: \u010dek\u00e1 dialog: Faktury"), r.lines())
     }
 
     /** UTOK-14: half of a surrogate pair is `?` in UTF-8. */
@@ -409,7 +468,7 @@ class ChatThroughCrdTest {
         for ((why, line) in listOf(null to null, RefuseReason.PROMPT_CHANGED to "Enter: Nedo\u0161lo: " + RefuseReason.PROMPT_CHANGED.message, RefuseReason.MAYBE_SENT to "Enter: $MAYBE")) {
             val r = Rig(this).also { it.underTheChat() }
             var asked = 0
-            r.control.answerDialog = { asked++; why }
+            r.control.answerDialog = { _, _ -> asked++; why }
             r.control.sendChatKey(sid, "\r"); r.run(100)
             assertEquals(1, asked); assertEquals(listOfNotNull(line), r.lines()); assertEquals("", r.text)
         }

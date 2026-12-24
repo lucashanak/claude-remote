@@ -303,6 +303,8 @@ fun TerminalScreen(
         terminalView == CRTerminalView.Transcript && !userDismissedPrompt
     // Render-only view: the persisted `terminalView` is never mutated here.
     val effectiveTerminalView = if (promptAutoSwitch) CRTerminalView.Raw else terminalView
+    // the terminal off the display may take no keys (crd), and the chat has to say so
+    val sendKey = if (effectiveTerminalView == CRTerminalView.Transcript) onSendChatKey else onSendCommand
 
     // State — preserved from original
     var showControlBar by remember { mutableStateOf(true) }
@@ -865,7 +867,7 @@ fun TerminalScreen(
                                         Text("Usage podle účtů", color = c.text)
                                     }
                                 }
-                                TextButton(onClick = { moreMenu = false; onSendCommand("c") },
+                                TextButton(onClick = { moreMenu = false; sendKey("\u001bc") },
                                     modifier = Modifier.fillMaxWidth()) { Text("Reset terminal", color = c.text) }
                                 if (onDownloadFile != null) {
                                     TextButton(onClick = {
@@ -1527,8 +1529,6 @@ fun TerminalScreen(
                 }
 
                 if (!compactMode) {
-                    // the terminal off the display may take no keys (crd), and the chat has to say so
-                    val sendKey = if (effectiveTerminalView == CRTerminalView.Transcript) onSendChatKey else onSendCommand
                     // Snippet bar
                     val snippets = activeSession?.server?.snippets ?: emptyList()
                     if (snippets.isNotEmpty()) {
