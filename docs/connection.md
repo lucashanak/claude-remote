@@ -130,6 +130,14 @@ key no password, signature or input is ever sent (`HostKeyIntegrationTest`). `St
   afterwards). Limit: a host JSch cannot reach (an ssh config alias, ProxyJump) with no saved key is left to the user's
   OpenSSH checking. Android mosh uses JSch. ET starts no ssh of its own: `etterminal` runs over the verified carrier.
 
+### Android backup
+
+Server records (with SSH passwords and private keys) and the saved host keys are plain SharedPreferences, so no app data
+goes to a cloud backup, and a direct device-to-device transfer keeps all of it (`BackupRulesTest`):
+API 31+ `res/xml/data_extraction_rules.xml`; API 28-30 `res/xml-v28/backup_rules.xml`
+(`requireFlags="deviceToDeviceTransfer"`); API 26-27 `res/xml/backup_rules.xml` backs up nothing, so those releases lose
+the settings on a phone change. Follow-up, not done: encrypt the secrets with an Android Keystore key.
+
 ## Tmux Manager
 
 **File:** `shared/src/commonMain/.../connection/TmuxManager.kt`

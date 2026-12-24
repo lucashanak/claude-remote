@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Android 12+ (API 31): nothing goes to the cloud backup (SharedPreferences hold SSH passwords and private keys): the
+  only include names a file that does not exist. There is deliberately no <device-transfer> section: without rules that
+  mode carries everything, so a new phone keeps the settings and the saved host keys.
+-->
+<data-extraction-rules>
+    <cloud-backup>
+        <include domain="file" path="backup-nothing" />
+    </cloud-backup>
+</data-extraction-rules>

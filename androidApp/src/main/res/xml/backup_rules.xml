@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Android 8.0/8.1 (API 26-27): nothing is backed up. SharedPreferences hold SSH passwords and private keys, and these
+  releases cannot tell a cloud backup from a device-to-device transfer. Naming one file that does not exist as the only
+  include leaves everything else out. API 28-30 use xml-v28/, API 31+ use data_extraction_rules.xml.
+-->
+<full-backup-content>
+    <include domain="file" path="backup-nothing" />
+</full-backup-content>

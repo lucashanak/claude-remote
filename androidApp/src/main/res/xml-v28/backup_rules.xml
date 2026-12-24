@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Android 9-11 (API 28-30): data goes only to a direct device-to-device transfer, never to the cloud (SharedPreferences
+  hold SSH passwords and private keys). The unconditional include of a file that does not exist keeps the include list
+  from being empty in a cloud backup, where every other include is dropped: an empty list would mean "back up all".
+-->
+<full-backup-content>
+    <include domain="file" path="backup-nothing" />
+    <include domain="root" path="." requireFlags="deviceToDeviceTransfer" />
+    <include domain="file" path="." requireFlags="deviceToDeviceTransfer" />
+    <include domain="database" path="." requireFlags="deviceToDeviceTransfer" />
+    <include domain="sharedpref" path="." requireFlags="deviceToDeviceTransfer" />
+    <include domain="external" path="." requireFlags="deviceToDeviceTransfer" />
+    <include domain="device_root" path="." requireFlags="deviceToDeviceTransfer" />
+    <include domain="device_file" path="." requireFlags="deviceToDeviceTransfer" />
+    <include domain="device_database" path="." requireFlags="deviceToDeviceTransfer" />
+    <include domain="device_sharedpref" path="." requireFlags="deviceToDeviceTransfer" />
+</full-backup-content>
