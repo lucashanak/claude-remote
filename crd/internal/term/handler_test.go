@@ -1311,33 +1311,59 @@ func TestQuiet(t *testing.T) {
 	})
 }
 
+// SIGWINCH waits for the size also when only the columns or only the rows are new.
+func TestImageWaitsForColumnsAndRows(t *testing.T) {
+	for _, to := range [][2]int64{{100, 24}, {80, 30}} {
+		inBed(t, func(b *bed) {
+			c := b.conn("A")
+			c.sub("s", 1)
+			time.Sleep(time.Second)
+			b.f.set(func() { b.f.calls, b.f.dims = nil, [2]int{80, 24} })
+			c.size("s", 1, to[0], to[1], false)
+			c.size("s", 1, to[0], to[1], false)
+			time.Sleep(seekMax / 2)
+			if b.f.count("size") != 1 || b.f.count("winch") != 0 {
+				t.Fatal(to, "before tmux knows the size:", b.f.calls)
+			}
+			b.f.set(func() { b.f.dims = [2]int{} })
+			time.Sleep(sizeWait)
+			if b.f.count("winch") != 1 {
+				t.Fatal(to, "tmux knows the size:", b.f.calls)
+			}
+			c.pump()
+		})
+	}
+}
+
 // A forced redraw must not take the window of a device that took it: ignore-size goes out before the SIGWINCH.
 func TestRedrawLeavesTheWindow(t *testing.T) {
-	inBed(t, func(b *bed) {
-		c := b.conn("A")
-		c.sub("s", 1)
-		cl := b.f.last()
-		time.Sleep(time.Second)
-		c.size("s", 1, 80, 24, false)
-		synctest.Wait()
-		if cl.ignore {
-			t.Fatal("its own window")
-		}
-		c.pump()
-		time.Sleep(time.Second)
-		b.f.set(func() { cl.win, b.f.calls = [2]int{200, 50}, nil })
-		c.size("s", 1, 80, 24, false)
-		synctest.Wait()
-		i, j := slices.Index(b.f.calls, "ignore "+cl.tty+" true"), slices.Index(b.f.calls, "winch "+cl.tty)
-		if i < 0 || j < i {
-			t.Fatal(b.f.calls)
-		}
-		c.pump()
-		c.in("k", "s", 1, "x", 0)
-		if cl.ignore {
-			t.Fatal("typing did not take the window")
-		}
-	})
+	for _, win := range [][2]int{{200, 50}, {200, 23}, {80, 50}} {
+		inBed(t, func(b *bed) {
+			c := b.conn("A")
+			c.sub("s", 1)
+			cl := b.f.last()
+			time.Sleep(time.Second)
+			c.size("s", 1, 80, 24, false)
+			synctest.Wait()
+			if cl.ignore {
+				t.Fatal("its own window")
+			}
+			c.pump()
+			time.Sleep(time.Second)
+			b.f.set(func() { cl.win, b.f.calls = win, nil })
+			c.size("s", 1, 80, 24, false)
+			synctest.Wait()
+			i, j := slices.Index(b.f.calls, "ignore "+cl.tty+" true"), slices.Index(b.f.calls, "winch "+cl.tty)
+			if i < 0 || j < i {
+				t.Fatal(win, b.f.calls)
+			}
+			c.pump()
+			c.in("k", "s", 1, "x", 0)
+			if cl.ignore {
+				t.Fatal("typing did not take the window")
+			}
+		})
+	}
 }
 
 // The marker names the client to detach: only a plain file, with a tty only, of this session, not of another device.

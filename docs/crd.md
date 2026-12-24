@@ -602,7 +602,8 @@ the terminal.
 
 **The gate.** The writing calls are methods of `tmuxgate.Gate` that build their whole argv from a `%N`, a `crp-in-` name and
 one of two keys. `Run` refuses `send-keys`, `load-buffer`, `paste-buffer` and `delete-buffer`. The text is never in an
-argv, an error or the log. Buffers a killed crd left behind are deleted at the start.
+argv, an error or the log. A target of a window or a pane is `=<name>:`: tmux 3.5a takes `list-panes -t =x` also for a session whose
+name only starts with `x`, and `=:` for any session. Buffers a killed crd left behind are deleted at the start.
 
 **Stop.** SIGTERM and `crd.off` refuse what waits and what comes (`E_SHUTDOWN`, `E_OFF`), give the running plans 3 s, wait up
 to 500 ms until the `INACK`s are written, and only then send the `BYE`. A connection that ends takes its waiting inputs with
@@ -627,6 +628,8 @@ write the end of an image itself. The watch asks for all terminals once a second
 session than at its start ends (`detached external`, `gone ended`, `gone server-changed`); no answer from tmux proves nothing.
 `~/.claude-remote/clients/<marker>` names the device's client, as over SSH: the next one of the device detaches it, if it is on
 the same session. The file is never read or written through a link.
+Before `TSTATE attached` tmux is asked twice (the session, the clients), each at most 2 s, so on a starved box it may take
+seconds (4.3 s was the most measured, load about 100); the first image then has 2 s, else `refused E_TERM_IMAGE`.
 
 **The image.** tmux marks where a whole image begins and ends; the marks are taken out. The first image is all from the start of
 the client to the first end behind a begin, and nothing of an image is ever dropped. Behind it at most 64 KiB wait: then the rest is

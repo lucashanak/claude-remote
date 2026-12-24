@@ -5,6 +5,7 @@ import com.clauderemote.session.service.crp.codec.CrpTermPty
 import com.clauderemote.session.service.crp.codec.CrpTermPty.Resume
 import com.clauderemote.session.service.crp.codec.CrpType
 import com.clauderemote.session.service.crp.conn.CrpLog
+import com.clauderemote.session.service.term.CrdTabs
 import com.clauderemote.session.service.term.CrdTermGen
 import com.clauderemote.session.service.term.CrdTermLink
 import com.clauderemote.session.service.term.CrdTermSink
@@ -200,7 +201,8 @@ internal class CrpTermLink(
         gen!!.rules.end()
         val shadow = gen!!.shadow != null
         gen = null
-        if (purge(keep = false).first > 0) { tell(TermNotice.Healing); hole = true }
+        val n = purge(keep = false).first
+        if (n > 0) { tell(TermNotice.Healing); notSent(n, CrdTabs.HEALING, false) }
         state = state.on(TermEvent.LOST)
         if (shadow) end("shadow-lost")
     }
@@ -266,7 +268,7 @@ internal class CrpTermLink(
         }
         if (redraw) { // the keys not sent yet were typed over the image before
             val (n, cut) = purge(keep = true)
-            if (n > 0) { tell(TermNotice.Loading); hole = true }
+            if (n > 0) { tell(TermNotice.Loading); notSent(n, "E_TERM_LOCKED", false) }
             if (cut) { hole = true; return renewGen() } // half a paste: only a new gen closes it
         }
         hand(g, o, blob)
@@ -355,7 +357,7 @@ internal class CrpTermLink(
     private fun take(r: CrpTermRun, fits: Boolean = true) {
         val phase = stands
         if (r.kind == TermKind.MOUSE) { if (phase == TermPhase.LIVE && r.code == null) pending += r; return }
-        if (gen?.shadow != null) { tell(TermNotice.Loading); hole = true; return end("shadow-key") }
+        if (gen?.shadow != null) { dropped(r, TermPhase.LOCKED); hole = true; return end("shadow-key") }
         if (r.ctrlC) {
             if (phase == TermPhase.LIVE || (running && gen!!.rules.maySend(r.kind, r.blob))) pending += r else dropped(r, phase)
             return
@@ -378,10 +380,11 @@ internal class CrpTermLink(
         return r.kind != TermKind.PASTE || (g.sent.none { it.kind == r.kind } && pending.none { it.kind == r.kind }) // one paste at a time
     }
 
+    /** The state goes from the bar as soon as it is over, the lost keys stay there long enough to be read. */
     private fun dropped(r: CrpTermRun, phase: TermPhase) = when (phase) {
-        TermPhase.LOCKED -> tell(TermNotice.Loading)
+        TermPhase.LOCKED, TermPhase.IDLE -> { tell(TermNotice.Loading); tell(TermNotice.NotSent(r.keys, "E_TERM_LOCKED", false)) }
         TermPhase.HALTED -> tell(TermNotice.NotSent(r.keys, gen?.rules?.cause ?: "E_TERM_HALT", stuck || gen?.rules?.resume == Resume.BUTTON))
-        else -> tell(TermNotice.Healing)
+        else -> { tell(TermNotice.Healing); tell(TermNotice.NotSent(r.keys, CrdTabs.HEALING, false)) }
     }
 
     /** [n] keys did not go in. */

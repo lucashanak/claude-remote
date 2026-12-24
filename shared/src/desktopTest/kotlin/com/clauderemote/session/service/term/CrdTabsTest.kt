@@ -447,6 +447,26 @@ class CrdTabsTest {
         assertNull(r.bar())
     }
 
+    /** N1: the state goes with the image, the lost keys stay for their 5 s, as one line with the sum. */
+    @Test fun lostKeysOutliveTheStateTheyWereLostIn() = rig { r ->
+        for ((state, code, why) in listOf(
+            Triple(TermNotice.Loading, "E_TERM_LOCKED", "načítám obrazovku"), Triple(TermNotice.Healing, CrdTabs.HEALING, "spojení se obnovuje"),
+        )) {
+            r.tabs.setView(true); r.tabs.attach("a"); runCurrent()
+            r.link.phase.value = TermPhase.LOCKED; runCurrent()
+            r.link.notice(TermNotice.NotSent(1, code, false)); r.link.notice(state)
+            assertEquals("Neodesláno: $why.", r.bar())
+            r.link.phase.value = TermPhase.LIVE; runCurrent()
+            assertEquals("Neodesláno: $why.", r.bar())
+            advanceTimeBy(CrdTabs.BAR_MS); r.link.notice(TermNotice.NotSent(7, code, false)); runCurrent()
+            assertEquals("Neodesláno (8×): $why.", r.bar())
+            advanceTimeBy(CrdTabs.PASSING_MS - 1); runCurrent()
+            assertEquals("Neodesláno (8×): $why.", r.bar())
+            advanceTimeBy(2); runCurrent()
+            assertNull(r.bar(), "the state is over")
+        }
+    }
+
     @Test fun everyRefusalSaysWhy() {
         fun text(code: String, button: Boolean) = NoticeBar().also { it.add(TermNotice.NotSent(1, code, button)) }.line()!!
         assertEquals("Neodesláno: posouval ses v historii.", text("E_TERM_SCROLL", false).text)

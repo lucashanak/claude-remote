@@ -377,6 +377,42 @@ class ChatThroughCrdTest {
         }
     }
 
+    /** Refused or answered elsewhere: no hook event ends its token, the screen shows the input box. The keys go, until another dialog comes. */
+    @Test fun theTokenOfADialogThatIsGoneHoldsNoKeyBack() = runTest {
+        for ((key, name) in approving) for (waits in listOf(false, true)) for (another in listOf(false, true)) {
+            val r = Rig(this).also { it.dialog("screen#1"); it.statuses.updateActivity(sid, SessionActivity.WAITING_FOR_INPUT) }
+            r.control.replyExecOverride = { _, _ -> "CR_REPLY BOX" }
+            if (waits || another) { r.control.sendMessage(sid, "ahoj"); runCurrent() }
+            r.control.sendChatKey(sid, key); runCurrent()
+            if (another) r.statuses.promptTokens.note(sid, PromptFingerprint("perm#2", PromptKind.PERMISSION))
+            r.crd.gate.complete(InOutcome.Refused("E_DRAFT")); r.run(100)
+            assertEquals(if (another) "" else key, r.text, "$name, waits $waits, another $another")
+            assertEquals(if (another) listOf("$name: $dialog") else emptyList(), r.lines().filter { it.startsWith(name) })
+        }
+    }
+
+    /** A dialog nobody announced, then the token of one comes while the activity stays: it may be another one. */
+    @Test fun aKeyPressedAtADialogWithoutATokenDoesNotAnswerAnAnnouncedOne() = runTest {
+        for ((key, name) in approving) for (announced in listOf(true, false)) {
+            val r = Rig(this).also { it.dialog(null); it.control.replyExecOverride = { _, _ -> "CR_REPLY BOX" } }
+            r.control.sendMessage(sid, "ahoj"); runCurrent(); r.control.sendChatKey(sid, key); runCurrent()
+            if (announced) r.statuses.promptTokens.note(sid, PromptFingerprint("perm#2", PromptKind.PERMISSION))
+            r.crd.gate.complete(InOutcome.Refused("E_DIALOG")); r.run(100)
+            assertEquals(if (announced) "" else key, r.text, "$name, $announced")
+            if (announced) assertEquals("$name: $dialog", r.lines().last())
+        }
+    }
+
+    @Test fun anEmptyMessageSendsNothingAndSaysSo() = runTest {
+        for (ready in listOf(true, false)) for (text in listOf("", " \n")) {
+            val r = Rig(this).also { it.crd.isReady = ready }
+            repeat(3) { r.control.sendMessage(sid, text); r.run(1_000) }
+            assertEquals(listOf("Nedo\u0161lo: zpr\u00e1va je pr\u00e1zdn\u00e1"), r.lines(), "one note"); assertNull(r.strip().single().text, "nothing to take back")
+            assertEquals("" to 0, r.text to r.crd.sent.size)
+            r.run(3_900); assertEquals(1, r.lines().size); r.run(200); assertTrue(r.strip().isEmpty(), "and it goes by itself")
+        }
+    }
+
     @Test fun aDialogThatOpensDuringTheTypingGetsNoEnter() = runTest {
         for ((text, ms, typed) in listOf(Triple("ahoj", 20L, "ahoj"), Triple("/model a1", 40L, "/mo"), Triple("/a", 50L, "/a"))) {
             val r = Rig(this).also { it.crd.isReady = false }

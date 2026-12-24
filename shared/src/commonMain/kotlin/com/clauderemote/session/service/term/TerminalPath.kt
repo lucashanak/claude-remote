@@ -592,6 +592,8 @@ internal class CrdTabs(
         const val CLEAR = "\u001b[3J\u001b[2J\u001b[H\u001bc"
         /** Not a code of the wire: the tab itself refused, its terminal is not on the display. */
         const val HIDDEN = "hidden"
+        /** Nor this one: the connection is being renewed. */
+        const val HEALING = "healing"
         const val KICK_MS = 1_000L
         const val FELL_MS = 30_000L
         const val RETURN_MS = 120_000L
@@ -705,6 +707,7 @@ internal class NoticeBar {
         "E_PANE_MODE" -> "session je ve výběru oken"
         "E_BUSY" -> "právě se odesílá zpráva z chatu"
         CrdTabs.HIDDEN -> "terminál není na obrazovce"
+        CrdTabs.HEALING -> "spojení se obnovuje"
         "E_IN_SIZE" -> "vložení je větší než 1 MiB"
         "E_IN_UNSUPPORTED", "E_IN_UTF8" -> "klávesu neumím poslat"
         "E_IN_EXPIRED" -> "spojení je moc pomalé"

@@ -173,6 +173,14 @@ class ReplyServerCommandTest {
         assertTrue(!ReplyGuard.inputBoxShown(null) && !ReplyGuard.inputBoxShown("CR_REPLY NOBOX"))
     }
 
+    /** F5k: with the session gone, a window target without the colon lists the panes of `claude-server-x--y`. */
+    @Test fun theInputBoxOfASessionWithALongerNameIsNotRead() {
+        screen.writeText("${"─".repeat(20)}\n❯\u00a0\n")
+        val fake = File(bin, "tmux").readText()
+        File(bin, "tmux").writeText(fake.replace("if [ \"\$1\" = list-panes ]; then ", "if [ \"\$1\" = list-panes ]; then case \"\$*\" in *'=$tmux: '*) exit 1;; esac; "))
+        assertTrue(!boxShown())
+    }
+
     @Test fun anyOtherDialogAnswerTextIsRefused() {
         events(ev("perm", 2_000))
         screen.writeText(PERM_SCREEN)

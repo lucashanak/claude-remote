@@ -407,7 +407,7 @@ object ReplyGuard {
      * or answered on another terminal leaves no hook event, so a pending approval has to be asked about here.
      */
     fun inputBoxCommand(tmux: String): String =
-        "P=\$($TMUX_CAPPED list-panes -s -t ${sq("=$tmux")} -F '#{pane_id}' 2>/dev/null | head -n 1); " +
+        "P=\$($TMUX_CAPPED list-panes -s -t ${sq("=$tmux:")} -F '#{pane_id}' 2>/dev/null | head -n 1); " +
             "D=; [ -n \"\$P\" ] && D=\$($TMUX_CAPPED capture-pane -p -e -t \"\$P\" 2>/dev/null | $DRAFT_AWK); " +
             "case \"\$D\" in 0|1) echo '$SERVER_TOKEN BOX';; *) echo '$SERVER_TOKEN NOBOX';; esac"
 

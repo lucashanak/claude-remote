@@ -138,6 +138,8 @@ func TestStatusLineIsNoImage(t *testing.T) {
 		{"a picture", "SIXEL IMAGE (9x2)\r\n+++++++++\r\n" + reset, false},
 		{"a wide character, then the client", "\u26a0\ufe0f" + reset + "\x1b[?25h" + reset, true},
 		{"a wide character, a move, then the client", "\u26a0\ufe0f\x1b[5;7H" + reset, true},
+		{"a letter inside what forgets", strings.Replace(reset, "\x1b[?1000l", "ž\x1b[?1000l", 1), false},
+		{"a letter behind home", strings.Replace(reset, "\x1b[1;24r", "ž\x1b[1;24r", 1), false},
 		{"a letter", "\x1b[5;5Hž" + reset, true},
 		{"an emoji", "\U0001f44d" + reset, true},
 		{"the shape of the cursor", strings.Replace(reset, "?25h", "?25h\x1b[2 q", 1), true},

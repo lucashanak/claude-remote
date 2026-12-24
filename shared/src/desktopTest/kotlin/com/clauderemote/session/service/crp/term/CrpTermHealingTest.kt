@@ -11,6 +11,7 @@ import com.clauderemote.session.service.crp.ev.CrpEvSource
 import com.clauderemote.session.service.crp.ev.EvConsumer
 import com.clauderemote.session.service.crp.ev.EvPhase
 import com.clauderemote.session.service.crp.layer.CrpProcessState
+import com.clauderemote.session.service.term.CrdTabs
 import com.clauderemote.session.service.term.TermNotice
 import com.clauderemote.session.service.term.TermPhase
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -66,6 +67,8 @@ class CrpTermHealingTest {
         assertEquals(listOf<TermNotice>(TermNotice.Uncertain(3)), t.notices)
         t.link.text("d\r"); t.link.text("\u0003")
         r.pass(2_100)
+        assertEquals(TermNotice.NotSent(3, CrdTabs.HEALING, false), t.notices.last())
+        r.pass(2_000)
         assertEquals(TermNotice.Healing, t.notices.last())
         r.netUp(); r.pass(600)
         assertTrue(r.welcome())
@@ -74,6 +77,16 @@ class CrpTermHealingTest {
         t.gen = 2; t.o = 0; t.state("attached"); t.out("$ ", painted = true)
         r.pass(3_000)
         assertEquals("ACK", r.types(), "nothing typed before comes back")
+    }
+
+    /** N1 in HEALING: what waited for the writer never went out, so it is lost for sure. */
+    @Test fun keysThatWaitWhenTheConnectionIsLostAreCounted() = term { r ->
+        val t = r.term().live()
+        r.conn.writeDelayMs = 300
+        t.link.text("a"); r.ts.testScheduler.runCurrent()
+        t.link.text("bc")
+        r.netDown(); r.pass(2_100)
+        assertEquals(setOf(TermNotice.Uncertain(1), TermNotice.NotSent(2, CrdTabs.HEALING, false)), t.notices.toSet())
     }
 
     /** Without a transport the clock stands: SSH could not connect either. */

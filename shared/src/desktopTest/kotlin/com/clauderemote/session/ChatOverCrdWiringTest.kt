@@ -13,6 +13,9 @@ import com.clauderemote.session.service.CommFlags
 import com.clauderemote.session.service.ExecKind
 import com.clauderemote.session.service.ExecResult
 import com.clauderemote.session.service.Pace
+import com.clauderemote.session.service.PromptFingerprint
+import com.clauderemote.session.service.PromptKind
+import com.clauderemote.session.service.RefuseReason
 import com.clauderemote.session.service.RemoteExec
 import com.clauderemote.session.service.SessionSwitchRequest
 import com.clauderemote.session.service.crp.input.CrpInput
@@ -169,6 +172,24 @@ class ChatOverCrdWiringTest {
         assertEquals(1, sent.size)
     }
 
+    /** The answer is to the prompt of the press, not to the one shown when the key's turn came. */
+    @Test fun theCheckedEnterAnswersThePromptOfThePress() {
+        val o = orchestrator()
+        tab("t1", SessionStatus.ACTIVE)
+        val sent = CopyOnWriteArrayList<String>()
+        o.claudeControlForTest.routeOverride = { com.clauderemote.session.service.ClaudeControlService.InputRoute({}, {}) }
+        o.claudeControlForTest.replyExecOverride = { _, cmd -> sent += cmd; "CR_REPLY SENT" }
+        val status = field<com.clauderemote.session.service.StatusService>(o, "statusService")
+        val at = System.currentTimeMillis()
+        val (pressed, next) = listOf(at - 5_000, at).map {
+            PromptFingerprint(com.clauderemote.session.service.NotifyKeys.hook("perm", "claude-box-t1", it), PromptKind.PERMISSION)
+        }
+        status.updateActivity("t1", SessionActivity.APPROVAL_NEEDED); status.promptTokens.note("t1", next)
+        assertEquals(RefuseReason.PROMPT_CHANGED, runBlocking { o.claudeControlForTest.answerDialog("t1", pressed) })
+        assertEquals(0, sent.size, "the dialog on the screen is another one")
+        assertEquals(null, runBlocking { o.claudeControlForTest.answerDialog("t1", next) }); assertEquals(1, sent.size)
+    }
+
     /** The UI's side of R8: which buttons take the chat's way. */
     @Test fun onlyTheChatsOwnControlsAreWiredToIt() {
         val ui = File("src/commonMain/kotlin/com/clauderemote/ui")
@@ -182,7 +203,7 @@ class ChatOverCrdWiringTest {
         assertTrue("sendKey(\"\\u001bc\") }," in screen && Regex("Reset terminal").findAll(screen).count() == 1, "Reset terminal of the menu")
         assertFalse(Regex("[^=] onSendCommand\\(").containsMatchIn(screen.substringAfter("val sendKey =")), "nothing past the choice above")
         assertTrue("onSendCommand = onSendChatKey," in screen, "the palette")
-        assertTrue("onSendCommand = if (effectiveTerminalView == CRTerminalView.Transcript) { _ -> } else onSendCommand," in screen)
+        assertTrue("onSendCommand = if (effectiveTerminalView == CRTerminalView.Transcript) { _ -> onSendMessage(\"\") } else onSendCommand," in screen, "an empty field says so")
         assertTrue("val canSubmit = loginCode.isNotBlank() && !loginSending" in screen && "loginError = onSubmitLoginCode(loginCode)" in screen)
         assertFalse("loginCode = \"\"" in screen, "the code stays until the card goes")
         assertTrue("submitLoginCode(it, clean).also { why -> if (why == null) sessionOrchestrator.clearLoginFlow(it) }" in File(ui, "App.kt").readText())

@@ -43,7 +43,7 @@ class CrpTermLinkTest {
         assertEquals("", r.types(), "not ACKed before the emulator worked it in")
         t.link.text("a")
         assertEquals(emptyList(), r.tins())
-        assertEquals(listOf<TermNotice>(TermNotice.Loading), t.notices)
+        assertEquals(listOf<TermNotice>(TermNotice.NotSent(1, "E_TERM_LOCKED", false)), t.notices)
         t.sink.waiting.removeFirst()(true)
         val ack = r.take().single()
         assertEquals(CrpType.ACK, ack.type)
@@ -703,6 +703,37 @@ class CrpTermLinkTest {
         for (g in 1L..3L) t.ack(1, 1, "unknown", "E_TIMEOUT", gen = g)
         r.pass(2_000)
         assertEquals(listOf<TermNotice>(TermNotice.Uncertain(1), TermNotice.Uncertain(5)), t.notices)
+    }
+
+    /** N1: the image is there before the user looks; what was typed meanwhile is told all the same, and never sent. */
+    @Test fun keysLostWhileTheImageLoadsAreCounted() = term { r ->
+        val t = r.term()
+        fun lost() = t.notices.filterIsInstance<TermNotice.NotSent>().also { all -> assertTrue(all.all { it.code == "E_TERM_LOCKED" && !it.button }) }.sumOf { it.count }
+        t.link.text("a") // on the display, but the switch has not cleared the emulator yet
+        t.link.shown(true); t.attached()
+        "bcdefgh".forEach { t.link.text(it.toString()) }
+        t.out("$ ", painted = true)
+        assertEquals(TermPhase.LIVE, t.phase)
+        r.pass(3_000)
+        assertEquals(8, lost()); assertEquals(2, t.notices.size, "the first at once, the others as one")
+        assertEquals(emptyList(), r.tins())
+
+        t.sink.auto = false
+        t.out("x", redraw = true, painted = true)
+        t.link.text("ij"); t.link.text("\u0003"); r.pass(2_000)
+        t.sink.waiting.removeFirst()(true); r.pass(3_000)
+        assertEquals(TermPhase.LIVE, t.phase); assertEquals(10, lost()); assertEquals(listOf("k:\u0003"), r.tins(), "Ctrl-C goes also then")
+    }
+
+    @Test fun keysThatWaitWhenANewImageComesAreCounted() = term { r ->
+        val t = r.term().live()
+        r.conn.writeDelayMs = 300
+        t.link.text("a"); r.ts.testScheduler.runCurrent()
+        t.link.text("bc")
+        t.out("x", redraw = true, painted = true)
+        r.conn.writeDelayMs = 0; r.pass(3_000)
+        assertEquals(listOf("k:a"), r.tins())
+        assertEquals(listOf<TermNotice>(TermNotice.NotSent(2, "E_TERM_LOCKED", false)), t.notices)
     }
 
     @Test fun aStateIsNotToldOnceItIsOver() = term { r ->

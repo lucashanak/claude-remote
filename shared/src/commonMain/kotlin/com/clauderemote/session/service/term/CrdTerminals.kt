@@ -77,7 +77,7 @@ internal sealed interface TermNotice {
     /** Not sent: the connection is being renewed. */
     data object Healing : TermNotice
 
-    /** [count] keys did not go in, [code] of `CrpTermPty.REFUSED_CODES` says why; [button]: only [CrdTermLink.proceed] goes on. */
+    /** [count] keys did not go in, [code] of `CrpTermPty.REFUSED_CODES` (or the client's own, [CrdTabs.HEALING]) says why; [button]: only [CrdTermLink.proceed] goes on. */
     data class NotSent(val count: Int, val code: String, val button: Boolean) : TermNotice
 
     /** The last [count] keys may not have arrived. */

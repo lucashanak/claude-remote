@@ -179,7 +179,7 @@ func TestRealTerminal(t *testing.T) {
 	}
 	ptys := func() string { return r.tmux("list-clients", "-F", "#{client_tty} #{client_flags}") }
 	r.open(100, 30)
-	if s := r.tmux("display-message", "-p", "-t", "s:", "#{window_width}x#{window_height}"); s != "100x29" {
+	if s := r.tmux("display-message", "-p", "-t", "=s:", "#{window_width}x#{window_height}"); s != "100x29" {
 		t.Error("window", s)
 	}
 	tty, _, _ := strings.Cut(ptys(), " ")
@@ -196,7 +196,7 @@ func TestRealTerminal(t *testing.T) {
 	}
 	r.size(120, 40)
 	r.until("the size", func() bool {
-		return r.tmux("display-message", "-p", "-t", "s:", "#{window_width}x#{window_height}") == "120x39"
+		return r.tmux("display-message", "-p", "-t", "=s:", "#{window_width}x#{window_height}") == "120x39"
 	})
 	time.Sleep(redrawGap)
 	r.saw(crp.TOUT, "")
@@ -204,9 +204,9 @@ func TestRealTerminal(t *testing.T) {
 	r.size(120, 40)
 	r.until("a new image", func() bool { return r.saw(crp.TOUT, "redraw:true") && r.saw(crp.TOUT, "painted:true") })
 	// a wheel over the pane opens copy-mode by tmux's own binding once the mouse is on
-	r.tmux("set", "-t", "s:", "mouse", "on")
+	r.tmux("set", "-t", "=s:", "mouse", "on")
 	r.in("m", "\x1b[<64;5;5M")
-	if s := r.tmux("display-message", "-p", "-t", "s:", "#{pane_mode}"); s != "copy-mode" {
+	if s := r.tmux("display-message", "-p", "-t", "=s:", "#{pane_mode}"); s != "copy-mode" {
 		t.Errorf("the wheel did nothing, mode %q", s)
 	}
 	// another client takes the window: a forced image does not take it back
@@ -222,16 +222,16 @@ func TestRealTerminal(t *testing.T) {
 			}
 		}
 	}()
-	r.until("the other size", func() bool { return r.tmux("display-message", "-p", "-t", "s:", "#{window_width}") == "90" })
+	r.until("the other size", func() bool { return r.tmux("display-message", "-p", "-t", "=s:", "#{window_width}") == "90" })
 	r.clear()
 	r.size(120, 40)
 	r.until("a new image", func() bool { return r.saw(crp.TOUT, "redraw:true") && r.saw(crp.TOUT, "painted:true") })
-	if s := r.tmux("display-message", "-p", "-t", "s:", "#{window_width}"); s != "90" {
+	if s := r.tmux("display-message", "-p", "-t", "=s:", "#{window_width}"); s != "90" {
 		t.Error("the redraw took the window:", s)
 	}
 	other.Close()
 	other.Wait()
-	r.tmux("split-window", "-t", "s:", "sleep 3600")
+	r.tmux("split-window", "-t", "=s:", "sleep 3600")
 	r.clear()
 	r.until("an image of the new pane", func() bool { return r.saw(crp.TOUT, "redraw:true") })
 	r.tmux("detach-client", "-t", tty)
@@ -252,9 +252,9 @@ func TestRealOverflow(t *testing.T) {
 	r.mu.Lock()
 	r.hold = true
 	r.mu.Unlock()
-	r.tmux("respawn-pane", "-k", "-t", "s:", "bash -c 'for i in {1..300}; do printf \"%0.s$i-\" {1..700}; done; echo; echo KONEC; exec sleep 3600'")
+	r.tmux("respawn-pane", "-k", "-t", "=s:", "bash -c 'for i in {1..300}; do printf \"%0.s$i-\" {1..700}; done; echo; echo KONEC; exec sleep 3600'")
 	r.until("a drop", func() bool { r.h.mu.Lock(); defer r.h.mu.Unlock(); return r.h.counts["drops"] > 0 })
-	r.until("the pane is done", func() bool { return strings.Contains(r.tmux("capture-pane", "-p", "-t", "s:"), "KONEC") })
+	r.until("the pane is done", func() bool { return strings.Contains(r.tmux("capture-pane", "-p", "-t", "=s:"), "KONEC") })
 	r.mu.Lock()
 	r.hold = false
 	r.mu.Unlock()
@@ -268,7 +268,7 @@ func TestRealEndsLeaveNoPTY(t *testing.T) {
 	}
 	r := newReal(t)
 	r.open(80, 24)
-	r.tmux("kill-pane", "-t", "s:")
+	r.tmux("kill-pane", "-t", "=s:")
 	r.until("the end", func() bool { return r.saw(crp.TSTATE, "reason:ended") })
 	for i := range int64(12) {
 		if err := r.tab.Frame(crp.NewFrame(crp.SUB, crp.Obj{"sid": "t", "gen": i + 2, "cols": int64(80), "rows": int64(24), "marker": "m"}, nil)); err != nil {

@@ -276,8 +276,11 @@ internal class ClaudeControlService(
      * go, nothing after it goes — never an Enter alone.
      *
      * With crd-in on for the server the message goes as ONE frame through crd instead ([deliver], batch B6).
+     *
+     * An empty one is told unsent: its bare Enter could answer a dialog the app does not know of.
      */
-    fun sendMessage(sessionId: String, text: String) = deliver(sessionId, text) { typeMessage(sessionId, text) }
+    fun sendMessage(sessionId: String, text: String) =
+        if (text.isBlank()) outbound.refuseEmpty(sessionId) else deliver(sessionId, text) { typeMessage(sessionId, text) }
 
     /** A slash-command chip or a snippet of the chat: like [sendMessage], but typed as one write with its Enter. */
     fun sendChatCommand(sessionId: String, text: String) = deliver(sessionId, text) {
@@ -311,19 +314,24 @@ internal class ClaudeControlService(
         }
     }
 
-    /** What the tab showed when a key was pressed: [prompt] for the checked answer, [dialog] = one was open, since [sinceMs]. */
-    private class Seen(val prompt: PromptFingerprint?, val dialog: Boolean, val sinceMs: Long?)
+    /**
+     * What the tab showed when a key was pressed: [prompt] for the checked answer, [dialog] = one was open, since [sinceMs]. [token]
+     * tells one dialog from another: [prompt] is an instruction once the session waits for input, also while the token of a dialog
+     * that went away without a hook event is still there.
+     */
+    private class Seen(val prompt: PromptFingerprint?, val token: PromptFingerprint?, val dialog: Boolean, val sinceMs: Long?)
 
     private fun seenNow(sessionId: String): Seen {
         val activity = status.currentActivity(sessionId)
-        return Seen(ReplyGuard.promptShown(status.promptTokens.current(sessionId)?.prompt, activity), dialogOpen(sessionId), status.activitySinceMs(sessionId))
+        val token = status.promptTokens.current(sessionId)?.prompt
+        return Seen(ReplyGuard.promptShown(token, activity), token, dialogOpen(sessionId), status.activitySinceMs(sessionId))
     }
 
     /** No dialog then and none now, or still the same one (its hook event may have joined the prompt the screen gave). */
     private fun stillShown(sessionId: String, seen: Seen): Boolean {
         val now = seenNow(sessionId)
         if (!seen.dialog || !now.dialog) return seen.dialog == now.dialog
-        val same = if (seen.prompt == null) now.prompt == null else status.promptTokens.current(sessionId)?.names(seen.prompt.key) == true
+        val same = if (seen.token == null) now.token == null else status.promptTokens.current(sessionId)?.names(seen.token.key) == true
         return same && seen.sinceMs == now.sinceMs
     }
 

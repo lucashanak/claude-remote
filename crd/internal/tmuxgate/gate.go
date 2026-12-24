@@ -65,6 +65,8 @@ func Check(sock string, argv []string) error {
 		}
 		return nil
 	}
+	// A window or a pane needs the colon: tmux 3.5a looks list-panes -t "=x" up as a window, then as a session whose name
+	// only starts with x. "=:" is any session.
 	target := func(need bool, suffixColon bool) error {
 		t, ok := flags["-t"]
 		if !ok {
@@ -73,7 +75,7 @@ func Check(sock string, argv []string) error {
 			}
 			return nil
 		}
-		if !strings.HasPrefix(t, "=") || len(t) < 2 || (suffixColon && !strings.HasSuffix(t, ":")) {
+		if !strings.HasPrefix(t, "=") || len(t) < 2 || t == "=:" || (suffixColon && !strings.HasSuffix(t, ":")) {
 			return fmt.Errorf("%s: target %q must be =<name>%s", verb, t, map[bool]string{true: ":", false: ""}[suffixColon])
 		}
 		return nil
@@ -88,7 +90,7 @@ func Check(sock string, argv []string) error {
 	case "list-sessions":
 		return first(allow("-F"), noRest())
 	case "list-panes":
-		return first(allow("-a", "-s", "-F", "-t"), target(false, false), noRest())
+		return first(allow("-a", "-s", "-F", "-t"), target(false, true), noRest())
 	case "list-clients":
 		return first(allow("-F", "-t"), target(false, false), noRest())
 	case "has-session":
