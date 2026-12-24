@@ -958,7 +958,7 @@ sessions whose slots the client had freed). Now:
   (the reserve covers them): `TmuxManager:115,226` (the second one is the shared `execCommand`: the legacy
   `which tmux`, list, kill, rename, `ls`, `mkdir` with exec routing off),
   `SessionOrchestrator:1052`, `FolderBrowser:31`,
-  `CommandFetcher:35`, `ClaudeHistoryScanner:68`, `LogShipper:132`, `SshKeyManager:153`, `SshManager:325,385` (the
+  `CommandFetcher:35`, `ClaudeHistoryScanner.exec`, `LogShipper:132`, `SshKeyManager:153`, `SshManager:325,385` (the
   shell and its probe), `MoshManager:47`, `App.kt:1459,1778,1796`; on purpose:
   `RemoteExec.kt` `endWhenExecIsUp` (ends a stream). An open that runs detached on a SHELL transport still holds no
   slot (see the limits of the health rule above).

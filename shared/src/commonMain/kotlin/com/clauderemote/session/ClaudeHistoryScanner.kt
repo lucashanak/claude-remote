@@ -24,6 +24,9 @@ object ClaudeHistoryScanner {
     /** Cap: only the most-recently-modified N transcripts are scanned. */
     private const val MAX_TRANSCRIPTS = 50
 
+    /** Lines of a transcript searched for its cwd. */
+    private const val CWD_HEAD_LINES = 40
+
     /**
      * Strict UUID regex — `[0-9a-fA-F-]{36}`. Rejects any uuid value that
      * could be used for shell injection. Files whose basename doesn't match are
@@ -76,49 +79,51 @@ object ClaudeHistoryScanner {
      *   TOTAL:<n>            ← total transcript count before cap
      *   <uuid>\t<mtime>\t<cwd>\t<preview>   ← one line per file
      *
-     * Performance: cwd is read cheaply via `grep -m1` on the first line
-     * (Claude always writes cwd on the first entry). Preview uses `tail -n 40`
+     * Performance: cwd is read from the first [CWD_HEAD_LINES] lines only. Preview uses `tail -n 40`
      * to avoid slurping large transcripts, then a single combined `jq` pass
-     * for both fields. Files whose basename is not a valid UUID are skipped
-     * (defence-in-depth against unexpected directory contents).
+     * for both fields. Only `<project>/<uuid>.jsonl` is a conversation: the subagents' transcripts lie deeper and
+     * outnumber them twenty to one, so they are left out before TOTAL and the cap.
      *
      * Shell escaping: all user-influenceable paths that reach a shell are
      * wrapped with single-quote escaping (the `'path'` → `'\''` idiom used
      * throughout the codebase).
      */
-    private fun buildCommand(): String = buildString {
+    internal fun buildCommand(): String = buildString {
         append("D=\"\$HOME/.claude/projects\"; ")
         append("[ -d \"\$D\" ] || exit 0; ")
 
         // Emit total count before applying the cap so the UI can show
         // "Showing 50 of N" when older transcripts are hidden.
-        append("ALL=\$(find \"\$D\" -type f -name '*.jsonl' 2>/dev/null); ")
-        append("TOTAL=\$(printf '%s\\n' \$ALL | grep -c . 2>/dev/null || echo 0); ")
+        val find = "find \"\$D\" -mindepth 2 -maxdepth 2 -type f -name '*.jsonl'"
+        val uuidOnly = "grep -E '/[0-9a-fA-F-]{36}\\.jsonl\$'"
+        append("ALL=\$($find 2>/dev/null | $uuidOnly); ")
+        append("TOTAL=\$(printf '%s\\n' \"\$ALL\" | grep -c .); ")
         append("printf 'TOTAL:%s\\n' \"\$TOTAL\"; ")
 
-        // Sort by mtime descending, take cap. GNU find -printf first; stat fallback.
-        append("FILES=\$(find \"\$D\" -type f -name '*.jsonl' -printf '%T@\\t%p\\n' 2>/dev/null ")
-        append("| sort -rn | head -n $MAX_TRANSCRIPTS | cut -f2-); ")
+        // Sort by mtime descending, take cap. GNU find -printf first; stat fallback (its tab by printf: bash's echo
+        // prints "\t" as two characters).
+        append("FILES=\$($find -printf '%T@\\t%p\\n' 2>/dev/null ")
+        append("| $uuidOnly | sort -rn | head -n $MAX_TRANSCRIPTS | cut -f2-); ")
         append("if [ -z \"\$FILES\" ]; then ")
-        append("FILES=\$(find \"\$D\" -type f -name '*.jsonl' 2>/dev/null ")
-        append("| while read -r f; do ")
-        append("echo \"\$(stat -c '%Y' \"\$f\" 2>/dev/null || stat -f '%m' \"\$f\" 2>/dev/null || echo 0)\\t\$f\"; ")
+        append("FILES=\$(printf '%s\\n' \"\$ALL\" ")
+        append("| while IFS= read -r f; do ")
+        append("printf '%s\\t%s\\n' \"\$(stat -c '%Y' \"\$f\" 2>/dev/null || stat -f '%m' \"\$f\" 2>/dev/null || echo 0)\" \"\$f\"; ")
         append("done | sort -rn | head -n $MAX_TRANSCRIPTS | cut -f2-); ")
         append("fi; ")
 
-        append("IFS=\$(printf '\\n'); ")
-        append("for f in \$FILES; do ")
+        // One path per line, read as a line: `IFS=$(printf '\n')` leaves IFS empty (the substitution strips the
+        // newline), and zsh never splits an unquoted $FILES — either way the whole list was one missing file.
+        append("printf '%s\\n' \"\$FILES\" | while IFS= read -r f; do ")
         append("[ -f \"\$f\" ] || continue; ")
         append("U=\$(basename \"\$f\" .jsonl); ")
-        // Skip files whose name is not a valid UUID — guards against injection
-        // via attacker-controlled filenames reaching later shell expansions.
-        append("echo \"\$U\" | grep -qE '^[0-9a-fA-F-]{36}\$' || continue; ")
         append("MT=\$(stat -c '%Y' \"\$f\" 2>/dev/null || stat -f '%m' \"\$f\" 2>/dev/null || echo 0); ")
-        // cwd: read from first line of file only (Claude writes cwd on every
-        // entry but the first is sufficient and avoids a full-file read).
-        // Single-quote-escape the path before passing to sh — jq receives
-        // the literal filename via a hard-quoted shell word.
-        append("CWD=\$(head -n1 \"\$f\" 2>/dev/null | jq -r '.cwd // \"\"' 2>/dev/null); ")
+        // cwd: the one the project directory is named after (Claude turns every character but a letter or a digit into
+        // "-"), else the first one. Claude starts a transcript with entries that carry none (mode, snapshots), and a
+        // row without a cwd is dropped by [parse].
+        append("P=\${f%/*}; ")
+        append("CWD=\$(head -n $CWD_HEAD_LINES \"\$f\" 2>/dev/null | jq -nrR --arg p \"\${P##*/}\" '")
+        append("[inputs | fromjson? | .cwd? | strings | select(.!=\"\")] ")
+        append("| (map(select(gsub(\"[^a-zA-Z0-9]\";\"-\")==\$p)) + .)[0] // empty' 2>/dev/null | head -n1); ")
         // preview: tail to avoid reading multi-MB files. One combined jq pass
         // extracts the last non-empty user/assistant text. Content can be a
         // plain string or an array of {type,text} blocks.
@@ -132,7 +137,7 @@ object ClaudeHistoryScanner {
         append("done")
     }
 
-    private fun parse(server: SshServer, raw: String): ScanResult {
+    internal fun parse(server: SshServer, raw: String): ScanResult {
         var totalCount = 0
         val sessions = mutableListOf<ClaudeHistorySession>()
         // Deduplicate by (server.id, uuid, cwd) keeping highest mtime.
