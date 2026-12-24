@@ -8,6 +8,9 @@ import com.clauderemote.connection.ServerTransportPool
 import com.clauderemote.connection.SshManager
 import com.clauderemote.model.SshServer
 import com.clauderemote.session.TabManager
+import com.clauderemote.session.service.term.CrdTabs
+import com.clauderemote.session.service.term.CrdTermLink
+import com.clauderemote.session.service.term.CrdTerminals
 import com.clauderemote.session.service.term.TerminalLink
 import com.clauderemote.storage.ServerStorage
 import com.clauderemote.util.FileLogger
@@ -65,6 +68,9 @@ internal class ConnectionRegistry(
      * and only while exec routing is active for the server; anything else never rides CRP.
      */
     @Volatile var crp: com.clauderemote.session.service.crp.layer.CrpLayer? = null
+    /** B7: the terminals that go through crd (null = none), and which tabs have them. */
+    @Volatile var crdTerminals: CrdTerminals? = null
+    @Volatile var crdTabs: CrdTabs? = null
     @Volatile var reconciler: ServerReconciler? = null
     @Volatile var bootstrap: ServerBootstrap? = null
 
@@ -117,14 +123,15 @@ internal class ConnectionRegistry(
     fun removeEt(sessionId: String): EtManager? = etConnections.remove(sessionId)
 
     /**
-     * What carries the terminal of [sessionId] now, or null: a live ET client, then a live mosh client, then the tab's own
-     * live SSH shell. The one place that knows this order (B7). An ET carrier is never a terminal (kolo 4, adv N2): it is a
+     * What carries the terminal of [sessionId] now, or null: a live ET client, then a live mosh client, then crd when
+     * it is the tab's path ([CrdTabs]), then the tab's own live SSH shell. The one place that knows this order (B7). An ET carrier is never a terminal (kolo 4, adv N2): it is a
      * hidden login shell whose output is dropped. It says nothing about the tab's status: who may type is the caller's rule.
      */
     fun terminal(sessionId: String): TerminalLink? {
         et(sessionId)?.let { if (it.isConnected) return EtLink(it) }
         mosh(sessionId)?.let { if (it.isConnected) return MoshLink(sessionId, it) }
         if (isEtCarrier(sessionId)) return null
+        if (crdTabs?.holds(sessionId) == true) return crdTabs?.linkOf(sessionId)?.let(::CrdLink)
         return ssh(sessionId)?.let { if (it.isConnected) SshLink(it) else null }
     }
 
@@ -139,6 +146,13 @@ internal class ConnectionRegistry(
         override fun text(data: String) = mosh.sendInput(data)
         override fun bytes(data: ByteArray) = mosh.sendBytes(data)
         override fun resize(cols: Int, rows: Int) { ssh(sessionId)?.resize(cols, rows) }
+    }
+
+    /** Input the link cannot take now is told above the terminal, never kept. */
+    internal class CrdLink(val crd: CrdTermLink) : TerminalLink {
+        override fun text(data: String) = crd.text(data)
+        override fun bytes(data: ByteArray) = crd.bytes(data)
+        override fun resize(cols: Int, rows: Int) = crd.resize(cols, rows)
     }
 
     private class SshLink(private val ssh: SshManager) : TerminalLink {

@@ -432,6 +432,9 @@ and the oneshot drift unit waits until the server runs again. Not fixed (every c
 2. New tab's buffered output is replayed to the terminal via `onTabSwitched` callback
 3. Terminal WebView is cleared and repopulated
 
+A tab whose terminal goes over crd replays nothing: it gets a whole new image
+([connection.md](connection.md#terminals-over-crd-termpty-batch-b7)).
+
 ## Session Orchestrator
 
 `SessionOrchestrator` (`session/SessionOrchestrator.kt`) is the central coordinator:
@@ -895,6 +898,7 @@ as before and it delegates to the services.
 | `StatusService` | Per-session activity state (`updateActivity`) + OMC remote-status pollers. |
 | `NotificationService` | Input-prompt detection, needs-input notifications, the Stop-hook watcher (and, with `comm_hooks`, the hook-event and forget.log lines), login flow. (No offline input queue since kolo 5 of batch C: input without a route is never sent later.) |
 | `HookCommands` / `HookEventReducer` | Server-side text of the background hooks (`hook-ev.sh`, settings merge, remove, status) and the pure reducer of their events; see [connection.md](connection.md#per-server-bootstrap-and-background-hooks). |
+| `CrdTabs` | Which path a tab's terminal has, crd or SSH, and the line above it (B7, off by default). |
 | `TerminalIOService` | Per-session output ring buffer + pty size tracking. |
 | `ClaudeControlService` | User input send path (only into an ACTIVE tab; without a route: "Not connected — not sent", no queue) + Claude slash-control (model/effort/login/escape). |
 | `RemoteOpsService` | tmux copy-mode scroll + SFTP upload/download. |

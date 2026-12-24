@@ -171,11 +171,14 @@ class ExecPortTableTest {
             SessionOrchestrator.kt#forgetSession#2 stage-a
             SessionOrchestrator.kt#forgetSession#3 stage-a
             SessionOrchestrator.kt#restoreClosed stage-a
+            SessionOrchestrator.kt#fetchCommands stage-a
+            SessionOrchestrator.kt#restartClaude stage-a
             SessionOrchestrator.kt#confirmOwnerAfterSwitch stage-a
             SessionOrchestrator.kt#folderForRestart stage-a
             SessionOrchestrator.kt#switchJarvisAccountNow stage-a
             SessionOrchestrator.kt#switchSessionAccountNow stage-a
             ClaudeControlService.kt#sendCheckedReplyTimed stage-a
+            ClaudeControlService.kt#dialogWaits stage-a
             ConnectionRegistry.kt#execRun stage-a
             ConnectionRegistry.kt#execRun#2 stage-a
             ConnectionRegistry.kt#execRun#3 stage-a

@@ -156,6 +156,23 @@ class ReplyServerCommandTest {
         assertEquals("", keys(), "no dialog on the screen: nothing pressed")
     }
 
+    private fun boxShown(): Boolean {
+        val pb = ProcessBuilder("bash", "-c", ReplyGuard.inputBoxCommand(tmux))
+        pb.environment()["PATH"] = bin.absolutePath + ":" + System.getenv("PATH")
+        return ReplyGuard.inputBoxShown(pb.start().inputStream.bufferedReader().readText())
+    }
+
+    @Test fun theInputBoxOnTheScreenMeansNoDialogWaits() {
+        val rule = "─".repeat(20)
+        screen.writeText("● Hotovo.\n$rule\n❯\u00a0\n$rule\n  ? for shortcuts\n"); assertTrue(boxShown())
+        screen.writeText("$rule\n❯\u00a0rozepsany text\n$rule\n"); assertTrue(boxShown())
+        screen.writeText("❯ starsi zprava\n$rule\n$PERM_SCREEN"); assertTrue(!boxShown(), "a dialog")
+        screen.delete(); assertTrue(!boxShown(), "nothing readable")
+        File(bin, "tmux").writeText("#!/bin/bash\nexit 1\n"); assertTrue(!boxShown(), "no pane")
+        assertEquals("", keys())
+        assertTrue(!ReplyGuard.inputBoxShown(null) && !ReplyGuard.inputBoxShown("CR_REPLY NOBOX"))
+    }
+
     @Test fun anyOtherDialogAnswerTextIsRefused() {
         events(ev("perm", 2_000))
         screen.writeText(PERM_SCREEN)

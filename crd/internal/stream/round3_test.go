@@ -334,10 +334,44 @@ func fakeTmuxListing(t *testing.T, root *testenv.Root, env *daemon.Env) string {
 	return dir
 }
 
+// setListing: the server 100 of the listings is this process, a server has to live.
 func setListing(t *testing.T, dir, name string, lines ...string) {
 	t.Helper()
-	if err := os.WriteFile(filepath.Join(dir, name), []byte(strings.Join(lines, "\n")+"\n"), 0o600); err != nil {
+	text := strings.ReplaceAll(strings.Join(lines, "\n")+"\n", "NONCE:100:", fmt.Sprintf("NONCE:%d:", os.Getpid()))
+	if err := os.WriteFile(filepath.Join(dir, name), []byte(text), 0o600); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// GHA run 51477555376: the server ended between the listings and the look at its start time. That read failed: no
+// tmux-restart with the old table goes out, nor one when the server is seen again.
+func TestSessServerEndsDuringARead(t *testing.T) {
+	root := testenv.NewRoot(t)
+	env := evEnv(t, root)
+	dir := fakeTmuxListing(t, root, env)
+	s, _ := newSess(env)
+	sp := s.(*sessProvider)
+	sp.cmdFn = fakeCmds(map[int64]string{200: "sleep"})
+	live := []string{"NONCE:100:1:0:claude-server-a"}
+	setListing(t, dir, "ls", live...)
+	setListing(t, dir, "lp", "NONCE:1:1:%0:200:0:claude-server-a")
+	c := newConn("c")
+	if _, err := sp.Sub(c, crp.Obj{"st": "sess"}); err != nil {
+		t.Fatal(err)
+	}
+	sp.poll()
+	if fs := c.take(); len(fs) != 1 || fs[0].Type != crp.SNAP {
+		t.Fatalf("frames %v", fs)
+	}
+	for _, ls := range [][]string{{"NONCE:1073741824:1:0:claude-server-a"}, {""}, live} { // no such pid; nothing listed; back
+		setListing(t, dir, "ls", ls...)
+		sp.poll()
+		if fs := c.take(); len(fs) != 0 {
+			t.Fatalf("listing %q sent %v", ls, fs)
+		}
+		if _, ok := sp.TmuxPid(); ok != (ls[0] == live[0]) {
+			t.Fatalf("listing %q: the server is known %v", ls, ok)
+		}
 	}
 }
 

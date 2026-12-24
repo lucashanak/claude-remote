@@ -315,7 +315,13 @@ func (s *sessProvider) read() (map[string]Row, identity, bool) {
 		}
 	}
 	s.mu.Unlock()
-	return rows, identity{inode: inode, pid: pid, start: tmuxgate.StartTime(pid)}, true
+	// A server that ended meanwhile has no start time (and no pid when nothing was listed): its table must not go out as
+	// that of another server.
+	start := tmuxgate.StartTime(pid)
+	if start == "" {
+		return nil, identity{}, false
+	}
+	return rows, identity{inode: inode, pid: pid, start: start}, true
 }
 
 // paneCmd is the pane's current command the way tmux makes pane_current_command (osdep-linux.c osdep_get_name and

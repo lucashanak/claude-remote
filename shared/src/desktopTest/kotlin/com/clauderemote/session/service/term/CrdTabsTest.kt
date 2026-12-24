@@ -1,0 +1,496 @@
+package com.clauderemote.session.service.term
+
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.test.TestScope
+import kotlinx.coroutines.test.advanceTimeBy
+import kotlinx.coroutines.test.runCurrent
+import kotlinx.coroutines.test.runTest
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertNotSame
+import kotlin.test.assertNull
+import kotlin.test.assertTrue
+
+/** A [CrdTerminals] in memory: what a tab asked of it, and what a test makes it say. */
+internal class FakeCrdTerminals : CrdTerminals {
+    class Link(val sid: String, val marker: String, val quiet: Boolean, val sink: CrdTermSink, var size: Pair<Int, Int>, private val log: MutableList<String>) :
+        CrdTermLink {
+        override val phase = MutableStateFlow(TermPhase.IDLE)
+        val typed = StringBuffer()
+        val replies = StringBuffer()
+        @Volatile var subs = 0
+        @Volatile var closed = false
+        @Volatile var proceeded = 0
+        val acks = java.util.concurrent.CopyOnWriteArrayList<Pair<String, Boolean>>()
+
+        override fun text(data: String) { typed.append(data) }
+        override fun bytes(data: ByteArray) { typed.append(String(data)) }
+        override fun reply(data: ByteArray) { replies.append(String(data)) }
+        override fun resize(cols: Int, rows: Int) { size = cols to rows }
+        override fun shown(on: Boolean) {
+            if (on) subs++
+            log += "$sid ${if (on) "SUB" else "UNSUB"}${if (quiet) " quiet" else ""}"
+            phase.value = if (on) TermPhase.LOCKED else TermPhase.IDLE
+        }
+        override fun proceed() { proceeded++ }
+        override fun close() { closed = true; log += "$sid close" }
+        override fun unsure(): String = "tajne"
+        fun notice(n: TermNotice) = sink.notice(n)
+
+        fun out(text: String) = out(text.toByteArray(), text)
+        fun out(data: ByteArray, name: String) = sink.output(data) { acks += name to it }
+        fun end(state: String?, reason: String? = null) { phase.value = TermPhase.DEAD; sink.ended(state, reason) }
+    }
+
+    @Volatile var up = true
+    val links = java.util.concurrent.CopyOnWriteArrayList<Link>()
+    val log = java.util.concurrent.CopyOnWriteArrayList<String>()
+    var asked: (Int) -> Unit = {}
+    private var times = 0
+    override fun ready(serverId: String): Boolean { asked(++times); return up }
+    override var onReady: ((String) -> Unit)? = null
+    override fun attach(serverId: String, sid: String, marker: String, cols: Int, rows: Int, quiet: Boolean, sink: CrdTermSink): CrdTermLink =
+        Link(sid, marker, quiet, sink, cols to rows, log).also { links += it }
+}
+
+@OptIn(ExperimentalCoroutinesApi::class)
+class CrdTabsTest {
+    private inner class Rig(scope: TestScope) : CrdTabsHost {
+        val crd = FakeCrdTerminals()
+        var active: String? = "a"
+        val names = mutableMapOf("a" to "s-a", "b" to "s-b")
+        val screen = StringBuilder()
+        val toSsh = mutableListOf<String>()
+        val gone = mutableListOf<String>()
+        val sshClosed = mutableListOf<String>()
+        var ssh = true
+        /** Null = the emulator works everything in at once; else the callbacks wait here. */
+        var slow: MutableList<(Boolean) -> Unit>? = null
+        val tabs = CrdTabs({ crd }, this, scope.backgroundScope) { scope.testScheduler.currentTime }
+
+        override fun activeTab() = active
+        override fun serverOf(sessionId: String) = "srv"
+        override fun tmuxNameOf(sessionId: String) = names[sessionId]
+        override fun markerOf(tmuxName: String) = "m-$tmuxName"
+        override fun sizeOf(sessionId: String) = 80 to 24
+        override fun output(sessionId: String, text: String, processed: (Boolean) -> Unit) {
+            screen.append(text)
+            slow?.add(processed) ?: processed(true)
+        }
+        override fun sshSettled(sessionId: String) = ssh
+        override fun closeSsh(sessionId: String) { sshClosed += sessionId }
+        override fun toSsh(sessionId: String) { toSsh += sessionId }
+        override fun gone(sessionId: String) { gone += sessionId }
+
+        val link get() = crd.links.last()
+        fun shownText() = screen.toString().substringAfterLast(CrdTabs.CLEAR)
+        fun bar(id: String = "a") = tabs.bars.value[id]?.text
+        fun switchTo(id: String) { active = id; tabs.switched(id) }
+
+        /** The tab has fallen to SSH and its shell is up. */
+        fun fallen() {
+            tabs.setView(true)
+            assertTrue(tabs.attach("a"))
+            link.end(null)
+            assertEquals(listOf("a"), toSsh)
+        }
+    }
+
+    private fun rig(block: TestScope.(Rig) -> Unit) = runTest { block(Rig(this)); runCurrent() }
+
+    @Test fun onlyTheTerminalOnTheDisplayHoldsAGen() = rig { r ->
+        assertTrue(r.tabs.attach("a")); assertTrue(r.tabs.attach("b"))
+        assertEquals(emptyList(), r.crd.log.toList(), "the terminal view is not shown yet")
+        r.tabs.setView(true)
+        assertEquals(listOf("s-a SUB"), r.crd.log.toList())
+        r.tabs.setView(false) // the chat
+        assertEquals("s-a UNSUB", r.crd.log.last())
+        r.tabs.setView(true)
+        r.tabs.setHidden(true)
+        assertEquals("s-a UNSUB", r.crd.log.last(), "at once, without a grace")
+        val image = r.screen.length
+        r.tabs.setHidden(false)
+        assertEquals("s-a SUB", r.crd.log.last(), "the shown tab subscribes again by itself")
+        assertEquals(CrdTabs.CLEAR, r.screen.substring(image), "on an empty emulator")
+        assertTrue(r.tabs.holds("b") && r.tabs.holds("a"))
+        assertEquals(0, r.crd.links[1].subs)
+    }
+
+    @Test fun outputOffTheDisplayIsNeitherShownNorConfirmed() = rig { r ->
+        r.tabs.setView(true); r.tabs.attach("a")
+        r.link.out("one")
+        r.tabs.setView(false)
+        r.link.out("two")
+        assertEquals("one", r.shownText())
+        assertEquals(listOf("one" to true, "two" to false), r.link.acks.toList())
+    }
+
+    /** Worked in only after the chat came over the terminal: nobody saw it. */
+    @Test fun aPieceWorkedInAfterTheTerminalWentAwayIsNotConfirmed() = rig { r ->
+        r.tabs.setView(true); r.slow = mutableListOf(); r.tabs.attach("a")
+        r.slow!!.clear()
+        r.link.out("one")
+        r.tabs.setView(false)
+        r.slow!!.single()(true)
+        r.slow!!.single()(true)
+        assertEquals(listOf("one" to false), r.link.acks.toList(), "and told once")
+    }
+
+    @Test fun aSwitchSubscribesOnTheKickOrAfterASecond() = rig { r ->
+        r.tabs.setView(true); r.tabs.attach("a"); r.tabs.attach("b")
+        r.crd.log.clear()
+        r.switchTo("b")
+        assertEquals(listOf("s-a UNSUB"), r.crd.log.toList(), "the switch itself only leaves the old tab")
+        assertTrue(r.tabs.kick("b", 100, 30))
+        assertEquals("s-b SUB", r.crd.log.last())
+        assertEquals(100 to 30, r.link.size)
+        advanceTimeBy(5_000); runCurrent()
+        assertEquals(1, r.crd.links[1].subs, "no second SUB after the kick")
+        r.switchTo("a")
+        advanceTimeBy(CrdTabs.KICK_MS - 1); runCurrent()
+        assertEquals(1, r.crd.links[0].subs)
+        advanceTimeBy(2); runCurrent()
+        assertEquals(2, r.crd.links[0].subs, "nobody kicked")
+    }
+
+    /** A new tab becomes the active one without a switch. */
+    @Test fun aTabThatLostTheDisplayToANewOneLeaves() = rig { r ->
+        r.tabs.setView(true); r.tabs.attach("a")
+        r.active = "b"
+        r.tabs.attach("b")
+        assertEquals(listOf("s-a SUB", "s-a UNSUB", "s-b SUB"), r.crd.log.toList())
+    }
+
+    /** A kick means that the emulator was cleared: the image drawn before it is gone. */
+    @Test fun aKickAfterOutputAsksForTheImageAgain() = rig { r ->
+        r.tabs.setView(true); r.tabs.attach("a")
+        r.tabs.kick("a", 80, 24)
+        assertEquals(1, r.link.subs, "nothing was drawn yet")
+        r.link.out("image")
+        r.tabs.kick("a", 80, 24)
+        assertEquals(2, r.link.subs)
+    }
+
+    @Test fun aLossBuildsSshOnlyForTheShownTab() = rig { r ->
+        r.tabs.setView(true); r.tabs.attach("a"); r.tabs.attach("b")
+        r.crd.up = false
+        r.crd.links[1].end(null)
+        assertEquals(emptyList(), r.toSsh)
+        assertTrue(r.tabs.holds("b"), "idle: nothing is lost")
+        r.crd.links[0].end("refused", "off")
+        assertEquals(listOf("a"), r.toSsh)
+        assertFalse(r.tabs.holds("a"))
+        r.switchTo("b")
+        assertEquals(listOf("a", "b"), r.toSsh, "decided when it is shown")
+        r.crd.up = true
+        assertFalse(r.tabs.attach("a"), "its shell first: crd has just failed it")
+    }
+
+    @Test fun aGoneSessionIsDecidedAsToday() = rig { r ->
+        r.tabs.setView(true); r.tabs.attach("a")
+        r.link.end("gone", "exit")
+        assertEquals(listOf("a"), r.gone)
+        assertEquals(emptyList(), r.toSsh)
+        assertFalse(r.tabs.attach("a"), "the decision is made over SSH")
+    }
+
+    @Test fun aTerminalOpenElsewhereWaitsForTheUser() = rig { r ->
+        r.tabs.setView(true); r.tabs.attach("a"); r.tabs.attach("b")
+        r.crd.links[0].end("detached", "other")
+        assertEquals("Terminál je otevřený jinde na tomto zařízení.", r.bar())
+        r.switchTo("b"); r.switchTo("a"); r.tabs.kick("a", 80, 24)
+        advanceTimeBy(300_000); runCurrent()
+        assertEquals(2, r.crd.links.size, "no attach by itself")
+        assertEquals(emptyList(), r.toSsh)
+        assertTrue(r.tabs.holds("a"))
+        r.tabs.takeOver("a")
+        assertEquals(3, r.crd.links.size)
+        assertEquals(1, r.link.subs)
+        assertNull(r.bar())
+    }
+
+    @Test fun aRenameSubscribesUnderTheNewName() = rig { r ->
+        r.tabs.setView(true); r.tabs.attach("a")
+        val old = r.link
+        r.names["a"] = "s-new"
+        r.tabs.renamed("a")
+        assertTrue(old.closed)
+        assertEquals("s-new" to "m-s-new", r.link.sid to r.link.marker)
+        assertEquals(1, r.link.subs)
+        old.out("late"); old.end("gone")
+        assertEquals(emptyList(), r.gone, "the old link has no say")
+        assertFalse("late" in r.screen)
+    }
+
+    @Test fun aClosedTabClosesItsLink() = rig { r ->
+        r.tabs.setView(true); r.tabs.attach("a"); r.tabs.attach("b")
+        r.tabs.release("a")
+        assertTrue(r.crd.links[0].closed)
+        r.tabs.releaseAll()
+        assertTrue(r.crd.links[1].closed)
+        assertFalse(r.tabs.holds("b"))
+    }
+
+    // --- the way back from SSH ---
+
+    @Test fun theShadowTakesTheScreenOnlyWithTheWholeImage() = rig { r ->
+        r.fallen()
+        advanceTimeBy(29_000); runCurrent()
+        assertEquals(1, r.crd.links.size, "not up for 30 s yet")
+        advanceTimeBy(10_000); runCurrent()
+        val s = r.link
+        assertTrue(s.quiet); assertEquals(1, s.subs)
+        assertFalse(r.tabs.holds("a")); assertEquals(emptyList(), r.sshClosed)
+        r.slow = mutableListOf()
+        s.out("image")
+        assertTrue(r.tabs.holds("a")); assertEquals(listOf("a"), r.sshClosed)
+        assertEquals("image", r.shownText())
+        assertEquals(0, s.acks.size, "nothing is confirmed before the emulator has the whole image")
+        r.slow!!.single()(true)
+        assertEquals("image" to true, s.acks.single())
+        assertEquals(s, r.tabs.linkOf("a"))
+        assertFalse(s.closed)
+        r.slow = null
+        r.tabs.setView(false); r.tabs.setView(true)
+        assertTrue(s.closed); assertFalse(r.link.quiet, "the next SUB takes the window and the marker")
+        assertEquals(1, r.link.subs)
+    }
+
+    private fun shadowed(then: TestScope.(Rig, FakeCrdTerminals.Link) -> Unit) = rig { r ->
+        r.fallen()
+        advanceTimeBy(37_000); runCurrent()
+        assertTrue(r.link.quiet); assertFalse(r.link.closed)
+        val s = r.link
+        then(r, s)
+        assertTrue(s.closed, "the shadow is over")
+        assertEquals("s-a close", r.crd.log.last { it == "s-a close" })
+        s.out("late")
+        assertEquals("late" to false, s.acks.last())
+        assertEquals(emptyList(), r.sshClosed, "the tab stays on SSH")
+        assertFalse(r.tabs.holds("a"))
+    }
+
+    @Test fun aKeyEndsTheShadow() = shadowed { r, _ -> r.tabs.typed("a") }
+    @Test fun aNewSizeEndsTheShadow() = shadowed { r, s -> r.tabs.resized("a", 80, 24); assertFalse(s.closed); r.tabs.resized("a", 81, 24) }
+    @Test fun aSwitchEndsTheShadow() = shadowed { r, _ -> r.switchTo("b") }
+    @Test fun theChatEndsTheShadow() = shadowed { r, _ -> r.tabs.setView(false) }
+    @Test fun anImageThatComesWhileTheShellIsBeingRebuiltEndsTheShadow() = shadowed { r, s ->
+        r.ssh = false
+        s.out("image")
+        assertEquals("image" to false, s.acks.last())
+        assertFalse("image" in r.screen)
+    }
+    @Test fun theEndOfTheGenEndsTheShadow() = shadowed { r, s ->
+        s.notice(TermNotice.NotSent(1, "E_TERM_GEN", false))
+        s.end("refused", "off")
+        assertEquals(listOf("a"), r.toSsh)
+        assertNull(r.bar(), "the tab never was on it")
+    }
+
+    /** The app starts: every tab is attached before crd is up (and before its switch is known). */
+    @Test fun tabsAttachedBeforeCrdWasReadyGoOverOnceItIs() = rig { r ->
+        r.crd.up = false
+        r.tabs.setView(true)
+        for (id in listOf("a", "b", "c")) { r.names[id] = "s-$id"; assertFalse(r.tabs.attach(id)) }
+        r.tabs.release("c") // a forced SSH shell, ET
+        r.switchTo("b"); r.switchTo("a")
+        advanceTimeBy(60_000); runCurrent()
+        assertEquals(0, r.crd.links.size)
+        r.crd.up = true
+        r.tabs.came("other"); r.switchTo("b"); r.switchTo("a")
+        assertEquals(0, r.crd.links.size, "another server")
+        r.tabs.came("srv")
+        assertEquals(0, r.crd.links.size, "the shown one is not torn from the user")
+        r.switchTo("b"); r.link.out("image")
+        assertTrue(r.tabs.holds("b")); assertEquals(listOf("b"), r.sshClosed)
+        r.names["d"] = "s-d"; r.crd.up = false; assertFalse(r.tabs.attach("d"))
+        r.crd.up = true; r.tabs.came("srv")
+        assertTrue(r.tabs.attach("d"), "a reconnect takes it at once: crd did not fail here")
+        r.switchTo("c")
+        assertFalse(r.tabs.holds("c"))
+        r.active = "a"; r.tabs.setView(false); r.tabs.setView(true)
+        advanceTimeBy(40_000); runCurrent()
+        assertTrue(r.link.quiet && r.link.sid == "s-a", "by a shadow")
+    }
+
+    /** Ready between the question and the note that the tab waits. */
+    @Test fun crdThatComesDuringTheAttachIsNotMissed() = rig { r ->
+        r.tabs.setView(true)
+        r.crd.up = false
+        r.crd.asked = { if (it == 2) r.crd.up = true }
+        assertFalse(r.tabs.attach("a"))
+        r.switchTo("b"); r.switchTo("a"); r.link.out("image")
+        assertTrue(r.tabs.holds("a"))
+    }
+
+    @Test fun noShadowWhileTheUserTypesOrCrdIsDown() = rig { r ->
+        r.fallen()
+        repeat(12) { advanceTimeBy(5_000); runCurrent(); r.tabs.typed("a") }
+        assertEquals(1, r.crd.links.size)
+        r.crd.up = false
+        advanceTimeBy(60_000); runCurrent()
+        r.crd.up = true
+        advanceTimeBy(29_000); runCurrent()
+        assertEquals(1, r.crd.links.size, "up for less than 30 s")
+        advanceTimeBy(10_000); runCurrent()
+        assertEquals(2, r.crd.links.size)
+    }
+
+    @Test fun aSwitchGoesBackAtOnceButNotTwiceInTwoMinutes() = rig { r ->
+        r.fallen()
+        r.switchTo("b"); r.switchTo("a")
+        assertTrue(r.link.quiet && r.link.subs == 1, "at once")
+        assertFalse(r.tabs.holds("a")); assertEquals(emptyList(), r.sshClosed, "the shell stays until the crd terminal is here")
+        r.link.out("image")
+        assertTrue(r.tabs.holds("a")); assertEquals(listOf("a"), r.sshClosed); assertEquals("image", r.shownText())
+        r.tabs.kick("a", 80, 24)
+        assertFalse(r.link.quiet, "the next SUB takes the window size"); assertEquals(1, r.link.subs)
+        r.link.end(null)
+        advanceTimeBy(60_000); runCurrent()
+        r.switchTo("b"); r.switchTo("a")
+        assertFalse(r.tabs.holds("a"))
+        assertFalse(r.tabs.attach("a"))
+        assertEquals(3, r.crd.links.size, "nor a shadow")
+        advanceTimeBy(61_000); runCurrent()
+        r.switchTo("b"); r.switchTo("a")
+        r.link.out("image")
+        assertTrue(r.tabs.holds("a"))
+    }
+
+    /** M1: the daemon refuses this session for good; trying again at every switch cost a working SSH shell each time. */
+    @Test fun aLastingRefusalIsNotTriedAgainUntilCrdComesAnewOrForHalfAnHour() {
+        for (code in listOf("E_TERM_TMUX", "E_TERM_FAULT")) for (unbar in listOf(true, false)) rig { r ->
+            r.tabs.setView(true); r.tabs.attach("a")
+            r.link.end("refused", code)
+            fun visits(n: Int) = repeat(n) { advanceTimeBy(125_000); runCurrent(); r.switchTo("b"); r.switchTo("a") }
+            visits(5)
+            assertFalse(r.tabs.attach("a"), "nor at a reconnect")
+            assertEquals(1, r.crd.links.size); assertEquals(emptyList(), r.sshClosed); assertEquals(listOf("a"), r.toSsh)
+            // then at the next switch, or by itself while the user looks
+            if (unbar) { r.tabs.came("srv"); r.switchTo("b"); r.switchTo("a") } else { advanceTimeBy(1_200_000); runCurrent() }
+            assertEquals(2, r.crd.links.size, "$code $unbar")
+            r.link.end("refused", code) // the shadow is refused as well
+            visits(5)
+            assertEquals(2, r.crd.links.size); assertEquals(emptyList(), r.sshClosed)
+        }
+    }
+
+    /** Any other refusal may be over the next time. */
+    @Test fun aPassingRefusalCostsNoShellEither() = rig { r ->
+        r.fallen()
+        repeat(3) { r.switchTo("b"); r.switchTo("a"); r.link.end("refused", "E_BUSY") }
+        assertEquals(4, r.crd.links.size); assertEquals(emptyList(), r.sshClosed)
+    }
+
+    @Test fun aTabWhoseShellIsBeingBuiltDoesNotGoBack() = rig { r ->
+        r.fallen(); r.ssh = false
+        r.switchTo("b"); r.switchTo("a")
+        advanceTimeBy(100_000); runCurrent()
+        assertFalse(r.tabs.holds("a")); assertEquals(1, r.crd.links.size)
+    }
+
+    @Test fun aClosingShellNoLongerDraws() = rig { r ->
+        var drawn = 0
+        r.tabs.fromSsh("a") { drawn++ }
+        r.fallen()
+        r.tabs.fromSsh("a") { drawn++ }
+        assertEquals(2, drawn)
+        r.switchTo("b"); r.switchTo("a"); r.link.out("image")
+        r.tabs.fromSsh("a") { drawn++ }
+        assertEquals(2, drawn)
+    }
+
+    // --- text ---
+
+    @Test fun aCharacterCutByAPieceIsWhole() = rig { r ->
+        r.tabs.setView(true); r.tabs.attach("a")
+        val bytes = "příliš €😀".toByteArray()
+        for (b in bytes) r.link.out(byteArrayOf(b), "b")
+        assertEquals("příliš €😀", r.shownText())
+        r.link.out(byteArrayOf(0xE2.toByte()), "cut")
+        r.tabs.kick("a", 80, 24)
+        r.link.out("new")
+        assertTrue(r.screen.endsWith("new") && '\uFFFD' !in r.screen, "a new gen starts whole")
+        assertTrue(r.link.acks.all { it.second })
+    }
+
+    @Test fun silenceIsCountedPerGen() = rig { r ->
+        r.tabs.setView(true); r.tabs.attach("a")
+        assertTrue(r.tabs.flowing("a"))
+        val gen = r.tabs.genOf("a")
+        r.tabs.setView(false)
+        assertFalse(r.tabs.flowing("a")); assertTrue(r.tabs.holds("a"))
+        r.tabs.setView(true)
+        assertNotSame(gen, r.tabs.genOf("a"))
+    }
+
+    // --- the notice line ---
+
+    @Test fun countsAddUpInOneLinePerTwoSeconds() = rig { r ->
+        r.tabs.setView(true); r.tabs.attach("a"); runCurrent()
+        r.link.notice(TermNotice.Uncertain(2))
+        assertEquals("Posledních 2 kláves možná nedošlo. Zkontroluj obrazovku.", r.bar())
+        r.link.notice(TermNotice.Uncertain(3)); r.link.notice(TermNotice.Loading)
+        assertEquals("Posledních 2 kláves možná nedošlo. Zkontroluj obrazovku.", r.bar())
+        advanceTimeBy(CrdTabs.BAR_MS + 1); runCurrent()
+        assertEquals("Posledních 5 kláves možná nedošlo. Zkontroluj obrazovku.", r.bar(), "and no state covers it")
+        assertEquals(listOf(TerminalBar.Action.SHOW, TerminalBar.Action.PROCEED), r.tabs.bars.value["a"]!!.actions)
+        assertEquals("tajnetajne", r.tabs.reveal("a"))
+        assertFalse("tajne" in r.tabs.bars.value.toString())
+        r.tabs.proceed("a")
+        assertEquals(1, r.link.proceeded)
+        assertNull(r.tabs.reveal("a"), "forgotten with the line")
+        assertEquals("Načítám obrazovku, klávesy se zatím neposílají.", r.bar())
+        r.link.phase.value = TermPhase.LIVE; runCurrent()
+        assertNull(r.bar())
+    }
+
+    @Test fun everyRefusalSaysWhy() {
+        fun text(code: String, button: Boolean) = NoticeBar().also { it.add(TermNotice.NotSent(1, code, button)) }.line()!!
+        assertEquals("Neodesláno: posouval ses v historii.", text("E_TERM_SCROLL", false).text)
+        assertEquals("Neodesláno: přepnul se panel.", text("E_TERM_PANE", false).text)
+        assertEquals("Neodesláno: načítám obrazovku.", text("E_TERM_LOCKED", false).text)
+        assertTrue(text("E_TERM_LOCKED", false).passing)
+        for ((code, why) in listOf(
+            "E_PANE_MODE" to "session je ve výběru oken", "E_BUSY" to "právě se odesílá zpráva z chatu",
+            "E_IN_SIZE" to "vložení je větší než 1 MiB", "E_IN_UNSUPPORTED" to "klávesu neumím poslat",
+        )) assertEquals(TerminalBar("Neodesláno: $why.", listOf(TerminalBar.Action.PROCEED)), text(code, true))
+        assertEquals("Neodesláno: spojení je moc pomalé.", text("E_IN_EXPIRED", true).text)
+        assertEquals("Neodesláno: terminál se mezitím obnovil.", text("E_TERM_GEN", false).text)
+        assertEquals("Neodesláno: psaní stojí, dokud nepokračuješ.", text("E_TERM_HALT", true).text)
+        fun state(n: TermNotice) = NoticeBar().also { it.add(n) }.line()!!.text
+        assertEquals("Část kláves nedošla. Na chvíli přestaň psát a zkontroluj obrazovku.", state(TermNotice.Pause))
+        assertEquals("Neodesláno – spojení se obnovuje.", state(TermNotice.Healing))
+        assertEquals("Spojení se ověřuje.", state(TermNotice.Checking))
+    }
+
+    /** The terminal ends for good: what it says about lost keys on its way out is on the bar of the tab that goes on over SSH. */
+    @Test fun lostKeysAreToldAlsoAfterTheEndOfTheirLink() = rig { r ->
+        r.tabs.setView(true); r.tabs.attach("a")
+        val old = r.link
+        old.notice(TermNotice.Loading)
+        old.notice(TermNotice.Uncertain(2))
+        old.end(null)
+        assertFalse(r.tabs.holds("a"))
+        assertEquals(1, r.toSsh.size)
+        advanceTimeBy(CrdTabs.BAR_MS + 1); runCurrent()
+        assertEquals("Posledních 2 kláves možná nedošlo. Zkontroluj obrazovku.", r.bar())
+        assertEquals("tajne", r.tabs.reveal("a"))
+        old.notice(TermNotice.Uncertain(1)); old.notice(TermNotice.Healing)
+        advanceTimeBy(CrdTabs.BAR_MS + 1); runCurrent()
+        assertEquals("Posledních 3 kláves možná nedošlo. Zkontroluj obrazovku.", r.bar())
+        r.tabs.proceed("a")
+        assertNull(r.bar(), "but its state is nobody's any more")
+    }
+
+    @Test fun aRefusalWithoutAButtonGoesAwayByItself() = rig { r ->
+        r.tabs.setView(true); r.tabs.attach("a"); r.tabs.attach("b")
+        assertTrue(r.tabs.notSent("b"))
+        assertEquals("Neodesláno: terminál není na obrazovce.", r.bar("b"))
+        advanceTimeBy(CrdTabs.PASSING_MS + 1); runCurrent()
+        assertNull(r.bar("b"))
+        assertFalse(r.tabs.notSent("other"), "not a crd tab: today's line")
+    }
+}

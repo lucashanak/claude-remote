@@ -1790,6 +1790,7 @@ fun App(
                         onSendEscape = {
                             activeTabId?.let { sessionOrchestrator.sendEscape(it) }
                         },
+                        onSendChatKey = { key -> activeTabId?.let { sessionOrchestrator.sendChatKey(it, key) } },
                         onSendChatEscape = { activeTabId?.let { sessionOrchestrator.sendChatEscape(it) } },
                         onPageUp = {
                             activeTabId?.let { sessionOrchestrator.tmuxScroll(it, up = true) }
@@ -1800,12 +1801,7 @@ fun App(
                         onFetchCommands = {
                             val id = activeTabId
                             if (id != null) {
-                                val conn = sessionOrchestrator.getConnection(id)
-                                if (conn != null) {
-                                    com.clauderemote.session.CommandFetcher.fetchCommands(conn)
-                                } else {
-                                    com.clauderemote.session.CommandFetcher.getCachedOrFallback()
-                                }
+                                sessionOrchestrator.fetchCommands(id)
                             } else {
                                 com.clauderemote.session.CommandFetcher.getCachedOrFallback()
                             }
@@ -1843,13 +1839,12 @@ fun App(
                         onSubmitLoginCode = { code ->
                             val clean = code.filterNot { it.isWhitespace() }
                             activeTabId?.let {
-                                sessionOrchestrator.submitLoginCode(it, clean)
-                                sessionOrchestrator.clearLoginFlow(it)
+                                sessionOrchestrator.submitLoginCode(it, clean).also { why -> if (why == null) sessionOrchestrator.clearLoginFlow(it) }
                             }
                         },
                         onCancelLogin = {
                             activeTabId?.let {
-                                sessionOrchestrator.sendEscape(it)
+                                sessionOrchestrator.sendChatKey(it, com.clauderemote.session.ClaudeConfig.escapeSequence())
                                 sessionOrchestrator.clearLoginFlow(it)
                             }
                         },

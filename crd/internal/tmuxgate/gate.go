@@ -21,9 +21,9 @@ import (
 // CallTimeout is the hard bound of one call (attach-session is a long-lived child, not a call; B3).
 const CallTimeout = 2 * time.Second
 
-// denied are never accepted in any argv position (the deny list the CI gate exempts).
+// denied are never accepted in any argv position (the deny list the CI gate exempts). -C: see term.go.
 var denied = []string{"new-session", "start-server", "kill-server", "kill-session", "set-option", "resize-window",
-	"window-size", "-A", "-g"}
+	"window-size", "-A", "-g", "-C"}
 
 var (
 	ttyRe    = regexp.MustCompile(`^/dev/pts/[0-9]+$`)
@@ -229,7 +229,8 @@ func (g *Gate) start(stdin io.Reader, env []string, args []string) ([]byte, erro
 	// a SIGKILLed crd leaves no tmux client behind (spec §8.4.4)
 	cmd.SysProcAttr = &syscall.SysProcAttr{Pdeathsig: syscall.SIGKILL}
 	g.Calls.Add(1)
-	return cmd.Output()
+	out, err := cmd.Output()
+	return out, timedOut(ctx, err)
 }
 
 // childEnv is the daemon's environment without TMUX/TMUX_PANE (spec §6.3; crd removed them at start already).

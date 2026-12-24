@@ -32,6 +32,8 @@ internal class RemoteOpsService(
     private val scope: CoroutineScope,
     private val registry: ConnectionRegistry,
     private val tabManager: TabManager,
+    /** Terminals of the server go through crd (`crd-term`): a download then keeps little under way ([CRD_TERM_BULK_REQUESTS]). */
+    private val crdTerm: (serverId: String) -> Boolean = { CommFlags.effectiveFor(it).isOn(CommFlags.CRD_TERM) },
 ) {
     /**
      * Scroll the tmux copy-mode buffer up/down one page for the given session.
@@ -314,6 +316,7 @@ internal class RemoteOpsService(
                     try {
                         return@withContext registry.useChannel(serverId, ExecKind.SFTP, transfer = true) { ch ->
                             val sftp = ch as com.jcraft.jsch.ChannelSftp
+                            if (crdTerm(serverId)) sftp.setBulkRequests(CRD_TERM_BULK_REQUESTS)
                             com.clauderemote.connection.ChannelMeter.connect(sftp, 5000, "sftp-get")
                             try { sftpDownload(sftp, remotePath, maxBytes, timeLeft()) } finally { sftp.disconnect() }
                         }
@@ -524,6 +527,12 @@ internal class RemoteOpsService(
         // Raised from 50 MB on request. The download is buffered whole in memory,
         // so this rides on androidApp's largeHeap; see the OutOfMemoryError catch.
         private const val DOWNLOAD_SIZE_LIMIT = 200L * 1024 * 1024 // 200 MB
+        /**
+         * Reads an SFTP download has under way on a server whose terminals ride the same transport over crd (JSch: 16, 32 KB
+         * each): what is under way is what a key's answer waits behind. 4: an echo p50 of 114 ms at 1 MB/s and 50 ms (16: 507, 2: 66),
+         * and the download is as fast as with 16; 2 made it slower there.
+         */
+        internal const val CRD_TERM_BULK_REQUESTS = 4
         /** How long an upload (and a download without its own time limit) tries, waiting for room included. */
         private const val TRANSFER_DEADLINE_MS = 20_000L
         /** The step of a transfer's wait for room (R3-1), jittered between these. */

@@ -33,9 +33,10 @@ object CommLogFormat {
      * `parked` is the number of tabs whose shell the background park let go ([parked]). `exec` is the number of reconcile execs issued
      * in the minute just ended ([exec], measured by the caller; 0 with the reconciler not
      * wired), summed over ALL servers: the load of the per-server reconcile, which should stay at
-     * or below 6 per server (so about 6 times the number of servers in all). Pure apart from reading the registry, so the invariant "prefix unchanged,
+     * or below 6 per server (so about 6 times the number of servers in all). `attached` counts the connected SSH shells and
+     * the [crd] terminals attached over crd (B7: such a tab has no shell; the caller counts them). Pure apart from reading the registry, so the invariant "prefix unchanged,
      * tail last" is testable without running the orchestrator's 60 s loop.
      */
-    internal fun data60sLine(prefix: String, registry: ConnectionRegistry, exec: Int = 0, parked: Int = 0): String =
-        prefix + dataTail(attached = registry.allSsh().count { it.isConnected }, warm = 0, parked = parked, exec = exec)
+    internal fun data60sLine(prefix: String, registry: ConnectionRegistry, exec: Int = 0, parked: Int = 0, crd: Int = 0): String =
+        prefix + dataTail(attached = registry.allSsh().count { it.isConnected } + crd, warm = 0, parked = parked, exec = exec)
 }

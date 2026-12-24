@@ -59,6 +59,9 @@ class SshTerminalHandle internal constructor(
 
     fun feedSshBytes(bytes: ByteArray) = session.receiveSshBytes(bytes)
 
+    /** Like [feedSshBytes]; [processed] is called once, false when the bytes were thrown away. */
+    fun feed(bytes: ByteArray, processed: (Boolean) -> Unit) = session.receive(bytes, processed)
+
     /** Current emulator dimensions, or null if not yet initialized. */
     fun currentSize(): Pair<Int, Int>? = session.emulator?.let { it.mColumns to it.mRows }
 

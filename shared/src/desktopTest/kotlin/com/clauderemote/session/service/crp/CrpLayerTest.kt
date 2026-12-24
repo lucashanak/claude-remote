@@ -514,8 +514,8 @@ class CrpLayerTest {
         override fun active(sessionId: String) = false
     }
 
-    /** `in.once` last (golden vector 46); the layer offers it whatever crd-in says (batch B6, R1). */
-    private val allFeats = listOf("rpc.exec", "ev", "tx", "gzip", "in.once")
+    /** `in.once`, then `term.pty`, last (golden vectors 46, 51); the layer offers them whatever crd-in and crd-term say. */
+    private val allFeats = listOf("rpc.exec", "ev", "tx", "gzip", "in.once", "term.pty")
 
     private class Src(val ev: FakeStreamHandler, val tx: FakeStreamHandler) {
         var evCalls = 0

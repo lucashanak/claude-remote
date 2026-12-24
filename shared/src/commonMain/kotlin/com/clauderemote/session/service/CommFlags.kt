@@ -49,15 +49,23 @@ object CommFlags {
      */
     const val CRD_IN = "crd-in"
 
+    /**
+     * The terminal over crd (`term.pty`, batch B7): narrows [CRD] and needs [HOOKS] (a tab without a stream knows its state from
+     * them); on ONLY where the server opts in, like [CRD_IN]. [CRD_TERM_DESKTOP] is the same switch for the desktop app alone. The
+     * force-off `crd-term` wins over both names, `crd-term-desktop` switches it off in the desktop app only.
+     */
+    const val CRD_TERM = "crd-term"
+    const val CRD_TERM_DESKTOP = "crd-term-desktop"
+
     /** What a server may opt in to (`client-flags.json` `on`, [applyServerOn]). */
-    val OPT_IN_GROUPS: Set<String> = linkedSetOf(CRD_EV, CRD_TX, CRD_IN)
+    val OPT_IN_GROUPS: Set<String> = linkedSetOf(CRD_EV, CRD_TX, CRD_IN, CRD_TERM, CRD_TERM_DESKTOP)
 
     /**
      * The gate of the stream levers (dodatek B2bc-4 §3, variant c): false until the live acceptance of round 2 — a lever is then on
      * only on a server whose `client-flags.json` lists it in `on`; after it, this one line becomes true (variant a: lever = crd).
      */
     const val STREAMS_DEFAULT_ON = false
-    val ALL_GROUPS: Set<String> = linkedSetOf(POOL, EXEC, HOOKS, LAZY, FG_DEADLINK, CRD, CRD_EV, CRD_TX, CRD_IN)
+    val ALL_GROUPS: Set<String> = linkedSetOf(POOL, EXEC, HOOKS, LAZY, FG_DEADLINK, CRD, CRD_EV, CRD_TX, CRD_IN, CRD_TERM, CRD_TERM_DESKTOP)
 
     const val WARM_TABS_MIN = 5
     const val WARM_TABS_MAX = 8
@@ -104,10 +112,13 @@ object CommFlags {
         val crdTx: Boolean = false,
         /** Chat messages over crd: [crd] ∧ server opt-in `crd-in` ∧ not force-off `crd-in` (B6). Never on without [crd]. */
         val crdIn: Boolean = false,
+        /** The terminal over crd: [crd] ∧ [hooks] ∧ server opt-in ([CRD_TERM], or [CRD_TERM_DESKTOP] in the desktop app) ∧ not force-off (B7). */
+        val crdTerm: Boolean = false,
     ) {
         val shellCap: Int get() = if (pool && exec) SHELL_CAP_V2 else SHELL_CAP_LEGACY
         fun isOn(group: String): Boolean = when (group) {
             POOL -> pool; EXEC -> exec; HOOKS -> hooks; LAZY -> lazy; FG_DEADLINK -> fgDeadlink; CRD -> crd; CRD_EV -> crdEv; CRD_TX -> crdTx; CRD_IN -> crdIn
+            CRD_TERM, CRD_TERM_DESKTOP -> crdTerm
             else -> false
         }
     }
@@ -122,9 +133,13 @@ object CommFlags {
      *  - crd ⇒ pool ∧ exec          (crd itself only for a server in [Raw.crdServers])
      * A group that fails an implication is downgraded and a note is produced.
      * [serverOn] is the server's opt-in (`client-flags.json` `on`): it switches on only the stream levers (only while
-     * [STREAMS_DEFAULT_ON] is false) and [CRD_IN], only where crd is on; any other name in it is ignored, and the force-off wins over it.
+     * [STREAMS_DEFAULT_ON] is false), [CRD_IN] and [CRD_TERM], only where crd is on; any other name in it is ignored, and the force-off
+     * wins over it. [desktop] = this is the desktop app ([CRD_TERM_DESKTOP]).
      */
-    fun resolve(raw: Raw, serverId: String? = null, serverOff: Set<String> = emptySet(), serverOn: Set<String> = emptySet()): Effective {
+    fun resolve(
+        raw: Raw, serverId: String? = null, serverOff: Set<String> = emptySet(), serverOn: Set<String> = emptySet(),
+        desktop: Boolean = IS_DESKTOP,
+    ): Effective {
         val notes = mutableListOf<String>()
         fun off(group: String, because: String) {
             notes += "CommFlags: $group forced off because $because"
@@ -184,8 +199,15 @@ object CommFlags {
         if (crdTx && CRD_TX in srvOff) { crdTx = false; off(CRD_TX, "server-side force-off") }
         var crdIn = crd && CRD_IN in srvOn
         if (crdIn && CRD_IN in srvOff) { crdIn = false; off(CRD_IN, "server-side force-off") }
-        return Effective(pool, exec, hooks, lazy, fg, warm, grace, crd, notes, crdEv, crdTx, crdIn)
+        val termName = if (CRD_TERM in srvOn) CRD_TERM else CRD_TERM_DESKTOP
+        var crdTerm = crd && (CRD_TERM in srvOn || (desktop && CRD_TERM_DESKTOP in srvOn))
+        if (crdTerm && (CRD_TERM in srvOff || (desktop && CRD_TERM_DESKTOP in srvOff))) { crdTerm = false; off(termName, "server-side force-off") }
+        if (crdTerm && !hooks) { crdTerm = false; off(termName, "$HOOKS is off") }
+        return Effective(pool, exec, hooks, lazy, fg, warm, grace, crd, notes, crdEv, crdTx, crdIn, crdTerm)
     }
+
+    /** As `AppSettings.isDesktop`: everything that does not run on Android's VM. */
+    private val IS_DESKTOP = System.getProperty("java.vm.name")?.contains("dalvik", ignoreCase = true) != true
 
     // ---- process-wide holder (platform entry points set it) ----
 
@@ -195,6 +217,7 @@ object CommFlags {
     private val serverOn = HashMap<String, Set<String>>()
     private val serverFlows = HashMap<String, MutableStateFlow<Effective>>()
     private val loggedServerNotes = HashMap<String, List<String>>()
+    private val loggedServerFlags = HashMap<String, String>()
     private val _deviceDefaults = MutableStateFlow(resolve(Raw()))
 
     /**
@@ -272,6 +295,7 @@ object CommFlags {
         serverOn.clear()
         serverFlows.clear()
         loggedServerNotes.clear()
+        loggedServerFlags.clear()
         _deviceDefaults.value = resolve(Raw())
     }
 
@@ -284,15 +308,21 @@ object CommFlags {
 
         // Servers that are visible somewhere (a flow, a force-off, the legacy set, a crd opt-in):
         // refresh their flow and log what is forced off for them, once per change.
-        val ids = serverFlows.keys + serverOff.keys + serverOn.keys + raw.legacyServers + raw.crdServers + loggedServerNotes.keys
+        val ids = serverFlows.keys + serverOff.keys + serverOn.keys + raw.legacyServers + raw.crdServers + loggedServerNotes.keys + loggedServerFlags.keys
         for (id in ids) {
             val eff = resolve(raw, id, serverOff[id].orEmpty(), serverOn[id].orEmpty())
             serverFlows[id]?.value = eff
             val before = loggedServerNotes[id].orEmpty()
             for (n in eff.notes) if (n !in before) FileLogger.log(TAG, "[$id] $n")
+            // when this client took a change over is seen nowhere else: a refresh of the flags that worked says nothing
+            val flags = eff.names()
+            val old = loggedServerFlags.put(id, flags) ?: resolve(raw, id).names()
+            if (flags != old) FileLogger.log(TAG, "[$id] flags: $old -> $flags")
             if (eff.notes.isEmpty()) loggedServerNotes.remove(id) else loggedServerNotes[id] = eff.notes
         }
     }
+
+    private fun Effective.names(): String = ALL_GROUPS.filter { it != CRD_TERM_DESKTOP && isOn(it) }.joinToString(",").ifEmpty { "none" }
 
     private const val TAG = "CommFlags"
 }

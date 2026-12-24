@@ -1,0 +1,14 @@
+// path: internal/tmuxgate/term.go
+// want: signal
+package tmuxgate
+
+import (
+	"os/exec"
+	"syscall"
+)
+
+type Attached struct{ cmd *exec.Cmd }
+
+func Attach(bin string) *Attached { c := exec.Command(bin); _ = c.Start(); return &Attached{c} }
+
+func (a *Attached) Stop() error { return a.cmd.Process.Signal(syscall.SIGWINCH) }

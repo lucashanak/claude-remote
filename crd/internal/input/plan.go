@@ -1,8 +1,6 @@
 package input
 
 import (
-	"crypto/rand"
-	"encoding/hex"
 	"time"
 
 	"github.com/lucashanak/claude-remote/crd/internal/crp"
@@ -51,6 +49,8 @@ type plan struct {
 	quit  <-chan struct{} // closed when Stop will wait no longer
 	inode string
 	pane  string
+	// release gives the session back; the worker calls it after the plan and its Escape hold.
+	release func()
 }
 
 func (p *plan) over() bool {
@@ -105,6 +105,9 @@ func (p *plan) run() result {
 	if !ok {
 		return refused(crp.ENoSession)
 	}
+	if code := p.take(&ref); code != "" {
+		return refused(code)
+	}
 	if !p.h.claude(ref.Pid) {
 		return refused(crp.EPaneCmd)
 	}
@@ -131,6 +134,25 @@ func (p *plan) run() result {
 		}
 	}
 	return refused(code)
+}
+
+// take waits for the turn in the session and looks again: the name may belong to another session by then.
+func (p *plan) take(ref *tmuxgate.PaneRef) string {
+	left := min(time.UnixMilli(p.j.exp).Sub(p.h.now()), planBudget-p.h.now().Sub(p.start))
+	release, ok := p.h.turns.Acquire(ref.Session, left)
+	if !ok {
+		return crp.EBusy
+	}
+	p.release = release
+	again, ok, err := p.h.tm.FirstPane(p.j.sid)
+	switch {
+	case err != nil:
+		return crp.ETmuxSocket
+	case !ok || again.Session != ref.Session:
+		return crp.ENoSession
+	}
+	*ref = again
+	return ""
 }
 
 // boxCode is why nothing may be typed on this screen, "" when the box is there, empty and gets the keys.
@@ -180,13 +202,13 @@ func (p *plan) escape() result {
 
 func (p *plan) text(panePid int64) result {
 	body := p.j.blob[:len(p.j.blob)-1]
-	buf := p.h.newBuf()
+	buf := p.h.bufs.New()
 	pasted := false
 	defer func() {
 		if !pasted { // -d of a paste that went through removed it
 			_ = p.h.tm.DeleteBuffer(buf)
 		}
-		p.h.dropBuf(buf)
+		p.h.bufs.Drop(buf)
 	}()
 	if p.h.tm.Load(buf, body) != nil {
 		return refused(crp.ETmuxSocket)
@@ -251,10 +273,4 @@ func (p *plan) gone(text string) bool {
 			return false
 		}
 	}
-}
-
-func bufName() string {
-	var b [8]byte
-	_, _ = rand.Read(b[:])
-	return tmuxgate.BufPrefix + hex.EncodeToString(b[:])
 }

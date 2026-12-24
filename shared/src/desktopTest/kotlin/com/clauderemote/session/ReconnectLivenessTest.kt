@@ -635,7 +635,7 @@ class ReconnectLivenessTest {
         tab("t1", SessionStatus.DISCONNECTED)
         val w = wire(o)
         w.up.set(true)
-        o.submitLoginCode("t1", "abc123")
+        kotlin.concurrent.thread(isDaemon = true) { runBlocking { o.submitLoginCode("t1", "abc123") } }
         val end = System.currentTimeMillis() + 5_000
         while ("Not connected" !in buffer(o) && System.currentTimeMillis() < end) Thread.sleep(1)
         tabs.updateTabStatus("t1", SessionStatus.ACTIVE)          // back before the Enter's 120 ms
