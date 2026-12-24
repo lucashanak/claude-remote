@@ -202,7 +202,7 @@ class ReplyPromptTrackingTest {
         assertNull(runBlocking { r.control.sendCheckedReply(sid, ServerExpectation.Idle, "ahoj") })
         assertEquals(SessionActivity.WORKING, r.status.currentActivity(sid), "a submitted reply starts work")
         assertEquals(3, r.execs.size)
-        assertTrue(r.execs.all { "'=$tmux'" in it && "'ahoj'" in it }, "one exec carries both the check and the keys")
+        assertTrue(r.execs.all { "'=$tmux:'" in it && "'ahoj'" in it }, "one exec carries both the check and the keys")
     }
 
     @Test fun anExecThatNeverRanFailsClosedButOneThatBrokeOffMayHaveSent() = rig { r ->
