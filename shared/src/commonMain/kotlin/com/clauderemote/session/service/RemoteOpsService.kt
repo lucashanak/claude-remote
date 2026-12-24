@@ -95,22 +95,8 @@ internal class RemoteOpsService(
         withContext(Dispatchers.IO) {
             try {
                 SshSessionHelper.withSession(server, timeout = 5000) { sess ->
-                    val escaped = tmuxName.replace("'", "'\\''")
-                    // `tmux has-session` first to avoid the display-message error noise
-                    // when the session doesn't exist.
-                    // Exact-match targets: `=name` for the session probe, `=name:` for the
-                    // pane that display-message reads. Plain `-t` prefix-matches, so this
-                    // used to report a DIFFERENT session's cwd. The has-session gate is
-                    // what actually protects the pair — display-message alone exits 0 even
-                    // on an unresolvable target (measured on tmux 3.5a).
-                    val checkCmd = "tmux has-session -t '=$escaped' 2>/dev/null && " +
-                        // `-u`: a folder with diacritics comes back '_'-mangled on an
-                        // exec channel (no locale) — see the note in
-                        // SessionOrchestrator.serverHasOtherLiveSession.
-                        "tmux -u display-message -p -t '=$escaped:' '#{pane_current_path}' 2>/dev/null " +
-                        "|| echo __NO_SESSION__"
                     val ch = sess.openChannel("exec") as ChannelExec
-                    ch.setCommand(checkCmd)
+                    ch.setCommand(paneCwdCmd(tmuxName))
                     ch.inputStream = null
                     val input = ch.inputStream
                     com.clauderemote.connection.ChannelMeter.connect(ch, 4000, "pane-cwd")
@@ -497,6 +483,25 @@ internal class RemoteOpsService(
             val escaped = tmuxName.replace("'", "'\\''")
             val key = if (up) "page-up" else "page-down"
             return "tmux copy-mode -e -t '=$escaped:'; tmux send-keys -t '=$escaped:' -X $key"
+        }
+
+        /**
+         * The command of [tmuxPaneMatchesCwd]. `tmux has-session` first to avoid the display-message error noise
+         * when the session doesn't exist.
+         * Exact-match targets: `=name` for the session probe, `=name:` for the
+         * pane that display-message reads. Plain `-t` prefix-matches, so this
+         * used to report a DIFFERENT session's cwd. The has-session gate is
+         * what actually protects the pair — display-message alone exits 0 even
+         * on an unresolvable target (measured on tmux 3.5a).
+         */
+        internal fun paneCwdCmd(tmuxName: String): String {
+            val escaped = tmuxName.replace("'", "'\\''")
+            return "tmux has-session -t '=$escaped' 2>/dev/null && " +
+                // `-u`: a folder with diacritics comes back '_'-mangled on an
+                // exec channel (no locale) — see the note in
+                // SessionOrchestrator.serverHasOtherLiveSession.
+                "tmux -u display-message -p -t '=$escaped:' '#{pane_current_path}' 2>/dev/null " +
+                "|| echo __NO_SESSION__"
         }
 
         private const val CLAUDE_MD_MARK = "__CR_MD__ "

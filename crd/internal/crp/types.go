@@ -165,6 +165,8 @@ const (
 	EBusy    = "E_BUSY"
 	EOutput  = "E_OUTPUT"
 	ETimeout = "E_TIMEOUT"
+	// EExpired: a write of FeatRpcCmd came behind its `exp`; nothing was started (vector 68)
+	EExpired = "E_EXPIRED"
 	// Input of FeatInOnce (vectors 46-50). refused: not one byte went into the pane (with it also E_IN_UNSUPPORTED,
 	// E_NO_SESSION, E_TMUX_SOCKET, E_BUSY, E_OFF, E_SHUTDOWN).
 	EInSize    = "E_IN_SIZE"
@@ -185,6 +187,9 @@ const (
 	FeatInOnce = "in.once"
 	MaxInBlob  = 32768 // the Enter included; over it refused E_IN_SIZE
 )
+
+// FeatRpcCmd: the small commands of the app over `rpc exec` (batch B7, vectors 65-69), offered only together with rpc.exec.
+const FeatRpcCmd = "rpc.cmd"
 
 // Feature term.pty (batch B7, vectors 51-64): the terminal of a tab, one subscription = one gen.
 const (

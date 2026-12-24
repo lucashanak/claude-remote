@@ -120,6 +120,11 @@ var owners = map[string]map[string]string{
 	"62-neg-term-pty-n":                {"trace": "celek7", "client": "out: the client's machine (Kotlin CrdTerminals)"},
 	"63-term-pty-halt":                 {"trace": "celek7", "client": "out: the client's machine (Kotlin CrdTerminals)", "took": "celek7"},
 	"64-term-pty-ctrl-c":               {"trace": "celek7", "client": "out: the client's machine (Kotlin CrdTerminals)"},
+	"65-rpc-cmd-read":                  {"negotiation": "celekR", "rules": "celekR", "builders": "celekR", "withoutFeature": "celekR"},
+	"66-rpc-cmd-template":              {"templates": "celekR", "cases": "celekR"},
+	"67-rpc-cmd-stdin":                 {"cases": "celekR"},
+	"68-rpc-cmd-exp":                   {"cases": "celekR", "admit": "celekR"},
+	"69-rpc-cmd-output":                {"stdoutLimit": "celekR", "ran": "out: the handler (package rpc) and the client's crpNext (Kotlin)"},
 	"90-neg-frame-too-large":           {"error": "celek1", "decoded": "celek1"},
 	"91-neg-reserved-flags":            {"error": "celek1", "decoded": "celek1"},
 	"92-neg-unknown-core-type":         {"error": "celek1", "decoded": "celek1"},
@@ -176,11 +181,11 @@ func loadAll(t *testing.T) []*Vector {
 	return vs
 }
 
-// B5: the vectors are enumerated from the directory; index.json must agree (74, same ids).
+// B5: the vectors are enumerated from the directory; index.json must agree (79, same ids).
 func TestGoldenDirectoryAndIndex(t *testing.T) {
 	vs := loadAll(t)
-	if len(vs) != 74 {
-		t.Fatalf("%d vectors, want 74", len(vs))
+	if len(vs) != 79 {
+		t.Fatalf("%d vectors, want 79", len(vs))
 	}
 	var idx struct {
 		Count   int `json:"count"`
@@ -204,7 +209,7 @@ func TestGoldenDirectoryAndIndex(t *testing.T) {
 	}
 	sort.Strings(a)
 	sort.Strings(c)
-	if idx.Count != 74 || strings.Join(a, ",") != strings.Join(c, ",") {
+	if idx.Count != 79 || strings.Join(a, ",") != strings.Join(c, ",") {
 		t.Fatalf("index.json (%d) does not match the directory", idx.Count)
 	}
 }
