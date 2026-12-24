@@ -124,6 +124,17 @@ internal object CrpInOnce {
     val UNKNOWN_CODES: Set<String> = setOf("E_IN_STAYED", "E_IN_PARTIAL")
 }
 
+/** Feature `rpc.cmd` (batch B7, golden vectors 65–69): the small commands of the app over `rpc exec`, four writes among them. */
+internal object CrpCmd {
+    const val FEAT = "rpc.cmd"
+
+    /** How far ahead of the daemon's clock the `exp` of a write may be; farther (or missing) is `E_DENIED exp`. */
+    const val EXP_AHEAD_MS = 20_000L
+
+    /** The write came behind its `exp`: nothing was started, and no other way is taken. */
+    const val EXPIRED = "E_EXPIRED"
+}
+
 /** Feature `term.pty` (batch B7, golden vectors 51–64): the terminal of a tab over crd, one subscription = one `gen`. */
 internal object CrpTermPty {
     const val FEAT = "term.pty"

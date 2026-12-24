@@ -3,7 +3,7 @@
   "revision": 2,
   "magicHex": "894352500d0a1a0a",
   "generator": "gen.py",
-  "count": 74,
+  "count": 79,
   "vectors": [
     {
       "id": "01-preamble-junk",
@@ -451,6 +451,41 @@
       "title": "term.pty: Ctrl-C alone passes the lock and the stop, never into a pane the user has not seen",
       "spec": "B7 12 §2",
       "frames": 25,
+      "expectError": null
+    },
+    {
+      "id": "65-rpc-cmd-read",
+      "title": "rpc.cmd: negotiated, a read; the rules of every tag",
+      "spec": "6.1, 6.2",
+      "frames": 6,
+      "expectError": null
+    },
+    {
+      "id": "66-rpc-cmd-template",
+      "title": "rpc.cmd: a write runs only when every byte of its command matches the template",
+      "spec": "6.2",
+      "frames": 6,
+      "expectError": null
+    },
+    {
+      "id": "67-rpc-cmd-stdin",
+      "title": "rpc.cmd: stdin over the limit of the tag is refused",
+      "spec": "6.2",
+      "frames": 4,
+      "expectError": null
+    },
+    {
+      "id": "68-rpc-cmd-exp",
+      "title": "rpc.cmd: a write carries exp; missing or too far ahead it is refused, late it is E_EXPIRED",
+      "spec": "6.1, 6.2",
+      "frames": 8,
+      "expectError": null
+    },
+    {
+      "id": "69-rpc-cmd-output",
+      "title": "rpc.cmd: stdout over 128 KiB is E_OUTPUT",
+      "spec": "6.1, 6.2",
+      "frames": 2,
       "expectError": null
     },
     {
