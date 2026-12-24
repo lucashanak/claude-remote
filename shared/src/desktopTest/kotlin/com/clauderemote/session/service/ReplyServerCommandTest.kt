@@ -121,6 +121,31 @@ class ReplyServerCommandTest {
         assertEquals("", keys())
     }
 
+    /** The focus is on the first option, but of a dialog whose first option is not the one-time yes. */
+    @Test fun anoGoesOutOnlyOnTheExactOneTimeYes() {
+        events(ev("perm", 2_000))
+        for (first in listOf("1. Yes, and always allow access to /tmp/x from this project", "1. Yes, and switch to auto mode", "1. No", "1. Yes 2")) {
+            screen.writeText(PERM_SCREEN.replace("❯ 1. Yes", "❯ $first"))
+            assertEquals("CR_REPLY STALE", run(ServerExpectation.Dialog("perm", 2_000), "y", approve = true), first)
+            assertEquals("", keys(), "'$first' is not the one-time yes")
+        }
+    }
+
+    /** The user's older message `1. …` stands above as `❯ 1. …`; only the last `❯` is the focus. */
+    @Test fun anOlderMessageThatLooksLikeAnOptionIsNoDialog() {
+        val old = "❯ 1. oprav prvni vec\n● Hotovo.\n"
+        fun answer(ev: String, text: String, body: String): String {
+            sent.delete(); events(ev(ev, 2_000)); screen.writeText(old + body)
+            return run(ServerExpectation.Dialog(ev, 2_000), text, approve = true).removePrefix("CR_REPLY ") + " " + keys().trim()
+        }
+        assertEquals("STALE ", answer("ask", "y", " Jak dál?\n   1. Commitnout\n ❯ 2. Smazat vetev\n"), "the focus is on the second option")
+        assertEquals("STALE ", answer("perm", "n", "● Running the tests…\n────\n❯\u00a0\n────\n"), "answered on a terminal: Escape would interrupt the turn")
+        assertEquals("STALE ", answer("ask", "y", "────\n❯\u00a01. rozepsany text\n────\n"), "a draft in the input box")
+        assertEquals("SENT send-keys -t %3 Enter", answer("ask", "y", " Jak dál?\n ❯ 1. Commitnout\n   2. Smazat vetev\n"))
+        assertEquals("SENT send-keys -t %3 Enter", answer("perm", "y", PERM_SCREEN))
+        assertEquals("SENT send-keys -t %3 Escape", answer("perm", "n", PERM_SCREEN))
+    }
+
     @Test fun anoGoesOutOnlyWhileTheFocusIsOnTheOneTimeYes() {
         events(ev("perm", 2_000))
         screen.writeText(PERM_SCREEN.replace("❯ 1. Yes", "  1. Yes").replace("  2. Yes, and always", "❯ 2. Yes, and always"))

@@ -312,17 +312,20 @@ object ReplyGuard {
             // picked the focused "1. Yes" — the watch's and the Velín's "Ne" APPROVED the command. So: Escape for no,
             // and Enter for yes only while the focus sits on "1. Yes" of a permission dialog (never "Yes, and always
             // allow…" or "switch to auto mode", whatever the user moved the focus to on a terminal meanwhile).
+            // Only the LAST `❯` of the screen is the focus (or, with no dialog, the input box): an older message of the
+            // user's stands above it as `❯ 1. …` and must not pass for the dialog.
+            val focusLine = "$TMUX_CAPPED capture-pane -p -t \"\$P\" 2>/dev/null | grep -a '❯' | tail -n 1"
             when (text) {
                 // A dialog answered on a terminal meanwhile writes no event, so the hook check alone would let an
                 // Escape interrupt the running turn: the screen must still show the dialog's numbered options.
-                "n" -> "if ! $TMUX_CAPPED capture-pane -p -t \"\$P\" 2>/dev/null | grep -Eq '❯ *[0-9]+\\. '; " +
+                "n" -> "if ! $focusLine | grep -Eq '❯ *[0-9]+\\. '; " +
                     "then echo '$SERVER_TOKEN STALE'; " +
                     "elif $TMUX_CAPPED send-keys -t \"\$P\" Escape 2>/dev/null; " +
                     "then echo '$SERVER_TOKEN SENT'; else echo '$SERVER_TOKEN FAILED'; fi"
                 "y" -> {
                     // a permission: the one-time "1. Yes"; a question: its first option, focused as it opened
                     val focused = if ((expect as? ServerExpectation.Dialog)?.ev == "perm") "❯ *1\\. Yes[[:space:]]*\$" else "❯ *1\\. "
-                    val focusOk = "$TMUX_CAPPED capture-pane -p -t \"\$P\" 2>/dev/null | grep -Eq '$focused'"
+                    val focusOk = "$focusLine | grep -Eq '$focused'"
                     "if ! $focusOk; then echo '$SERVER_TOKEN STALE'; " +
                         "elif $TMUX_CAPPED send-keys -t \"\$P\" Enter 2>/dev/null; " +
                         "then echo '$SERVER_TOKEN SENT'; else echo '$SERVER_TOKEN FAILED'; fi"
