@@ -136,14 +136,14 @@ class AccountLoginUrlTest {
         // window: 'claude-...'"). Every probe then fell through to __DEFAULT__ and
         // every session claimed the default account.
         val cmd = AccountService.sessionAccountCmd("claude-server-kontexta-yolo--files")
-        assertTrue(cmd.contains("-t '=claude-server-kontexta-yolo--files'"), cmd)
+        assertTrue(cmd.contains("-t '=claude-server-kontexta-yolo--files:'"), cmd)
         assertTrue(!cmd.contains("\"'="), "target must not be double-wrapped: $cmd")
     }
 
     @Test
     fun probeEscapesAnApostropheInTheSessionName() {
         val cmd = AccountService.sessionAccountCmd("weird'name")
-        assertTrue(cmd.contains("""-t '=weird'\''name'"""), cmd)
+        assertTrue(cmd.contains("""-t '=weird'\''name:'"""), cmd)
     }
 }
 

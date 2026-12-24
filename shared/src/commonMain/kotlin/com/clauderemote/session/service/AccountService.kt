@@ -450,7 +450,7 @@ internal class AccountService(
             // variable either, and reading that as "default account" made the
             // app rewrite the session's stored account to default — the switch
             // the user had just made, undone by the session it broke.
-            val n = "'=" + tmuxSessionName.replace("'", "'\\''") + "'"
+            val n = "'=" + tmuxSessionName.replace("'", "'\\''") + ":'"
             return PATH_PREAMBLE +
                 "cfg() { tr '\\0' '\\n' < /proc/\$1/environ 2>/dev/null | " +
                 "sed -n 's/^CLAUDE_CONFIG_DIR=//p' | head -1; }; " +

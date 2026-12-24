@@ -464,7 +464,7 @@ def trust_screen(raw):
 
 def trust_pane(mail, name):
     """Pane, or why not: the first live pane of the session and the claude that runs below it."""
-    rc, out = mail.tmux(["list-panes", "-s", "-t", "=" + name, "-F",
+    rc, out = mail.tmux(["list-panes", "-s", "-t", "=" + name + ":", "-F",
                          "#{pane_id}\t#{pane_pid}\t#{session_name}\t#{pane_dead}\t#{pane_in_mode}"])
     f = out.splitlines()[0].split("\t") if rc == 0 and out.strip() else []
     if len(f) < 4 or f[3] == "1" or not f[0].startswith("%"):

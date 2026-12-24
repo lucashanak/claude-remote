@@ -360,7 +360,7 @@ object ReplyGuard {
             "awk -v n=$name '\$1==\"claude-remote-notify\" && \$2==n && \$3+0>m {m=\$3+0} END{if (m) print m}'); " +
             "$decide; " +
             "if [ \"\$OK\" = 1 ]; then " +
-            "P=\$($TMUX_CAPPED list-panes -s -t ${sq("=$tmux")} -F '#{pane_id}' 2>/dev/null | head -n 1); " +
+            "P=\$($TMUX_CAPPED list-panes -s -t ${sq("=$tmux:")} -F '#{pane_id}' 2>/dev/null | head -n 1); " +
             "if [ -z \"\$P\" ]; then echo '$SERVER_TOKEN NOPANE'; " +
             (if (emptyInput) "elif [ \"\$($TMUX_CAPPED capture-pane -p -e -t \"\$P\" 2>/dev/null | $DRAFT_AWK)\" != 0 ]; then echo '$SERVER_TOKEN DRAFT'; " else "") +
             (if (checkOnly) "else echo '$SERVER_TOKEN IDLE'; ${onIdle?.let { "$it; " }.orEmpty()}fi; " else "else echo '$SERVER_TOKEN SENDING'; $send; fi; ") +

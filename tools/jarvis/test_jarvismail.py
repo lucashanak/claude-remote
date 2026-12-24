@@ -11,6 +11,7 @@ Two layers:
 import io
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -27,6 +28,7 @@ import cr_mail  # noqa: E402
 import cr_task  # noqa: E402
 import jarvis_d  # noqa: E402
 import jarvisalert as JA  # noqa: E402
+import jarvisapprove as JAP  # noqa: E402
 import jarvislib as J  # noqa: E402
 import jarvismail as M  # noqa: E402
 import jarvisops as JO  # noqa: E402
@@ -115,8 +117,11 @@ class FakeTmux:
                 return 0, p.mode + "\n"
             return 0, f"{p.name}\t{p.pane_pid}\n"
         if cmd == "list-panes":
-            name = args[args.index("-t") + 1].lstrip("=")
+            target = args[args.index("-t") + 1]
+            name = target.lstrip("=").rstrip(":")
             ps = self.by_name(name)
+            if not ps and not target.endswith(":"):  # tmux 3.5a: a window target without the colon falls back to a prefix
+                ps = [p for p in self.panes.values() if p.name.startswith(name)]
             if not ps:
                 return 1, ""
             return 0, "".join(f"{p.pane}\t{p.pane_pid}\t{p.name}\t{int(p.dead)}\t{p.mode}\n" for p in ps)
@@ -1300,7 +1305,7 @@ class _Everything(set):
 
 
 def _first_pane_target(self, name):
-    rc, out = self.tmux(["list-panes", "-s", "-t", "=" + name, "-F", "x"])
+    rc, out = self.tmux(["list-panes", "-s", "-t", "=" + name + ":", "-F", "x"])
     if rc != 0:
         return "dead"
     for r in J.read_registry(self.env):
@@ -1317,6 +1322,36 @@ def _patch_all(cls, names, fn):
     for n in names:
         stack.enter_context(mock.patch.object(cls, n, fn))
     return stack
+
+
+class TmuxTargetSyntaxTest(unittest.TestCase):
+    """F5k: every `-t` in Jarvis' sources is a pane id or exact for its verb: `=name:` for a window or pane verb
+    (`list-panes -t =name` takes a session whose name only starts so, tmux 3.5a), `=name` for a session verb."""
+    SESSION = ("has-session", "kill-session", "rename-session", "attach-session", "list-clients", "list-windows")
+    CALL = re.compile(r'"([a-z]+-[a-z]+)"(?:\s*,(?!\s*"-t")[^,()\[\]]*)*,\s*"-t"\s*,\s*([^,\]]+)')
+
+    def bad(self, src):
+        calls = self.CALL.findall(src)
+        return len(calls), [f"{v} -t {t}" for v, t in calls if not (
+            re.fullmatch(r"(\w+\.)*pane", t) or re.fullmatch(r'"=" \+ [\w.]+' + ("" if v in self.SESSION else r' \+ ":"'), t))]
+
+    def test_sources(self):
+        total, raw = 0, 0
+        for f in sorted(os.listdir(HERE)):
+            if f.endswith(".py") and not f.startswith("test_"):
+                with open(os.path.join(HERE, f), encoding="utf-8") as fh:
+                    src = fh.read()
+                n, bad = self.bad(src)
+                self.assertEqual(bad, [], f)
+                total += n
+                raw += src.count('"-t"')
+        self.assertEqual(total, raw, "a -t the scan does not read")
+        self.assertGreater(total, 25)
+
+    def test_the_scan_catches_the_wrong_forms(self):
+        for t in ('"list-panes", "-s", "-t", "=" + name, "-F"', '"list-panes", "-t", name + ":"', '"send-keys", "-t", name',
+                  '"kill-session", "-t", name', '"list-panes", "-t", f"={name}"'):
+            self.assertEqual(len(self.bad("[" + t + "]")[1]), 1, t)
 
 
 # ------------------------------------------------------------------------------------------------- screen parser
@@ -1376,10 +1411,10 @@ class PrivateTmuxTest(unittest.TestCase):
     def t(self, *args):
         return subprocess.run([self.wrap, *args], env=self.tenv, capture_output=True, text=True, timeout=10)
 
-    def start(self, mode="idle"):
+    def start(self, mode="idle", name=TARGET):
         cmd = f"'{sys.executable}' '{os.path.join(HERE, 'jarvis_fake_claude.py')}' --home '{self.home}' " \
-              f"--name '{TARGET}' --mode {mode}"
-        self.assertEqual(self.t("new-session", "-d", "-s", TARGET, "-x", "100", "-y", "30", cmd).returncode, 0)
+              f"--name '{name}' --mode {mode}"
+        self.assertEqual(self.t("new-session", "-d", "-s", name, "-x", "100", "-y", "30", cmd).returncode, 0)
         reg = os.path.join(self.home, ".claude", "sessions")
         for _ in range(100):
             if os.path.isdir(reg) and any(f.endswith(".json") for f in os.listdir(reg)):
@@ -1423,6 +1458,21 @@ class PrivateTmuxTest(unittest.TestCase):
         r = self.m.get(rec["id"])
         self.assertEqual(r["state"], "replied")
         self.assertTrue(r["reply"].startswith("Hotovo: [jarvis " + rec["id"]))
+
+    def test_a_dead_session_never_reaches_its_longer_named_neighbour(self):
+        """F5k: TARGET is gone, TARGET-2 lives: nothing is typed into it and no pane of it is taken for TARGET's."""
+        near = TARGET + "-2"
+        self.t("new-session", "-d", "-s", TARGET, "sleep 60")
+        self.start(name=near)
+        self.assertEqual(self.t("kill-session", "-t", "=" + TARGET).returncode, 0)
+        self.assertEqual(self.t("list-sessions", "-F", "#S").stdout, near + "\n")
+        self.assertEqual(self.m.deliver(self.queue(), self.fold()), "dead")
+        self.assertEqual(self.m.resolve_target(TARGET), "dead")
+        self.assertIsInstance(self.m.resolve_target(near), M.Target)
+        with mock.patch.object(J, "_claude_under", lambda kids, pid: self.pid):  # the fake claude is a python process
+            self.assertEqual(JAP.trust_pane(self.m, TARGET), "pane")
+            self.assertEqual(JAP.trust_pane(self.m, near).name, near)
+        self.assertEqual(self.keys(), b"")
 
     def test_draft_blocks(self):
         self.start()

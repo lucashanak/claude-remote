@@ -1360,9 +1360,10 @@ class Mail:
     # ------------------------------------------------------------------ delivery conditions
 
     def resolve_target(self, name):
-        """I1: Target, or a reason. Fresh `list-panes -s -t =name`; a live registry record (pid + procStart) whose pid
-        runs below that pane's process; session name equal; pane alive. The first pane in tmux order wins."""
-        rc, out = self.tmux(["list-panes", "-s", "-t", "=" + name, "-F",
+        """I1: Target, or a reason. Fresh `list-panes -s -t =name:` (without the colon tmux falls back to a session
+        whose name only starts so, F5k); a live registry record (pid + procStart) whose pid runs below that pane's
+        process; session name equal; pane alive. The first pane in tmux order wins."""
+        rc, out = self.tmux(["list-panes", "-s", "-t", "=" + name + ":", "-F",
                              "#{pane_id}\t#{pane_pid}\t#{session_name}\t#{pane_dead}\t#{pane_in_mode}"])
         if rc != 0:
             return "dead"

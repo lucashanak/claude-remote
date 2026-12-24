@@ -21,8 +21,10 @@ import kotlin.test.assertTrue
  * existing strings can catch the NEXT one somebody writes. This scan can.
  *
  * Correct forms, all verified against real tmux 3.5a:
- *  - target-SESSION (`has-session`, `kill-session`, `rename-session`,
- *    `list-panes`) → `-t '=name'`
+ *  - target-SESSION (`has-session`, `kill-session`, `rename-session`) → `-t '=name'`
+ *  - target-WINDOW (`list-panes`, also with `-s`; `resize-window`, `kill-window`…) → `-t '=name:'`. `'=name'` without
+ *    the colon is looked up as a window name first and then as a session by PREFIX, the `=` lost: with `x` gone,
+ *    `list-panes -s -t '=x'` listed the panes of `x--y` (F5k).
  *  - target-PANE (`send-keys`, `respawn-pane`, `copy-mode`, `display-message`)
  *    → `-t '=name:'`. Note `'=name'` WITHOUT the trailing colon is rejected
  *    outright for a pane target ("can't find pane"), so the colon is required,
@@ -231,5 +233,106 @@ class TmuxTargetSyntaxTest {
             }
         }
         assertTrue(offenders.isEmpty(), offenders.joinToString("\n"))
+    }
+
+    /** Verbs whose `-t` is a session: `=name` is exact there. */
+    private val sessionVerbs = listOf(
+        "has-session", "kill-session", "rename-session", "attach-session", "list-clients", "list-windows",
+        "show-environment", "set-environment",
+    )
+
+    /** Verbs whose `-t` is a window or a pane: only `=name:` is exact (a window) or accepted at all (a pane). */
+    private val windowOrPaneVerbs = listOf(
+        "list-panes", "resize-window", "kill-window", "select-window", "rename-window", "respawn-window", "new-window",
+        "split-window", "select-pane", "send-keys", "capture-pane", "paste-buffer", "copy-mode", "display-message",
+        "respawn-pane", "kill-pane", "pipe-pane", "set-window-option",
+    )
+
+    /** A pane id a script read from tmux itself (`"$P"`, `"$TMUX_PANE"`), in the ways a Kotlin string spells it. */
+    private val paneId = Regex("""\\?"(\\?\$|\$\{'\$'}|§)(P|TMUX_PANE)\\?"""")
+
+    /** The word after `-t` at [from]: up to a blank outside quotes and `${…}`. */
+    private fun targetWord(s: String, from: Int): String {
+        var i = from
+        var depth = 0
+        var quote: Char? = null
+        while (i < s.length) {
+            val c = s[i]
+            when {
+                s.startsWith("\${", i) -> { depth++; i++ }
+                depth > 0 -> if (c == '{') depth++ else if (c == '}') depth--
+                quote != null -> if (c == quote) quote = null
+                c == '\'' || c == '"' -> quote = c
+                c.isWhitespace() || c == ')' || c == ';' -> return s.substring(from, i)
+            }
+            i++
+        }
+        return s.substring(from)
+    }
+
+    /** Every `-t` target of [source] that is not exact for its verb, plus how many were checked. */
+    private fun inexactTargets(source: String): Pair<List<String>, Int> {
+        val code = source.lines().filterNot { l -> l.trim().let { it.startsWith("//") || it.startsWith("*") || it.startsWith("/*") } }
+            .joinToString("\n").replace(Regex("""(?<!\\)"\s*\+\s*\n\s*""""), "")
+        val offenders = mutableListOf<String>()
+        var checked = 0
+        for (m in Regex("""(?<![\w-])(${(sessionVerbs + windowOrPaneVerbs).joinToString("|")})(?= )[^\n;|&]*? -[a-zA-Z]*t(?: +|(?==))""").findAll(code)) {
+            checked++
+            val verb = m.groupValues[1]
+            val word = targetWord(code, m.range.last + 1)
+            if (paneId.matches(word)) continue
+            fun exact(t: String) = "=" in t && (verb in sessionVerbs || Regex(""":[\w.]*[\\'")}]*$""").containsMatchIn(t))
+            val variable = Regex("""\$(\w+)(?:"[\s\S]*)?""").matchEntire(word)?.groupValues?.get(1)
+            val ok = if (variable == null) exact(word) else {
+                // a Kotlin variable or parameter: every value it is given in the file
+                val values = Regex("""\b$variable(?:: String)? = ([^\n]*)""").findAll(code).map { it.groupValues[1] }
+                    .map { v -> Regex("""^[A-Z_]+""").find(v)?.let { Regex("""const val ${it.value} = ([^\n]*)""").find(code)?.groupValues?.get(1) } ?: v }.toList()
+                values.isNotEmpty() && values.all { v ->
+                    if (verb in sessionVerbs) "=" in v else "=" in v && Regex(""":'?\\?"""").containsMatchIn(v)
+                }
+            }
+            if (!ok) offenders += "[$verb] -t $word"
+        }
+        return offenders to checked
+    }
+
+    /** F5k: fail-closed — a target this scan cannot read as exact is an offender, however it is built. */
+    @Test
+    fun everyTargetIsExactForItsKindOfVerb() {
+        var checked = 0
+        val offenders = kotlinSources().flatMap { f ->
+            val (bad, n) = inexactTargets(f.readText())
+            checked += n
+            bad.map { "${f.path}: $it" }
+        }
+        assertTrue(checked > 60, "the scan saw only $checked targets")
+        assertTrue(
+            offenders.isEmpty(),
+            "tmux target that can reach another session: a window or pane verb needs `=name:` (`list-panes -t '=name'` takes a " +
+                "session whose name only STARTS so once `name` is gone, tmux 3.5a), a session verb `=name`:\n" + offenders.joinToString("\n"),
+        )
+    }
+
+    @Test
+    fun theScanSeesEveryWayATargetIsBuilt() {
+        val bad = listOf(
+            """"tmux list-panes -t '=${'$'}escaped' -F x"""",
+            """"${'$'}tm list-panes -s -t ${'$'}{sq("=" + tab.tmux)} -F x"""",
+            """"${'$'}tm list-panes -s -t ${'$'}{sq("=${'$'}tmux")} -F x"""",
+            """tmux list-panes -s -t "=§N" -F x""",
+            """tmux list-panes -t="§N" -F x""",
+            """tmux list-panes -st "=§N" -F x""",
+            """tmux kill-window -t '=x'""",
+            """tmux send-keys -t ${'$'}{sq("${'$'}tmux:")} Enter""",
+            """tmux kill-session -t ${'$'}{sq(tmux)}""",
+            "val n = \"'=\" + name + \"'\"\n\"tmux list-panes -t ${'$'}n -F x\"",
+            "\"tmux list-panes \" +\n    \"-t '=x' -F y\"",
+        )
+        for (b in bad) assertTrue(inexactTargets(b).first.size == 1, "not caught: $b")
+        val good = listOf(
+            """"tmux list-panes -s -t '=${'$'}escaped:' -F x"""", """tmux send-keys -t "§P" Enter""",
+            """tmux has-session -t="§N"""", "val n = \"'=\" + name + \":'\"\n\"tmux list-panes -t ${'$'}n -F x\"",
+        )
+        for (g in good) assertTrue(inexactTargets(g).let { it.first.isEmpty() && it.second == 1 }, "refused or not seen: $g")
     }
 }

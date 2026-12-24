@@ -689,6 +689,13 @@ class TrustTest(Base):
         self.assertEqual(self.tt.state["%20"], "trusted")
         self.assertTrue(recs[0]["message"].startswith("Potvrzena důvěra ke složce"))
 
+    def test_a_dead_session_never_shows_its_neighbours_dialog(self):
+        del self.tm.panes["%20"]  # F5k: NAMES[1..3] live on, their names start with this one's
+        tr, why = JAP.read_trust(self.m, self.NAMES[0])
+        self.assertIsNone(tr)
+        self.assertIsInstance(why, JAP.NotTrust)
+        self.assertIsNotNone(JAP.read_trust(self.m, self.NAMES[1])[0])
+
     def test_focus_that_does_not_reach_yes_gets_no_enter(self):
         self.tt.stuck_down.add("%20")
         self.run_cli("propose", self.NAMES[0])

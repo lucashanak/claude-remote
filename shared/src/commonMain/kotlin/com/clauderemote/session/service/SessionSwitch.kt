@@ -389,7 +389,7 @@ object SessionSwitch {
         // what the builder gives for the tab's mode: `--allow-dangerously-skip-permissions` for every mode but YOLO
         val allow = if ("--allow-dangerously-skip-permissions" in com.clauderemote.session.ClaudeConfig.modeArgs(tab.mode)) 1 else 0
         val type = "$tm send-keys -t \"\$P\" \"\$SWRUN\" Enter 2>/dev/null"
-        val then = "SWNP=\$($tm list-panes -s -t ${sq("=" + tab.tmux)} -F '#{pane_id}' 2>/dev/null | grep -c .); " +
+        val then = "SWNP=\$($tm list-panes -s -t ${sq("=" + tab.tmux + ":")} -F '#{pane_id}' 2>/dev/null | grep -c .); " +
             "SWPP=\$($tm display-message -p -t \"\$P\" '#{pane_pid}' 2>/dev/null); SWCP=; " +
             "if [ -n \"\$SWPP\" ]; then for q in \$SWPP \$(pgrep -P \"\$SWPP\" 2>/dev/null) " +
             "\$(for c in \$(pgrep -P \"\$SWPP\" 2>/dev/null); do pgrep -P \"\$c\" 2>/dev/null; done); do " +
@@ -496,7 +496,7 @@ object SessionSwitch {
      */
     fun probeCommand(tmux: String): String {
         require(TmuxNameParser.isPlausibleName(tmux))
-        return "for P0 in \$(timeout 3 tmux -u list-panes -s -t ${sq("=$tmux")} -F '#{pane_pid}' 2>/dev/null); do " +
+        return "for P0 in \$(timeout 3 tmux -u list-panes -s -t ${sq("=$tmux:")} -F '#{pane_pid}' 2>/dev/null); do " +
             "for PID in \$P0 \$(pgrep -P \$P0 2>/dev/null) \$(for c in \$(pgrep -P \$P0 2>/dev/null); do pgrep -P \$c 2>/dev/null; done); do " +
             "if [ \"\$(cat /proc/\$PID/comm 2>/dev/null)\" = claude ]; then " +
             "D=\$(tr '\\0' '\\n' < /proc/\$PID/environ 2>/dev/null | sed -n 's/^CLAUDE_CONFIG_DIR=//p' | head -n 1); " +

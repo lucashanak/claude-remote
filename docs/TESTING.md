@@ -369,11 +369,15 @@ Targets were chosen by *churn × fragility*, not coverage percentage.
 
   | verb | exact form |
   |---|---|
-  | `has-session`, `kill-session`, `rename-session`, `list-panes`, `attach-session` | `-t '=name'` |
+  | `has-session`, `kill-session`, `rename-session`, `attach-session`, `list-clients` | `-t '=name'` |
+  | `list-panes` (also `-s`), `resize-window`, `kill-window` | `-t '=name:'` |
   | `send-keys`, `respawn-pane`, `copy-mode`, `display-message` | `-t '=name:'` |
 
   The trailing colon is required, not cosmetic: `-t '=name'` on a pane target is
-  rejected outright with `can't find pane`. tmux's own `-t=name` spelling (used
+  rejected outright with `can't find pane`. On a window target it is worse: tmux
+  takes `=name` for a window name first and then looks for a session by prefix,
+  so with `x` gone `list-panes -s -t '=x'` lists the panes of `x--y` (F5k:
+  replies and account switches read their pane that way). tmux's own `-t=name` spelling (used
   by the embedded bash as `-t="$VAR"`) is already exact and is deliberately not
   flagged. The scan carries a short justified allowlist for targets that aren't
   session names (a client tty) and asserts it actually scanned the sources, so

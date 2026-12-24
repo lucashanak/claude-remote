@@ -1332,7 +1332,7 @@ class SessionOrchestrator(
                 // 2.1.220 FORKS on --resume and reports the new id before writing
                 // its jsonl, so adopting eagerly would repoint the chat view at an
                 // empty conversation. Same guard the drift daemon uses.
-                val cmd = "PID=\$(tmux list-panes -t '=$escaped' -F '#{pane_pid}' 2>/dev/null | head -1); " +
+                val cmd = "PID=\$(tmux list-panes -t '=$escaped:' -F '#{pane_pid}' 2>/dev/null | head -1); " +
                     "[ -n \"\$PID\" ] || exit 1; " +
                     "PIDS=\$(ps -eo pid=,ppid= 2>/dev/null | awk -v root=\"\$PID\" '" +
                     "{ kids[\$2]=kids[\$2]\" \"\$1 } " +
