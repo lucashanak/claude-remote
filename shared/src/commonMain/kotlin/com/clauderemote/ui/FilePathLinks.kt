@@ -67,11 +67,50 @@ class RemotePathCache(private val missTtlMs: Long = 60_000) {
     }
 }
 
-/** Existing markdown links/images — already clickable, never re-linkify them. */
-private val MARKDOWN_LINK = Regex("""!?\[[^\]\n]*\]\([^)\s]*\)""")
+/** `path:12` and `path:12:3`, the way Claude points at a line; also GitHub's `path#L12` and `path#L12-L20`. */
+private val LINE_SUFFIX = Regex("""(:\d+(:\d+)?|#L\d+(-L?\d+)?)$""")
+
+/** `https:`, `mailto:`, `tel:` … A dot before the colon is a file name (`App.kt:12`), not a scheme. */
+private val URI_SCHEME = Regex("""^[A-Za-z][A-Za-z0-9+-]*:""")
+
+/**
+ * The server file a link in a message points at, or null when the link belongs to the platform. Besides our own
+ * [REMOTE_FILE_SCHEME] that is any target without a scheme: Claude writes `[App.kt](shared/App.kt:12)`, which the
+ * system browser can do nothing with. Such a target is written as a URL: `%20` is a space and `#heading` a place in
+ * the file. A `/` after the `#` means that the `#` belongs to a folder's name (`C#/a.cs`).
+ */
+internal fun serverPathOfLink(uri: String): String? {
+    if (uri.startsWith(REMOTE_FILE_SCHEME)) return uri.removePrefix(REMOTE_FILE_SCHEME)
+    if (uri.isBlank() || uri.startsWith("#") || uri.startsWith("//") || uri.startsWith("www.", ignoreCase = true)) return null
+    if (URI_SCHEME.containsMatchIn(uri)) return null
+    if ('@' in uri && '/' !in uri) return null // a mail address
+    return percentDecoded(uri.replace(LINE_SUFFIX, "").replace(FRAGMENT, "")).ifBlank { null }
+}
+
+private val FRAGMENT = Regex("""#[^/]*$""")
+
+private val PERCENT_RUN = Regex("""(?:%[0-9A-Fa-f]{2})+""")
+
+/** `%C3%A1` → `á`. What is not UTF-8 or would put a control character into a path stays as written. */
+private fun percentDecoded(s: String): String = PERCENT_RUN.replace(s) { m ->
+    val bytes = m.value.split('%').drop(1).map { it.toInt(16).toByte() }.toByteArray()
+    val text = try { bytes.decodeToString(throwOnInvalidSequence = true) } catch (_: CharacterCodingException) { null }
+    if (text == null || text.any { it.isISOControl() }) m.value else text
+}
+
+private val REMOTE_FILE_LINK = Regex("""\[([^\]\n]*)]\((?:<crfile://[^>\n]*>|crfile://[^)\s]*)\)""")
+
+/** Undoes [linkifyRemoteFilePaths] for text that is shown literally, where a link would appear as its source. */
+internal fun withoutRemoteFileLinks(markdown: String): String =
+    if (REMOTE_FILE_SCHEME in markdown) markdown.replace(REMOTE_FILE_LINK) { it.groupValues[1] } else markdown
+
+/** Existing markdown links/images — already clickable, never re-linkify them. The label is bounded and
+ *  the target stops at a parenthesis without a pair: a run of thousands of `[` or `[a](` would otherwise make the
+ *  search quadratic. */
+internal val MARKDOWN_LINK = Regex("""!?\[[^\]\n]{0,500}\]\([^()\s]*(?:\([^()\s]{0,500}\)[^()\s]{0,500}){0,9}\)""")
 
 /** `<https://…>` autolinks. */
-private val AUTOLINK = Regex("""<[^>\s]+>""")
+internal val AUTOLINK = Regex("""<[^<>\s]+>""")
 
 /** Inline code spans. Their content is taken verbatim — spaces and all. */
 private val INLINE_CODE = Regex("""`([^`\n]+)`""")
@@ -192,12 +231,18 @@ private fun buildMask(text: String, includeCodeBlocks: Boolean): BooleanArray {
     if (!includeCodeBlocks) {
     var inFence = false
     var fenceMarker = ""
+    var fenceQuotes = 0
     var lineStart = 0
     while (lineStart <= text.length) {
         val nl = text.indexOf('\n', lineStart)
         val lineEnd = if (nl < 0) text.length else nl
         val line = text.substring(lineStart, lineEnd)
-        val trimmed = line.trimStart()
+        val quotes = line.takeWhile { it.isWhitespace() || it == '>' }.count { it == '>' }
+        // The quote the fence sits in ended, and the fence with it.
+        if (inFence && quotes < fenceQuotes) inFence = false
+        // A fence inside a quote starts behind the '>' markers; in a fence any further '>' is code.
+        var markers = if (inFence) fenceQuotes else quotes
+        val trimmed = line.trimStart { it.isWhitespace() || (it == '>' && markers-- > 0) }
         val fence = when {
             trimmed.startsWith("```") -> "```"
             trimmed.startsWith("~~~") -> "~~~"
@@ -214,6 +259,7 @@ private fun buildMask(text: String, includeCodeBlocks: Boolean): BooleanArray {
                 for (k in lineStart until lineEnd) mask[k] = true
                 inFence = true
                 fenceMarker = fence
+                fenceQuotes = quotes
             }
             indentedCode -> for (k in lineStart until lineEnd) mask[k] = true
         }

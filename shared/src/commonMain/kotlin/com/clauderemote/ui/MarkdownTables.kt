@@ -100,7 +100,10 @@ internal object MarkdownTables {
      *  Internal rather than private: the chat table card renders cells with
      *  the same rules the clipboard does, and two copies of this had already
      *  drifted apart (the card's own split mis-handled `\|` and links). */
-    internal fun splitCells(line: String): List<String> {
+    internal fun splitCells(line: String): List<String> = splitRawCells(line).map(::stripInlineMarkdown)
+
+    /** [splitCells] before the inline markdown is taken off; [inlinePieces] reads such a cell with its links. */
+    internal fun splitRawCells(line: String): List<String> {
         val t = line.trim()
         val cells = mutableListOf<String>()
         val cur = StringBuilder()
@@ -117,7 +120,7 @@ internal object MarkdownTables {
         // The outer pipes produce an empty cell at each end.
         if (cells.isNotEmpty() && cells.first().isBlank()) cells.removeAt(0)
         if (cells.isNotEmpty() && cells.last().isBlank()) cells.removeAt(cells.size - 1)
-        return cells.map { stripInlineMarkdown(it.trim()) }
+        return cells.map { it.trim() }
     }
 
     /**
@@ -125,14 +128,79 @@ internal object MarkdownTables {
      * show up as literal `**` noise. Links keep their text, dropping the URL —
      * a URL inside an aligned column destroys the layout for no gain.
      */
-    internal fun stripInlineMarkdown(s: String): String {
-        var r = s
-        r = Regex("""\[([^\]]*)]\([^)]*\)""").replace(r) { it.groupValues[1] }
-        r = Regex("""\*\*([^*]+)\*\*""").replace(r) { it.groupValues[1] }
-        r = Regex("""__([^_]+)__""").replace(r) { it.groupValues[1] }
-        r = Regex("""(?<![*\w])\*([^*]+)\*(?![*\w])""").replace(r) { it.groupValues[1] }
-        r = Regex("""`([^`]+)`""").replace(r) { it.groupValues[1] }
-        return r
+    internal fun stripInlineMarkdown(s: String): String = inlinePieces(s).joinToString("") { it.text }
+
+    /** A run of a cell's text, and where it leads when it is a link. */
+    internal data class CellPiece(val text: String, val url: String?)
+
+    private val CODE = Regex("""(?<!`)(`+)(?!`)(.+?)(?<!`)\1(?!`)""")
+
+    // The target may hold one level of parentheses (`…/wiki/A_(b)`). Every length is bounded: an open `[a](` repeated
+    // through a cell must not make the search quadratic.
+    internal val LINK = Regex(
+        """\[([^\]]{0,500})]\(\s{0,9}(<[^<>]{0,2000}>|[^()\s]{0,2000}(?:\([^()\s]{0,500}\)[^()\s]{0,500}){0,9})(?:\s[^)]{0,500})?\)""",
+    )
+
+    // Emphasis only where markdown sees it: no space just inside the markers, and `_` never inside a word.
+    private val EMPHASIS = listOf(
+        Regex("""\*\*(?=\S)([^*]+)(?<=\S)\*\*"""),
+        Regex("""(?<!\w)__(?=\S)([^_]+)(?<=\S)__(?!\w)"""),
+        Regex("""(?<![*\w])\*(?=\S)([^*]+)(?<=\S)\*(?![*\w])"""),
+    )
+
+    // Unicode noncharacters: they stand in for code and link boundaries while the emphasis markers go.
+    private const val CODE_START = '\uFDD0'
+    private const val CODE_END = '\uFDD1'
+    private const val LINK_START = '\uFDD2'
+    private const val LINK_END = '\uFDD3'
+    private val CODE_PLACE = Regex("$CODE_START(\\d+)$CODE_END")
+
+    /** Text no marker is looked for in: inline code, an image's target. */
+    private class Literal(val shown: String, val source: String)
+
+    /** The text of a raw cell without its markdown markers. Inline code is literal: `__init__` stays whole. */
+    internal fun inlinePieces(cell: String): List<CellPiece> {
+        val code = mutableListOf<Literal>()
+        val urls = ArrayDeque<String>()
+        var r = cell.filterNot { it in CODE_START..LINK_END }
+        fun place(literal: Literal): String { code += literal; return "$CODE_START${code.lastIndex}$CODE_END" }
+        fun target(raw: String, part: (Literal) -> String) =
+            CODE_PLACE.replace(raw) { part(code[it.groupValues[1].toInt()]) }.removeSurrounding("<", ">")
+        r = CODE.replace(r) { place(Literal(it.groupValues[2], it.value)) }
+        // The target is cut before it is placed: a cut through a placeholder would leave half of one behind.
+        r = InlineImages.IMAGE.replace(r) {
+            val shown = InlineImages.displayTarget(target(it.groupValues[2], Literal::shown))
+            InlineImages.asText(it.groupValues[1], place(Literal(shown, shown)))
+        }
+        r = LINK.replace(r) {
+            // Backticks in a target are part of the target.
+            urls += target(it.groupValues[2], Literal::source)
+            "$LINK_START${it.groupValues[1]}$LINK_END"
+        }
+        for (marker in EMPHASIS) r = marker.replace(r) { it.groupValues[1] }
+        val out = mutableListOf<CellPiece>()
+        val cur = StringBuilder()
+        var url: String? = null
+        fun flush() {
+            if (cur.isNotEmpty()) out += CellPiece(cur.toString(), url)
+            cur.clear()
+        }
+        var i = 0
+        while (i < r.length) {
+            when (val ch = r[i]) {
+                CODE_START -> {
+                    val end = r.indexOf(CODE_END, i)
+                    cur.append(code[r.substring(i + 1, end).toInt()].shown)
+                    i = end
+                }
+                LINK_START -> { flush(); url = urls.removeFirst().ifBlank { null } }
+                LINK_END -> { flush(); url = null }
+                else -> cur.append(ch)
+            }
+            i++
+        }
+        flush()
+        return out
     }
 
     /** Display width in characters; surrogate pairs count once. */

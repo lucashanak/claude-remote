@@ -31,7 +31,10 @@ internal object InlineImages {
     }
 
     // `![alt](target)` — target may carry a "title" and may be <bracketed>.
-    private val IMAGE = Regex("""!\[([^\]\n]*)]\(\s*(<[^>\n]+>|[^)\s]+)(?:\s+"[^"\n]*")?\s*\)""")
+    // The alt stops at the next `![`, the target at a parenthesis without a pair: a run of thousands of them must not
+    // make the search quadratic. The alt's length is bounded because the regex engine recurses over it, and thousands
+    // of emoji overflowed the stack.
+    internal val IMAGE = Regex("""!\[((?:(?!!\[)[^\]\n]){0,1000})]\(\s*(<[^>\n]{1,2000}>|[^()\s]+(?:\([^()\s]{0,500}\)[^()\s]{0,500}){0,9})(?:\s+"[^"\n]*")?\s*\)""")
 
     fun split(markdown: String): List<Segment> {
         if (!markdown.contains("![")) return listOf(Segment.Text(markdown))
@@ -44,6 +47,9 @@ internal object InlineImages {
             }
         }
         var fence: Fence? = null
+        // Where the text of each open list level starts; what sits below an item is indented without being code.
+        val listIndents = ArrayDeque<Int>()
+        var afterBlank = true
         val lines = markdown.split('\n')
         lines.forEachIndexed { index, line ->
             val suffix = if (index < lines.size - 1) "\n" else ""
@@ -54,16 +60,27 @@ internal object InlineImages {
                 pending.append(line).append(suffix)
                 return@forEachIndexed
             }
-            Fence.openedBy(line)?.let {
+            val indent = line.length - line.trimStart().length
+            val item = LIST_ITEM.find(line)?.takeIf { indent < (listIndents.lastOrNull() ?: 0) + 4 }
+            if (item != null || (afterBlank && line.isNotBlank())) {
+                while (listIndents.isNotEmpty() && indent < listIndents.last()) listIndents.removeLast()
+            }
+            if (item != null) listIndents.addLast(item.value.length)
+            val listIndent = listIndents.lastOrNull() ?: 0
+            val inList = listIndents.isNotEmpty() && indent < listIndent + 4
+            afterBlank = line.isBlank()
+            Fence.openedBy(line, listIndent)?.let {
                 fence = it
                 pending.append(line).append(suffix)
                 return@forEachIndexed
             }
-            if (isIndentedCode(line)) {
+            if (!inList && isIndentedCode(line)) {
                 pending.append(line).append(suffix)
                 return@forEachIndexed
             }
-            val standalone = standaloneImages(line)
+            // This deep it can only sit in a list item. Cut out there, the item's next paragraph would start a segment
+            // four spaces in and read as code, so the image stays in the item as text.
+            val standalone = if (isIndentedCode(line)) null else standaloneImages(line)
             if (standalone != null) {
                 flush()
                 standalone.forEach { out += it }
@@ -84,30 +101,33 @@ internal object InlineImages {
      * carry nothing else — an inner three-backtick line, or a line with an info
      * string, does not close a four-backtick block.
      */
-    private class Fence(val char: Char, val length: Int) {
+    private class Fence(val char: Char, val length: Int, val listIndent: Int) {
         fun closedBy(line: String): Boolean {
             val t = line.trimStart()
-            if (line.length - t.length > 3) return false
+            if (line.length - t.length > listIndent + 3) return false
             val run = t.takeWhile { it == char }.length
             return run >= length && t.substring(run).isBlank()
         }
 
         companion object {
-            fun openedBy(line: String): Fence? {
+            /** [listIndent]: where the text of the list item the line sits in starts, 0 outside a list. */
+            fun openedBy(line: String, listIndent: Int): Fence? {
                 val t = line.trimStart()
-                if (line.length - t.length > 3) return null
+                if (line.length - t.length > listIndent + 3) return null
                 val c = t.firstOrNull() ?: return null
                 if (c != '`' && c != '~') return null
                 val run = t.takeWhile { it == c }.length
                 if (run < 3) return null
                 // A backtick fence's info string may not contain a backtick.
                 if (c == '`' && t.substring(run).contains('`')) return null
-                return Fence(c, run)
+                return Fence(c, run, listIndent)
             }
         }
     }
 
-    /** Four spaces or a tab of indentation is a code block in CommonMark. */
+    private val LIST_ITEM = Regex("""^\s*(?:[-*+]|\d{1,9}[.)])\s+""")
+
+    /** Four spaces or a tab of indentation is a code block in CommonMark, unless a list item reaches that far. */
     private fun isIndentedCode(line: String): Boolean =
         line.isNotBlank() && (line.startsWith("    ") || line.startsWith("\t"))
 
@@ -145,22 +165,24 @@ internal object InlineImages {
             val start = m.range.first
             if (codeSpans.any { start in it }) continue
             if (start > 0 && line[start - 1] == '\\') continue
-            val target = displayTarget(targetOf(m))
             sb.append(line, cursor, start)
-            val alt = m.groupValues[1].trim()
-            sb.append(if (alt.isBlank()) target else "$alt ($target)")
+            sb.append(asText(m.groupValues[1], targetOf(m)))
             cursor = m.range.last + 1
         }
         sb.append(line, cursor, line.length)
         return sb.toString()
     }
 
+    /** An image that is not shown, in words: "alt (path)". */
+    internal fun asText(alt: String, target: String): String =
+        if (alt.isBlank()) displayTarget(target) else "${alt.trim()} (${displayTarget(target)})"
+
     /**
      * What goes in the parentheses. A `data:` URI is kilobytes of base64 —
      * printing it whole would bury the answer under its own payload, so a long
      * target is cut to something that still identifies the image.
      */
-    private fun displayTarget(target: String): String =
+    internal fun displayTarget(target: String): String =
         if (target.length <= 80) target else target.take(79) + "…"
 
     private fun targetOf(m: MatchResult): String = m.groupValues[2].removeSurrounding("<", ">").trim()

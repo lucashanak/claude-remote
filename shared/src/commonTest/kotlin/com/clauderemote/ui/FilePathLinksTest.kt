@@ -204,4 +204,56 @@ class FilePathLinksTest {
         // A miss must go stale so a file created later still becomes a link.
         assertNull(c["/miss.txt"])
     }
+
+    // ---- links Claude wrote itself -----------------------------------------
+
+    @Test
+    fun aLinkWithoutASchemeIsAFileOnTheServer() {
+        assertEquals("shared/App.kt", serverPathOfLink("shared/App.kt:12"))
+        assertEquals("App.kt", serverPathOfLink("App.kt:12:3"))
+        assertEquals("/tmp/a b.pdf", serverPathOfLink("/tmp/a b.pdf"))
+        assertEquals("docs/x.md", serverPathOfLink("docs/x.md#L12-L20"))
+        assertEquals("a@b/c.txt", serverPathOfLink("a@b/c.txt"))
+        assertEquals("/tmp/x", serverPathOfLink("crfile:///tmp/x"))
+    }
+
+    @Test
+    fun everyOtherLinkBelongsToThePlatform() {
+        for (uri in listOf("https://a.cz/x:12", "mailto:a@b.cz", "tel:123", "#kotva", "//a.cz/x", "www.a.cz/x", "a@b.cz", ""))
+            assertEquals(null, serverPathOfLink(uri), uri)
+    }
+
+    @Test
+    fun aPathInAFenceInsideAQuoteIsNotRewritten() {
+        val md = "> ```\n> cat /tmp/a.txt\n> ```\n>\n> viz /tmp/a.txt"
+        assertEquals("> ```\n> cat /tmp/a.txt\n> ```\n>\n> viz [/tmp/a.txt](crfile:///tmp/a.txt)", linkifyRemoteFilePaths(md, setOf("/tmp/a.txt")))
+    }
+
+    @Test
+    fun aQuotedFenceInsideACodeBlockIsCode() {
+        val p = setOf("/tmp/a.txt")
+        val md = "```\n> ```\n/tmp/a.txt\n```\n/tmp/a.txt"
+        assertEquals("```\n> ```\n/tmp/a.txt\n```\n[/tmp/a.txt](crfile:///tmp/a.txt)", linkifyRemoteFilePaths(md, p))
+        val nested = "> ```\n> > ```\n> /tmp/a.txt\n> ```\n> /tmp/a.txt"
+        assertEquals("> ```\n> > ```\n> /tmp/a.txt\n> ```\n> [/tmp/a.txt](crfile:///tmp/a.txt)", linkifyRemoteFilePaths(nested, p))
+    }
+
+    @Test
+    fun aFenceEndsWithTheQuoteItIsIn() {
+        assertEquals("> ```\n> x\n\n[/tmp/a.txt](crfile:///tmp/a.txt)", linkifyRemoteFilePaths("> ```\n> x\n\n/tmp/a.txt", setOf("/tmp/a.txt")))
+    }
+
+    @Test
+    fun aLinkTargetIsReadAsAUrl() {
+        assertEquals("docs/a.md", serverPathOfLink("docs/a.md#nadpis"))
+        assertEquals("docs/a.md", serverPathOfLink("docs/a.md#část-2.1"))
+        assertEquals("C#/a.cs", serverPathOfLink("C#/a.cs"))
+        assertEquals("C#/a.cs", serverPathOfLink("C%23/a.cs#L5"))
+        assertEquals("my file.md", serverPathOfLink("my%20file.md"))
+        assertEquals("zpráva (1).pdf", serverPathOfLink("zpr%C3%A1va%20%281%29.pdf"))
+        // Not an encoding, not UTF-8, a line break: as written.
+        for (s in listOf("100%.txt", "a%zz.txt", "a%FF.txt", "a%0Ab.txt")) assertEquals(s, serverPathOfLink(s))
+        // Our own links carry the path itself.
+        assertEquals("/tmp/a%20b#c", serverPathOfLink("crfile:///tmp/a%20b#c"))
+    }
 }

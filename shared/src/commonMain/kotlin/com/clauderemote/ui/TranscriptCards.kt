@@ -41,13 +41,17 @@ import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.platform.UriHandler
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.LinkAnnotation
+import androidx.compose.ui.text.TextLinkStyles
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.style.TextDecoration
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withLink
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -63,12 +67,25 @@ import com.clauderemote.ui.components.CRCard
 import com.clauderemote.ui.components.Pill
 import com.clauderemote.ui.theme.CRTheme
 import com.clauderemote.ui.theme.CRType
+import com.clauderemote.util.FileLogger
+import com.mikepenz.markdown.compose.LocalOrderedListHandler
+import com.mikepenz.markdown.compose.components.CurrentComponentsBridge
+import com.mikepenz.markdown.compose.components.MarkdownComponentModel
+import com.mikepenz.markdown.compose.components.MarkdownComponents
 import com.mikepenz.markdown.m3.Markdown
+import com.mikepenz.markdown.model.BulletHandler
+import com.mikepenz.markdown.model.DefaultMarkdownAnnotator
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Density
 import kotlinx.coroutines.launch
+import org.intellij.markdown.IElementType
+import org.intellij.markdown.MarkdownElementTypes
+import org.intellij.markdown.MarkdownTokenTypes
+import org.intellij.markdown.ast.ASTNode
+import org.intellij.markdown.flavours.gfm.GFMElementTypes
+import org.intellij.markdown.flavours.gfm.GFMTokenTypes
 
 /** Small per-message button that copies [text] to the clipboard, with a brief
  *  check-mark confirmation.
@@ -184,6 +201,49 @@ private fun PendingDot(modifier: Modifier = Modifier) {
     )
 }
 
+/** A stretch of a prompt: typed by the user, or [pasted] as a block Claude Code wrapped in `<pasted_content>`. */
+internal data class PromptPart(val text: String, val pasted: Boolean)
+
+private val PASTED = Regex("""<pasted_content(?:\s[^<>]*)?>([\s\S]*?)</pasted_content>""")
+
+/** The prompt as shown: without the `<pasted_content>` tags. Only a complete pair counts, anything else is the user's text. */
+internal fun promptParts(text: String): List<PromptPart> {
+    val out = mutableListOf<PromptPart>()
+    fun add(part: String, pasted: Boolean) {
+        if (part.isNotBlank()) out += PromptPart(part.trim('\n', '\r'), pasted)
+    }
+    var cursor = 0
+    for (m in PASTED.findAll(text)) {
+        add(text.substring(cursor, m.range.first), pasted = false)
+        add(m.groupValues[1], pasted = true)
+        cursor = m.range.last + 1
+    }
+    if (cursor == 0) return listOf(PromptPart(text, pasted = false))
+    add(text.substring(cursor), pasted = false)
+    return out
+}
+
+/** Prompt text; long pasted prompts (logs, stack traces) collapse to the first 10 lines so they don't dominate the
+ *  conversation. */
+@Composable
+private fun ColumnScope.PromptText(text: String, stateKey: String) {
+    val lines = remember(text) { text.lines() }
+    val collapsible = lines.size > 12
+    var expanded by rememberSaveable(stateKey) { mutableStateOf(false) }
+    RichBody(if (collapsible && !expanded) lines.take(10).joinToString("\n") else text)
+    if (collapsible) {
+        Text(
+            if (expanded) "▲ show less" else "▼ show all (${lines.size} lines)",
+            style = CRType.monoTiny,
+            color = CRTheme.colors.accent,
+            modifier = Modifier
+                .align(Alignment.End)
+                .clickable { expanded = !expanded }
+                .padding(top = 2.dp)
+        )
+    }
+}
+
 @Composable
 internal fun UserPromptCard(entry: TranscriptEntry.UserPrompt) {
     val c = CRTheme.colors
@@ -223,25 +283,15 @@ internal fun UserPromptCard(entry: TranscriptEntry.UserPrompt) {
                 }
             }
             Spacer(Modifier.height(4.dp))
-            // Long pasted prompts (logs, stack traces) collapse to the first
-            // 10 lines so they don't dominate the conversation.
-            val lines = remember(entry.text) { entry.text.lines() }
-            val collapsible = lines.size > 12
-            var promptExpanded by rememberSaveable(entry.id) { mutableStateOf(false) }
-            val shown = if (collapsible && !promptExpanded)
-                lines.take(10).joinToString("\n")
-            else entry.text
-            RichBody(shown, textAlign = androidx.compose.ui.text.style.TextAlign.End)
-            if (collapsible) {
-                Text(
-                    if (promptExpanded) "▲ show less" else "▼ show all (${lines.size} lines)",
-                    style = CRType.monoTiny,
-                    color = c.accent,
-                    modifier = Modifier
-                        .align(Alignment.End)
-                        .clickable { promptExpanded = !promptExpanded }
-                        .padding(top = 2.dp)
-                )
+            val parts = remember(entry.text) { promptParts(entry.text) }
+            parts.forEachIndexed { i, part ->
+                if (!part.pasted) PromptText(part.text, "${entry.id}#$i")
+                else Column(
+                    Modifier.fillMaxWidth().padding(vertical = 2.dp).leftAccentBar(c.accent.copy(alpha = 0.5f), 2.dp).padding(start = 10.dp)
+                ) {
+                    Text("pasted text", style = CRType.monoTiny, color = c.textDim)
+                    PromptText(part.text, "${entry.id}#$i")
+                }
             }
         }
     }
@@ -262,7 +312,8 @@ internal fun SlashCommandRow(entry: TranscriptEntry.SlashCommand) {
                 .padding(horizontal = m.cardPadH, vertical = 4.dp)
         ) {
             Text(
-                "/${entry.name}${if (entry.args.isNotBlank()) " ${entry.args}" else ""}",
+                // A local shell command comes as `!git status`.
+                "${if (entry.name.startsWith("!")) "" else "/"}${entry.name}${if (entry.args.isNotBlank()) " ${entry.args}" else ""}",
                 style = CRType.mono,
                 color = c.accent
             )
@@ -337,13 +388,14 @@ internal fun AssistantTextCard(
             // rewritten as text so its table/list/quote stays one block.
             else InlineImages.split(entry.text).takeIf { it != listOf(InlineImages.Segment.Text(entry.text)) }
         }
+        val onCard = framed && !entry.isError
         if (segments == null || loadImage == null) {
-            RichBody(entry.text, onFileLink = onFileLink, verifiedPaths = verifiedPaths)
+            RichBody(entry.text, onFileLink = onFileLink, verifiedPaths = verifiedPaths, onCard = onCard)
         } else {
             segments.forEach { segment ->
                 when (segment) {
                     is InlineImages.Segment.Text -> if (segment.markdown.isNotBlank()) {
-                        RichBody(segment.markdown, onFileLink = onFileLink, verifiedPaths = verifiedPaths)
+                        RichBody(segment.markdown, onFileLink = onFileLink, verifiedPaths = verifiedPaths, onCard = onCard)
                     }
                     is InlineImages.Segment.Image -> InlineImage(
                         alt = segment.alt,
@@ -366,7 +418,15 @@ internal fun AssistantTextCard(
                 entry.timestamp?.let { formatTimestamp(it) }
             ).joinToString(" · ")
             if (meta.isNotBlank()) {
-                Text(meta, style = CRType.monoTiny, color = c.textDim.copy(alpha = 0.7f))
+                Text(
+                    meta,
+                    style = CRType.monoTiny,
+                    color = c.textDim.copy(alpha = 0.7f),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    // Large text shortens this, never the buttons after it.
+                    modifier = Modifier.weight(1f, fill = false),
+                )
             }
             CopyButton(entry.text, modifier = Modifier.size(22.dp), tint = c.textDim.copy(alpha = 0.7f), rich = true)
             SpeakerButton(
@@ -466,12 +526,13 @@ internal fun ToolRow(
                     displayName,
                     style = CRType.mono,
                     maxLines = 1,
+                    overflow = if (summary == null) TextOverflow.Clip else TextOverflow.Ellipsis,
                     color = if (errorTint) c.disconnected else c.text,
                     // With no summary the name takes the line, so a long name
                     // can still be read (and scrolled) rather than clipped by
                     // an empty neighbour that owns the width.
                     modifier = if (summary == null) Modifier.weight(1f).horizontalScroll(rememberScrollState())
-                    else Modifier.padding(end = 8.dp)
+                    else Modifier.atMostHalfTheRow().padding(end = 8.dp)
                 )
                 if (summary != null) {
                     Text(
@@ -508,6 +569,13 @@ internal fun ToolRow(
     } else {
         Box(Modifier.padding(horizontal = 4.dp)) { rowContent() }
     }
+}
+
+/** An `mcp__…` name can be wider than a phone: half the row stays for what the call does. */
+private fun Modifier.atMostHalfTheRow(): Modifier = layout { measurable, constraints ->
+    val max = if (constraints.hasBoundedWidth) constraints.maxWidth / 2 else constraints.maxWidth
+    val placeable = measurable.measure(constraints.copy(minWidth = 0, maxWidth = max))
+    layout(placeable.width, placeable.height) { placeable.place(0, 0) }
 }
 
 @Composable
@@ -775,8 +843,13 @@ internal fun AskUserQuestionCard(
     val c = CRTheme.colors
     val m = CRTheme.metrics
     val questions = remember(entry.fullInput) { parseAskUserQuestions(entry.fullInput) }
-    val answered = result != null
-    val accent = if (answered) c.ready else c.approval
+    // The user dismissed the question: the result is an error, not an answer.
+    val declined = result?.isError == true
+    val accent = when {
+        declined -> c.textDim
+        result != null -> c.ready
+        else -> c.approval
+    }
     CRCard(
         background = c.surface,
         borderColor = accent.copy(alpha = 0.6f),
@@ -789,7 +862,11 @@ internal fun AskUserQuestionCard(
                 modifier = Modifier.fillMaxWidth(),
             ) {
                 Pill(
-                    text = if (answered) "ANSWERED" else "CLAUDE ASKS",
+                    text = when {
+                        declined -> "NOT ANSWERED"
+                        result != null -> "ANSWERED"
+                        else -> "CLAUDE ASKS"
+                    },
                     background = accent.copy(alpha = 0.18f),
                     foreground = accent,
                 )
@@ -831,11 +908,13 @@ internal fun AskUserQuestionCard(
                     }
                 }
             }
-            if (answered) {
+            if (result != null && declined) {
+                Text(result.text.trim(), style = CRType.mono, color = c.textDim)
+            } else if (result != null) {
                 // FIX E: extract just the answer value(s) from the verbose tool_result
                 // text. Claude writes e.g. `User has answered your questions: "q"="a". …`
                 // Pull out all `="<value>"` portions; fall back to the trimmed raw text.
-                val rawAnswer = result!!.text.trim()
+                val rawAnswer = result.text.trim()
                 val answer = extractAskAnswers(rawAnswer).ifBlank { rawAnswer }
                 if (answer.isNotBlank()) {
                     Spacer(Modifier.height(2.dp))
@@ -985,23 +1064,99 @@ internal fun SystemNoteRow(entry: TranscriptEntry.SystemNote) {
     }
 }
 
+/** Is this marker one that [ASTNode.parent] consumed as its own delimiter, rather than text that looks like one? */
+private fun ASTNode.isDelimiterOfItsParent(): Boolean {
+    val p = parent ?: return false
+    val length = when (p.type) {
+        MarkdownElementTypes.EMPH -> 1
+        MarkdownElementTypes.STRONG, GFMElementTypes.STRIKETHROUGH -> 2
+        else -> return false
+    }
+    return startOffset - p.startOffset < length || p.endOffset - endOffset < length
+}
+
+/**
+ * Draws what the markdown library has no case for and silently drops: a lone `~` ("~5 minut", `~/kod`), `$`, a tag
+ * (`List<String>`), a mail autolink, half of `m[0][1]`, an image (which left a hole in its size). Literal `*` and `_`
+ * go through here too, because the library prints either as `*` and so turned `__init__` into `**init**`. It is asked
+ * inside inline code as well.
+ */
+internal val ChatMarkdownAnnotator = DefaultMarkdownAnnotator { content, node ->
+    when (node.type) {
+        GFMTokenTypes.TILDE, GFMTokenTypes.DOLLAR, MarkdownTokenTypes.EMPH, MarkdownTokenTypes.HTML_TAG,
+        MarkdownTokenTypes.EMAIL_AUTOLINK, MarkdownTokenTypes.BAD_CHARACTER -> {
+            if (!node.isDelimiterOfItsParent()) {
+                append(withoutRemoteFileLinks(content.substring(node.startOffset, node.endOffset)))
+            }
+            true
+        }
+        // Not only what InlineImages rewrote: a prompt does not go through it, and its pattern does not know every image.
+        MarkdownElementTypes.IMAGE -> {
+            val target = node.firstInside(MarkdownElementTypes.LINK_DESTINATION)
+            val alt = node.firstInside(MarkdownElementTypes.LINK_TEXT)
+            append(withoutRemoteFileLinks(
+                if (target == null) node.sourceIn(content)
+                else InlineImages.asText(
+                    alt?.sourceIn(content).orEmpty().removeSurrounding("[", "]"),
+                    target.sourceIn(content).removeSurrounding("<", ">"),
+                ),
+            ))
+            true
+        }
+        MarkdownElementTypes.FULL_REFERENCE_LINK -> {
+            val isLink = node.isDefinedReference(content)
+            if (!isLink) append(withoutRemoteFileLinks(node.sourceIn(content)))
+            !isLink
+        }
+        else -> false
+    }
+}
+
+private fun ASTNode.firstInside(wanted: IElementType): ASTNode? =
+    children.firstNotNullOfOrNull { if (it.type == wanted) it else it.firstInside(wanted) }
+
+private val ZERO_ITEM = Regex("""^\s*0[.)]\s""", RegexOption.MULTILINE)
+
+/**
+ * The numbers of ordered lists as [text] has them. The library counts every list from 1, so a list continued behind a
+ * code block started over and "do number 2" meant another item. Items that all say `1.` are counted, as markdown does.
+ */
+internal fun listNumbers(text: String): BulletHandler {
+    val fromZero = ZERO_ITEM.containsMatchIn(text)
+    return BulletHandler { _, bullet, index ->
+        val source = bullet?.trim()?.toString().orEmpty()
+        val number = source.dropLast(1).toIntOrNull()
+        val shown = if (number == null || (number == 1 && index > 0 && !fromZero)) index + 1 else number
+        "$shown${source.takeLast(1).ifEmpty { "." }} "
+    }
+}
+
+/** Columns the container (a list item) indents this node by; its later lines carry that indent in the source. */
+private fun MarkdownComponentModel.indent(): Int =
+    node.startOffset - (content.lastIndexOf('\n', (node.startOffset - 1).coerceAtLeast(0)) + 1).coerceAtMost(node.startOffset)
+
 /**
  * Render a chunk of markdown using multiplatform-markdown-renderer.
- * Typography and colors use CRTheme tokens.
+ * Typography and colors use CRTheme tokens. [onCard]: the text lies on a surface2 card, where a code block needs
+ * another background to show where it ends.
  */
 @Composable
-private fun RichBody(
+internal fun RichBody(
     text: String,
-    textAlign: androidx.compose.ui.text.style.TextAlign? = null,
     onFileLink: ((String) -> Unit)? = null,
     verifiedPaths: Set<String> = emptySet(),
+    onCard: Boolean = false,
 ) {
     val c = CRTheme.colors
     val mono = FontFamily.Monospace
     val body = CRType.bodyDim.copy(
         lineHeight = CRType.bodyDim.fontSize * 1.15f,
-        textAlign = textAlign ?: CRType.bodyDim.textAlign,
     )
+    if (remember(text) { tooCostlyForMarkdown(text) }) {
+        Text(text, style = body, color = c.text)
+        return
+    }
+    val codeBackground = if (onCard) c.bg else c.surface2
     val codeStyle = CRType.monoTiny
     val typography = com.mikepenz.markdown.m3.markdownTypography(
         h1 = CRType.sectionH.copy(fontWeight = FontWeight.Bold, fontSize = CRType.xl),
@@ -1016,6 +1171,8 @@ private fun RichBody(
         code = codeStyle,
         inlineCode = codeStyle,
         list = body,
+        ordered = body,
+        bullet = body,
         link = body.copy(
             color = c.accent,
             textDecoration = androidx.compose.ui.text.style.TextDecoration.Underline
@@ -1031,8 +1188,8 @@ private fun RichBody(
         codeText = c.working,
         inlineCodeText = c.working,
         linkText = c.accent,
-        codeBackground = c.surface2,
-        inlineCodeBackground = c.surface2,
+        codeBackground = codeBackground,
+        inlineCodeBackground = codeBackground,
         dividerColor = c.border.copy(alpha = 0.4f)
     )
     // When the caller can act on file links, rewrite paths Claude mentioned into
@@ -1045,72 +1202,87 @@ private fun RichBody(
     val uriHandler = remember(onFileLink, platformUriHandler) {
         object : UriHandler {
             override fun openUri(uri: String) {
-                if (onFileLink != null && uri.startsWith(REMOTE_FILE_SCHEME)) {
-                    onFileLink(uri.removePrefix(REMOTE_FILE_SCHEME))
-                } else {
+                // The target of a `[label]: /path` line may have become a file link itself.
+                val path = if (onFileLink != null) serverPathOfLink(withoutRemoteFileLinks(uri)) else null
+                if (onFileLink != null && path != null) {
+                    onFileLink(path)
+                    return
+                }
+                // Claude writes targets the system refuses (`https://a.cz/{id}`), and nobody above a tap catches that.
+                try {
                     platformUriHandler.openUri(uri)
+                } catch (e: Exception) {
+                    FileLogger.log("Chat", "link not opened: ${e::class.simpleName}")
                 }
             }
         }
     }
-    CompositionLocalProvider(LocalUriHandler provides uriHandler) {
+    // Claude hands over a file by dropping the bare path in a fence, so code blocks need their own clickable
+    // rendering: markdown injected into a fence would show up as literal `[x](crfile://x)` text.
+    val codeBlock: @Composable ColumnScope.(MarkdownComponentModel) -> Unit = { model ->
+        CodeBlockWithFileLinks(
+            fenceInnerText(model.content.substring(model.node.startOffset, model.node.endOffset), model.indent()),
+            verifiedPaths,
+            onFileLink,
+            codeBackground,
+        )
+    }
+    // The library's default block-quote renderer only shows the FIRST paragraph of a multi-paragraph quote — the rest
+    // of a quoted email/message silently vanished (only the greeting line showed). Render the full quote ourselves:
+    // strip one level of '>' markers and run the inner text back through Markdown() behind a left accent bar, with the
+    // same components, so that a quote inside the quote (and its tables and code) is drawn the same way.
+    lateinit var components: MarkdownComponents
+    // Every markdown pass of the message goes through here, so that none loses what the flavour and annotator put back.
+    val markdown: @Composable (String) -> Unit = { source ->
         Markdown(
-            content = content,
+            content = source,
             colors = colors,
             typography = typography,
             padding = padding,
-            components = com.mikepenz.markdown.compose.components.markdownComponents(
-                table = { model -> CRMarkdownTable(model) },
-                // Claude hands over a file by dropping the bare path in a fence, so
-                // code blocks need their own clickable rendering — markdown injected
-                // into a fence would show up as literal `[x](crfile://x)` text.
-                codeFence = { model ->
-                    CodeBlockWithFileLinks(
-                        fenceInnerText(model.content.substring(model.node.startOffset, model.node.endOffset)),
-                        verifiedPaths,
-                        onFileLink,
-                    )
-                },
-                codeBlock = { model ->
-                    CodeBlockWithFileLinks(
-                        fenceInnerText(model.content.substring(model.node.startOffset, model.node.endOffset)),
-                        verifiedPaths,
-                        onFileLink,
-                    )
-                },
-                blockQuote = { model ->
-                    // The library's default block-quote renderer only shows the
-                    // FIRST paragraph of a multi-paragraph quote — the rest of a
-                    // quoted email/message silently vanished (only the greeting
-                    // line showed). Render the full quote ourselves: strip the '>'
-                    // markers and run the inner text back through Markdown() (so
-                    // paragraphs, emphasis, etc. are preserved) behind a left
-                    // accent bar. Stripping the markers means `inner` is no longer
-                    // a quote, so this doesn't recurse.
-                    val raw = model.content.substring(model.node.startOffset, model.node.endOffset)
-                    val inner = raw.lineSequence()
-                        .map { it.replace(Regex("^\\s*>\\s?"), "") }
-                        .joinToString("\n")
-                        .trim()
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(vertical = 2.dp)
-                            .leftAccentBar(c.border.copy(alpha = 0.5f), 2.dp)
-                            .padding(start = 10.dp)
-                    ) {
-                        Markdown(
-                            content = inner,
-                            colors = colors,
-                            typography = typography,
-                            padding = padding,
-                        )
-                    }
-                }
-            )
+            flavour = ChatMarkdownFlavour,
+            annotator = ChatMarkdownAnnotator,
+            components = components,
         )
     }
+    val blockQuote: @Composable ColumnScope.(MarkdownComponentModel) -> Unit = { model ->
+        val lines = model.content.substring(model.node.startOffset, model.node.endOffset).lines()
+        val inner = lines.joinToString("\n") { it.replace(QUOTE_MARKER, "") }.trim()
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(vertical = 2.dp)
+                .leftAccentBar(c.textDim.copy(alpha = 0.6f), 2.dp)
+                .padding(start = 10.dp)
+        ) {
+            markdown(inner)
+        }
+    }
+    components = com.mikepenz.markdown.compose.components.markdownComponents(
+        table = { model -> CRMarkdownTable(model) },
+        codeFence = codeBlock,
+        codeBlock = codeBlock,
+        blockQuote = blockQuote,
+        linkDefinition = { model ->
+            with(CurrentComponentsBridge) { linkDefinition(model) } // remembers the target for the links
+            if (!model.node.isUsedDefinition(model.content)) markdown("\\" + dropIndent(model.node.sourceIn(model.content), model.indent()).trimStart())
+        },
+        custom = { type, model ->
+            // A block of HTML has no renderer in the library, which dropped it with everything written inside.
+            if (type == MarkdownElementTypes.HTML_BLOCK) {
+                val source = model.content.substring(model.node.startOffset, model.node.endOffset)
+                Text(withoutRemoteFileLinks(dropIndent(source, model.indent())), style = body, color = c.text)
+            }
+        },
+    )
+    CompositionLocalProvider(
+        LocalUriHandler provides uriHandler,
+        LocalOrderedListHandler provides remember(text) { listNumbers(text) },
+    ) {
+        markdown(content)
+    }
 }
+
+private val QUOTE_MARKER = Regex("^\\s*>\\s?")
 
 internal data class MarkdownTableCells(
     val header: List<String>,
@@ -1127,17 +1299,28 @@ internal data class MarkdownTableCells(
  * markdown in the grid. The clipboard path already handled both, and the two
  * had no business disagreeing about the same table.
  */
-internal fun parseMarkdownTable(raw: String): MarkdownTableCells {
+internal fun parseMarkdownTable(
+    raw: String,
+    split: (String) -> List<String> = MarkdownTables::splitCells,
+): MarkdownTableCells {
     val sepRegex = Regex("^:?-{2,}:?$")
     val rows = raw.lines()
         .map { it.trim() }
         .filter { it.isNotBlank() }
-        .map { MarkdownTables.splitCells(it) }
+        .map(split)
     val sepIndex = rows.indexOfFirst { row -> row.isNotEmpty() && row.all { sepRegex.matches(it) } }
     return when {
         sepIndex > 0 -> MarkdownTableCells(rows[sepIndex - 1], rows.drop(sepIndex + 1))
         rows.isNotEmpty() -> MarkdownTableCells(rows[0], rows.drop(1))
         else -> MarkdownTableCells(emptyList(), emptyList())
+    }
+}
+
+/** A raw table cell as text, its links tappable. */
+private fun tableCellText(raw: String, linkColor: Color): AnnotatedString = buildAnnotatedString {
+    val style = TextLinkStyles(SpanStyle(color = linkColor, textDecoration = TextDecoration.Underline))
+    for (piece in MarkdownTables.inlinePieces(raw)) {
+        if (piece.url == null) append(piece.text) else withLink(LinkAnnotation.Url(piece.url, style)) { append(piece.text) }
     }
 }
 
@@ -1151,7 +1334,7 @@ private fun CRMarkdownTable(model: com.mikepenz.markdown.compose.components.Mark
     val c = CRTheme.colors
     val raw = model.content.substring(model.node.startOffset, model.node.endOffset)
 
-    val parsed = remember(raw) { parseMarkdownTable(raw) }
+    val parsed = remember(raw) { parseMarkdownTable(raw, MarkdownTables::splitRawCells) }
 
     // Defensive fallback: nothing parseable -> plain monospace text.
     if (parsed.header.isEmpty()) {
@@ -1171,8 +1354,8 @@ private fun CRMarkdownTable(model: com.mikepenz.markdown.compose.components.Mark
         return
     }
 
-    val cleanedHeader = parsed.header
-    val cleanedBody = parsed.body
+    val cleanedHeader = remember(parsed, c.accent) { parsed.header.map { tableCellText(it, c.accent) } }
+    val cleanedBody = remember(parsed, c.accent) { parsed.body.map { row -> row.map { tableCellText(it, c.accent) } } }
     val numCols = (listOf(cleanedHeader) + cleanedBody).maxOf { it.size }
 
     var expanded by remember { mutableStateOf(false) }
@@ -1188,30 +1371,37 @@ private fun CRMarkdownTable(model: com.mikepenz.markdown.compose.components.Mark
             .clickable { expanded = true }
     ) {
         val availableWidth = maxWidth
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .horizontalScroll(rememberScrollState())
-        ) {
-            TableGrid(
-                header = cleanedHeader,
-                body = cleanedBody,
-                numCols = numCols,
-                maxColWidth = 240.dp,
-                availableWidth = availableWidth,
+        Row {
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .horizontalScroll(rememberScrollState())
+            ) {
+                TableGrid(
+                    header = cleanedHeader,
+                    body = cleanedBody,
+                    numCols = numCols,
+                    availableWidth = availableWidth,
+                )
+            }
+            // Subtle hint that the table opens fullscreen when tapped; beside the grid, not over its header.
+            Text(
+                "⤢",
+                modifier = Modifier.padding(4.dp),
+                style = CRType.bodyDim,
+                color = c.textDim
             )
         }
-        // Subtle hint that the table opens fullscreen when tapped.
-        Text(
-            "⤢",
-            modifier = Modifier
-                .align(Alignment.TopEnd)
-                .padding(4.dp),
-            style = CRType.bodyDim,
-            color = c.textDim
-        )
     }
 
+    // A dialog gets the platform's own handler again, which knows nothing of server files. And what a link opens lies in
+    // the window below, so the dialog makes way for it.
+    val outer = LocalUriHandler.current
+    val closing = remember(outer) {
+        object : UriHandler {
+            override fun openUri(uri: String) { expanded = false; outer.openUri(uri) }
+        }
+    }
     if (expanded) {
         Dialog(
             onDismissRequest = { expanded = false },
@@ -1257,13 +1447,14 @@ private fun CRMarkdownTable(model: com.mikepenz.markdown.compose.components.Mark
                                 .fillMaxSize()
                                 .verticalScroll(rememberScrollState())
                         ) {
-                            TableGrid(
-                                header = cleanedHeader,
-                                body = cleanedBody,
-                                numCols = numCols,
-                                maxColWidth = 520.dp,
-                                modifier = Modifier.horizontalScroll(rememberScrollState()),
-                            )
+                            CompositionLocalProvider(LocalUriHandler provides closing) {
+                                TableGrid(
+                                    header = cleanedHeader,
+                                    body = cleanedBody,
+                                    numCols = numCols,
+                                    modifier = Modifier.horizontalScroll(rememberScrollState()),
+                                )
+                            }
                         }
                     }
                 }
@@ -1274,33 +1465,44 @@ private fun CRMarkdownTable(model: com.mikepenz.markdown.compose.components.Mark
 
 @Composable
 private fun TableGrid(
-    header: List<String>,
-    body: List<List<String>>,
+    header: List<AnnotatedString>,
+    body: List<List<AnnotatedString>>,
     numCols: Int,
-    maxColWidth: androidx.compose.ui.unit.Dp,
     availableWidth: androidx.compose.ui.unit.Dp = 0.dp,
     modifier: Modifier = Modifier,
 ) {
     val c = CRTheme.colors
 
-    fun cellAt(row: List<String>, i: Int): String = row.getOrElse(i) { "" }
+    fun cellAt(row: List<AnnotatedString>, i: Int): AnnotatedString = row.getOrElse(i) { AnnotatedString("") }
 
     // On a wide surface (desktop) let columns grow so long cells don't wrap into
     // a cramped sliver; on a phone keep the tight cap + horizontal scroll.
     val wide = availableWidth > 600.dp
-    val charCap = if (wide) 80 else 30
-    val colMax = if (wide) 560.dp else maxColWidth
+    val colMax = if (wide) 560.dp else 240.dp
+    val cellStyle = CRType.bodyDim
 
-    val colWidths: List<androidx.compose.ui.unit.Dp> = (0 until numCols).map { i ->
-        val maxChars = (listOf(header) + body).maxOf { cellAt(it, i).length }
-        ((maxChars.coerceIn(3, charCap) * 7.5f).dp).coerceIn(48.dp, colMax)
+    // Measured, not guessed from the number of characters: the text size and the bold header decide whether a word fits.
+    val measurer = rememberTextMeasurer(cacheSize = 0)
+    val density = LocalDensity.current
+    val colWidths: List<androidx.compose.ui.unit.Dp> = remember(header, body, numCols, colMax, density, measurer) {
+        fun width(text: AnnotatedString, bold: Boolean) = measurer.measure(
+            text,
+            if (bold) cellStyle.copy(fontWeight = FontWeight.Bold) else cellStyle,
+            softWrap = false,
+            density = density,
+        ).size.width
+        (0 until numCols).map { i ->
+            // The widest cell is among the longest ones; measuring every cell of a long table would cost a frame.
+            val longest = body.map { cellAt(it, i) }.distinct().sortedByDescending { it.length }.take(12)
+            val px = maxOf(width(cellAt(header, i), true), longest.maxOfOrNull { width(it, false) } ?: 0)
+            with(density) { px.toDp() + 17.dp }.coerceIn(48.dp, colMax)
+        }
     }
     val totalWidth = colWidths.fold(0.dp) { acc, w -> acc + w }
-    val cellStyle = CRType.bodyDim
     val dividerColor = c.border.copy(alpha = 0.4f)
 
     @Composable
-    fun TableRow(cells: List<String>, bold: Boolean, background: Color) {
+    fun TableRow(cells: List<AnnotatedString>, bold: Boolean, background: Color) {
         Row(modifier = Modifier.width(totalWidth).background(background)) {
             for (i in 0 until numCols) {
                 Text(
@@ -1368,8 +1570,26 @@ private fun MonospaceBlock(text: String) {
     }
 }
 
-/** Strips the ``` / ~~~ delimiter lines (and any language tag) off a fence. */
-internal fun fenceInnerText(raw: String): String {
+/** Takes up to [columns] columns of indentation off every line after the first (a tab reaches the next multiple of 4). */
+private fun dropIndent(text: String, columns: Int): String {
+    if (columns == 0) return text
+    return text.lines().mapIndexed { i, line ->
+        var cut = 0
+        var at = 0
+        while (i > 0 && at < columns && cut < line.length && (line[cut] == ' ' || line[cut] == '\t')) {
+            at = if (line[cut] == '\t') (at / 4 + 1) * 4 else at + 1
+            cut++
+        }
+        line.substring(cut)
+    }.joinToString("\n")
+}
+
+/**
+ * Strips the ``` / ~~~ delimiter lines (and any language tag) off a fence, and the [indent] a list item put before
+ * each of its lines, so that copied code does not start two spaces in.
+ */
+internal fun fenceInnerText(source: String, indent: Int = 0): String {
+    val raw = dropIndent(source, indent)
     val lines = raw.lines()
     if (lines.isEmpty()) return raw
     var from = 0
@@ -1393,6 +1613,7 @@ private fun CodeBlockWithFileLinks(
     text: String,
     verifiedPaths: Set<String>,
     onFileLink: ((String) -> Unit)?,
+    background: Color,
 ) {
     val c = CRTheme.colors
     val accent = c.accent
@@ -1424,7 +1645,7 @@ private fun CodeBlockWithFileLinks(
     Box(
         modifier = Modifier
             .fillMaxWidth()
-            .background(c.surface2, RoundedCornerShape(4.dp))
+            .background(background, RoundedCornerShape(4.dp))
             .horizontalScroll(rememberScrollState())
     ) {
         Text(

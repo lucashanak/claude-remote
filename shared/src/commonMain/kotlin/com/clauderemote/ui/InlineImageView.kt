@@ -19,9 +19,12 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.ColorFilter
+import androidx.compose.ui.graphics.ColorMatrix
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.semantics.Role
@@ -41,6 +44,26 @@ import kotlinx.coroutines.withContext
  * see SessionOrchestrator.downloadFileCapped.
  */
 internal typealias ServerImageLoader = suspend (path: String) -> ByteArray?
+
+/**
+ * True where the app draws its window through the inverted colour layer (the light look on desktop). A picture there is
+ * inverted once more, so it keeps its own colours. A dialog is a layer of its own above that window and is not
+ * inverted, so the full-screen views leave pictures alone.
+ */
+internal val LocalColorsInverted = staticCompositionLocalOf { false }
+
+/** The inversion itself; App draws its layer with the same numbers. Applied twice it changes nothing. */
+private val INVERT = ColorFilter.colorMatrix(
+    ColorMatrix(floatArrayOf(
+        -1f, 0f, 0f, 0f, 255f,
+        0f, -1f, 0f, 0f, 255f,
+        0f, 0f, -1f, 0f, 255f,
+        0f, 0f, 0f, 1f, 0f,
+    ))
+)
+
+@Composable
+internal fun pictureColorFilter(): ColorFilter? = if (LocalColorsInverted.current) INVERT else null
 
 /** Opens the full-screen preview (which also offers Save). */
 internal typealias OpenImagePreview = (name: String, bytes: ByteArray, bitmap: ImageBitmap) -> Unit
@@ -217,6 +240,7 @@ internal fun InlineImage(
                 bitmap = s.entry.bitmap,
                 contentDescription = alt.ifBlank { name },
                 contentScale = ContentScale.Fit,
+                colorFilter = pictureColorFilter(),
                 // Fit within the card's width and a sane height: a tall
                 // screenshot must not push the rest of the answer off screen.
                 modifier = Modifier

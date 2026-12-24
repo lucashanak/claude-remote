@@ -72,16 +72,76 @@ internal sealed class RenderItem {
 
 internal data class TurnMeta(val steps: Int, val durationMs: Long?)
 
+/** Subtype of the note the parser makes of "[Request interrupted by user…]". */
+internal const val INTERRUPTED_SUBTYPE = "interrupted"
+
+private fun isInterrupted(e: TranscriptEntry): Boolean =
+    e is TranscriptEntry.SystemNote && e.subtype == INTERRUPTED_SUBTYPE
+
+private fun isStopMarker(e: TranscriptEntry): Boolean =
+    e is TranscriptEntry.SystemNote && e.subtype == "stop_hook_summary"
+
 /**
- * Work-step count + summed turn duration per user-prompt id, computed from the
- * RAW entry list so entries hidden by display filters (thinking, system) still
- * count. A "step" is a tool call, a thinking block, or an intermediate
- * assistant text; the turn's final assistant answer is not a step. Durations
- * are summed because hook-driven loops can stop a turn more than once.
+ * Is Claude working, judging by the transcript alone? Null = it cannot tell (no
+ * stop marker yet: a fresh session, or no Stop hook), the caller falls back to
+ * the statusline.
+ *
+ * A turn ends with a `stop_hook_summary` — or without one, when an API error or
+ * the user cut it off. A slash command starts nothing by itself: `/model` is
+ * answered locally and no record of a turn ever follows. One that does start
+ * work (a skill) shows with Claude's first record after it.
  */
-internal fun computeTurnMeta(entries: List<TranscriptEntry>): Map<String, TurnMeta> {
+internal fun transcriptWorking(entries: List<TranscriptEntry>): Boolean? {
+    val lastEnd = entries.indexOfLast {
+        isStopMarker(it) || isInterrupted(it) || (it is TranscriptEntry.AssistantText && it.isError)
+    }
+    if (lastEnd < 0) return null
+    val contentAfter = (lastEnd + 1 until entries.size).any {
+        entries[it] !is TranscriptEntry.SystemNote && entries[it] !is TranscriptEntry.SlashCommand
+    }
+    if (!contentAfter) return false
+    // Without a single stop marker nothing would ever end this turn again.
+    return if (entries.any(::isStopMarker)) true else null
+}
+
+/**
+ * Ids of the texts that ended a stop: the last content before each
+ * `stop_hook_summary`. One prompt can have several — a background agent or a
+ * hook wakes Claude again without a new prompt — and each is an answer the user
+ * was given. Computed from the RAW entries: the display filter drops the markers.
+ */
+internal fun stopAnswerIds(entries: List<TranscriptEntry>): Set<String> {
+    val out = HashSet<String>()
+    var last: TranscriptEntry? = null
+    for (e in entries) {
+        if (isStopMarker(e)) {
+            (last as? TranscriptEntry.AssistantText)?.takeIf { !it.isError }?.let { out += it.id }
+        } else if (isInterrupted(e)) {
+            last = null
+        } else if (e !is TranscriptEntry.SystemNote) last = e
+    }
+    return out
+}
+
+/** Stays on screen when its turn's steps are collapsed, and splits them in two. */
+private fun splitsSteps(e: TranscriptEntry, answerIds: Set<String>): Boolean =
+    e.id in answerIds || isInterrupted(e)
+
+/**
+ * Work-step count + summed duration, computed from the RAW entry list so entries
+ * hidden by display filters (thinking, system) still count. Keyed by the entry
+ * the steps follow: the prompt, or an earlier answer / interruption of the same
+ * turn (see [splitsSteps]). A "step" is a tool call, a thinking block, or an
+ * intermediate assistant text; an answer is not a step. Durations are summed
+ * because hook-driven loops can stop a turn more than once.
+ */
+internal fun computeTurnMeta(
+    entries: List<TranscriptEntry>,
+    answerIds: Set<String> = emptySet(),
+): Map<String, TurnMeta> {
     val out = HashMap<String, TurnMeta>()
     var promptId: String? = null
+    var prevKey: String? = null // the piece an answer just closed
     var steps = 0
     var lastContentWasText = false
     var duration = 0L
@@ -95,9 +155,26 @@ internal fun computeTurnMeta(entries: List<TranscriptEntry>): Map<String, TurnMe
         }
     }
     for (e in entries) {
+        if (promptId != null && splitsSteps(e, answerIds)) {
+            flush()
+            prevKey = promptId
+            promptId = e.id
+            steps = 0
+            lastContentWasText = false
+            duration = 0L
+            hasDuration = false
+            continue
+        }
+        // turn_duration is written after the stop marker: it times the steps
+        // before the answer, not the (still empty) ones after it.
+        if (e is TranscriptEntry.SystemNote && e.durationMs != null && steps == 0 && prevKey != null) {
+            out[prevKey]?.let { out[prevKey] = it.copy(durationMs = (it.durationMs ?: 0L) + e.durationMs) }
+            continue
+        }
         when (e) {
             is TranscriptEntry.UserPrompt, is TranscriptEntry.SlashCommand -> {
                 flush()
+                prevKey = null
                 promptId = e.id
                 steps = 0
                 lastContentWasText = false
@@ -123,8 +200,10 @@ internal fun computeTurnMeta(entries: List<TranscriptEntry>): Map<String, TurnMe
  *
  * Entries are segmented into turns anchored on user prompts / slash commands.
  * Every turn but the last renders as: prompt · [▶ N steps · duration] · final
- * answer, with the middle expanded on demand. The last (live) turn renders in
- * full. The final answer is extracted only when it is literally the turn's
+ * answer, with the middle expanded on demand. Answers to earlier stops of the
+ * turn ([answerIds]) and interruptions stay visible too, with the steps between
+ * them collapsed piece by piece. The last (live) turn renders in full. The
+ * final answer is extracted only when it is literally the turn's
  * last filtered entry, so display order is always preserved.
  */
 internal fun buildRenderList(
@@ -133,6 +212,8 @@ internal fun buildRenderList(
     liveTurnDone: Boolean,
     /** Backlog hit the tail cap — see [HISTORY_TRUNCATED_KEY]. */
     historyTruncated: Boolean = false,
+    /** See [stopAnswerIds]. */
+    answerIds: Set<String> = emptySet(),
     isExpanded: (String) -> Boolean,
 ): List<RenderItem> {
     val head = if (historyTruncated) listOf(historyTruncatedMarker()) else emptyList()
@@ -151,12 +232,9 @@ internal fun buildRenderList(
             // the turn is complete (stop marker seen), so the frame doesn't
             // flicker on and off while Claude streams tools after a text block.
             val fIdx = if (liveTurnDone) finalAnswerIndex(body) else -1
-            if (fIdx >= 0) {
-                out += groupConsecutiveTools(body.subList(0, fIdx))
-                out += RenderItem.Single(body[fIdx], isFinalAnswer = true)
-                for (t in body.subList(fIdx + 1, body.size)) out += RenderItem.Single(t)
-            } else {
-                out += groupConsecutiveTools(body)
+            val framed = if (fIdx >= 0) answerIds + body[fIdx].id else answerIds
+            out += groupConsecutiveTools(body).map {
+                if (it is RenderItem.Single && it.entry.id in framed) it.copy(isFinalAnswer = true) else it
             }
             continue
         }
@@ -171,20 +249,32 @@ internal fun buildRenderList(
         val errorTail = if (errorIdx >= 0) body[errorIdx] else null
         val middle = if (cutIdx >= 0) body.subList(0, cutIdx) else body
         val trailing = if (cutIdx >= 0) body.subList(cutIdx + 1, body.size) else emptyList()
-        if (middle.isNotEmpty()) {
-            val key = prompt.id
+        // Each piece of steps is keyed by the visible entry above it: unique,
+        // and stable while the turn grows.
+        fun addSteps(key: String, piece: List<TranscriptEntry>) {
+            if (piece.isEmpty()) return
             val m = meta[key]
             val expanded = isExpanded(key)
             out += RenderItem.TurnSteps(
                 turnKey = key,
                 // Raw-entry step count when available (counts hidden thinking);
                 // fall back to the visible middle size.
-                steps = m?.steps?.takeIf { it > 0 } ?: middle.size,
+                steps = m?.steps?.takeIf { it > 0 } ?: piece.size,
                 durationMs = m?.durationMs,
                 expanded = expanded,
             )
-            if (expanded) out += groupConsecutiveTools(middle)
+            if (expanded) out += groupConsecutiveTools(piece)
         }
+        var pieceKey = prompt.id
+        var pieceStart = 0
+        for ((i, e) in middle.withIndex()) {
+            if (!splitsSteps(e, answerIds)) continue
+            addSteps(pieceKey, middle.subList(pieceStart, i))
+            out += RenderItem.Single(e, isFinalAnswer = e.id in answerIds)
+            pieceKey = e.id
+            pieceStart = i + 1
+        }
+        addSteps(pieceKey, middle.subList(pieceStart, middle.size))
         if (final != null) out += RenderItem.Single(final, isFinalAnswer = true)
         // Not isFinalAnswer: the card gives it error chrome, not the answer frame.
         if (errorTail != null) out += RenderItem.Single(errorTail)
@@ -232,11 +322,12 @@ private fun historyTruncatedMarker() =
  *
  * An `isError` text (rate limit, transport failure) ends the turn without
  * answering it, so it is never the final answer — framing it as one dresses a
- * failure up as Claude's conclusion.
+ * failure up as Claude's conclusion. Same for a text the user cut off.
  */
 internal fun finalAnswerIndex(body: List<TranscriptEntry>): Int {
     for (i in body.indices.reversed()) {
         val e = body[i]
+        if (isInterrupted(e)) return -1
         if (e is TranscriptEntry.SystemNote) continue
         return if (e is TranscriptEntry.AssistantText && !e.isError) i else -1
     }
@@ -244,15 +335,18 @@ internal fun finalAnswerIndex(body: List<TranscriptEntry>): Int {
 }
 
 /**
- * Index of an error [TranscriptEntry.AssistantText] that ends the turn (system
- * notes may trail it), or -1. Counterpart of [finalAnswerIndex]: that one
- * refuses to call an error the answer, this one keeps it on screen anyway.
+ * Index of a [TranscriptEntry.AssistantText] that ends the turn without being
+ * its answer — an error, or a text the user interrupted (system notes may trail
+ * it) — or -1. Counterpart of [finalAnswerIndex]: that one refuses to call it
+ * the answer, this one keeps it on screen anyway.
  */
 internal fun errorTailIndex(body: List<TranscriptEntry>): Int {
+    var interrupted = false
     for (i in body.indices.reversed()) {
         val e = body[i]
+        if (isInterrupted(e)) interrupted = true
         if (e is TranscriptEntry.SystemNote) continue
-        return if (e is TranscriptEntry.AssistantText && e.isError) i else -1
+        return if (e is TranscriptEntry.AssistantText && (e.isError || interrupted)) i else -1
     }
     return -1
 }
@@ -272,7 +366,8 @@ private const val RESUMED_GAP_SECONDS = 60L
 
 /**
  * Insert a thin `── 14:32 ──` separator wherever two adjacent items are more
- * than [TIME_GAP_MINUTES] apart — an anchor for "I came back hours later" —
+ * than [TIME_GAP_MINUTES] apart — an anchor for "I came back hours later", with
+ * the date (`2026-06-08 09:15`) once the local day changed —
  * and a `resumed from <date>` one where time runs BACKWARDS by more than
  * [RESUMED_GAP_SECONDS].
  */
@@ -280,6 +375,7 @@ internal fun insertTimeGaps(items: List<RenderItem>): List<RenderItem> {
     if (items.size < 2) return items
     val out = ArrayList<RenderItem>(items.size + 4)
     var prev: Long? = null
+    var prevTs: String? = null
     for (item in items) {
         val ts = itemTimestamp(item)
         val cur = isoToEpochSeconds(ts)
@@ -290,7 +386,10 @@ internal fun insertTimeGaps(items: List<RenderItem>): List<RenderItem> {
         if (delta != null && delta >= TIME_GAP_MINUTES * 60) {
             out += RenderItem.TimeGap(
                 key = "gap:" + itemKey(item),
-                label = formatTimestamp(ts!!).take(5)
+                label = listOfNotNull(
+                    localDate(ts).takeIf { it != localDate(prevTs) },
+                    formatTimestamp(ts!!).take(5),
+                ).joinToString(" ")
             )
         } else if (delta != null && delta <= -RESUMED_GAP_SECONDS) {
             out += RenderItem.TimeGap(
@@ -301,7 +400,10 @@ internal fun insertTimeGaps(items: List<RenderItem>): List<RenderItem> {
                 label = "resumed from " + ts!!.take(10)
             )
         }
-        if (cur != null) prev = cur
+        if (cur != null) {
+            prev = cur
+            prevTs = ts
+        }
         out += item
     }
     return out
@@ -322,9 +424,9 @@ private fun isoToEpochSeconds(iso: String?): Long? {
 
 /**
  * Tool calls that render as standalone prominent cards — never folded into a
- * collapsed tool group: questions, todo checklists, subagent launches.
+ * collapsed tool group: questions, todo checklists, subagent launches, plans.
  */
-private val standaloneTools = setOf("AskUserQuestion", "TodoWrite", "Task", "Agent")
+private val standaloneTools = setOf("AskUserQuestion", "TodoWrite", "Task", "Agent", "ExitPlanMode")
 
 /**
  * Walk the entries and fuse any run of two-or-more consecutive ToolCall
@@ -361,14 +463,17 @@ internal fun itemKey(item: RenderItem): String = when (item) {
     is RenderItem.TimeGap -> item.key
 }
 
-/** Map every non-anchor entry id to the id of the user prompt anchoring its turn. */
-internal fun mapEntryToTurn(filtered: List<TranscriptEntry>): Map<String, String> {
+/** Map every collapsible entry id to the key of the steps row that hides it. */
+internal fun mapEntryToTurn(
+    filtered: List<TranscriptEntry>,
+    answerIds: Set<String> = emptySet(),
+): Map<String, String> {
     val out = HashMap<String, String>()
     var turn: String? = null
     for (e in filtered) {
         // Same anchor rule as buildRenderList, so a compaction closes the turn
         // here too instead of folding what follows into the previous one.
-        if (isTurnAnchor(e)) turn = e.id
+        if (isTurnAnchor(e) || (turn != null && splitsSteps(e, answerIds))) turn = e.id
         else turn?.let { out[e.id] = it }
     }
     return out

@@ -51,6 +51,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.drawscope.DrawScope
@@ -129,6 +130,7 @@ private fun DrawScope.drawFrame(
     elevation: Int,
     topLeft: Offset,
     side: Float,
+    colorFilter: ColorFilter? = null,
 ) {
     val frameSide = layout.frameSize(bitmap.width)
     val (x, y) = layout.frameOrigin(azimuth, elevation, bitmap.width)
@@ -138,6 +140,7 @@ private fun DrawScope.drawFrame(
         srcSize = IntSize(frameSide, frameSide),
         dstOffset = IntOffset(topLeft.x.toInt(), topLeft.y.toInt()),
         dstSize = IntSize(side.toInt(), side.toInt()),
+        colorFilter = colorFilter,
         filterQuality = FilterQuality.High,
     )
 }
@@ -182,6 +185,7 @@ internal fun TurntableView(
     val c = CRTheme.colors
     val sheet = state.sheet
     val shape = RoundedCornerShape(8.dp)
+    val colorFilter = pictureColorFilter()
 
     BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
         val side = min(maxWidth, 360.dp)
@@ -211,7 +215,7 @@ internal fun TurntableView(
                     // A tap never moves past touch slop, so it does not race the drag.
                     .pointerInput(Unit) { detectTapGestures(onTap = { onExpand() }) },
             ) {
-                drawFrame(bitmap, sheet, state.frame, state.elevation, Offset.Zero, size.width)
+                drawFrame(bitmap, sheet, state.frame, state.elevation, Offset.Zero, size.width, colorFilter)
             }
             if (sheet.elevations > 1) {
                 TiltButtons(state, Modifier.align(Alignment.TopEnd).padding(4.dp))

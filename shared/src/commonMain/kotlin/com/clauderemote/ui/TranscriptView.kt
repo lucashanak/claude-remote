@@ -3,6 +3,9 @@ package com.clauderemote.ui
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.hoverable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
@@ -14,6 +17,8 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.ContentCopy
@@ -29,6 +34,18 @@ import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.isShiftPressed
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.PointerEventType
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -52,6 +69,8 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Density
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 
 /**
@@ -67,14 +86,33 @@ private const val STALE_WORKING_MS = 45_000L
 
 /**
  * System notes that are CONTENT, not plumbing, and so ignore the "show system"
- * toggle. Both carry a conversation summary — `summary` the one Claude Code
+ * toggle. `interrupted` says why a turn just stops; the other two carry a
+ * conversation summary — `summary` the one Claude Code
  * writes for a session, `compact_summary` the one it injects after compaction,
  * which is the only record of everything that was compacted away. Hiding those
  * two behind a toggle that is off by default hid the earlier half of the
  * conversation; the rest of the subtypes (turn_duration, stop_hook_summary, …)
  * really are plumbing and stay hidden.
  */
-private val alwaysShownSystemNotes = setOf("summary", "compact_summary")
+private val alwaysShownSystemNotes = setOf("summary", "compact_summary", INTERRUPTED_SUBTYPE)
+
+/** How far from the end (dp) the view still counts as "at the bottom" and follows. */
+private val STICK_TOLERANCE = 48.dp
+
+/**
+ * A scroll distance no conversation tail reaches. Not Float.MAX_VALUE: the list
+ * subtracts it as an Int, overflows and stays where it is.
+ */
+private const val PAST_THE_END = 1_000_000f
+
+/** How long the prev/next prompt arrows stay after the last scroll. */
+private const val PROMPT_ARROWS_MS = 1_500L
+
+/**
+ * How long after a tap in the list a change of the tapped item is the tap's own
+ * doing. The markdown of an opened text is laid out only a few frames later.
+ */
+private const val OWN_TAP_MS = 1_000L
 
 /** The display filter behind the Chat view's system/thinking toggles. */
 internal fun shouldShowEntry(
@@ -126,6 +164,8 @@ fun TranscriptView(
     fontScale: Float = 1f,
     /** Wire to persist the A−/A+ choice; when null the scale stays view-local. */
     onFontScaleChange: ((Float) -> Unit)? = null,
+    /** Grows with every message the user sends from here: the chat then goes to its end. */
+    ownSendTick: Int = 0,
 ) {
     // Key list+scroll state on the session uuid so switching tabs resets
     // scroll position and stickiness — otherwise the new session inherits
@@ -162,22 +202,10 @@ fun TranscriptView(
     // chat view (the screen classifier can't read the disposed terminal, and the
     // OMC statusline can scroll out of the parse buffer during heavy streaming).
     // Claude Code writes a `stop_hook_summary` system entry at the end of every
-    // turn, AFTER the final assistant text. So: conversation content sitting
-    // after the last stop marker ⇒ Claude is working; the marker being last ⇒
-    // idle. No timer needed — the marker is the authoritative boundary.
-    val transcriptWorking = remember(entries) {
-        val lastStopIdx = entries.indexOfLast {
-            it is TranscriptEntry.SystemNote && it.subtype == "stop_hook_summary"
-        }
-        val lastTurnIdx = entries.indexOfLast {
-            it is TranscriptEntry.AssistantText || it is TranscriptEntry.AssistantThinking ||
-                it is TranscriptEntry.ToolCall || it is TranscriptEntry.ToolResult ||
-                it is TranscriptEntry.UserPrompt || it is TranscriptEntry.SlashCommand
-        }
-        // hasStops null ⇒ no marker yet (fresh session / hook off) → caller falls
-        // back to statusline + pending-tool heuristics.
-        if (lastStopIdx < 0) null else lastTurnIdx > lastStopIdx
-    }
+    // turn, AFTER the final assistant text. No timer needed — the marker is the
+    // authoritative boundary. Null ⇒ no marker yet → the caller falls back to
+    // statusline + pending-tool heuristics.
+    val transcriptWorking = remember(entries) { transcriptWorking(entries) }
     // Fallback signal when there are no stop markers: a tool call whose result
     // hasn't arrived ⇒ Claude is working (the statusline shows no "thinking"
     // during tool execution).
@@ -351,7 +379,8 @@ fun TranscriptView(
         // its working middle (tools / thinking / intermediate text) behind a
         // "N steps · duration" expander; within expanded content consecutive
         // ToolCalls still fuse into a single group row.
-        val turnMeta = remember(entries) { computeTurnMeta(entries) }
+        val answerIds = remember(entries) { stopAnswerIds(entries) }
+        val turnMeta = remember(entries, answerIds) { computeTurnMeta(entries, answerIds) }
         val expandedTurns = remember(sessionKey) { mutableStateMapOf<String, Boolean>() }
         // Read the map in composition (snapshot-tracked) so toggling a turn
         // recomposes; the plain copy doubles as a stable remember key.
@@ -360,21 +389,20 @@ fun TranscriptView(
         // turn is over (transcriptWorking == false); while working — or with
         // no marker info at all — leave it flat to avoid frame flicker.
         val liveTurnDone = transcriptWorking == false
-        val rendered = remember(filtered, turnMeta, expandedSnapshot, liveTurnDone, historyTruncated) {
-            buildRenderList(filtered, turnMeta, liveTurnDone, historyTruncated) { key ->
+        val rendered = remember(filtered, turnMeta, answerIds, expandedSnapshot, liveTurnDone, historyTruncated) {
+            buildRenderList(filtered, turnMeta, liveTurnDone, historyTruncated, answerIds) { key ->
                 expandedSnapshot[key] == true
             }
         }
-        val itemsCount = rendered.size + if (skeletonShowing || awaitingShowing) 1 else 0
 
         // ── Search & navigation lookups ──────────────────────────────────
         // Matches are computed over filtered ENTRIES (not render items) so a
         // hit inside a collapsed turn can be navigated to by first expanding
         // that turn. keyByEntryId maps an entry to the LazyColumn item that
         // hosts it (a grouped tool call maps to its group row).
-        val searchMatches = remember(filtered, searchQuery) {
+        val searchMatches = remember(filtered, resultsByToolId, searchQuery) {
             if (searchQuery.length < 2) emptyList()
-            else filtered.filter { entryMatchesQuery(it, searchQuery) }.map { it.id }
+            else searchHits(filtered, resultsByToolId, searchQuery)
         }
         val keyByEntryId = remember(rendered) {
             buildMap {
@@ -389,7 +417,7 @@ fun TranscriptView(
                 }
             }
         }
-        val turnKeyByEntryId = remember(filtered) { mapEntryToTurn(filtered) }
+        val turnKeyByEntryId = remember(filtered, answerIds) { mapEntryToTurn(filtered, answerIds) }
         val promptIndices = remember(rendered) {
             rendered.indices.filter {
                 val item = rendered[it]
@@ -399,95 +427,107 @@ fun TranscriptView(
         }
         var pendingScrollEntryId by remember(sessionKey) { mutableStateOf<String?>(null) }
 
-        // Stickiness is decided by user scroll gestures, not by snapshotting
-        // layoutInfo at the moment a content effect fires. Previous logic
-        // sampled `lastVisible` right when a new item arrived — but at that
-        // tick the new item hasn't been composed yet, so `lastVisible` could
-        // legitimately be `lastIdx - 1` and still pass the threshold OR
-        // could be stale and fail it depending on timing. Result: random
-        // misses, exactly matching the user-reported "sometimes doesn't
-        // follow" symptom. Driving stickiness only off user scroll end
-        // makes it deterministic and immune to add-then-measure races.
-        // ─────────────────────────────────────────────────────────────
-        // Auto-scroll / stickiness — robust against composition races.
-        //
-        // Two effects:
-        //  • A snapshotFlow watcher that decides whether the user wants
-        //    to stay at the bottom, ONLY reading layoutInfo when we are
-        //    NOT inside a programmatic scroll window.
-        //  • A content-change effect that, whenever itemsCount grows,
-        //    raises the programmatic guard, scrolls to the very end,
-        //    waits one settle frame, then drops the guard.
-        //
-        // Why a guard *counter* rather than a boolean: if a new entry
-        // arrives mid-scroll, this content-change effect is cancelled
-        // and re-launched. With a boolean guard the cancelled coroutine
-        // would lower the flag in its finally just as the new effect
-        // raises it — leaving a one-tick window in which the watcher
-        // reads the new (not-yet-scrolled-to) totalItemsCount, sees
-        // lastVisible < lastIdx, and falsely flips stickToBottom off.
-        // The counter increments on entry / decrements on exit; the
-        // guard is "down" only when *every* outstanding scroll has
-        // finished, so there is no false-positive window.
+        // ── Auto-scroll ──────────────────────────────────────────────────
+        // The user is either at the bottom (stickToBottom) or reading further
+        // up, and only the end of a scroll of theirs decides which. While at the
+        // bottom, the view returns to the very end after ANY change of layout:
+        // a new item, the skeleton swapped for the answer (same item count), the
+        // last message or an image in it growing, the viewport shrinking. Except
+        // for what the user opened or closed with a tap: that is there to be read.
         var stickToBottom by remember(sessionKey) { mutableStateOf(true) }
-        var userHasScrolled by remember(sessionKey) { mutableStateOf(false) }
+        var userScrolling by remember(sessionKey) { mutableStateOf(false) }
+        // Our own scrolls. A counter, not a flag: two of them may overlap.
         var programmaticDepth by remember(sessionKey) { mutableStateOf(0) }
-        val programmaticGuard = programmaticDepth > 0
-
-        LaunchedEffect(listState, sessionKey) {
-            snapshotFlow { listState.isScrollInProgress }.collect { inProgress ->
-                if (inProgress) {
-                    // Any scroll motion — including our own — marks that
-                    // the list state has moved at least once. We use this
-                    // only to gate the "pre-layout" guard below; the
-                    // programmatic guard handles distinguishing user
-                    // vs. machine intent.
-                    userHasScrolled = true
-                    return@collect
-                }
-                if (!userHasScrolled) return@collect
-                if (programmaticGuard) return@collect
-                val info = listState.layoutInfo
-                val lastIdx = info.totalItemsCount - 1
-                if (lastIdx < 0) return@collect
-                if (info.visibleItemsInfo.isEmpty()) return@collect
-                val lastVisible = info.visibleItemsInfo.lastOrNull()?.index ?: -1
-                // lastIdx - 1 buffer: when the tail item is taller than
-                // viewport-bottom-content-padding, its last pixel may sit
-                // just below the visible region even at true end-of-list,
-                // so lastVisible reads as lastIdx-1. canScrollForward is
-                // the authoritative check for "scrolled to the actual
-                // end", so OR it in.
-                stickToBottom = lastVisible >= lastIdx - 1 || !listState.canScrollForward
+        // The last tap something in the list reacted to, for [OWN_TAP_MS].
+        var ownTap by remember(sessionKey) { mutableStateOf<OwnTap?>(null) }
+        val shownEntries by rememberUpdatedState(entries)
+        val shownItems by rememberUpdatedState(rendered)
+        LaunchedEffect(ownTap) {
+            if (ownTap != null) {
+                kotlinx.coroutines.delay(OWN_TAP_MS)
+                ownTap = null
             }
         }
 
-        LaunchedEffect(itemsCount, sessionKey) {
-            if (itemsCount <= 0) return@LaunchedEffect
-            if (!stickToBottom) return@LaunchedEffect
-            val lastIdx = itemsCount - 1
-            programmaticDepth++
-            try {
-                // Two frame yields so the new item is composed AND
-                // measured before scrollToItem anchors — without these
-                // the anchor sometimes lands on the prior tail item
-                // and the new one sits below the viewport.
-                kotlinx.coroutines.yield()
-                kotlinx.coroutines.yield()
-                listState.scrollToItem(lastIdx)
-                kotlinx.coroutines.yield()
-                // scrollBy with a saturating delta drops us at the true
-                // content end (LazyColumn clamps forward scroll at the
-                // bottom), so the tail item bottom-aligns regardless of
-                // its height. Without this, scrollToItem(lastIdx) alone
-                // anchors the item at the TOP of the viewport.
-                listState.scrollBy(Float.MAX_VALUE)
-                // Hold the guard one settle frame longer so the watcher
-                // doesn't read a still-stale layoutInfo on the very next
-                // snapshot tick.
-                kotlinx.coroutines.delay(120)
-            } finally {
-                programmaticDepth--
+        suspend fun scrollToEnd() {
+            // The layout change that called us may still be in progress, and a
+            // scroll inside a measure pass throws.
+            withFrameNanos { }
+            val info = listState.layoutInfo
+            val last = info.totalItemsCount - 1
+            // scrollBy composes everything it passes: from far away go to the
+            // tail first. The jump lands at the TOP of the item, and only the
+            // next frame has it measured.
+            if (last - (info.visibleItemsInfo.lastOrNull()?.index ?: 0) > 5) {
+                listState.scrollToItem(last)
+                withFrameNanos { }
+            }
+            var frames = 0
+            while (listState.canScrollForward && frames++ < 10) {
+                listState.scrollBy(PAST_THE_END)
+                withFrameNanos { }
+            }
+        }
+
+        val stickTolerancePx = with(LocalDensity.current) { STICK_TOLERANCE.toPx() }
+        LaunchedEffect(listState, sessionKey, stickTolerancePx) {
+            var tapLayout: List<Any?>? = null
+            snapshotFlow {
+                val info = listState.layoutInfo
+                val tail = info.visibleItemsInfo.lastOrNull()
+                ListPosition(
+                    scrolling = listState.isScrollInProgress,
+                    byProgram = programmaticDepth > 0,
+                    moreBelow = listState.canScrollForward,
+                    // The distance to the end, not the item index: the last
+                    // answer alone can be many screens tall.
+                    nearEnd = !listState.canScrollForward || (
+                        tail != null && tail.index == info.totalItemsCount - 1 &&
+                            tail.offset + tail.size - info.viewportEndOffset <= stickTolerancePx
+                        ),
+                    byTap = ownTap?.let { tap ->
+                        // New records or another viewport are not the tap's doing.
+                        tap.entries === shownEntries && tap.viewportHeight == info.viewportSize.height && (
+                            tap.items !== shownItems ||
+                                // Pushed out of view by another item: not the tap's doing either.
+                                info.visibleItemsInfo.any { it.key == tap.key && it.size != tap.size }
+                            )
+                    } == true,
+                    layout = listOf(info.totalItemsCount, info.viewportSize.height, tail?.key, tail?.size),
+                )
+            }.collect { pos ->
+                // Only [pos] is read here: emitted from inside a measure pass,
+                // the list state itself may still show the layout before it.
+                if (pos.byProgram) return@collect
+                if (pos.scrolling) {
+                    userScrolling = true
+                    return@collect
+                }
+                if (userScrolling) {
+                    userScrolling = false
+                    stickToBottom = pos.nearEnd
+                    // Not back to the end at once: a short scroll up would be undone.
+                    return@collect
+                }
+                if (pos.byTap) {
+                    stickToBottom = pos.nearEnd
+                    tapLayout = pos.layout
+                    return@collect
+                }
+                // The tap got old, nothing else changed.
+                if (pos.layout == tapLayout) return@collect
+                tapLayout = null
+                if (!stickToBottom || !pos.moreBelow) return@collect
+                programmaticDepth++
+                try {
+                    scrollToEnd()
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    // The user's own scroll takes over and cancels ours. That must
+                    // not end this effect, or the chat would never follow again.
+                    currentCoroutineContext().ensureActive()
+                } finally {
+                    programmaticDepth--
+                }
             }
         }
 
@@ -497,15 +537,30 @@ fun TranscriptView(
                 programmaticDepth++
                 try {
                     block()
-                    // Hold the guard one settle frame (same reason as the
-                    // auto-scroll effect above).
+                    // Hold the guard until the layout settles, so the effect
+                    // above does not take this for a scroll of the user's.
                     kotlinx.coroutines.delay(120)
                 } finally {
                     programmaticDepth--
                 }
             }
         }
+        // Prev/next prompt arrows: they lie over the cards (and their copy
+        // buttons), so they show only around a scroll.
+        var arrowsTick by remember(sessionKey) { mutableStateOf(0) }
+        var arrowsShown by remember(sessionKey) { mutableStateOf(false) }
+        val arrowsHover = remember { MutableInteractionSource() }
+        val arrowsHovered by arrowsHover.collectIsHoveredAsState()
+        LaunchedEffect(userScrolling, arrowsHovered, arrowsTick) {
+            if (userScrolling || arrowsHovered) {
+                arrowsShown = true
+            } else if (arrowsShown) {
+                kotlinx.coroutines.delay(PROMPT_ARROWS_MS)
+                arrowsShown = false
+            }
+        }
         fun jumpToPrompt(direction: Int) {
+            arrowsTick++
             val cur = listState.firstVisibleItemIndex
             val target = if (direction < 0) promptIndices.lastOrNull { it < cur }
             else promptIndices.firstOrNull { it > cur }
@@ -516,9 +571,14 @@ fun TranscriptView(
         }
         fun jumpToBottom() {
             stickToBottom = true
-            scrollGuarded {
-                listState.scrollToItem((itemsCount - 1).coerceAtLeast(0))
-                listState.scrollBy(Float.MAX_VALUE)
+            userScrolling = false
+            scrollGuarded { scrollToEnd() }
+        }
+        var seenSendTick by remember(sessionKey) { mutableStateOf(ownSendTick) }
+        LaunchedEffect(ownSendTick) {
+            if (ownSendTick != seenSendTick) {
+                seenSendTick = ownSendTick
+                jumpToBottom()
             }
         }
         fun gotoMatch(pos: Int) {
@@ -617,7 +677,21 @@ fun TranscriptView(
                 SelectionContainer {
                     LazyColumn(
                         state = listState,
-                        modifier = Modifier.fillMaxSize().padding(horizontal = 8.dp),
+                        modifier = Modifier.fillMaxSize().padding(horizontal = 8.dp).pointerInput(sessionKey) {
+                            awaitPointerEventScope {
+                                while (true) {
+                                    // After the items had it: only a tap one of them used counts.
+                                    val event = awaitPointerEvent(PointerEventPass.Final)
+                                    val up = event.changes.firstOrNull { it.isConsumed } ?: continue
+                                    if (event.type != PointerEventType.Release) continue
+                                    val info = listState.layoutInfo
+                                    val y = up.position.y + info.viewportStartOffset
+                                    ownTap = info.visibleItemsInfo
+                                        .firstOrNull { y >= it.offset && y < it.offset + it.size }
+                                        ?.let { OwnTap(shownEntries, shownItems, info.viewportSize.height, it.key, it.size) }
+                                }
+                            }
+                        },
                         verticalArrangement = Arrangement.spacedBy(cardGap),
                         contentPadding = PaddingValues(vertical = 8.dp)
                     ) {
@@ -630,11 +704,12 @@ fun TranscriptView(
                         ) { item ->
                             val highlighted = currentMatchKey != null && itemKey(item) == currentMatchKey
                             Box(
+                                // The border is drawn over the content: a card
+                                // with its own background hides the tint.
                                 modifier = if (highlighted)
-                                    Modifier.background(
-                                        CRTheme.colors.tintYellow,
-                                        RoundedCornerShape(6.dp)
-                                    )
+                                    Modifier
+                                        .background(CRTheme.colors.tintYellow, RoundedCornerShape(6.dp))
+                                        .border(2.dp, CRTheme.colors.working, RoundedCornerShape(6.dp))
                                 else Modifier
                             ) {
                                 when (item) {
@@ -659,10 +734,17 @@ fun TranscriptView(
                                                 TodoChecklistCard(e, resultsByToolId[e.toolUseId])
                                             "Task", "Agent" ->
                                                 AgentCard(e, resultsByToolId[e.toolUseId])
+                                            "ExitPlanMode" ->
+                                                PlanCard(
+                                                    e, resultsByToolId[e.toolUseId], onFileLink, onVerifyPaths,
+                                                    loadImage, onOpenImage, imageScope,
+                                                )
                                             else -> ToolRow(e, resultsByToolId[e.toolUseId])
                                         }
                                         is TranscriptEntry.ToolResult -> ToolResultCard(e)
-                                        is TranscriptEntry.SystemNote -> SystemNoteRow(e)
+                                        is TranscriptEntry.SystemNote ->
+                                            if (e.subtype == INTERRUPTED_SUBTYPE) TimeGapRow("interrupted")
+                                            else SystemNoteRow(e)
                                     }
                                     is RenderItem.ToolGroup -> ToolGroupBlock(item.calls, resultsByToolId)
                                     is RenderItem.TurnSteps -> TurnStepsRow(item) {
@@ -687,10 +769,11 @@ fun TranscriptView(
                 }
                 }
                 // Prev/next user-prompt jumps — only useful with 2+ prompts.
-                if (promptIndices.size > 1) {
+                if (promptIndices.size > 1 && arrowsShown) {
                     Column(
                         modifier = Modifier
                             .align(Alignment.CenterEnd)
+                            .hoverable(arrowsHover)
                             .padding(end = 6.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
@@ -721,6 +804,28 @@ fun TranscriptView(
         }
     }
 }
+
+/** What the auto-scroll decides from; see its effect in [TranscriptView]. */
+private data class ListPosition(
+    val scrolling: Boolean,
+    /** One of our own scrolls runs. */
+    val byProgram: Boolean,
+    val moreBelow: Boolean,
+    val nearEnd: Boolean,
+    /** The user just opened or closed something in the list, and this is what it did. */
+    val byTap: Boolean,
+    /** Only here so that any change of it is looked at. */
+    val layout: List<Any?>,
+)
+
+/** What the list was like when the user tapped the item [key]. */
+private class OwnTap(
+    val entries: List<TranscriptEntry>,
+    val items: List<RenderItem>,
+    val viewportHeight: Int,
+    val key: Any,
+    val size: Int,
+)
 
 /** Small semi-transparent circular overlay button used by chat navigation. */
 @Composable
@@ -764,10 +869,16 @@ private fun TranscriptSearchBar(
     onClose: () -> Unit,
 ) {
     val c = CRTheme.colors
+    val focus = remember { FocusRequester() }
+    LaunchedEffect(Unit) { focus.requestFocus() }
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .background(c.surface)
+            .onPreviewKeyEvent { event ->
+                if (event.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+                (event.key == Key.Escape).also { if (it) onClose() }
+            }
             .padding(horizontal = 8.dp, vertical = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(4.dp)
@@ -778,8 +889,17 @@ private fun TranscriptSearchBar(
             singleLine = true,
             textStyle = CRType.mono.copy(color = c.text),
             cursorBrush = SolidColor(c.accent),
+            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+            keyboardActions = KeyboardActions(onSearch = { onNext() }),
             modifier = Modifier
                 .weight(1f)
+                .focusRequester(focus)
+                .onPreviewKeyEvent { event ->
+                    if (event.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+                    if (event.key != Key.Enter && event.key != Key.NumPadEnter) return@onPreviewKeyEvent false
+                    if (event.isShiftPressed) onPrev() else onNext()
+                    true
+                }
                 .background(c.surface2, RoundedCornerShape(6.dp))
                 .padding(horizontal = 8.dp, vertical = 6.dp),
             decorationBox = { inner ->

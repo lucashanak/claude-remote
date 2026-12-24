@@ -158,4 +158,39 @@ class InlineImagesTest {
         val md = "No pictures here, just **markdown**."
         assertEquals(listOf(Segment.Text(md)), InlineImages.split(md))
     }
+
+    // ---- images below a list item -------------------------------------------
+
+    private fun onlyText(md: String): String = (InlineImages.split(md).single() as InlineImages.Segment.Text).markdown
+
+    @Test
+    fun anImageIndentedUnderANumberedItemIsTextNotCode() {
+        assertEquals(
+            "1. První\n\n    snímek (/tmp/a.png)\n\n    další odstavec\n\n2. Druhý",
+            onlyText("1. První\n\n    ![snímek](/tmp/a.png)\n\n    další odstavec\n\n2. Druhý"),
+        )
+        assertEquals("- a\n    - b\n\n        x (/x.png)", onlyText("- a\n    - b\n\n        ![x](/x.png)"))
+    }
+
+    @Test
+    fun codeInAndAfterAListStaysCode() {
+        // Four past the item's own text is code again, and so is an indented block once the list has ended.
+        for (md in listOf(
+            "- a\n\n      ![x](/x.png)",
+            "1. a\n\nkonec\n\n    ![x](/x.png)",
+            "text\n\n    ![x](/x.png)",
+            "1. a\n\n    ```\n    ![x](/x.png)\n    ```\n\nkonec",
+        )) assertEquals(md, onlyText(md))
+    }
+
+    @Test
+    fun aVeryLongDescriptionOfEmojiIsReadThrough() {
+        val md = "![" + "a\uD83D\uDE00".repeat(100_000) + "](/tmp/a.png)"
+        assertEquals(listOf<Segment>(Segment.Text(md)), InlineImages.split(md))
+    }
+
+    @Test
+    fun aPathWithParenthesesIsReadWhole() {
+        assertEquals(listOf(Segment.Image("a", "/tmp/shot(1).png")), images("![a](/tmp/shot(1).png)"))
+    }
 }

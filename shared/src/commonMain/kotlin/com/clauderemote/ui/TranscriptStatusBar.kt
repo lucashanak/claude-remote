@@ -29,6 +29,11 @@ import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.graphics.BlendMode
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.CompositingStrategy
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -86,24 +91,39 @@ internal fun StatusBar(
             modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
+            val chipScroll = rememberScrollState()
             Row(
                 modifier = Modifier
                     .weight(1f)
-                    .horizontalScroll(rememberScrollState()),
+                    // A faded right edge says there are more chips to scroll to.
+                    .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
+                    .drawWithContent {
+                        drawContent()
+                        if (chipScroll.canScrollForward) drawRect(
+                            Brush.horizontalGradient(
+                                listOf(Color.Black, Color.Transparent),
+                                startX = size.width - 16.dp.toPx(),
+                                endX = size.width,
+                            ),
+                            blendMode = BlendMode.DstIn,
+                        )
+                    }
+                    .horizontalScroll(chipScroll),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 ActivityIndicator(activity)
-                if (!connectionLabel.isNullOrBlank()) StatusChip(connectionLabel)
                 // Which login this session is on — two-letter tag (see
-                // ClaudeAccount.initials). Sits right after the connection chip
-                // because "where am I / as whom" is one question, and stays this
-                // terse because the chip row is the tightest space in the UI.
+                // ClaudeAccount.initials), this terse because the chip row is
+                // the tightest space in the UI.
                 if (!accountLabel.isNullOrBlank()) StatusChip(accountLabel)
-                StatusChip("$entryCount entries")
+                // The limits before the connection and the entry count: at phone
+                // width nothing after the 5h limit is on screen.
                 StatusChip("ctx ${contextPercent?.let { "$it%" } ?: "—"}")
                 StatusChip(buildUsageLabel("5h", sessionUsagePercent, sessionResetMin))
                 StatusChip(buildUsageLabel("wk", weekUsagePercent, weekResetMin))
+                if (!connectionLabel.isNullOrBlank()) StatusChip(connectionLabel)
+                StatusChip("$entryCount entries")
                 if (todoPending > 0) StatusChip("↘ $todoPending")
                 if (activeSubagents > 0) StatusChip("⚡ $activeSubagents")
                 if (!activeSkill.isNullOrBlank()) StatusChip("skill: $activeSkill")

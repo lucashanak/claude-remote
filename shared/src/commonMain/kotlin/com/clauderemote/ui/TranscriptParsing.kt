@@ -100,17 +100,30 @@ internal fun parseAskUserQuestions(json: String): List<AskQuestion> {
 
 /**
  * Extract just the answer value(s) from Claude's verbose tool_result text.
- * Format: `User has answered your questions: "question"="answer". You can now…`
- * We pull all `="<value>"` matches and join them. Returns blank if no match so
- * the caller can fall back to the full trimmed text. Defensive — no crash.
+ * Format: `User has answered your questions: "question"="answer", "q2"="a2". You can now…`
+ * Quotes inside a typed answer are not escaped, so a value ends where the next
+ * question or the closing sentence begins, not at its first quote. Returns blank
+ * if no match so the caller can fall back to the full trimmed text.
  */
 internal fun extractAskAnswers(text: String): String {
-    return try {
-        val regex = Regex("=\"([^\"]*)\"")
-        val matches = regex.findAll(text).map { it.groupValues[1] }.toList()
-        matches.joinToString(", ")
-    } catch (_: Throwable) { "" }
+    val pieces = text.split("\"=\"")
+    return pieces.drop(1).mapIndexed { i, piece ->
+        val last = i == pieces.size - 2
+        val end = (askAnswerSuffixes + if (last) "\". You can now" else "\", \"")
+            .map { piece.indexOf(it) }.filter { it >= 0 }.minOrNull()
+            ?: piece.lastIndexOf('"')
+        if (end >= 0) piece.take(end) else piece
+    }.joinToString(", ")
 }
+
+/** What Claude Code may add after an answer's closing quote. */
+private val askAnswerSuffixes = listOf("\" selected preview:", "\" user notes:")
+
+/** The plan of an ExitPlanMode input, or null when the input does not carry one. */
+internal fun parsePlanInput(json: String): String? = try {
+    val obj = kotlinx.serialization.json.Json.parseToJsonElement(json) as? kotlinx.serialization.json.JsonObject
+    (obj?.get("plan") as? kotlinx.serialization.json.JsonPrimitive)?.content?.takeIf { it.isNotBlank() }
+} catch (_: Throwable) { null }
 
 internal data class TodoLine(val content: String, val status: String)
 
@@ -134,18 +147,69 @@ internal fun parseTodoInput(json: String): List<TodoLine> {
     }
 }
 
-internal fun entryMatchesQuery(e: TranscriptEntry, q: String): Boolean = when (e) {
-    is TranscriptEntry.UserPrompt -> e.text.contains(q, ignoreCase = true)
-    is TranscriptEntry.SlashCommand -> "/${e.name} ${e.args}".contains(q, ignoreCase = true)
-    is TranscriptEntry.AssistantText -> e.text.contains(q, ignoreCase = true)
-    is TranscriptEntry.AssistantThinking -> e.text.contains(q, ignoreCase = true)
-    is TranscriptEntry.ToolCall ->
-        e.name.contains(q, ignoreCase = true) ||
-            e.inputSummary.contains(q, ignoreCase = true) ||
-            e.fullInput.contains(q, ignoreCase = true)
-    is TranscriptEntry.ToolResult -> e.text.contains(q, ignoreCase = true)
-    is TranscriptEntry.SystemNote -> e.text.contains(q, ignoreCase = true)
+/** Accented letters by the plain one they are found under (Latin-1 and Latin Extended-A). */
+private val foldedLetters: Map<Char, Char> = buildMap {
+    for (group in listOf(
+        "aàáâãäåāăą", "cçćĉċč", "dďđ", "eèéêëēĕėęě", "gĝğġģ", "hĥħ", "iìíîïĩīĭįı", "jĵ", "kķ",
+        "lĺļľŀł", "nñńņň", "oòóôõöøōŏő", "rŕŗř", "sśŝşšș", "tţťŧț", "uùúûüũūŭůűų", "wŵ", "yýÿŷ", "zźżž",
+    )) for (c in group.drop(1)) put(c, group[0])
 }
+
+private fun foldChar(c: Char): Char = when {
+    c in 'A'..'Z' -> c + 32
+    c < '\u00C0' -> c
+    else -> c.lowercaseChar().let { foldedLetters[it] ?: it }
+}
+
+/** An accent written as its own character (macOS file names, some pastes). */
+private fun isCombiningMark(c: Char): Boolean = c in '\u0300'..'\u036F'
+
+/**
+ * [String.contains] without case and accents: "mam" finds "mám" and the other
+ * way round. Compares in place — the search runs over the whole conversation on
+ * every keystroke, so it must not copy each text first.
+ */
+internal fun containsFolded(text: String, query: String): Boolean {
+    val q = buildString { for (c in query) if (!isCombiningMark(c)) append(foldChar(c)) }
+    if (q.isEmpty()) return true
+    for (start in text.indices) {
+        if (foldChar(text[start]) != q[0]) continue
+        var i = start + 1
+        var j = 1
+        while (j < q.length && i < text.length) {
+            val c = text[i++]
+            if (isCombiningMark(c)) continue
+            if (foldChar(c) != q[j]) break
+            j++
+        }
+        if (j == q.length) return true
+    }
+    return false
+}
+
+internal fun entryMatchesQuery(e: TranscriptEntry, q: String): Boolean = when (e) {
+    is TranscriptEntry.UserPrompt -> containsFolded(e.text, q)
+    is TranscriptEntry.SlashCommand -> containsFolded("${if (e.name.startsWith("!")) "" else "/"}${e.name} ${e.args}", q)
+    is TranscriptEntry.AssistantText -> containsFolded(e.text, q)
+    is TranscriptEntry.AssistantThinking -> containsFolded(e.text, q)
+    is TranscriptEntry.ToolCall ->
+        containsFolded(e.name, q) || containsFolded(e.inputSummary, q) || containsFolded(e.fullInput, q)
+    is TranscriptEntry.ToolResult -> containsFolded(e.text, q)
+    is TranscriptEntry.SystemNote -> containsFolded(e.text, q)
+}
+
+/**
+ * Ids of the shown entries that hold [q]. A tool result paired with its call is
+ * not shown by itself, so a hit in it belongs to the call.
+ */
+internal fun searchHits(
+    shown: List<TranscriptEntry>,
+    resultsByToolId: Map<String, TranscriptEntry.ToolResult>,
+    q: String,
+): List<String> = shown.filter { e ->
+    entryMatchesQuery(e, q) ||
+        (e is TranscriptEntry.ToolCall && resultsByToolId[e.toolUseId]?.let { entryMatchesQuery(it, q) } == true)
+}.map { it.id }
 
 internal fun itemTimestamp(item: RenderItem): String? = when (item) {
     is RenderItem.Single -> item.entry.timestamp
@@ -185,6 +249,32 @@ internal fun formatTimestamp(iso: String): String {
     // (2026-05-15T15:24:02.384Z → 15:24:02).
     return com.clauderemote.util.isoToLocalTime(iso)
         ?: iso.substringAfter('T').substringBefore('.').substringBefore('Z').take(8)
+}
+
+/**
+ * Local calendar date (`yyyy-MM-dd`) of an ISO-8601 UTC timestamp, or null on
+ * malformed input. commonMain has no date API: the zone offset is read off the
+ * local clock time, which is ambiguous only across the date line (−10 to +13
+ * are told apart, −11 and +14 come out a day off).
+ */
+internal fun localDate(iso: String?): String? {
+    val utc = isoToEpochMinutes(iso) ?: return null
+    val local = formatTimestamp(iso!!)
+    val localMinutes = (local.take(2).toIntOrNull() ?: return null) * 60 +
+        (local.drop(3).take(2).toIntOrNull() ?: return null)
+    var offset = (localMinutes - utc).mod(1440L)
+    if (offset > 13 * 60) offset -= 1440
+    // civil_from_days, the inverse of the day count in isoToEpochMinutes.
+    val z = (utc + offset).floorDiv(1440L) + 719468L
+    val era = z.floorDiv(146097L)
+    val doe = z.mod(146097L)
+    val yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365
+    val doy = doe - (365 * yoe + yoe / 4 - yoe / 100)
+    val mp = (5 * doy + 2) / 153
+    val d = doy - (153 * mp + 2) / 5 + 1
+    val m = if (mp < 10) mp + 3 else mp - 9
+    val y = yoe + era * 400 + if (m <= 2) 1 else 0
+    return "$y-${m.toString().padStart(2, '0')}-${d.toString().padStart(2, '0')}"
 }
 
 internal fun formatDuration(ms: Long): String {
