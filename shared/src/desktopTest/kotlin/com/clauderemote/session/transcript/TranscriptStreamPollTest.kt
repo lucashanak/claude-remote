@@ -122,7 +122,8 @@ class TranscriptStreamPollTest {
         assertTrue(until(30_000) { s.texts().isNotEmpty() })
         val numbers = s.texts().map { it.substringBefore(' ').toInt() }
         assertEquals((201 - numbers.size..200).toList(), numbers, "the newest records, whole and in order")
-        assertTrue(numbers.size in 55..62, "${numbers.size}")
+        // GNU tail stops at 62; the one of Ubuntu 26.04 (uutils 0.10) sends a few per cent more than it was asked for.
+        assertTrue(numbers.size in 55..64, "${numbers.size}")
         assertTrue(s.historyTruncated.value)
     }
 
