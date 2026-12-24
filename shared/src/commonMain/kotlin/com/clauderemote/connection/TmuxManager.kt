@@ -21,14 +21,19 @@ object TmuxManager {
     }
 
     /**
+     * The command of [listSessions]. `-u`: exec channels carry no locale, and a non-UTF-8 tmux client gets
+     * every non-ASCII character in a session name replaced with '_'. See the
+     * long note in SessionOrchestrator.serverHasOtherLiveSession.
+     */
+    internal fun listSessionsCommand(): String =
+        "tmux -u list-sessions -F '#{session_name}|#{session_windows}|#{session_attached}|#{session_created}|#{session_activity}' 2>/dev/null"
+
+    /**
      * List existing tmux sessions on the remote server.
      */
     suspend fun listSessions(session: Session): List<TmuxSession> = withContext(Dispatchers.IO) {
         try {
-            // `-u`: exec channels carry no locale, and a non-UTF-8 tmux client gets
-            // every non-ASCII character in a session name replaced with '_'. See the
-            // long note in SessionOrchestrator.serverHasOtherLiveSession.
-            val output = execCommand(session, "tmux -u list-sessions -F '#{session_name}|#{session_windows}|#{session_attached}|#{session_created}|#{session_activity}' 2>/dev/null")
+            val output = execCommand(session, listSessionsCommand())
             if (output.isBlank()) return@withContext emptyList()
 
             output.lines().filter { it.isNotBlank() }.mapNotNull { line ->

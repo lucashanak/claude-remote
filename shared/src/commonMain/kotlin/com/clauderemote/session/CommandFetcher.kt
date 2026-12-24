@@ -60,7 +60,7 @@ object CommandFetcher {
 
     fun clearCache() { cachedCommands = null }
 
-    private val SCAN_SCRIPT = """
+    internal val SCAN_SCRIPT = """
         if [ -f ~/.claude/cache/changelog.md ]; then
             grep -oP '`/[a-z][-a-z]*`' ~/.claude/cache/changelog.md 2>/dev/null | sort -u | sed 's/`//g' | while read c; do
                 printf '%s\t\tCommands\n' "${'$'}c"

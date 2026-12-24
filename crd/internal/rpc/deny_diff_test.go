@@ -83,7 +83,9 @@ func runOracle(t *testing.T, gen string, in [][2]string) []string {
 }
 
 var (
-	gTags     = []string{"reconcile", "git.status", "health", "redraw", "probe.has-session", "probe.transcript", "remote.scroll", "logship", "flags"}
+	gTags = []string{"reconcile", "git.status", "health", "redraw", "probe.has-session", "probe.transcript", "remote.scroll", "logship", "flags",
+		"manifest.read", "close.state", "closed.list", "sess.list", "pane.probe", "dir.list", "cmds.list", "history.list", "accounts.list",
+		"omc.status", "claudemd.read", "fav.write", "fav.move", "claudemd.save"}
 	gBadTags  = []string{"", "usage", "uuid.refresh", "Redraw", "reconcile ", "x\x00", "ölo", "\xed\xa0\x80"}
 	gSafeCmd  = []string{"echo", "cat", "printf", "git", "ls", "head", "awk", "grep", "jq", "date", "true", "timeout 3", "env", "command", "xargs", "nohup", "/bin/echo", "LC_ALL=C", "X=1"}
 	gBadCmd   = []string{"eval", "kill", ".", "source", "/usr/bin/kill", "loginctl", "$X", "`id`", "\"$(echo x)\"", "${T}", "\\$X"}
