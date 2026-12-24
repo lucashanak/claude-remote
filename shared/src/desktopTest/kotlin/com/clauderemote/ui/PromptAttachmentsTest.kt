@@ -35,12 +35,12 @@ class PromptAttachmentsTest {
             scene.settle()
             scene.click(24f, 24f)      // "+" of the compact bar
             assertEquals(1, picks.size, "attached")
-            scene.click(145f, 62f)     // x on the chip of c.txt
+            scene.click(172f, 66f)     // x on the chip of c.txt
             scene.click(715f, 25f)     // expand
-            scene.click(26f, 218f)     // "+" of the expanded editor
+            scene.click(26f, 224f)     // "+" of the expanded editor
             assertEquals(0, picks.size, "attached")
-            scene.click(145f, 71f)     // x on the chip of d.txt
-            scene.click(750f, 218f)    // Send
+            scene.click(173f, 74f)     // x on the chip of d.txt
+            scene.click(750f, 224f)    // Send
         }
         assertEquals(listOf("Read and analyze \"/tmp/u/a\nb.txt\" \"/tmp/u/e\nf.txt\""), sent)
     }

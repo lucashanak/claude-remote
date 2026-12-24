@@ -224,7 +224,7 @@ internal fun ExpandedInputContent(
 
             // Send
             Button(
-                onClick = { if (text.isNotBlank()) onSend(text) },
+                onClick = { sendableText(text).let { if (it.isNotBlank()) onSend(it) } },
                 enabled = text.isNotBlank(),
                 colors = ButtonDefaults.buttonColors(
                     containerColor = c.accent,

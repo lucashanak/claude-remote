@@ -95,12 +95,12 @@ internal fun CRControlBar(
     var showEffortPop by remember { mutableStateOf(false) }
     var showModelPop by remember { mutableStateOf(false) }
 
-    Box(modifier = Modifier.fillMaxWidth()) {
+    // the popups stand above the bar: one laid over it had its last rows under the chips
+    Column(modifier = Modifier.fillMaxWidth()) {
         // Mode popup
         if (showModePop) {
             Surface(
                 modifier = Modifier
-                    .align(Alignment.BottomStart)
                     .fillMaxWidth()
                     .padding(horizontal = 12.dp, vertical = 4.dp),
                 color = c.surface,
@@ -110,31 +110,27 @@ internal fun CRControlBar(
                 Column(modifier = Modifier.padding(8.dp)) {
                     Text("MODE", style = CRType.sectionH, color = c.textDim,
                         modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp))
-                    ClaudeMode.entries.forEach { mode ->
-                        val isActive = session.mode == mode
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .background(
-                                    if (isActive) c.tintAccent else Color.Transparent,
-                                    RoundedCornerShape(8.dp)
-                                )
-                                .clickable(
-                                    interactionSource = remember { MutableInteractionSource() },
-                                    indication = null,
-                                ) {
-                                    showModePop = false
-                                    // mode switching is handled by sending the shift-tab toggle command
-                                    onSendCommand("[Z")
-                                }
-                                .padding(horizontal = 10.dp, vertical = 8.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            Text(mode.displayName, style = CRType.bodyDim,
-                                color = if (isActive) c.accent else c.text,
-                                modifier = Modifier.weight(1f))
-                        }
+                    // Shift+Tab only steps to the next mode, so no list to pick from. In a dialog it is an answer
+                    // ("Yes, and switch to accept edits"), so then it is off.
+                    val dialogOpen = activity == com.clauderemote.model.SessionActivity.APPROVAL_NEEDED
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable(
+                                interactionSource = remember { MutableInteractionSource() },
+                                indication = null,
+                                enabled = !dialogOpen,
+                            ) {
+                                showModePop = false
+                                onSendCommand("\u001B[Z")
+                            }
+                            .padding(horizontal = 10.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(NEXT_MODE_LABEL, style = CRType.bodyDim,
+                            color = if (dialogOpen) c.textDim else c.text,
+                            modifier = Modifier.weight(1f))
+                        if (dialogOpen) Text("Claude čeká na odpověď", style = CRType.monoTiny, color = c.textDim)
                     }
                 }
             }
@@ -144,7 +140,6 @@ internal fun CRControlBar(
         if (showModelPop) {
             Surface(
                 modifier = Modifier
-                    .align(Alignment.BottomStart)
                     .fillMaxWidth()
                     .padding(horizontal = 12.dp, vertical = 4.dp),
                 color = c.surface,
@@ -188,7 +183,6 @@ internal fun CRControlBar(
         if (showEffortPop && onSwitchEffort != null) {
             Surface(
                 modifier = Modifier
-                    .align(Alignment.BottomStart)
                     .fillMaxWidth()
                     .padding(horizontal = 12.dp, vertical = 4.dp),
                 color = c.surface,

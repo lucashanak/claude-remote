@@ -25,12 +25,30 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.clauderemote.ui.theme.CRColorScheme
 import com.clauderemote.ui.theme.CRTheme
 import com.clauderemote.ui.theme.CRType
 import com.clauderemote.voice.TtsPhase
 import com.clauderemote.voice.TtsPlayback
+import com.clauderemote.voice.TtsPlayerState
+
+/** The bar's first line. The state leads: on a phone the end is cut off, and why it is silent matters more than where. */
+internal fun ttsStatusLine(s: TtsPlayerState): String {
+    val status = when (s.phase) {
+        TtsPhase.BUFFERING -> "načítám…"
+        TtsPhase.PLAYING -> "čtu"
+        TtsPhase.PAUSED -> "pauza"
+        TtsPhase.WAITING_NETWORK -> "čekám na signál…"
+        TtsPhase.INTERRUPTED -> s.note ?: "přerušeno"
+    }
+    return "$status · Odstavec ${s.segment + 1}/${s.segmentCount}"
+}
+
+internal fun ttsStatusColor(phase: TtsPhase, c: CRColorScheme): Color =
+    if (phase == TtsPhase.INTERRUPTED || phase == TtsPhase.WAITING_NETWORK) c.approval else c.text
 
 /**
  * Slim transport bar for read-aloud (Soniox, Android and desktop): previous / -10 s /
@@ -80,20 +98,12 @@ fun TtsPlayerBar(modifier: Modifier = Modifier) {
                         Icon(Icons.Filled.SkipNext, "Další odstavec", tint = c.text)
                     }
                     Column(modifier = Modifier.weight(1f).padding(start = 4.dp)) {
-                        val status = when (s.phase) {
-                            TtsPhase.BUFFERING -> "načítám…"
-                            TtsPhase.PLAYING -> "čtu"
-                            TtsPhase.PAUSED -> "pauza"
-                            TtsPhase.WAITING_NETWORK -> "čekám na signál…"
-                            TtsPhase.INTERRUPTED -> s.note ?: "přerušeno"
-                        }
                         Text(
-                            "Odstavec ${s.segment + 1}/${s.segmentCount} · $status",
+                            ttsStatusLine(s),
                             style = CRType.mono,
-                            color = if (s.phase == TtsPhase.INTERRUPTED ||
-                                s.phase == TtsPhase.WAITING_NETWORK
-                            ) c.tintOrange else c.text,
-                            maxLines = 1,
+                            color = ttsStatusColor(s.phase, c),
+                            // The reason it stopped may take a second line, the ordinary state may not.
+                            maxLines = if (s.phase == TtsPhase.INTERRUPTED || s.phase == TtsPhase.WAITING_NETWORK) 2 else 1,
                             overflow = TextOverflow.Ellipsis,
                         )
                         Text(

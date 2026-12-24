@@ -51,6 +51,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import com.clauderemote.model.ClaudeModel
 import com.clauderemote.model.ClaudeMode
 import com.clauderemote.model.ClaudeSession
@@ -100,90 +101,76 @@ internal fun PromptInputBar(
     /** A message the user takes back from [OutgoingStrip]: joins the draft, then [onRestored]. */
     restored: String? = null,
     onRestored: () -> Unit = {},
+    /** The session's own draft ([PromptDrafts]); without one the bar keeps a single draft of its own. */
+    draft: PromptDraft? = null,
+    /**
+     * Send with an empty field presses Enter in Claude. True as long as the caller does not say: over the terminal it confirms
+     * what is on the screen. A caller that also shows the chat has to pass false there (TerminalScreen: true only in the Raw
+     * view), because Enter approves a dialog the user may not see.
+     */
+    emptySendsEnter: Boolean = true,
 ) {
     val c = CRTheme.colors
     val m = CRTheme.metrics
 
+    val promptScope = rememberCoroutineScope()
+    val draft = draft ?: rememberSaveable(saver = remember { PromptDraft.saver(promptScope) }) { PromptDraft(promptScope) }
+    var expanded by remember { mutableStateOf(false) }
+
     // Wake-word → dictation. The wake word listens on the same mic as
     // dictation, so pause it (via [dictating]) while a dictation is running;
     // each wake bumps [wakeSignal], which the MicButton picks up to start
-    // listening hands-free into the input field below.
-    var dictating by remember { mutableStateOf(false) }
-    var wakeSignal by remember { mutableStateOf(0) }
+    // listening hands-free into the input field below. Both belong to one
+    // MicButton: a new one (another draft, back from the expanded editor)
+    // must not start on an old wake.
+    var dictating by remember(draft, expanded) { mutableStateOf(false) }
+    var wakeSignal by remember(draft, expanded) { mutableStateOf(0) }
+    val onWake by rememberUpdatedState { wakeSignal++ }
     WakeWordListener(
         paused = dictating,
-        onWake = { wakeSignal++ },
+        onWake = { onWake() },
     )
 
-    LaunchedEffect(Unit) {
-        try { inputFocusRequester?.requestFocus() } catch (_: Exception) {}
+    // Another draft has a field of its own (below): it takes the focus over if the old one had it, else the phone would
+    // open its keyboard on every switch. A bar that comes to the screen takes the focus.
+    val fieldFocused = remember { booleanArrayOf(true) }
+    val takeFocus = remember(draft) { fieldFocused[0] }
+    LaunchedEffect(draft) {
+        if (takeFocus) try { inputFocusRequester?.requestFocus() } catch (_: Exception) {}
     }
 
-    // TextFieldValue (not a plain String) so programmatic text changes
-    // (dictation, prompt templates, history pick) can place the cursor at the
-    // END. With the String overload, Compose preserves the prior selection
-    // offset, so setting text while the field was empty left the caret stuck
-    // at position 0 — reported after voice dictation.
-    var text by rememberSaveable(stateSaver = TextFieldValue.Saver) {
-        mutableStateOf(TextFieldValue(""))
-    }
     // Power saving: a caret that does not blink, one per field (each tracks its own focus).
     val caretExpanded = rememberSteadyCaret(c.accent)
     val caretCompact = rememberSteadyCaret(c.accent)
     val windowFocused = androidx.compose.ui.platform.LocalWindowInfo.current.isWindowFocused
-    // Set the field content and move the caret to the end — for every
-    // non-typing update (typing goes through onValueChange, which keeps the
-    // user's own caret).
-    fun setInput(s: String) { text = TextFieldValue(s, TextRange(s.length)) }
     LaunchedEffect(restored) {
         if (restored != null) {
-            setInput(com.clauderemote.session.service.ChatOutbound.restoredInto(text.text, restored))
+            draft.setInput(com.clauderemote.session.service.ChatOutbound.restoredInto(draft.text.text, restored))
             onRestored()
         }
     }
-    // Joined by NUL, the one character no file name holds (a newline may be in one).
-    var attachedFilesRaw by rememberSaveable { mutableStateOf("") }
-    val attachedFiles: List<String> = if (attachedFilesRaw.isBlank()) emptyList() else attachedFilesRaw.split("\u0000")
-    var uploading by remember { mutableStateOf(false) }
-    var expanded by remember { mutableStateOf(false) }
     var showTemplates by remember { mutableStateOf(false) }
     var showHistory by remember { mutableStateOf(false) }
-    val promptScope = rememberCoroutineScope()
 
-    var historyRaw by rememberSaveable { mutableStateOf("") }
-    val history: List<String> = if (historyRaw.isBlank()) emptyList()
-    // "\u0000" as an ESCAPE, never a literal NUL byte in the source: a raw NUL
-    // makes ripgrep classify this file as binary and skip it silently, so every
-    // code search in the repo quietly misses it (MicButton's only call site is
-    // in here — it read as "dead code" until someone searched with -a).
-    else historyRaw.split("\u0000").filter { it.isNotBlank() }
-
-    val suggestions = if (text.text.startsWith("/") && text.text.length > 1 && !text.text.contains("\n")) {
-        commands.filter { it.command.contains(text.text.trim(), ignoreCase = true) }.take(5)
+    val suggestions = if (draft.text.text.startsWith("/") && draft.text.text.length > 1 && !draft.text.text.contains("\n")) {
+        commands.filter { it.command.contains(draft.text.text.trim(), ignoreCase = true) }.take(5)
     } else emptyList()
 
-    fun addToHistory(msg: String) {
-        if (msg.isBlank()) return
-        val updated = (listOf(msg) + history.filter { it != msg }).take(50)
-        historyRaw = updated.joinToString("\u0000")
-    }
+    val canSend = !draft.uploading && (emptySendsEnter || draft.message() != null)
+    val sendColors = ButtonDefaults.buttonColors(
+        containerColor = c.accent, contentColor = c.accentInk,
+        disabledContainerColor = c.surface2, disabledContentColor = c.textDim,
+    )
 
     fun buildAndSend() {
-        val userText = text.text.trim()
-        if (attachedFiles.isEmpty() && userText.isNotBlank()) {
-            addToHistory(userText)
-            onSend(userText)
-        } else if (attachedFiles.isNotEmpty()) {
-            val fileRefs = attachedFiles.joinToString(" ") { "\"$it\"" }
-            val prompt = if (userText.isNotBlank()) "Read $fileRefs — $userText" else "Read and analyze $fileRefs"
-            addToHistory(prompt)
-            onSend(prompt)
-        } else {
-            onSendCommand("\r")
+        if (draft.uploading) return // the message would go without the file
+        val message = draft.message()
+        if (message == null) {
+            if (emptySendsEnter) onSendCommand("\r")
             return
         }
-        setInput("")
-        attachedFilesRaw = ""
+        onSend(message)
+        draft.sent(message)
         expanded = false
     }
 
@@ -205,7 +192,7 @@ internal fun PromptInputBar(
                         TextButton(onClick = { showTemplates = !showTemplates }) { Text("Templates", color = c.textDim) }
                         TextButton(onClick = { showHistory = !showHistory }) { Text("History", color = c.textDim) }
                     }
-                    Text("${text.text.length} chars", style = CRType.monoTiny, color = c.textDim)
+                    Text("${draft.text.text.length} chars", style = CRType.monoTiny, color = c.textDim)
                 }
 
                 if (showTemplates) {
@@ -216,22 +203,22 @@ internal fun PromptInputBar(
                     ) {
                         PROMPT_TEMPLATES.forEach { tmpl ->
                             AssistChip(
-                                onClick = { setInput(tmpl); showTemplates = false },
+                                onClick = { draft.setInput(tmpl); showTemplates = false },
                                 label = { Text(tmpl.trimEnd(), style = CRType.pill) }
                             )
                         }
                     }
                 }
 
-                if (showHistory && history.isNotEmpty()) {
+                if (showHistory && draft.history.isNotEmpty()) {
                     Column(
                         modifier = Modifier.fillMaxWidth().heightIn(max = 150.dp).verticalScroll(rememberScrollState())
                     ) {
-                        history.take(10).forEach { item ->
+                        draft.history.take(10).forEach { item ->
                             Text(
                                 text = if (item.length > 60) item.take(57) + "..." else item,
                                 modifier = Modifier.fillMaxWidth()
-                                    .clickable { setInput(item); showHistory = false }
+                                    .clickable { draft.setInput(item); showHistory = false }
                                     .padding(horizontal = 12.dp, vertical = 8.dp),
                                 style = CRType.bodyDim, color = c.text
                             )
@@ -240,65 +227,48 @@ internal fun PromptInputBar(
                     }
                 }
 
-                if (attachedFiles.isNotEmpty()) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 2.dp),
-                        horizontalArrangement = Arrangement.spacedBy(4.dp)
-                    ) {
-                        attachedFiles.forEachIndexed { idx, path ->
-                            InputChip(
-                                selected = true, onClick = {},
-                                label = { Text(path.substringAfterLast('/'), style = CRType.pill) },
-                                trailingIcon = {
-                                    Icon(Icons.Default.Close, "Remove",
-                                        modifier = Modifier.size(14.dp).clickable {
-                                            attachedFilesRaw = attachedFiles.filterIndexed { i, _ -> i != idx }.joinToString("\u0000")
-                                        })
-                                },
-                                modifier = Modifier.height(26.dp)
+                DraftAttachments(draft)
+
+                key(draft) {
+                    BasicTextField(
+                        value = draft.text,
+                        onValueChange = { draft.text = it },
+                        modifier = caretExpanded.trackFocus(Modifier.fillMaxWidth().heightIn(min = 100.dp, max = 280.dp)
+                            .padding(horizontal = 8.dp))
+                            .onPreviewKeyEvent { event ->
+                                if (event.type == KeyEventType.KeyDown &&
+                                    event.key == Key.Enter &&
+                                    (event.isCtrlPressed || event.isMetaPressed)) {
+                                    buildAndSend(); true
+                                } else false
+                            },
+                        textStyle = CRType.bodyDim.copy(color = c.text),
+                        cursorBrush = caretExpanded.brush(SolidColor(c.accent)),
+                        onTextLayout = caretExpanded::onTextLayout,
+                        decorationBox = { innerTextField ->
+                            OutlinedTextFieldDefaults.DecorationBox(
+                                value = draft.text.text,
+                                innerTextField = { Box(caretExpanded.drawOn(draft.text.selection, windowFocused), propagateMinConstraints = true) { innerTextField() } },
+                                enabled = true,
+                                singleLine = false,
+                                visualTransformation = androidx.compose.ui.text.input.VisualTransformation.None,
+                                interactionSource = remember { MutableInteractionSource() },
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+                                placeholder = { Text("Type your message...\n\nEnter = new line\nSend button = submit", style = CRType.bodyDim, color = c.textDim) },
+                                container = {
+                                    OutlinedTextFieldDefaults.ContainerBox(
+                                        enabled = true, isError = false,
+                                        interactionSource = remember { MutableInteractionSource() },
+                                        colors = OutlinedTextFieldDefaults.colors(
+                                            focusedContainerColor = c.surface,
+                                            unfocusedContainerColor = c.surface
+                                        )
+                                    )
+                                }
                             )
                         }
-                    }
+                    )
                 }
-
-                BasicTextField(
-                    value = text,
-                    onValueChange = { text = it },
-                    modifier = caretExpanded.trackFocus(Modifier.fillMaxWidth().heightIn(min = 100.dp, max = 280.dp)
-                        .padding(horizontal = 8.dp))
-                        .onPreviewKeyEvent { event ->
-                            if (event.type == KeyEventType.KeyDown &&
-                                event.key == Key.Enter &&
-                                (event.isCtrlPressed || event.isMetaPressed)) {
-                                buildAndSend(); true
-                            } else false
-                        },
-                    textStyle = CRType.bodyDim.copy(color = c.text),
-                    cursorBrush = caretExpanded.brush(SolidColor(c.accent)),
-                    onTextLayout = caretExpanded::onTextLayout,
-                    decorationBox = { innerTextField ->
-                        OutlinedTextFieldDefaults.DecorationBox(
-                            value = text.text,
-                            innerTextField = { Box(caretExpanded.drawOn(text.selection, windowFocused), propagateMinConstraints = true) { innerTextField() } },
-                            enabled = true,
-                            singleLine = false,
-                            visualTransformation = androidx.compose.ui.text.input.VisualTransformation.None,
-                            interactionSource = remember { MutableInteractionSource() },
-                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
-                            placeholder = { Text("Type your message...\n\nEnter = new line\nSend button = submit", style = CRType.bodyDim, color = c.textDim) },
-                            container = {
-                                OutlinedTextFieldDefaults.ContainerBox(
-                                    enabled = true, isError = false,
-                                    interactionSource = remember { MutableInteractionSource() },
-                                    colors = OutlinedTextFieldDefaults.colors(
-                                        focusedContainerColor = c.surface,
-                                        unfocusedContainerColor = c.surface
-                                    )
-                                )
-                            }
-                        )
-                    }
-                )
 
                 Row(
                     modifier = Modifier.fillMaxWidth().padding(8.dp),
@@ -308,25 +278,15 @@ internal fun PromptInputBar(
                     Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                         if (onAttachFile != null) {
                             IconButton(
-                                onClick = {
-                                    if (!uploading) {
-                                        uploading = true
-                                        promptScope.launch {
-                                            try {
-                                                val paths = onAttachFile.invoke()
-                                                if (paths != null) attachedFilesRaw = (attachedFiles + paths).joinToString("\u0000")
-                                            } finally { uploading = false }
-                                        }
-                                    }
-                                },
-                                modifier = Modifier.size(36.dp), enabled = !uploading
+                                onClick = { draft.attach(onAttachFile) },
+                                modifier = Modifier.size(36.dp), enabled = !draft.uploading
                             ) {
-                                if (uploading) CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = c.accent)
+                                if (draft.uploading) CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = c.accent)
                                 else Icon(Icons.Default.Add, "Attach", tint = c.textDim, modifier = Modifier.size(20.dp))
                             }
                         }
-                        if (text.text.isNotBlank()) {
-                            IconButton(onClick = { setInput("") }, modifier = Modifier.size(36.dp)) {
+                        if (draft.text.text.isNotBlank()) {
+                            IconButton(onClick = { draft.setInput("") }, modifier = Modifier.size(36.dp)) {
                                 Icon(Icons.Default.Close, "Clear", tint = c.textDim, modifier = Modifier.size(16.dp))
                             }
                         }
@@ -334,7 +294,7 @@ internal fun PromptInputBar(
                     Button(
                         onClick = { buildAndSend() },
                         contentPadding = PaddingValues(horizontal = 24.dp),
-                        colors = ButtonDefaults.buttonColors(containerColor = c.accent, contentColor = c.accentInk)
+                        colors = sendColors, enabled = canSend
                     ) { Text("Send") }
                 }
             }
@@ -348,13 +308,13 @@ internal fun PromptInputBar(
             // Slash suggestions
             if (suggestions.isNotEmpty()) {
                 Row(
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 2.dp),
+                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 8.dp, vertical = 2.dp),
                     horizontalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
                     suggestions.forEach { cmd ->
                         AssistChip(
-                            onClick = { onSendChatCommand(cmd.command); setInput("") },
-                            label = { Text(cmd.command, style = CRType.mono) }
+                            onClick = { onSendChatCommand(cmd.command); draft.setInput("") },
+                            label = { Text(cmd.command, style = CRType.mono, maxLines = 1, softWrap = false) }
                         )
                     }
                 }
@@ -367,69 +327,63 @@ internal fun PromptInputBar(
             ) {
                 if (onAttachFile != null) {
                     IconButton(
-                        onClick = {
-                            if (!uploading) {
-                                uploading = true
-                                promptScope.launch {
-                                    try {
-                                        val paths = onAttachFile.invoke()
-                                        if (paths != null) attachedFilesRaw = (attachedFiles + paths).joinToString("\u0000")
-                                    } finally { uploading = false }
-                                }
-                            }
-                        },
-                        modifier = Modifier.size(32.dp), enabled = !uploading
+                        onClick = { draft.attach(onAttachFile) },
+                        modifier = Modifier.size(32.dp), enabled = !draft.uploading
                     ) {
-                        if (uploading) CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp, color = c.accent)
+                        if (draft.uploading) CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp, color = c.accent)
                         else Icon(Icons.Default.Add, "Attach", tint = c.textDim, modifier = Modifier.size(18.dp))
                     }
                 }
 
-                BasicTextField(
-                    value = text,
-                    onValueChange = { text = it },
-                    modifier = caretCompact.trackFocus(Modifier.weight(1f).padding(horizontal = 4.dp))
-                        .then(if (inputFocusRequester != null) Modifier.focusRequester(inputFocusRequester) else Modifier)
-                        .onPreviewKeyEvent { event ->
-                            if (event.type == KeyEventType.KeyDown &&
-                                event.key == Key.Enter &&
-                                (event.isCtrlPressed || event.isMetaPressed)) {
-                                buildAndSend(); true
-                            } else false
-                        },
-                    textStyle = CRType.bodyDim.copy(color = c.text),
-                    cursorBrush = caretCompact.brush(SolidColor(c.accent)),
-                    onTextLayout = caretCompact::onTextLayout,
-                    maxLines = 4,
-                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.None),
-                    decorationBox = { innerTextField ->
-                        OutlinedTextFieldDefaults.DecorationBox(
-                            value = text.text,
-                            innerTextField = { Box(caretCompact.drawOn(text.selection, windowFocused), propagateMinConstraints = true) { innerTextField() } },
-                            enabled = true,
-                            singleLine = false,
-                            visualTransformation = androidx.compose.ui.text.input.VisualTransformation.None,
-                            interactionSource = remember { MutableInteractionSource() },
-                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
-                            placeholder = { Text("Message or /command...", style = CRType.bodyDim, color = c.textDim) },
-                            container = {
-                                OutlinedTextFieldDefaults.ContainerBox(
-                                    enabled = true, isError = false,
-                                    interactionSource = remember { MutableInteractionSource() },
-                                    colors = OutlinedTextFieldDefaults.colors(
-                                        focusedContainerColor = c.surface2,
-                                        unfocusedContainerColor = c.surface2
+                // One field per draft: undo and the IME composition never cross sessions.
+                key(draft) {
+                    BasicTextField(
+                        value = draft.text,
+                        onValueChange = { draft.text = it },
+                        modifier = caretCompact.trackFocus(Modifier.weight(1f).padding(horizontal = 4.dp))
+                            .onFocusChanged { fieldFocused[0] = it.isFocused }
+                            .then(if (inputFocusRequester != null) Modifier.focusRequester(inputFocusRequester) else Modifier)
+                            .onPreviewKeyEvent { event ->
+                                if (event.type == KeyEventType.KeyDown &&
+                                    event.key == Key.Enter &&
+                                    (event.isCtrlPressed || event.isMetaPressed)) {
+                                    buildAndSend(); true
+                                } else false
+                            },
+                        textStyle = CRType.bodyDim.copy(color = c.text),
+                        cursorBrush = caretCompact.brush(SolidColor(c.accent)),
+                        onTextLayout = caretCompact::onTextLayout,
+                        maxLines = 4,
+                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.None),
+                        decorationBox = { innerTextField ->
+                            OutlinedTextFieldDefaults.DecorationBox(
+                                value = draft.text.text,
+                                innerTextField = { Box(caretCompact.drawOn(draft.text.selection, windowFocused), propagateMinConstraints = true) { innerTextField() } },
+                                enabled = true,
+                                singleLine = false,
+                                visualTransformation = androidx.compose.ui.text.input.VisualTransformation.None,
+                                interactionSource = remember { MutableInteractionSource() },
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                                placeholder = { Text("Message or /command...", style = CRType.bodyDim, color = c.textDim) },
+                                container = {
+                                    OutlinedTextFieldDefaults.ContainerBox(
+                                        enabled = true, isError = false,
+                                        interactionSource = remember { MutableInteractionSource() },
+                                        colors = OutlinedTextFieldDefaults.colors(
+                                            focusedContainerColor = c.surface2,
+                                            unfocusedContainerColor = c.surface2
+                                        )
                                     )
-                                )
-                            }
-                        )
-                    }
-                )
+                                }
+                            )
+                        }
+                    )
+                }
 
                 // Clear the whole input — quick escape when dictation garbles
                 // it. Only shown when there's something to clear.
-                if (text.text.isNotEmpty()) {
-                    IconButton(onClick = { setInput("") }, modifier = Modifier.size(32.dp)) {
+                if (draft.text.text.isNotEmpty()) {
+                    IconButton(onClick = { draft.setInput("") }, modifier = Modifier.size(32.dp)) {
                         Icon(Icons.Default.Close, "Clear input", tint = c.textDim, modifier = Modifier.size(18.dp))
                     }
                 }
@@ -438,14 +392,17 @@ internal fun PromptInputBar(
                 // support. Also started hands-free by the wake word: a wake
                 // bumps wakeSignal, which begins dictation into this field
                 // (the user reviews the text and sends it manually).
-                MicButton(
-                    value = text,
-                    onValueChange = { text = it },
-                    modifier = Modifier.size(32.dp),
-                    tint = c.textDim,
-                    autoStartSignal = wakeSignal,
-                    onListeningChange = { dictating = it },
-                )
+                // Its own per draft: words still on their way belong where they were said.
+                key(draft) {
+                    MicButton(
+                        value = draft.text,
+                        onValueChange = { draft.text = it },
+                        modifier = Modifier.size(32.dp),
+                        tint = c.textDim,
+                        autoStartSignal = wakeSignal,
+                        onListeningChange = { dictating = it },
+                    )
+                }
 
                 // Expand
                 IconButton(onClick = { if (onExpand != null) onExpand() else expanded = true }, modifier = Modifier.size(32.dp)) {
@@ -453,7 +410,7 @@ internal fun PromptInputBar(
                 }
 
                 // History
-                if (history.isNotEmpty()) {
+                if (draft.history.isNotEmpty()) {
                     IconButton(onClick = { showHistory = !showHistory }, modifier = Modifier.size(32.dp)) {
                         Text("↑", style = MaterialTheme.typography.titleMedium, color = c.textDim)
                     }
@@ -463,23 +420,23 @@ internal fun PromptInputBar(
                     onClick = { buildAndSend() },
                     modifier = Modifier.height(40.dp),
                     contentPadding = PaddingValues(horizontal = 12.dp),
-                    colors = ButtonDefaults.buttonColors(containerColor = c.accent, contentColor = c.accentInk)
+                    colors = sendColors, enabled = canSend
                 ) { Text("Send") }
             }
 
             // History popup
-            if (showHistory && history.isNotEmpty()) {
+            if (showHistory && draft.history.isNotEmpty()) {
                 Surface(
                     tonalElevation = 8.dp,
                     color = c.surface2,
                     modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp)
                 ) {
                     Column(modifier = Modifier.heightIn(max = 120.dp).verticalScroll(rememberScrollState())) {
-                        history.take(8).forEach { item ->
+                        draft.history.take(8).forEach { item ->
                             Text(
                                 text = if (item.length > 50) item.take(47) + "..." else item,
                                 modifier = Modifier.fillMaxWidth()
-                                    .clickable { setInput(item); showHistory = false }
+                                    .clickable { draft.setInput(item); showHistory = false }
                                     .padding(horizontal = 12.dp, vertical = 6.dp),
                                 style = CRType.bodyDim, color = c.text
                             )
@@ -489,27 +446,7 @@ internal fun PromptInputBar(
                 }
             }
 
-            // Attached files
-            if (attachedFiles.isNotEmpty()) {
-                Row(
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 2.dp),
-                    horizontalArrangement = Arrangement.spacedBy(4.dp)
-                ) {
-                    attachedFiles.forEachIndexed { idx, path ->
-                        InputChip(
-                            selected = true, onClick = {},
-                            label = { Text(path.substringAfterLast('/'), style = CRType.pill) },
-                            trailingIcon = {
-                                Icon(Icons.Default.Close, "Remove",
-                                    modifier = Modifier.size(14.dp).clickable {
-                                        attachedFilesRaw = attachedFiles.filterIndexed { i, _ -> i != idx }.joinToString("\u0000")
-                                    })
-                            },
-                            modifier = Modifier.height(24.dp)
-                        )
-                    }
-                }
-            }
+            DraftAttachments(draft)
         }
     }
 }
@@ -518,3 +455,48 @@ internal fun PromptInputBar(
 // Mini helpers
 // ---------------------------------------------------------------------------
 
+/** The draft's files as chips (the row scrolls: each of them can be taken away), the upload under way, what did not upload. */
+@Composable
+private fun DraftAttachments(draft: PromptDraft) {
+    val c = CRTheme.colors
+    if (draft.files.isNotEmpty()) {
+        Row(
+            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 8.dp, vertical = 2.dp),
+            horizontalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            draft.files.forEachIndexed { idx, path ->
+                InputChip(
+                    selected = true, onClick = {},
+                    label = {
+                        Text(
+                            path.substringAfterLast('/').replace('\n', ' '), style = CRType.pill, maxLines = 1,
+                            overflow = TextOverflow.Ellipsis, modifier = Modifier.widthIn(max = 160.dp),
+                        )
+                    },
+                    trailingIcon = {
+                        Box(
+                            Modifier.size(32.dp).clickable { draft.files = draft.files.filterIndexed { i, _ -> i != idx } },
+                            contentAlignment = Alignment.Center,
+                        ) { Icon(Icons.Default.Close, "Remove", modifier = Modifier.size(14.dp)) }
+                    },
+                    modifier = Modifier.height(32.dp)
+                )
+            }
+        }
+    }
+    if (draft.uploading) DraftNotice("Nahrává se příloha", c.textDim, "Zrušit") { draft.cancelUpload() }
+    if (draft.failed.isNotEmpty()) {
+        DraftNotice("Nepodařilo se nahrát: ${draft.failed.joinToString(", ")}", c.disconnected, "Zavřít") { draft.failed = emptyList() }
+    }
+}
+
+@Composable
+private fun DraftNotice(text: String, color: Color, action: String, onAction: () -> Unit) {
+    Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+        Text(text, style = CRType.pill, color = color, maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+        Text(
+            action, style = CRType.pill, color = CRTheme.colors.accent,
+            modifier = Modifier.clip(RoundedCornerShape(6.dp)).clickable(onClick = onAction).padding(horizontal = 8.dp, vertical = 8.dp),
+        )
+    }
+}

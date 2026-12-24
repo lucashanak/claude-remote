@@ -10,6 +10,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.clauderemote.session.service.OutgoingMessage
@@ -41,17 +42,29 @@ internal fun stripMessages(messages: List<OutgoingMessage>): List<OutgoingMessag
 internal fun OutgoingStrip(messages: List<OutgoingMessage>, onRestore: (OutgoingMessage) -> Unit, onDrop: (OutgoingMessage) -> Unit) {
     if (messages.isEmpty()) return
     val c = CRTheme.colors
-    Column(Modifier.fillMaxWidth().background(c.surface2).padding(horizontal = 12.dp, vertical = 4.dp)) {
-        for (m in stripMessages(messages)) {
-            val open = m.state == OutgoingMessage.State.SENDING
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Column(Modifier.weight(1f).padding(vertical = 2.dp)) {
-                    Text(outgoingLine(m), style = CRType.pill, color = if (open) c.textDim else c.text)
-                    m.text?.let { Text(it.trim(), style = CRType.monoTiny, color = c.textDim, maxLines = 1, overflow = TextOverflow.Ellipsis) }
+    BoxWithConstraints(Modifier.fillMaxWidth().background(c.surface2).padding(horizontal = 12.dp, vertical = 4.dp)) {
+        // Beside the buttons the reason would wrap inside its words once the text is this large for the width.
+        val buttonsBelow = maxWidth / LocalDensity.current.fontScale < 300.dp
+        Column {
+            for (m in stripMessages(messages)) {
+                val open = m.state == OutgoingMessage.State.SENDING
+                val text = @Composable { modifier: Modifier ->
+                    Column(modifier.padding(vertical = 2.dp)) {
+                        Text(outgoingLine(m), style = CRType.pill, color = if (open) c.textDim else c.text)
+                        m.text?.let { Text(it.trim(), style = CRType.monoTiny, color = c.textDim, maxLines = 1, overflow = TextOverflow.Ellipsis) }
+                    }
                 }
-                if (!open) {
-                    if (m.text != null) StripAction("Vrátit do pole", c.accent) { onRestore(m) }
-                    StripAction("Zahodit", c.textDim) { onDrop(m) }
+                val buttons = @Composable {
+                    if (!open) {
+                        if (m.text != null) StripAction("Vrátit do pole", c.accent) { onRestore(m) }
+                        StripAction("Zahodit", c.textDim) { onDrop(m) }
+                    }
+                }
+                if (buttonsBelow) {
+                    text(Modifier.fillMaxWidth())
+                    Row(Modifier.align(Alignment.End)) { buttons() }
+                } else {
+                    Row(verticalAlignment = Alignment.CenterVertically) { text(Modifier.weight(1f)); buttons() }
                 }
             }
         }
@@ -60,8 +73,8 @@ internal fun OutgoingStrip(messages: List<OutgoingMessage>, onRestore: (Outgoing
 
 @Composable
 private fun StripAction(label: String, color: Color, onClick: () -> Unit) {
-    Text(
-        label, style = CRType.pill, color = color,
-        modifier = Modifier.clip(RoundedCornerShape(6.dp)).clickable(onClick = onClick).padding(horizontal = 8.dp, vertical = 6.dp),
-    )
+    Box(
+        Modifier.clip(RoundedCornerShape(6.dp)).clickable(onClick = onClick).heightIn(min = 40.dp).padding(horizontal = 8.dp, vertical = 6.dp),
+        contentAlignment = Alignment.Center,
+    ) { Text(label, style = CRType.pill, color = color) }
 }

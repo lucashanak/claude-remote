@@ -32,6 +32,9 @@ import com.clauderemote.session.SlashCommand
 import com.clauderemote.ui.theme.CRTheme
 import com.clauderemote.ui.theme.CRType
 
+/** Claude has no key for a mode of choice, only the step to the next one. */
+internal const val NEXT_MODE_LABEL = "Další režim (Shift+Tab)"
+
 data class PaletteAction(
     val id: String,
     val label: String,
@@ -59,6 +62,10 @@ fun buildPaletteActions(
     onSwitchEffort: ((com.clauderemote.model.ClaudeEffort) -> Unit)? = null,
     /** "Obnovit zavřenou" rows (label → restore), newest first; the category is what typing "obnovit" finds. */
     restoreClosed: List<Pair<String, () -> Unit>> = emptyList(),
+    /** Claude waits in a dialog: Shift+Tab would answer it, so the entry is left out. */
+    dialogOpen: Boolean = false,
+    /** A slash command as a chat message, checked like one; without it the command and Enter are typed as they are. */
+    onSendChatCommand: (String) -> Unit = { onSendCommand(it + "\r") },
 ): List<PaletteAction> {
     val actions = mutableListOf<PaletteAction>()
 
@@ -69,13 +76,13 @@ fun buildPaletteActions(
             id = "cmd_${cmd.command}",
             label = label,
             category = cmd.category,
-            onExecute = { onSendCommand(cmd.command + "\r") }
+            onExecute = { onSendChatCommand(cmd.command) }
         ))
     }
 
     // Mode switching
-    actions.add(PaletteAction("mode_toggle", "Toggle mode (Shift+Tab)", "Mode", "Shift+Tab") {
-        onSendCommand("[Z")
+    if (!dialogOpen) actions.add(PaletteAction("mode_toggle", NEXT_MODE_LABEL, "Mode", "Shift+Tab") {
+        onSendCommand("\u001B[Z")
     })
 
     // Model switching

@@ -173,7 +173,7 @@ class ChatOverCrdWiringTest {
         val screen = File(ui, "TerminalScreen.kt").readText()
         assertTrue("onClick = { onSendChatCommand(snip) }" in screen)
         assertTrue("onEsc = if (effectiveTerminalView == CRTerminalView.Transcript) onSendChatEscape else onSendEscape," in screen)
-        assertTrue("onClick = { onSendChatCommand(cmd.command); setInput(\"\") }" in File(ui, "TerminalPromptInput.kt").readText())
+        assertTrue("onClick = { onSendChatCommand(cmd.command); draft.setInput(\"\") }" in File(ui, "TerminalPromptInput.kt").readText())
         val bar = File(ui, "TerminalControlBar.kt").readText()
         assertTrue("CtrlButton(\"Esc\") { onEsc() }" in bar)
         assertTrue("CtrlButton(\"n\", emphasized = awaiting) { onSendEscape() }" in bar, "n answers a dialog")
