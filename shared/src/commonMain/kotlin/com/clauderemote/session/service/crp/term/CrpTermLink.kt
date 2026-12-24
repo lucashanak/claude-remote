@@ -32,7 +32,10 @@ import java.io.ByteArrayOutputStream
  * The FIRST [CrdTermSink.output] is then that whole image: the moment for the tab to take this path, clear the emulator and close
  * the SSH shell. Before it a key, another size or leaving the display ends the link, and the tab stays on SSH.
  *
- * [shown] starts it, also a quiet one.
+ * [shown] starts it, also a quiet one. Leaving the display ends the gen, but not under a key taken while [TermPhase.LIVE]: an answer
+ * to a dialog hides the terminal by itself. The gen stays until the daemon has answered every such key, at most [LEAVE_MS]; nothing
+ * new is taken, shown or ACKed meanwhile, and what is left then is told. Shown again within that time, the same gen goes on: its keys
+ * too, but a new one waits for a whole new image.
  */
 internal class CrpTermLink(
     private val server: CrpTermServer,
@@ -50,6 +53,7 @@ internal class CrpTermLink(
         const val GIVE_UP_MS = 5_000L
         const val HEALING_MS = 10_000L
         const val RETRY_MS = 1_000L
+        const val LEAVE_MS = 1_000L
 
         /** Keys typed and not answered yet, in bytes; the daemon keeps as many. */
         const val MAX_KEYS = 65_536
@@ -87,6 +91,10 @@ internal class CrpTermLink(
         var waiting = true
         var imageRenews = false
 
+        /** The display was away and lacks what came meanwhile: an image that erases what is there is needed, and it was [asked] for. */
+        var blank = false
+        var asked = false
+
         /** SUB or the last frame; null = the SUB has not gone out. */
         var heard: Long? = null
         var pingT: Long? = null
@@ -104,6 +112,7 @@ internal class CrpTermLink(
     private var state = TermPhase.IDLE
     private var published = TermPhase.IDLE
     private var onDisplay = false
+    @Volatile private var leaveAt: Long? = null // off the display with keys on their way: the gen ends by then
     private var closed = false
     private var cols = cols.coerceIn(20, 500)
     private var rows = rows.coerceIn(5, 300)
@@ -128,10 +137,17 @@ internal class CrpTermLink(
 
     val running: Boolean get() = state.running
     val watched: Boolean get() = onDisplay && state != TermPhase.DEAD
+    override val leaving: Boolean get() = leaveAt != null
     val gone: Boolean get() = state == TermPhase.DEAD && old.isEmpty()
 
     /** The phase the tab sees. */
-    private val stands: TermPhase get() = if (!running) state else if (stuck) TermPhase.HALTED else gen?.rules?.phase ?: TermPhase.LOCKED
+    private val stands: TermPhase
+        get() {
+            if (!running) return state
+            if (leaving) return TermPhase.IDLE
+            val phase = gen?.rules?.phase ?: TermPhase.LOCKED
+            return if (stuck) TermPhase.HALTED else if (gen?.blank == true && phase == TermPhase.LIVE) TermPhase.LOCKED else phase
+        }
 
     fun knows(id: Long) = gen?.id == id || old.any { it.id == id }
 
@@ -158,15 +174,42 @@ internal class CrpTermLink(
 
     override fun shown(on: Boolean) = server.op {
         if (on == onDisplay || state == TermPhase.DEAD) return@op
+        if (!on && running && gen?.shadow == null) keys.finish(server.now(), paste = false).forEach { take(it) }
         onDisplay = on
         when {
+            on && leaving -> stay()
             on && state == TermPhase.HEALING -> if (server.ready()) back()
             on && !server.ready() -> end("not-ready")
             on -> { state = state.on(TermEvent.SHOWN); subscribe() }
             gen?.shadow != null -> end("shadow-hidden")
-            running -> { leave("E_TERM_GEN"); state = state.on(TermEvent.HIDDEN) }
+            running -> {
+                leaveAt = server.now() + LEAVE_MS // tick() ends it at once when no key is on its way
+                gen!!.pieces.forEach { it.answered = true } // whether the emulator worked them in no longer matters
+                gen!!.pieces.clear()
+            }
         }
     }
+
+    /** Back on the display before the gen ended. */
+    private fun stay() {
+        val g = gen!!
+        if (stuck || g.rules.phase == TermPhase.HALTED) { leave("E_TERM_GEN"); return subscribe() }
+        leaveAt = null
+        g.blank = true
+        g.asked = false
+        g.cut = ByteArray(0)
+        g.done = g.rules.o // the new image covers what was not shown
+    }
+
+    /** Off the display, and every key is answered or its time is over: what is left is told. */
+    private fun depart() {
+        uncertain(gen!!.untold())
+        gen!!.sent.forEach { it.told = true }
+        leave("E_IN_EXPIRED")
+        state = state.on(TermEvent.HIDDEN)
+    }
+
+    private fun keysUnderWay() = pending.any { it.kind.typed } || gen!!.untold().isNotEmpty()
 
     override fun unsure(): String? = server.op(kicks = false) {
         unsureKeys.toString().ifEmpty { null }.also { unsureKeys.setLength(0) }
@@ -179,7 +222,7 @@ internal class CrpTermLink(
 
     override fun close() = server.op {
         closed = true
-        if (running) leave("E_TERM_GEN")
+        if (running) leave("E_TERM_GEN", last = true)
         state = TermPhase.DEAD
     }
 
@@ -202,13 +245,15 @@ internal class CrpTermLink(
         val shadow = gen!!.shadow != null
         gen = null
         val n = purge(keep = false).first
-        if (n > 0) { tell(TermNotice.Healing); notSent(n, CrdTabs.HEALING, false) }
-        state = state.on(TermEvent.LOST)
+        if (n > 0 && !leaving) tell(TermNotice.Healing)
+        notSent(n, CrdTabs.HEALING, false)
+        state = state.on(if (leaving) TermEvent.HIDDEN else TermEvent.LOST)
+        leaveAt = null
         if (shadow) end("shadow-lost")
     }
 
     /** The tab goes on without crd; one that is not on the display keeps its state and decides when it is shown. */
-    fun stop(cause: String) { if (running || state == TermPhase.HEALING) end(cause) }
+    fun stop(cause: String) { if (leaving) depart() else if (running || state == TermPhase.HEALING) end(cause) }
 
     fun pong(t: Long) { gen?.let { if (it.pingT == t) it.ponged = true } }
 
@@ -256,8 +301,12 @@ internal class CrpTermLink(
             CrdTermGen.Verdict.BROKEN -> return end("broken-out")
             CrdTermGen.Verdict.TAKE -> Unit
         }
-        if (redraw) { g.waiting = true; g.imageRenews = f.bool("renew") == true }
-        if (painted && !g.rules.stale && (!renewAsked || g.imageRenews)) g.waiting = false
+        if (redraw) {
+            g.waiting = true
+            g.imageRenews = f.bool("renew") == true
+            if (!leaving) g.blank = false
+        }
+        if (painted && !g.rules.stale && (!renewAsked || g.imageRenews) && !(g.blank && g.asked)) g.waiting = false
         val shadow = g.shadow
         if (shadow != null) {
             shadow.write(blob)
@@ -269,8 +318,10 @@ internal class CrpTermLink(
         if (redraw) { // the keys not sent yet were typed over the image before
             val (n, cut) = purge(keep = true)
             if (n > 0) { tell(TermNotice.Loading); notSent(n, "E_TERM_LOCKED", false) }
-            if (cut) { hole = true; return renewGen() } // half a paste: only a new gen closes it
+            if (cut) { hole = true; return if (leaving) depart() else renewGen() } // half a paste: only a new gen closes it
         }
+        if (leaving) return
+        if (g.blank) { g.done = o; return }
         hand(g, o, blob)
     }
 
@@ -284,7 +335,7 @@ internal class CrpTermLink(
         if (end == 0) return processed(g, p, true)
         val out = all.copyOf(end)
         server.call {
-            if (server.op(kicks = false) { gen === g }) {
+            if (server.op(kicks = false) { gen === g && !p.answered }) {
                 try {
                     sink.output(out) { ok -> server.op { processed(g, p, ok) } }
                 } catch (e: Exception) {
@@ -356,6 +407,7 @@ internal class CrpTermLink(
 
     private fun take(r: CrpTermRun, fits: Boolean = true) {
         val phase = stands
+        if (leaving) return if (r.kind.typed) notSent(r.keys, r.code ?: CrdTabs.HIDDEN, false) else Unit
         if (r.kind == TermKind.MOUSE) { if (phase == TermPhase.LIVE && r.code == null) pending += r; return }
         if (gen?.shadow != null) { dropped(r, TermPhase.LOCKED); hole = true; return end("shadow-key") }
         if (r.ctrlC) {
@@ -398,16 +450,18 @@ internal class CrpTermLink(
 
     /**
      * Drops what was not sent, except (with [keep]: the gen goes on) a Ctrl-C that may still go. The keys among it, and whether a
-     * paste was cut: its first piece is out and so its answer tells about it.
+     * paste was cut: its first piece is out and so its answer tells about it. [last]: no input comes any more, not even the rest of
+     * an open paste.
      */
-    private fun purge(keep: Boolean): Pair<Int, Boolean> {
+    private fun purge(keep: Boolean, last: Boolean = false): Pair<Int, Boolean> {
         val cut = pasteAt > 0
+        val held = if (keep) 0 else keys.finish(server.now(), paste = last).sumOf { if (it.kind.typed) it.keys else 0 }
         val drop = pending.filter { !(keep && it.ctrlC && gen?.rules?.maySend(it.kind, it.blob) == true) }
         pending.removeAll(drop)
         val n = drop.sumOf { if (it.kind.typed) it.keys else 0 } - if (cut) 1 else 0
         pasteAt = 0
         replies.clear()
-        return n to cut
+        return n + held to cut
     }
 
     // ---- frames out ----
@@ -446,16 +500,17 @@ internal class CrpTermLink(
     }
 
     /** Ends the gen; the keys not sent are told as [code]. */
-    private fun leave(code: String) {
-        val n = purge(keep = false).first
+    private fun leave(code: String, last: Boolean = false) {
+        val n = purge(keep = false, last).first
         unsubscribe()
+        leaveAt = null
         stuck = false
         notSent(n, code, false)
     }
 
     private fun end(cause: String, word: String? = null, reason: String? = null) {
         if (state == TermPhase.DEAD) return
-        leave("E_TERM_GEN")
+        leave("E_TERM_GEN", last = true)
         state = state.on(TermEvent.ENDED)
         server.log("end cause=${CrpLog.word(cause)}")
         flushNotices()
@@ -476,14 +531,15 @@ internal class CrpTermLink(
                 put("acks", buildJsonObject { put(CrpTermPty.FEAT, buildJsonObject { put(sid, buildJsonObject { put("gen", g.id); put("o", g.done) }) }) })
             })
         }
-        if (!r.attached) return null
-        val renew = wantRenew && r.mayRenew()
-        if (renew || cols != g.cols || rows != g.rows) {
+        if (!r.attached || leaveAt?.let { now >= it } == true) return null
+        val blank = g.blank && !g.asked // the keys taken before go first: a new image would stop them
+        val renew = (wantRenew || (blank && pending.isEmpty() && r.phase != TermPhase.HALTED)) && r.mayRenew()
+        if (renew || (!leaving && !blank && (cols != g.cols || rows != g.rows))) {
             g.cols = cols
             g.rows = rows
             r.sized(cols, rows)
             if (r.stale && !g.waiting) { g.waiting = true; g.hear(now) }
-            if (renew) { wantRenew = false; renewAsked = true; g.waiting = true; g.hear(now) }
+            if (renew) { wantRenew = false; renewAsked = true; g.asked = true; g.waiting = true; g.hear(now) }
             return CrpTermOut(CrpType.TSIZE, header(g) { put("cols", cols); put("rows", rows); if (renew) put("renew", true) })
         }
         while (true) {
@@ -547,6 +603,7 @@ internal class CrpTermLink(
             pending.removeAll(gone)
             notSent(gone.sumOf { it.keys }, "E_IN_EXPIRED", false)
         }
+        if (leaving && (!keysUnderWay() || now >= leaveAt!!)) depart()
         gen?.let { watch(it, now) }
         heal(now)
         if (retryAt?.let { now >= it } == true && server.ready()) back()
@@ -567,6 +624,7 @@ internal class CrpTermLink(
         gen?.let { g ->
             g.heard?.takeIf { g.waiting }?.let { if (g.pingT == null) it + PROBE_MS else if (g.ponged) it + GIVE_UP_MS else null }
         },
+        leaveAt,
         healSince?.let { it + HEALING_MS - healed },
         retryAt?.takeIf { server.ready() && onDisplay },
         told.deadline(),

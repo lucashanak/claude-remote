@@ -113,6 +113,8 @@ class WatcherCharacterizationTest {
             override fun closeSsh(sessionId: String) {}
             override fun toSsh(sessionId: String) = kotlin.test.fail("no terminal is wanted for a dialog")
             override fun gone(sessionId: String) {}
+            override fun titleOf(sessionId: String) = ""
+            override fun lostKeys(shownIn: String, what: String, why: String?) {}
         }
         val scope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Default)
         try {

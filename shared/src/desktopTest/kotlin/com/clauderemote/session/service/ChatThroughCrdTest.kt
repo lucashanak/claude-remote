@@ -471,6 +471,8 @@ class ChatThroughCrdTest {
             override fun closeSsh(sessionId: String) {}
             override fun toSsh(sessionId: String) {}
             override fun gone(sessionId: String) {}
+            override fun titleOf(sessionId: String) = ""
+            override fun lostKeys(shownIn: String, what: String, why: String?) {}
         }, t.backgroundScope)
         assertTrue(registry.crdTabs!!.attach(sid))
     }

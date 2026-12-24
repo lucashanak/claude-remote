@@ -30,8 +30,14 @@ internal interface CrdTermLink {
     fun reply(data: ByteArray)
     fun resize(cols: Int, rows: Int)
 
-    /** Whether the terminal is on the display: active tab, terminal view, app not hidden. Only then it is ACKed and typed into. */
+    /**
+     * Whether the terminal is on the display: active tab, terminal view, app not hidden. Only then it is ACKed and typed into. The keys
+     * taken before it went away still go in; their gen ends when they are answered, soon in any case.
+     */
     fun shown(on: Boolean)
+
+    /** Off the display, but the gen is still there for such keys: shown again now, it goes on. */
+    val leaving: Boolean
 
     /**
      * What the [TermNotice.Uncertain]s told since the last call counted, control characters as `^C`; null = nothing. The link

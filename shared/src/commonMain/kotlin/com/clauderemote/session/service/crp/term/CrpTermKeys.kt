@@ -76,9 +76,9 @@ internal class CrpTermKeys(private val known: Regex? = KNOWN) {
     }
 
     /** What waited too long at [now]. */
-    fun expire(now: Long): List<CrpTermRun> {
+    fun expire(now: Long, at: Long = now): List<CrpTermRun> {
         if (now < (deadline() ?: return emptyList())) return emptyList()
-        this.now = now
+        this.now = at
         val b = held
         held = ByteArray(0)
         when {
@@ -88,6 +88,13 @@ internal class CrpTermKeys(private val known: Regex? = KNOWN) {
         }
         return take()
     }
+
+    /**
+     * No more input comes to what is held here: an Escape is the Escape key at once, a cut sequence is lost. An open paste goes on,
+     * for its rest would be taken as keys; with [paste] that one is lost too.
+     */
+    fun finish(now: Long, paste: Boolean): List<CrpTermRun> =
+        if (this.paste != null && !paste) emptyList() else expire(Long.MAX_VALUE, now)
 
     private fun take(): List<CrpTermRun> {
         flush()

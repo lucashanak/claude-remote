@@ -329,6 +329,11 @@ class SessionOrchestrator(
             if (released) return
             launchGuarded("tmux session of $sessionId is gone") { reconnectSession(sessionId) }
         }
+
+        override fun titleOf(sessionId: String): String = tabManager.getTab(sessionId)?.tabTitle.orEmpty()
+
+        override fun lostKeys(shownIn: String, what: String, why: String?) =
+            chatOutbound.begin(shownIn, null, key = what).run { if (why == null) maybe() else notSent(why) }
     }
 
     /** [terminalEmitter] of one tab with the callback of the piece going through it. Called under the tab's lock ([crdTabs]). */

@@ -3,6 +3,7 @@ package com.clauderemote.session.service.crp.term
 import com.clauderemote.session.service.crp.codec.CrpTermPty
 import com.clauderemote.session.service.crp.codec.CrpType
 import com.clauderemote.session.service.crp.layer.CrpProcessState
+import com.clauderemote.session.service.term.CrdTabs
 import com.clauderemote.session.service.term.TermNotice
 import com.clauderemote.session.service.term.TermPhase
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -249,6 +250,7 @@ class CrpTermLinkTest {
     @Test fun aCallThatCameTooLateIsNotMade() = term { r ->
         val t = r.term(sid = "t").live()
         val w = r.term(sid = "w").live()
+        val k = r.term(sid = "k").live()
         val u = r.term(quiet = true, sid = "u")
         u.link.shown(true); u.attached()
         val inside = CountDownLatch(1)
@@ -260,11 +262,14 @@ class CrpTermLinkTest {
         t.sink.outs.clear()
         t.out("late")
         t.link.shown(false)
+        k.sink.outs.clear()
+        k.link.text("k"); k.out("late"); k.link.shown(false)
         w.state("gone", "ended")
         w.link.close()
         go.countDown()
         other.join(5_000)
         assertTrue(t.sink.outs.isEmpty())
+        assertTrue(k.sink.outs.isEmpty(), "its gen is still there for the key")
         assertTrue(w.sink.ended.isEmpty())
     }
 
@@ -529,7 +534,9 @@ class CrpTermLinkTest {
         r.conn.writeDelayMs = 300
         t.link.text("a"); r.ts.testScheduler.runCurrent()
         t.link.text("b\u0003")
-        t.link.shown(false); t.link.shown(true)
+        t.sink.auto = false
+        t.out("lost"); t.sink.waiting.removeFirst()(false)
+        t.sink.auto = true
         r.pass(1_000)
         r.conn.writeDelayMs = 0
         t.attached()
@@ -543,7 +550,10 @@ class CrpTermLinkTest {
         val t = r.term().live()
         val gen = t.gen
         t.link.text("abc"); r.take()
-        t.link.shown(false); t.link.shown(true); t.attached()
+        t.sink.auto = false
+        t.out("lost"); t.sink.waiting.removeFirst()(false)
+        t.sink.auto = true
+        t.attached()
         t.out("$ ", painted = true)
         t.ack(1, 1, "unknown", "E_TIMEOUT", gen = gen)
         assertEquals(listOf<TermNotice>(TermNotice.Uncertain(3)), t.notices)
@@ -553,6 +563,177 @@ class CrpTermLinkTest {
         t.link.text("d")
         r.pass(100)
         assertFalse("k:d" in r.tins(), "but it is a hole")
+    }
+
+    // ---- leaving the display under a key ----
+
+    private fun TermNotice.lost() = this is TermNotice.NotSent || this is TermNotice.Uncertain
+
+    /** B1: the answer to a dialog takes the terminal away before the writer got to the key. */
+    @Test fun aKeyTakenBeforeTheTerminalWentAwayStillGoesInOnce() = term { r ->
+        for (key in listOf("\r", "1", "y", "\u001b")) {
+            val t = r.term(sid = "s${key[0].code}").live()
+            t.link.text(key); t.link.shown(false)
+            assertEquals(TermPhase.IDLE, t.phase)
+            val got = r.take()
+            assertEquals(listOf(CrpType.TIN), got.map { it.type }, "the gen waits for the answer")
+            assertEquals(key, got.single().blob!!.decodeToString())
+            assertTrue(r.layer.terminals.ready(r.server) && t.link.leaving)
+            t.ack(1, 1)
+            assertEquals("UNSUB", r.types())
+            assertFalse(t.link.leaving)
+            r.pass(3_000)
+            assertEquals("", r.types()); assertEquals(emptyList(), t.notices)
+        }
+    }
+
+    /** The limit is exact; a key that never went out and one without an answer are told apart, once, and neither goes later. */
+    @Test fun whatIsLeftAfterASecondIsTold() = term { r ->
+        val t = r.term().live()
+        r.conn.writeDelayMs = 4_000
+        t.link.text("a"); r.ts.testScheduler.runCurrent()
+        t.link.text("bc")
+        t.link.shown(false)
+        r.pass(999) // LEAVE_MS less one
+        assertTrue(t.link.leaving); assertEquals(emptyList(), t.notices)
+        r.pass(1)
+        assertFalse(t.link.leaving)
+        r.conn.writeDelayMs = 0
+        r.pass(6_000)
+        assertEquals(setOf<TermNotice>(TermNotice.Uncertain(1), TermNotice.NotSent(2, "E_IN_EXPIRED", false)), t.notices.toSet())
+        assertEquals(2, t.notices.size); assertEquals("a", t.link.unsure())
+        assertEquals("TIN UNSUB", r.types())
+        t.ack(1, 1, "unknown", "E_TIMEOUT"); r.pass(3_000)
+        assertEquals(2, t.notices.size, "a late answer says nothing new")
+    }
+
+    /** The writer gets free when the time is over, but the timer was not served yet (a device that slept). */
+    @Test fun atTheLimitNoKeyGoesOutAnyMore() = term { r ->
+        val t = r.term().live()
+        r.conn.writeDelayMs = 1_000
+        t.link.text("a"); r.ts.testScheduler.runCurrent()
+        t.link.text("b"); t.link.shown(false)
+        assertNull((t.link as CrpTermLink).next(r.time + 1_000))
+        r.pass(5_000)
+        assertEquals(listOf("k:a"), r.tins())
+        assertEquals(2, t.notices.count { it.lost() }, "${t.notices}")
+    }
+
+    /** Half a paste is out when the image changes: its rest may not go, and nobody looks at a new gen. */
+    @Test fun aPasteCutByARedrawOffTheDisplayEndsTheGen() = term { r ->
+        val t = r.term().live()
+        r.conn.writeDelayMs = 100
+        t.link.text("\u001b[200~" + "p".repeat(80_000) + "\u001b[201~")
+        r.pass(150); t.link.shown(false); r.take()
+        t.out("new", redraw = true)
+        r.pass(500)
+        assertEquals("UNSUB", r.types().substringAfterLast("TIN "))
+        assertEquals(TermPhase.IDLE, t.phase)
+        r.pass(3_000)
+        assertEquals(listOf<TermNotice>(TermNotice.Uncertain(1)), t.notices.filter { it.lost() })
+    }
+
+    @Test fun offTheDisplayNothingNewIsTakenShownOrAcked() = term { r ->
+        val t = r.term().live()
+        t.sink.auto = false
+        t.out("before")
+        t.link.text("\r"); t.link.shown(false); r.take()
+        t.sink.waiting.removeFirst()(false) // the tab says so for a piece that was worked in too late
+        t.out("after"); t.link.text("x"); t.link.bytes("\u001b[<64;5;6M".toByteArray()); t.link.resize(90, 30)
+        assertEquals("", r.types()); assertTrue(t.sink.waiting.isEmpty())
+        assertEquals(listOf<TermNotice>(TermNotice.NotSent(1, CrdTabs.HIDDEN, false)), t.notices)
+        t.ack(1, 1)
+        assertEquals("UNSUB", r.types())
+        t.link.shown(true)
+        assertEquals(90L, t.attached().int("cols"), "the size is the next gen's")
+    }
+
+    /** The same gen, its keys in order, then a whole new image in the size of now; until it is ACKed no new key. */
+    @Test fun shownAgainTheGenGoesOnBehindANewImage() = term { r ->
+        val t = r.term().live()
+        r.conn.writeDelayMs = 300
+        t.link.text("a"); r.ts.testScheduler.runCurrent()
+        t.link.text("b"); t.link.shown(false)
+        t.out("unseen"); t.link.resize(90, 30)
+        t.link.shown(true)
+        assertFalse(t.link.leaving); assertEquals(TermPhase.LOCKED, t.phase)
+        t.link.text("c"); t.out("unseen")
+        r.conn.writeDelayMs = 0
+        r.pass(2_000)
+        val got = r.take()
+        assertEquals(listOf("a", "b"), got.filter { it.type == CrpType.TIN }.map { it.blob!!.decodeToString() })
+        assertEquals(setOf(CrpType.TIN, CrpType.ACK), got.map { it.type }.toSet(), "no UNSUB, and nothing that brings a new image under a key")
+        assertEquals("", t.sink.text.toString().removePrefix("$ "))
+        t.ack(1, 2)
+        val size = r.take().single { it.type == CrpType.TSIZE }
+        assertEquals(true, size.bool("renew")); assertEquals(90L, size.int("cols"))
+        assertEquals(TermPhase.LOCKED, t.phase)
+        t.out("image", redraw = true, renew = true, painted = true)
+        assertEquals("$ image", t.sink.text.toString())
+        assertEquals(TermPhase.LIVE, t.phase)
+        assertEquals("ACK", r.types(), "asked for once")
+        r.pass(1_500)
+        assertEquals(listOf<TermNotice>(TermNotice.NotSent(1, "E_TERM_LOCKED", false)), t.notices.filter { it.lost() })
+        t.link.text("d")
+        assertEquals(listOf("k:d"), r.tins())
+    }
+
+    @Test fun aRenewalThatNeverComesIsGivenUp() = term { r ->
+        val t = r.term().live()
+        t.link.text("a"); r.take(); t.link.shown(false); t.link.shown(true)
+        t.ack(1, 1)
+        assertEquals("TSIZE+renew", r.types())
+        t.out("no image", painted = true)
+        r.pass(5_200)
+        assertEquals(TermPhase.DEAD, t.phase)
+    }
+
+    /** Refused meanwhile: the input stands, and only a new gen starts it without the button. */
+    @Test fun shownAgainBehindARefusalTakesANewGen() = term { r ->
+        val t = r.term().live()
+        t.link.text("a"); r.run(); t.link.text("b"); r.take()
+        t.link.shown(false)
+        t.ack(1, 1, "refused", "E_PANE_MODE")
+        assertTrue(t.link.leaving)
+        val gen = t.gen
+        t.link.shown(true)
+        assertEquals("UNSUB SUB", r.types())
+        t.ack(2, 2, "refused", "E_TERM_HALT", gen = gen); r.pass(3_000)
+        assertEquals(2, t.notices.filterIsInstance<TermNotice.NotSent>().sumOf { it.count })
+    }
+
+    @Test fun everyEndWhileLeavingTellsTheKeys() = term { r ->
+        val ends = listOf<Pair<TermPhase, (CrpTermRig.Term) -> Unit>>(
+            TermPhase.DEAD to { it.link.close() }, TermPhase.DEAD to { it.state("gone", "ended") },
+            TermPhase.IDLE to { it.out("img", redraw = true); it.ack(1, 1, "unknown", "E_TIMEOUT") },
+            TermPhase.IDLE to { r.flag.value = r.flags(term = false); r.run(); r.flag.value = r.flags(); r.run() },
+            TermPhase.IDLE to { r.conn.eof(); r.run() },
+        )
+        for ((i, e) in ends.withIndex()) {
+            val t = r.term(sid = "s$i").live()
+            r.conn.writeDelayMs = 200
+            t.link.text("a"); r.ts.testScheduler.runCurrent()
+            t.link.text("b"); t.link.shown(false)
+            e.second(t)
+            assertEquals(e.first, t.phase, "$i"); assertFalse(t.link.leaving, "$i")
+            if (i < 4) { r.conn.writeDelayMs = 0; r.pass(250); if (i < 2) t.ack(1, 1, "unknown", "E_TIMEOUT") }
+            r.pass(4_000)
+            assertEquals(setOf(TermNotice.Uncertain::class, TermNotice.NotSent::class), t.notices.map { it::class }.toSet(), "$i ${t.notices}")
+            assertEquals(2, t.notices.sumOf { (it as? TermNotice.NotSent)?.count ?: (it as TermNotice.Uncertain).count }, "$i ${t.notices}")
+            assertFalse("k:b" in r.tins(), "$i")
+        }
+    }
+
+    /** An Escape waits 50 ms for the rest of a sequence; its gen may end before. */
+    @Test fun anEscapeStillHeldIsNotLostSilently() = term { r ->
+        for ((i, end) in listOf<(CrpTermRig.Term) -> Unit>({ it.link.close() }, { it.state("gone", "ended") }).withIndex()) {
+            val t = r.term(sid = "s$i").live()
+            t.link.text("\u001b"); end(t); r.run()
+            assertEquals(1, t.notices.filterIsInstance<TermNotice.NotSent>().sumOf { it.count }, "$i")
+        }
+        val t = r.term(sid = "p").live()
+        t.link.text("\u001b[200~half"); t.link.close(); r.run()
+        assertEquals(1, t.notices.filterIsInstance<TermNotice.NotSent>().sumOf { it.count }, "an open paste too")
     }
 
     // ---- ends ----
@@ -694,11 +875,13 @@ class CrpTermLinkTest {
     }
 
     @Test fun uncertainKeysAddUp() = term { r ->
-        val t = r.term()
+        val t = r.term().live()
         for (g in 1..3) {
-            t.live()
             t.link.text("x".repeat(g)); r.run()
-            t.link.shown(false)
+            t.sink.auto = false
+            t.out("lost"); t.sink.waiting.removeFirst()(false)
+            t.sink.auto = true
+            t.attached(); t.out("$ ", painted = true)
         }
         for (g in 1L..3L) t.ack(1, 1, "unknown", "E_TIMEOUT", gen = g)
         r.pass(2_000)

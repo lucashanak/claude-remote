@@ -37,6 +37,10 @@ internal interface CrdTabsHost {
 
     /** The daemon says the tmux session is gone: today's decision (forget or rebuild). */
     fun gone(sessionId: String)
+    fun titleOf(sessionId: String): String
+
+    /** The chat of [shownIn] tells that [what] did not go in, and [why]; null = nobody knows. */
+    fun lostKeys(shownIn: String, what: String, why: String?)
 }
 
 /**
@@ -84,6 +88,9 @@ internal class CrdTabs(
         var barJob: Job? = null
         var passJob: Job? = null
         var barAt: Long? = null
+
+        /** [bar] tells of keys lost off the display: it stays at least until the terminal is shown. */
+        var unseen = false
     }
 
     /** The first image of [link] is on its way; the tab is still on SSH. */
@@ -170,6 +177,7 @@ internal class CrdTabs(
     private fun show(id: String, kickComes: Boolean) {
         var lost = false
         locked(id) { t ->
+            if (t.unseen) { t.unseen = false; passLater(id, t) }
             if (!t.crd) {
                 if (t.fellAt == null) return@locked
                 // the user has just come to the tab: at once, but the SSH shell stays until the first image is here
@@ -223,7 +231,7 @@ internal class CrdTabs(
     }
 
     private fun on(id: String, t: Tab) {
-        if (t.quiet) { // the next SUB is an ordinary one: with the window size and the marker
+        if (t.quiet && t.link?.leaving != true) { // the next SUB is an ordinary one: with the window size and the marker
             closeLink(t)
             if (!ensureLink(id, t)) return
         }
@@ -418,6 +426,7 @@ internal class CrdTabs(
 
         override fun notice(n: TermNotice) = locked(id) { t ->
             if (adopted && (t.feed === this || n is TermNotice.NotSent || n is TermNotice.Uncertain)) {
+                if (!onDisplay(id)) away(id, t, n)
                 note(id, t, n, if (n is TermNotice.Uncertain) link?.unsure() else null)
             }
         }
@@ -538,6 +547,23 @@ internal class CrdTabs(
         publish(id, t, atOnce = false)
     }
 
+    /** Keys of [id] were lost and its terminal is not on the display: told where the user is, over the terminal of another tab or in a chat. */
+    private fun away(id: String, t: Tab, n: TermNotice) {
+        val (count, why) = when (n) {
+            is TermNotice.NotSent -> n.count to NoticeBar.reasonOf(n.code)
+            is TermNotice.Uncertain -> n.count to null
+            else -> return
+        }
+        t.unseen = true
+        val at = host.activeTab() ?: return
+        val what = (if (at == id) "Klávesy z terminálu" else "Klávesy v záložce „${host.titleOf(id)}“") + if (count > 1) " (${count}×)" else ""
+        if (!onDisplay(at)) return host.lostKeys(at, what, why)
+        scope.launch { // not under the lock of [id]
+            tabs.getOrPut(at) { Tab() }
+            locked(at) { it.bar.others += if (why == null) "$what: možná nedošlo." else "$what: neodesláno, $why."; publish(at, it, atOnce = false) }
+        }
+    }
+
     /** At most one new line in [BAR_MS]; what came meanwhile is in the next one. */
     private fun publish(id: String, t: Tab, atOnce: Boolean) {
         val wait = if (atOnce) 0 else t.barAt?.let { BAR_MS - (now() - it) } ?: 0
@@ -551,10 +577,15 @@ internal class CrdTabs(
         if (tabs[id] !== t || _bars.value[id] == bar) return
         if (bar != null) t.barAt = now()
         _bars.update { if (bar == null) it - id else it + (id to bar) }
+        passLater(id, t)
+    }
+
+    private fun passLater(id: String, t: Tab) {
         t.passJob?.cancel()
-        if (bar?.passing == true) t.passJob = scope.launch {
+        if (t.bar.line()?.passing != true || t.unseen) return
+        t.passJob = scope.launch {
             delay(PASSING_MS)
-            locked(id) { it.bar.pass(); publishNow(id, it) }
+            locked(id) { if (it.bar.others.isEmpty()) it.bar.pass() else it.bar.others.clear(); publishNow(id, it) }
         }
     }
 
@@ -646,6 +677,9 @@ internal class NoticeBar {
     private val keys = StringBuilder() // of [unsure]; gone with the line
     var skipped = 0
 
+    /** Of the keys lost in other tabs; shown before what this tab has to say, and gone by itself. */
+    val others = ArrayList<String>()
+
     fun unsureKeys(): String? = keys.toString().ifEmpty { null }
 
     fun add(n: TermNotice, keys: String? = null) {
@@ -682,6 +716,7 @@ internal class NoticeBar {
     fun line(): TerminalBar? {
         val r = refused
         return when {
+            others.isNotEmpty() -> TerminalBar(others.joinToString(" "), passing = true)
             state == TermNotice.Elsewhere -> TerminalBar("Terminál je otevřený jinde na tomto zařízení.", listOf(TerminalBar.Action.TAKE_OVER))
             unsure > 0 -> TerminalBar(
                 "Posledních $unsure kláves možná nedošlo. Zkontroluj obrazovku.",
@@ -700,18 +735,22 @@ internal class NoticeBar {
         }
     }
 
-    private fun refusedText(n: TermNotice.NotSent): String = "Neodesláno" + (if (n.count > 1) " (${n.count}×)" else "") + ": " + when (n.code) {
-        "E_TERM_SCROLL" -> "posouval ses v historii"
-        "E_TERM_PANE" -> "přepnul se panel"
-        "E_TERM_LOCKED" -> "načítám obrazovku"
-        "E_PANE_MODE" -> "session je ve výběru oken"
-        "E_BUSY" -> "právě se odesílá zpráva z chatu"
-        CrdTabs.HIDDEN -> "terminál není na obrazovce"
-        CrdTabs.HEALING -> "spojení se obnovuje"
-        "E_IN_SIZE" -> "vložení je větší než 1 MiB"
-        "E_IN_UNSUPPORTED", "E_IN_UTF8" -> "klávesu neumím poslat"
-        "E_IN_EXPIRED" -> "spojení je moc pomalé"
-        "E_TERM_HALT" -> "psaní stojí, dokud nepokračuješ"
-        else -> "terminál se mezitím obnovil"
-    } + "."
+    private fun refusedText(n: TermNotice.NotSent): String = "Neodesláno" + (if (n.count > 1) " (${n.count}×)" else "") + ": " + reasonOf(n.code) + "."
+
+    companion object {
+        fun reasonOf(code: String): String = when (code) {
+            "E_TERM_SCROLL" -> "posouval ses v historii"
+            "E_TERM_PANE" -> "přepnul se panel"
+            "E_TERM_LOCKED" -> "načítám obrazovku"
+            "E_PANE_MODE" -> "session je ve výběru oken"
+            "E_BUSY" -> "právě se odesílá zpráva z chatu"
+            CrdTabs.HIDDEN -> "terminál není na obrazovce"
+            CrdTabs.HEALING -> "spojení se obnovuje"
+            "E_IN_SIZE" -> "vložení je větší než 1 MiB"
+            "E_IN_UNSUPPORTED", "E_IN_UTF8" -> "klávesu neumím poslat"
+            "E_IN_EXPIRED" -> "spojení je moc pomalé"
+            "E_TERM_HALT" -> "psaní stojí, dokud nepokračuješ"
+            else -> "terminál se mezitím obnovil"
+        }
+    }
 }

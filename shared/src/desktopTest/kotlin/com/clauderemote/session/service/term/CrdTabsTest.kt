@@ -25,8 +25,9 @@ internal class FakeCrdTerminals : CrdTerminals {
         @Volatile var proceeded = 0
         val acks = java.util.concurrent.CopyOnWriteArrayList<Pair<String, Boolean>>()
 
-        override fun text(data: String) { typed.append(data) }
-        override fun bytes(data: ByteArray) { typed.append(String(data)) }
+        var onTyped: () -> Unit = {}
+        override fun text(data: String) { typed.append(data); onTyped() }
+        override fun bytes(data: ByteArray) { typed.append(String(data)); onTyped() }
         override fun reply(data: ByteArray) { replies.append(String(data)) }
         override fun resize(cols: Int, rows: Int) { size = cols to rows }
         override fun shown(on: Boolean) {
@@ -35,6 +36,7 @@ internal class FakeCrdTerminals : CrdTerminals {
             phase.value = if (on) TermPhase.LOCKED else TermPhase.IDLE
         }
         override fun proceed() { proceeded++ }
+        override var leaving = false
         override fun close() { closed = true; log += "$sid close" }
         override fun unsure(): String = "tajne"
         fun notice(n: TermNotice) = sink.notice(n)
@@ -83,6 +85,9 @@ class CrdTabsTest {
         override fun closeSsh(sessionId: String) { sshClosed += sessionId }
         override fun toSsh(sessionId: String) { toSsh += sessionId }
         override fun gone(sessionId: String) { gone += sessionId }
+        override fun titleOf(sessionId: String) = "T-$sessionId"
+        val chat = mutableListOf<String>()
+        override fun lostKeys(shownIn: String, what: String, why: String?) { chat += "$shownIn: $what: $why" }
 
         val link get() = crd.links.last()
         fun shownText() = screen.toString().substringAfterLast(CrdTabs.CLEAR)
@@ -512,5 +517,55 @@ class CrdTabsTest {
         advanceTimeBy(CrdTabs.PASSING_MS + 1); runCurrent()
         assertNull(r.bar("b"))
         assertFalse(r.tabs.notSent("other"), "not a crd tab: today's line")
+    }
+
+    /** The keys of a terminal that is not on the display are told where the user is, and stay on its own bar until it is shown. */
+    @Test fun keysLostOffTheDisplayAreToldWhereTheUserIs() = rig { r ->
+        r.tabs.setView(true); r.tabs.attach("a"); r.tabs.attach("b"); runCurrent()
+        val a = r.crd.links.first { it.sid == "s-a" }
+        a.notice(TermNotice.NotSent(1, "E_TERM_PANE", false))
+        assertEquals(emptyList(), r.chat, "on the display the bar is enough")
+        r.tabs.setView(false) // the chat
+        a.notice(TermNotice.NotSent(2, "E_IN_EXPIRED", false)); a.notice(TermNotice.Uncertain(1)); a.notice(TermNotice.Healing)
+        assertEquals(listOf("a: Klávesy z terminálu (2×): spojení je moc pomalé", "a: Klávesy z terminálu: null"), r.chat)
+        r.chat.clear()
+        r.switchTo("b")
+        a.notice(TermNotice.NotSent(1, "E_IN_EXPIRED", false))
+        assertEquals(listOf("b: Klávesy v záložce „T-a“: spojení je moc pomalé"), r.chat)
+        r.chat.clear()
+        r.tabs.setView(true)
+        a.notice(TermNotice.Uncertain(3)); a.notice(TermNotice.NotSent(1, CrdTabs.HEALING, false)); runCurrent()
+        advanceTimeBy(CrdTabs.BAR_MS + 1); runCurrent()
+        assertEquals("Klávesy v záložce „T-a“ (3×): možná nedošlo. Klávesy v záložce „T-a“: neodesláno, spojení se obnovuje.", r.bar("b"))
+        assertEquals(emptyList(), r.chat)
+        advanceTimeBy(CrdTabs.PASSING_MS + 1); runCurrent()
+        assertNull(r.bar("b"))
+    }
+
+    @Test fun aLineAboutKeysLostOffTheDisplayWaitsUntilItIsSeen() = rig { r ->
+        r.tabs.setView(true); r.tabs.attach("a"); runCurrent()
+        r.tabs.setHidden(true)
+        r.link.notice(TermNotice.NotSent(1, "E_IN_EXPIRED", false))
+        advanceTimeBy(600_000); runCurrent()
+        assertEquals("Neodesláno: spojení je moc pomalé.", r.bar())
+        r.tabs.setHidden(false)
+        advanceTimeBy(CrdTabs.PASSING_MS - 1); runCurrent()
+        assertEquals("Neodesláno: spojení je moc pomalé.", r.bar())
+        advanceTimeBy(2); runCurrent()
+        assertNull(r.bar())
+    }
+
+    /** The first gen after the way back is quiet, the next one is not; but one that still has keys on their way goes on. */
+    @Test fun aQuietLinkWithKeysOnTheirWayIsKept() = rig { r ->
+        for (leaving in listOf(true, false)) {
+            r.fallen()
+            advanceTimeBy(CrdTabs.RETURN_MS + CrdTabs.UP_MS); runCurrent()
+            val quiet = r.link
+            assertTrue(quiet.quiet); quiet.out("image"); assertTrue(r.tabs.holds("a"))
+            r.tabs.setView(false); quiet.leaving = leaving
+            r.tabs.setView(true)
+            assertEquals(leaving, r.link === quiet); assertEquals(!leaving, quiet.closed)
+            r.tabs.release("a"); r.toSsh.clear(); r.tabs.setView(false)
+        }
     }
 }

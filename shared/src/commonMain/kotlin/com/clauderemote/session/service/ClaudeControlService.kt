@@ -97,8 +97,8 @@ internal class ClaudeControlService(
             warnNoConnection(sessionId)   // kolo 5: never queued, never sent later
             return false
         }
+        route.text(data) // first: WORKING takes the terminal of an answered dialog off the display
         noteSent(sessionId, data)
-        route.text(data)
         return true
     }
 
@@ -121,8 +121,8 @@ internal class ClaudeControlService(
         registry.crdTabs?.typed(sessionId)
         val route = route(sessionId)
         if (route == null) { warnNoConnection(sessionId); return }
-        noteSent(sessionId, String(data, Charsets.ISO_8859_1))
         route.bytes(data)
+        noteSent(sessionId, String(data, Charsets.ISO_8859_1))
     }
 
     /**
@@ -264,8 +264,8 @@ internal class ClaudeControlService(
         }
         FileLogger.log(TAG, "sendClaudeCommand: ${command.length} bytes to $sessionId")
         notifications.promptDetector.onUserInput(sessionId)
-        noteSent(sessionId, command)
         send(command)
+        noteSent(sessionId, command)
         return true
     }
 

@@ -1685,6 +1685,19 @@ terminals within a second and leaves the rest of crd; `crd.off` ends all. A serv
 - **One terminal on the display.** Only the tab the user sees has a SUB. Under the chat, in the background and behind another tab it
   ends, and the tab stays ACTIVE. A key for such a tab is dropped and said so above the terminal. Each way back brings
   a whole new image, so no tail is replayed.
+- **Leaving the display under a key.** An answer to a dialog hides the terminal that showed itself (WORKING ends the switch), so a
+  key taken while LIVE keeps its gen: the UNSUB waits until the daemon has answered every such key, at most 1 s
+  (`CrpTermLink.LEAVE_MS`). Nothing new is taken, shown or ACKed meanwhile, and a new size waits for the way back. Shown again within
+  the second (chat, tab switch, kick), the same gen goes on: the keys, then a `renew` image, then new keys; behind a refusal a new gen
+  starts. After the second, on a lost connection, when crd-term is switched off or the session is gone, what never went out is told as
+  "neodesláno" and what has no answer as "možná nedošlo". Nothing is ever sent again. Closing the tab ends the gen at once: there is
+  nobody left to tell.
+- **Where lost keys are told.** Above the terminal while it is on the display. Else where the user is: in the chat of the active tab
+  (`OutgoingStrip`), or above the terminal of the active tab, naming the other one. The line above their own terminal stays until
+  that is shown.
+- **Known limit (N2).** A dialog that ended elsewhere without a hook event, and the crd terminal is off the display: the button "y",
+  Shift+Tab and single keys from the chat do not go in and say so ("Nedošlo: …"); a message such as "1" does. Over SSH all of them
+  arrive. Opening the terminal is the way on.
 - **Keys.** Nothing goes in before the emulator has worked in the whole image, or behind an answer that is missing or bad; the bar
   says so and "Pokračovat" goes on. A key whose fate is unknown is never sent again; "Zobrazit" shows such keys, from memory only.
 - **crd is lost.** The link tries to heal for 10 s of a usable network, then the shown tab goes on over SSH; a tab off the display is decided when it is

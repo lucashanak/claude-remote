@@ -6,6 +6,7 @@ import com.clauderemote.model.ClaudeMode
 import com.clauderemote.model.ClaudeModel
 import com.clauderemote.model.ClaudeSession
 import com.clauderemote.model.ConnectionType
+import com.clauderemote.model.SessionActivity
 import com.clauderemote.model.SessionStatus
 import com.clauderemote.model.SshServer
 import com.clauderemote.session.service.CommFlags
@@ -295,6 +296,27 @@ class CrdTabWiringTest {
         assertEquals("tajne", o.terminalUnsureKeys("a"))
         o.terminalProceed("a")
         assertEquals(1, link("a").proceeded)
+    }
+
+    /** B1: WORKING takes the terminal away, so the key is handed over first; and keys lost behind it are told in the chat. */
+    @Test fun anAnswerIsHandedOverBeforeTheTabWorksAndItsLossIsToldInTheChat() {
+        two()
+        val status = service<com.clauderemote.session.service.StatusService>("statusService")
+        val sends = listOf<(String) -> Unit>({ o.sendInput("a", it) }, { o.sendBytes("a", it.toByteArray()) }, { o.sendClaudeCommand("a", it) })
+        for (send in sends) {
+            status.updateActivity("a", SessionActivity.APPROVAL_NEEDED)
+            var at: SessionActivity? = null
+            link("a").onTyped = { at = o.sessionActivities.value["a"] }
+            send("\r")
+            assertEquals(SessionActivity.APPROVAL_NEEDED, at)
+            assertEquals(SessionActivity.WORKING, o.sessionActivities.value["a"])
+        }
+        o.setTerminalShown(false)
+        link("a").notice(TermNotice.NotSent(1, "E_IN_EXPIRED", false)); link("a").notice(TermNotice.Uncertain(2))
+        assertEquals(
+            listOf("Klávesy z terminálu: Nedošlo: spojení je moc pomalé", "Klávesy z terminálu (2×): Možná došlo, zkontroluj v přepisu"),
+            o.chatOutbound.state.value["a"]!!.map { com.clauderemote.ui.outgoingLine(it) },
+        )
     }
 
     @Test fun etGoesBeforeCrdAndCrdBeforeAShell() {
