@@ -24,11 +24,8 @@ All connections go through `SessionOrchestrator`, which coordinates `SshManager`
 2. Configure authentication:
    ├─ PASSWORD: session.setPassword(password)
    └─ KEY: jsch.addIdentity("key", privateKeyBytes, null, null)
-3. Host key verification (TOFU):
-   ├─ First connect: trust & save fingerprint to ServerStorage
-   └─ Subsequent: compare against saved fingerprint, reject on mismatch
+3. Host key verification (TOFU), `Session.connectVerified` — see "Host Key Verification" below
 4. Set session config:
-   ├─ StrictHostKeyChecking = "no" (handled by custom verifier)
    ├─ PreferredAuthentications = "publickey,password"
    ├─ timeout = connect timeout, THEN ServerAliveInterval = 10 s, 2 misses (keepalive; the pool-wide value from
    │  setKeepAlive). The order matters: the interval also sets the read timeout, and JSch sends a keepalive only
@@ -37,7 +34,7 @@ All connections go through `SessionOrchestrator`, which coordinates `SshManager`
       (`TunnelKeepAlive`, armed right after connect by `CloudflareProxy.armKeepAlive`) with JSch's public
       `sendKeepAliveMsg`, on JSch's rules (below). Before that the handshake has the proxy's limit of the connect
       timeout (at least 10 s). Before C1 no keepalive ran over Cloudflare at all.
-5. session.connect(timeout) — a direct (non-Cloudflare) transport rides the socket of `TransportWriteGuard` (C5, below)
+5. session.connectVerified(serverId, name, timeout) — a direct (non-Cloudflare) transport rides the socket of `TransportWriteGuard` (C5, below)
 6. Set up port forwarding (if configured):
    ├─ Local ("L"): session.setPortForwardingL(localPort, remoteHost, remotePort)
    └─ Remote ("R"): session.setPortForwardingR(remotePort, remoteHost, localPort)
@@ -101,24 +98,37 @@ onConnectionLost()
 
 ### Host Key Verification (TOFU)
 
-Trust On First Use — the app stores host key fingerprints and warns on changes:
+`connection/HostKeys.kt`. `Session.connectVerified` is the only way the app connects a JSch session (`HostKeyGateTest`
+holds that). JSch 0.2.21 asks the `HostKeyRepository` after the key exchange and before `SSH_MSG_NEWKEYS`, so with another
+key no password, signature or input is ever sent (`HostKeyIntegrationTest`). `StrictHostKeyChecking` is `yes`.
 
-```kotlin
-class TofuHostKeyRepository(private val storage: ServerStorage) : HostKeyRepository {
-    override fun check(host: String, key: ByteArray): Int {
-        val fingerprint = computeFingerprint(key)
-        val saved = storage.loadKnownHosts()[host]
-        return when {
-            saved == null -> {
-                storage.saveKnownHost(host, fingerprint)
-                OK  // First time — trust
-            }
-            saved == fingerprint -> OK         // Match
-            else -> CHANGED                    // Mismatch — reject
-        }
-    }
-}
-```
+- **One key per server id**, not per hostname: LAN, Tailscale and Cloudflare routes of one server are held to it. One
+  record per server (`host_key_pin_<id>`) with the whole public key and its type; only `SHA256:` fingerprints are shown
+  or logged. A duplicated server entry copies the record.
+- **First connect** (also the first one after an update) saves the key without asking. Concurrent first connects save one.
+  A record that exists but cannot be read is NOT a first connect: it is refused and left as it is until the user saves the
+  key again. The desktop preferences file is written atomically (temp file + rename).
+- **Later connects** put the saved key's type first in `server_host_key` (`ssh-rsa` as `rsa-sha2-512/256`). A server that
+  no longer has that type shows another key and is refused; a second type is never learned on the side.
+- **Mismatch** throws `HostKeyMismatchException` (a `JSchException`) with both fingerprints and blocks that server at that
+  `host:port`: further SSH connects there fail at once without a connection (reachability probes of the transport
+  resolver still open TCP). Other routes of the server may be tried against the same key; under AUTO two failures on the
+  Tailscale address arm the usual cooldown, which leads to Cloudflare. Once every route is blocked a tab's reconnect loop
+  ends. A banner above the terminal and chat opens Edit server. Live transports, verified earlier, keep running.
+- **Live transports keep running** after a refusal elsewhere: they were verified with the saved key. A pool lease may
+  therefore succeed without any new connection; every new connection is checked.
+- **Another route:** `TransportResolver.resolveTransport` leaves a refused address for the server's other one at once.
+- **Ways out:** Edit server ("Trust new key", confirmed by a second tap, saves exactly the refused key; "Keep saved key
+  and retry"; a damaged record only offers "Save this key"), both reconnect at once. An app restart or a network change
+  (`onNetworkAvailable`) lifts the blocks (the saved key stays, the next connect is checked again). Deleting the server
+  removes its blocks; adding it again starts over. Editing host or port keeps a key the entry learned itself; a key
+  copied by duplicating a server is dropped when the copy is pointed at another host or port.
+- **Unbound store:** before `ServerStorage` exists nothing connects.
+- **Other ssh processes:** the desktop mosh bootstrap runs the system `ssh`, whose refusal cannot be told apart from any
+  other failure. Before it the key is asked for over JSch without credentials (`probeHostKey`: ends as soon as the key is accepted, so sshd logs no failed authentication; saves it on first contact,
+  refuses another one with the banner), then `ssh` gets the saved key as its only known host (temp file, removed
+  afterwards). Limit: a host JSch cannot reach (an ssh config alias, ProxyJump) with no saved key is left to the user's
+  OpenSSH checking. Android mosh uses JSch. ET starts no ssh of its own: `etterminal` runs over the verified carrier.
 
 ## Tmux Manager
 
@@ -1915,6 +1925,6 @@ Set up during SSH connection, before the shell channel opens. With `comm_pool` o
 
 - **Credentials** are stored in platform-specific encrypted storage (SharedPreferences / Properties file)
 - **SSH keys** support PEM format private keys
-- **Host keys** use TOFU (Trust On First Use) — stored per host in `ServerStorage`
+- **Host keys** use TOFU (Trust On First Use) — one saved key per server, checked before authentication ("Host Key Verification")
 - **No external servers** — all traffic goes directly to user's SSH server
 - **Keepalive** — jsch `serverAliveInterval` (10 s, 2 misses by default; the app lengthens it in the background via `setKeepAlive`) prevents idle disconnections and detects dead links within interval x 3, over Cloudflare too (`TunnelKeepAlive`, C1)

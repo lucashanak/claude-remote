@@ -5,6 +5,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
@@ -15,6 +16,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
+import com.clauderemote.connection.HostKeyMismatchException
+import com.clauderemote.connection.HostKeyPins
 import com.clauderemote.model.AuthMethod
 import com.clauderemote.model.PortForward
 import com.clauderemote.model.SshServer
@@ -35,6 +38,8 @@ fun ServerEditDialog(
     /** Opens this server's Claude accounts. Null while creating a server —
      *  there is no server id to scope accounts to until it is saved. */
     onManageAccounts: (() -> Unit)? = null,
+    /** The user lifted a host key refusal of this server: connect again now. */
+    onHostKeyDecided: (String) -> Unit = {},
 ) {
     val c = CRTheme.colors
     val m = CRTheme.metrics
@@ -96,6 +101,8 @@ fun ServerEditDialog(
                     .verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(m.cardGap)
             ) {
+                server?.let { HostKeySection(it.id, onHostKeyDecided) }
+
                 // ── Identity ────────────────────────────────────────────────
                 DialogSection("Identity") {
                     OutlinedTextField(
@@ -543,3 +550,79 @@ private fun crDialogTextFieldColors() = OutlinedTextFieldDefaults.colors(
     unfocusedContainerColor = CRTheme.colors.surface,
     focusedContainerColor = CRTheme.colors.surface,
 )
+
+private const val HOST_KEY_HOW_TO_COMPARE =
+    "To compare, run on the server's console: for f in /etc/ssh/ssh_host_*_key.pub; do ssh-keygen -lf \$f; done"
+
+/** The saved host key of a server and, after a refused connect, the only place where another one can be accepted. */
+@Composable
+private fun HostKeySection(serverId: String, onDecided: (String) -> Unit) {
+    val c = CRTheme.colors
+    val pins = HostKeyPins.current ?: return
+    var confirming by remember { mutableStateOf(false) }
+    var mismatch by remember { mutableStateOf(pins.mismatch(serverId)) }
+    val refusal = mismatch
+    if (refusal != null) {
+        HostKeyRefusalSection(
+            refusal = refusal,
+            confirming = confirming,
+            onRetry = { pins.retry(serverId); mismatch = null; onDecided(serverId) },
+            onTrust = {
+                if (!confirming) {
+                    confirming = true
+                } else {
+                    pins.trust(refusal); mismatch = null; onDecided(serverId)
+                }
+            },
+        )
+    } else {
+        pins.saved(serverId)?.let {
+            SelectionContainer { Text("Host key: ${it.type} ${it.fingerprint}", style = CRType.bodyDim, color = c.textDim) }
+            Text(HOST_KEY_HOW_TO_COMPARE, style = CRType.bodyDim, color = c.textDim)
+        }
+    }
+}
+
+/** A refused connect in the server editor: a damaged saved record and a changed key read differently. */
+@Composable
+internal fun HostKeyRefusalSection(
+    refusal: HostKeyMismatchException,
+    confirming: Boolean,
+    onRetry: () -> Unit,
+    onTrust: () -> Unit,
+) {
+    val c = CRTheme.colors
+    val saved = refusal.saved
+    DialogSection(if (saved == null) "Saved host key is damaged" else "Host key changed") {
+        Text(
+            if (saved == null) {
+                "The key saved for this server on this device cannot be read, so nothing was sent to " +
+                    "${refusal.address}. Compare the fingerprint below with the server's, then save it again."
+            } else {
+                "${refusal.address} showed another key than the saved one, so nothing was sent to it. On an " +
+                    "unfamiliar network keep the saved key: the address may belong to another machine there, or " +
+                    "someone is intercepting. If you reinstalled the server yourself, compare the fingerprint and " +
+                    "trust the new key."
+            },
+            style = CRType.bodyDim, color = c.disconnected,
+        )
+        SelectionContainer {
+            Text(
+                (saved?.let { "Saved: ${it.type} ${it.fingerprint}\n" } ?: "") +
+                    "Offered: ${refusal.offered.type} ${refusal.offered.fingerprint}",
+                style = CRType.bodyDim, color = c.text,
+            )
+        }
+        Text(HOST_KEY_HOW_TO_COMPARE, style = CRType.bodyDim, color = c.textDim)
+        if (saved != null) {
+            TextButton(onClick = onRetry) { Text("Keep saved key and retry", style = CRType.pill, color = c.accent) }
+        }
+        TextButton(onClick = onTrust) {
+            val label = if (saved == null) "Save this key" else "Trust new key"
+            Text(
+                if (confirming) "Confirm: save ${refusal.offered.fingerprint}" else label,
+                style = CRType.pill, color = c.disconnected,
+            )
+        }
+    }
+}

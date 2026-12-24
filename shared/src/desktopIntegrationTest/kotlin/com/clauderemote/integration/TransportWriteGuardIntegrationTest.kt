@@ -3,6 +3,7 @@ package com.clauderemote.integration
 import com.clauderemote.connection.ServerTransportPool
 import com.clauderemote.connection.SshManager
 import com.clauderemote.connection.SshSessionHelper
+import com.clauderemote.connection.connectVerified
 import com.clauderemote.connection.TransportWriteGuard
 import com.clauderemote.session.service.CommFlags
 import com.clauderemote.session.service.execReadWithWatchdog
@@ -99,7 +100,7 @@ class TransportWriteGuardIntegrationTest {
             override fun getInputStream(socket: Socket) = socket.getInputStream()
             override fun getOutputStream(socket: Socket): OutputStream = ThrowOnce(socket.getOutputStream(), armed)
         })
-        sess.connect(10_000)
+        sess.connectVerified(f.server.id, f.server.name, 10_000)
         val ch = sess.openChannel("shell") as ChannelShell
         ch.setPtyType("xterm-256color")
         val keys = ch.outputStream

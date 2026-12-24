@@ -135,7 +135,7 @@ User taps "Launch Claude"
   │    │
   │    ├─ SshManager.connect(server, onOutput, onConnectionLost)
   │    │    ├─ JSch auth (password/key)
-  │    │    ├─ Host key verification (TOFU)
+  │    │    ├─ Host key verification (TOFU, before authentication)
   │    │    ├─ Port forwarding setup
   │    │    ├─ Open shell channel (xterm-256color PTY)
   │    │    └─ Start streaming read loop
@@ -794,7 +794,7 @@ Jarvis, drift/restore and `sessions.json` never read it.
 
 ### ServerStorage (`storage/ServerStorage.kt`)
 
-Persists the server list as JSON via `PlatformPreferences`. Also manages known hosts for TOFU SSH verification.
+Persists the server list as JSON via `PlatformPreferences`. Also binds the saved SSH host keys (`connection/HostKeys.kt`, one per server; `docs/connection.md` "Host Key Verification").
 
 ### AppSettings (`storage/AppSettings.kt`)
 

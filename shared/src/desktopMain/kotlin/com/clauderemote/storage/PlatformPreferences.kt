@@ -14,8 +14,20 @@ actual class PlatformPreferences : KeyValueStore {
         }
     }
 
+    /** Whole file or nothing (a temp file renamed over it), one writer at a time: a torn file would lose saved host keys. */
+    @Synchronized
     private fun save() {
-        propsFile.outputStream().use { props.store(it, "Claude Remote Settings") }
+        val target = if (propsFile.exists()) propsFile.canonicalFile else propsFile
+        val temp = java.nio.file.Files.createTempFile(target.parentFile.toPath(), "settings", ".tmp")
+        try {
+            temp.toFile().outputStream().use { props.store(it, "Claude Remote Settings") }
+            java.nio.file.Files.move(
+                temp, target.toPath(),
+                java.nio.file.StandardCopyOption.ATOMIC_MOVE, java.nio.file.StandardCopyOption.REPLACE_EXISTING,
+            )
+        } finally {
+            java.nio.file.Files.deleteIfExists(temp)
+        }
     }
 
     override fun getString(key: String, default: String): String = props.getProperty(key, default)

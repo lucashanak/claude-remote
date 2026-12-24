@@ -20,7 +20,6 @@ import kotlin.test.assertTrue
 class ServerStorageTest {
 
     private val serversKey = "ssh_servers"
-    private val knownHostsKey = "known_hosts"
 
     private fun server(id: String, name: String = "srv-$id") = SshServer(
         id = id,
@@ -37,17 +36,11 @@ class ServerStorageTest {
     }
 
     @Test
-    fun absentStore_loadsEmptyKnownHosts() {
-        assertEquals(emptyMap(), ServerStorage(FakeKeyValueStore()).loadKnownHosts())
-    }
-
-    @Test
     fun emptyJsonContainers_loadEmpty() {
         val storage = ServerStorage(
-            FakeKeyValueStore(mapOf(serversKey to "[]", knownHostsKey to "{}"))
+            FakeKeyValueStore(mapOf(serversKey to "[]"))
         )
         assertEquals(emptyList(), storage.loadServers())
-        assertEquals(emptyMap(), storage.loadKnownHosts())
     }
 
     // --- round-trip ---
@@ -135,34 +128,6 @@ class ServerStorageTest {
     @Test
     fun getServer_returnsNullWhenAbsent() {
         assertNull(ServerStorage(FakeKeyValueStore()).getServer("nope"))
-    }
-
-    // --- known hosts (TOFU) ---
-
-    @Test
-    fun saveKnownHost_roundTripsAndOverwritesOnKeyChange() {
-        val storage = ServerStorage(FakeKeyValueStore())
-        storage.saveKnownHost("dev.example.org:22", "fp-1")
-        storage.saveKnownHost("other.example.org:22", "fp-2")
-        assertEquals(mapOf("dev.example.org:22" to "fp-1", "other.example.org:22" to "fp-2"), storage.loadKnownHosts())
-        // Re-pinning a host must replace, not duplicate.
-        storage.saveKnownHost("dev.example.org:22", "fp-1-rotated")
-        assertEquals("fp-1-rotated", storage.loadKnownHosts()["dev.example.org:22"])
-        assertEquals(2, storage.loadKnownHosts().size)
-    }
-
-    @Test
-    fun corruptKnownHosts_loadsEmptyMapInsteadOfThrowing() {
-        val storage = ServerStorage(FakeKeyValueStore(mapOf(knownHostsKey to "]not json[")))
-        assertEquals(emptyMap(), storage.loadKnownHosts())
-    }
-
-    @Test
-    fun corruptKnownHosts_isRecoverableByPinningAgain() {
-        val store = FakeKeyValueStore(mapOf(knownHostsKey to "garbage"))
-        val storage = ServerStorage(store)
-        storage.saveKnownHost("dev.example.org:22", "fp-1")
-        assertEquals(mapOf("dev.example.org:22" to "fp-1"), storage.loadKnownHosts())
     }
 
     // --- corrupt persisted data must never crash launch ---
@@ -359,7 +324,6 @@ class ServerStorageTest {
         storage.addServer(server("a"))
         storage.updateServer(server("a", name = "renamed"))
         storage.deleteServer("a")
-        storage.saveKnownHost("dev.example.org:22", "fp")
         assertEquals(0, store.syncWriteCount)
         assertTrue(store.map.containsKey(serversKey))
     }

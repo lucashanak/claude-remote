@@ -34,8 +34,7 @@ actual class MoshManager {
             if (server.authMethod == AuthMethod.PASSWORD && server.password != null) {
                 sshSession.setPassword(server.password)
             }
-            sshSession.setConfig("StrictHostKeyChecking", "no")
-            sshSession.connect(15000)
+            sshSession.connectVerified(server.id, server.name, 15000)
 
             val channel = sshSession.openChannel("exec") as ChannelExec
             channel.setCommand("mosh-server new 2>&1")

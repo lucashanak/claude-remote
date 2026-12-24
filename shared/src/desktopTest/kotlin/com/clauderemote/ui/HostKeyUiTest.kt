@@ -1,0 +1,92 @@
+package com.clauderemote.ui
+
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.background
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.ImageComposeScene
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInRoot
+import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.dp
+import com.clauderemote.connection.HostKeyMismatchException
+import com.clauderemote.connection.PinnedHostKey
+import com.clauderemote.ui.theme.AppearanceState
+import com.clauderemote.ui.theme.CRTheme
+import com.clauderemote.ui.theme.CRType
+import java.io.File
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertTrue
+
+class HostKeyUiTest {
+
+    private val saved = PinnedHostKey("ssh-ed25519", "AAAAC3NzaC1lZDI1NTE5")
+    private val offered = PinnedHostKey("ssh-ed25519", "AAAAC3NzaC1lZDI1NTE2")
+    private val changed = HostKeyMismatchException("a", "devbox", "192.168.1.20:22", saved, offered)
+    private val damaged = HostKeyMismatchException("a", "devbox", "192.168.1.20:22", null, offered)
+
+    /** Where the content starts and where its own status-bar padding puts its first line, for a 40 px "status bar". */
+    private fun layout(refusals: List<HostKeyMismatchException>): Pair<Float, Float> {
+        val bar = WindowInsets(0, 40, 0, 0)
+        var box = -1f
+        var line = -1f
+        render(600, 800, null) {
+            HostKeyBannerLayout(refusals, {}, bar) {
+                Box(Modifier.weight(1f).fillMaxWidth().onGloballyPositioned { box = it.positionInRoot().y }) {
+                    Box(Modifier.windowInsetsPadding(bar).onGloballyPositioned { line = it.positionInRoot().y })
+                }
+            }
+        }
+        return box to line
+    }
+
+    @Test
+    fun withoutABannerTheLayoutIsAsBefore() {
+        assertEquals(0f to 40f, layout(emptyList()))
+    }
+
+    @Test
+    fun theBannerStartsBelowTheStatusBarAndTheContentDoesNotPadTwice() {
+        val (box, line) = layout(listOf(changed))
+        assertTrue(box > 40f, "below the bar and the banner text: $box")
+        assertEquals(box, line, "the content must not pad for the status bar again")
+    }
+
+    @OptIn(androidx.compose.ui.ExperimentalComposeUiApi::class)
+    private fun render(width: Int, height: Int, name: String?, content: @Composable () -> Unit) {
+        val scene = ImageComposeScene(width, height, Density(1f)) { CRTheme(AppearanceState()) { content() } }
+        try {
+            val image = scene.render()
+            val dir = File("build/host-key-shots").apply { mkdirs() }
+            if (name != null) File(dir, name).writeBytes(image.encodeToData()!!.bytes)
+        } finally {
+            scene.close()
+        }
+    }
+
+    /** Pictures for the user (build/host-key-shots). */
+    @Test
+    fun pictures() {
+        render(420, 420, "banner.png") {
+            Column(Modifier.fillMaxSize().background(CRTheme.colors.bg)) {
+                HostKeyBannerLayout(listOf(changed), {}, WindowInsets(0, 0, 0, 0)) {
+                    Text("devbox / terminal or chat", style = CRType.bodyDim, color = CRTheme.colors.textDim, modifier = Modifier.padding(12.dp))
+                }
+            }
+        }
+        render(420, 560, "dialog-changed.png") {
+            Box(Modifier.fillMaxSize().background(CRTheme.colors.surface).padding(16.dp)) { HostKeyRefusalSection(changed, false, {}, {}) }
+        }
+        render(420, 460, "dialog-damaged.png") {
+            Box(Modifier.fillMaxSize().background(CRTheme.colors.surface).padding(16.dp)) { HostKeyRefusalSection(damaged, false, {}, {}) }
+        }
+    }
+}

@@ -86,12 +86,18 @@ class SshManager(
         lateinit var ch: ChannelShell
         lateinit var inputStream: java.io.InputStream
         while (true) {
-            sess = if (transportPool != null) {
-                // Shared transport: one handshake serves up to `shellCap` tabs.
-                leased = true
-                transportPool.lease(server, connectTimeout, this@SshManager)
-            } else {
-                openStandaloneTransport(server)
+            sess = try {
+                if (transportPool != null) {
+                    // Shared transport: one handshake serves up to `shellCap` tabs.
+                    leased = true
+                    transportPool.lease(server, connectTimeout, this@SshManager)
+                } else {
+                    openStandaloneTransport(server)
+                }
+            } catch (e: HostKeyMismatchException) {
+                // Said in the terminal: a reconnect only logs its failures.
+                if (!e.repeat) onOutput("\r\n\u001B[31m${e.message}\u001B[0m\r\n")
+                throw e
             }
             session = sess
             FileLogger.log(TAG, "SSH session ready (leased=$leased)")
@@ -206,7 +212,6 @@ class SshManager(
         if (server.authMethod == AuthMethod.PASSWORD && server.password != null) {
             own.setPassword(server.password)
         }
-        own.setConfig("StrictHostKeyChecking", "no")
         // Compression — same rationale as ServerTransportPool.connectTransport.
         own.setConfig("compression.s2c", "zlib@openssh.com,zlib,none")
         own.setConfig("compression.c2s", "zlib@openssh.com,zlib,none")
@@ -229,7 +234,7 @@ class SshManager(
             CloudflareProxy(server.host, server.cloudflareToken).also { own.setProxy(it) }
         } else null
         TransportWriteGuard.forServer(server.useCloudflareProxy, connectTimeout)?.let { own.setSocketFactory(it) }   // C5
-        own.connect(connectTimeout)
+        own.connectVerified(server.id, server.name, connectTimeout, serverStorage.hostKeys)
         cf?.armKeepAlive(own)
         return own
     }
@@ -418,7 +423,6 @@ class SshManager(
         if (server.authMethod == AuthMethod.PASSWORD && server.password != null) {
             sess.setPassword(server.password)
         }
-        sess.setConfig("StrictHostKeyChecking", "no")
         sess.userInfo = TofuUserInfo(server.host, serverStorage)
         sess.timeout = 10_000
         // Same keepalive as the main connect (ms!): cleanup execs must not hang
@@ -427,7 +431,7 @@ class SshManager(
         sess.setServerAliveCountMax(2)
         val cf = if (server.useCloudflareProxy) CloudflareProxy(server.host, server.cloudflareToken).also { sess.setProxy(it) } else null
         TransportWriteGuard.forServer(server.useCloudflareProxy, 10_000)?.let { sess.setSocketFactory(it) }   // C5
-        sess.connect(10_000)
+        sess.connectVerified(server.id, server.name, 10_000, serverStorage.hostKeys)
         cf?.armKeepAlive(sess)
         session = sess
     }
@@ -446,6 +450,6 @@ internal class TofuUserInfo(
     override fun getPassword(): String? = null
     override fun promptPassword(message: String?): Boolean = false
     override fun promptPassphrase(message: String?): Boolean = false
-    override fun promptYesNo(message: String?): Boolean = true
+    override fun promptYesNo(message: String?): Boolean = false
     override fun showMessage(message: String?) {}
 }

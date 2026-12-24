@@ -117,7 +117,33 @@ internal class SshdFixture private constructor(
 
     init {
         Runtime.getRuntime().addShutdownHook(shutdownHook)
+        // every fixture is "integration-server" with a new host key: forget what an earlier one saved
+        com.clauderemote.connection.HostKeyPins.bind(InMemoryKeyValueStore())
+        com.clauderemote.connection.HostKeyPins.clearBlocks()
     }
+
+    /** Paths for extra `HostKey` lines; a server with several key types. Generated here, before sshd starts. */
+    fun hostKeyFile(type: String = "ed25519"): File = File(root, if (type == "ed25519") "hostkey" else "hostkey_$type")
+
+    /**
+     * Another key on the same port from the next connection on: OpenSSH re-executes itself per connection and reads the
+     * host key files again.
+     */
+    fun replaceHostKey(type: String = "ed25519") {
+        val target = hostKeyFile(type)
+        target.delete()
+        File(target.path + ".pub").delete()
+        keygen(target, type)
+        target.setReadable(false, false)
+        target.setReadable(true, true)
+    }
+
+    /** The public half as the app saves it: type and base64 blob. */
+    fun publicHostKey(type: String = "ed25519"): Pair<String, String> =
+        File(hostKeyFile(type).path + ".pub").readText().trim().split(" ").let { it[0] to it[1] }
+
+    /** TCP connections sshd has taken, authenticated or not. */
+    fun tcpConnections(): Int = sshdLogLines().count { it.contains("Connection from ") }
 
     /** Register a daemon PID (etserver, mosh-server, …) for teardown. */
     fun trackPid(pid: Long) {
@@ -480,14 +506,14 @@ internal class SshdFixture private constructor(
          * after, so sshd keeps the channel's session (`MaxSessions`) after the client saw EOF, as on a loaded box where
          * reaping lags (dávka E, H1). 0 (the default): the command is exec'd, as always.
          */
-        fun start(extraSshdConfig: String = "", reapDelayMs: Long = 0): SshdFixture {
+        fun start(extraSshdConfig: String = "", reapDelayMs: Long = 0, extraHostKeys: List<String> = emptyList()): SshdFixture {
             check(isSupported) { "SshdFixture.start() on an unsupported box — $unsupportedReason" }
             runCatching { sweepStaleRoots() }
             var lastError: Throwable? = null
             repeat(3) {
                 val root = mktempShortDir()
                 try {
-                    return build(root, extraSshdConfig, reapDelayMs)
+                    return build(root, extraSshdConfig, reapDelayMs, extraHostKeys)
                 } catch (e: Throwable) {
                     lastError = e
                     runCatching {
@@ -518,7 +544,14 @@ internal class SshdFixture private constructor(
             return File(out).also { it.setReadable(true, true); it.setExecutable(true, true) }
         }
 
-        private fun build(root: File, extraSshdConfig: String, reapDelayMs: Long): SshdFixture {
+        private fun build(root: File, extraSshdConfig: String, reapDelayMs: Long, extraHostKeys: List<String>): SshdFixture {
+            val extraKeyLines = extraHostKeys.joinToString("") { type ->
+                val file = File(root, "hostkey_$type")
+                keygen(file, type)
+                file.setReadable(false, false)
+                file.setReadable(true, true)
+                "HostKey ${file.absolutePath}\n"
+            }
             val user = System.getProperty("user.name")
             root.chmod("700")
 
@@ -603,7 +636,7 @@ internal class SshdFixture private constructor(
                 Subsystem sftp internal-sftp
                 LogLevel VERBOSE
 
-                """.trimIndent() + extraSshdConfig.trim().let { if (it.isEmpty()) "" else "$it\n" },
+                """.trimIndent() + extraKeyLines + extraSshdConfig.trim().let { if (it.isEmpty()) "" else "$it\n" },
             )
 
             val sshdLog = File(root, "sshd.log")
@@ -698,9 +731,9 @@ internal class SshdFixture private constructor(
             shims.listFiles()?.forEach { it.chmod("755") }
         }
 
-        private fun keygen(target: File) {
+        private fun keygen(target: File, type: String = "ed25519") {
             val p = ProcessBuilder(
-                "ssh-keygen", "-q", "-t", "ed25519", "-f", target.absolutePath, "-N", "",
+                "ssh-keygen", "-q", "-t", type, "-f", target.absolutePath, "-N", "",
             ).redirectErrorStream(true).start()
             val out = p.inputStream.bufferedReader().readText()
             check(p.waitFor() == 0) { "ssh-keygen failed: $out" }

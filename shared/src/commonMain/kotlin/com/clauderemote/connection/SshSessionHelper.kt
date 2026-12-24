@@ -58,7 +58,8 @@ object SshSessionHelper {
     /** The Cloudflare proxy of a session [createSession] made, until [withSession] arms it after the connect. */
     private val freshProxies = java.util.Collections.synchronizedMap(java.util.WeakHashMap<Session, CloudflareProxy>())
 
-    fun createSession(server: SshServer, timeout: Int = 10000): Session {
+    /** Not connected yet: connect it with [connectVerified] only. */
+    internal fun createSession(server: SshServer, timeout: Int = 10000): Session {
         val jsch = JSch()
         if (server.authMethod == AuthMethod.KEY && server.privateKey != null) {
             jsch.addIdentity("key", server.privateKey.toByteArray(), null, null)
@@ -67,7 +68,6 @@ object SshSessionHelper {
         if (server.authMethod == AuthMethod.PASSWORD && server.password != null) {
             sess.setPassword(server.password)
         }
-        sess.setConfig("StrictHostKeyChecking", "no")
         sess.timeout = timeout
         // Keepalive (interval is MILLISECONDS in JSch): a quiet-but-alive
         // operation longer than the socket timeout survives (the keepalive
@@ -130,7 +130,7 @@ object SshSessionHelper {
         val sess = createSession(server, timeout)
         return try {
             kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-                sess.connect(timeout)
+                sess.connectVerified(server.id, server.name, timeout)
             }
             freshProxies.remove(sess)?.armKeepAlive(sess)
             block(sess)

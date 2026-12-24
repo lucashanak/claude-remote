@@ -355,7 +355,22 @@ internal class TransportResolver(
         return (1000L shl (streak - 2).coerceAtMost(4)).coerceAtMost(15_000L)
     }
 
-    suspend fun resolveTransport(server: com.clauderemote.model.SshServer): com.clauderemote.model.SshServer {
+    suspend fun resolveTransport(server: com.clauderemote.model.SshServer): com.clauderemote.model.SshServer =
+        avoidRefusedRoute(server, resolveByReachability(server))
+
+    /** A route refused for its host key is left for the server's other one, which is held to the same saved key. */
+    private fun avoidRefusedRoute(
+        server: com.clauderemote.model.SshServer,
+        chosen: com.clauderemote.model.SshServer,
+    ): com.clauderemote.model.SshServer {
+        val pins = com.clauderemote.connection.HostKeyPins.current ?: return chosen
+        fun refused(s: com.clauderemote.model.SshServer) = pins.blocked(server.id, s.host, s.port) != null
+        if (server.transport == com.clauderemote.model.ServerTransport.CLOUDFLARE || !refused(chosen)) return chosen
+        val other = if (chosen.host == server.host) server.forTransport(com.clauderemote.model.ServerTransport.TAILSCALE) else server
+        return if (refused(other)) chosen else other
+    }
+
+    private suspend fun resolveByReachability(server: com.clauderemote.model.SshServer): com.clauderemote.model.SshServer {
         // Fixed CLOUDFLARE is deterministic — no probe, no cooldown to check.
         if (server.transport == com.clauderemote.model.ServerTransport.CLOUDFLARE) {
             return server.forTransport(server.transport)

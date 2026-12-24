@@ -777,7 +777,6 @@ class ServerTransportPool(
             if (server.authMethod == AuthMethod.PASSWORD && server.password != null) {
                 sess.setPassword(server.password)
             }
-            sess.setConfig("StrictHostKeyChecking", "no")
             // Compression: transcript JSONL + terminal output compress 5-10×,
             // and on weak/metered links the payload IS the cost. mwiede jsch
             // maps zlib@openssh.com / zlib to its bundled jzlib port
@@ -805,7 +804,7 @@ class ServerTransportPool(
             } else null
             // C5: a direct socket's failed write closes the transport (never a cipher state a packet ahead of sshd's)
             TransportWriteGuard.forServer(server.useCloudflareProxy, connectTimeout)?.let { sess.setSocketFactory(it) }
-            sess.connect(connectTimeout)
+            sess.connectVerified(server.id, server.name, connectTimeout, serverStorage.hostKeys)
             // C1 (K-2): only now does the keepalive run over the tunnel (no socket to time out)
             cf?.armKeepAlive(sess)
             sess

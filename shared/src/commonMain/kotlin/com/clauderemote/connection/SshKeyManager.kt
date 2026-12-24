@@ -121,46 +121,6 @@ class SshKeyManager(private val prefs: KeyValueStore) {
 
     fun getKey(keyId: String): ManagedKey? = loadKeys().find { it.id == keyId }
 
-    /**
-     * Deploy public key to a remote server (append to authorized_keys).
-     */
-    suspend fun deployKeyToServer(
-        key: ManagedKey,
-        serverHost: String,
-        port: Int,
-        username: String,
-        password: String
-    ): Boolean {
-        return try {
-            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-                val jsch = JSch()
-                val sess = jsch.getSession(username, serverHost, port)
-                sess.setPassword(password)
-                sess.setConfig("StrictHostKeyChecking", "no")
-                sess.timeout = 10000
-                sess.connect(10000)
-
-                val pubKey = key.publicKey.trim()
-                val command = "mkdir -p ~/.ssh && chmod 700 ~/.ssh && " +
-                        "echo '${pubKey.replace("'", "'\\''")}' >> ~/.ssh/authorized_keys && " +
-                        "chmod 600 ~/.ssh/authorized_keys"
-
-                val ch = sess.openChannel("exec") as com.jcraft.jsch.ChannelExec
-                ch.setCommand(command)
-                ch.inputStream = null
-                ChannelMeter.connect(ch, 5000, "key-install")
-                ch.inputStream.bufferedReader().readText()
-                ch.disconnect()
-                sess.disconnect()
-                FileLogger.log(TAG, "Key deployed to $username@$serverHost")
-                true
-            }
-        } catch (e: Exception) {
-            FileLogger.error(TAG, "Key deploy failed", e)
-            false
-        }
-    }
-
     companion object {
         private const val TAG = "SshKeyManager"
     }

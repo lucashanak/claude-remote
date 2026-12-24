@@ -26,7 +26,7 @@ Mobile and desktop app for remotely controlling [Claude Code](https://docs.anthr
 - **Biometric lock** — Optional fingerprint/Face ID protection (Android)
 - **Keep-alive service** — Foreground service with wake lock to maintain connections in background (Android)
 - **Customizable terminal** — Font size, color schemes (default, solarized-dark, dracula, monokai, linux), scrollback buffer
-- **SSH key authentication** — Password or private key auth with TOFU host key verification
+- **SSH key authentication** — Password or private key auth; the server's host key is saved on first connect and any other key is refused until you accept it in Edit server
 
 ## Platforms
 

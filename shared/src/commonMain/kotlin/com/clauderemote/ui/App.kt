@@ -1234,7 +1234,10 @@ fun App(
             }
         } else Modifier
         // Ctrl+Shift+J / Ctrl+Shift+D on every screen; first, so the terminal's own handler never sees them.
-        Box(modifier = Modifier.fillMaxSize().then(invertModifier).onPreviewKeyEvent { e ->
+        HostKeyBannerColumn(onEditServer = { id ->
+            serverStorage.getServer(id)?.let { editingServer = it; showServerDialog = true }
+        }) {
+        Box(modifier = Modifier.weight(1f).fillMaxWidth().then(invertModifier).onPreviewKeyEvent { e ->
             when (AppShortcuts.match(e)) {
                 AppShortcut.JARVIS -> { openJarvis(); true }
                 AppShortcut.VELIN -> { openVelin(); true }
@@ -1356,6 +1359,7 @@ fun App(
                                 favorite = false
                             )
                             serverStorage.addServer(copy)
+                            serverStorage.hostKeys.copy(server.id, copy.id, "${server.host}:${server.port}")
                             refreshServers()
                             sessionOrchestrator.probeServers(serverList, force = true)
                         },
@@ -2234,6 +2238,7 @@ fun App(
                 }
             }
         }
+        }
 
         // Server add/edit dialog
         if (showServerDialog) {
@@ -2247,6 +2252,7 @@ fun App(
                     }
                 },
                 onDismiss = { showServerDialog = false },
+                onHostKeyDecided = { sessionOrchestrator.reconnectAfterHostKey(it) },
                 onSave = { server ->
                     if (editingServer != null) {
                         serverStorage.updateServer(server)

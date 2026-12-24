@@ -495,6 +495,8 @@ class SessionOrchestrator(
             try {
                 var attempt = 1
                 while (isActive) {
+                    // Every route refused for its host key: final until the user decides (reconnectAfterHostKey)
+                    if (tabManager.getTab(sessionId)?.server?.let { hostKeyEndsRetries(it) } == true) break
                     val wait = ReconnectPolicy.backgroundDelayMs(attempt)
                     // Unbounded background phase: publish a countdown target so the
                     // UI shows "Retrying in Ns" (maxAttempts <= 0 ⇒ no fixed cap).
@@ -883,6 +885,7 @@ class SessionOrchestrator(
      */
     override fun onNetworkAvailable() {
         if (released) return
+        com.clauderemote.connection.HostKeyPins.networkChanged()   // another network: check refused addresses again
         openReconnectWave()
         execManager.onNetworkAvailable()
         ensureExecTransports()
@@ -2777,6 +2780,12 @@ class SessionOrchestrator(
             dropOldTerminalClients(session.id)   // kolo 6 (adv M3, H2): this reconnect builds a plain SSH terminal
             val earlyFloor = earlyDeathFloorMs(session.id)   // kolo 7 (adv N1)
             for (attempt in 1..maxAttempts) {
+                if (hostKeyEndsRetries(session.server)) {
+                    tabManager.updateTabStatus(session.id, SessionStatus.DISCONNECTED)
+                    _reconnectStatus.update { it - session.id }
+                    onSessionDisconnect?.invoke(session.id)
+                    return
+                }
                 say("\r\n\u001B[33mConnection lost. Reconnecting ($attempt/$maxAttempts)...\u001B[0m\r\n")
                 FileLogger.log(TAG, "Auto-reconnect attempt $attempt/$maxAttempts for ${session.id}")
                 // Publish live progress so the focused banner + non-focused grid
@@ -3297,6 +3306,12 @@ class SessionOrchestrator(
             }
             val maxAttempts = 6
             for (attempt in 1..maxAttempts) {
+                if (hostKeyEndsRetries(session.server)) {
+                    tabManager.updateTabStatus(session.id, SessionStatus.DISCONNECTED)
+                    _reconnectStatus.update { it - session.id }
+                    onSessionDisconnect?.invoke(session.id)
+                    return
+                }
                 if (tabManager.getTab(session.id) == null) { _reconnectStatus.update { it - session.id }; return }
                 val base = if (attempt == 1) 0L
                            else (2000L shl (attempt - 2).coerceAtMost(5)).coerceAtMost(30_000L)
@@ -3706,6 +3721,27 @@ class SessionOrchestrator(
     /**
      * Reconnect a disconnected session. Reuses the same session config.
      */
+    /** Every route of the server is refused for its host key: final until the user decides ([reconnectAfterHostKey]). */
+    private fun hostKeyEndsRetries(server: com.clauderemote.model.SshServer): Boolean =
+        com.clauderemote.connection.HostKeyPins.current?.blocksEveryRoute(serverStorage.getServer(server.id) ?: server) == true
+
+    /** The user decided about a refused host key: connect that server's dead tabs now, not at the next backoff. */
+    fun reconnectAfterHostKey(serverId: String) {
+        for (tab in tabManager.tabs.value) {
+            if (tab.server.id != serverId || tab.status == SessionStatus.ACTIVE) continue
+            reconnectRetryJobs.remove(tab.id)?.cancel()
+            reconnectScope.launch {
+                try {
+                    reconnectSession(tab.id)
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    FileLogger.error(TAG, "Reconnect of ${tab.id} after a host key decision failed", e)
+                }
+            }
+        }
+    }
+
     suspend fun reconnectSession(sessionId: String): Unit = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
         // C5 kolo 4 (adv N3): off the caller's thread — the Reconnect button calls it from the UI's (main) scope, and the
         // connect, the probes and the disconnects write to JSch

@@ -1,10 +1,18 @@
 package com.clauderemote.storage
 
+import com.clauderemote.connection.HostKeyPins
 import com.clauderemote.model.SshServer
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 
 class ServerStorage(private val prefs: KeyValueStore) {
+
+    /** Saved SSH host keys, one per server. */
+    val hostKeys = HostKeyPins(prefs)
+
+    init {
+        HostKeyPins.bind(prefs)
+    }
 
     // coerceInputValues: ignoreUnknownKeys only covers unknown KEYS. An unknown
     // ENUM VALUE (e.g. a `transport` written by a newer app build) would still
@@ -52,34 +60,19 @@ class ServerStorage(private val prefs: KeyValueStore) {
         if (index >= 0) {
             servers[index] = server
             saveServers(servers)
+            hostKeys.serverEdited(server.id, "${server.host}:${server.port}")
         }
     }
 
     fun deleteServer(id: String) {
         val servers = loadServers().filter { it.id != id }
         saveServers(servers)
+        hostKeys.serverDeleted(id)
     }
 
     fun getServer(id: String): SshServer? = loadServers().find { it.id == id }
 
-    // Known hosts (TOFU)
-    fun loadKnownHosts(): Map<String, String> {
-        val raw = prefs.getString(KEY_KNOWN_HOSTS, "{}")
-        return try {
-            json.decodeFromString<Map<String, String>>(raw)
-        } catch (e: Exception) {
-            emptyMap()
-        }
-    }
-
-    fun saveKnownHost(host: String, fingerprint: String) {
-        val hosts = loadKnownHosts().toMutableMap()
-        hosts[host] = fingerprint
-        prefs.putString(KEY_KNOWN_HOSTS, json.encodeToString(hosts))
-    }
-
     companion object {
         private const val KEY_SERVERS = "ssh_servers"
-        private const val KEY_KNOWN_HOSTS = "known_hosts"
     }
 }
