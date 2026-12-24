@@ -1,12 +1,9 @@
 package com.clauderemote.ui
 
 import androidx.compose.foundation.Image
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.material3.CircularProgressIndicator
@@ -19,8 +16,6 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.ImageBitmap
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import com.clauderemote.ui.components.FloatingDialog
@@ -139,46 +134,6 @@ fun RemoteFileLinkDialog(
         },
         dismissButton = {
             TextButton(enabled = !busy, onClick = onDismiss) { Text("Cancel", color = c.textDim) }
-        },
-    )
-}
-
-/**
- * Inline image preview with a Save action. If [bitmap] is null the file could
- * not be decoded, so only the Save / Close actions are shown.
- */
-@Composable
-fun ImagePreviewDialog(
-    fileName: String,
-    bitmap: ImageBitmap?,
-    onSave: () -> Unit,
-    onClose: () -> Unit,
-) {
-    val c = CRTheme.colors
-    FloatingDialog(
-        visible = true,
-        onDismiss = onClose,
-        theme = CRThemeSnapshot.current(),
-        title = { Text(fileName, color = c.text) },
-        text = {
-            Column {
-                if (bitmap != null) {
-                    Image(
-                        bitmap = bitmap,
-                        contentDescription = fileName,
-                        contentScale = ContentScale.Fit,
-                        modifier = Modifier.fillMaxWidth().heightIn(max = 400.dp),
-                    )
-                } else {
-                    Text("Can't preview this file.", style = CRType.bodyDim, color = c.textDim)
-                }
-            }
-        },
-        confirmButton = {
-            Row(horizontalArrangement = Arrangement.End) {
-                TextButton(onClick = onSave) { Text("Save", color = c.text) }
-                TextButton(onClick = onClose) { Text("Close", color = c.textDim) }
-            }
         },
     )
 }

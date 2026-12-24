@@ -123,6 +123,9 @@ internal object InlineImageCache {
 
     @Synchronized fun get(key: String): Entry? = map[key]
 
+    /** The file a held picture was decoded from. */
+    @Synchronized fun bytesOf(bitmap: ImageBitmap): ByteArray? = map.values.firstOrNull { it.bitmap === bitmap }?.bytes
+
     @Synchronized fun failure(key: String): Failure? = failures[key]
 
     @Synchronized fun putFailure(key: String, failure: Failure) {
