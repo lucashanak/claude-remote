@@ -14,7 +14,7 @@ func TestGoldenCodesAreNamed(t *testing.T) {
 	for _, c := range []string{crp.EFrame, crp.EProto, crp.EVersion, crp.ENoDaemon, crp.EDaemonDown, crp.EOff, crp.Superseded,
 		crp.Stale, crp.EShutdown, crp.ETmuxSocket, crp.ENotActive, crp.ENoSession, crp.EInUnsupport, crp.EInSize,
 		crp.EInUTF8, crp.EInExpired, crp.EPaneCmd, crp.EPaneMode, crp.EDialog, crp.EDraft, crp.ENoPrompt, crp.EInStayed, crp.EInPartial,
-		crp.EDenied, crp.EBusy, crp.EOutput, crp.ETimeout} {
+		crp.EDenied, crp.EBusy, crp.EOutput, crp.ETimeout, crp.EExpired} {
 		named[c] = true
 	}
 	seen := map[string]bool{}
@@ -34,7 +34,7 @@ func TestGoldenCodesAreNamed(t *testing.T) {
 			}
 		}
 	}
-	for _, c := range []string{crp.EDenied, crp.EBusy, crp.EOutput, crp.ETimeout, crp.EInUnsupport, crp.EInUTF8, crp.EInExpired,
+	for _, c := range []string{crp.EDenied, crp.EBusy, crp.EOutput, crp.ETimeout, crp.EExpired, crp.EInUnsupport, crp.EInUTF8, crp.EInExpired,
 		crp.EPaneCmd, crp.EPaneMode, crp.EDialog, crp.EDraft, crp.ENoPrompt, crp.EInStayed, crp.EInPartial} {
 		if !seen[c] {
 			t.Errorf("%s is in no vector", c)

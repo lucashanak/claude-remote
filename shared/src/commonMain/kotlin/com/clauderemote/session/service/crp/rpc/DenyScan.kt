@@ -23,6 +23,9 @@ internal object DenyScan {
     val RPC_TAGS: Set<String> = setOf(
         "reconcile", "git.status", "health", "redraw", "probe.has-session", "probe.transcript", "remote.scroll",
         "logship", "flags",
+        // feature rpc.cmd ([CrpPrescan.RULES] has their limits)
+        "manifest.read", "close.state", "closed.list", "sess.list", "pane.probe", "dir.list", "cmds.list", "history.list",
+        "accounts.list", "omc.status", "claudemd.read", "fav.write", "fav.move", "claudemd.save",
     )
     private val RPC_TMUX_VERBS = setOf(
         "list-sessions", "list-panes", "list-clients", "list-windows", "has-session", "display-message",

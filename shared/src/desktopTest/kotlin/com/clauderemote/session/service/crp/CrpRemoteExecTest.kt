@@ -245,9 +245,9 @@ class CrpRemoteExecTest {
         assertEquals("text:kill-server", refused("redraw", "tmux kill-server"))
         assertEquals("tag:debug.shell", refused("debug.shell", "echo"))
         assertEquals("nul", refused("health", "echo a\u0000b"))
-        assertEquals("size", refused("logship", "cat", ByteArray(256 * 1024 + 1)))
+        assertEquals("size", refused("flags", "cat", ByteArray(256 * 1024 + 1)))
         assertEquals("size", refused("health", "echo " + "a".repeat(33 * 1024)))
-        assertEquals("frame", refused("logship", "cat", ByteArray(65_536)))
+        assertEquals("frame", refused("flags", "cat", ByteArray(65_536)))
         c.nothingMoreSent()
         assertTrue(logs.any { it == "CRP srv-1 rpc redraw prescan=text:kill-server" }, "$logs")
         assertEquals("m:shell", CrpPrescan.check("health", "echo", "shell", buildJsonObject { }, null, 1 shl 20))
@@ -257,7 +257,15 @@ class CrpRemoteExecTest {
         assertEquals("size", CrpPrescan.check("health", "a\u0000b", "exec", big, null, 1 shl 20))
         assertEquals("size", CrpPrescan.check("health", "a\u0000b", "exec", buildJsonObject { }, ByteArray(256 * 1024 + 1), 1 shl 20))
         assertEquals("nul", CrpPrescan.check("debug.shell", "a\u0000b", "exec", buildJsonObject { }, null, 1 shl 20))
-        assertNull(CrpPrescan.check("logship", "cat", "exec", buildJsonObject { put("cmd", "cat") }, ByteArray(256 * 1024), 1 shl 20))
+        assertNull(CrpPrescan.check("flags", "cat", "exec", buildJsonObject { put("cmd", "cat") }, ByteArray(256 * 1024), 1 shl 20))
+        // rpc.cmd, in the daemon's order behind the scan: the stdin of the tag, then its template, then the frame
+        assertEquals("stdin", refused("manifest.read", "cat", ByteArray(1)))
+        assertEquals("cmd:eval", refused("manifest.read", "eval x", ByteArray(1)))
+        assertEquals("stdin", refused("fav.write", "cat", ByteArray(1)))
+        assertEquals("stdin-size", refused("logship", "cat", ByteArray(16 * 1024 + 1)))
+        assertEquals("template", refused("logship", "cat", ByteArray(16 * 1024)))
+        assertEquals("template", refused("fav.write", "cat"))
+        c.nothingMoreSent()
     }
 
     @Test
@@ -274,9 +282,9 @@ class CrpRemoteExecTest {
         }
         // a stdin that fills the frame exactly for a header with a ONE-digit id: the tenth call's id has two digits
         val oneDigit = com.clauderemote.session.service.crp.codec.CrpJson.canonicalHeader(buildJsonObject {
-            put("id", 9); put("m", "exec"); put("tag", "logship"); put("cmd", "cat"); put("ms", 10_000); put("kind", "short")
+            put("id", 9); put("m", "exec"); put("tag", "flags"); put("cmd", "cat"); put("ms", 10_000); put("kind", "short")
         }).size
-        val d = call(h, "logship", "cat", ByteArray(65_536 - 4 - oneDigit))
+        val d = call(h, "flags", "cat", ByteArray(65_536 - 4 - oneDigit))
         runCurrent()
         val e = d.unavailable()
         assertEquals(ExecUnavailableReason.NOT_UP, e.reason)
@@ -289,7 +297,7 @@ class CrpRemoteExecTest {
         val h = setup()
         val c = up(h)
         val stdin = "line one\nřádek dva\n".toByteArray()
-        val d = call(h, "logship", "cat >> f", stdin)
+        val d = call(h, "flags", "cat >> f", stdin)
         runCurrent()
         val rpc = c.expect(CrpType.RPC, 1)
         assertContentEquals(stdin, rpc.blob)
@@ -627,7 +635,7 @@ class CrpRemoteExecTest {
         val c = up(h)
         c.writeDelayMs = 2_000
         val stdin = ByteArray(256 * 1024) { (it % 251).toByte() }
-        val d = call(h, "logship", "cat >> f", stdin, totalMs = 120_000)
+        val d = call(h, "flags", "cat >> f", stdin, totalMs = 120_000)
         val rpc = answerPings(c, 50_000).single { it.type == CrpType.RPC }
         assertContentEquals(stdin, rpc.blob)
         assertTrue(c.writeSizes.max() <= 16 * 1024, "pieces ${c.writeSizes}")
@@ -646,14 +654,14 @@ class CrpRemoteExecTest {
         val h = setup()
         val c = up(h)
         c.writeDelayMs = 2_000
-        val big = call(h, "logship", "cat >> f", ByteArray(256 * 1024), totalMs = 120_000)
+        val big = call(h, "flags", "cat >> f", ByteArray(256 * 1024), totalMs = 120_000)
         runCurrent()
         val late = call(h, "health", "echo late", totalMs = 2_000)
         advanceTimeBy(2_001); runCurrent()
         assertEquals(ExecUnavailableReason.TIMEOUT, late.unavailable().reason)
         repeat(4) { advanceTimeBy(10_000); c.frame(CrpType.PONG, buildJsonObject { put("t", 1) }); runCurrent() }
         val rpc = c.expect(CrpType.RPC, 1)
-        assertEquals("logship", rpc.str("tag"))
+        assertEquals("flags", rpc.str("tag"))
         c.frame(CrpType.RPCRES, res(rpc.int("id")!!, true) { put("rc", 0) }); runCurrent()
         assertEquals(0, big.getCompleted().getOrThrow().exitStatus)
         advanceTimeBy(5_000); runCurrent()
@@ -671,7 +679,7 @@ class CrpRemoteExecTest {
         val c = up(h)
         c.writeDelayMs = 2_000
         val stdin = ByteArray(64 * 1024) { (it % 253).toByte() } // 5 pieces of ≤ 16 KiB, 10 s on the wire
-        val d = call(h, "logship", "cat >> f", stdin, totalMs = 3_000)
+        val d = call(h, "flags", "cat >> f", stdin, totalMs = 3_000)
         advanceTimeBy(3_001); runCurrent()
         assertEquals(ExecUnavailableReason.TIMEOUT, d.unavailable().reason)
         advanceTimeBy(10_000); runCurrent()
@@ -763,7 +771,7 @@ class CrpRemoteExecTest {
         val h = setup()
         val c = up(h)
         c.hangWrites = true
-        val a = call(h, "logship", "cat >> f", ByteArray(1_000), totalMs = 120_000)
+        val a = call(h, "flags", "cat >> f", ByteArray(1_000), totalMs = 120_000)
         runCurrent()
         val b = call(h, "health", "echo pong", totalMs = 120_000)
         runCurrent()
@@ -783,7 +791,7 @@ class CrpRemoteExecTest {
         val c = up(h)
         c.hangWrites = true
         c.closeIgnored = true
-        val a = call(h, "logship", "cat >> f", ByteArray(1_000), totalMs = 120_000)
+        val a = call(h, "flags", "cat >> f", ByteArray(1_000), totalMs = 120_000)
         runCurrent()
         val b = call(h, "health", "echo pong", totalMs = 120_000)
         runCurrent()

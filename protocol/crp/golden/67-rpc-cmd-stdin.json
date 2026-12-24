@@ -1,0 +1,507 @@
+{
+  "id": "67-rpc-cmd-stdin",
+  "title": "rpc.cmd: stdin over the limit of the tag is refused",
+  "spec": "6.2",
+  "description": "Most of the new tags take none, so a script on stdin never gets round deny_scan. An empty blob is no stdin: an empty CLAUDE.md is saved with one. The older tags keep 256 KiB, where the rule `size` comes first.",
+  "framing": "every frame: u32be len | u8 type | u8 flags | u16be hlen | header JSON | blob; each (conn, dir) stream starts with the 8-byte magic",
+  "frames": [
+    {
+      "conn": "A",
+      "dir": "c2s",
+      "hex": "00000175500101707b22636d64223a22736574202d753b20443d5c2224484f4d452f2e636c617564652d72656d6f74655c223b206d6b646972202d70205c2224445c223b204c4f434b3d5c2224442f73657373696f6e732e6c6f636b5c223b20746f756368205c22244c4f434b5c223b202820666c6f636b202d7320393b20636174205c2224442f666f72676f7474656e5c2220323e2f6465762f6e756c6c3b2066696e64205c2224442f666f72676f7474656e2e645c22202d6d617864657074682031202d747970652066202d6d74696d65202d3134202d7072696e7466202725665c5c6e2720323e2f6465762f6e756c6c3b206563686f202d2d2d3b20636174205c2224442f73657373696f6e732e6a736f6e5c2220323e2f6465762f6e756c6c3b202920393c3e5c22244c4f434b5c22222c226964223a38332c226b696e64223a2273686f7274222c226d223a2265786563222c226d73223a31303030302c22746167223a226d616e69666573742e72656164227d78",
+      "type": 80,
+      "typeName": "RPC",
+      "header": {
+        "id": 83,
+        "m": "exec",
+        "tag": "manifest.read",
+        "cmd": "set -u; D=\"$HOME/.claude-remote\"; mkdir -p \"$D\"; LOCK=\"$D/sessions.lock\"; touch \"$LOCK\"; ( flock -s 9; cat \"$D/forgotten\" 2>/dev/null; find \"$D/forgotten.d\" -maxdepth 1 -type f -mtime -14 -printf '%f\\n' 2>/dev/null; echo ---; cat \"$D/sessions.json\" 2>/dev/null; ) 9<>\"$LOCK\"",
+        "ms": 10000,
+        "kind": "short"
+      },
+      "blobHex": "78",
+      "blobText": "x"
+    },
+    {
+      "conn": "A",
+      "dir": "s2c",
+      "hex": "0000004e5100004a7b22636f6465223a22455f44454e494544222c226964223a38332c226c617374223a747275652c226f6b223a66616c73652c2270617274223a302c2272756c65223a22737464696e227d",
+      "type": 81,
+      "typeName": "RPCRES",
+      "header": {
+        "id": 83,
+        "ok": false,
+        "code": "E_DENIED",
+        "part": 0,
+        "last": true,
+        "rule": "stdin"
+      }
+    },
+    {
+      "conn": "A",
+      "dir": "c2s",
+      "hex": "000002e4500102e07b22636d64223a22682829207b2073686132353673756d203c205c2224315c22207c20637574202d64272027202d66313b207d3b20663d2428726561646c696e6b202d66202d2d20272f782f434c415544452e6d642729207c7c206578697420313b205b2021202d65205c2224665c22205d207c7c205b202d66205c2224665c22205d207c7c206578697420313b20743d24286d6b74656d70205c2224662e5858585858585c2229207c7c206578697420313b20747261702027726d202d66202d2d205c2224745c222720455849543b206966205b202d65205c2224665c22205d3b207468656e206370202d70202d2d205c2224665c22205c2224745c223b20656c73652063686d6f64203d7277205c2224745c223b206669207c7c206578697420313b20636174203e205c2224745c22202626205b205c22242868205c2224745c22295c22203d2065336230633434323938666331633134396166626634633839393666623932343237616534316534363439623933346361343935393931623738353262383535205d207c7c206578697420313b20633d2d3b205b2021202d65205c2224665c22205d207c7c20633d242868205c2224665c22293b205b205c2224635c2220213d2065336230633434323938666331633134396166626634633839393666623932343237616534316534363439623933346361343935393931623738353262383535205d207c7c206578697420303b205b205c2224635c22203d2035316235303461363733653666313036306663663237633466396237393038663161353136343632353564636466616462656639316437613033653164356136205d207c7c206578697420393b206d76202d66202d2d205c2224745c22205c2224665c22222c22657870223a313739333939303031303030302c226964223a38342c226b696e64223a2273686f7274222c226d223a2265786563222c226d73223a31303030302c22746167223a22636c617564656d642e73617665227d",
+      "type": 80,
+      "typeName": "RPC",
+      "header": {
+        "id": 84,
+        "m": "exec",
+        "tag": "claudemd.save",
+        "cmd": "h() { sha256sum < \"$1\" | cut -d' ' -f1; }; f=$(readlink -f -- '/x/CLAUDE.md') || exit 1; [ ! -e \"$f\" ] || [ -f \"$f\" ] || exit 1; t=$(mktemp \"$f.XXXXXX\") || exit 1; trap 'rm -f -- \"$t\"' EXIT; if [ -e \"$f\" ]; then cp -p -- \"$f\" \"$t\"; else chmod =rw \"$t\"; fi || exit 1; cat > \"$t\" && [ \"$(h \"$t\")\" = e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855 ] || exit 1; c=-; [ ! -e \"$f\" ] || c=$(h \"$f\"); [ \"$c\" != e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855 ] || exit 0; [ \"$c\" = 51b504a673e6f1060fcf27c4f9b7908f1a51646255dcdfadbef91d7a03e1d5a6 ] || exit 9; mv -f -- \"$t\" \"$f\"",
+        "ms": 10000,
+        "kind": "short",
+        "exp": 1793990010000
+      },
+      "blobHex": "",
+      "blobText": ""
+    },
+    {
+      "conn": "A",
+      "dir": "s2c",
+      "hex": "000000335100002f7b226964223a38342c226c617374223a747275652c226f6b223a747275652c2270617274223a302c227263223a307d",
+      "type": 81,
+      "typeName": "RPCRES",
+      "header": {
+        "id": 84,
+        "ok": true,
+        "rc": 0,
+        "part": 0,
+        "last": true
+      }
+    }
+  ],
+  "streams": [
+    {
+      "conn": "A",
+      "dir": "c2s",
+      "excerpt": true,
+      "maxFrame": 1048576,
+      "hex": "894352500d0a1a0a00000175500101707b22636d64223a22736574202d753b20443d5c2224484f4d452f2e636c617564652d72656d6f74655c223b206d6b646972202d70205c2224445c223b204c4f434b3d5c2224442f73657373696f6e732e6c6f636b5c223b20746f756368205c22244c4f434b5c223b202820666c6f636b202d7320393b20636174205c2224442f666f72676f7474656e5c2220323e2f6465762f6e756c6c3b2066696e64205c2224442f666f72676f7474656e2e645c22202d6d617864657074682031202d747970652066202d6d74696d65202d3134202d7072696e7466202725665c5c6e2720323e2f6465762f6e756c6c3b206563686f202d2d2d3b20636174205c2224442f73657373696f6e732e6a736f6e5c2220323e2f6465762f6e756c6c3b202920393c3e5c22244c4f434b5c22222c226964223a38332c226b696e64223a2273686f7274222c226d223a2265786563222c226d73223a31303030302c22746167223a226d616e69666573742e72656164227d78000002e4500102e07b22636d64223a22682829207b2073686132353673756d203c205c2224315c22207c20637574202d64272027202d66313b207d3b20663d2428726561646c696e6b202d66202d2d20272f782f434c415544452e6d642729207c7c206578697420313b205b2021202d65205c2224665c22205d207c7c205b202d66205c2224665c22205d207c7c206578697420313b20743d24286d6b74656d70205c2224662e5858585858585c2229207c7c206578697420313b20747261702027726d202d66202d2d205c2224745c222720455849543b206966205b202d65205c2224665c22205d3b207468656e206370202d70202d2d205c2224665c22205c2224745c223b20656c73652063686d6f64203d7277205c2224745c223b206669207c7c206578697420313b20636174203e205c2224745c22202626205b205c22242868205c2224745c22295c22203d2065336230633434323938666331633134396166626634633839393666623932343237616534316534363439623933346361343935393931623738353262383535205d207c7c206578697420313b20633d2d3b205b2021202d65205c2224665c22205d207c7c20633d242868205c2224665c22293b205b205c2224635c2220213d2065336230633434323938666331633134396166626634633839393666623932343237616534316534363439623933346361343935393931623738353262383535205d207c7c206578697420303b205b205c2224635c22203d2035316235303461363733653666313036306663663237633466396237393038663161353136343632353564636466616462656639316437613033653164356136205d207c7c206578697420393b206d76202d66202d2d205c2224745c22205c2224665c22222c22657870223a313739333939303031303030302c226964223a38342c226b696e64223a2273686f7274222c226d223a2265786563222c226d73223a31303030302c22746167223a22636c617564656d642e73617665227d"
+    },
+    {
+      "conn": "A",
+      "dir": "s2c",
+      "excerpt": true,
+      "maxFrame": 1048576,
+      "hex": "894352500d0a1a0a0000004e5100004a7b22636f6465223a22455f44454e494544222c226964223a38332c226c617374223a747275652c226f6b223a66616c73652c2270617274223a302c2272756c65223a22737464696e227d000000335100002f7b226964223a38342c226c617374223a747275652c226f6b223a747275652c2270617274223a302c227263223a307d"
+    }
+  ],
+  "expect": {
+    "cases": [
+      {
+        "tag": "accounts.list",
+        "cmd": "true",
+        "stdin": 0,
+        "rule": null
+      },
+      {
+        "tag": "accounts.list",
+        "cmd": "true",
+        "stdin": 0,
+        "rule": null
+      },
+      {
+        "tag": "accounts.list",
+        "cmd": "true",
+        "stdin": 1,
+        "rule": "stdin"
+      },
+      {
+        "tag": "claudemd.read",
+        "cmd": "true",
+        "stdin": 0,
+        "rule": null
+      },
+      {
+        "tag": "claudemd.read",
+        "cmd": "true",
+        "stdin": 0,
+        "rule": null
+      },
+      {
+        "tag": "claudemd.read",
+        "cmd": "true",
+        "stdin": 1,
+        "rule": "stdin"
+      },
+      {
+        "tag": "claudemd.save",
+        "cmd": "h() { sha256sum < \"$1\" | cut -d' ' -f1; }; f=$(readlink -f -- '/x/CLAUDE.md') || exit 1; [ ! -e \"$f\" ] || [ -f \"$f\" ] || exit 1; t=$(mktemp \"$f.XXXXXX\") || exit 1; trap 'rm -f -- \"$t\"' EXIT; if [ -e \"$f\" ]; then cp -p -- \"$f\" \"$t\"; else chmod =rw \"$t\"; fi || exit 1; cat > \"$t\" && [ \"$(h \"$t\")\" = a9e3182e383f2fbe2af283826afb8ba3f572f3c2dabac77b7381198684cc659e ] || exit 1; c=-; [ ! -e \"$f\" ] || c=$(h \"$f\"); [ \"$c\" != a9e3182e383f2fbe2af283826afb8ba3f572f3c2dabac77b7381198684cc659e ] || exit 0; [ \"$c\" = 51b504a673e6f1060fcf27c4f9b7908f1a51646255dcdfadbef91d7a03e1d5a6 ] || exit 9; mv -f -- \"$t\" \"$f\"",
+        "stdin": 0,
+        "rule": null
+      },
+      {
+        "tag": "claudemd.save",
+        "cmd": "h() { sha256sum < \"$1\" | cut -d' ' -f1; }; f=$(readlink -f -- '/x/CLAUDE.md') || exit 1; [ ! -e \"$f\" ] || [ -f \"$f\" ] || exit 1; t=$(mktemp \"$f.XXXXXX\") || exit 1; trap 'rm -f -- \"$t\"' EXIT; if [ -e \"$f\" ]; then cp -p -- \"$f\" \"$t\"; else chmod =rw \"$t\"; fi || exit 1; cat > \"$t\" && [ \"$(h \"$t\")\" = a9e3182e383f2fbe2af283826afb8ba3f572f3c2dabac77b7381198684cc659e ] || exit 1; c=-; [ ! -e \"$f\" ] || c=$(h \"$f\"); [ \"$c\" != a9e3182e383f2fbe2af283826afb8ba3f572f3c2dabac77b7381198684cc659e ] || exit 0; [ \"$c\" = 51b504a673e6f1060fcf27c4f9b7908f1a51646255dcdfadbef91d7a03e1d5a6 ] || exit 9; mv -f -- \"$t\" \"$f\"",
+        "stdin": 32768,
+        "rule": null
+      },
+      {
+        "tag": "claudemd.save",
+        "cmd": "h() { sha256sum < \"$1\" | cut -d' ' -f1; }; f=$(readlink -f -- '/x/CLAUDE.md') || exit 1; [ ! -e \"$f\" ] || [ -f \"$f\" ] || exit 1; t=$(mktemp \"$f.XXXXXX\") || exit 1; trap 'rm -f -- \"$t\"' EXIT; if [ -e \"$f\" ]; then cp -p -- \"$f\" \"$t\"; else chmod =rw \"$t\"; fi || exit 1; cat > \"$t\" && [ \"$(h \"$t\")\" = a9e3182e383f2fbe2af283826afb8ba3f572f3c2dabac77b7381198684cc659e ] || exit 1; c=-; [ ! -e \"$f\" ] || c=$(h \"$f\"); [ \"$c\" != a9e3182e383f2fbe2af283826afb8ba3f572f3c2dabac77b7381198684cc659e ] || exit 0; [ \"$c\" = 51b504a673e6f1060fcf27c4f9b7908f1a51646255dcdfadbef91d7a03e1d5a6 ] || exit 9; mv -f -- \"$t\" \"$f\"",
+        "stdin": 32769,
+        "rule": "stdin"
+      },
+      {
+        "tag": "close.state",
+        "cmd": "true",
+        "stdin": 0,
+        "rule": null
+      },
+      {
+        "tag": "close.state",
+        "cmd": "true",
+        "stdin": 0,
+        "rule": null
+      },
+      {
+        "tag": "close.state",
+        "cmd": "true",
+        "stdin": 1,
+        "rule": "stdin"
+      },
+      {
+        "tag": "closed.list",
+        "cmd": "true",
+        "stdin": 0,
+        "rule": null
+      },
+      {
+        "tag": "closed.list",
+        "cmd": "true",
+        "stdin": 0,
+        "rule": null
+      },
+      {
+        "tag": "closed.list",
+        "cmd": "true",
+        "stdin": 1,
+        "rule": "stdin"
+      },
+      {
+        "tag": "cmds.list",
+        "cmd": "true",
+        "stdin": 0,
+        "rule": null
+      },
+      {
+        "tag": "cmds.list",
+        "cmd": "true",
+        "stdin": 0,
+        "rule": null
+      },
+      {
+        "tag": "cmds.list",
+        "cmd": "true",
+        "stdin": 1,
+        "rule": "stdin"
+      },
+      {
+        "tag": "dir.list",
+        "cmd": "true",
+        "stdin": 0,
+        "rule": null
+      },
+      {
+        "tag": "dir.list",
+        "cmd": "true",
+        "stdin": 0,
+        "rule": null
+      },
+      {
+        "tag": "dir.list",
+        "cmd": "true",
+        "stdin": 1,
+        "rule": "stdin"
+      },
+      {
+        "tag": "fav.move",
+        "cmd": "O='a'; N='b'\n      D=\"$HOME/.claude-remote\"; mkdir -p \"$D\" 2>/dev/null; F=\"$D/favorites\"\n      ( flock -w 3 -x 9 || exit 75\n        if [ -e \"$F\" ] || [ -L \"$F\" ]; then [ -f \"$F\" ] && [ ! -L \"$F\" ] && [ -r \"$F\" ] || exit 1; fi\n        T=$(mktemp \"$D/favorites.tmp.XXXXXX\") || exit 1\n        ( if [ -e \"$F\" ]; then tr -d '\\r' < \"$F\" | LC_ALL=C grep -aqxF -- \"$O\"; G=$?; else G=1; fi; [ \"$G\" -le 1 ] || exit 1\nif [ \"$G\" = 0 ]; then { tr -d '\\r' < \"$F\" | LC_ALL=C grep -avxF -e \"$O\" -e \"$N\"; printf '%s\\n' \"$N\"; } | awk 'length' | tail -n 500 > \"$T\" && mv -f \"$T\" \"$F\" || exit 1; fi\n        ); S=$?; rm -f \"$T\"; [ \"$S\" = 0 ] || exit \"$S\"\n        echo __CR_FAV_BEGIN__\n        [ -e \"$F\" ] && tr -d '\\r' < \"$F\" | awk 'length { print \"FAV \" $0 }'\n        exit 0\n      ) 9<>\"$D/favorites.lock\"; R=$?; echo; echo \"__CR_FAV__ rc=$R\"",
+        "stdin": 0,
+        "rule": null
+      },
+      {
+        "tag": "fav.move",
+        "cmd": "O='a'; N='b'\n      D=\"$HOME/.claude-remote\"; mkdir -p \"$D\" 2>/dev/null; F=\"$D/favorites\"\n      ( flock -w 3 -x 9 || exit 75\n        if [ -e \"$F\" ] || [ -L \"$F\" ]; then [ -f \"$F\" ] && [ ! -L \"$F\" ] && [ -r \"$F\" ] || exit 1; fi\n        T=$(mktemp \"$D/favorites.tmp.XXXXXX\") || exit 1\n        ( if [ -e \"$F\" ]; then tr -d '\\r' < \"$F\" | LC_ALL=C grep -aqxF -- \"$O\"; G=$?; else G=1; fi; [ \"$G\" -le 1 ] || exit 1\nif [ \"$G\" = 0 ]; then { tr -d '\\r' < \"$F\" | LC_ALL=C grep -avxF -e \"$O\" -e \"$N\"; printf '%s\\n' \"$N\"; } | awk 'length' | tail -n 500 > \"$T\" && mv -f \"$T\" \"$F\" || exit 1; fi\n        ); S=$?; rm -f \"$T\"; [ \"$S\" = 0 ] || exit \"$S\"\n        echo __CR_FAV_BEGIN__\n        [ -e \"$F\" ] && tr -d '\\r' < \"$F\" | awk 'length { print \"FAV \" $0 }'\n        exit 0\n      ) 9<>\"$D/favorites.lock\"; R=$?; echo; echo \"__CR_FAV__ rc=$R\"",
+        "stdin": 0,
+        "rule": null
+      },
+      {
+        "tag": "fav.move",
+        "cmd": "O='a'; N='b'\n      D=\"$HOME/.claude-remote\"; mkdir -p \"$D\" 2>/dev/null; F=\"$D/favorites\"\n      ( flock -w 3 -x 9 || exit 75\n        if [ -e \"$F\" ] || [ -L \"$F\" ]; then [ -f \"$F\" ] && [ ! -L \"$F\" ] && [ -r \"$F\" ] || exit 1; fi\n        T=$(mktemp \"$D/favorites.tmp.XXXXXX\") || exit 1\n        ( if [ -e \"$F\" ]; then tr -d '\\r' < \"$F\" | LC_ALL=C grep -aqxF -- \"$O\"; G=$?; else G=1; fi; [ \"$G\" -le 1 ] || exit 1\nif [ \"$G\" = 0 ]; then { tr -d '\\r' < \"$F\" | LC_ALL=C grep -avxF -e \"$O\" -e \"$N\"; printf '%s\\n' \"$N\"; } | awk 'length' | tail -n 500 > \"$T\" && mv -f \"$T\" \"$F\" || exit 1; fi\n        ); S=$?; rm -f \"$T\"; [ \"$S\" = 0 ] || exit \"$S\"\n        echo __CR_FAV_BEGIN__\n        [ -e \"$F\" ] && tr -d '\\r' < \"$F\" | awk 'length { print \"FAV \" $0 }'\n        exit 0\n      ) 9<>\"$D/favorites.lock\"; R=$?; echo; echo \"__CR_FAV__ rc=$R\"",
+        "stdin": 1,
+        "rule": "stdin"
+      },
+      {
+        "tag": "fav.write",
+        "cmd": "N='claude-server-cashy'\n      D=\"$HOME/.claude-remote\"; mkdir -p \"$D\" 2>/dev/null; F=\"$D/favorites\"\n      ( flock -w 3 -x 9 || exit 75\n        if [ -e \"$F\" ] || [ -L \"$F\" ]; then [ -f \"$F\" ] && [ ! -L \"$F\" ] && [ -r \"$F\" ] || exit 1; fi\n        T=$(mktemp \"$D/favorites.tmp.XXXXXX\") || exit 1\n        ( if [ -e \"$F\" ]; then tr -d '\\r' < \"$F\" | LC_ALL=C grep -aqxF -- \"$N\"; G=$?; else G=1; fi; [ \"$G\" -le 1 ] || exit 1\nif [ \"$G\" = 1 ]; then { [ -e \"$F\" ] && tr -d '\\r' < \"$F\" | awk 'length'; printf '%s\\n' \"$N\"; } | tail -n 500 > \"$T\" && mv -f \"$T\" \"$F\" || exit 1; fi\n        ); S=$?; rm -f \"$T\"; [ \"$S\" = 0 ] || exit \"$S\"\n        echo __CR_FAV_BEGIN__\n        [ -e \"$F\" ] && tr -d '\\r' < \"$F\" | awk 'length { print \"FAV \" $0 }'\n        exit 0\n      ) 9<>\"$D/favorites.lock\"; R=$?; echo; echo \"__CR_FAV__ rc=$R\"",
+        "stdin": 0,
+        "rule": null
+      },
+      {
+        "tag": "fav.write",
+        "cmd": "N='claude-server-cashy'\n      D=\"$HOME/.claude-remote\"; mkdir -p \"$D\" 2>/dev/null; F=\"$D/favorites\"\n      ( flock -w 3 -x 9 || exit 75\n        if [ -e \"$F\" ] || [ -L \"$F\" ]; then [ -f \"$F\" ] && [ ! -L \"$F\" ] && [ -r \"$F\" ] || exit 1; fi\n        T=$(mktemp \"$D/favorites.tmp.XXXXXX\") || exit 1\n        ( if [ -e \"$F\" ]; then tr -d '\\r' < \"$F\" | LC_ALL=C grep -aqxF -- \"$N\"; G=$?; else G=1; fi; [ \"$G\" -le 1 ] || exit 1\nif [ \"$G\" = 1 ]; then { [ -e \"$F\" ] && tr -d '\\r' < \"$F\" | awk 'length'; printf '%s\\n' \"$N\"; } | tail -n 500 > \"$T\" && mv -f \"$T\" \"$F\" || exit 1; fi\n        ); S=$?; rm -f \"$T\"; [ \"$S\" = 0 ] || exit \"$S\"\n        echo __CR_FAV_BEGIN__\n        [ -e \"$F\" ] && tr -d '\\r' < \"$F\" | awk 'length { print \"FAV \" $0 }'\n        exit 0\n      ) 9<>\"$D/favorites.lock\"; R=$?; echo; echo \"__CR_FAV__ rc=$R\"",
+        "stdin": 0,
+        "rule": null
+      },
+      {
+        "tag": "fav.write",
+        "cmd": "N='claude-server-cashy'\n      D=\"$HOME/.claude-remote\"; mkdir -p \"$D\" 2>/dev/null; F=\"$D/favorites\"\n      ( flock -w 3 -x 9 || exit 75\n        if [ -e \"$F\" ] || [ -L \"$F\" ]; then [ -f \"$F\" ] && [ ! -L \"$F\" ] && [ -r \"$F\" ] || exit 1; fi\n        T=$(mktemp \"$D/favorites.tmp.XXXXXX\") || exit 1\n        ( if [ -e \"$F\" ]; then tr -d '\\r' < \"$F\" | LC_ALL=C grep -aqxF -- \"$N\"; G=$?; else G=1; fi; [ \"$G\" -le 1 ] || exit 1\nif [ \"$G\" = 1 ]; then { [ -e \"$F\" ] && tr -d '\\r' < \"$F\" | awk 'length'; printf '%s\\n' \"$N\"; } | tail -n 500 > \"$T\" && mv -f \"$T\" \"$F\" || exit 1; fi\n        ); S=$?; rm -f \"$T\"; [ \"$S\" = 0 ] || exit \"$S\"\n        echo __CR_FAV_BEGIN__\n        [ -e \"$F\" ] && tr -d '\\r' < \"$F\" | awk 'length { print \"FAV \" $0 }'\n        exit 0\n      ) 9<>\"$D/favorites.lock\"; R=$?; echo; echo \"__CR_FAV__ rc=$R\"",
+        "stdin": 1,
+        "rule": "stdin"
+      },
+      {
+        "tag": "flags",
+        "cmd": "true",
+        "stdin": 0,
+        "rule": null
+      },
+      {
+        "tag": "flags",
+        "cmd": "true",
+        "stdin": 262144,
+        "rule": null
+      },
+      {
+        "tag": "flags",
+        "cmd": "true",
+        "stdin": 262145,
+        "rule": "stdin"
+      },
+      {
+        "tag": "git.status",
+        "cmd": "true",
+        "stdin": 0,
+        "rule": null
+      },
+      {
+        "tag": "git.status",
+        "cmd": "true",
+        "stdin": 262144,
+        "rule": null
+      },
+      {
+        "tag": "git.status",
+        "cmd": "true",
+        "stdin": 262145,
+        "rule": "stdin"
+      },
+      {
+        "tag": "health",
+        "cmd": "true",
+        "stdin": 0,
+        "rule": null
+      },
+      {
+        "tag": "health",
+        "cmd": "true",
+        "stdin": 262144,
+        "rule": null
+      },
+      {
+        "tag": "health",
+        "cmd": "true",
+        "stdin": 262145,
+        "rule": "stdin"
+      },
+      {
+        "tag": "history.list",
+        "cmd": "true",
+        "stdin": 0,
+        "rule": null
+      },
+      {
+        "tag": "history.list",
+        "cmd": "true",
+        "stdin": 0,
+        "rule": null
+      },
+      {
+        "tag": "history.list",
+        "cmd": "true",
+        "stdin": 1,
+        "rule": "stdin"
+      },
+      {
+        "tag": "logship",
+        "cmd": "D=\"$HOME/.claude-remote/logs\"; mkdir -p \"$D\"; F=\"$D/android-706cbd7b.log\"; if [ -f \"$F\" ] && [ \"$(wc -c < \"$F\")\" -gt 41943040 ]; then tail -c 37748736 \"$F\" | tail -n +2 > \"$F.tmp\" && mv \"$F.tmp\" \"$F\"; fi; cat >> \"$F\"",
+        "stdin": 0,
+        "rule": null
+      },
+      {
+        "tag": "logship",
+        "cmd": "D=\"$HOME/.claude-remote/logs\"; mkdir -p \"$D\"; F=\"$D/android-706cbd7b.log\"; if [ -f \"$F\" ] && [ \"$(wc -c < \"$F\")\" -gt 41943040 ]; then tail -c 37748736 \"$F\" | tail -n +2 > \"$F.tmp\" && mv \"$F.tmp\" \"$F\"; fi; cat >> \"$F\"",
+        "stdin": 16384,
+        "rule": null
+      },
+      {
+        "tag": "logship",
+        "cmd": "D=\"$HOME/.claude-remote/logs\"; mkdir -p \"$D\"; F=\"$D/android-706cbd7b.log\"; if [ -f \"$F\" ] && [ \"$(wc -c < \"$F\")\" -gt 41943040 ]; then tail -c 37748736 \"$F\" | tail -n +2 > \"$F.tmp\" && mv \"$F.tmp\" \"$F\"; fi; cat >> \"$F\"",
+        "stdin": 16385,
+        "rule": "stdin"
+      },
+      {
+        "tag": "manifest.read",
+        "cmd": "true",
+        "stdin": 0,
+        "rule": null
+      },
+      {
+        "tag": "manifest.read",
+        "cmd": "true",
+        "stdin": 0,
+        "rule": null
+      },
+      {
+        "tag": "manifest.read",
+        "cmd": "true",
+        "stdin": 1,
+        "rule": "stdin"
+      },
+      {
+        "tag": "omc.status",
+        "cmd": "true",
+        "stdin": 0,
+        "rule": null
+      },
+      {
+        "tag": "omc.status",
+        "cmd": "true",
+        "stdin": 0,
+        "rule": null
+      },
+      {
+        "tag": "omc.status",
+        "cmd": "true",
+        "stdin": 1,
+        "rule": "stdin"
+      },
+      {
+        "tag": "pane.probe",
+        "cmd": "true",
+        "stdin": 0,
+        "rule": null
+      },
+      {
+        "tag": "pane.probe",
+        "cmd": "true",
+        "stdin": 0,
+        "rule": null
+      },
+      {
+        "tag": "pane.probe",
+        "cmd": "true",
+        "stdin": 1,
+        "rule": "stdin"
+      },
+      {
+        "tag": "probe.has-session",
+        "cmd": "true",
+        "stdin": 0,
+        "rule": null
+      },
+      {
+        "tag": "probe.has-session",
+        "cmd": "true",
+        "stdin": 262144,
+        "rule": null
+      },
+      {
+        "tag": "probe.has-session",
+        "cmd": "true",
+        "stdin": 262145,
+        "rule": "stdin"
+      },
+      {
+        "tag": "probe.transcript",
+        "cmd": "true",
+        "stdin": 0,
+        "rule": null
+      },
+      {
+        "tag": "probe.transcript",
+        "cmd": "true",
+        "stdin": 262144,
+        "rule": null
+      },
+      {
+        "tag": "probe.transcript",
+        "cmd": "true",
+        "stdin": 262145,
+        "rule": "stdin"
+      },
+      {
+        "tag": "reconcile",
+        "cmd": "true",
+        "stdin": 0,
+        "rule": null
+      },
+      {
+        "tag": "reconcile",
+        "cmd": "true",
+        "stdin": 262144,
+        "rule": null
+      },
+      {
+        "tag": "reconcile",
+        "cmd": "true",
+        "stdin": 262145,
+        "rule": "stdin"
+      },
+      {
+        "tag": "redraw",
+        "cmd": "true",
+        "stdin": 0,
+        "rule": null
+      },
+      {
+        "tag": "redraw",
+        "cmd": "true",
+        "stdin": 262144,
+        "rule": null
+      },
+      {
+        "tag": "redraw",
+        "cmd": "true",
+        "stdin": 262145,
+        "rule": "stdin"
+      },
+      {
+        "tag": "remote.scroll",
+        "cmd": "true",
+        "stdin": 0,
+        "rule": null
+      },
+      {
+        "tag": "remote.scroll",
+        "cmd": "true",
+        "stdin": 262144,
+        "rule": null
+      },
+      {
+        "tag": "remote.scroll",
+        "cmd": "true",
+        "stdin": 262145,
+        "rule": "stdin"
+      },
+      {
+        "tag": "sess.list",
+        "cmd": "true",
+        "stdin": 0,
+        "rule": null
+      },
+      {
+        "tag": "sess.list",
+        "cmd": "true",
+        "stdin": 0,
+        "rule": null
+      },
+      {
+        "tag": "sess.list",
+        "cmd": "true",
+        "stdin": 1,
+        "rule": "stdin"
+      }
+    ]
+  }
+}

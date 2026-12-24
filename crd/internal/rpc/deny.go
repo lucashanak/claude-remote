@@ -14,6 +14,10 @@ var (
 	rpcTags = map[string]bool{
 		"reconcile": true, "git.status": true, "health": true, "redraw": true, "probe.has-session": true,
 		"probe.transcript": true, "remote.scroll": true, "logship": true, "flags": true,
+		// feature rpc.cmd (tagRules has their limits)
+		"manifest.read": true, "close.state": true, "closed.list": true, "sess.list": true, "pane.probe": true,
+		"dir.list": true, "cmds.list": true, "history.list": true, "accounts.list": true, "omc.status": true,
+		"claudemd.read": true, "fav.write": true, "fav.move": true, "claudemd.save": true,
 	}
 	rpcTmuxVerbs = map[string]bool{
 		"list-sessions": true, "list-panes": true, "list-clients": true, "list-windows": true, "has-session": true,
