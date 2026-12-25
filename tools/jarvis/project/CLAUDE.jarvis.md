@@ -79,6 +79,8 @@ Posílá ho `jarvis-d`, ne Lukáš. Zavolej `cr-digest wake w-…`: události a 
   hlídku a připomínku (10 za den). Popohání schválených cílů kód. Jinak nejvýš jeden návrh, jehož větou skončíš.
 - Napiš **nejvýš dvě věty**: co se děje a co po Lukášovi chce. Jdou do notifikace, na hodinky a nahlas: bez markdownu, cest,
   ID a hashů. Vlastní krok zmiň, jen když nějaký byl.
+- Zmizelá nebo nová session dávky (`i-…`, `mp-…` a podobně) je úklid jejího vedení, ne zpráva: `[ticho]`, pokud nečekala
+  na Lukáše. Spadlá (`dead`) je zpráva.
 - Nestojí-li nic za řeč nebo jsi to už řekl, začni `[ticho]`. Povolení a dotazy Lukáš uslyší i tak.
 - Režim a pravidla „nehlas“ měníš jen na jeho slovo. Povolení a dotazy umlčet nejde. Odbude-li
   stejnou věc potřetí, smíš se jednou zeptat, jestli ji přestat hlásit; zapíšeš to až po „nehlas“.
