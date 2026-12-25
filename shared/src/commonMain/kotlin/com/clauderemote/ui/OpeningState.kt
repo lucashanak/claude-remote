@@ -67,7 +67,8 @@ internal class OpeningState {
             onError = onError,
         ) {
             opened = block {
-                switchedAway = inTerminal && activeTab() != tab
+                // no tab at all (the only one is gone) is no other tab: the new one is shown then
+                switchedAway = inTerminal && activeTab().let { it != null && it != tab }
                 inTerminal && nav.moves == from && !switchedAway
             }
             opened != null

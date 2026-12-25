@@ -106,6 +106,18 @@ class LauncherRunsTest {
         assertEquals(listOf("web běží, najdeš ji v seznamu sessions"), told)
     }
 
+    /** The only tab vanished (forgotten from another device): the new session is on the screen, "find it in the list" would be wrong. */
+    @Test fun aSessionThatOpensInAnEmptiedTerminalIsShownWithoutANotice() {
+        val nav = ScreenNav(Screen.TERMINAL)
+        val tabs = TabManager().apply { addTab(tab("old")) }
+        assertEquals(emptyList(), opened(tabs, nav, during = { tabs.removeTab("old") }))
+        assertEquals("new", tabs.activeTabId.value)
+    }
+
+    /** History lists conversations: two of one folder are two sessions. */
+    @Test fun historyTellsConversationsOfOneFolderApart() =
+        assertTrue("openWhenReady(hist.displayFolder, \"\${hist.server.id}:\${hist.uuid}\")" in app)
+
     /** Two servers with a session of one name: the second is refused aloud, the impatient second tap is not. */
     @Test fun anotherSessionOfTheSameLabelIsNotTheSecondTap() = runBlocking {
         val o = OpeningState()
@@ -131,6 +143,7 @@ class LauncherRunsTest {
         assertEquals(4, launches.size, "quick connect, a closed one's conversation, Connect, History")
         for (l in launches) assertTrue(l.any { it.trim() == "activate = activate," }, l.joinToString("\n"))
         val opener = app.substringAfter("fun openWhenReady(").substringBefore("\n    }\n")
+        assertTrue(opener.indexOf("scope.launch {") in 0 until opener.indexOf("isBusyWithAnother"), "asked in the queue of the launches: $opener")
         assertTrue("opening.open(" in opener && "opening.isBusyWithAnother(what)" in opener && "activeTab = { tabManager.activeTabId.value }, show = { switchActiveSession(it.id) }, left = { quickNotice = it }," in opener, opener)
     }
 

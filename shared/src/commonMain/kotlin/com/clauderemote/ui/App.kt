@@ -714,9 +714,9 @@ fun App(
     // time, shows the terminal only to a user who waited for it, and never fails in silence.
     val opening = remember { OpeningState() }
     fun openWhenReady(label: String, what: String, block: suspend (activate: () -> Boolean) -> ClaudeSession?) {
-        // the same one again is the impatient second tap; another one would vanish without a word
-        if (opening.isBusyWithAnother(what)) quickNotice = "Počkej, až se otevře předchozí session"
         scope.launch {
+            // the same one again is the impatient second tap; another one would vanish without a word
+            if (opening.isBusyWithAnother(what)) quickNotice = "Počkej, až se otevře předchozí session"
             opening.open(
                 label, what, nav, activeTab = { tabManager.activeTabId.value }, show = { switchActiveSession(it.id) }, left = { quickNotice = it },
                 onError = { appError = AppError(CONNECTION_ERROR_TITLE, it) }, block = block,
@@ -2200,7 +2200,7 @@ fun App(
                         onBack = { goBack() },
                         onRefresh = { scanHistory() },
                         onResume = { hist ->
-                            openWhenReady(hist.displayFolder, "${hist.server.id}:${hist.cwd}") { activate ->
+                            openWhenReady(hist.displayFolder, "${hist.server.id}:${hist.uuid}") { activate ->
                                 val tmuxSessionName = TmuxNameParser.build(hist.server.name, hist.cwd, isYolo = false)
                                 // FIX 2: guard against killing an unrelated live session.
                                 // TmuxNameParser.build uses only the folder basename, so
