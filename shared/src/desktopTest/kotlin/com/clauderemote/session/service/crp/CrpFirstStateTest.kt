@@ -32,7 +32,7 @@ class CrpFirstStateTest {
         CrpOutcome.NotRun("prescan") to listOf(STAGE_A, STAGE_A, STAGE_A, STAGE_A, FAIL),
         CrpOutcome.NotRun("denied") to listOf(STAGE_A, STAGE_A, STAGE_A, STAGE_A, FAIL),
         CrpOutcome.NotRun("busy") to listOf(STAGE_A, SKIP, STAGE_A, STAGE_A, FAIL),
-        CrpOutcome.Expired to listOf(FAIL, SKIP, FAIL, FAIL, FAIL),
+        CrpOutcome.Expired to listOf(STAGE_A, SKIP, STAGE_A, STAGE_A, FAIL),
     ) + ExecUnavailableReason.entries.map { CrpOutcome.Unknown(it) to listOf(STAGE_A, SKIP, STAGE_A, FAIL, FAIL) } + listOf(
         done("", rc = -1) to listOf(STAGE_A, SKIP, STAGE_A, FAIL, FAIL),
         done("x", rc = -1) to listOf(STAGE_A, SKIP, STAGE_A, FAIL, FAIL),

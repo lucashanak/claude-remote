@@ -57,6 +57,8 @@ fun HistoryScreen(
      * greater than sessions.size, a banner is shown. 0 = unknown/not yet scanned.
      */
     totalCount: Int = 0,
+    /** The servers whose list is not the whole one (killed for memory, time up); told above whatever came. */
+    incomplete: List<String> = emptyList(),
     onBack: () -> Unit,
     onRefresh: () -> Unit,
     onResume: (ClaudeHistorySession) -> Unit,
@@ -124,6 +126,11 @@ fun HistoryScreen(
                     TextButton(onClick = onRefresh) { Text("Retry", style = CRType.bodyDim, color = c.accent) }
                 }
             }
+            if (incomplete.isNotEmpty() && !loading) {
+                item(key = "incomplete") {
+                    Text(historyIncompleteText(incomplete), style = CRType.bodyDim, color = c.textDim, modifier = Modifier.padding(4.dp))
+                }
+            }
             if (loading && sessions.isEmpty()) {
                 item(key = "loading") {
                     Row(
@@ -137,7 +144,7 @@ fun HistoryScreen(
                     }
                 }
             } else if (sessions.isEmpty()) {
-                if (failedServers.isEmpty()) item(key = "empty") {
+                if (failedServers.isEmpty() && incomplete.isEmpty()) item(key = "empty") {
                     CRCard {
                         Text(
                             "No past conversations found.",
@@ -165,6 +172,8 @@ fun HistoryScreen(
         }
     }
 }
+
+internal fun historyIncompleteText(servers: List<String>): String = "Seznam je neúplný: ${servers.joinToString(", ")}"
 
 @Composable
 private fun HistoryCard(

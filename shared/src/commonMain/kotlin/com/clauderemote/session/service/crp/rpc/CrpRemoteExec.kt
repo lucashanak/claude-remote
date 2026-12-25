@@ -51,7 +51,7 @@ internal class CrpRefusal(val kind: Kind, val rule: String) : Exception("crp ${k
          */
         BUSY("busy"),
 
-        /** `E_EXPIRED`: a write came behind its `exp` and did not run. Cause of a `TIMEOUT`, not of a `NOT_UP`: no Stage A. */
+        /** `E_EXPIRED`: a write came behind its `exp` and did not run. Cause of a `TIMEOUT`, not of a `NOT_UP`. */
         EXPIRED("expired"),
     }
 }
@@ -84,7 +84,8 @@ internal val ExecUnavailable.crpRefusal: CrpRefusal? get() = cause as? CrpRefusa
  * counted in the `poll skipped` line); a one-off call waits for a slot at most `([totalMs] − routeFloorMs) / 2`, so Stage A
  * keeps at least the floor of its route (Q4).
  *
- * The tags behind `rpc.cmd` (batch B7, [TagRule.feature]) go only over a link that negotiated it. A write among them carries
+ * The tags behind `rpc.cmd` (batch B7, [TagRule.feature]) go only over a link that negotiated it. A one-off read of them takes
+ * less than its [totalMs], so that Stage A can still answer when crd is silent. A write among them carries
  * `exp`, at most [MAX_WRITE_MS] ahead, and holds its group in [WriteFence] from right before its frame leaves until a certain
  * answer. `logship` never takes the interactive reserve, never waits and writes no log line: that line would be shipped again.
  */
@@ -128,6 +129,9 @@ internal class CrpRemoteExec(
 
         /** The longest a write may take over CRP, `exp` included; the rest of its caller's time is Stage A's. */
         const val MAX_WRITE_MS = 15_000L
+
+        /** How long the writes stay off a link whose clock was twice too early for them. */
+        const val WRITES_OFF_MS = 1_800_000L
     }
 
     /**
@@ -137,17 +141,27 @@ internal class CrpRemoteExec(
      */
     private inner class DaemonClock(val link: CrpLink) {
         private var ahead: Long? = null
-        private var wrong = false
+        private var early = 0
+        private var offUntil = Long.MIN_VALUE
 
         /** Daemon time minus [clock]; null = unknown. */
         @Synchronized fun ahead(): Long? {
-            if (wrong) return null
+            if (clock() < offUntil) return null
             val seen = (link.daemonTime() ?: return null) - clock()
             return minOf(ahead ?: seen, seen).also { ahead = it }
         }
 
-        /** The daemon called a write expired well before its time was up here: no writes over this link any more. */
-        @Synchronized fun drop() { wrong = true }
+        /**
+         * The daemon called a write expired well before its time was up here. Once may be a frame held up; twice in a row, and
+         * no write goes over this link for [WRITES_OFF_MS].
+         */
+        @Synchronized fun expiredEarly() {
+            if (++early < 2) return
+            early = 0
+            offUntil = clock() + WRITES_OFF_MS
+        }
+
+        @Synchronized fun ran() { early = 0 }
     }
 
     private var daemonClock: DaemonClock? = null
@@ -204,7 +218,12 @@ internal class CrpRemoteExec(
         outcome: (String) -> Unit,
     ): ExecResult {
         val rule = CrpPrescan.RULES[tag]
-        val budgetMs = if (rule?.exp == true) minOf(totalMs, MAX_WRITE_MS) else totalMs
+        val budgetMs = when {
+            rule?.exp == true -> minOf(totalMs, MAX_WRITE_MS)
+            // a one-off read leaves Stage A the floor of its route twice, to open and to answer; of a short call half
+            rule?.feature == true && !periodic && kind != ExecKind.POLL -> (totalMs - 2 * routeFloorMs()).coerceAtLeast(totalMs / 2)
+            else -> totalMs
+        }
         val deadline = start + budgetMs
         val link = conn.link() ?: throw ExecUnavailable(ExecUnavailableReason.NOT_UP, "crp not up")
         // asked of the very link the call uses: a daemon without rpc.cmd may know the tag and would run it unchecked
@@ -230,7 +249,7 @@ internal class CrpRemoteExec(
         // P7 (RK-13) + Q4 (VK-3): a one-off waits for a slot at most half of what is left of its budget ABOVE the floor of
         // Stage A's route; no slot then is what E_BUSY is — nothing ran, Stage A takes it with at least that floor (half of
         // the rest on top). A periodic call never waits: its tick is skipped
-        val slotWait = ((budgetMs - routeFloorMs()) / 2).coerceAtLeast(0)
+        val slotWait = (((if (rule?.exp == true) budgetMs else totalMs) - routeFloorMs()) / 2).coerceAtLeast(0)
         if (!take(interactive, if (interactive) start + slotWait else deadline)) {
             if (interactive) {
                 note("rpc ${CrpLog.word(tag)} err=no-slot")
@@ -318,13 +337,13 @@ internal class CrpRemoteExec(
                 if (sent == null) throw fail(tag, "client-timeout", ExecUnavailableReason.TIMEOUT) // the write did not finish in time
                 val result = withTimeoutOrNull((deadline - clock()).coerceAtLeast(1)) { collect(ch, tag, periodic) }
                     ?: throw fail(tag, "client-timeout", ExecUnavailableReason.TIMEOUT)
-                if (result.exitStatus >= 0) open?.settled()
+                if (result.exitStatus >= 0) { open?.settled(); daemon?.ran() }
                 return result
             } catch (e: ExecUnavailable) {
                 // it certainly did not run: not sent, refused, expired, or the E_BUSY of a call that never waits (GATE_TIMEOUT)
                 if (e.reason == ExecUnavailableReason.NOT_UP || e.reason == ExecUnavailableReason.GATE_TIMEOUT || e.crpRefusal != null) open?.settled()
                 // our reading of its clock lags by the way of the WELCOME, so a frame held up may expire a little early
-                if (e.crpRefusal?.kind == CrpRefusal.Kind.EXPIRED && clock() < deadline - WriteFence.GRACE_MS) daemon?.drop()
+                if (e.crpRefusal?.kind == CrpRefusal.Kind.EXPIRED && clock() < deadline - WriteFence.GRACE_MS) daemon?.expiredEarly()
                 throw e
             }
         } finally {
