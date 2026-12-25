@@ -5,6 +5,7 @@ import com.clauderemote.session.service.crp.layer.CrpFirst
 import com.clauderemote.session.service.crp.layer.TaggedExec
 import com.clauderemote.util.FileLogger
 import com.jcraft.jsch.ChannelExec
+import kotlin.concurrent.Volatile
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runInterruptible
 import kotlinx.coroutines.withContext
@@ -25,8 +26,11 @@ object CommandFetcher {
 
     private var cachedCommands: List<SlashCommand>? = null
 
+    /** Servers that name so few commands that the built-in list is shown; it says nothing about another server. */
+    @Volatile private var shortOn: Set<String> = emptySet()
+
     /** On the tab's own shell; with the [serverId] known, over crd first. */
-    suspend fun fetchCommands(sshManager: SshManager, serverId: String?): List<SlashCommand> = fetchCommands { script ->
+    suspend fun fetchCommands(sshManager: SshManager, serverId: String?): List<SlashCommand> = fetchCommands(serverId) { script ->
         val onShell: suspend (Long) -> String? = { leftMs ->
             val session = sshManager.getSession()
             if (session == null) null else withContext(Dispatchers.IO) {
@@ -48,10 +52,11 @@ object CommandFetcher {
 
     /**
      * [run] gives the output of the script on the server; null = no way there now. An answer that names
-     * a command is kept for the run of the app, also when it is so short that the built-in list is shown in its place.
+     * a command is kept for the run of the app, one so short that the built-in list is shown in its place only for [serverId].
      */
-    internal suspend fun fetchCommands(run: suspend (script: String) -> String?): List<SlashCommand> {
+    internal suspend fun fetchCommands(serverId: String?, run: suspend (script: String) -> String?): List<SlashCommand> {
         cachedCommands?.let { return it }
+        if (serverId in shortOn) return FALLBACK_COMMANDS
         val commands = try {
             parseCommands(run(SCAN_SCRIPT) ?: return FALLBACK_COMMANDS)
         } catch (e: kotlinx.coroutines.CancellationException) {
@@ -62,7 +67,7 @@ object CommandFetcher {
         }
 
         if (commands.isNullOrEmpty() || commands.size <= 10) {
-            if (!commands.isNullOrEmpty()) cachedCommands = FALLBACK_COMMANDS
+            if (!commands.isNullOrEmpty() && serverId != null) shortOn = shortOn + serverId
             FileLogger.log("CommandFetcher", "Loaded ${FALLBACK_COMMANDS.size} commands (fallback)")
             return FALLBACK_COMMANDS
         }
@@ -73,7 +78,7 @@ object CommandFetcher {
 
     fun getCachedOrFallback(): List<SlashCommand> = cachedCommands ?: FALLBACK_COMMANDS
 
-    fun clearCache() { cachedCommands = null }
+    fun clearCache() { cachedCommands = null; shortOn = emptySet() }
 
     internal val SCAN_SCRIPT = """
         if [ -f ~/.claude/cache/changelog.md ]; then
