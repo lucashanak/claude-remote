@@ -8,6 +8,9 @@ import com.clauderemote.session.ClaudeMdFile
 import com.clauderemote.session.ClaudeMdSave
 import com.clauderemote.session.SessionOrchestrator
 import com.clauderemote.session.TabManager
+import com.clauderemote.session.service.crp.layer.CrpFirst
+import com.clauderemote.session.service.crp.layer.ProbeAnswers
+import com.clauderemote.session.service.crp.layer.TaggedExec
 import com.clauderemote.util.FileLogger
 import com.jcraft.jsch.ChannelExec
 import kotlinx.coroutines.CoroutineScope
@@ -94,25 +97,31 @@ internal class RemoteOpsService(
     suspend fun tmuxPaneMatchesCwd(server: SshServer, tmuxName: String, cwd: String): Boolean? =
         withContext(Dispatchers.IO) {
             try {
-                SshSessionHelper.withSession(server, timeout = 5000) { sess ->
-                    val ch = sess.openChannel("exec") as ChannelExec
-                    ch.setCommand(paneCwdCmd(tmuxName))
-                    ch.inputStream = null
-                    val input = ch.inputStream
-                    com.clauderemote.connection.ChannelMeter.connect(ch, 4000, "pane-cwd")
-                    val out = try {
-                        input.bufferedReader().readText().trim()
-                    } finally {
-                        try { ch.disconnect() } catch (_: Throwable) {}
-                    }
-                    when {
-                        out == "__NO_SESSION__" || out.isEmpty() -> null
-                        else -> {
-                            // Normalise both paths: strip trailing slash, expand leading ~
-                            val panePath = out.trimEnd('/')
-                            val histPath = cwd.trimEnd('/')
-                            panePath == histPath
+                val cmd = paneCwdCmd(tmuxName)
+                val out = CrpFirst.read(server.id, TaggedExec.PANE_PROBE, cmd, totalMs = PANE_CWD_MS, negative = PANE_ANSWERS) { leftMs ->
+                    SshSessionHelper.withSession(server, timeout = minOf(5_000, leftMs).toInt()) { sess ->
+                        val ch = sess.openChannel("exec") as ChannelExec
+                        ch.setCommand(cmd)
+                        ch.inputStream = null
+                        val input = ch.inputStream
+                        // never below the floor of an open: one that timed out leaves its slot taken in sshd
+                        com.clauderemote.connection.ChannelMeter.connect(
+                            ch, leftMs.coerceIn(com.clauderemote.connection.ChannelOpen.tuning.minOpenCfMs, 4_000).toInt(), "pane-cwd",
+                        )
+                        try {
+                            input.bufferedReader().readText()
+                        } finally {
+                            try { ch.disconnect() } catch (_: Throwable) {}
                         }
+                    }
+                }?.trim()
+                when {
+                    out == null || out == "__NO_SESSION__" || out.isEmpty() -> null
+                    else -> {
+                        // Normalise both paths: strip trailing slash, expand leading ~
+                        val panePath = out.trimEnd('/')
+                        val histPath = cwd.trimEnd('/')
+                        panePath == histPath
                     }
                 }
             } catch (e: Exception) {
@@ -236,7 +245,9 @@ internal class RemoteOpsService(
         val tab = tabManager.getTab(sessionId) ?: return@withContext null
         val missing = ClaudeMdFile(tab.server.id, tab.server.name, tab.folder, global = false, text = "", sha = null)
         try {
-            val res = registry.execRun(tab.server.id, readClaudeMdCmd(missing.path))
+            val res = registry.execRun(
+                tab.server.id, readClaudeMdCmd(missing.path), tag = TaggedExec.CLAUDEMD_READ, crpNegative = CLAUDE_MD_ANSWERS,
+            )
             val out = res?.stdout?.substringAfter(CLAUDE_MD_MARK, "").orEmpty()
             val head = out.substringBefore('\n').split(' ')
             val text = out.substringAfter('\n', "")
@@ -265,6 +276,7 @@ internal class RemoteOpsService(
             val sha = sha256(bytes)
             val res = registry.execRun(
                 file.serverId, saveFileCmd(file.path, file.sha, sha), stdin = bytes, totalMs = 20_000L + bytes.size / 150,
+                tag = TaggedExec.CLAUDEMD_SAVE,
             )
             if (res?.exitStatus != 0) FileLogger.log(TAG, "${file.path} not saved: ${res?.let { "exit ${it.exitStatus}" } ?: "no transport"}")
             when (res?.exitStatus) {
@@ -504,7 +516,27 @@ internal class RemoteOpsService(
                 "|| echo __NO_SESSION__"
         }
 
+        /** The limit of [tmuxPaneMatchesCwd]: a fresh connection (5 s) and the channel's open (4 s). */
+        private const val PANE_CWD_MS = 9_000L
+
+        private fun noPane(out: String): Boolean {
+            val lines = out.lines().map { it.trim() }.filter { it.isNotEmpty() }
+            return lines.isEmpty() || lines.any { it == "__NO_SESSION__" || it == "__NOCLAUDE__" }
+        }
+
+        /** The answers of the `pane.probe` commands: a daemon in another tmux environment sees no session and no claude. */
+        internal val PANE_ANSWERS = ProbeAnswers(negative = { noPane(it) }, positive = { !noPane(it) })
+
         private const val CLAUDE_MD_MARK = "__CR_MD__ "
+
+        /** The answers of [readClaudeMdCmd]: "none" would show the user an empty file to fill in. */
+        private val CLAUDE_MD_ANSWERS = ProbeAnswers(
+            negative = { claudeMdHead(it) == "none" },
+            positive = { claudeMdHead(it).let { h -> h.startsWith("project ") || h.startsWith("global ") } },
+        )
+
+        private fun claudeMdHead(out: String): String = out.substringAfter(CLAUDE_MD_MARK, "").substringBefore('\n')
+
         /** [saveFileCmd]: the file is not the one that was read. */
         internal const val EXIT_CHANGED = 9
 

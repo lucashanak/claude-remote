@@ -1,6 +1,8 @@
 package com.clauderemote.session
 
 import com.clauderemote.connection.SshManager
+import com.clauderemote.session.service.crp.layer.CrpFirst
+import com.clauderemote.session.service.crp.layer.TaggedExec
 import com.clauderemote.util.FileLogger
 import com.jcraft.jsch.ChannelExec
 import kotlinx.coroutines.Dispatchers
@@ -18,14 +20,15 @@ data class SlashCommand(
  */
 object CommandFetcher {
 
+    internal const val FETCH_MS = 15_000L
+
     private var cachedCommands: List<SlashCommand>? = null
 
-    suspend fun fetchCommands(sshManager: SshManager): List<SlashCommand> {
-        cachedCommands?.let { return it }
-
-        val session = sshManager.getSession() ?: return FALLBACK_COMMANDS
-        return fetchCommands { script ->
-            withContext(Dispatchers.IO) {
+    /** On the tab's own shell; with the [serverId] known, over crd first. */
+    suspend fun fetchCommands(sshManager: SshManager, serverId: String?): List<SlashCommand> = fetchCommands { script ->
+        val onShell: suspend (Long) -> String? = {
+            val session = sshManager.getSession()
+            if (session == null) null else withContext(Dispatchers.IO) {
                 val channel = session.openChannel("exec") as ChannelExec
                 channel.setCommand(script)
                 channel.inputStream = null
@@ -36,9 +39,11 @@ object CommandFetcher {
                 output
             }
         }
+        if (serverId == null) onShell(FETCH_MS)
+        else CrpFirst.read(serverId, tag = TaggedExec.CMDS_LIST, cmd = script, totalMs = FETCH_MS, stageA = onShell)
     }
 
-    /** [run] gives the output of the script on the server; null = no way there now, nothing is cached. */
+    /** [run] gives the output of the script on the server; null = no way there now. Only a real answer is cached. */
     internal suspend fun fetchCommands(run: suspend (script: String) -> String?): List<SlashCommand> {
         cachedCommands?.let { return it }
         val commands = try {
@@ -50,10 +55,13 @@ object CommandFetcher {
             null
         }
 
-        val result = if (commands != null && commands.size > 10) commands else FALLBACK_COMMANDS
-        cachedCommands = result
-        FileLogger.log("CommandFetcher", "Loaded ${result.size} commands (${if (commands != null) "remote" else "fallback"})")
-        return result
+        if (commands == null || commands.size <= 10) {
+            FileLogger.log("CommandFetcher", "Loaded ${FALLBACK_COMMANDS.size} commands (fallback)")
+            return FALLBACK_COMMANDS
+        }
+        cachedCommands = commands
+        FileLogger.log("CommandFetcher", "Loaded ${commands.size} commands (remote)")
+        return commands
     }
 
     fun getCachedOrFallback(): List<SlashCommand> = cachedCommands ?: FALLBACK_COMMANDS

@@ -1521,9 +1521,9 @@ server through the server's exec transport instead of borrowing a tab's shell:
 With "Use crd" switched on for a server (Settings, only while a status read at this opening says crd is installed
 and active) seven read-only probes may ride the relay daemon `crd` (`docs/crd.md`) instead of opening an exec
 channel each: `reconcile`, `git.status`, `health`, `redraw`, `probe.has-session`, `probe.transcript`, `remote.scroll`
-(`crp/layer/TaggedExec.kt`). Everything else — every write (rename, favorites, tombstones, close, launch, restore,
-`cr-session` install), `logship`, uploads, streams — stays on the exec transport ("Stage A"; the chat's messages have
-their own way, "Chat messages over crd" below), and
+(`crp/layer/TaggedExec.kt`). With `crd-cmd` on as well, eleven more reads and four writes do ("Small commands over crd"
+below). Everything else — rename, tombstones, close, launch, restore, `cr-session` install, uploads — stays on the
+exec transport ("Stage A"; the chat's messages have their own way, "Chat messages over crd" below), and
 `ExecPortTableTest` keeps a generated table of every exec site so a new site or a moved tag fails a test.
 
 - **Permit.** A server with crd on keeps the same 8 channels it had: SHORT 5 + LONG 2 + CRP 1
@@ -1566,7 +1566,7 @@ their own way, "Chat messages over crd" below), and
 - **Routing.** Only `ConnectionRegistry.execRun`/`execRead` with a `tag` offer a call to the layer (`CrpLayer.route`),
   and only while exec routing is active. A call CRP did not run (not up yet — the first call starts the connection
   and never waits for it —, a pre-scan refusal such as a hostile session name, `E_DENIED`, `E_BUSY` of a one-off, the
-  flag off, a parity switch, a tag that is none of the seven — one line `CRP <server> untagged tag=<t>`) takes the
+  flag off, a parity switch, a tag that is not in `TaggedExec` — one line `CRP <server> untagged tag=<t>`) takes the
   exec transport with its budget minus the time CRP took — and, when the exec transport is not up, the tab fallback
   with that same budget minus CRP's time: never a new budget behind CRP's time, and never less for Stage A's own wait
   for its transport (`upWaitMs` while it connects; the tab fallback of an untagged call does not lose it either, N2-3).
@@ -1814,6 +1814,48 @@ terminals within a second and leaves the rest of crd; `crd.off` ends all. A serv
 
 Tests: `CrpTermLinkTest`, `CrpTermHealingTest`, `CrdTabsTest`, `CrdTabWiringTest` against fakes, `TermCrdIntegrationTest` with the
 real daemon and tmux (`CRD_OLD_BIN` = a crd 0.3.0 for the daemon without `term.pty`; skipped without it).
+
+### Small commands over crd (`rpc.cmd`, batch B7)
+
+Off by default. On for a server only while crd is on there and `client-flags.json` lists `crd-cmd` (`Effective.crdCmd`); `off` wins,
+at the bootstrap or within 10 min. The instant brake is `crd.off`. It needs a daemon that offers `rpc.cmd` (0.5.0); an older one is
+sent none of these tags, `logship` included. The app always asks for the feature, so the switch never reconnects.
+
+- **What goes there.** `TaggedExec.CMD`: the reads `manifest.read`, `close.state`, `closed.list`, `sess.list`, `pane.probe`, `dir.list`,
+  `cmds.list`, `history.list`, `accounts.list`, `omc.status`, `claudemd.read`, and the writes `fav.write`, `fav.move`, `claudemd.save`,
+  `logship`. Limits, templates and `exp`: `docs/crd.md` "rpc.cmd". `ExecPortTableTest` has every site.
+- **What never does.** `pruneStaleTabs` (it forgets tabs by what it reads), the full account list, usage, and everything that makes,
+  renames, closes or restores a session.
+- **One way.** `CrpLayer.route` asks for the switch, `CrpRemoteExec` asks the connection for the feature, and `crpNext` alone decides what
+  follows an answer, for `ConnectionRegistry.execRun`/`execRead`, `crpWriteOnly` (the log) and `CrpFirst.read` (the places with a session
+  of their own). Stage A gets the caller's time minus what crd took. The seven older tags keep the rules above.
+
+| crd said | one-off read | periodic read | `claudemd.save` | `fav.*` | `logship` |
+|---|---|---|---|---|---|
+| it did not run | Stage A | Stage A, skipped when crd is full | Stage A | Stage A | fail |
+| `E_EXPIRED` | fail | skipped | fail | fail | fail |
+| unknown: lost, timed out, `E_OUTPUT`, `rc < 0` | Stage A once | skipped | Stage A once, the same save | fail | fail |
+| a negative answer | confirmed on Stage A | confirmed on Stage A | – | – | – |
+
+- **A negative answer** (no such session, a tombstone, an open tab missing from a listing, no CLAUDE.md) is never acted on until Stage A
+  says the same. A confirmation that cannot run is "unknown", never "not there". A clear positive one is a parity mismatch: that tag stays
+  on Stage A until the app restarts.
+- **A write whose answer was lost** may run until its `exp` (at most 15 s). `WriteFence` holds back every other write of its group (`fav`,
+  `claudemd`, `logship`) on that server, over either way, until 2 s after it; a rename waits for `fav`, for it moves the mark. The same save
+  of CLAUDE.md goes to Stage A at once. The fence is in memory: an app that ends forgets it, and another device does not know of it.
+- **Priority marks.** A write without an answer is not repeated; the store takes the wish back and says so, and the next tap for that name is
+  always sent.
+- **The log** (`LogShipper`). Over crd a flush goes in pieces of whole lines of at most 16 KiB; every other way it is one call, as before. The
+  first piece that fails ends the flush, the rest goes back to the front of the buffer, and the next flush goes whole over Stage A, after the
+  fence. A lost piece can be in the file twice. `logship` never starts a crd connection and never writes a line of its own:
+  ` | logship fail=<n>` at the end of the next `exec stats` line is all.
+- **Clocks.** `exp` is the monotonic end of the call plus the smallest measured distance to the daemon's clock, so a jump of the wall clock
+  does not move it. After a sleep of a desktop a write may expire early; then the writes of that connection go to Stage A.
+- **Known limit.** `jq` killed for lack of memory leaves `history.list` with `rc=0` and rows without a preview
+  (`TestCmdHistoryListsUnderMemoryPressure`).
+
+Tests: `CrpFirstStateTest`, `CrpFirstTest`, `WriteFenceTest`, `CmdTagSitesTest`, `CmdOverCrdSitesTest` against fakes, `CmdCrdIntegrationTest`
+with the real daemon, `TestCmd*` in `crd/internal/itest`.
 
 ### Reconcile
 

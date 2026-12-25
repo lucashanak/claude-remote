@@ -214,7 +214,7 @@ class ConnectScreenListingTest {
 
     @Test fun retryListsWithoutAHandshakeOfItsOwnAndIsOffDuringALaunch() {   // H18, H16
         assertTrue("onRetryListing = { loadConnectListing(server, allowFresh = connectRetryAllowsFresh(execUp)) }," in app, "Retry: fresh only without exec")
-        assertTrue("withSession(server, allowFresh = allowFresh) { sess -> TmuxManager.listForFreshName(sess) }" in app, "the listing honours it")
+        assertTrue("TmuxManager.freshNameListing(server, openNames(server), totalMs = CONNECT_LIST_MS, allowFresh = allowFresh)" in app, "the listing honours it")
         assertTrue("TextButton(onClick = onRetryListing, enabled = canRetryListing(launching, tmuxListing))" in screen, "Retry is off while a launch or a listing runs")
     }
 
@@ -235,7 +235,7 @@ class ConnectScreenListingTest {
     @Test fun killingASessionListsAgainInsteadOfReadingAFailureAsNoSessions() {
         val start = app.indexOf("onKillTmux = { sessionName ->")
         val block = app.substring(start, app.indexOf("onLoadAccounts", start))
-        assertFalse("listSessions" in block, "TmuxManager.listSessions reads a failure as an empty list: $block")
+        assertFalse("scanSessions" in block, "TmuxManager.scanSessions may read a failure as an empty list: $block")
         assertTrue("if (reloadAfterKill(currentScreen == Screen.CONNECT, selectedServer?.id, server.id)) {" in block, block)
         assertTrue("loadConnectListing(server, allowFresh = connectRetryAllowsFresh(execUpNow))" in block, "the re-list may connect without exec (N2): $block")
         // kolo 3 (review C2 x C1): the exec state is read inside the coroutine, after the kill — not captured at composition

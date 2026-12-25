@@ -46,6 +46,11 @@ internal class FavoriteSessionsStore(
     private val storage: FavoriteSessionsStorage? = null,
     private val clock: () -> Long = MONOTONIC_MS,
     private val io: CoroutineDispatcher = Dispatchers.IO,
+    /**
+     * Returns once no earlier write of the marks of [serverId] can still run there. Waited for BEFORE a wish is picked, so
+     * the taps made meanwhile end in one write, the last wish.
+     */
+    private val awaitWrites: suspend (serverId: String) -> Unit = {},
 ) {
     /**
      * One wanted state of one name, not yet answered by the server. [quiet] = a failure is logged, not shown. [from]
@@ -60,6 +65,11 @@ internal class FavoriteSessionsStore(
     private val writers = HashSet<String>()
     /** The write [drain] has on the wire per server: (name, wish). */
     private val inFlight = HashMap<String, Pair<String, Op>>()
+    /**
+     * Names whose last write got no answer: it may have landed, so [confirmed] says nothing about them and the next wish is
+     * always sent. Only the answer of a later write ends it: a round may have read the file before the lost write landed.
+     */
+    private val unsure = HashMap<String, MutableSet<String>>()
     /** Servers deleted on this device: an answer or a round still under way for one never brings its key back. */
     private val forgotten = HashSet<String>()
 
@@ -142,6 +152,7 @@ internal class FavoriteSessionsStore(
         synchronized(lock) {
             if (serverId in forgotten) return
             lastAckAt[serverId] = clock()
+            unsure.remove(serverId)
             confirmed[serverId] = favorites
             persist()
             publish()
@@ -191,6 +202,7 @@ internal class FavoriteSessionsStore(
             forgotten.add(serverId)
             confirmed.remove(serverId)
             pending.remove(serverId)
+            unsure.remove(serverId)
             lastAckAt.remove(serverId)
             persist()
             publish()
@@ -202,11 +214,13 @@ internal class FavoriteSessionsStore(
         var done = false
         try {
             while (true) {
+                awaitWrites(serverId)
                 val next = synchronized(lock) {
                     val ops = pending[serverId]
                     val have = confirmed[serverId].orEmpty()
                     // what the server already says needs no write (another device did it, or an answer covered it)
-                    ops?.entries?.removeAll { (name, op) -> (name in have) == op.add }
+                    val open = unsure[serverId].orEmpty()
+                    ops?.entries?.removeAll { (name, op) -> name !in open && (name in have) == op.add }
                     if (ops != null && ops.isEmpty()) pending.remove(serverId)
                     publish()
                     val e = ops?.entries?.firstOrNull()
@@ -230,14 +244,18 @@ internal class FavoriteSessionsStore(
                     val ops = pending[serverId]
                     if (answer != null) {
                         lastAckAt[serverId] = clock()
+                        unsure.remove(serverId)
                         confirmed[serverId] = answer
                         // a later tap on the same name is a new wish and stays; the one just sent is answered
                         if (ops?.get(name) == op) ops.remove(name)
                         persist()
-                    } else if (ops?.get(name) == op) {
-                        ops.remove(name)
-                        FileLogger.log(TAG, "Priority of a session on $serverId not saved (add=${op.add}), shown as before")
-                        if (!op.quiet) _errors.tryEmit(if (op.add) "Prioritu se nepodařilo uložit na server" else "Prioritu se nepodařilo zrušit na serveru")
+                    } else {
+                        unsure.getOrPut(serverId) { HashSet() } += name
+                        if (ops?.get(name) == op) {
+                            ops.remove(name)
+                            FileLogger.log(TAG, "Priority of a session on $serverId not saved (add=${op.add}), shown as before")
+                            if (!op.quiet) _errors.tryEmit(if (op.add) "Prioritu se nepodařilo uložit na server" else "Prioritu se nepodařilo zrušit na serveru")
+                        }
                     }
                     if (ops != null && ops.isEmpty()) pending.remove(serverId)
                     publish()

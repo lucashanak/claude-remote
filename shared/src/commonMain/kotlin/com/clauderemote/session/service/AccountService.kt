@@ -3,6 +3,8 @@ package com.clauderemote.session.service
 import com.clauderemote.connection.SshSessionHelper
 import com.clauderemote.model.ClaudeAccount
 import com.clauderemote.session.ClaudeConfig
+import com.clauderemote.session.service.crp.layer.CrpFirst
+import com.clauderemote.session.service.crp.layer.TaggedExec
 import com.clauderemote.storage.ServerStorage
 import com.clauderemote.util.FileLogger
 import com.jcraft.jsch.Session
@@ -77,7 +79,9 @@ internal class AccountService(
      */
     suspend fun listAccountsQuick(serverId: String): List<ClaudeAccount> = withContext(Dispatchers.IO) {
         val out = try {
-            withServerSession(serverId) { sess -> execReadWithWatchdog(sess, LIST_ACCOUNTS_QUICK_CMD, totalMs = 10_000) }
+            CrpFirst.read(serverId, TaggedExec.ACCOUNTS_LIST, LIST_ACCOUNTS_QUICK_CMD, totalMs = 10_000) { leftMs ->
+                withServerSession(serverId) { sess -> execReadWithWatchdog(sess, LIST_ACCOUNTS_QUICK_CMD, totalMs = leftMs) }
+            }
         } catch (e: Exception) {
             FileLogger.error(TAG, "listAccountsQuick failed for $serverId: ${e.message}", e)
             null
@@ -286,8 +290,9 @@ internal class AccountService(
         withContext(Dispatchers.IO) {
             if (tmuxSessionName.isBlank()) return@withContext SessionAccountReading.Unknown
             val out = try {
-                withServerSession(serverId) { sess ->
-                    execReadWithWatchdog(sess, sessionAccountCmd(tmuxSessionName), totalMs = 10_000)
+                val cmd = sessionAccountCmd(tmuxSessionName)
+                CrpFirst.read(serverId, TaggedExec.PANE_PROBE, cmd, totalMs = 10_000, negative = RemoteOpsService.PANE_ANSWERS) { leftMs ->
+                    withServerSession(serverId) { sess -> execReadWithWatchdog(sess, cmd, totalMs = leftMs) }
                 }
             } catch (e: Exception) {
                 FileLogger.error(TAG, "readSessionAccountSlug($tmuxSessionName) failed: ${e.message}", e)
