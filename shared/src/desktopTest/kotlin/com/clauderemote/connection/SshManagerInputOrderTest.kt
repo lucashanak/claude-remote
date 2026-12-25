@@ -227,6 +227,30 @@ class SshManagerInputOrderTest {
         assertTrue(landsIn(1) < 500, "what has landed is not waited for again")
     }
 
+    /** The answers of the emulator go in their order and are written, but nobody waits for them: a client that asks without end lets the shell go. */
+    @Test fun aReplyOfTheEmulatorIsWrittenButHoldsNothing() {
+        val m = manager(landMs = 300).answers()
+        val out = Gated()
+        m.openInputForTest(out)
+        assertTrue(m.sendReply("r".toByteArray()))
+        assertTrue(out.entered.await(3, TimeUnit.SECONDS))
+        assertFalse(m.inputLanded(), "being written"); assertFalse(m.endInput())
+        out.open.countDown()
+        waitFor { m.inputLanded() }
+        assertTrue(m.inputLanded()); assertEquals(0, m.probesSent.get(), "nothing to ask about")
+        m.sendInput("ab")
+        val going = java.util.concurrent.atomic.AtomicBoolean(true)
+        val asker = thread { while (going.get()) { m.sendReply("r".toByteArray()); Thread.sleep(20) } }
+        waitFor { out.text().trimEnd('r').endsWith("ab") }
+        assertFalse(m.endInput(), "the input has not landed")
+        val t0 = System.nanoTime()
+        waitFor { m.endInput() }
+        assertTrue(System.nanoTime() - t0 >= 250_000_000, "no sooner than without the answers")
+        assertFalse(m.sendReply("x".toByteArray()))
+        going.set(false); asker.join()
+        assertEquals("ab", out.text().replace("r", ""))
+    }
+
     /** Whatever was taken is written, however close the end came. */
     @Test fun noInputTakenIsLostToTheEnd() {
         repeat(200) {

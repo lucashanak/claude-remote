@@ -2,6 +2,8 @@ package com.clauderemote.session.service.term
 
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertTrue
 
 class EmulatorQueueTest {
     private val told = java.util.concurrent.CopyOnWriteArrayList<String>()
@@ -34,5 +36,20 @@ class EmulatorQueueTest {
         piece("ef")
         assertEquals(null, read())
         assertEquals(listOf("ab:true", "cd:false", "ef:false"), told.sorted())
+    }
+
+    /** By the piece the reader works in, not by the time. */
+    @Test fun replayingIsTrueExactlyWhileTheReaderIsAtStoredText() {
+        val buf = CharArray(4)
+        q.offer("live"); q.offer("stored", stored = true); q.offer("on")
+        val seen = List(4) { val n = q.read(buf, 0, 4); String(buf, 0, n) to q.replaying }
+        assertEquals(listOf("live" to false, "stor" to true, "ed" to true, "on" to false), seen)
+        q.offer("s", stored = true); q.read(buf, 0, 4)
+        assertTrue(q.replaying)
+        val waiting = kotlin.concurrent.thread { q.read(buf, 0, 4) }
+        val end = System.currentTimeMillis() + 3_000
+        while (q.replaying && System.currentTimeMillis() < end) Thread.sleep(5)
+        assertFalse(q.replaying, "worked in: it waits for more")
+        q.close(); waiting.join()
     }
 }

@@ -44,6 +44,9 @@ class SshTerminalSession(
     /** Kolo 6: true while the emulator processes received bytes (main thread): what it writes then is its own answer. */
     private var appending = false
 
+    /** These bytes are stored output shown again: nobody waits for the answers to it ([replay]). */
+    private var replaying = false
+
     /**
      * Kolo 6: the emulator's output channel. A write while it processes received bytes is its answer to the program;
      * any other (a paste, a mouse report — the user's, through the emulator) is user input. Everything else forwards to
@@ -53,7 +56,7 @@ class SshTerminalSession(
         override fun write(data: ByteArray?, offset: Int, count: Int) {
             if (data == null || count <= 0) return
             val snapshot = data.copyOfRange(offset, offset + count)
-            if (appending) onEmulatorReply(snapshot) else onUserInput(snapshot)
+            if (!appending) onUserInput(snapshot) else if (!replaying) onEmulatorReply(snapshot)
         }
         override fun titleChanged(oldTitle: String?, newTitle: String?) = this@SshTerminalSession.titleChanged(oldTitle, newTitle)
         override fun onCopyTextToClipboard(text: String?) = this@SshTerminalSession.onCopyTextToClipboard(text)
@@ -105,12 +108,14 @@ class SshTerminalSession(
     }
 
     /**
-     * Feed bytes directly into the emulator, bypassing the handler queue.
+     * Shows [data], output stored before, in the emulator at once, bypassing the handler queue. The queries in it are not answered:
+     * tmux took its answer long ago, or gave up, and the program in the pane would get another one as keys.
      * Must be called on the main thread.
      */
-    fun appendDirect(data: ByteArray) {
+    fun replay(data: ByteArray) {
         if (data.isEmpty() || mEmulator == null) return
-        appendToEmulator(data)
+        replaying = true
+        try { appendToEmulator(data) } finally { replaying = false }
         notifyScreenUpdate()
     }
 

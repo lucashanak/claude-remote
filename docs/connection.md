@@ -436,6 +436,10 @@ suspend fun launchSession(
   `sendTerminalReply`: whenever the transport is up, never "not sent". The platforms hand them in apart from the keys:
   Termux (`SshTerminalSession`) — what the emulator writes while it processes received bytes (a paste or a mouse
   report, written outside that, stays user input); JediTerm — `TerminalStarter.sendBytes(…, userInput = false)`.
+  Stored output shown again (a tab switch, the terminal view coming back, a new activity) gets no answers: tmux takes such an
+  answer only to its own open question and passes a late DA or CPR to the pane as keys. What decides is the piece the emulator works
+  in, not the time: on the desktop the queue marks it (`EmulatorQueue.replaying`), on Android the replay runs in one call
+  (`SshTerminalSession.replay`). A query cut by the end of the stored output and finished by the live one is answered.
 - **One message, one tab (kolo 6, adv M2).** The input bar's send (a slash command key by key, other text as body +
   Enter) runs in `ClaudeControlService.sendMessage` for the tab read once at the send; a part that is not sent prints
   one "not sent" and stops the rest — never an Enter alone (also for the app's own slash commands and the login code).
@@ -1720,6 +1724,8 @@ terminals within a second and leaves the rest of crd; `crd.off` ends all. A serv
   100 kB, the Enter too. Once all is written the server is asked on the same transport (a `direct-tcpip` open to port 1, no session
   channel): its answer comes behind the input. sshd still has to pass that through the pty to tmux (measured 2 MB in 0.9-1.8 s, 4 s
   on a loaded box, and a close cuts the last ~18 kB), so the input counts as landed 1 s and 5 ms per kB after the answer.
+  The emulator's answers (`SshManager.sendReply`) are written first but not waited for: only the shell's own tmux client asks, and it
+  goes with the shell; one that asks without end would keep the tab on SSH.
   Input taken meanwhile starts that anew; no answer in 10 s = asked again at the next look, and the shell stays. It is asked only when
   somebody wants to close the shell: when the tab leaves the display, and at a look for the way back. An attempt does not wait: the
   tab stays on SSH and looks again every 5 s, over a slow link as long as the input takes. That ends either way: a piece not written

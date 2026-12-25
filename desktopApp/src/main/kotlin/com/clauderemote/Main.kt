@@ -18,6 +18,8 @@ import com.clauderemote.storage.AppSettings
 import com.clauderemote.storage.PlatformPreferences
 import com.clauderemote.storage.ServerStorage
 import com.clauderemote.ui.App
+import com.clauderemote.ui.terminal.SshTerminalStarter
+import com.clauderemote.ui.terminal.SshTtyConnector
 import com.clauderemote.util.FileLogger
 import com.jediterm.terminal.TerminalColor
 import com.jediterm.terminal.TtyConnector
@@ -26,177 +28,9 @@ import com.jediterm.terminal.ui.settings.DefaultSettingsProvider
 import java.awt.BorderLayout
 import java.awt.Dimension
 import java.io.File
-import java.nio.charset.StandardCharsets
 import javax.swing.JPanel
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.first
-
-/**
- * TtyConnector that bridges JediTerm to our SessionOrchestrator.
- * Uses PipedStream at byte level with proper UTF-8 decoding via CharsetDecoder
- * which correctly handles incomplete multi-byte sequences at chunk boundaries.
- */
-class SshTtyConnector(
-    private val sessionOrchestrator: SessionOrchestrator,
-    private val tabManager: TabManager
-) : TtyConnector {
-    // Thread-safe queue: SSH output chunks → JediTerm reader (no PipedStream thread-death issues)
-    private val queue = com.clauderemote.session.service.term.EmulatorQueue()
-    @Volatile private var connected = true
-    // Last known terminal size — reapplied after SSH reconnect (fixes wrong size from previous device)
-    @Volatile var lastTermSize: com.jediterm.core.util.TermSize? = null
-        private set
-
-    // Holds an OSC 52 sequence that was split across chunk boundaries.
-    private val oscCarry = StringBuilder()
-
-    /** Called by SessionOrchestrator.onTerminalOutput — receives already-decoded SSH string chunks */
-    fun feedOutput(data: String) {
-        if (data.isEmpty()) return
-        val filtered = interceptOsc52(data)
-        queue.offer(filtered)
-    }
-
-    /** [feedOutput] that says once whether JediTerm has worked [data] in; false when it was thrown away. */
-    fun feedOutput(data: String, processed: (Boolean) -> Unit) = queue.offer(interceptOsc52(data), processed)
-
-    /**
-     * JediTerm 3.64 ignores OSC 52 (clipboard) escapes, so we parse them here
-     * and write to the system clipboard ourselves. Called with the entire
-     * chunk as received — the chunk is stripped of OSC 52 before being fed
-     * to JediTerm. Partial sequences at a chunk boundary are buffered until
-     * the next chunk arrives.
-     *
-     * Sequence: ESC ] 52 ; <selection-type> ; <base64-text> (BEL | ESC \)
-     */
-    private fun interceptOsc52(data: String): String {
-        val input = if (oscCarry.isEmpty()) data else {
-            val combined = oscCarry.toString() + data
-            oscCarry.clear()
-            combined
-        }
-        val out = StringBuilder(input.length)
-        var i = 0
-        while (true) {
-            val start = input.indexOf("\u001B]52;", i)
-            if (start < 0) {
-                out.append(input, i, input.length)
-                return out.toString()
-            }
-            out.append(input, i, start)
-            // Locate terminator: BEL (\u0007) or ST (ESC \ = \u001B\u005C).
-            var end = -1
-            var termLen = 0
-            var j = start + 5
-            while (j < input.length) {
-                val c = input[j]
-                if (c == '\u0007') { end = j; termLen = 1; break }
-                if (c == '\u001B' && j + 1 < input.length && input[j + 1] == '\\') {
-                    end = j; termLen = 2; break
-                }
-                j++
-            }
-            if (end < 0) {
-                // Terminator not yet in buffer — park the partial sequence for the next chunk.
-                oscCarry.append(input, start, input.length)
-                return out.toString()
-            }
-            val payload = input.substring(start + 5, end)
-            val sep = payload.indexOf(';')
-            if (sep >= 0) {
-                val b64 = payload.substring(sep + 1)
-                try {
-                    val decoded = java.util.Base64.getDecoder().decode(b64)
-                    val text = String(decoded, StandardCharsets.UTF_8)
-                    java.awt.Toolkit.getDefaultToolkit().systemClipboard.setContents(
-                        java.awt.datatransfer.StringSelection(text), null
-                    )
-                    FileLogger.log("Desktop", "OSC 52 clipboard write: ${text.length} chars")
-                } catch (t: Throwable) {
-                    FileLogger.error("Desktop", "OSC 52 decode failed", t)
-                }
-            }
-            i = end + termLen
-        }
-    }
-
-    override fun read(buf: CharArray, offset: Int, length: Int): Int {
-        return queue.read(buf, offset, length)
-    }
-
-    override fun write(bytes: ByteArray) {
-        tabManager.activeTabId.value?.let { id ->
-            sessionOrchestrator.sendInput(id, String(bytes, StandardCharsets.UTF_8))
-        }
-    }
-
-    override fun write(string: String) {
-        tabManager.activeTabId.value?.let { id ->
-            sessionOrchestrator.sendInput(id, string)
-        }
-    }
-
-    /** Kolo 6: JediTerm's own answers to the program (`sendBytes(…, userInput = false)`): no user input. */
-    fun writeReply(bytes: ByteArray) {
-        tabManager.activeTabId.value?.let { id -> sessionOrchestrator.sendTerminalReply(id, bytes) }
-    }
-
-    override fun isConnected(): Boolean = connected
-
-    override fun waitFor(): Int {
-        while (connected) { Thread.sleep(500) }
-        return 0
-    }
-
-    override fun ready(): Boolean = queue.ready()
-
-    override fun getName(): String = "SSH"
-
-    override fun close() {
-        connected = false
-        queue.close()
-    }
-
-    // Debounce for re-pinning tmux's `window-size manual` window after a live
-    // desktop window resize (see resize()).
-    @Volatile private var resizeKickTimer: javax.swing.Timer? = null
-
-    override fun resize(termSize: com.jediterm.core.util.TermSize) {
-        FileLogger.log("TermGeom", "resize cb ${termSize.columns}x${termSize.rows}")
-        lastTermSize = termSize
-        val id = tabManager.activeTabId.value ?: return
-        sessionOrchestrator.resize(id, termSize.columns, termSize.rows)
-        // tmux runs the pane in `window-size manual` (last-device-priority), so
-        // the client/PTY resize above is IGNORED for the window — only
-        // resize-window (kickRedraw → forceWindowSize) re-pins it. Widening the
-        // desktop window therefore left the tmux window stuck at the attach-time
-        // width (often the phone's ~96 cols, the reported "terminal stays at
-        // mobile size" bug). Debounce a kick so the window grows to the new size
-        // once the drag settles.
-        val cols = termSize.columns
-        val rows = termSize.rows
-        if (cols > 1 && rows > 0) {
-            javax.swing.SwingUtilities.invokeLater {
-                resizeKickTimer?.stop()
-                resizeKickTimer = javax.swing.Timer(200) {
-                    sessionOrchestrator.kickRedraw(id, cols, rows)
-                }.also { it.isRepeats = false; it.start() }
-            }
-        }
-    }
-
-    /** Re-sends the last known terminal size to the active session.
-     *  Call this after connecting to an existing tmux session to fix size mismatch
-     *  (e.g. session was previously used from Android with different terminal size).
-     *  Caller may pass [fallback] (current widget display dims) for the case where
-     *  JediTerm hasn't fired its first resize callback yet and [lastTermSize] is null. */
-    fun reapplySize(fallback: com.jediterm.core.util.TermSize? = null) {
-        val size = lastTermSize ?: fallback ?: return
-        val id = tabManager.activeTabId.value ?: return
-        FileLogger.log("TermGeom", "reapplySize -> ${size.columns}x${size.rows}")
-        sessionOrchestrator.resize(id, size.columns, size.rows)
-    }
-}
 
 /**
  * TerminalPanel that exposes JediTerm's protected font re-init. The settings
@@ -320,31 +154,11 @@ private class FontReinitTermWidget(
     ): com.jediterm.terminal.model.JediTerminal =
         com.clauderemote.ui.terminal.ShiftEnterTerminal(display, textBuffer, styleState)
 
-    /**
-     * Kolo 6: JediTerm hands the emulator's own answers (DA, CPR …) to `sendBytes(…, userInput = false)` and the keys to
-     * `userInput = true`; both used to reach the connector's `write` alike. The answers now go to
-     * [SshTtyConnector.writeReply]. Built like JediTermWidget's own `createTerminalStarter` (jediterm 3.64).
-     */
     override fun createTerminalStarter(
         terminal: com.jediterm.terminal.model.JediTerminal,
         connector: TtyConnector,
-    ): com.jediterm.terminal.TerminalStarter {
-        val typeAhead = typeAheadManager
-        return object : com.jediterm.terminal.TerminalStarter(
-            terminal, connector,
-            com.jediterm.terminal.TtyBasedArrayDataStream(connector) { typeAhead.onTerminalStateChanged() },
-            typeAhead, executorServiceManager,
-        ) {
-            override fun sendBytes(bytes: ByteArray, userInput: Boolean) {
-                if (!userInput && connector is SshTtyConnector) connector.writeReply(bytes) else super.sendBytes(bytes, userInput)
-            }
-
-            override fun sendString(string: String, userInput: Boolean) {
-                if (!userInput && connector is SshTtyConnector) connector.writeReply(string.toByteArray(StandardCharsets.UTF_8))
-                else super.sendString(string, userInput)
-            }
-        }
-    }
+    ): com.jediterm.terminal.TerminalStarter =
+        SshTerminalStarter(terminal, connector, typeAheadManager, executorServiceManager)
 
     /** Re-reads the font size from the settings provider and re-lays out the grid.
      *  The resulting component resize propagates to the server through
@@ -501,8 +315,7 @@ private fun runApp() = application {
             // ESC[3J (clear scrollback) so the JediTerm canvas is
             // genuinely empty before the tail replay.
             widget.terminalPanel.clearBuffer()
-            val clearSeq = "[H[2J[3J"
-            connector.feedOutput(clearSeq + bufferedOutput)
+            connector.replay(bufferedOutput)
             // Explicit repaint: JediTerm schedules its own repaint when
             // data arrives but the AWT component is not always invalidated
             // on macOS Compose SwingPanel while it lacks focus. Calling
@@ -951,8 +764,7 @@ private fun runApp() = application {
                         val overCrd = sessionOrchestrator.terminalOverCrd(activeId)
                         if (widget != null && (buffer.isNotEmpty() || overCrd)) {
                             widget.terminalPanel.clearBuffer()
-                            val clearSeq = "[H[2J[3J"
-                            connector.feedOutput(if (overCrd) clearSeq else clearSeq + buffer)
+                            connector.replay(if (overCrd) "" else buffer)
                             // Same rationale as onTabSwitched: explicit repaint
                             // ensures the replayed content is rendered promptly
                             // even when the panel regains focus asynchronously.

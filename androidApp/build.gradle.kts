@@ -62,6 +62,9 @@ android {
     // }
 }
 
+// SshTerminalSessionTest runs the terminal emulator on the JVM: its Handler and Log do nothing there.
+android.testOptions.unitTests.isReturnDefaultValues = true
+
 dependencies {
     implementation(project(":shared"))
     implementation(project(":terminal-view"))

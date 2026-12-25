@@ -21,8 +21,14 @@ import com.clauderemote.session.service.term.TermNotice
 import com.clauderemote.storage.FakeKeyValueStore
 import com.clauderemote.storage.ServerStorage
 import com.clauderemote.storage.SessionStorage
+import com.clauderemote.ui.terminal.SshTerminalStarter
+import com.clauderemote.ui.terminal.SshTtyConnector
 import com.clauderemote.util.FileLogger
 import com.jcraft.jsch.FakeSession
+import com.jediterm.terminal.TtyConnector
+import com.jediterm.terminal.model.JediTerminal
+import com.jediterm.terminal.ui.JediTermWidget
+import com.jediterm.terminal.ui.settings.DefaultSettingsProvider
 import java.io.ByteArrayOutputStream
 import java.util.concurrent.CopyOnWriteArrayList
 import kotlin.test.AfterTest
@@ -49,6 +55,7 @@ class CrdTabWiringTest {
     /** What the shells may write passes only while it is 0. */
     @Volatile private var hold = java.util.concurrent.CountDownLatch(0)
     private lateinit var o: SessionOrchestrator
+    private var emulator: SshTtyConnector? = null
 
     @BeforeTest fun setUp() {
         CommFlags.resetForTest()
@@ -80,6 +87,7 @@ class CrdTabWiringTest {
 
     @AfterTest fun tearDown() {
         hold.countDown()
+        emulator?.close()
         o.shutdownForTest()
         FileLogger.platformLog = savedLog
         SshSessionHelper.execChannelsProvider = null
@@ -254,6 +262,85 @@ class CrdTabWiringTest {
         link("a").out("image")
         assertTrue(o.crdTabs.holds("a"))
         eventually("the shell is closed") { o.getConnection("a") == null }
+    }
+
+    /** The desktop's emulator, wired as in its Main.kt. */
+    private fun jediTerm(): SshTtyConnector {
+        val connector = SshTtyConnector(o, tabs)
+        val widget = object : JediTermWidget(80, 24, DefaultSettingsProvider()) {
+            override fun createTerminalStarter(terminal: JediTerminal, connector: TtyConnector) =
+                SshTerminalStarter(terminal, connector, typeAheadManager, executorServiceManager)
+        }
+        o.onTerminalOutput = { _, text -> connector.feedOutput(text) }
+        o.onTerminalPiece = { _, text, processed -> connector.feedOutput(text, processed) }
+        o.onTabSwitched = { id, tail -> connector.replay(tail); o.kickRedraw(id, 80, 24) }
+        widget.createTerminalSession(connector)
+        widget.start()
+        emulator = connector
+        return connector
+    }
+
+    /** JediTerm has worked in all it was given. */
+    private fun SshTtyConnector.done() {
+        val done = java.util.concurrent.CountDownLatch(1)
+        feedOutput("") { done.countDown() }
+        assertTrue(done.await(10, java.util.concurrent.TimeUnit.SECONDS))
+    }
+
+    /** What the shell of `a` has got behind its first [from] bytes, once all of it is written. */
+    private fun answers(from: Int): String {
+        eventually("written") { pending("a") == 0L }
+        return shells.single().toString().substring(from)
+    }
+
+    @Test fun storedOutputShownAgainAnswersNothingAndLiveOutputAroundItDoes() {
+        fallen()
+        val jedi = jediTerm()
+        val from = shells.single().size()
+        val stored = QUERIES + "x".repeat(3_000) + QUERIES
+        jedi.replay(stored); jedi.done()
+        assertEquals("", answers(from))
+        // all of it waits in the queue at once: what counts is the piece, not the time
+        jedi.replay(""); jedi.feedOutput("\u001b[6n"); jedi.replay(stored); jedi.feedOutput("\u001b[3;5H\u001b[6n"); jedi.replay(stored); jedi.feedOutput("\u001b[c"); jedi.done()
+        assertEquals("\u001b[1;1R\u001b[3;5R\u001b[?6c", answers(from))
+        // the live output goes on where the stored one ends
+        jedi.replay("$stored\u001b["); jedi.feedOutput("c"); jedi.done()
+        assertEquals("\u001b[1;1R\u001b[3;5R\u001b[?6c\u001b[?6c", answers(from))
+        jedi.write("k")
+        eventually("a key") { answers(from).endsWith("ck") }
+    }
+
+    @Test fun aQuietTabWithQueriesInItsOutputGoesOverAtItsFirstSwitch() {
+        beforeCrd()
+        val a = tabs.getTab("a")!!
+        o.terminalEmitter(a)("old output$QUERIES")
+        assertTrue(QUERIES in o.getBuffer("a"))
+        val from = shells.single().size()
+        crd.up = true; o.crdReady("srv")
+        eventually("the attach line landed") { queued("a", "landed") == queued("a", "taken") }
+        val jedi = jediTerm()
+        o.switchTab("a"); jedi.done()
+        assertEquals("", answers(from))
+        link("a").out("image")
+        assertTrue(o.crdTabs.holds("a"))
+        jedi.done()
+        link("a").out(QUERIES); jedi.done()
+        assertTrue("\u001b[?6c" in link("a").replies.toString(), "over crd a live query is answered as ever")
+    }
+
+    /** A program that asks its terminal without end does not keep the tab on SSH; what the user typed does until it landed. */
+    @Test fun theAnswersOfTheEmulatorDoNotHoldTheWayBackToCrd() {
+        fallen()
+        val jedi = jediTerm()
+        val from = shells.single().size()
+        o.terminalEmitter(tabs.getTab("a")!!)("\u001b[c"); jedi.done()
+        assertEquals("\u001b[?6c", answers(from))
+        there()
+        assertEquals(3, crd.links.size, "the image is asked for at once")
+        o.terminalEmitter(tabs.getTab("a")!!)("\u001b[c"); jedi.done()
+        assertEquals("\u001b[?6c\u001b[?6c", answers(from))
+        link("a").out("image")
+        assertTrue(o.crdTabs.holds("a"))
     }
 
     /** What the shell took after the question, or was still writing at it, is not covered by the answer. */
@@ -586,5 +673,8 @@ class CrdTabWiringTest {
 
     private companion object {
         val COMMANDS = (1..12).joinToString("\n") { "/only-here-$it\tx\tUser" }
+
+        /** What a terminal answers: attributes, status, cursor position, its colours. */
+        const val QUERIES = "\u001b[c\u001b[5n\u001b[6n\u001b]10;?\u001b\\\u001b]11;?\u0007"
     }
 }

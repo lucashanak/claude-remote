@@ -9,7 +9,7 @@ import java.util.concurrent.TimeUnit
  * behind its text and is called when the reader asks for more: it has worked in everything it was given before.
  */
 class EmulatorQueue {
-    private class Item(val text: CharArray, val processed: ((Boolean) -> Unit)?)
+    private class Item(val text: CharArray, val processed: ((Boolean) -> Unit)?, val stored: Boolean = false)
 
     private val queue = LinkedBlockingQueue<Item>()
     private val awaiting = ConcurrentLinkedQueue<(Boolean) -> Unit>()
@@ -17,10 +17,18 @@ class EmulatorQueue {
     private var current: Item? = null
     private var offset = 0
 
-    fun offer(text: String, processed: ((Boolean) -> Unit)? = null) {
+    /**
+     * The reader is at stored output shown again: nobody waits for what the emulator answers to it. Exact on the reader's thread,
+     * where JediTerm answers: it asks for more only when it has worked in what it has, and gets no two pieces at once.
+     */
+    @Volatile var replaying = false
+        private set
+
+    /** [stored]: output of before, shown again ([replaying]). */
+    fun offer(text: String, stored: Boolean = false, processed: ((Boolean) -> Unit)? = null) {
         if (text.isEmpty() && processed == null) return
         if (!open) { processed?.invoke(false); return }
-        queue.offer(Item(text.toCharArray(), processed))
+        queue.offer(Item(text.toCharArray(), processed, stored))
         if (!open) drop() // closed meanwhile: nobody reads any more
     }
 
@@ -29,6 +37,7 @@ class EmulatorQueue {
     /** Waits for text; -1 when closed. One reader. */
     fun read(buf: CharArray, at: Int, length: Int): Int {
         confirm(true)
+        replaying = false
         while (true) {
             val item = current ?: next() ?: run { confirm(false); return -1 }
             val count = minOf(item.text.size - offset, length)
@@ -38,7 +47,7 @@ class EmulatorQueue {
                 current = null
                 item.processed?.let(awaiting::add)
             }
-            if (count > 0 || length == 0) return count
+            if (count > 0 || length == 0) { replaying = item.stored; return count }
             confirm(true) // a piece without text: everything before it is worked in
         }
     }

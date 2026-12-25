@@ -289,7 +289,7 @@ class SshManager(
         /** Charged for what is queued or in flight, see [charge]. */
         val bytes = java.util.concurrent.atomic.AtomicLong()
 
-        /** Bytes taken so far, and how many of them [inputLanded] knows to be in the shell. Together with [bytes] under this queue's lock. */
+        /** Bytes of input taken so far (no [sendReply]), and how many of them [inputLanded] knows to be in the shell. Together with [bytes] under this queue's lock. */
         var taken = 0L
         var landed = 0L
         var asking = false
@@ -324,6 +324,13 @@ class SshManager(
     fun sendBytes(data: ByteArray): Boolean = enqueue(data.copyOf())
 
     /**
+     * An answer of the emulator, in order with the input. It is written like any input before [endInput], but [inputLanded] does not
+     * wait for it: only this shell's own tmux client asks (tmux answers the panes itself), and that goes with the shell. A client that
+     * asks again and again would never let the shell close.
+     */
+    fun sendReply(data: ByteArray): Boolean = enqueue(data.copyOf(), reply = true)
+
+    /**
      * All input it took is in the shell. Written is not enough: a shell closed right after the last write loses what sshd and
      * its pty still hold (100 kB closed within 50 ms lost its end, the Enter too). So once all is written the server is
      * asked on the same transport, where its answer comes behind the input. sshd then still has to pass it to the pty
@@ -333,8 +340,9 @@ class SshManager(
     fun inputLanded(): Boolean {
         val queue = input ?: return true
         synchronized(queue) {
+            if (queue.bytes.get() > 0) return false
             if (queue.landed == queue.taken) return true
-            if (queue.bytes.get() > 0 || queue.asking) return false
+            if (queue.asking) return false
             queue.asking = true
             val upTo = queue.taken
             val pause = landMs + (upTo - queue.landed) / LAND_BYTES_PER_MS
@@ -361,12 +369,12 @@ class SshManager(
     /** One send counts for at most half the limit: a huge paste (and the Enter behind it) is no overflow by itself. */
     private fun charge(data: ByteArray): Long = minOf(data.size.toLong(), maxQueuedBytes / 2)
 
-    private fun enqueue(data: ByteArray): Boolean {
+    private fun enqueue(data: ByteArray, reply: Boolean = false): Boolean {
         val queue = input ?: return false
         if (disconnected) return false
         val queued = synchronized(queue) {
             if (queue.bytes.get() < 0) return false   // [endInput]
-            queue.taken += data.size
+            if (!reply) queue.taken += data.size
             queue.bytes.addAndGet(charge(data))
         }
         if (queued > maxQueuedBytes) {

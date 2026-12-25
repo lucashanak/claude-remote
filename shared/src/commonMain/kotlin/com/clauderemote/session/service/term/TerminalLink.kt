@@ -9,5 +9,7 @@ internal interface TerminalLink {
     /** Both: false = not taken. */
     fun text(data: String): Boolean
     fun bytes(data: ByteArray): Boolean
+    /** An answer of the emulator to a query in the output. */
+    fun reply(data: ByteArray) { bytes(data) }
     fun resize(cols: Int, rows: Int)
 }

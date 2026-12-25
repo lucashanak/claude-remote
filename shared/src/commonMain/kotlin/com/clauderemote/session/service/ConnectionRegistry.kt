@@ -152,12 +152,14 @@ internal class ConnectionRegistry(
     internal class CrdLink(val crd: CrdTermLink) : TerminalLink {
         override fun text(data: String) = crd.text(data)
         override fun bytes(data: ByteArray) = crd.bytes(data)
+        override fun reply(data: ByteArray) = crd.reply(data)
         override fun resize(cols: Int, rows: Int) = crd.resize(cols, rows)
     }
 
     private class SshLink(private val ssh: SshManager) : TerminalLink {
         override fun text(data: String) = ssh.sendInput(data)
         override fun bytes(data: ByteArray) = ssh.sendBytes(data)
+        override fun reply(data: ByteArray) { ssh.sendReply(data) }
         override fun resize(cols: Int, rows: Int) = ssh.resize(cols, rows)
     }
 

@@ -136,8 +136,7 @@ internal class ClaudeControlService(
     fun sendTerminalReply(sessionId: String, data: ByteArray) {
         val over = routeOverride
         if (over != null) { over(sessionId)?.bytes?.invoke(data); return }
-        val link = registry.terminal(sessionId) ?: return
-        if (link is ConnectionRegistry.CrdLink) link.crd.reply(data) else link.bytes(data)
+        registry.terminal(sessionId)?.reply(data)
     }
 
     fun sendBytes(sessionId: String, data: ByteArray) {
