@@ -163,6 +163,8 @@ fun TerminalScreen(
     onTranscriptFontScaleChange: ((Float) -> Unit)? = null,
     onAttachRemote: ((com.clauderemote.model.RemoteSession) -> Unit)? = null,
     remoteSessions: List<com.clauderemote.model.RemoteSession> = emptyList(),
+    onRefreshRemote: (() -> Unit)? = null,
+    remoteSessionsLoading: Boolean = false,
     contextPercent: Int? = null,
     gitStatus: com.clauderemote.model.GitStatus? = null,
     sessionUsagePercent: Int? = null,
@@ -1215,7 +1217,7 @@ fun TerminalScreen(
 
                 // Command palette
                 if (showPalette) {
-                    val paletteActions = remember(tabs, activeTabId, commands, closedPaletteEntries) {
+                    val paletteActions = remember(tabs, activeTabId, commands, closedPaletteEntries, remoteSessions) {
                         buildPaletteActions(
                             tabs = tabs,
                             activeTabId = activeTabId,
@@ -1230,6 +1232,8 @@ fun TerminalScreen(
                             onNavigate = { target -> onNavigate?.invoke(target) },
                             onSwitchEffort = onSwitchEffort,
                             restoreClosed = closedPaletteEntries,
+                            remoteSessions = remoteSessions,
+                            onAttachRemote = onAttachRemote,
                         )
                     }
                     CommandPaletteDialog(
@@ -1678,6 +1682,8 @@ fun TerminalScreen(
             defaultMode = appSettings?.defaultClaudeMode ?: com.clauderemote.model.ClaudeMode.YOLO,
             accountTags = accountTags,
             fableSessionIds = fableSessionIds,
+            onRefresh = onRefreshRemote,
+            refreshing = remoteSessionsLoading,
         )
 
         // ── ExpandedInput overlay ──────────────────────────────────────────

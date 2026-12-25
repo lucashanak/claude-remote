@@ -4,10 +4,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.input.key.Key
-import androidx.compose.ui.input.key.KeyEventType
-import androidx.compose.ui.input.key.key
-import androidx.compose.ui.input.key.type
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.window.DialogWindow
@@ -48,13 +44,7 @@ actual fun FloatingSheet(
         undecorated = true,
         transparent = true,
         resizable = false,
-        onPreviewKeyEvent = { e ->
-            if (e.key == Key.Escape && e.type == KeyEventType.KeyDown) {
-                onDismiss(); true
-            } else {
-                false
-            }
-        },
+        onPreviewKeyEvent = { dismissOnEscape(it, onDismiss) },
     ) {
         theme.reprovide { content(Modifier.width(maxWidth)) }
     }

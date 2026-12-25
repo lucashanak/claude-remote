@@ -4,7 +4,7 @@ import androidx.compose.runtime.Composable
 import com.clauderemote.ui.theme.CRThemeSnapshot
 
 /**
- * A snackbar slot pinned to the bottom-left corner that stays visible above every surface, including the
+ * A snackbar slot (desktop: the bottom-left corner; Android: the top, off the input field and the keys) that stays visible above every surface, including the
  * desktop's SwingPanel-embedded terminal. Same reason and same cure as [FloatingDialog]: an in-window Compose
  * overlay draws below a heavyweight AWT child, so the desktop actual is its own small undecorated window that
  * follows the main window; Android has no heavyweight surface and draws it in place.

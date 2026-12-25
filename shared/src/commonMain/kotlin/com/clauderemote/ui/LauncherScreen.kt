@@ -47,6 +47,7 @@ import com.clauderemote.ui.components.CRStatus
 import com.clauderemote.ui.components.Pill
 import com.clauderemote.ui.components.ServerGlyph
 import com.clauderemote.ui.components.StatusIndicator
+import com.clauderemote.ui.theme.CRStatusViz
 import com.clauderemote.ui.theme.CRTheme
 import com.clauderemote.ui.theme.CRType
 
@@ -595,7 +596,7 @@ private fun SessionLauncherCard(
             ModePillSmall(mode = session.mode)
             badge?.let { Pill(text = it) }
         },
-        statusDot = { mod -> StatusIndicator(status = session.status.toCRStatus(), modifier = mod) },
+        statusDot = { mod, viz -> StatusIndicator(status = session.status.toCRStatus(), modifier = mod, viz = viz ?: CRTheme.statusViz) },
         trailingTime = session.durationText,
         onClick = onClick,
         onLongPress = onLongPress,
@@ -638,7 +639,8 @@ private fun SessionRow(
     folderBasename: String,
     alias: String?,
     pill: (@Composable () -> Unit)?,
-    statusDot: @Composable (Modifier) -> Unit,
+    /** The viz is null where the user's own setting applies. */
+    statusDot: @Composable (Modifier, CRStatusViz?) -> Unit,
     trailingTime: String,
     onClick: () -> Unit,
     onLongPress: (() -> Unit)? = null,
@@ -661,10 +663,9 @@ private fun SessionRow(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                // Dense row is one line — always clamp the dot to 8dp regardless
-                // of statusViz (Pill viz would otherwise render full-width and
-                // blow out the row).
-                statusDot(Modifier.size(8.dp))
+                // Dense row is one line — always a dot, regardless of statusViz
+                // (a Pill has no room for its text here).
+                statusDot(Modifier.size(8.dp), CRStatusViz.Dot)
                 Text(
                     if (alias != null) "$folderBasename · $alias" else folderBasename,
                     style = CRType.cardTitle,
@@ -724,7 +725,7 @@ private fun SessionRow(
                 }
 
                 Column(horizontalAlignment = Alignment.End) {
-                    statusDot(Modifier)
+                    statusDot(Modifier, null)
                     Spacer(Modifier.height(4.dp))
                     Text(
                         trailingTime,
@@ -996,10 +997,11 @@ private fun RemoteSessionCard(
             PriorityStar(priority, onTogglePriority)
             if (parsed.isYolo) YoloPillSmall()
         } } else null,
-        statusDot = { mod ->
+        statusDot = { mod, viz ->
             StatusIndicator(
                 status = if (remote.tmuxSession.attached) CRStatus.Ready else CRStatus.Idle,
                 modifier = mod,
+                viz = viz ?: CRTheme.statusViz,
             )
         },
         trailingTime = remote.durationText,

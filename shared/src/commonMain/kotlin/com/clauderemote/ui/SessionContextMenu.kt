@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -25,6 +26,7 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -35,12 +37,24 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
+import androidx.compose.ui.platform.LocalWindowInfo
+import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.TextFieldValue
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.clauderemote.model.SessionActivity
 import com.clauderemote.ui.components.CRCard
 import com.clauderemote.ui.components.StatusIndicator
 import com.clauderemote.ui.components.CRStatus
+import com.clauderemote.ui.theme.CRStatusViz
 import com.clauderemote.ui.theme.CRTheme
 import com.clauderemote.ui.theme.CRType
 
@@ -51,6 +65,14 @@ fun SessionActivity.toMenuCRStatus(): CRStatus = when (this) {
     SessionActivity.APPROVAL_NEEDED -> CRStatus.Approval
     SessionActivity.IDLE -> CRStatus.Idle
     SessionActivity.DISCONNECTED -> CRStatus.Disconnected
+}
+
+/** "server · folder" with a long folder cut from its start: the last two parts are what tells sessions apart. */
+internal fun shortLocation(location: String): String {
+    val server = location.substringBefore(" · ")
+    val folder = location.substringAfter(" · ", "")
+    val parts = folder.split('/').filter { it.isNotEmpty() && it != "~" }
+    return if (parts.size <= 2) location else "$server · …/" + parts.takeLast(2).joinToString("/")
 }
 
 /**
@@ -82,8 +104,8 @@ fun SessionContextSheet(
     com.clauderemote.ui.components.FloatingSheet(
         onDismiss = onDismiss,
         theme = com.clauderemote.ui.theme.CRThemeSnapshot.current(),
-        maxWidth = 280.dp,
-        widthFraction = 0.66f,
+        maxWidth = 360.dp,
+        widthFraction = 0.86f,
     ) { cardModifier ->
         CRCard(
             modifier = cardModifier,
@@ -96,12 +118,12 @@ fun SessionContextSheet(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    StatusIndicator(status = status, modifier = Modifier.size(7.dp))
+                    StatusIndicator(status = status, modifier = Modifier.size(7.dp), viz = CRStatusViz.Dot)
                     Column(Modifier.weight(1f)) {
-                        Text(title, style = CRType.cardTitle, color = c.text, maxLines = 1)
+                        Text(title, style = CRType.cardTitle, color = c.text, maxLines = 2, overflow = TextOverflow.Ellipsis)
                         if (subtitle.isNotBlank()) {
                             Spacer(Modifier.height(1.dp))
-                            Text(subtitle, style = CRType.monoTiny, color = c.textDim, maxLines = 1)
+                            Text(shortLocation(subtitle), style = CRType.monoTiny, color = c.textDim, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
                     }
                 }
@@ -159,8 +181,8 @@ fun ServerContextSheet(
     com.clauderemote.ui.components.FloatingSheet(
         onDismiss = onDismiss,
         theme = com.clauderemote.ui.theme.CRThemeSnapshot.current(),
-        maxWidth = 280.dp,
-        widthFraction = 0.66f,
+        maxWidth = 360.dp,
+        widthFraction = 0.86f,
     ) { cardModifier ->
         CRCard(
             modifier = cardModifier,
@@ -172,10 +194,10 @@ fun ServerContextSheet(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Column(Modifier.weight(1f)) {
-                        Text(name, style = CRType.cardTitle, color = c.text, maxLines = 1)
+                        Text(name, style = CRType.cardTitle, color = c.text, maxLines = 2, overflow = TextOverflow.Ellipsis)
                         if (address.isNotBlank()) {
                             Spacer(Modifier.height(1.dp))
-                            Text(address, style = CRType.monoTiny, color = c.textDim, maxLines = 1)
+                            Text(address, style = CRType.monoTiny, color = c.textDim, maxLines = 2, overflow = TextOverflow.Ellipsis)
                         }
                     }
                 }
@@ -200,6 +222,7 @@ fun ServerContextSheet(
 private fun MenuRow(icon: ImageVector, label: String, tint: Color, onClick: () -> Unit) {
     Row(
         Modifier.fillMaxWidth().clickable(onClick = onClick)
+            .heightIn(min = if (isMobile) 48.dp else 0.dp)
             .padding(horizontal = 16.dp, vertical = 11.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -209,15 +232,34 @@ private fun MenuRow(icon: ImageVector, label: String, tint: Color, onClick: () -
     }
 }
 
-/** App-styled rename dialog (alias input). */
+/** [value] cut to [max] characters, the cursor and the selection with it. */
+internal fun cappedField(value: TextFieldValue, max: Int): TextFieldValue =
+    if (value.text.length <= max) value
+    else TextFieldValue(value.text.take(max), TextRange(value.selection.start.coerceAtMost(max), value.selection.end.coerceAtMost(max)))
+
+/**
+ * App-styled rename dialog (alias input). The whole name is selected, Enter / Done confirms, an unchanged name only
+ * closes. After a failed rename: [attempted] is what the user typed then, [problem] why it did not happen.
+ */
 @Composable
 fun RenameSessionDialog(
     initialAlias: String,
     onConfirm: (String) -> Unit,
     onDismiss: () -> Unit,
+    attempted: String? = null,
+    problem: String? = null,
 ) {
     val c = CRTheme.colors
-    var text by remember { mutableStateOf(initialAlias) }
+    val max = com.clauderemote.model.TmuxNameParser.ALIAS_MAX
+    var text by remember { mutableStateOf((attempted ?: initialAlias).let { TextFieldValue(it, TextRange(0, it.length)) }) }
+    // Once: a key and the keyboard's own action may both arrive.
+    var done by remember { mutableStateOf(false) }
+    fun submit() {
+        if (done) return
+        done = true
+        val name = text.text.trim()
+        if (name == initialAlias) onDismiss() else onConfirm(name)
+    }
     com.clauderemote.ui.components.FloatingSheet(
         onDismiss = onDismiss,
         theme = com.clauderemote.ui.theme.CRThemeSnapshot.current(),
@@ -232,25 +274,40 @@ fun RenameSessionDialog(
                 Text("Rename session", style = CRType.cardTitle, color = c.text)
                 Spacer(Modifier.height(14.dp))
                 val shape = RoundedCornerShape(8.dp)
+                val focus = remember { FocusRequester() }
+                // Again when the window gets the focus: on desktop the sheet is a window of its own, which may be late.
+                val windowFocused = LocalWindowInfo.current.isWindowFocused
+                LaunchedEffect(windowFocused) { runCatching { focus.requestFocus() } }
                 BasicTextField(
                     value = text,
                     // kolo 5 W5: an alias carries at most ALIAS_MAX characters into the tmux name
-                    onValueChange = { text = it.take(com.clauderemote.model.TmuxNameParser.ALIAS_MAX) },
+                    onValueChange = { text = cappedField(it, max) },
                     singleLine = true,
                     textStyle = CRType.cardTitle.copy(color = c.text),
                     cursorBrush = SolidColor(c.accent),
                     keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(imeAction = ImeAction.Done),
+                    keyboardActions = androidx.compose.foundation.text.KeyboardActions(onDone = { submit() }),
                     modifier = Modifier
                         .fillMaxWidth()
+                        .focusRequester(focus)
+                        .onPreviewKeyEvent { e ->
+                            val enter = e.key == Key.Enter || e.key == Key.NumPadEnter
+                            if (enter && e.type == KeyEventType.KeyDown) submit()
+                            enter
+                        }
                         .clip(shape)
                         .background(c.surface2)
                         .border(1.dp, c.border, shape)
                         .padding(horizontal = 12.dp, vertical = 12.dp),
                     decorationBox = { inner ->
-                        if (text.isEmpty()) Text("Alias…", style = CRType.bodyDim, color = c.textDim)
+                        if (text.text.isEmpty()) Text("Alias…", style = CRType.bodyDim, color = c.textDim)
                         inner()
                     },
                 )
+                if (problem != null) {
+                    Spacer(Modifier.height(8.dp))
+                    Text(problem, style = CRType.bodyDim, color = c.disconnected)
+                }
                 Spacer(Modifier.height(16.dp))
                 Row(
                     Modifier.fillMaxWidth(),
@@ -266,7 +323,7 @@ fun RenameSessionDialog(
                         "Rename",
                         style = CRType.cardTitle,
                         color = c.accent,
-                        modifier = Modifier.clickable { onConfirm(text.trim()) }.padding(horizontal = 12.dp, vertical = 8.dp),
+                        modifier = Modifier.clickable { submit() }.padding(horizontal = 12.dp, vertical = 8.dp),
                     )
                 }
             }

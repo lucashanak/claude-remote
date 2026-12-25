@@ -4,7 +4,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.Immutable
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.darkColorScheme
 
 /**
  * Plain-value copy of the CRTheme composition locals, captured at a call site
@@ -57,15 +56,8 @@ fun CRThemeSnapshot.reprovide(content: @Composable () -> Unit) {
         LocalCRTerminalScheme provides terminalScheme,
     ) {
         MaterialTheme(
-            colorScheme = darkColorScheme(
-                primary = colors.accent,
-                onPrimary = colors.accentInk,
-                background = colors.bg,
-                surface = colors.surface,
-                onSurface = colors.text,
-                onSurfaceVariant = colors.textDim,
-                outline = colors.border,
-            ),
+            colorScheme = crMaterialScheme(colors),
+            typography = crTypography(),
         ) {
             content()
         }

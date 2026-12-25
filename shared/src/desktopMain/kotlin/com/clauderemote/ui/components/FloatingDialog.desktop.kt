@@ -87,6 +87,7 @@ actual fun FloatingDialog(
         state = state,
         title = "Claude Remote",
         resizable = true,
+        onPreviewKeyEvent = { dismissOnEscape(it, onDismiss) },
     ) {
         val scroll = rememberScrollState()
         val density = LocalDensity.current

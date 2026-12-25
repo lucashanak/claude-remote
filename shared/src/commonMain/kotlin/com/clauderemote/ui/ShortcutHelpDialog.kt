@@ -1,6 +1,7 @@
 package com.clauderemote.ui
 
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -11,12 +12,17 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.dp
 import com.clauderemote.ui.theme.CRThemeSnapshot
 import com.clauderemote.ui.theme.CRType
 
+/** Every shortcut that does something here: the keyboard mode exists only on Android. */
+internal fun helpShortcuts(mobile: Boolean): List<AppShortcut> =
+    AppShortcut.entries.filter { mobile || it != AppShortcut.TOGGLE_KEYBOARD_MODE }
+
 /**
- * Ctrl+Shift+H. Rendered straight from [AppShortcut.entries], so it lists
+ * Ctrl+Shift+H. Rendered from [helpShortcuts], so it lists
  * exactly what the dispatcher handles — there is no second list to forget.
  *
  * The closing note matters as much as the table: the shortcuts moved from
@@ -37,21 +43,25 @@ internal fun ShortcutHelpDialog(
         title = { Text("Klávesové zkratky", style = CRType.cardTitle, color = c.text) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                AppShortcut.entries.forEach { s ->
-                    Row(modifier = Modifier.fillMaxWidth()) {
-                        Text(
-                            s.keys,
-                            style = CRType.mono,
-                            color = c.accent,
-                            modifier = Modifier.width(210.dp),
-                        )
-                        Text(s.label, style = CRType.bodyDim, color = c.text)
+                BoxWithConstraints {
+                    // A narrow dialog or large text: the keys above their description, so that no word is broken.
+                    val stacked = maxWidth < 300.dp || LocalDensity.current.fontScale > 1.2f
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        helpShortcuts(isMobile).forEach { s ->
+                            if (stacked) Column {
+                                Text(s.keys, style = CRType.mono, color = c.accent)
+                                Text(s.label, style = CRType.bodyDim, color = c.text)
+                            } else Row(modifier = Modifier.fillMaxWidth()) {
+                                Text(s.keys, style = CRType.mono, color = c.accent, modifier = Modifier.width(128.dp))
+                                Text(s.label, style = CRType.bodyDim, color = c.text, modifier = Modifier.weight(1f))
+                            }
+                        }
                     }
                 }
                 Spacer(Modifier.height(8.dp))
                 Text(
                     "Holé Ctrl patří terminálu — Ctrl+W maže slovo, Ctrl+K do konce řádku, " +
-                        "Ctrl+C přeruší. Na Macu dál fungují Cmd+K, Cmd+N a Cmd+W.",
+                        "Ctrl+C přeruší. Na Macu dál fungují Cmd+K, Cmd+N, Cmd+W a Cmd+Shift+T.",
                     style = CRType.bodyDim,
                     color = c.textDim,
                 )

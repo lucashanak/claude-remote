@@ -28,12 +28,28 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.clauderemote.session.PendingClose
 import com.clauderemote.session.PendingClosesState
 import com.clauderemote.ui.theme.CRTheme
 import com.clauderemote.ui.theme.CRType
 import kotlinx.coroutines.delay
+
+/** One pending close as the user has seen it: a warning that comes later makes it a new one. */
+private fun PendingClose.seenKey(): String = "$sessionId|${warning.orEmpty()}"
+
+/** What ✕ on the pending closes puts away. */
+internal fun PendingClosesState.seenKeys(): Set<String> = pending.mapTo(HashSet()) { it.seenKey() }
+
+/**
+ * The state the snackbar shows after ✕ put [hidden] away: the pending closes only while every one of them was seen, so
+ * a new close or a new warning brings them all back. A refused close is always shown.
+ */
+internal fun PendingClosesState.withoutHidden(hidden: Set<String>): PendingClosesState =
+    if (hidden.containsAll(seenKeys())) copy(pending = emptyList()) else this
 
 /**
  * The undo snackbar for closed tabs (Jarvis F0a). Pure view over [PendingClosesState]: one line per refused close
@@ -54,6 +70,8 @@ fun PendingCloseSnackbar(
     onForceClose: (String) -> Unit,
     onDismissBlocked: (String) -> Unit,
     onHover: (Boolean) -> Unit,
+    /** ✕ on the pending closes: only puts the lines away, the countdown goes on ([withoutHidden]). Null = no ✕. */
+    onHide: (() -> Unit)? = null,
 ) {
     val c = CRTheme.colors
     // Redraw the countdown a few times a second; the deadlines themselves live in PendingCloses. The snackbar is
@@ -89,10 +107,11 @@ fun PendingCloseSnackbar(
     ) {
         for (b in state.blocked.takeLast(2)) {
             SnackLine(
-                text = "Neuzavřeno: ${b.label} · ${b.reason}",
+                text = "Neuzavřeno: ${b.label}",
+                detail = b.reason,
                 color = c.text,
                 action = "Zavřít i tak",
-                actionColor = c.tintRed,
+                actionColor = c.disconnected,
                 onAction = { onForceClose(b.sessionId) },
                 onDismiss = { onDismissBlocked(b.sessionId) },
             )
@@ -101,9 +120,9 @@ fun PendingCloseSnackbar(
         if (pending.isNotEmpty()) {
             if (pending.size == 1) {
                 val p = pending.single()
-                SnackLine("Zavřeno: ${p.label}", c.text, "Vrátit", c.accent, onAction = { onUndo(p.sessionId) })
+                SnackLine("Zavřeno: ${p.label}", c.text, "Vrátit", c.accent, onAction = { onUndo(p.sessionId) }, onDismiss = onHide)
             } else {
-                SnackLine("Zavřeno ${pending.size}", c.text, "Vrátit vše", c.accent, onAction = onUndoAll)
+                SnackLine("Zavřeno ${pending.size}", c.text, "Vrátit vše", c.accent, onAction = onUndoAll, onDismiss = onHide)
             }
             val warned = pending.filter { it.warning != null }
             for (p in warned.take(3)) {
@@ -111,7 +130,7 @@ fun PendingCloseSnackbar(
                 Text(
                     "⚠ $who${p.warning}",
                     style = CRType.bodyDim,
-                    color = c.tintYellow,
+                    color = c.working,
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
                 )
@@ -132,17 +151,15 @@ private fun SnackLine(
     actionColor: Color,
     onAction: () -> Unit,
     onDismiss: (() -> Unit)? = null,
+    /** Why, on its own line: a long name must not push it out. */
+    detail: String? = null,
 ) {
     val c = CRTheme.colors
     Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
-        Text(
-            text,
-            style = CRType.cardTitle,
-            color = color,
-            maxLines = 2,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.weight(1f),
-        )
+        Column(Modifier.weight(1f)) {
+            Text(text, style = CRType.cardTitle, color = color, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            if (detail != null) Text(detail, style = CRType.bodyDim, color = color, maxLines = 2, overflow = TextOverflow.Ellipsis)
+        }
         Spacer(Modifier.width(12.dp))
         Text(
             action.uppercase(),
@@ -161,6 +178,7 @@ private fun SnackLine(
                 modifier = Modifier
                     .clip(RoundedCornerShape(6.dp))
                     .clickable(onClick = onDismiss)
+                    .semantics { contentDescription = "Skrýt" }
                     .padding(horizontal = 6.dp, vertical = 6.dp),
             )
         }

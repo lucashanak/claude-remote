@@ -10,6 +10,7 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import java.io.File
 import kotlin.test.Test
@@ -83,6 +84,37 @@ class ClaudeMdDialogTest {
         assertEquals("New project file · dev: ~/my proj/CLAUDE.md", claudeMdLabel(none))
     }
 
+    /** TERM-12: Escape closes the dialog now, so it must not take a written text with it. */
+    @Test fun aDismissNeverDropsWrittenText() = runBlocking {
+        var closed = 0
+        val e = editor(project)
+        e.dismiss { closed++ }
+        assertEquals(1, closed, "only viewing")
+        e.edit()
+        e.dismiss { closed++ }
+        assertEquals(2, closed, "nothing written")
+        e.draft = "written"
+        e.dismiss { closed++ }
+        assertTrue(e.askDiscard)
+        e.dismiss { closed++ }
+        assertFalse(e.askDiscard, "a second Escape goes back to the text")
+        assertEquals("written", e.draft)
+        assertEquals(2, closed)
+        e.dismiss { closed++ }
+        e.keepEditing()
+        e.cancel()
+        assertFalse(e.askDiscard || e.editing != null)
+
+        val gate = CompletableDeferred<ClaudeMdSave>()
+        val saving = ClaudeMdEditor(project) { _, _ -> gate.await() }
+        saving.edit()
+        CoroutineScope(Dispatchers.Unconfined).launch { saving.save() }
+        saving.dismiss { closed++ }
+        assertEquals(2, closed, "not under a running save")
+        gate.complete(ClaudeMdSave.Failed)
+        Unit
+    }
+
     /** The real buttons and body: the first button is Edit, then Save. */
     @Test fun theButtonsDriveTheEditAndASaveInFlightCannotBeRepeatedOrLeft() {
         val gate = CompletableDeferred<ClaudeMdSave>()
@@ -119,6 +151,6 @@ class ClaudeMdDialogTest {
         assertTrue("onSaveClaudeMd = { file, text -> sessionOrchestrator.saveClaudeMd(file, text) }," in code("App.kt"))
         assertTrue("onFetchClaudeMd = { activeTabId?.let { sessionOrchestrator.readClaudeMd(it) } }," in code("App.kt"))
         assertTrue("claudeMd = ClaudeMdEditor(onFetchClaudeMd.invoke(), onSaveClaudeMd)" in code("TerminalScreen.kt"))
-        assertTrue("onDismiss = { if (!editor.saving) onClose() }" in code("ClaudeMdDialog.kt"), "no closing under a running save")
+        assertTrue("onDismiss = { editor.dismiss(onClose) }" in code("ClaudeMdDialog.kt"), "Escape and a tap beside go through the question")
     }
 }

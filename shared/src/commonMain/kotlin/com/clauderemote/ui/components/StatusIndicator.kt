@@ -58,7 +58,7 @@ fun StatusIndicator(
         CRStatusViz.Dot -> Box(modifier.size(8.dp).background(c, CircleShape))
         CRStatusViz.Pill -> Row(
             modifier
-                .background(c.copy(alpha = 0.18f), RoundedCornerShape(999.dp))
+                .background(c.copy(alpha = 0.10f), RoundedCornerShape(999.dp))
                 .padding(horizontal = 8.dp, vertical = 3.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {

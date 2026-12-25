@@ -24,10 +24,12 @@ import androidx.compose.material.icons.filled.AccountCircle
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -49,6 +51,10 @@ import com.clauderemote.ui.components.CRStatus
 import com.clauderemote.ui.components.Pill
 import com.clauderemote.ui.components.ServerGlyph
 import com.clauderemote.ui.components.StatusIndicator
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import com.clauderemote.ui.components.label
+import com.clauderemote.ui.theme.CRStatusViz
 import com.clauderemote.ui.theme.CRTheme
 import com.clauderemote.ui.theme.CRType
 
@@ -159,6 +165,9 @@ fun SessionDrawer(
      * mark is toggled from its context menu ([onLongPressSession]); null leaves every ★ a plain indicator.
      */
     onTogglePriority: ((serverId: String, tmuxName: String) -> Unit)? = null,
+    /** Reads the servers' session lists again (attaches nothing); null hides the button. */
+    onRefresh: (() -> Unit)? = null,
+    refreshing: Boolean = false,
 ) {
     if (!open && sessions.isEmpty() && remoteSessions.isEmpty()) return  // skip composition when not needed
 
@@ -355,7 +364,8 @@ fun SessionDrawer(
                             entryCount = entries.size,
                             rows = SessionGrouping.build(
                                 entries, collapsedGroups,
-                                flat = query.isNotBlank(),
+                                // a filter too: a folded folder must not hide what it found
+                                flat = query.isNotBlank() || statusFilter != DrawerStatusFilter.All,
                                 sortByRecency = true,
                             ),
                             activeById = activeList.associateBy { it.id },
@@ -405,12 +415,22 @@ fun SessionDrawer(
                                 .fillMaxWidth(),
                             contentAlignment = Alignment.Center,
                         ) {
-                            Text(
-                                if (query.isBlank()) "No sessions"
-                                else "No sessions match \"$query\"",
-                                style = CRType.bodyDim,
-                                color = c.textDim,
-                            )
+                            val filtered = query.isBlank() && statusFilter != DrawerStatusFilter.All
+                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                Text(
+                                    when {
+                                        query.isNotBlank() -> "No sessions match \"$query\""
+                                        statusFilter == DrawerStatusFilter.NeedsYou -> "Nikdo na tebe nečeká"
+                                        statusFilter == DrawerStatusFilter.Running -> "Teď nic neběží"
+                                        else -> "No sessions"
+                                    },
+                                    style = CRType.bodyDim,
+                                    color = c.textDim,
+                                )
+                                if (filtered) TextButton(onClick = { statusFilter = DrawerStatusFilter.All }) {
+                                    Text("Zobrazit vše", style = CRType.bodyDim, color = c.accent)
+                                }
+                            }
                         }
                     } else {
                         LazyColumn(Modifier.weight(1f), state = listState) {
@@ -498,7 +518,8 @@ fun SessionDrawer(
                     HorizontalDivider(color = c.border, thickness = 1.dp)
                     DrawerFooter(
                         onNew = { onNew(); onClose() },
-                        onReattachAll = { /* no-op until wired */ },
+                        onRefresh = onRefresh,
+                        refreshing = refreshing,
                         onLogin = onLogin?.let { cb -> { cb(); onClose() } },
                     )
                 }
@@ -525,12 +546,6 @@ private fun DrawerHeader(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        Icon(
-            Icons.Default.Refresh,
-            contentDescription = null,
-            tint = c.textDim,
-            modifier = Modifier.size(16.dp),
-        )
         Text(
             "Sessions",
             style = if (isMobile) CRType.cardTitle else CRType.cardTitle.copy(fontSize = 16.sp),
@@ -714,6 +729,17 @@ private fun DrawerGroupLabel(server: SshServer, count: Int) {
     }
 }
 
+/** The state as a dot whatever the "Status" setting says: a row has no room for a pill. A screen reader gets its name. */
+@Composable
+private fun StatusDot(status: CRStatus) {
+    val label = status.label()
+    StatusIndicator(
+        status = status,
+        modifier = Modifier.size(8.dp).semantics { contentDescription = label },
+        viz = CRStatusViz.Dot,
+    )
+}
+
 // ── Session item ──────────────────────────────────────────────────────────────
 
 @Composable
@@ -778,10 +804,7 @@ private fun DrawerItem(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            StatusIndicator(
-                status = activity.toCRStatus(),
-                modifier = Modifier.size(8.dp),
-            )
+            StatusDot(activity.toCRStatus())
 
             Column(modifier = Modifier.weight(1f)) {
                 Text(
@@ -857,7 +880,7 @@ private fun DrawerRemoteItem(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            StatusIndicator(status = CRStatus.Idle, modifier = Modifier.size(8.dp))
+            StatusDot(CRStatus.Idle)
 
             Column(modifier = Modifier.weight(1f)) {
                 Text(
@@ -912,7 +935,7 @@ private fun DrawerModePill(mode: ClaudeMode) {
 // ── Footer ────────────────────────────────────────────────────────────────────
 
 @Composable
-private fun DrawerFooter(onNew: () -> Unit, onReattachAll: () -> Unit, onLogin: (() -> Unit)? = null) {
+private fun DrawerFooter(onNew: () -> Unit, onRefresh: (() -> Unit)?, refreshing: Boolean, onLogin: (() -> Unit)? = null) {
     val c = CRTheme.colors
     val shape = RoundedCornerShape(8.dp)
     Row(
@@ -951,14 +974,16 @@ private fun DrawerFooter(onNew: () -> Unit, onReattachAll: () -> Unit, onLogin: 
             }
         }
 
-        IconButton(
-            onClick = onReattachAll,
+        if (onRefresh != null) IconButton(
+            onClick = onRefresh,
+            enabled = !refreshing,
             modifier = Modifier
                 .size(36.dp)
                 .clip(shape)
                 .border(1.dp, c.border, shape),
         ) {
-            Icon(Icons.Default.Refresh, contentDescription = "Reattach all", tint = c.textDim, modifier = Modifier.size(16.dp))
+            if (refreshing) CircularProgressIndicator(Modifier.size(16.dp), color = c.accent, strokeWidth = 2.dp)
+            else Icon(Icons.Default.Refresh, contentDescription = "Obnovit seznam", tint = c.textDim, modifier = Modifier.size(16.dp))
         }
     }
 }
@@ -967,24 +992,14 @@ private fun DrawerFooter(onNew: () -> Unit, onReattachAll: () -> Unit, onLogin: 
 
 private fun filterSessions(sessions: List<ClaudeSession>, query: String): List<ClaudeSession> {
     if (query.isBlank()) return sessions
-    val q = query.lowercase()
-    return sessions.filter { s ->
-        s.folder.lowercase().contains(q) ||
-            s.alias.lowercase().contains(q) ||
-            s.server.name.lowercase().contains(q) ||
-            s.mode.name.lowercase().contains(q)
-    }
+    return sessions.filter { s -> TextMatch.matches(query, s.folder, s.alias, s.server.name, s.mode.name) }
 }
 
 private fun filterRemote(remote: List<RemoteSession>, query: String): List<RemoteSession> {
     if (query.isBlank()) return remote
-    val q = query.lowercase()
     return remote.filter { r ->
         val parsed = TmuxNameParser.parse(r.tmuxSession.name, r.server.name)
-        parsed.folder.lowercase().contains(q) ||
-            parsed.alias.lowercase().contains(q) ||
-            r.server.name.lowercase().contains(q) ||
-            r.tmuxSession.name.lowercase().contains(q)
+        TextMatch.matches(query, parsed.folder, parsed.alias, r.server.name, r.tmuxSession.name)
     }
 }
 

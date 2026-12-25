@@ -713,6 +713,25 @@ fun App(
             quickNotice = null
         }
     }
+
+    // A rename the server turned down opens the dialog again with what was typed and the reason; one it did not
+    // answer is only told: it settles before the tab's next connect, a blind second try could rename twice.
+    var renameRetry by remember { mutableStateOf<Pair<String, String>?>(null) }
+    val renameTab: (String, String) -> Unit = renameTab@{ id, alias ->
+        val tab = tabManager.getTab(id) ?: return@renameTab
+        // kolo 6 X4: the alias changes with the rename's outcome, never before it. The one rename path (exec,
+        // priority mark, the tab's name in memory, manifest) for the dialogs of the terminal and of the lists.
+        val newTmux = TmuxNameParser.build(tab.server.name, tab.folder, tab.mode == ClaudeMode.YOLO, alias)
+        scope.launch {
+            val outcome = sessionOrchestrator.renameTmuxSession(id, tab.tmuxSessionName, newTmux, alias = alias)
+            if (outcome == com.clauderemote.session.service.RenameOutcome.NOT_KNOWN) quickNotice = RENAME_NOT_CONFIRMED
+            val problem = renameProblem(outcome) ?: return@launch
+            if (renameMayRepeat(outcome) && renameSessionId == null) {
+                renameRetry = alias to problem
+                renameSessionId = id
+            } else connectionError = problem
+        }
+    }
     // One Jarvis lookup at a time: a second tap while the scan runs would only attach twice (launchSession joins it,
     // but there is nothing to gain).
     var jarvisLookup by remember { mutableStateOf(false) }
@@ -1670,24 +1689,7 @@ fun App(
                         // through switchActiveSession so it stays in step with the
                         // grid the same way tapping a pane does.
                         onTabSwitch = { id -> switchActiveSession(id) },
-                        onRenameSession = { id, newAlias ->
-                            // kolo 6 X4: the alias changes with the rename's outcome, never before it
-                            // Also rename tmux session on server for cross-device sync — the one rename path
-                            // (exec, priority mark, the tab's name in memory, manifest), as the rename dialog does
-                            val tab = tabManager.getTab(id)
-                            if (tab != null) {
-                                val newTmuxName = TmuxNameParser.build(
-                                    tab.server.name,
-                                    tab.folder,
-                                    tab.mode == ClaudeMode.YOLO,
-                                    newAlias
-                                )
-                                scope.launch {
-                                    renameProblem(sessionOrchestrator.renameTmuxSession(id, tab.tmuxSessionName, newTmuxName, alias = newAlias))
-                                        ?.let { connectionError = it }
-                                }
-                            }
-                        },
+                        onRenameSession = { id, newAlias -> renameTab(id, newAlias) },
                         onReconnect = { id ->
                             scope.launch { sessionOrchestrator.reconnectSession(id) }
                         },
@@ -1819,6 +1821,8 @@ fun App(
                             applyTranscriptFontPercent(kotlin.math.round(scale * 100.0).toInt())
                         },
                         remoteSessions = remoteSessions,
+                        onRefreshRemote = { scanRemoteSessions() },
+                        remoteSessionsLoading = remoteSessionsLoading,
                         onAttachRemote = { remote ->
                             scope.launch {
                                 try {
@@ -2394,18 +2398,12 @@ fun App(
                 initialAlias = session?.alias ?: "",
                 onConfirm = { trimmed ->
                     renameSessionId = null
-                    val tab = tabManager.getTab(id) ?: return@RenameSessionDialog
-                    // kolo 6 X4: the alias changes with the rename's outcome, never before it
-                    val newTmux = com.clauderemote.model.TmuxNameParser.build(
-                        tab.server.name, tab.folder,
-                        tab.mode == ClaudeMode.YOLO, trimmed
-                    )
-                    scope.launch {
-                        renameProblem(sessionOrchestrator.renameTmuxSession(id, tab.tmuxSessionName, newTmux, alias = trimmed))
-                            ?.let { connectionError = it }
-                    }
+                    renameRetry = null
+                    renameTab(id, trimmed)
                 },
-                onDismiss = { renameSessionId = null },
+                onDismiss = { renameSessionId = null; renameRetry = null },
+                attempted = renameRetry?.first,
+                problem = renameRetry?.second,
             )
         }
 
@@ -2432,18 +2430,22 @@ fun App(
             )
         }
 
-        // Undo snackbar for closed tabs, bottom left, on every screen. FloatingSnackbar for the same reason the
-        // dialogs use FloatingDialog: on desktop an in-window overlay would draw under the Raw-view terminal.
+        // Undo snackbar for closed tabs (bottom left, on a phone at the top), on every screen. FloatingSnackbar for the
+        // same reason the dialogs use FloatingDialog: on desktop an in-window overlay would draw under the Raw-view terminal.
         val snackbarTheme = com.clauderemote.ui.theme.CRThemeSnapshot.current()
+        // What ✕ put away; only as long as it is still pending, so closing the same tab again shows it again.
+        var hiddenCloses by remember { mutableStateOf(emptySet<String>()) }
+        LaunchedEffect(pendingCloseState) { hiddenCloses = hiddenCloses intersect pendingCloseState.seenKeys() }
+        val shownCloses = pendingCloseState.withoutHidden(hiddenCloses)
         // The quick-access notice ("Jarvis neběží") shares the slot: two floating windows would stack on desktop.
         com.clauderemote.ui.components.FloatingSnackbar(
-            visible = !pendingCloseState.isEmpty || quickNotice != null,
+            visible = !shownCloses.isEmpty || quickNotice != null,
             theme = snackbarTheme,
         ) {
           Column {
             quickNotice?.let { QuickNoticeCard(it) }
-            if (!pendingCloseState.isEmpty) PendingCloseSnackbar(
-                state = pendingCloseState,
+            if (!shownCloses.isEmpty) PendingCloseSnackbar(
+                state = shownCloses,
                 remainingMs = pendingCloses::remainingMs,
                 windowMs = pendingCloses.windowMillis,
                 onUndo = { id -> afterUndo(listOfNotNull(pendingCloses.undo(id))) },
@@ -2455,6 +2457,7 @@ fun App(
                 },
                 onDismissBlocked = pendingCloses::dismissBlocked,
                 onHover = pendingCloses::setPaused,
+                onHide = { hiddenCloses = pendingCloseState.seenKeys() },
             )
           }
         }
@@ -2467,8 +2470,8 @@ fun App(
 private const val QUICK_NOTICE_MS = 3_500L
 
 /**
- * What the user is told about a rename that did not happen (kolo 5 W4, kolo 6 X3); null = nothing to say (renamed, or
- * not known yet — that one is settled before the tab's next connect).
+ * What the user is told about a rename that did not happen (kolo 5 W4, kolo 6 X3); null = it did, or it is not known
+ * yet ([RENAME_NOT_CONFIRMED]).
  */
 private fun renameProblem(outcome: com.clauderemote.session.service.RenameOutcome): String? = when (outcome) {
     com.clauderemote.session.service.RenameOutcome.REFUSED_UNSETTLED ->
@@ -2479,6 +2482,12 @@ private fun renameProblem(outcome: com.clauderemote.session.service.RenameOutcom
         "Přejmenování se nepodařilo (jméno je obsazené, nebo server neodpověděl). Session zůstala pod původním jménem."
     com.clauderemote.session.service.RenameOutcome.DONE, com.clauderemote.session.service.RenameOutcome.NOT_KNOWN -> null
 }
+
+private const val RENAME_NOT_CONFIRMED = "Přejmenování server nepotvrdil, ověří se samo."
+
+/** Certainly nothing was renamed: the dialog may offer the same name again. */
+internal fun renameMayRepeat(outcome: com.clauderemote.session.service.RenameOutcome): Boolean =
+    outcome == com.clauderemote.session.service.RenameOutcome.LOCK_BUSY || outcome == com.clauderemote.session.service.RenameOutcome.FAILED
 
 /** The quick-access notice in the snackbar slot: one line, the look of the undo snackbar's card. */
 @Composable

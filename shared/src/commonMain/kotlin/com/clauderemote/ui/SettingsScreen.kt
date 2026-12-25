@@ -29,6 +29,8 @@ import com.clauderemote.voice.WakeWordSettingsCard
 import com.clauderemote.ui.components.CRCard
 import com.clauderemote.ui.components.Pill
 import com.clauderemote.ui.components.Segmented
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.ui.semantics.Role
 import com.clauderemote.ui.theme.AppearanceState
 import com.clauderemote.ui.theme.CRAccent
 import com.clauderemote.ui.theme.CRDensity
@@ -167,8 +169,9 @@ fun SettingsScreen(
                                 val selected = appearance.accent == a
                                 Pill(
                                     text = a.label,
-                                    background = if (selected) a.color.copy(alpha = 0.25f) else c.surface2,
+                                    background = if (selected) a.color.copy(alpha = 0.10f) else c.surface2,
                                     foreground = if (selected) a.color else c.textDim,
+                                    borderColor = a.color.takeIf { selected },
                                     modifier = Modifier.clickableNoRipple { onAppearanceChange(appearance.copy(accent = a)) },
                                 )
                             }
@@ -753,18 +756,23 @@ private fun SectionHeader(title: String) {
 
 // ── Settings row (label + trailing control) ────────────────────────────────────
 
+/** The control beside its label; one that does not fit there goes under it. */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun SettingsRow(
     label: String,
     content: @Composable () -> Unit,
 ) {
-    Row(
+    FlowRow(
         modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.SpaceBetween,
-        verticalAlignment = Alignment.CenterVertically,
+        verticalArrangement = Arrangement.spacedBy(4.dp),
     ) {
-        Text(label, style = CRType.bodyDim, color = CRTheme.colors.textDim, modifier = Modifier.weight(1f))
-        content()
+        Text(
+            label, style = CRType.bodyDim, color = CRTheme.colors.textDim,
+            modifier = Modifier.align(Alignment.CenterVertically).padding(end = 12.dp),
+        )
+        Box(Modifier.align(Alignment.CenterVertically)) { content() }
     }
 }
 
@@ -777,7 +785,10 @@ private fun SettingsSwitch(
     onCheckedChange: (Boolean) -> Unit
 ) {
     Row(
-        modifier = Modifier.fillMaxWidth(),
+        // One control for a screen reader: the label with its switch; a tap anywhere on the row flips it.
+        modifier = Modifier.fillMaxWidth()
+            .toggleable(checked, role = Role.Switch, onValueChange = onCheckedChange)
+            .heightIn(min = 48.dp),
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically
     ) {
@@ -785,7 +796,7 @@ private fun SettingsSwitch(
         Text(label, style = CRType.bodyDim, color = c.text, modifier = Modifier.weight(1f))
         Switch(
             checked = checked,
-            onCheckedChange = onCheckedChange,
+            onCheckedChange = null,
             colors = SwitchDefaults.colors(
                 checkedThumbColor = c.accentInk,
                 checkedTrackColor = c.accent,

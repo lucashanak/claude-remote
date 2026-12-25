@@ -78,19 +78,24 @@ class RenameRouteTest {
 
     @Test fun bothUiRenamesGoThroughTheOrchestrator() {
         val app = File("src/commonMain/kotlin/com/clauderemote/ui/App.kt").readText()
-        assertEquals(2, Regex("""sessionOrchestrator\.renameTmuxSession\(""").findAll(app).count(), "the rename dialog and the side panel's / terminal's rename")
-        val inline = app.substringAfter("onRenameSession = { id, newAlias ->").substringBefore("onReconnect = {")
+        assertEquals(1, Regex("""sessionOrchestrator\.renameTmuxSession\(""").findAll(app).count(), "one path, renameTab")
+        assertTrue("onRenameSession = { id, newAlias -> renameTab(id, newAlias) }," in app, "the side panel's / terminal's rename")
+        assertTrue("renameTab(id, trimmed)" in app.substringAfter("RenameSessionDialog(").substringBefore("onDismiss"), "the rename dialog")
+        val inline = app.substringAfter("val renameTab: (String, String) -> Unit").substringBefore("\n    }\n")
         assertTrue("sessionOrchestrator.renameTmuxSession(" in inline, inline)
         assertFalse("openChannel" in inline || "connect(" in inline, "no channel of its own: $inline")
     }
 
     /**
      * kolo 5 W4, kolo 6 X3: a rename that did not happen (refused: the tab's earlier rename is not settled; the server's
-     * lock busy; failed) is said to the user — both UI renames hand the outcome to `renameProblem`.
+     * lock busy; failed) is said to the user — `renameTab`, behind both UI renames, hands the outcome to `renameProblem`.
      */
     @Test fun aRefusedRenameIsSaidToTheUser() {
         val app = File("src/commonMain/kotlin/com/clauderemote/ui/App.kt").readText()
-        assertEquals(2, Regex("""renameProblem\(sessionOrchestrator\.renameTmuxSession\(""").findAll(app).count(), "both UI renames")
+        val path = app.substringAfter("val renameTab: (String, String) -> Unit").substringBefore("\n    }\n")
+        assertTrue("val outcome = sessionOrchestrator.renameTmuxSession(" in path, path)
+        assertTrue("val problem = renameProblem(outcome) ?: return@launch" in path && "renameRetry = alias to problem" in path && "else connectionError = problem" in path, path)
+        assertTrue("if (outcome == com.clauderemote.session.service.RenameOutcome.NOT_KNOWN) quickNotice = RENAME_NOT_CONFIRMED" in path, path)
         val problem = app.substringAfter("private fun renameProblem(").substringBefore("\n}\n")
         for (o in listOf("REFUSED_UNSETTLED", "LOCK_BUSY", "FAILED")) assertTrue("RenameOutcome.$o" in problem, "$o is said: $problem")
     }
@@ -103,13 +108,13 @@ class RenameRouteTest {
     @Test fun theAliasChangesOnlyWithTheRename() {
         val app = File("src/commonMain/kotlin/com/clauderemote/ui/App.kt").readText()
         assertFalse("tabManager.updateAlias(" in app, "an alias set before the rename's outcome")
-        assertEquals(2, Regex("""sessionOrchestrator\.renameTmuxSession\([^\n]*alias = """).findAll(app).count(), "both UI renames pass the alias along")
+        assertEquals(1, Regex("""sessionOrchestrator\.renameTmuxSession\([^\n]*alias = """).findAll(app).count(), "the one path passes the alias along")
     }
 
     /** kolo 5 W5: every rename input takes at most ALIAS_MAX characters (the alias then fits the 4 KB exec budget). */
     @Test fun everyRenameInputIsCappedAtAliasMax() {
         val inputs = mapOf(
-            "ui/SessionContextMenu.kt" to "onValueChange = { text = it.take(com.clauderemote.model.TmuxNameParser.ALIAS_MAX) }",
+            "ui/SessionContextMenu.kt" to "onValueChange = { text = cappedField(it, max) }",
             "ui/TerminalSidePanel.kt" to "onValueChange = { renameText = it.take(com.clauderemote.model.TmuxNameParser.ALIAS_MAX) }",
             "ui/TerminalScreen.kt" to "onValueChange = { renameText = it.take(com.clauderemote.model.TmuxNameParser.ALIAS_MAX) }",
         )
@@ -118,6 +123,7 @@ class RenameRouteTest {
             assertTrue(want in src, "$f: the rename input is not capped")
             assertFalse(Regex("""onValueChange = \{ (text|renameText) = it \}""").containsMatchIn(src), "$f: an uncapped rename input")
         }
+        assertTrue("val max = com.clauderemote.model.TmuxNameParser.ALIAS_MAX" in File("src/commonMain/kotlin/com/clauderemote/ui/SessionContextMenu.kt").readText())
         assertEquals(64, com.clauderemote.model.TmuxNameParser.ALIAS_MAX)
     }
 }

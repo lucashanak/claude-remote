@@ -441,7 +441,7 @@ private fun MiniStatusBadge(status: CRStatus) {
     val tint = status.color()
     Row(
         modifier = Modifier
-            .background(tint.copy(alpha = 0.18f), RoundedCornerShape(999.dp))
+            .background(tint.copy(alpha = 0.10f), RoundedCornerShape(999.dp))
             .padding(horizontal = 6.dp, vertical = 1.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(4.dp),

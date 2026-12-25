@@ -47,9 +47,10 @@ object CRColorTokens {
         accentInk = Color(0xFF0F172A),
         tintAccent = a.color.copy(alpha = 0.15f),
         tintGreen = Color(0xFF4ADE80).copy(alpha = 0.15f),
-        tintRed = Color(0xFFF87171).copy(alpha = 0.15f),
+        // 0.10: small text in the same colour keeps a 4.5:1 contrast on it
+        tintRed = Color(0xFFF87171).copy(alpha = 0.10f),
         tintYellow = Color(0xFFFBBF24).copy(alpha = 0.15f),
-        tintPurple = Color(0xFFA78BFA).copy(alpha = 0.15f),
+        tintPurple = Color(0xFFA78BFA).copy(alpha = 0.10f),
         tintOrange = Color(0xFFFB923C).copy(alpha = 0.18f),
         working = Color(0xFFFBBF24),
         ready = Color(0xFF4ADE80),

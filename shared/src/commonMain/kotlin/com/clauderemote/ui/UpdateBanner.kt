@@ -1,15 +1,18 @@
 package com.clauderemote.ui
 
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.unit.dp
+import com.clauderemote.ui.theme.CRColorScheme
+import com.clauderemote.ui.theme.CRTheme
 import com.clauderemote.util.UpdateChecker
 import com.clauderemote.util.UpdateInfo
 
@@ -21,6 +24,10 @@ data class UpdateState(
     val error: String? = null
 )
 
+/** A failed download must not look like the offer. */
+internal fun updateBannerTextColor(state: UpdateState, c: CRColorScheme): Color =
+    if (state.error != null && !state.downloading) c.disconnected else c.text
+
 @Composable
 fun UpdateBanner(
     state: UpdateState,
@@ -28,14 +35,18 @@ fun UpdateBanner(
     onDismiss: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val c = CRTheme.colors
+    val textColor = updateBannerTextColor(state, c)
     AnimatedVisibility(
         visible = state.info != null,
         modifier = modifier
     ) {
         Surface(
-            color = Color(0xFF4CAF50),
+            // over bg: in Glass surface2 lets through what is behind it
+            color = c.surface2.compositeOver(c.bg),
             modifier = Modifier.fillMaxWidth()
         ) {
+          Column {
             Column(
                 modifier = Modifier.padding(12.dp)
             ) {
@@ -49,13 +60,13 @@ fun UpdateBanner(
                         if (state.downloading) {
                             Text(
                                 state.statusText,
-                                color = Color.White,
+                                color = textColor,
                                 style = MaterialTheme.typography.bodyMedium
                             )
                         } else if (state.error != null) {
                             Text(
                                 state.error,
-                                color = Color.White,
+                                color = textColor,
                                 style = MaterialTheme.typography.bodyMedium
                             )
                         } else if (info != null) {
@@ -78,7 +89,7 @@ fun UpdateBanner(
                             val patchInfo = if (onAndroid && info.hasPatch) " (${info.patchChain.size}x patch)" else ""
                             Text(
                                 "Update v${info.version} available ($sizeStr$patchInfo)",
-                                color = Color.White,
+                                color = textColor,
                                 style = MaterialTheme.typography.bodyMedium
                             )
                         }
@@ -87,15 +98,15 @@ fun UpdateBanner(
                     if (!state.downloading) {
                         if (state.error != null) {
                             TextButton(onClick = onDownload) {
-                                Text("Retry", color = Color.White)
+                                Text("Retry", color = c.accent)
                             }
                         } else {
                             TextButton(onClick = onDownload) {
-                                Text("Install", color = Color.White, style = MaterialTheme.typography.titleSmall)
+                                Text("Install", color = c.accent, style = MaterialTheme.typography.titleSmall)
                             }
                         }
-                        TextButton(onClick = onDismiss) {
-                            Text("X", color = Color.White.copy(alpha = 0.7f))
+                        IconButton(onClick = onDismiss) {
+                            Icon(Icons.Default.Close, contentDescription = "Close", tint = c.textDim)
                         }
                     }
                 }
@@ -105,11 +116,13 @@ fun UpdateBanner(
                     LinearProgressIndicator(
                         progress = { state.progress / 100f },
                         modifier = Modifier.fillMaxWidth().height(4.dp),
-                        color = Color.White,
-                        trackColor = Color.White.copy(alpha = 0.3f)
+                        color = c.accent,
+                        trackColor = c.border
                     )
                 }
             }
+            HorizontalDivider(color = c.border, thickness = 1.dp)
+          }
         }
     }
 }

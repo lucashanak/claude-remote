@@ -28,6 +28,8 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import com.clauderemote.model.ClaudeModel
 import com.clauderemote.model.ClaudeSession
+import com.clauderemote.model.RemoteSession
+import com.clauderemote.model.TmuxNameParser
 import com.clauderemote.session.SlashCommand
 import com.clauderemote.ui.theme.CRTheme
 import com.clauderemote.ui.theme.CRType
@@ -40,6 +42,8 @@ data class PaletteAction(
     val label: String,
     val category: String,
     val shortcutHint: String = "",
+    /** Found by typing, not shown: a session's folder and server. */
+    val searchText: String = "",
     val onExecute: () -> Unit
 )
 
@@ -66,6 +70,9 @@ fun buildPaletteActions(
     dialogOpen: Boolean = false,
     /** A slash command as a chat message, checked like one; without it the command and Enter are typed as they are. */
     onSendChatCommand: (String) -> Unit = { onSendCommand(it + "\r") },
+    /** Sessions the servers list; those without a tab here are offered last, so no known query changes its first hit. */
+    remoteSessions: List<RemoteSession> = emptyList(),
+    onAttachRemote: ((RemoteSession) -> Unit)? = null,
 ): List<PaletteAction> {
     val actions = mutableListOf<PaletteAction>()
 
@@ -104,7 +111,7 @@ fun buildPaletteActions(
     // Session actions
     tabs.forEach { tab ->
         if (tab.id != activeTabId) {
-            actions.add(PaletteAction("switch_${tab.id}", "Switch to: ${tab.tabTitle}", "Sessions") {
+            actions.add(PaletteAction("switch_${tab.id}", "Switch to: ${tab.tabTitle}", "Sessions", searchText = "${tab.alias} ${tab.folder} ${tab.server.name}") {
                 onTabSwitch(tab.id)
             })
         }
@@ -145,8 +152,23 @@ fun buildPaletteActions(
     actions.add(PaletteAction("nav_velin", "Open Velín", "Navigation", "Ctrl+Shift+D") { onNavigate("velin") })
     actions.add(PaletteAction("nav_launcher", "Back to Launcher", "Navigation") { onNavigate("launcher") })
 
+    if (onAttachRemote != null) {
+        val open = tabs.mapTo(HashSet()) { it.server.id to it.tmuxSessionName }
+        remoteSessions.filter { (it.server.id to it.tmuxSession.name) !in open }.forEach { r ->
+            val parsed = TmuxNameParser.parse(r.tmuxSession.name, r.server.name)
+            val name = parsed.alias.ifBlank { parsed.folder.trimEnd('/').substringAfterLast('/').ifBlank { parsed.folder } }
+            actions.add(PaletteAction(
+                "attach_${r.server.id}_${r.tmuxSession.name}", "Attach: $name · ${r.server.name}", "Not open here",
+                searchText = "${parsed.folder} ${r.tmuxSession.name}",
+            ) { onAttachRemote(r) })
+        }
+    }
+
     return actions
 }
+
+internal fun filterPalette(actions: List<PaletteAction>, filter: String): List<PaletteAction> =
+    if (filter.isBlank()) actions else actions.filter { TextMatch.matches(filter, it.label, it.category, it.searchText) }
 
 /**
  * Fuzzy-searchable command palette overlay, styled with CRTheme.
@@ -174,14 +196,7 @@ fun CommandPaletteDialog(
     var filter by remember(initialFilter) { mutableStateOf(initialFilter) }
     var selectedIndex by remember { mutableStateOf(0) }
 
-    val filtered = if (filter.isBlank()) actions
-    else {
-        val lower = filter.lowercase()
-        actions.filter {
-            it.label.lowercase().contains(lower) ||
-            it.category.lowercase().contains(lower)
-        }
-    }
+    val filtered = remember(actions, filter) { filterPalette(actions, filter) }
 
     LaunchedEffect(filter) { selectedIndex = 0 }
 

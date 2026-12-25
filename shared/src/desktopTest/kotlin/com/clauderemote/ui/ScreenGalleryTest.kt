@@ -311,7 +311,7 @@ class ScreenGalleryTest {
             open = true, sessions = tabs, activities = activities, activeId = active, remoteSessions = remotes, onAttachRemote = {},
             onLongPressSession = {}, onLogin = {}, collapsedGroups = collapsed, onToggleGroup = {}, onSetCollapsedGroups = {},
             accountTags = tags(tabs), fableSessionIds = tabs.filter { it.model == ClaudeModel.FABLE }.map { it.id }.toSet(),
-            priorities = priorities, onTogglePriority = { _, _ -> },
+            priorities = priorities, onTogglePriority = { _, _ -> }, onRefresh = {},
         )
     }
 
@@ -323,6 +323,11 @@ class ScreenGalleryTest {
             Drawer(D.manySessions, D.manyActivities, D.manyRemotes, "m0", keys)
         }
         shot("drawer", "prazdny", basic) { Drawer(emptyList(), emptyMap(), emptyList()) }
+        shot("drawer", "nikdo-neceka", listOf(phone), act = { click("Čeká"); frames(60) }) { // the filter stays, the last one waiting has gone
+            val waits = androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(D.activities) }
+            androidx.compose.runtime.LaunchedEffect(Unit) { delay(300); waits.value = emptyMap() }
+            Drawer(D.sessions, waits.value, D.remotes, "s1")
+        }
         shot("drawer", "nenalezeno", listOf(phone), act = { type("neexistuje") }) { Drawer(D.sessions, D.activities, D.remotes, "s1") }
     }
 
@@ -699,6 +704,7 @@ class ScreenGalleryTest {
         shot("menu-server", "dlouhy", basic) { ServerContextSheet(D.longServer.name, D.longServer.displayAddress, {}, {}, {}, {}) }
         shot("prejmenovat", "bezny", dialogs) { RenameSessionDialog("košík", {}, {}) }
         shot("prejmenovat", "dlouhy", basic) { RenameSessionDialog(D.manySessions[1].alias, {}, {}) }
+        shot("prejmenovat", "odmitnuto", basic) { RenameSessionDialog("košík", {}, {}, "platby", "Přejmenování se nepodařilo (jméno je obsazené, nebo server neodpověděl). Session zůstala pod původním jménem.") }
         shot("zkratky", "bezny", sizes) { ShortcutHelpDialog(true, CRThemeSnapshot.current(), {}) }
         shot("stahnout", "bezny", dialogs) { DownloadPathDialog(false, null, {}, {}) }
         shot("stahnout", "probiha", listOf(phone)) { DownloadPathDialog(true, null, {}, {}) }
@@ -711,11 +717,14 @@ class ScreenGalleryTest {
         shot("claude-md", "uprava-neulozena", basic, act = {}) {
             ClaudeMdDialog(androidx.compose.runtime.remember { editor(md).also { it.edit(); runBlocking { it.save() } } }, scope, CRThemeSnapshot.current(), {})
         }
+        shot("claude-md", "zahodit", listOf(phone)) {
+            ClaudeMdDialog(androidx.compose.runtime.remember { editor(md).also { it.edit(); it.draft += "x"; it.dismiss {} } }, scope, CRThemeSnapshot.current(), {})
+        }
         shot("claude-md", "chyba", listOf(phone)) { ClaudeMdDialog(editor(null), scope, CRThemeSnapshot.current(), {}) }
     }
 
     @Test fun snackbarAndBanner() {
-        @Composable fun snack(state: PendingClosesState) = PendingCloseSnackbar(state, { 6_400 }, 10_000, {}, {}, {}, {}, {})
+        @Composable fun snack(state: PendingClosesState) = PendingCloseSnackbar(state, { 6_400 }, 10_000, {}, {}, {}, {}, {}, onHide = {})
         shot("snackbar-zavreni", "stavy", strips + desktop.strip()) {
             States(
                 "jedna" to { snack(PendingClosesState(listOf(PendingClose("s1", "košík", true)))) },

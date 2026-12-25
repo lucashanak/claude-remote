@@ -48,8 +48,26 @@ internal class ClaudeMdEditor(
 
     fun edit() { if (canEdit) start(file!!) }
     fun create() { if (canCreate) start(file!!.newInProject()) }
-    private fun start(target: ClaudeMdFile) { editing = target; draft = target.text; notSaved = null }
-    fun cancel() { if (!saving) { editing = null; notSaved = null } }
+    private fun start(target: ClaudeMdFile) { editing = target; draft = target.text; notSaved = null; askDiscard = false }
+    fun cancel() { if (!saving) { editing = null; notSaved = null; askDiscard = false } }
+
+    /** "Discard changes?" is shown. */
+    var askDiscard by mutableStateOf(false)
+        private set
+    fun keepEditing() { askDiscard = false }
+
+    /**
+     * Escape, Back, a tap beside the dialog or its window's ✕. Written text is never dropped by it: the first one
+     * asks, another takes the question back. Under a running save nothing happens: a failed one still has the text.
+     */
+    fun dismiss(onClose: () -> Unit) {
+        when {
+            saving -> {}
+            askDiscard -> askDiscard = false
+            editing?.let { draft != it.text } == true -> askDiscard = true
+            else -> onClose()
+        }
+    }
 
     /** The edit ends only with a confirmed save; otherwise the text stays, with the reason. */
     suspend fun save() {
@@ -73,8 +91,7 @@ internal class ClaudeMdEditor(
 internal fun ClaudeMdDialog(editor: ClaudeMdEditor, scope: CoroutineScope, theme: CRThemeSnapshot, onClose: () -> Unit) {
     FloatingDialog(
         visible = true,
-        // stays open while saving: a failed save still has the text and a place to say so
-        onDismiss = { if (!editor.saving) onClose() },
+        onDismiss = { editor.dismiss(onClose) },
         theme = theme,
         confirmButton = { ClaudeMdActions(editor, scope, onClose) },
         title = { Text(if (editor.editing != null) "Edit CLAUDE.md" else "CLAUDE.md", color = CRTheme.colors.text) },
@@ -86,7 +103,10 @@ internal fun ClaudeMdDialog(editor: ClaudeMdEditor, scope: CoroutineScope, theme
 internal fun ClaudeMdActions(editor: ClaudeMdEditor, scope: CoroutineScope, onClose: () -> Unit) {
     val c = CRTheme.colors
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        if (editor.editing != null) {
+        if (editor.askDiscard) {
+            TextButton(onClick = editor::keepEditing) { Text("Keep editing", color = c.accent) }
+            TextButton(onClick = onClose) { Text("Discard", color = c.disconnected) }
+        } else if (editor.editing != null) {
             TextButton(onClick = { scope.launch { editor.save() } }, enabled = !editor.saving) {
                 Text(if (editor.saving) "Saving..." else "Save", color = c.accent)
             }
@@ -120,9 +140,10 @@ internal fun ClaudeMdBody(editor: ClaudeMdEditor) {
             editing != null -> {
                 Text(claudeMdLabel(editing), color = c.textDim, style = small)
                 editor.notSaved?.let { Text(it, color = c.approval, style = small) }
+                if (editor.askDiscard) Text("Discard changes?", color = c.approval, style = small)
                 OutlinedTextField(
                     value = editor.draft,
-                    onValueChange = { editor.draft = it },
+                    onValueChange = { editor.draft = it; editor.keepEditing() },
                     readOnly = editor.saving,
                     modifier = Modifier.fillMaxWidth().heightIn(min = 200.dp, max = 400.dp),
                     textStyle = small.copy(fontFamily = FontFamily.Monospace),

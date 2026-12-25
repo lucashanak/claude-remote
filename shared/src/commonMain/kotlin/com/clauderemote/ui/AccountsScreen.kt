@@ -28,6 +28,10 @@ import com.clauderemote.session.SessionOrchestrator
 import com.clauderemote.storage.FolderPolicyStorage
 import com.clauderemote.ui.components.CRCard
 import com.clauderemote.ui.components.Pill
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import com.clauderemote.ui.theme.CRTheme
 import com.clauderemote.ui.theme.CRType
 import kotlinx.coroutines.launch
@@ -526,7 +530,8 @@ private fun AccountRow(
                             .then(
                                 if (picked) Modifier.border(2.dp, c.text, CircleShape) else Modifier
                             )
-                            .clickable { onPickColor(accent) },
+                            .selectable(selected = picked, role = Role.RadioButton) { onPickColor(accent) }
+                            .semantics { contentDescription = accent.label },
                     )
                 }
             }
