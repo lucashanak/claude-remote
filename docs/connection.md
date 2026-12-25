@@ -1688,10 +1688,18 @@ terminals within a second and leaves the rest of crd; `crd.off` ends all. A serv
 - **Leaving the display under a key.** An answer to a dialog hides the terminal that showed itself (WORKING ends the switch), so a
   key taken while LIVE keeps its gen: the UNSUB waits until the daemon has answered every such key, at most 1 s
   (`CrpTermLink.LEAVE_MS`). Nothing new is taken, shown or ACKed meanwhile, and a new size waits for the way back. Shown again within
-  the second (chat, tab switch, kick), the same gen goes on: the keys, then a `renew` image, then new keys; behind a refusal a new gen
-  starts. After the second, on a lost connection, when crd-term is switched off or the session is gone, what never went out is told as
+  the second (chat, tab switch, kick), the same gen goes on: the keys, then a `renew` image, then new keys; behind a refusal that came
+  before the return a new gen starts. One that comes after it (`E_BUSY`, `E_TIMEOUT` …) does not hold the image back, for the emulator
+  is empty: the image comes by itself and the keys go on behind it, but after a key that may have arrived only with "Pokračovat". After the second, on a lost connection, when crd-term is switched off or the session is gone, what never went out is told as
   "neodesláno" and what has no answer as "možná nedošlo". Nothing is ever sent again. Closing the tab ends the gen at once: there is
   nobody left to tell.
+- **Only a key that was taken changes the tab.** `CrdTermLink.text`/`bytes` say whether the link took the keys. Refused at once (no image
+  yet, behind a lost key, halted, healing, a key the daemon has no name for), the send sets no WORKING and does not re-arm the prompt
+  detector: the dialog waits on, and its terminal stays with the reason above it. Taken, but told "neodesláno" later (`lost`), the state
+  from before the key comes back with its prompt, unless the activity, the prompt or a hook event has changed since; the hold of the
+  notification does not, so the dialog may alert again. After "možná nedošlo" WORKING stays.
+- **Typing at once.** After the terminal has shown itself, keys are refused until its first image is ACKed, and then until 1 s has passed
+  without a key (`QUIET_MS`): who types on without a pause gets nothing in.
 - **Where lost keys are told.** Above the terminal while it is on the display. Else where the user is: in the chat of the active tab
   (`OutgoingStrip`), or above the terminal of the active tab, naming the other one. The line above their own terminal stays until
   that is shown.
@@ -1711,7 +1719,7 @@ terminals within a second and leaves the rest of crd; `crd.off` ends all. A serv
 - **Numbers.** `attached` in `data/60s` counts also the tab whose output comes over crd now.
 
 Tests: `CrpTermLinkTest`, `CrpTermHealingTest`, `CrdTabsTest`, `CrdTabWiringTest` against fakes, `TermCrdIntegrationTest` with the
-real daemon and tmux.
+real daemon and tmux (`CRD_OLD_BIN` = a crd 0.3.0 for the daemon without `term.pty`; skipped without it).
 
 ### Reconcile
 

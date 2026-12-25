@@ -150,8 +150,8 @@ internal class ConnectionRegistry(
 
     /** Input the link cannot take now is told above the terminal, never kept. */
     internal class CrdLink(val crd: CrdTermLink) : TerminalLink {
-        override fun text(data: String) = crd.text(data)
-        override fun bytes(data: ByteArray) = crd.bytes(data)
+        override fun text(data: String) { crd.text(data) }
+        override fun bytes(data: ByteArray) { crd.bytes(data) }
         override fun resize(cols: Int, rows: Int) = crd.resize(cols, rows)
     }
 

@@ -1,6 +1,7 @@
 package com.clauderemote.session.service.crp.term
 
 import com.clauderemote.session.service.crp.codec.CrpTermPty
+import com.clauderemote.session.service.term.CrdTermLink
 import com.clauderemote.session.service.term.TermKind
 import java.io.ByteArrayOutputStream
 import java.nio.ByteBuffer
@@ -12,6 +13,9 @@ internal class CrpTermRun(val kind: TermKind, val blob: ByteArray, val keys: Int
 
     /** Ends with a lone Escape: whatever came behind it in one frame would make Alt of it. */
     var escape = false
+
+    /** [CrdTermLink.text]'s of the calls it came with: it did not go in. */
+    var lost: List<() -> Unit> = emptyList()
 
     override fun toString() = "$kind ${blob.size} B"
 

@@ -425,7 +425,7 @@ internal class CrdTabs(
         var adopted = false
 
         override fun notice(n: TermNotice) = locked(id) { t ->
-            if (adopted && (t.feed === this || n is TermNotice.NotSent || n is TermNotice.Uncertain)) {
+            if (adopted && (t.feed === this || n.lostKeys)) {
                 if (!onDisplay(id)) away(id, t, n)
                 note(id, t, n, if (n is TermNotice.Uncertain) link?.unsure() else null)
             }
@@ -552,6 +552,7 @@ internal class CrdTabs(
         val (count, why) = when (n) {
             is TermNotice.NotSent -> n.count to NoticeBar.reasonOf(n.code)
             is TermNotice.Uncertain -> n.count to null
+            TermNotice.Pause -> 1 to "předchozí klávesa nedošla"
             else -> return
         }
         t.unseen = true

@@ -688,6 +688,183 @@ class CrpTermLinkTest {
         assertEquals(TermPhase.DEAD, t.phase)
     }
 
+    /**
+     * The answer comes after the return and stops the input: the emulator is empty, so the image comes by itself. The keys go on behind it
+     * without the button, but not while one of them may have arrived.
+     */
+    @Test fun aLateHoleBehindAReturnDoesNotLeaveAnEmptyScreen() = term { r ->
+        for ((st, code) in listOf("refused" to "E_BUSY", "refused" to "E_TERM_SCROLL", "unknown" to "E_TIMEOUT")) {
+            val unsure = st == "unknown"
+            val t = r.term(sid = code).live()
+            t.link.text("a"); r.take(); t.link.shown(false); t.link.shown(true)
+            t.ack(1, 1, st, code)
+            assertEquals("TSIZE+renew", r.types(), code)
+            t.link.text("x")
+            t.out("image", redraw = true, renew = true, painted = true)
+            assertEquals("$ image", t.sink.text.toString(), code)
+            assertEquals(if (unsure) TermPhase.HALTED else TermPhase.LIVE, t.phase, code)
+            assertEquals("ACK", r.types(), code)
+            r.pass(5_000)
+            assertEquals("", r.types(), "$code: asked for once")
+            assertTrue(t.notices.filterIsInstance<TermNotice.NotSent>().all { it.button == unsure }, "$code ${t.notices}")
+            assertEquals(2, t.notices.sumOf { (it as? TermNotice.NotSent)?.count ?: (it as? TermNotice.Uncertain)?.count ?: 0 }, "$code ${t.notices}")
+            if (unsure) { t.link.proceed(); r.take(); assertEquals(TermPhase.LOCKED, t.phase) }
+            else { t.link.text("b"); assertEquals(listOf("k:b"), r.tins(), code) }
+        }
+    }
+
+    /** Two keys, the first refused and the second unknown: one that may have arrived is enough for the button. */
+    @Test fun aLateUnknownKeyBehindARefusedOneKeepsTheButton() = term { r ->
+        val t = r.term().live()
+        t.link.text("a"); r.run(); t.link.text("b"); r.take()
+        t.link.shown(false); t.link.shown(true)
+        t.ack(1, 1, "refused", "E_BUSY"); t.ack(2, 2, "unknown", "E_TIMEOUT")
+        assertEquals("TSIZE+renew", r.types())
+        t.out("image", redraw = true, renew = true, painted = true)
+        assertEquals(TermPhase.HALTED, t.phase)
+        // an answer of the emulator is no key
+        val e = r.term(sid = "e").live()
+        e.link.text("a"); r.run(); e.link.reply("R".toByteArray()); r.take()
+        e.link.shown(false); e.link.shown(true)
+        e.ack(1, 1, "refused", "E_BUSY"); e.ack(2, 2, "unknown", "E_TIMEOUT"); r.take()
+        e.out("image", redraw = true, renew = true, painted = true)
+        assertEquals(TermPhase.LIVE, e.phase)
+    }
+
+    /** The button was pressed and the image is on its way: a key typed meanwhile is lost, but nothing waits for the button again. */
+    @Test fun aKeyTypedAfterTheButtonDoesNotAskForItAgain() = term { r ->
+        val t = r.term().live()
+        t.link.text("a"); r.take(); t.ack(1, 1, "refused", "E_BUSY"); r.pass(2_100)
+        assertTrue((t.notices.single() as TermNotice.NotSent).button)
+        t.link.proceed(); assertEquals("TSIZE+renew", r.types())
+        t.link.text("x"); r.pass(2_100)
+        assertEquals(TermNotice.NotSent(1, "E_BUSY", false), t.notices.last())
+    }
+
+    /** Every return asks for its image. */
+    @Test fun aSecondReturnAsksForItsOwnImage() = term { r ->
+        val t = r.term().live()
+        for (n in 1L..2L) {
+            t.link.text("a"); r.take(); t.link.shown(false); t.link.shown(true)
+            t.ack(n, n)
+            assertEquals("TSIZE+renew", r.types(), "$n")
+            t.out("image", redraw = true, renew = true, painted = true)
+            assertEquals(TermPhase.LIVE, t.phase, "$n"); r.take()
+        }
+    }
+
+    /** Output the emulator had not worked in, and half a character: gone with the old screen, ACKed at once, not in the way of the image. */
+    @Test fun aReturnStartsWithoutTheRestOfTheOldScreen() = term { r ->
+        val t = r.term().live()
+        t.sink.auto = false
+        t.out("late"); t.out("\u00e9".toByteArray().copyOf(1))
+        t.link.text("a"); r.take()
+        t.link.shown(false); t.link.shown(true)
+        assertEquals(t.o, r.take().single { it.type == CrpType.ACK }.acked())
+        t.ack(1, 1); r.take()
+        t.sink.auto = true; t.sink.text.clear()
+        t.out("image", redraw = true, renew = true, painted = true)
+        assertEquals("image", t.sink.text.toString())
+        assertEquals(TermPhase.LIVE, t.phase)
+    }
+
+    /** The end of a paste begun before the terminal went away is no key. */
+    @Test fun aPasteLeftOpenWhenTheTerminalGoesAwayStaysAPaste() = term { r ->
+        val t = r.term().live()
+        t.link.text("\u001b[200~half"); t.link.shown(false); r.take()
+        t.live()
+        t.link.text("rest\r\u001b[201~")
+        assertEquals(listOf("p:halfrest\r"), r.tins())
+    }
+
+    // ---- taken or not ----
+
+    /** The tab changes its state only for a key that was taken. */
+    @Test fun aKeyRefusedAtOnceIsNotTaken() = term { r ->
+        val t = r.term()
+        assertFalse(t.link.text("\r"), "off the display")
+        t.link.shown(true); t.attached()
+        t.notices.clear()
+        assertFalse(t.link.text("\r"), "no image yet"); assertFalse(t.link.text("\u001b"))
+        assertFalse(t.link.text("\u001b[200~q"), "an open paste"); assertFalse(t.link.text("\u001b[201~"))
+        t.out("$ ", painted = true); r.pass(2_100)
+        assertEquals(emptyList(), r.tins(), "an Escape pressed before the image does not wait for it")
+        assertEquals(3, t.notices.filterIsInstance<TermNotice.NotSent>().sumOf { it.count })
+        assertTrue(t.link.text("a")); assertTrue(t.link.text("\u001b")); r.pass(60)
+        assertTrue(t.link.text("\u001b[200~x")); assertTrue(t.link.text("y\u001b[201~"))
+        assertFalse(t.link.text("\u001b[<64;5;6M"), "no key"); assertFalse(t.link.text("\u001b[I"))
+        assertEquals(listOf("k:a", "k:\u001b", "p:xy"), r.tins().filterNot { it.startsWith("m") })
+        assertFalse(t.link.text("\u001b[99z"), "no key of the daemon"); assertFalse(t.link.text("\r"), "Pause")
+        r.pass(1_000)
+        assertFalse(t.link.text("b\u001b[99z"), "a part of it")
+        r.pass(1_000)
+        assertFalse(t.link.text("z".repeat(CrpTermLink.MAX_KEYS + 1)), "too much")
+        r.pass(1_000); assertTrue(t.link.text("c")); r.take()
+        t.ack(1, 1, "refused", "E_BUSY")
+        assertFalse(t.link.text("\r"), "halted")
+        r.conn.eof(); r.run()
+        assertEquals(TermPhase.HEALING, t.phase); assertFalse(t.link.text("\r"))
+    }
+
+    @Test fun onlyATakenKeyThatDidNotGoInIsCalledLost() = term { r ->
+        class Case(val name: String, val lost: List<String>, val play: (CrpTermRig.Term, (String) -> Unit) -> Unit)
+        val cases = listOf(
+            Case("applied", emptyList()) { t, key -> key("a"); r.run(); t.ack(1, 1) },
+            Case("unknown", emptyList()) { t, key -> key("a"); r.run(); t.ack(1, 1, "unknown", "E_TIMEOUT") },
+            Case("refused", listOf("a", "b")) { t, key -> key("a"); r.run(); key("b"); r.run(); t.ack(1, 1, "refused", "E_BUSY"); t.ack(2, 2, "refused", "E_TERM_HALT") },
+            Case("one frame of two calls", listOf("b", "c")) { t, key ->
+                r.conn.writeDelayMs = 100; key("a"); r.ts.testScheduler.runCurrent(); key("b"); key("c"); r.pass(300); r.conn.writeDelayMs = 0
+                t.ack(1, 1); t.ack(2, 2, "refused", "E_BUSY")
+            },
+            Case("a new image", listOf("b")) { t, key ->
+                r.conn.writeDelayMs = 100; key("a"); r.ts.testScheduler.runCurrent(); key("b"); t.out("img", redraw = true); r.pass(200); r.conn.writeDelayMs = 0
+            },
+            Case("half a paste, its answer unknown", emptyList()) { t, key ->
+                r.conn.writeDelayMs = 100; key("\u001b[200~" + "p".repeat(80_000) + "\u001b[201~"); r.pass(150)
+                val gen = t.gen
+                t.out("img", redraw = true); r.pass(500); r.conn.writeDelayMs = 0; r.pass(200)
+                t.ack(1, 1, "unknown", "E_TIMEOUT", gen = gen)
+            },
+            Case("a paste", listOf("\u001b[200~p\u001b[201~")) { t, key -> key("\u001b[200~p\u001b[201~"); r.run(); t.ack(1, 1, "refused", "E_BUSY") },
+            Case("a paste that is half in", emptyList()) { t, key ->
+                key("\u001b[200~" + "p".repeat(CrpTermLink.PASTE_PIECE + 1) + "\u001b[201~"); r.run(); t.ack(1, 1); t.ack(2, 2, "refused", "E_BUSY")
+            },
+            Case("an Escape behind a key of another call", listOf("a\u001b")) { t, key ->
+                key("\u001b"); key("a\u001b"); r.pass(100); t.ack(1, 1); t.ack(2, 2, "refused", "E_BUSY")
+            },
+            Case("no answer in time", emptyList()) { _, key -> key("a"); r.pass(11_000) },
+            Case("too old", listOf("b")) { _, key -> r.conn.writeDelayMs = 6_000; key("a"); r.ts.testScheduler.runCurrent(); key("b"); r.pass(6_100); r.conn.writeDelayMs = 0 },
+            Case("the terminal went away", listOf("b")) { t, key ->
+                r.conn.writeDelayMs = 2_000; key("a"); r.ts.testScheduler.runCurrent(); key("b"); t.link.shown(false); r.pass(2_100); r.conn.writeDelayMs = 0
+            },
+            Case("an Escape held over a new image", listOf("\u001b")) { t, key -> key("\u001b"); t.out("img", redraw = true); r.pass(100) },
+            Case("a sequence in two calls", listOf("\u001b", "[99z")) { _, key -> key("\u001b"); key("[99z") },
+            Case("a key behind a whole Escape", listOf("b")) { t, key ->
+                key("\u001b"); r.pass(60); key("b"); r.run(); t.ack(1, 1); t.ack(2, 2, "refused", "E_BUSY")
+            },
+            Case("the end", listOf("\u001b")) { t, key -> key("\u001b"); t.state("gone", "ended") },
+            Case("the connection", emptyList()) { _, key -> key("a"); r.run(); r.conn.eof(); r.run() }, // the last one: it ends all
+        )
+        for ((i, c) in cases.withIndex()) {
+            val t = r.term(sid = "s$i").live()
+            val lost = ArrayList<String>()
+            c.play(t) { k -> t.link.text(k) { lost += k } }
+            r.run()
+            assertEquals(c.lost, lost.distinct(), c.name)
+            t.link.close(); r.pass(7_000) // also a slow write that still runs
+        }
+    }
+
+    /** The Enter behind a refused key is told even when the next key goes in before its turn. */
+    @Test fun aKeyDroppedBehindAHoleIsAlwaysTold() = term { r ->
+        val t = r.term().live()
+        t.link.text("\u001b[99z"); t.link.text("\r")
+        r.pass(1_000)
+        assertTrue(t.link.text("a"))
+        r.pass(3_000)
+        assertTrue(TermNotice.Pause in t.notices, "${t.notices}")
+    }
+
     /** Refused meanwhile: the input stands, and only a new gen starts it without the button. */
     @Test fun shownAgainBehindARefusalTakesANewGen() = term { r ->
         val t = r.term().live()

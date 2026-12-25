@@ -11,6 +11,7 @@ import com.clauderemote.session.service.crp.codec.CrpInOnce
 import com.clauderemote.session.service.crp.input.CrpInput
 import com.clauderemote.session.service.crp.input.CrpInputText
 import com.clauderemote.session.service.crp.input.InOutcome
+import com.clauderemote.session.service.term.CrdTermLink
 import com.clauderemote.util.FileLogger
 import com.clauderemote.util.Stopwatch
 import kotlinx.coroutines.CoroutineScope
@@ -87,9 +88,8 @@ internal class ClaudeControlService(
         typeUser(sessionId, data)
     }
 
-    /** User input [data]; false (nothing sent, said so) without a route. */
+    /** User input [data]; false (nothing sent, said so) without a route, or when the terminal refused it. */
     private fun typeUser(sessionId: String, data: String): Boolean {
-        notifications.promptDetector.onUserInput(sessionId)
         registry.crdTabs?.typed(sessionId)
         // Try ET, then mosh, then SSH.
         val route = route(sessionId)
@@ -97,8 +97,29 @@ internal class ClaudeControlService(
             warnNoConnection(sessionId)   // kolo 5: never queued, never sent later
             return false
         }
-        route.text(data) // first: WORKING takes the terminal of an answered dialog off the display
-        noteSent(sessionId, data)
+        return hand(sessionId, data) { lost -> route.text(data, lost) }
+    }
+
+    /**
+     * Gives [data] to its terminal by [send]. Only a key it took changes the session ([noteSent], the latch of the prompt detector), and
+     * only after it was given: WORKING takes the terminal of an answered dialog off the display. Refused (false), the dialog, its terminal
+     * and the reason above it stay. Taken but lost later, the session gets its state back, unless something has changed it since.
+     */
+    private fun hand(sessionId: String, data: String, send: (lost: () -> Unit) -> Boolean): Boolean {
+        val lock = Any()
+        var lost = false // maybe before [send] returns
+        var undo = {}
+        if (!send { synchronized(lock) { lost = true; undo() } }) return false
+        synchronized(lock) {
+            if (lost) return true
+            val detector = notifications.promptDetector
+            detector.onUserInput(sessionId)
+            val before = status.stateOf(sessionId)
+            val event = detector.hookEventAtMs(sessionId)
+            noteSent(sessionId, data)
+            val after = status.stateOf(sessionId)
+            undo = { if (detector.hookEventAtMs(sessionId) == event) status.giveBack(sessionId, before, after) }
+        }
         return true
     }
 
@@ -117,12 +138,10 @@ internal class ClaudeControlService(
     }
 
     fun sendBytes(sessionId: String, data: ByteArray) {
-        notifications.promptDetector.onUserInput(sessionId)
         registry.crdTabs?.typed(sessionId)
         val route = route(sessionId)
         if (route == null) { warnNoConnection(sessionId); return }
-        route.bytes(data)
-        noteSent(sessionId, String(data, Charsets.ISO_8859_1))
+        hand(sessionId, String(data, Charsets.ISO_8859_1)) { lost -> route.bytes(data, lost) }
     }
 
     /**
@@ -154,8 +173,11 @@ internal class ClaudeControlService(
         notifications.armSilenceWatch(sessionId)
     }
 
-    /** Where a send for one session goes: both write paths of one transport. */
-    internal class InputRoute(val text: (String) -> Unit, val bytes: (ByteArray) -> Unit)
+    /** Where a send for one session goes: both write paths of one transport. Only [crd] can refuse a key; the others take all. */
+    internal class InputRoute(val text: (String) -> Unit, val bytes: (ByteArray) -> Unit, val crd: CrdTermLink? = null) {
+        fun text(data: String, lost: () -> Unit): Boolean = if (crd != null) crd.text(data, lost) else { text(data); true }
+        fun bytes(data: ByteArray, lost: () -> Unit): Boolean = if (crd != null) crd.bytes(data, lost) else { bytes(data); true }
+    }
 
     /** Test seam: replaces the transport lookup below (a unit test has no live ET/mosh/SSH). */
     internal var routeOverride: ((String) -> InputRoute?)? = null
@@ -178,10 +200,8 @@ internal class ClaudeControlService(
     /** The transport a send would ride, whatever the tab's state (see [route] for what may type into it). */
     private fun transportRoute(sessionId: String): InputRoute? {
         routeOverride?.let { return it(sessionId) }
-        return registry.terminal(sessionId)?.let { InputRoute(it::text, it::bytes) }
+        return registry.terminal(sessionId)?.let { InputRoute(it::text, it::bytes, (it as? ConnectionRegistry.CrdLink)?.crd) }
     }
-
-    private fun activeInput(sessionId: String): ((String) -> Unit)? = route(sessionId)?.text
 
     /**
      * Whether the session's transport is up — the staleness input of `ReplyGuard` for a reply sent over exec, kept as it
@@ -255,18 +275,15 @@ internal class ClaudeControlService(
     }
 
 
-    /** False (nothing sent, said so) without a route. */
+    /** False (nothing sent, said so) without a route, or when the terminal refused it. */
     fun sendClaudeCommand(sessionId: String, command: String): Boolean {
-        val send = activeInput(sessionId)
-        if (send == null) {
+        val route = route(sessionId)
+        if (route == null) {
             warnNoConnection(sessionId)   // kolo 5: never queued, never sent later
             return false
         }
         FileLogger.log(TAG, "sendClaudeCommand: ${command.length} bytes to $sessionId")
-        notifications.promptDetector.onUserInput(sessionId)
-        send(command)
-        noteSent(sessionId, command)
-        return true
+        return hand(sessionId, command) { lost -> route.text(command, lost) }
     }
 
     /**
@@ -413,10 +430,16 @@ internal class ClaudeControlService(
         return if (sendClaudeCommand(sessionId, "\r")) Typed.ALL else Typed.PART
     }
 
+    private fun whyNothing(sessionId: String): String = when {
+        terminalHidden(sessionId) -> ChatOutbound.TERMINAL_HIDDEN
+        route(sessionId)?.crd != null -> ChatOutbound.TERMINAL_REFUSED
+        else -> ChatOutbound.NOT_CONNECTED
+    }
+
     private fun showTyped(sessionId: String, shown: ChatOutbound.Ticket, typed: Typed) = when (typed) {
         Typed.ALL -> shown.arrived()
         Typed.PART -> shown.maybe()
-        Typed.NOTHING -> shown.notSent(if (terminalHidden(sessionId)) ChatOutbound.TERMINAL_HIDDEN else ChatOutbound.NOT_CONNECTED)
+        Typed.NOTHING -> shown.notSent(whyNothing(sessionId))
         Typed.DIALOG -> shown.notSent(ChatOutbound.reasonOf("E_DIALOG"))
         Typed.DIALOG_PART -> shown.stayed()
     }
@@ -640,7 +663,7 @@ internal class ClaudeControlService(
                 !had -> "Nedošlo: " + ChatOutbound.reasonOf(CrpInOnce.EXPIRED)
                 typed == Typed.ALL -> null
                 typed == Typed.DIALOG -> "Nedošlo: " + ChatOutbound.reasonOf("E_DIALOG")
-                typed == Typed.NOTHING -> "Nedošlo: " + if (terminalHidden(sessionId)) ChatOutbound.TERMINAL_HIDDEN else ChatOutbound.NOT_CONNECTED
+                typed == Typed.NOTHING -> "Nedošlo: " + whyNothing(sessionId)
                 else -> "Kód je možná napsaný, ale neodeslaný, dokonči ho v terminálu"
             }
         }.await()

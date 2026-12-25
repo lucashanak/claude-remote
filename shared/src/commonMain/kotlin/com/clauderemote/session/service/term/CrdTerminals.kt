@@ -22,9 +22,14 @@ internal interface CrdTerminals {
 internal interface CrdTermLink {
     val phase: StateFlow<TermPhase>
 
-    /** What the user typed or pasted, as the emulator gives it. */
-    fun text(data: String)
-    fun bytes(data: ByteArray)
+    /**
+     * What the user typed or pasted, as the emulator gives it. True = every key of it was taken (one the link still waits for the rest of
+     * counts); false = one was refused at once and is told, or there was no key in it (the mouse, a report of the focus). [lost]: a key of
+     * a call that was taken did not go in after all ([TermNotice.NotSent]); called like the sink, maybe more than once, never for a key
+     * that may have arrived.
+     */
+    fun text(data: String, lost: () -> Unit = {}): Boolean
+    fun bytes(data: ByteArray, lost: () -> Unit = {}): Boolean
 
     /** One reply of the emulator to a query of the pane. */
     fun reply(data: ByteArray)
@@ -74,6 +79,9 @@ internal interface CrdTermSink {
 
 /** What the user is told above the terminal; counts and codes only, never what was typed. */
 internal sealed interface TermNotice {
+    /** Keys did not go in, or may not have: always told, also when the terminal is not on the display or has ended. */
+    val lostKeys: Boolean get() = this is NotSent || this is Uncertain || this is Pause
+
     /** The screen is being loaded, keys are not sent. */
     data object Loading : TermNotice
 

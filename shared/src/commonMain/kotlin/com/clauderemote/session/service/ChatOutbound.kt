@@ -124,6 +124,9 @@ class ChatOutbound internal constructor(private val scope: CoroutineScope) {
         /** The tab's terminal goes through crd and only the terminal view holds it. */
         const val TERMINAL_HIDDEN = "z chatu to teď poslat nejde, otevři terminál"
 
+        /** The tab's terminal over crd refused the keys; the line above it says why. */
+        const val TERMINAL_REFUSED = "terminál klávesy zrovna nebere"
+
         const val STAYED = "Claude se mezitím zeptal, text zůstal v jeho vstupu neodeslaný"
 
         /** A command for all sessions was not typed into some of them. */

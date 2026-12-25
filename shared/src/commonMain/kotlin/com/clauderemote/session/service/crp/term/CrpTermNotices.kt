@@ -38,5 +38,5 @@ internal class CrpTermNotices {
     /** The terminal has ended: everything about lost keys at once. */
     fun rest(): List<TermNotice> = held.filter(::counts).also { held.clear() }
 
-    private fun counts(n: TermNotice) = n is TermNotice.NotSent || n is TermNotice.Uncertain || n is TermNotice.Elsewhere
+    private fun counts(n: TermNotice) = n.lostKeys || n is TermNotice.Elsewhere
 }

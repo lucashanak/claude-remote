@@ -319,6 +319,82 @@ class CrdTabWiringTest {
         )
     }
 
+    private fun sends() = listOf<(String) -> Unit>({ o.sendInput("a", it) }, { o.sendBytes("a", it.toByteArray()) }, { o.sendClaudeCommand("a", it) }, { o.sendEscape("a") })
+
+    /** The latch of the detector: true = the prompt on the screen was announced and no key has come since. */
+    private fun latch(set: Boolean? = null): Boolean {
+        val d = service<NotificationService>("notificationService").promptDetector
+        d.markInteracted("a")
+        val state = (d.javaClass.getDeclaredField("sessionStates").also { it.isAccessible = true }.get(d) as Map<*, *>)["a"]!!
+        val f = state.javaClass.getDeclaredField("waitingForInput").also { it.isAccessible = true }
+        if (set != null) f.set(state, set)
+        return f.get(state) as Boolean
+    }
+
+    /** N-1: a key the link refuses at once changes nothing: the dialog waits, and its terminal with the reason stays. */
+    @Test fun aKeyRefusedAtOnceChangesNoState() {
+        two()
+        val status = service<com.clauderemote.session.service.StatusService>("statusService")
+        status.updateActivity("a", SessionActivity.APPROVAL_NEEDED)
+        latch(true)
+        link("a").takes = false
+        for (send in sends()) send("\r")
+        o.sendMessage("a", "ahoj"); o.sendChatKey("a", "\u001b[A")
+        eventually("both told in the chat") { o.chatOutbound.state.value["a"].orEmpty().size == 2 }
+        assertEquals(SessionActivity.APPROVAL_NEEDED, o.sessionActivities.value["a"]); assertTrue(latch())
+        assertFalse(o.claudeControlForTest.sendClaudeCommand("a", "x"))
+        status.updateActivity("a", SessionActivity.WAITING_FOR_INPUT)
+        o.sendMessage("a", "ahoj")
+        eventually("told") { o.chatOutbound.state.value["a"].orEmpty().size == 3 }
+        assertEquals("Nedošlo: terminál klávesy zrovna nebere", com.clauderemote.ui.outgoingLine(o.chatOutbound.state.value["a"]!!.last()))
+        assertEquals("", link("a").typed.toString()); assertEquals(SessionActivity.WAITING_FOR_INPUT, o.sessionActivities.value["a"])
+        link("a").takes = true
+        o.sendInput("a", "\r")
+        assertEquals(SessionActivity.WORKING, o.sessionActivities.value["a"]); assertFalse(latch())
+    }
+
+    /** A taken key that did not go in after all: the state before it is back, dialog and all, unless something changed it since. */
+    @Test fun aTakenKeyThatWasLostGivesTheStateBack() {
+        two()
+        val status = service<com.clauderemote.session.service.StatusService>("statusService")
+        val detector = service<NotificationService>("notificationService").promptDetector
+        val dialog = com.clauderemote.session.service.PromptFingerprint("perm:1", com.clauderemote.session.service.PromptKind.PERMISSION)
+        fun activity() = o.sessionActivities.value["a"]
+        fun ask() { status.updateActivity("a", SessionActivity.WORKING); status.promptTokens.note("a", dialog, text = "Bash: x"); status.updateActivity("a", SessionActivity.APPROVAL_NEEDED); link("a").lost.clear() }
+        for (send in sends()) {
+            ask()
+            val shown = status.promptTokens.shown.value["a"]; val since = status.activitySinceMs("a")
+            Thread.sleep(5)
+            send("\r")
+            assertEquals(SessionActivity.WORKING, activity()); assertNull(status.promptTokens.current("a"))
+            link("a").lost.single()(); link("a").lost.single()()
+            assertEquals(SessionActivity.APPROVAL_NEEDED, activity())
+            assertEquals(shown, status.promptTokens.shown.value["a"]); assertEquals(since, status.activitySinceMs("a"))
+            assertTrue(status.lastApprovalAtMs("a") > since!!, "seen anew: an old statusline does not cover it")
+        }
+        ask(); o.sendInput("a", "1"); o.sendInput("a", "\r")
+        link("a").lost[1](); assertEquals(SessionActivity.WORKING, activity(), "the one before it went in")
+        link("a").lost[0](); assertEquals(SessionActivity.APPROVAL_NEEDED, activity())
+        status.clearActivity("a"); link("a").lost.clear(); o.sendInput("a", "x"); link("a").lost.single()(); assertNull(activity()); assertNull(status.activitySinceMs("a"))
+        // lost before the send returned
+        ask(); link("a").onTyped = { link("a").lost.forEach { it() } }
+        o.sendInput("a", "\r"); assertEquals(SessionActivity.APPROVAL_NEEDED, activity())
+        link("a").onTyped = {}
+        val changes = listOf<Pair<SessionActivity, () -> Unit>>(
+            SessionActivity.WAITING_FOR_INPUT to { status.updateActivity("a", SessionActivity.WAITING_FOR_INPUT) },
+            SessionActivity.WORKING to { status.updateActivity("a", SessionActivity.WAITING_FOR_INPUT); Thread.sleep(5); status.updateActivity("a", SessionActivity.WORKING) },
+            SessionActivity.WORKING to { status.promptTokens.note("a", dialog.copy(key = "perm:2")) },
+            SessionActivity.WORKING to { detector.markHookEvents("a", System.currentTimeMillis() + 1) },
+        )
+        for ((after, change) in changes) {
+            ask(); o.sendInput("a", "\r"); change(); link("a").lost.single()()
+            assertEquals(after, activity(), "something changed it since")
+        }
+        // and a tab closed meanwhile stays forgotten
+        ask(); o.sendInput("a", "\r"); status.clearActivity("a"); link("a").lost.single()()
+        assertNull(activity()); assertNull(status.promptTokens.current("a"))
+    }
+
     @Test fun etGoesBeforeCrdAndCrdBeforeAShell() {
         two()
         val typed = ByteArrayOutputStream()

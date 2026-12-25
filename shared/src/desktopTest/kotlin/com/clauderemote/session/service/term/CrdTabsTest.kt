@@ -26,8 +26,16 @@ internal class FakeCrdTerminals : CrdTerminals {
         val acks = java.util.concurrent.CopyOnWriteArrayList<Pair<String, Boolean>>()
 
         var onTyped: () -> Unit = {}
-        override fun text(data: String) { typed.append(data); onTyped() }
-        override fun bytes(data: ByteArray) { typed.append(String(data)); onTyped() }
+
+        /** False: every key is refused at once. */
+        var takes = true
+        val lost = java.util.concurrent.CopyOnWriteArrayList<() -> Unit>()
+        override fun text(data: String, lost: () -> Unit): Boolean {
+            if (!takes) return false
+            this.lost += lost; typed.append(data); onTyped()
+            return true
+        }
+        override fun bytes(data: ByteArray, lost: () -> Unit) = text(String(data), lost)
         override fun reply(data: ByteArray) { replies.append(String(data)) }
         override fun resize(cols: Int, rows: Int) { size = cols to rows }
         override fun shown(on: Boolean) {
@@ -503,11 +511,13 @@ class CrdTabsTest {
         advanceTimeBy(CrdTabs.BAR_MS + 1); runCurrent()
         assertEquals("Posledních 2 kláves možná nedošlo. Zkontroluj obrazovku.", r.bar())
         assertEquals("tajne", r.tabs.reveal("a"))
-        old.notice(TermNotice.Uncertain(1)); old.notice(TermNotice.Healing)
+        old.notice(TermNotice.Uncertain(1)); old.notice(TermNotice.Healing); old.notice(TermNotice.Pause)
         advanceTimeBy(CrdTabs.BAR_MS + 1); runCurrent()
         assertEquals("Posledních 3 kláves možná nedošlo. Zkontroluj obrazovku.", r.bar())
         r.tabs.proceed("a")
         assertNull(r.bar(), "but its state is nobody's any more")
+        old.notice(TermNotice.Pause); advanceTimeBy(CrdTabs.BAR_MS + 1); runCurrent()
+        assertEquals("Část kláves nedošla. Na chvíli přestaň psát a zkontroluj obrazovku.", r.bar())
     }
 
     @Test fun aRefusalWithoutAButtonGoesAwayByItself() = rig { r ->
@@ -540,6 +550,17 @@ class CrdTabsTest {
         assertEquals(emptyList(), r.chat)
         advanceTimeBy(CrdTabs.PASSING_MS + 1); runCurrent()
         assertNull(r.bar("b"))
+    }
+
+    /** The other terminal is one of a server without crd; and a key dropped behind a lost one is told off the display too. */
+    @Test fun keysLostOffTheDisplayAreToldOverAnyTerminal() = rig { r ->
+        r.tabs.setView(true); r.tabs.attach("a"); runCurrent()
+        r.switchTo("b")
+        r.link.notice(TermNotice.Pause); runCurrent()
+        assertEquals("Klávesy v záložce „T-a“: neodesláno, předchozí klávesa nedošla.", r.bar("b"))
+        r.tabs.setView(false)
+        r.link.notice(TermNotice.Pause)
+        assertEquals(listOf("b: Klávesy v záložce „T-a“: předchozí klávesa nedošla"), r.chat)
     }
 
     @Test fun aLineAboutKeysLostOffTheDisplayWaitsUntilItIsSeen() = rig { r ->

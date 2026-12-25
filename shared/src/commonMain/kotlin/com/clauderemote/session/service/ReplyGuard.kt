@@ -473,7 +473,7 @@ internal class PromptTokens(private val clock: () -> Long = { System.currentTime
             NotifyKeys.hookEvent(prompt.key) ?: aliases.firstNotNullOfOrNull { NotifyKeys.hookEvent(it) }
     }
 
-    private class Entry(val current: Current, val atMs: Long, val replaced: Entry?)
+    internal class Entry(val current: Current, val atMs: Long, val replaced: Entry?)
 
     private val lock = Any()
     private val tokens = HashMap<String, Entry>()
@@ -529,6 +529,14 @@ internal class PromptTokens(private val clock: () -> Long = { System.currentTime
             else -> return@synchronized
         }
         tokens[sessionId] = Entry(merged, e.atMs, e.replaced)
+        publish()
+    }
+
+    /** All that is known of the session's prompt, for [putBack]. */
+    internal fun entry(sessionId: String): Entry? = synchronized(lock) { tokens[sessionId] }
+
+    internal fun putBack(sessionId: String, entry: Entry?) = synchronized(lock) {
+        if (entry == null) tokens.remove(sessionId) else tokens[sessionId] = entry
         publish()
     }
 
