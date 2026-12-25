@@ -84,8 +84,11 @@ internal data class InboxItem(
     /** For a [InboxKind.PERMISSION]: whether only a hold may approve it. */
     val risk: PermRisk.Verdict? = null,
 ) {
-    /** The identity drafts, results and "gone" are tracked by. With the session: a prompt's key alone may be shared (INSTRUCTION_KEY). */
+    /** The identity drafts and "gone" are tracked by. With the session: a prompt's key alone may be shared (INSTRUCTION_KEY). */
     val key: String get() = "$sessionId#${prompt?.key ?: kind.name}"
+
+    /** This one wait: a later question of the session may carry the same [key] (INSTRUCTION_KEY), but it began at another time. */
+    val wait: String get() = "$key@$sinceMs"
 }
 
 /** How the Velín lets a [InboxItem] be approved ([Velin.approvalMode]). */
@@ -338,12 +341,12 @@ internal object Velin {
     /**
      * Items that left the inbox although no answer went out from here: another device, the
      * terminal or the watch answered them. The screen shows them briefly as "už vyřízeno jinde".
-     * [live]: sessions still connected and running Claude — an item that left because its tab
+     * [answeredHere]: [InboxItem.wait]s. [live]: sessions still connected and running Claude — an item that left because its tab
      * dropped or its Claude exited was answered by nobody.
      */
     fun goneElsewhere(previous: List<InboxItem>, now: List<InboxItem>, answeredHere: Set<String>, live: Set<String>): List<InboxItem> {
         val nowKeys = now.mapTo(HashSet()) { it.key }
-        return previous.filter { it.key !in nowKeys && it.key !in answeredHere && it.sessionId in live }
+        return previous.filter { it.key !in nowKeys && it.wait !in answeredHere && it.sessionId in live }
     }
 }
 

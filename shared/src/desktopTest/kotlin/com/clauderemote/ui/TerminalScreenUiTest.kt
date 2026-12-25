@@ -14,6 +14,7 @@ import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.unit.dp
 import com.clauderemote.model.ClaudeSession
 import com.clauderemote.model.RemoteSession
+import com.clauderemote.session.transcript.TranscriptEntry
 import com.clauderemote.ui.components.DesktopWindowing
 import com.clauderemote.ui.theme.CRTerminalView
 import com.clauderemote.ui.theme.LocalCRTerminalView
@@ -38,12 +39,16 @@ class TerminalScreenUiTest {
     private var redrawn = 0
     private val keys = MutableSharedFlow<AppShortcut>(extraBufferCapacity = 4)
 
-    private fun screen(tabs: List<ClaudeSession>, view: CRTerminalView = CRTerminalView.Raw, act: suspend UiScene.() -> Unit) = UiScene.run(1200, 1000, 1f, {
+    private var active by mutableStateOf("s1")
+    private var entries by mutableStateOf(emptyList<TranscriptEntry>())
+    private val attached = mutableListOf<String>()
+
+    private fun screen(tabs: List<ClaudeSession>, view: CRTerminalView = CRTerminalView.Raw, remotes: List<RemoteSession> = emptyList(), act: suspend UiScene.() -> Unit) = UiScene.run(1200, 1000, 1f, {
         CompositionLocalProvider(LocalCRTerminalView provides view) {
             TerminalScreen(
-                tabs = tabs, activeTabId = tabs[0].id, onTabSwitch = {}, onTabClose = {}, onNewTab = {}, onMenuOpen = {}, onSendCommand = { sent += it },
+                tabs = tabs, activeTabId = active, onTabSwitch = { active = it }, remoteSessions = remotes, onAttachRemote = { attached += it.tmuxSession.name }, onTabClose = {}, onNewTab = {}, onMenuOpen = {}, onSendCommand = { sent += it },
                 onSwitchModel = {}, onSendEscape = {}, onRenameSession = { id, alias -> renamed += id to alias }, externalShortcuts = keys,
-                onTerminalContentVisible = { redrawn++ }, terminalContent = { Box(it) },
+                onTerminalContentVisible = { redrawn++ }, transcriptEntries = entries, liveModelId = "claude-opus-5-5", terminalContent = { Box(it) },
             )
         }
     }, act)
@@ -57,6 +62,41 @@ class TerminalScreenUiTest {
         click("⋮")
         click("Command Palette")
         bounds("COMMANDS")
+    }
+
+    /** TERM-19 */
+    @Test fun theArrowsStepThroughTheOpenTabsAsCtrlTabDoes() = screen(D.sessions, remotes = D.remotes) {
+        fun counter() = texts().single { Regex("""\d+/\d+""").matches(it) }
+        assertEquals("1/6", counter())
+        click("Previous session")
+        assertEquals("s6" to "6/6", active to counter(), "round the end")
+        for (id in listOf("s1", "s2", "s3")) { click("Next session"); assertEquals(id, active) }
+        assertEquals("3/6", counter())
+        keys.emit(AppShortcut.NEXT_SESSION); frames()
+        assertEquals("s4", active)
+        click("Previous session")
+        assertEquals("s3", active)
+        assertEquals(emptyList(), attached, "a session that is not open here is never connected by an arrow")
+    }
+
+    /** TERM-19 */
+    @Test fun aSingleOpenTabHasNowhereToStepTo() = screen(D.sessions.take(1), remotes = D.remotes) {
+        assertNotNull(find("1/1"))
+        assertFalse(enabled("Previous session") || enabled("Next session"))
+    }
+
+    /** K3-3: the control bar's own part is in TerminalBarsTest; this is what the screen hands it. */
+    @Test fun aNewAnswerOfTheOldModelTakesThePickedOneBack() {
+        fun answer(id: String) = TranscriptEntry.AssistantText(id, "2026-01-01T10:00:00.000Z", "hotovo", "claude-opus-5-5")
+        entries = listOf(answer("a1"))
+        screen(D.sessions.take(1)) {
+            click("OPUS"); click("Sonnet")
+            assertNotNull(find("Sonnet…"))
+            entries = entries + answer("a2")
+            frames()
+            assertNull(find("Sonnet…"))
+            assertNotNull(find("OPUS"))
+        }
     }
 
     /** TERM-5: these tests draw in one window, where nothing covers the palette; over the real terminal it is a window. */

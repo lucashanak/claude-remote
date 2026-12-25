@@ -161,6 +161,42 @@ class CommonPartsDrawTest {
         }
     }
 
+    /** SEZN-19 */
+    @Test fun theListShowsTheTimeSinceTheLastActivityOfEachServersSession() {
+        val now = System.currentTimeMillis() / 1000
+        fun on(s: com.clauderemote.model.SshServer, id: String) = D.session(id, s, "~/web", "stejná", ageMin = 2900).copy(tmuxSessionName = "stejny-nazev")
+        fun listed(s: com.clauderemote.model.SshServer, name: String, agoS: Long?) = com.clauderemote.model.RemoteSession(
+            s, com.clauderemote.model.TmuxSession(name, 1, false, "${now - 900_000}", if (agoS == null) 0 else now - agoS),
+        )
+        val open = listOf(on(D.atlas, "a"), on(D.borealis, "b"), D.session("c", D.atlas, "~/bez-udaje", "nová"))
+        val remotes = listOf(
+            listed(D.atlas, "stejny-nazev", 330), listed(D.borealis, "stejny-nazev", 11_430),
+            listed(D.atlas, "claude-atlas-mapy--daleka", 26 * 3600 + 30), listed(D.atlas, "claude-atlas-mapy--neznama", null),
+        )
+        ComponentRig.run(content = { SessionDrawer(true, open, remoteSessions = remotes) }) {
+            fun times() = nodes(false).flatMap { it.config.getOrNull(SemanticsProperties.ContentDescription).orEmpty() }.filter { "aktivita" in it }
+            assertEquals(setOf("Poslední aktivita před 5m", "Poslední aktivita před 3h10m", "Poslední aktivita před 1d2h"), times().toSet())
+            assertEquals(3, times().size, "nothing where the server did not say")
+            assertTrue("nová" in texts() && "neznama" in texts(), texts().toString())
+        }
+    }
+
+    /** PRUR-28 */
+    @Test fun theSessionMenuIsCzechAndItsDialogNamesTheActionTheSame() {
+        val done = mutableListOf<String>()
+        ComponentRig.run(content = {
+            SessionContextSheet("t", "s", CRStatus.Idle, true, { done += "rename" }, { done += "reconnect" }, { done += "close" }, { done += "dismiss" }, onHide = { done += "hide" }, onTogglePriority = {})
+        }) {
+            assertEquals(listOf("Označit jako prioritní", "Přejmenovat", "Znovu připojit", "Skrýt z tohoto zařízení (běží dál)", "Ukončit session všude", "Zrušit"), texts().drop(2))
+            for (label in listOf("Přejmenovat", "Znovu připojit", "Skrýt z", "Ukončit session všude", "Zrušit")) click(label)
+        }
+        assertEquals(listOf("rename", "reconnect", "hide", "close", "dismiss"), done)
+        ComponentRig.run(content = { RenameSessionDialog("košík", {}, {}, action = RENAME_CS) }) {
+            assertTrue("Přejmenovat session" in texts() && "Přejmenovat" in texts() && texts().none { "Rename" in it }, texts().toString())
+        }
+        assertTrue("action = RENAME_CS," in File("src/commonMain/kotlin/com/clauderemote/ui/App.kt").readText().substringAfter("RenameSessionDialog(").substringBefore("AppErrorDialog("))
+    }
+
     /** SEZN-18 */
     @Test fun theRefreshButtonIsThereOnlyWhenItRefreshes() {
         ComponentRig.run(content = { SessionDrawer(true, D.sessions) }) { assertEquals(0, all("Obnovit seznam").size + all("Reattach all").size) }
@@ -263,7 +299,7 @@ class CommonPartsDrawTest {
         Box(Modifier.fillMaxWidth().height(1.dp).background(Color.Black))
         SessionContextSheet("velmi-dlouhy-nazev-session-ktery-se-na-jeden-radek-nevejde", "atlas · /srv/www/zakaznici/backend", CRStatus.Idle, true, {}, {}, {}, {})
     }) {
-        assertTrue(box("velmi-dlouhy").height > 1.5 * box("Reconnect").height, "${box("velmi-dlouhy")}")
+        assertTrue(box("velmi-dlouhy").height > 1.5 * box("Znovu připojit").height, "${box("velmi-dlouhy")}")
         assertTrue("atlas · …/zakaznici/backend" in texts(), texts().toString())
     }
 }

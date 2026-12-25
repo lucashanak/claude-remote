@@ -58,6 +58,9 @@ import com.clauderemote.ui.theme.CRStatusViz
 import com.clauderemote.ui.theme.CRTheme
 import com.clauderemote.ui.theme.CRType
 
+/** The action's name in [SessionContextSheet], carried on by the dialog it opens. */
+internal const val RENAME_CS = "Přejmenovat"
+
 /** Map a session activity to the status-dot style used in the menu header. */
 fun SessionActivity.toMenuCRStatus(): CRStatus = when (this) {
     SessionActivity.WORKING -> CRStatus.Working
@@ -138,14 +141,14 @@ fun SessionContextSheet(
                     )
                 }
                 if (canRename) {
-                    MenuRow(Icons.Default.Edit, "Rename", c.text, onRename)
+                    MenuRow(Icons.Default.Edit, RENAME_CS, c.text, onRename)
                 }
-                MenuRow(Icons.Default.Refresh, "Reconnect", c.text, onReconnect)
+                MenuRow(Icons.Default.Refresh, "Znovu připojit", c.text, onReconnect)
                 // Kept apart from Close on purpose: Close kills the session for every device, this only drops the tab here.
                 if (onHide != null) {
                     MenuRow(Icons.Default.VisibilityOff, "Skrýt z tohoto zařízení (běží dál)", c.text, onHide)
                 }
-                MenuRow(Icons.Default.Close, "Close session", c.disconnected, onClose)
+                MenuRow(Icons.Default.Close, "Ukončit session všude", c.disconnected, onClose)
 
                 HorizontalDivider(color = c.border, thickness = 1.dp)
                 Row(
@@ -153,7 +156,7 @@ fun SessionContextSheet(
                         .padding(horizontal = 16.dp, vertical = 11.dp),
                     horizontalArrangement = Arrangement.Center,
                 ) {
-                    Text("Cancel", style = CRType.bodyDim, color = c.textDim)
+                    Text("Zrušit", style = CRType.bodyDim, color = c.textDim)
                 }
             }
         }
@@ -248,6 +251,8 @@ fun RenameSessionDialog(
     onDismiss: () -> Unit,
     attempted: String? = null,
     problem: String? = null,
+    /** What the menu that opened the dialog calls the action. */
+    action: String = "Rename",
 ) {
     val c = CRTheme.colors
     val max = com.clauderemote.model.TmuxNameParser.ALIAS_MAX
@@ -271,7 +276,7 @@ fun RenameSessionDialog(
             padding = androidx.compose.foundation.layout.PaddingValues(16.dp),
         ) {
             Column(Modifier.fillMaxWidth()) {
-                Text("Rename session", style = CRType.cardTitle, color = c.text)
+                Text("$action session", style = CRType.cardTitle, color = c.text)
                 Spacer(Modifier.height(14.dp))
                 val shape = RoundedCornerShape(8.dp)
                 val focus = remember { FocusRequester() }
@@ -320,7 +325,7 @@ fun RenameSessionDialog(
                         modifier = Modifier.clickable(onClick = onDismiss).padding(horizontal = 12.dp, vertical = 8.dp),
                     )
                     Text(
-                        "Rename",
+                        action,
                         style = CRType.cardTitle,
                         color = c.accent,
                         modifier = Modifier.clickable { submit() }.padding(horizontal = 12.dp, vertical = 8.dp),

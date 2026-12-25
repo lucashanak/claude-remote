@@ -62,7 +62,7 @@ class TerminalBarsTest {
 
     @Test fun theCrumbsNeverRunIntoTheBadge() {
         fun crumbs(w: Int, touch: Boolean, act: suspend UiScene.() -> Unit) =
-            UiScene.run(w, 100, 1f, { CrumbBar(long, emptyList(), 28, 30, {}, {}, {}, SessionActivity.WORKING, touch) }, act)
+            UiScene.run(w, 100, 1f, { CrumbBar(long, 28, 30, {}, {}, {}, SessionActivity.WORKING, touch) }, act)
         val folder = long.folder.substringAfterLast('/')
         for ((w, touch) in listOf(320 to true, 393 to true, 393 to false, 700 to false)) crumbs(w, touch) {
             val names = texts().single { folder in it }
@@ -72,6 +72,18 @@ class TerminalBarsTest {
             assertTrue(bounds("29/30").right < w)
             assertEquals(w >= 480, long.server.name in names, "$w dp: $names")
             assertNotNull(find("Sessions"))
+        }
+    }
+
+    /** TERM-19 */
+    @Test fun theArrowsAreLargeEnoughForAFinger() {
+        for (w in listOf(320, 393)) for (font in listOf(1f, 1.6f)) UiScene.run(w, 100, font, { CrumbBar(long, 28, 30, {}, {}, {}, SessionActivity.APPROVAL_NEEDED, true) }) {
+            for (arrow in listOf("Previous session", "Next session")) buttonBounds(arrow).let {
+                assertTrue(it.width >= 36f && it.height >= 36f && it.right <= w, "$w dp, font $font: $arrow $it")
+            }
+            val names = bounds(texts().single { long.folder.substringAfterLast('/') in it })
+            assertTrue(names.width >= 60f, "$w dp, font $font: the names have ${names.width} dp")
+            assertTrue(names.right <= bounds("Approval").left, "$w dp, font $font")
         }
     }
 

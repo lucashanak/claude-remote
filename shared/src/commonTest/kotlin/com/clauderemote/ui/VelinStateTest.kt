@@ -63,7 +63,7 @@ class VelinStateTest {
         for (why in listOf(RefuseReason.NOT_CONNECTED, RefuseReason.ALREADY_ANSWERED)) {
             send(why)
             assertEquals("dlouhá odpověď", r.draft(q))
-            assertEquals(ReplyOutcome.Refused(why), r.outcomes[q.key], "kept for whoever comes back to the screen")
+            assertEquals(ReplyOutcome.Refused(why), r.outcomes[q.wait], "kept for whoever comes back to the screen")
         }
         for (why in listOf(null, RefuseReason.MAYBE_SENT, RefuseReason.TYPED_NOT_SENT)) {
             r.setDraft(q, "x")
@@ -79,7 +79,7 @@ class VelinStateTest {
         var sends = 0
         repeat(2) { r.answer(q, ReplyGuard.Reply.TEXT) { sends++; done = it } }
         assertEquals(1, sends, "one at a time")
-        assertEquals(listOf(q.key), r.answeredHere.toList())
+        assertEquals(listOf(q.wait), r.answeredHere.toList())
         done!!(RefuseReason.NOT_CONNECTED); runCurrent()
         assertTrue(r.answeredHere.isEmpty())
     }
@@ -93,11 +93,11 @@ class VelinStateTest {
         assertEquals("", r.draft(b))
         assertNull(r.leftover(b))
         r.answer(a, ReplyGuard.Reply.TEXT) { it(null) }; runCurrent()
-        assertEquals(ReplyOutcome.Sent, r.outcomes[a.key])
-        assertNull(r.outcomes[b.key])
-        assertEquals(listOf(a.key), r.answeredHere.toList())
-        r.inboxIs(setOf(b.key))
-        assertNull(r.outcomes[a.key], "it left while no Velín was open")
+        assertEquals(ReplyOutcome.Sent, r.outcomes[a.wait])
+        assertNull(r.outcomes[b.wait])
+        assertEquals(listOf(a.wait), r.answeredHere.toList())
+        r.inboxIs(setOf(b.wait))
+        assertNull(r.outcomes[a.wait], "it left while no Velín was open")
         assertTrue(r.answeredHere.isEmpty())
     }
 
@@ -110,13 +110,32 @@ class VelinStateTest {
         answer()
         r.inboxIs(emptySet())
         done[0](null); runCurrent()
-        assertNull(r.outcomes[q.key])
+        assertNull(r.outcomes[q.wait])
         assertEquals("", r.draft(q), "it was sent all the same")
         answer(); r.inboxIs(emptySet()); answer()
         done[1](null); runCurrent()
-        assertEquals(ReplyOutcome.Sending, r.outcomes[q.key], "the result of an earlier answer")
+        assertEquals(ReplyOutcome.Sending, r.outcomes[q.wait], "the result of an earlier answer")
         done[2](null); runCurrent()
-        assertEquals(ReplyOutcome.Sent, r.outcomes[q.key])
+        assertEquals(ReplyOutcome.Sent, r.outcomes[q.wait])
+    }
+
+    /** K3-1: the next question of a session may carry the same key, and no Velín was open to see the first one leave. */
+    @Test fun theNextQuestionUnderTheSameKeyShowsNoResultOfTheLast() = runTest {
+        val r = VelinReplies(this)
+        val first = item(ReplyGuard.INSTRUCTION_KEY)
+        val next = first.copy(text = "a dál?", sinceMs = 2)
+        assertEquals(first.key, next.key)
+        r.answer(first, ReplyGuard.Reply.TEXT) { it(null) }; runCurrent()
+        assertEquals(ReplyOutcome.Sent, r.outcomes[first.wait])
+        assertNull(r.outcomes[next.wait], "nothing was answered to this one")
+        var late: ((RefuseReason?) -> Unit)? = null
+        r.answer(next, ReplyGuard.Reply.TEXT) { late = it }
+        assertEquals(ReplyOutcome.Sending, r.outcomes[next.wait], "it can be answered")
+        r.inboxIs(setOf(next.wait))
+        assertEquals(setOf(next.wait), r.outcomes.keys.toSet())
+        assertEquals(listOf(next.wait), r.answeredHere.toList())
+        late!!(null); runCurrent()
+        assertEquals(ReplyOutcome.Sent, r.outcomes[next.wait])
     }
 
     @Test fun aDraftIsNeverPutUnderAnotherQuestionOnlyOffered() = runTest {

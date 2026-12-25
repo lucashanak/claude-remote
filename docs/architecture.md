@@ -106,7 +106,7 @@ data class ClaudeSession(
 
 Computed properties:
 - `tabTitle` — `"serverName:folderName"` for display in session dropdown
-- `durationText` — Human-readable elapsed time (`"5m"`, `"1h23m"`)
+- `durationText` — Human-readable age (`"5m"`, `"1h23m"`), shown in the launcher; the session drawer shows the time since tmux's last activity instead (`ui/LastActivity.kt`)
 
 ### Enums (`model/Enums.kt`)
 

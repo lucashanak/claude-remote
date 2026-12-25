@@ -397,11 +397,9 @@ fun TerminalScreen(
     // the top, close, reopen, and it would yank you back down to where you were
     // an hour ago.
     var drawerAnchor by remember { mutableStateOf(appSettings?.sessionDrawerAnchor.orEmpty()) }
-    // tmux's last-activity stamp per session name, from the remote listing —
+    // tmux's last-activity stamp per session, from the remote listing —
     // the only "when did I last use this" the app has (see TmuxSession).
-    val tmuxActivityByName = remember(remoteSessions) {
-        remoteSessions.associate { it.tmuxSession.name to it.tmuxSession.lastActivity }
-    }
+    val tmuxActivity = remember(remoteSessions) { activityByTmux(remoteSessions) }
     var showExpanded by remember { mutableStateOf(false) }
 
     // Tapping a path in a Claude answer opens the confirm dialog. Null when the
@@ -626,7 +624,7 @@ fun TerminalScreen(
                     onAttachRemote = onAttachRemote,
                     onRenameSession = onRenameSession,
                     onSessionLongPress = onSessionLongPress,
-                    tmuxActivityByName = tmuxActivityByName,
+                    tmuxActivity = tmuxActivity,
                     defaultMode = appSettings?.defaultClaudeMode ?: com.clauderemote.model.ClaudeMode.YOLO,
                     accountTags = accountTags,
                     fableSessionIds = fableSessionIds,
@@ -711,30 +709,15 @@ fun TerminalScreen(
                 // Not in keyboard mode: it repeats the top bar's title, and the
                 // one thing it adds (‹ 3/45 ›) is what Ctrl+Tab does.
                 if (activeSession != null && !keyboardMode) {
-                    val allFlat = remember(allSessions) { allSessions.values.flatten() }
-                    val idx = allFlat.indexOfFirst { it.tab?.id == activeTabId }.coerceAtLeast(0)
-                    val total = allFlat.size.coerceAtLeast(1)
                     CrumbBar(
                         session = activeSession,
                         activity = sessionActivities[activeSession.id],
-                        allSessions = allFlat,
-                        index = idx,
-                        total = total,
+                        // Open tabs only, in Ctrl+Tab's order: an arrow never connects a session.
+                        index = tabs.indexOfFirst { it.id == activeTabId }.coerceAtLeast(0),
+                        total = tabs.size.coerceAtLeast(1),
                         onOpenDrawer = { openSessions() },
-                        onPrev = {
-                            if (idx > 0) {
-                                val prev = allFlat[idx - 1]
-                                if (prev.tab != null) onTabSwitch(prev.tab.id)
-                                else if (prev.remote != null) onAttachRemote?.invoke(prev.remote)
-                            }
-                        },
-                        onNext = {
-                            if (idx < total - 1) {
-                                val next = allFlat[idx + 1]
-                                if (next.tab != null) onTabSwitch(next.tab.id)
-                                else if (next.remote != null) onAttachRemote?.invoke(next.remote)
-                            }
-                        },
+                        onPrev = { stepSession(-1) },
+                        onNext = { stepSession(+1) },
                     )
                 }
 

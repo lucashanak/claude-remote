@@ -73,6 +73,10 @@ internal class JarvisPanelState(
     var jarvisLoading by mutableStateOf(false)
     /** Outcome of the last change (proposal, mode), shown under the header until the next one. */
     var notice by mutableStateOf<String?>(null)
+        private set
+    /** [notice] is about a proposal: shown by the proposals while some are left. */
+    var noticeOfProposal by mutableStateOf(false)
+        private set
     /** Proposal ids with a decision on its way. */
     val deciding = mutableStateListOf<String>()
 
@@ -193,6 +197,7 @@ internal class JarvisPanelState(
             val r = JarvisData.parseRun(
                 run(server, JarvisData.decideProposal(p, approve, installId()), JarvisData.decideTimeoutMs(p, approve)),
             )
+            noticeOfProposal = true
             notice = if (r.ok) (if (approve) JarvisData.approvedNotice(p, r.message) else "Zahozeno") else r.message
             loadJarvis(server)
         } finally {
@@ -202,6 +207,7 @@ internal class JarvisPanelState(
 
     suspend fun setMode(server: SshServer?, kind: JarvisMode.Kind, forMinutes: Int?) {
         if (settingMode != null) return
+        noticeOfProposal = false
         if (server == null) { notice = NO_SERVER; return }
         settingMode = kind
         try {
@@ -371,17 +377,25 @@ internal fun JarvisPane(
 ) {
     val c = CRTheme.colors
     var pulled by remember { mutableStateOf(false) }
-    Column(modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+    BoxWithConstraints(modifier.fillMaxSize()) {
+    val upperMax = if (jarvisTab != null) maxHeight / 2 else 2000.dp
+    Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         // Around the scrolled part only: the conversation below scrolls (and loads) by itself.
         PullToRefreshBox(
             isRefreshing = pulled,
             onRefresh = { scope.launch { pulled = true; try { onRefresh() } finally { pulled = false } } },
-            modifier = Modifier.fillMaxWidth().heightIn(max = if (jarvisTab != null) 380.dp else 2000.dp),
+            modifier = Modifier.fillMaxWidth().heightIn(max = upperMax),
         ) {
         Column(
             Modifier.fillMaxWidth().verticalScroll(rememberScrollState()),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
+            // What waits for a decision comes before the settings, and what became of the last one stays with the rest of them.
+            val noticeAbove = state.noticeOfProposal && state.proposals.isNotEmpty()
+            if (noticeAbove) state.notice?.let { Text(it, style = CRType.bodyDim, color = c.textDim) }
+            state.proposals.forEach { p ->
+                ProposalCard(p, now, state.skewMs, busy = p.id in state.deciding) { approve -> scope.launch { state.decide(server, p, approve) } }
+            }
             CRCard {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -429,12 +443,9 @@ internal fun JarvisPane(
                     // the conversation mode (F5a): talk to him with the headset, the answer read aloud
                     JarvisTalkRow()
                     state.briefing?.let { Text(it, style = CRType.bodyDim, color = c.text) }
-                    state.notice?.let { Text(it, style = CRType.bodyDim, color = c.textDim) }
+                    if (!noticeAbove) state.notice?.let { Text(it, style = CRType.bodyDim, color = c.textDim) }
                     state.jarvisError?.let { Text(it, style = CRType.bodyDim, color = c.disconnected) }
                 }
-            }
-            state.proposals.forEach { p ->
-                ProposalCard(p, now, state.skewMs, busy = p.id in state.deciding) { approve -> scope.launch { state.decide(server, p, approve) } }
             }
             if (state.recentAlerts.isNotEmpty()) {
                 Text("NOVINKY · ${state.recentAlerts.size}", style = CRType.sectionH, color = c.textDim)
@@ -455,6 +466,7 @@ internal fun JarvisPane(
                 )
             }
         }
+    }
     }
 }
 

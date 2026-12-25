@@ -94,12 +94,12 @@ internal fun SessionSidePanel(
     collapsedGroups: Set<String> = emptySet(),
     onToggleGroup: ((String) -> Unit)? = null,
     /**
-     * tmux `#{session_activity}` per tmux session name, for ordering rows by
+     * tmux `#{session_activity}` per (server id, tmux session name), for ordering rows by
      * what was last used. Supplied by the caller because an ATTACHED session's
      * stamp lives in the remote listing, which this panel doesn't see once the
      * two lists have been merged into [allSessions].
      */
-    tmuxActivityByName: Map<String, Long> = emptyMap(),
+    tmuxActivity: Map<Pair<String, String>, Long> = emptyMap(),
     /**
      * Mode new sessions get; rows in it show no pill. Same reasoning as the
      * drawer's parameter — with YOLO as the default the pill was on every row,
@@ -223,11 +223,11 @@ internal fun SessionSidePanel(
                         sessionActivities[tab.id] == com.clauderemote.model.SessionActivity.APPROVAL_NEEDED,
                     isActive = tab?.id == activeTabId,
                     // tmux's own last-activity stamp. For an attached tab it
-                    // comes from the remote listing keyed by tmux name, since
+                    // comes from the remote listing (see tmuxActivity), since
                     // the tab itself only knows when the APP connected — the
                     // same instant for everything after a restore-on-boot.
                     activityAt = remote?.tmuxSession?.lastActivity
-                        ?: tab?.let { tmuxActivityByName[it.tmuxSessionName] }
+                        ?: tab?.let { tmuxActivity[it.server.id to it.tmuxSessionName] }
                         ?: 0L,
                     priority = (tab?.tmuxSessionName ?: remote?.tmuxSession?.name)
                         ?.let { name -> server?.id?.let { name in priorities[it].orEmpty() } } == true,

@@ -15,8 +15,9 @@ internal sealed interface ReplyOutcome {
 
 /**
  * The inbox's half-written answers and what became of the sent ones, kept outside the Velín (App holds it): scrolling a
- * card away, another tab or another screen loses neither. Everything is keyed by the session and its prompt
- * ([InboxItem.key]), so a text never turns up under another question by itself. [scope] is the UI's own (Main) and outlives the screen.
+ * card away, another tab or another screen loses neither. A draft is keyed by the session and its prompt
+ * ([InboxItem.key]), so a text never turns up under another question by itself; a result by the one wait it answered
+ * ([InboxItem.wait]), so a new question never shows the result of an earlier one. [scope] is the UI's own (Main) and outlives the screen.
  */
 internal class VelinReplies(private val scope: CoroutineScope) {
     private data class Draft(val sessionId: String, val text: String, val seq: Long)
@@ -24,12 +25,12 @@ internal class VelinReplies(private val scope: CoroutineScope) {
     private val drafts = mutableStateMapOf<String, Draft>()
     private var seq = 0L
 
-    /** The answer on its way for a key; a result that finds another one, or none, came too late. */
+    /** The answer on its way for a wait; a result that finds another one, or none, came too late. */
     private val running = mutableMapOf<String, Any>()
 
     val outcomes = mutableStateMapOf<String, ReplyOutcome>()
 
-    /** Prompts answered from here: one that then leaves the inbox was not "vyřízeno jinde". */
+    /** Waits answered from here: one that then leaves the inbox was not "vyřízeno jinde". */
     val answeredHere = mutableStateListOf<String>()
 
     fun draft(item: InboxItem): String = drafts[item.key]?.text.orEmpty()
@@ -51,7 +52,7 @@ internal class VelinReplies(private val scope: CoroutineScope) {
 
     /** [send] gets the callback for the result (any thread; null = sent). A second answer while one is on its way is dropped. */
     fun answer(item: InboxItem, reply: ReplyGuard.Reply, send: (onResult: (RefuseReason?) -> Unit) -> Unit) {
-        val key = item.key
+        val key = item.wait
         if (outcomes[key] == ReplyOutcome.Sending) return
         outcomes[key] = ReplyOutcome.Sending
         val mine = Any()
@@ -71,13 +72,13 @@ internal class VelinReplies(private val scope: CoroutineScope) {
     }
 
     /**
-     * [keys] is the whole inbox now: the outcome of any other prompt is history, also of one that left while no Velín
+     * [waits] is the whole inbox now: the outcome of any other wait is history, also of one that ended while no Velín
      * was open. The drafts stay, for [leftover].
      */
-    fun inboxIs(keys: Set<String>) {
-        outcomes.keys.retainAll(keys)
-        answeredHere.retainAll(keys)
-        running.keys.retainAll(keys)
+    fun inboxIs(waits: Set<String>) {
+        outcomes.keys.retainAll(waits)
+        answeredHere.retainAll(waits)
+        running.keys.retainAll(waits)
     }
 
     /** Drops the drafts of sessions that are no longer open. */

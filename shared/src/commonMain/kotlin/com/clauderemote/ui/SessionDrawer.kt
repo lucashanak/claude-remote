@@ -260,9 +260,7 @@ fun SessionDrawer(
                     // knows when it connected to them (identical for every
                     // session after a restore-on-boot), while the tmux listing
                     // carries the real thing for all of them, attached or not.
-                    val activityByTmuxName = remember(remoteSessions) {
-                        remoteSessions.associate { it.tmuxSession.name to it.tmuxSession.lastActivity }
-                    }
+                    val lastActivity = remember(remoteSessions) { activityByTmux(remoteSessions) }
 
                     val activeByServer = filteredActive.groupBy { it.server.id }
                     val remoteByServer = filteredRemote.groupBy { it.server.id }
@@ -303,7 +301,7 @@ fun SessionDrawer(
                                     // approval prompt is really waiting on the user.
                                     needsAttention = activities[s.id] == SessionActivity.APPROVAL_NEEDED,
                                     isActive = s.id == activeId,
-                                    activityAt = activityByTmuxName[s.tmuxSessionName] ?: 0L,
+                                    activityAt = lastActivity[server.id to s.tmuxSessionName] ?: 0L,
                                     priority = s.tmuxSessionName in priorities[server.id].orEmpty(),
                                 ))
                             }
@@ -452,6 +450,7 @@ fun SessionDrawer(
                                                     accountTag = accountTags[s.accountKey],
                                                     fable = s.id in fableSessionIds,
                                                     priority = row.entry.priority,
+                                                    activityAt = row.entry.activityAt,
                                                     onClick = {
                                                         onPick(s.id)
                                                         onClose()
@@ -467,6 +466,7 @@ fun SessionDrawer(
                                                     aliasOnly = row.inGroup,
                                                     defaultMode = defaultMode,
                                                     priority = row.entry.priority,
+                                                    activityAt = row.entry.activityAt,
                                                     onTogglePriority = onTogglePriority?.let { t ->
                                                         { t(server.id, r.tmuxSession.name) }
                                                     },
@@ -660,8 +660,10 @@ private fun DrawerItem(
     defaultMode: ClaudeMode = ClaudeMode.YOLO,
     accountTag: AccountTag? = null,
     fable: Boolean = false,
-    /** A priority session: a ★ by the age (the toggle is in the context menu). */
+    /** A priority session: a ★ by the time (the toggle is in the context menu). */
     priority: Boolean = false,
+    /** tmux's last activity, epoch seconds; 0 = unknown, no time is shown. */
+    activityAt: Long = 0L,
     onClick: () -> Unit,
     onLongPress: (() -> Unit)? = null,
 ) {
@@ -726,7 +728,7 @@ private fun DrawerItem(
                 )
             }
 
-            // One line, not a stacked pair: the age is what distinguishes rows,
+            // One line, not a stacked pair: the last activity is what distinguishes rows,
             // and the pill only appears when the mode is NOT the default — so
             // the column is usually just "4w" instead of a red tag plus a date.
             Row(
@@ -737,11 +739,7 @@ private fun DrawerItem(
                 if (session.mode != defaultMode) DrawerModePill(mode = session.mode)
                 if (fable) FableBadge()
                 if (accountTag != null) AccountTagChip(accountTag)
-                Text(
-                    session.durationText,
-                    style = CRType.monoTiny,
-                    color = c.textDim,
-                )
+                LastActivityText(activityAt)
             }
         }
     }
@@ -756,6 +754,8 @@ private fun DrawerRemoteItem(
     aliasOnly: Boolean = false,
     defaultMode: ClaudeMode = ClaudeMode.YOLO,
     priority: Boolean = false,
+    /** As in [DrawerItem]. */
+    activityAt: Long = 0L,
     /** Tap on the ★/☆ toggles the mark; null shows only a ★ of a marked row. */
     onTogglePriority: (() -> Unit)? = null,
     onClick: () -> Unit,
@@ -815,6 +815,7 @@ private fun DrawerRemoteItem(
                     Text("attached", style = CRType.monoTiny, color = c.textDim)
                 }
                 PriorityStar(priority, onTogglePriority)
+                LastActivityText(activityAt)
             }
         }
     }

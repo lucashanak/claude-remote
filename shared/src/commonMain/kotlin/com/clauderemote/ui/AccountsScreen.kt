@@ -53,6 +53,7 @@ internal fun AccountsScreen(
     onBack: () -> Unit,
     onOpenUrl: ((String) -> Unit)? = null,
     api: AccountsApi = remember(sessionOrchestrator) { OrchestratorAccountsApi(sessionOrchestrator) },
+    clock: () -> Long = { System.currentTimeMillis() },
 ) {
     val c = CRTheme.colors
     val scope = rememberCoroutineScope()
@@ -260,7 +261,7 @@ internal fun AccountsScreen(
                                                 // Same path as the add flow, minus provisioning —
                                                 // the dir already exists (and the default account
                                                 // must never get one).
-                                                signIn = AccountSignIn(api, srv.id, account.slug, before = account)
+                                                signIn = AccountSignIn(api, srv.id, account.slug, before = account, clock = clock)
                                             }
                                         },
                                     )
@@ -381,7 +382,7 @@ internal fun AccountsScreen(
                         actionError = null
                         busy = "Creating $slug…"
                         try {
-                            if (api.provision(server.id, slug)) signIn = AccountSignIn(api, server.id, slug, before = null)
+                            if (api.provision(server.id, slug)) signIn = AccountSignIn(api, server.id, slug, before = null, clock = clock)
                             else actionError = "Couldn't create account \"$slug\" on ${server.name}."
                         } finally {
                             busy = null

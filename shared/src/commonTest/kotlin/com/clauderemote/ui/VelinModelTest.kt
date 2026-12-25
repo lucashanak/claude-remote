@@ -218,7 +218,7 @@ class VelinModelTest {
         val b = item("b", InboxKind.QUESTION, 2)
         val c = item("c", InboxKind.PERMISSION, 3)
         val live = setOf("a", "b", "c")
-        assertEquals(listOf(a), Velin.goneElsewhere(listOf(a, b, c), listOf(b), answeredHere = setOf(c.key), live))
+        assertEquals(listOf(a), Velin.goneElsewhere(listOf(a, b, c), listOf(b), answeredHere = setOf(c.wait), live))
         assertEquals(emptyList(), Velin.goneElsewhere(listOf(a), listOf(a), emptySet(), live))
         assertEquals(emptyList(), Velin.goneElsewhere(listOf(a), emptyList(), emptySet(), live = setOf("b")), "its tab dropped: nobody answered it")
     }

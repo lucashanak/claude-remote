@@ -145,7 +145,7 @@ internal fun VelinScreen(
         val left = Velin.goneElsewhere(previousInbox, inbox, replies.answeredHere.toSet(), live)
         val t = System.currentTimeMillis()
         left.forEach { gone.add(it to t + GONE_NOTE_MS) }
-        replies.inboxIs(inbox.mapTo(HashSet()) { it.key })
+        replies.inboxIs(inbox.mapTo(HashSet()) { it.wait })
         previousInbox = inbox
     }
     LaunchedEffect(tabs) { replies.keepOnly(tabs.mapTo(HashSet()) { it.id }) }
@@ -553,7 +553,7 @@ private fun InboxCard(
     onOpen: (String) -> Unit,
 ) {
     val c = CRTheme.colors
-    val outcome = replies.outcomes[item.key]
+    val outcome = replies.outcomes[item.wait]
     val busy = outcome == ReplyOutcome.Sending || outcome == ReplyOutcome.Sent
     CRCard {
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {

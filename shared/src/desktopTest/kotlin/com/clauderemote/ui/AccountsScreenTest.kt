@@ -28,10 +28,10 @@ class AccountsScreenTest {
     private val settings = AppSettings(FakeKeyValueStore())
     private val storage = FolderPolicyStorage(FakeKeyValueStore())
 
-    private fun screen(api: AccountsApi, act: suspend SceneRig.() -> Unit) {
+    private fun screen(api: AccountsApi, clock: () -> Long = System::currentTimeMillis, act: suspend SceneRig.() -> Unit) {
         val orch = SessionOrchestrator(ServerStorage(FakeKeyValueStore()), TabManager())
         SceneRig.run(content = {
-            AccountsScreen(AccountColorStorage(FakeKeyValueStore()), settings, listOf(atlas, borealis), null, orch, storage, {}, {}, api)
+            AccountsScreen(AccountColorStorage(FakeKeyValueStore()), settings, listOf(atlas, borealis), null, orch, storage, {}, {}, api, clock)
         }, act = act)
     }
 
@@ -126,6 +126,25 @@ class AccountsScreenTest {
             api.url = "https://claude.example.com/oauth"
             click("Retry", -1)
             assertTrue(shows("Open sign-in page"))
+        }
+    }
+
+    /** K3-4 */
+    @Test fun aSignInTheServerCannotConfirmSaysSo() {
+        val api = FakeAccountsApi()
+        api.accounts = GalleryData.accounts
+        api.url = "https://claude.example.com/oauth"
+        var now = 0L
+        screen(api, clock = { now.also { now += 60_000 } }) { // one look at the accounts and the wait is over
+            click("Obnovit")
+            api.accounts = GalleryData.accounts.map { it.copy(loginExpiresAtMs = 0) } // no deadline: nothing to tell a renewal by
+            type("kod-123", index = nodes().count { it.config.contains(SemanticsActions.SetText) } - 1)
+            click("Submit")
+            kotlinx.coroutines.delay(2_300)
+            frames()
+            assertEquals(listOf("kod-123"), api.codes)
+            assertFalse(shows("Open sign-in page"), "the dialog is done")
+            assertTrue(shows("was sent, but this server doesn't tell whether the sign-in was renewed"))
         }
     }
 

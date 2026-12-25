@@ -48,12 +48,13 @@ import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.Dp
-import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.focus.FocusRequester
@@ -402,7 +403,7 @@ private fun TitleAndChips(
 @Composable
 internal fun CrumbBar(
     session: ClaudeSession,
-    allSessions: List<SessionItem>,
+    /** Place among the open tabs; the arrows step through them and go round at the ends. */
     index: Int,
     total: Int,
     onOpenDrawer: () -> Unit,
@@ -415,14 +416,15 @@ internal fun CrumbBar(
 ) = BoxWithConstraints(Modifier.fillMaxWidth()) {
     val c = CRTheme.colors
     val narrow = maxWidth < 480.dp
-    // larger arrows only where the names still keep about 100 dp
-    val arrow = if (touch && maxWidth >= 360.dp && LocalDensity.current.fontScale <= 1.3f) DpSize(32.dp, 36.dp) else DpSize(24.dp, 24.dp)
+    val arrow = if (touch) 36.dp else 24.dp
+    // The larger arrows take their room from the padding around them and, on the smallest screens, from the badge's word.
+    val tight = touch && maxWidth / LocalDensity.current.fontScale < 240.dp
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .height(36.dp)
             .background(c.bg)
-            .padding(horizontal = 10.dp),
+            .padding(start = 10.dp, end = if (touch) 0.dp else 10.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(6.dp),
     ) {
@@ -467,25 +469,18 @@ internal fun CrumbBar(
         // row of its own (StatusRow) to show one pill. Idle shows nothing — it is
         // the resting state, and a badge that never changes reads as noise.
         val status = activity.toCRStatus()
-        if (status != CRStatus.Idle) MiniStatusBadge(status)
+        if (status != CRStatus.Idle) MiniStatusBadge(status, dotOnly = tight)
 
-        // Prev / counter / next
-        IconButton(
-            onClick = onPrev,
-            enabled = index > 0,
-            modifier = Modifier.size(arrow)
-        ) {
-            Icon(Icons.Default.KeyboardArrowLeft, null, tint = if (index > 0) c.textDim else c.border,
-                modifier = Modifier.size(14.dp))
-        }
-        Text("${index + 1}/$total", style = CRType.monoTiny, color = c.textDim, maxLines = 1, softWrap = false)
-        IconButton(
-            onClick = onNext,
-            enabled = index < total - 1,
-            modifier = Modifier.size(arrow)
-        ) {
-            Icon(Icons.Default.KeyboardArrowRight, null, tint = if (index < total - 1) c.textDim else c.border,
-                modifier = Modifier.size(14.dp))
+        // Prev / counter / next. A single open tab has nowhere to step to.
+        val many = total > 1
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(if (touch) 0.dp else 6.dp)) {
+            IconButton(onClick = onPrev, enabled = many, modifier = Modifier.size(arrow)) {
+                Icon(Icons.Default.KeyboardArrowLeft, "Previous session", tint = if (many) c.textDim else c.border, modifier = Modifier.size(14.dp))
+            }
+            Text("${index + 1}/$total", style = CRType.monoTiny, color = c.textDim, maxLines = 1, softWrap = false)
+            IconButton(onClick = onNext, enabled = many, modifier = Modifier.size(arrow)) {
+                Icon(Icons.Default.KeyboardArrowRight, "Next session", tint = if (many) c.textDim else c.border, modifier = Modifier.size(14.dp))
+            }
         }
     }
 }
@@ -495,17 +490,18 @@ internal fun CrumbBar(
 // ---------------------------------------------------------------------------
 
 @Composable
-private fun MiniStatusBadge(status: CRStatus) {
+private fun MiniStatusBadge(status: CRStatus, dotOnly: Boolean) {
     val tint = status.color()
+    val name = status.label()
     Row(
-        modifier = Modifier
+        modifier = (if (dotOnly) Modifier.semantics { contentDescription = name } else Modifier)
             .background(tint.copy(alpha = 0.10f), RoundedCornerShape(999.dp))
             .padding(horizontal = 6.dp, vertical = 1.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(4.dp),
     ) {
         Box(Modifier.size(6.dp).background(tint, CircleShape))
-        Text(status.label(), style = CRType.monoTiny, color = tint, maxLines = 1, softWrap = false)
+        if (!dotOnly) Text(name, style = CRType.monoTiny, color = tint, maxLines = 1, softWrap = false)
     }
 }
 

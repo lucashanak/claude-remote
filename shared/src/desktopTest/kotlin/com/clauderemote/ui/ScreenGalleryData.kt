@@ -74,6 +74,8 @@ internal object GalleryData {
         session("s5", borealis, "~/infra", "zálohy", model = ClaudeModel.FABLE, ageMin = 600),
         session("s6", borealis, "~/infra/monitoring", mode = ClaudeMode.AUTO, status = SessionStatus.DISCONNECTED, ageMin = 20),
     )
+    /** The open tab of Jarvis: his conversation shows in the Velín. */
+    val jarvis = session("sj", atlas, "~/jarvis", "jarvis", ageMin = 400).copy(tmuxSessionName = com.clauderemote.session.QuickAccess.JARVIS_TMUX_NAME)
     val activities = mapOf(
         "s1" to SessionActivity.APPROVAL_NEEDED, "s2" to SessionActivity.WORKING, "s3" to SessionActivity.WAITING_FOR_INPUT,
         "s4" to SessionActivity.IDLE, "s5" to SessionActivity.APPROVAL_NEEDED, "s6" to SessionActivity.DISCONNECTED,
@@ -105,6 +107,11 @@ internal object GalleryData {
     fun remote(server: SshServer, folder: String, alias: String, ageMin: Long) = RemoteSession(
         server, TmuxSession(TmuxNameParser.build(server.name, folder, true, alias), 1, false, ((now - ageMin * MIN) / 1000).toString(), (now - ageMin * MIN / 2) / 1000),
     )
+
+    /** The open tabs as their servers list them; the last one is not listed (yet), so its last activity is unknown. */
+    fun listed(tabs: List<ClaudeSession>) = tabs.dropLast(1).mapIndexed { i, t ->
+        RemoteSession(t.server, TmuxSession(t.tmuxSessionName, 1, true, (t.connectedAt / 1000).toString(), (now - (i * i * 37L + 1) * MIN) / 1000))
+    }
 
     /** The session map of the top bar and the side panel, built as TerminalScreen does. */
     fun items(tabs: List<ClaudeSession>, remotes: List<RemoteSession>): Map<String, List<SessionItem>> {

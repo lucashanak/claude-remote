@@ -2399,6 +2399,7 @@ fun App(
                 onDismiss = { renameSessionId = null; renameRetry = null },
                 attempted = renameRetry?.first,
                 problem = renameRetry?.second,
+                action = RENAME_CS,
             )
         }
 

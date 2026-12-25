@@ -115,6 +115,59 @@ class VelinScreenTest {
         }
     }
 
+    // ── what an answer leaves behind ──────────────────────────────────────────────────────────────────────────
+
+    /** K3-2: the screen tells the replies what still waits. */
+    @Test fun theResultOfAnAnswerGoesWithItsPrompt() = velin(tab = VelinTab.CEKA) {
+        click("Zamítnout")
+        frames(30)
+        assertTrue(replies.outcomes.values.single() is ReplyOutcome.Refused, "no server is connected here: ${replies.outcomes.toMap()}")
+        assertTrue(shows((replies.outcomes.values.single() as ReplyOutcome.Refused).why.message), "on its card")
+        GalleryRig.flow<Map<String, SessionActivity>>(rig.orch.sessionActivities).value = emptyMap()
+        frames()
+        assertFalse(shows("Zamítnout"))
+        assertEquals(emptyMap(), replies.outcomes.toMap())
+    }
+
+    // ── Jarvis' proposals ─────────────────────────────────────────────────────────────────────────────────────
+
+    private fun SceneRig.top(label: String) = find(label).first().positionInRoot.y
+
+    /** VELI-13 */
+    @Test fun waitingProposalsStandAboveTheSettings() {
+        GalleryRig.flow<JarvisFeed>(rig.orch.jarvisAlerts.state).value = JarvisFeed(alive = true, serverId = D.atlas.id)
+        velin(tab = VelinTab.JARVIS) {
+            frames(40)
+            assertTrue(top("Zahodit") < top("Rušit"), "${top("Zahodit")} / ${top("Rušit")}")
+            click("Zahodit")
+            frames(40)
+            assertTrue(shows("Zahodit"), "the server did not take it")
+            assertTrue(top("stav ověř obnovením") < top("Zahodit"), "what became of it is by the proposals")
+            assertEquals(1, find("stav ověř obnovením").size)
+        }
+    }
+
+    /** VELI-13: the conversation below keeps at least the other half, lying on its side too. */
+    @Test fun theUpperPartTakesHalfOfTheHeightAtMost() {
+        for ((w, h) in listOf(852 to 393, 393 to 852, 500 to 1600)) {
+            val tabs = D.sessions + D.jarvis
+            rig.show(tabs, D.activities)
+            GalleryRig.flow<JarvisFeed>(rig.orch.jarvisAlerts.state).value = JarvisFeed(alive = true, serverId = D.atlas.id)
+            SceneRig.run(w, h, content = {
+                VelinScreen(tabs, emptyList(), false, rig.orch, emptyMap(), {}, {}, {}, {}, {}, null, initialTab = VelinTab.JARVIS, replies = replies)
+            }) {
+                frames(40)
+                val upper = nodes().filter { it.config.contains(SemanticsProperties.VerticalScrollAxisRange) }.minBy { it.positionInRoot.y }
+                val room = h - 8 - upper.positionInRoot.y
+                val height = upper.size.height
+                assertTrue(height <= room / 2 + 1, "$w x $h: $height of $room")
+                if (h < 1000) assertTrue(height >= room / 2 - 2, "$w x $h: $height of $room, with more to scroll to")
+                else assertTrue(height > 400, "all of it, as there is room: $height")
+                assertTrue(top("Zahodit") < top("Rušit"))
+            }
+        }
+    }
+
     // ── hold to approve ───────────────────────────────────────────────────────────────────────────────────────
 
     private fun hold(body: suspend SceneRig.(count: () -> Int) -> Unit) {

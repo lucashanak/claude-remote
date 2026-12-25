@@ -333,7 +333,7 @@ class ScreenGalleryTest {
     ) {
         behind()
         SessionDrawer(
-            open = true, sessions = tabs, activities = activities, activeId = active, remoteSessions = remotes, onAttachRemote = {},
+            open = true, sessions = tabs, activities = activities, activeId = active, remoteSessions = remotes + D.listed(tabs), onAttachRemote = {},
             onLongPressSession = {}, onLogin = {}, collapsedGroups = collapsed, onToggleGroup = {}, onSetCollapsedGroups = {},
             accountTags = tags(tabs), fableSessionIds = tabs.filter { it.model == ClaudeModel.FABLE }.map { it.id }.toSet(),
             priorities = priorities, onTogglePriority = { _, _ -> }, onRefresh = {},
@@ -583,6 +583,11 @@ class ScreenGalleryTest {
 
     @Test fun velinJarvis() {
         shot("velin-jarvis", "bezny", everything + phone.whole(4000), settle = 50, content = velin(Answers.OK, D.sessions, D.activities, D.remotes, VelinTab.JARVIS, feed))
+        val withHim = D.sessions + D.jarvis
+        val lying = phone.copy(tag = "telefon-nalezato", w = 852, h = 393)
+        shot("velin-jarvis", "navrhy-s-prepisem", sizes + lying + lying.copy(tag = "telefon-nalezato-pismo16", font = 1.6f), settle = 50, content = velin(Answers.OK, withHim, D.activities, D.remotes, VelinTab.JARVIS, feed))
+        shot("velin-jarvis", "navrh-odmitnut", listOf(phone), settle = 50, act = { click("Zahodit"); frames(30) }, content = velin(Answers.OK, withHim, D.activities, D.remotes, VelinTab.JARVIS, feed))
+        shot("velin-jarvis", "bez-navrhu", listOf(phone, lying, desktop), settle = 50, content = velin(Answers.EMPTY, withHim, D.activities, D.remotes, VelinTab.JARVIS, feed))
         shot("velin-jarvis", "neodpovida", basic, settle = 50, content = velin(Answers.FAIL, D.sessions, D.activities, D.remotes, VelinTab.JARVIS, JarvisFeed(serverId = D.atlas.id)))
         shot("velin-jarvis", "nerusit-menu", listOf(phone), settle = 50, act = { click("Nerušit") }, content = velin(Answers.OK, D.sessions, D.activities, D.remotes, VelinTab.JARVIS, feed))
     }
@@ -637,9 +642,12 @@ class ScreenGalleryTest {
         }
         shot("terminal-drobecky", "stavy", both) {
             States(
-                "běžná" to { CrumbBar(D.sessions[0], emptyList(), 0, 6, {}, {}, {}, SessionActivity.APPROVAL_NEEDED) },
-                "dlouhá" to { CrumbBar(D.manySessions[1], emptyList(), 28, 30, {}, {}, {}, SessionActivity.WORKING) },
-                "odpojená" to { CrumbBar(D.sessions[5], emptyList(), 5, 6, {}, {}, {}, SessionActivity.DISCONNECTED) },
+                "běžná" to { CrumbBar(D.sessions[0], 0, 6, {}, {}, {}, SessionActivity.APPROVAL_NEEDED) },
+                "dlouhá" to { CrumbBar(D.manySessions[1], 28, 30, {}, {}, {}, SessionActivity.WORKING) },
+                "odpojená" to { CrumbBar(D.sessions[5], 5, 6, {}, {}, {}, SessionActivity.DISCONNECTED) },
+                "dotyk, běžná" to { CrumbBar(D.sessions[0], 0, 6, {}, {}, {}, SessionActivity.APPROVAL_NEEDED, touch = true) },
+                "dotyk, dlouhá" to { CrumbBar(D.manySessions[1], 28, 30, {}, {}, {}, SessionActivity.WORKING, touch = true) },
+                "dotyk, jediná" to { CrumbBar(D.sessions[2], 0, 1, {}, {}, {}, null, touch = true) },
             )
         }
         shot("terminal-ovladaci-lista", "stavy", both) {
@@ -737,6 +745,7 @@ class ScreenGalleryTest {
         shot("menu-server", "bezny", basic) { ServerContextSheet("atlas", D.atlas.displayAddress, {}, {}, {}, {}) }
         shot("menu-server", "dlouhy", basic) { ServerContextSheet(D.longServer.name, D.longServer.displayAddress, {}, {}, {}, {}) }
         shot("prejmenovat", "bezny", dialogs) { RenameSessionDialog("košík", {}, {}) }
+        shot("prejmenovat", "z-menu-session", dialogs) { RenameSessionDialog("košík", {}, {}, action = RENAME_CS) }
         shot("prejmenovat", "dlouhy", basic) { RenameSessionDialog(D.manySessions[1].alias, {}, {}) }
         shot("prejmenovat", "odmitnuto", basic) { RenameSessionDialog("košík", {}, {}, "platby", "Jméno je obsazené, nebo server neodpověděl. Session zůstala pod původním jménem.") }
         shot("zkratky", "bezny", sizes) { ShortcutHelpDialog(true, CRThemeSnapshot.current(), {}) }
