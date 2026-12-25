@@ -1536,6 +1536,7 @@ fun TerminalScreen(
                             onSwitchModel = onSwitchModel,
                             onSwitchEffort = onSwitchEffort,
                             liveModelId = liveModelId,
+                            newestAnswerId = remember(transcriptEntries) { com.clauderemote.session.service.latestAnswer(transcriptEntries)?.id },
                             // "/cmd" used to open a narrower slash-command-only
                             // picker (CommandPicker) — a strict subset of the
                             // fuzzy CommandPaletteDialog the "/" special key

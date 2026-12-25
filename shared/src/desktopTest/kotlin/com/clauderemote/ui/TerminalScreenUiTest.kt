@@ -59,6 +59,15 @@ class TerminalScreenUiTest {
         bounds("COMMANDS")
     }
 
+    /** TERM-5: these tests draw in one window, where nothing covers the palette; over the real terminal it is a window. */
+    @Test fun thePaletteIsAWindowWhereTheTerminalWouldCoverIt() {
+        val source = java.io.File("src/commonMain/kotlin/com/clauderemote/ui/TerminalScreen.kt").readText()
+        assertTrue("val terminalCovers = effectiveTerminalView == CRTerminalView.Raw && overlaysHideBehindTerminal" in source)
+        val calls = source.split("CommandPaletteDialog(\n").drop(1).map { it.substringBefore("\n                    )") }
+        assertEquals(1, calls.size)
+        assertTrue("asWindow = terminalCovers," in calls[0], calls[0])
+    }
+
     @Test fun redrawTypesNothing() {
         screen(D.sessions.take(1)) {
             val before = redrawn

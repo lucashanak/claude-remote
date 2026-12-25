@@ -78,12 +78,13 @@ class TerminalBarsTest {
     private class Bar(activity: SessionActivity, val session: ClaudeSession = D.sessions[0]) {
         var activity by mutableStateOf(activity)
         var live by mutableStateOf<String?>(null)
+        var answer by mutableStateOf<String?>(null)
         val sent = mutableListOf<String>()
         val picked = mutableListOf<ClaudeModel>()
     }
 
     private fun controlBar(b: Bar, w: Int = 393, act: suspend UiScene.() -> Unit) = UiScene.run(w, 500, 1f, {
-        CRControlBar(b.session, b.activity, { b.sent += it }, { b.sent += "ESC" }, onSwitchModel = { b.picked += it }, onSwitchEffort = {}, onOpenCommands = {}, liveModelId = b.live)
+        CRControlBar(b.session, b.activity, { b.sent += it }, { b.sent += "ESC" }, onSwitchModel = { b.picked += it }, onSwitchEffort = {}, onOpenCommands = {}, liveModelId = b.live, newestAnswerId = b.answer)
     }, act)
 
     private suspend fun pastTheGuard() = delay(ANSWER_GUARD_MS + 200)
@@ -137,6 +138,18 @@ class TerminalBarsTest {
             frames()
             assertNull(find("Sonnet…"))
             assertNotNull(find("SONNET"))
+        }
+    }
+
+    @Test fun aModelThatDidNotTakeLeavesTheChipWithTheNextAnswer() {
+        val b = Bar(SessionActivity.IDLE).apply { live = "claude-opus-5-5"; answer = "a1" }
+        controlBar(b) {
+            click("OPUS"); click("Sonnet")
+            assertNotNull(find("Sonnet…"))
+            b.answer = "a2"
+            frames()
+            assertNull(find("Sonnet…"))
+            assertNotNull(find("OPUS"))
         }
     }
 

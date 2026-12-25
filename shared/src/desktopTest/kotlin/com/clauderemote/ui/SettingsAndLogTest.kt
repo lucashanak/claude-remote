@@ -60,6 +60,11 @@ class SettingsAndLogTest {
         }
     }
 
+    /** FORM-5: 4096 bits take seconds. */
+    @Test fun theKeyIsNotGeneratedOnTheUiThread() = assertTrue(
+        "withContext(Dispatchers.IO) { manager.generateKey(name) }" in java.io.File("src/commonMain/kotlin/com/clauderemote/ui/SshKeysBlock.kt").readText(),
+    )
+
     @Test fun theBinAsksBeforeItDeletesAKey() {
         val store = FakeKeyValueStore()
         store.putString("managed_ssh_keys", kotlinx.serialization.json.Json.encodeToString(kotlinx.serialization.builtins.ListSerializer(SshKeyManager.ManagedKey.serializer()), listOf(key("notebook"))))

@@ -115,14 +115,14 @@ class LauncherScreenTest {
     private fun Launcher(
         servers: List<SshServer> = emptyList(), tabs: List<ClaudeSession> = emptyList(), activities: Map<String, SessionActivity> = emptyMap(),
         remotes: List<RemoteSession> = emptyList(), loading: Boolean = false, silent: List<String> = emptyList(), health: Map<String, ServerHealth> = emptyMap(),
-        badges: Map<String, String> = emptyMap(), listState: LazyListState = LazyListState(), did: MutableList<String> = mutableListOf(),
+        badges: Map<String, String> = emptyMap(), priorities: Map<String, Set<String>> = emptyMap(), listState: LazyListState = LazyListState(), did: MutableList<String> = mutableListOf(),
     ) = LauncherScreen(
         servers = servers, activeSessions = tabs, sessionActivities = activities, remoteSessions = remotes, remoteSessionsLoading = loading,
         silentServers = silent, listState = listState, onRefreshRemote = { did += "refresh" }, onConnectAll = {},
         onSwitchModelAll = { did += "model ${it.name}" }, onSwitchEffortAll = { did += "effort ${it.name}" }, onRestartAllSessions = { did += "restart" },
         onConnectServer = { did += "connect ${it.id}" }, onConnectFolder = { s, f -> did += "connect ${s.id} $f" }, onAddServer = {}, onEditServer = {},
         onDuplicateServer = {}, onDeleteServer = { did += "delete ${it.id}" }, onToggleFavorite = {}, onResumeSession = {}, onSettings = { did += "settings" },
-        onHistory = {}, onVelin = {}, onJarvis = {}, onUsageDashboard = {}, onCheckUpdate = { did += "update" }, serverHealth = health, sessionBadges = badges,
+        onHistory = {}, onVelin = {}, onJarvis = {}, onUsageDashboard = {}, onCheckUpdate = { did += "update" }, serverHealth = health, sessionBadges = badges, priorities = priorities,
     )
 
     // ---- the top bar ----
@@ -191,6 +191,13 @@ class LauncherScreenTest {
         }
     }
 
+    /** SEZN-5 */
+    @Test fun aPriorityCardShowsItsActivityToo() =
+        draw(393, content = { Launcher(tabs = listOf(tab("delam")), activities = mapOf("delam" to SessionActivity.WORKING), priorities = mapOf("a" to setOf("t-delam"))) }) { d ->
+            assertTrue("PRIORITNÍ · 1" in d.texts, "${d.texts}")
+            assertTrue("Working" in d.texts && "Idle" !in d.texts, "${d.texts}")
+        }
+
     @Test fun theSummaryWrapsAndNamesTheOffline() {
         val tabs = SessionActivity.entries.map { tab(it.name.lowercase()) }
         draw(320, font = 1.6f, content = { Launcher(tabs = tabs, activities = tabs.zip(SessionActivity.entries).associate { (t, a) -> t.id to a }) }) { d ->
@@ -234,6 +241,43 @@ class LauncherScreenTest {
             val last = d.all(tabs[0].durationText)
             assertEquals(2, last.size, "${d.texts}")
             assertEquals(1, last.map { it.right }.toSet().size, "$w: $last")
+        }
+    }
+
+    @Test fun aDenseCardCutsANameOnlyWhenTheLineIsFull() {
+        fun widths(w: Int, folder: String, srv: SshServer): Pair<Rect, Rect> {
+            var r: Pair<Rect, Rect>? = null
+            draw(w, density = CRDensity.Dense, content = { Launcher(tabs = listOf(tab(folder).copy(server = srv))) }) { d -> r = d.at(folder) to d.at(srv.name) }
+            return r!!
+        }
+        val name = "preklad-clanku-na-blog"
+        val whole = widths(1000, name, server)
+        assertEquals(whole.first.width, widths(393, name, server).first.width, "a short server leaves the name its room")
+        val swapped = widths(393, "web", server.copy(name = name))
+        assertEquals(widths(1000, "web", server.copy(name = name)).second.width, swapped.second.width, "and a short name the server")
+        val (left, right) = widths(320, "dlouha-slozka-" + long.name, long)
+        assertTrue(left.right < right.left && left.width > right.width && right.width > 30, "$left $right")
+    }
+
+    @Test fun denseServerCardsReachTheEdge() {
+        for (w in listOf(393, 1280)) draw(w, density = CRDensity.Dense, content = { Launcher(servers = listOf(server, long)) }) { d ->
+            val buttons = d.all("▶")
+            assertEquals(2, buttons.size)
+            assertEquals(1, buttons.map { it.right }.toSet().size, "$w: $buttons")
+            assertTrue(buttons[0].right > w - 60, "$w: $buttons")
+        }
+    }
+
+    @Test fun theHeaderKeepsItsCount() {
+        val tabs = (1..9).map { tab("s$it") }
+        var plain = 0f
+        draw(1000, content = { Launcher(tabs = tabs) }) { d -> plain = d.at("SESSIONS · 9").width; assertTrue(d.at("Usage ›").top < d.at("SESSIONS · 9").bottom, "on one line where it fits") }
+        draw(320, content = { Launcher(tabs = tabs) }) { d -> assertEquals(plain, d.at("SESSIONS · 9").width); d.assertInside("Usage ›") }
+        var big = 0f
+        draw(1000, font = 1.6f, content = { Launcher(tabs = tabs) }) { d -> big = d.at("SESSIONS · 9").width }
+        for (w in listOf(320, 393)) draw(w, font = 1.6f, content = { Launcher(tabs = tabs) }) { d ->
+            assertEquals(big, d.at("SESSIONS · 9").width, "$w")
+            for (l in listOf("Velín ›", "History ›", "Usage ›")) d.assertInside(l)
         }
     }
 

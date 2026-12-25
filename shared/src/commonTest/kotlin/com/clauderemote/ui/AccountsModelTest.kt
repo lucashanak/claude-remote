@@ -180,6 +180,21 @@ class AccountsModelTest {
         assertNull(s.error)
     }
 
+    @Test fun aRenewalNobodyCanConfirmIsNoFailure() = runTest {
+        for (before in listOf(old.copy(loginExpiresAtMs = 0), old)) {
+            api.accounts = listOf(old.copy(loginExpiresAtMs = 0))
+            val s = signIn(before)
+            assertEquals(api.accounts, s.submit("dobry"))
+            assertTrue(s.unverified)
+            assertNull(s.error)
+        }
+        api.accounts = emptyList()
+        val s = signIn(old)
+        assertNull(s.submit("dobry"), "the server did not answer")
+        assertFalse(s.unverified)
+        assertNotNull(s.error)
+    }
+
     @Test fun aSecondSubmitWhileOneRunsIsDropped() = runTest {
         api.accounts = listOf(old)
         val s = signIn(null)

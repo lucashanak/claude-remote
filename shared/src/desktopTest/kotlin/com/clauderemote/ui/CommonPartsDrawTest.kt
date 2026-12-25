@@ -36,6 +36,7 @@ import com.clauderemote.ui.components.dismissOnEscape
 import com.clauderemote.ui.theme.AppearanceState
 import com.clauderemote.ui.theme.CRAccent
 import com.clauderemote.ui.theme.CRColorTokens
+import com.clauderemote.ui.theme.CRDensity
 import com.clauderemote.ui.theme.CRStatusViz
 import com.clauderemote.ui.theme.CRVariant
 import com.clauderemote.util.UpdateInfo
@@ -69,6 +70,13 @@ class CommonPartsDrawTest {
                 val y = (title.top + box("s").bottom).toInt() / 2
                 val row = pixels().let { p -> (0 until title.left.toInt()).map { p.getColor(it, y) } }
                 assertTrue(c.working.toArgb() in row, "menu, $viz")
+            }
+            ComponentRig.run(look = AppearanceState(statusViz = viz, density = CRDensity.Dense), content = {
+                LauncherScreen(emptyList(), D.sessions.take(1), mapOf("s1" to SessionActivity.WORKING), onAddServer = {}, onConnectServer = {}, onEditServer = {}, onDeleteServer = {}, onResumeSession = {}, onSettings = {})
+            }) {
+                val name = box("eshop")
+                val row = pixels().let { p -> (0 until name.left.toInt()).map { p.getColor(it, name.center.y.toInt()) } }
+                assertTrue(row.count { it == c.working.toArgb() } in 6..8, "dense launcher, $viz: ${row.count { it == c.working.toArgb() }}")
             }
         }
     }

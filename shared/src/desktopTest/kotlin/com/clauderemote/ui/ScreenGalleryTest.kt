@@ -542,8 +542,9 @@ class ScreenGalleryTest {
             D.atlas.id to listOf(UsageBucket("five_hour", 42, 95), UsageBucket("seven_day", 71, 4000)),
             "${D.atlas.id}#${D.second.slug}" to listOf(UsageBucket("five_hour", 97, 12), UsageBucket("seven_day", 18, 4000)),
         )
+        val replies = VelinReplies(CoroutineScope(Dispatchers.Unconfined))
         return {
-            VelinScreen(tabs, remotes, loading, r.orch, tags(tabs), {}, {}, {}, {}, {}, onStartOffer = if (offer) ({ _ -> }) else null, onJarvis = {}, initialTab = tab)
+            VelinScreen(tabs, remotes, loading, r.orch, tags(tabs), {}, {}, {}, {}, {}, onStartOffer = if (offer) ({ _ -> }) else null, onJarvis = {}, initialTab = tab, replies = replies)
         }
     }
 

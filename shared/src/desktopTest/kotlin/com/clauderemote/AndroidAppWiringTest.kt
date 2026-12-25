@@ -41,6 +41,40 @@ class AndroidAppWiringTest {
         assertTrue("if (answer == \"y\" && android.os.Build.VERSION.SDK_INT >= 31) setAuthenticationRequired(true)" in source("AlertNotifier.kt"))
     }
 
+    /** VELI-7 */
+    @Test fun aLockedAppDrawsOnlyTheLock() {
+        val activity = source("MainActivity.kt")
+        val beforeApp = activity.substringAfter("        setContent {\n").substringBefore(" App(")
+        assertTrue(beforeApp.startsWith("            if (locked.value) {\n"), beforeApp.take(200))
+        val lock = beforeApp.substringBefore("\n            }\n")
+        assertTrue("LockScreen(" in lock && lock.endsWith("return@setContent"), lock)
+        val success = activity.substringAfter("override fun onAuthenticationSucceeded(").substringBefore("override fun")
+        assertTrue("onLockPromptEnd(null, null)" in success, success)
+        assertTrue("AppLock.State.UNLOCKED -> unlock()" in activity.substringAfter("private fun onLockPromptEnd("))
+    }
+
+    /** VELI-1: the other end is App's, see LauncherRunsTest. */
+    @Test fun aTappedNotificationAsksAppToOpenItsSession() {
+        val tap = source("MainActivity.kt").substringAfter("sessionOrchestrator.reclaimPendingClose(sessionId)").substringBefore("} else {")
+        assertEquals("openSessionRequests.value = sessionId", tap.trim())
+        assertTrue("openSessionRequests = openSessionRequests," in source("MainActivity.kt"))
+    }
+
+    /** VELI-5 */
+    @Test fun theAlertShowsTheWarningOfARiskyCommand() {
+        val post = source("AlertNotifier.kt").substringAfter("val body = ").substringBefore("Alert posted for")
+        assertTrue(post.startsWith("answers.body(displayText)\n"), post.take(100))
+        assertTrue("val collapsed = body." in post && ".setContentText(collapsed)" in post && "bigText(body)" in post, post)
+    }
+
+    /** VELI-4: a report goes to the running conversation; here there is none yet. */
+    @Test fun aConversationThatCannotStartSaysWhy() {
+        for (f in listOf("androidMain/kotlin/com/clauderemote/voice/JarvisTalkService.kt", "desktopMain/kotlin/com/clauderemote/voice/DesktopJarvisTalk.kt")) {
+            val text = File("src/$f").readText()
+            assertTrue("JarvisTalk.showProblem(" in text && "JarvisTalk.report(" !in text, f)
+        }
+    }
+
     @Test fun theBarIconsFollowTheAppNotTheSystemTheme() {
         val activity = source("MainActivity.kt")
         assertFalse("enableEdgeToEdge()" in activity)

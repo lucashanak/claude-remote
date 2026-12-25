@@ -1005,11 +1005,13 @@ internal class TranscriptService(
  * transport errors Claude Code logs in the assistant's voice — which would
  * otherwise read as "no model" right after a failed turn.
  */
-internal fun latestAssistantModel(entries: List<TranscriptEntry>): String? {
+internal fun latestAssistantModel(entries: List<TranscriptEntry>): String? = latestAnswer(entries)?.model
+
+/** The newest entry a real model wrote, see [latestAssistantModel]. */
+internal fun latestAnswer(entries: List<TranscriptEntry>): TranscriptEntry.AssistantText? {
     for (i in entries.indices.reversed()) {
         val e = entries[i] as? TranscriptEntry.AssistantText ?: continue
-        val m = e.model?.takeIf { it.isNotBlank() && !it.startsWith("<") } ?: continue
-        return m
+        if (!e.model.isNullOrBlank() && !e.model.startsWith("<")) return e
     }
     return null
 }

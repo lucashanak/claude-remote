@@ -15,6 +15,7 @@ import java.awt.event.InputEvent
 import java.awt.event.KeyEvent
 import java.io.File
 import java.nio.file.Files
+import java.nio.file.attribute.PosixFilePermissions
 import java.util.Collections
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
@@ -128,6 +129,32 @@ class DesktopWindowTest {
         assertTrue(done.await(10, TimeUnit.SECONDS), "nothing was reported")
         assertTrue(reported.single().startsWith("Save failed: "))
     }
+
+    @Test fun aReplacedFileKeepsItsPermissions() {
+        org.junit.Assume.assumeTrue("posix" in root.toPath().fileSystem.supportedFileAttributeViews())
+        for (mode in listOf("rw-------", "rw-r-----")) {
+            val target = File(root, "servers.json").apply { writeText("old") }
+            Files.setPosixFilePermissions(target.toPath(), PosixFilePermissions.fromString(mode))
+            assertNull(writeBeside(target, "new".toByteArray()))
+            assertEquals("new", target.readText())
+            assertEquals(mode, PosixFilePermissions.toString(Files.getPosixFilePermissions(target.toPath())))
+        }
+    }
+
+    // ---- what Main.kt does with it ----
+
+    private val main = File("../desktopApp/src/main/kotlin/com/clauderemote/Main.kt").readText()
+
+    /** TERM-1 */
+    @Test fun theTerminalsKeysGoThroughTheShortcuts() {
+        val dispatcher = main.substringAfter("KeyEventDispatcher { e ->").substringBefore("\n            }\n")
+        assertTrue(dispatcher.trim().endsWith("chord.swallowed || inTerminal && shortcuts.consume(e)"), dispatcher)
+        assertTrue("externalShortcuts = shortcuts.requests," in main)
+    }
+
+    /** TERM-6 */
+    @Test fun linuxGetsItsOwnSaveDialog() =
+        assertTrue("saveFile(bytes, suggestedName, IS_LINUX, ::appDialogParent, ::runPortal, ::showDesktopMessage)" in main)
 
     // ---- leaving ----
 

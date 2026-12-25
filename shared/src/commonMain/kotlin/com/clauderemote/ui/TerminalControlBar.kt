@@ -92,6 +92,8 @@ internal fun CRControlBar(
     onOpenCommands: () -> Unit,
     /** Model id of the session's newest answer, see [liveModel]. */
     liveModelId: String? = null,
+    /** Id of that answer: a new one by the same model means that a /model did not take. */
+    newestAnswerId: String? = null,
 ) {
     val c = CRTheme.colors
     val awaiting = activity == com.clauderemote.model.SessionActivity.APPROVAL_NEEDED
@@ -105,7 +107,7 @@ internal fun CRControlBar(
 
     // The model picked here, until an answer tells the live one: /model is only typed into the session.
     var asked by remember(session.id) { mutableStateOf<ClaudeModel?>(null) }
-    val answeredBy by rememberUpdatedState(liveModelId)
+    val answeredBy by rememberUpdatedState(liveModelId to newestAnswerId)
     LaunchedEffect(session.id) {
         snapshotFlow { answeredBy }.drop(1).collect { asked = null }
     }

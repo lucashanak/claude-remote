@@ -33,9 +33,11 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.clauderemote.model.ClaudeEffort
@@ -553,6 +555,7 @@ private class BarAction(val label: String, val icon: androidx.compose.ui.graphic
 
 // ── Section header ────────────────────────────────────────────────────────────
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun LauncherSectionHeader(
     title: String,
@@ -560,17 +563,15 @@ private fun LauncherSectionHeader(
     trailing: (@Composable () -> Unit)? = null,
 ) {
     val c = CRTheme.colors
-    Row(
-        modifier = modifier.fillMaxWidth(),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
+    // What does not fit beside the title goes below it: a cut title lost its count.
+    FlowRow(modifier = modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
         Text(
             title.uppercase(),
             style = CRType.sectionH,
             color = c.textDim,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.weight(1f),
+            modifier = Modifier.align(Alignment.CenterVertically),
         )
         trailing?.invoke()
     }
@@ -722,23 +723,13 @@ private fun SessionRow(
                 // Dense row is one line — always a dot, regardless of statusViz
                 // (a Pill has no room for its text here).
                 statusDot(Modifier.size(8.dp), CRStatusViz.Dot)
-                // The two share what is left; the room neither needs stays between them.
-                Row(Modifier.weight(1f), Arrangement.SpaceBetween, Alignment.CenterVertically) {
+                NameAndDetail(serverName, Modifier.weight(1f)) {
                     Text(
                         if (alias != null) "$folderBasename · $alias" else folderBasename,
                         style = CRType.cardTitle,
                         color = c.text,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f, fill = false),
-                    )
-                    Text(
-                        serverName,
-                        style = CRType.monoTiny,
-                        color = c.textDim,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(0.6f, fill = false).padding(start = 8.dp),
                     )
                 }
                 pill?.invoke()
@@ -808,6 +799,35 @@ private fun SessionRow(
     }
 }
 
+/**
+ * One line of a dense card: [name] at the start, [detail] at the end. A text is cut only when the two do not fit
+ * together; then [detail] keeps at most [DETAIL_SHARE] of the line, or what the name leaves if that is more.
+ */
+@Composable
+private fun NameAndDetail(detail: String, modifier: Modifier, name: @Composable () -> Unit) {
+    val c = CRTheme.colors
+    Layout(
+        content = {
+            Box { name() }
+            Text(detail, style = CRType.monoTiny, color = c.textDim, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        },
+        modifier = modifier,
+    ) { (first, second), constraints ->
+        val width = constraints.maxWidth
+        val room = (width - 8.dp.roundToPx()).coerceAtLeast(0)
+        val left = room - first.maxIntrinsicWidth(constraints.maxHeight)
+        val end = second.measure(Constraints(maxWidth = maxOf(left, (room * DETAIL_SHARE).toInt())))
+        val start = first.measure(Constraints(maxWidth = room - end.width))
+        val height = maxOf(start.height, end.height)
+        layout(width, height) {
+            start.placeRelative(0, (height - start.height) / 2)
+            end.placeRelative(width - end.width, (height - end.height) / 2)
+        }
+    }
+}
+
+private const val DETAIL_SHARE = 0.35f
+
 // ── Mode pill (compact, uppercase label) ─────────────────────────────────────
 
 @Composable
@@ -871,25 +891,19 @@ private fun ServerLauncherCard(
             ) {
                 ServerHealthDot(health)
                 ServerGlyph(name = server.name, modifier = Modifier.size(18.dp))
-                Text(
-                    server.name,
-                    style = CRType.cardTitle,
-                    color = c.text,
-                    modifier = Modifier.weight(1f),
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                if (server.favorite) {
-                    Text("★", color = c.working, style = CRType.bodyDim)
+                NameAndDetail(server.displayAddress, Modifier.weight(1f)) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            server.name,
+                            style = CRType.cardTitle,
+                            color = c.text,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false),
+                        )
+                        if (server.favorite) Text("★", color = c.working, style = CRType.bodyDim)
+                    }
                 }
-                Text(
-                    server.displayAddress,
-                    style = CRType.monoTiny,
-                    color = c.textDim,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(0.6f, fill = false),
-                )
                 if (health == ServerHealth.OFFLINE) {
                     Text("offline", style = CRType.monoTiny, color = c.disconnected, maxLines = 1, softWrap = false)
                 }

@@ -84,8 +84,8 @@ internal data class InboxItem(
     /** For a [InboxKind.PERMISSION]: whether only a hold may approve it. */
     val risk: PermRisk.Verdict? = null,
 ) {
-    /** The prompt's key when there is one: the identity "answered here" and "gone" are tracked by. */
-    val key: String get() = prompt?.key ?: "$sessionId#${kind.name}"
+    /** The identity drafts, results and "gone" are tracked by. With the session: a prompt's key alone may be shared (INSTRUCTION_KEY). */
+    val key: String get() = "$sessionId#${prompt?.key ?: kind.name}"
 }
 
 /** How the Velín lets a [InboxItem] be approved ([Velin.approvalMode]). */

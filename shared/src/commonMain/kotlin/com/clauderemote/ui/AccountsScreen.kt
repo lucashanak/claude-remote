@@ -414,7 +414,10 @@ internal fun AccountsScreen(
                     scope.launch {
                         val confirmed = login.submit(code) ?: return@launch
                         if (signIn === login) signIn = null
-                        if (selectedServerId == login.serverId) accounts = confirmed
+                        if (selectedServerId == login.serverId) {
+                            accounts = confirmed
+                            if (login.unverified) actionError = "The code for \"${login.slug}\" was sent, but this server doesn't tell whether the sign-in was renewed."
+                        }
                     }
                 },
                 onCancel = cancel,

@@ -78,7 +78,7 @@ internal fun VelinScreen(
     /** Goes up each time something opens the Velín: [initialTab] is shown again even when it is the same one. */
     openSeq: Int = 0,
     /** Drafts and results of the inbox; App keeps them while the Velín is closed. */
-    heldReplies: VelinReplies? = null,
+    replies: VelinReplies,
     onNotice: (String) -> Unit = {},
 ) {
     val c = CRTheme.colors
@@ -137,7 +137,6 @@ internal fun VelinScreen(
         })
     }
 
-    val replies = heldReplies ?: remember { VelinReplies(scope) }
     val gone = remember { mutableStateListOf<Pair<InboxItem, Long>>() }
     var previousInbox by remember { mutableStateOf(inbox) }
     LaunchedEffect(inbox) {
@@ -146,9 +145,7 @@ internal fun VelinScreen(
         val left = Velin.goneElsewhere(previousInbox, inbox, replies.answeredHere.toSet(), live)
         val t = System.currentTimeMillis()
         left.forEach { gone.add(it to t + GONE_NOTE_MS) }
-        // Items answered from here that left: their outcome is history now.
-        val nowKeys = inbox.mapTo(HashSet()) { it.key }
-        previousInbox.filter { it.key !in nowKeys }.forEach { replies.left(it.key) }
+        replies.inboxIs(inbox.mapTo(HashSet()) { it.key })
         previousInbox = inbox
     }
     LaunchedEffect(tabs) { replies.keepOnly(tabs.mapTo(HashSet()) { it.id }) }

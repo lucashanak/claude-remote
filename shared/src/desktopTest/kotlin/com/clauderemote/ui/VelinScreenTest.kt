@@ -16,6 +16,8 @@ import com.clauderemote.model.SessionActivity
 import com.clauderemote.session.service.JarvisAlert
 import com.clauderemote.session.service.JarvisAlertKind
 import com.clauderemote.session.service.JarvisFeed
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlin.test.AfterTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -27,6 +29,8 @@ class VelinScreenTest {
     private val rig = GalleryRig(D.servers)
     private var openSeq by mutableStateOf(0)
     private val notices = mutableListOf<String>()
+    private val replies = VelinReplies(CoroutineScope(Dispatchers.Unconfined))
+    private var open by mutableStateOf(true)
 
     @AfterTest fun tearDown() = rig.close()
 
@@ -36,7 +40,7 @@ class VelinScreenTest {
     ) {
         rig.show(tabs, act)
         SceneRig.run(h = h, content = {
-            VelinScreen(tabs, emptyList(), loading, rig.orch, emptyMap(), {}, {}, {}, {}, {}, null, initialTab = tab, openSeq = openSeq, onNotice = { notices += it })
+            if (open) VelinScreen(tabs, emptyList(), loading, rig.orch, emptyMap(), {}, {}, {}, {}, {}, null, initialTab = tab, openSeq = openSeq, replies = replies, onNotice = { notices += it })
         }, act = body)
     }
 
@@ -45,6 +49,17 @@ class VelinScreenTest {
         click("Přehled")
         assertFalse(shows("rozepsaná odpověď"))
         click("Čeká")
+        assertTrue(shows("rozepsaná odpověď"))
+    }
+
+    /** VELI-8 */
+    @Test fun aHalfWrittenAnswerSurvivesLeavingTheVelin() = velin(tab = VelinTab.CEKA) {
+        type("rozepsaná odpověď")
+        open = false
+        frames()
+        assertFalse(shows("rozepsaná odpověď"))
+        open = true
+        frames()
         assertTrue(shows("rozepsaná odpověď"))
     }
 

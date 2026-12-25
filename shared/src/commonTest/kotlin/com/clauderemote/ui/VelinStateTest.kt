@@ -84,6 +84,41 @@ class VelinStateTest {
         assertTrue(r.answeredHere.isEmpty())
     }
 
+    /** Two sessions that were already waiting when the app started have the same prompt key. */
+    @Test fun aSharedPromptKeyKeepsTheSessionsApart() = runTest {
+        val r = VelinReplies(this)
+        val a = item(ReplyGuard.INSTRUCTION_KEY)
+        val b = item(ReplyGuard.INSTRUCTION_KEY, session = "s2")
+        r.setDraft(a, "pro A")
+        assertEquals("", r.draft(b))
+        assertNull(r.leftover(b))
+        r.answer(a, ReplyGuard.Reply.TEXT) { it(null) }; runCurrent()
+        assertEquals(ReplyOutcome.Sent, r.outcomes[a.key])
+        assertNull(r.outcomes[b.key])
+        assertEquals(listOf(a.key), r.answeredHere.toList())
+        r.inboxIs(setOf(b.key))
+        assertNull(r.outcomes[a.key], "it left while no Velín was open")
+        assertTrue(r.answeredHere.isEmpty())
+    }
+
+    @Test fun aResultThatComesAfterItsItemLeftIsNobodys() = runTest {
+        val r = VelinReplies(this)
+        val q = item(ReplyGuard.INSTRUCTION_KEY)
+        val done = mutableListOf<(RefuseReason?) -> Unit>()
+        fun answer() = r.answer(q, ReplyGuard.Reply.TEXT) { done += it }
+        r.setDraft(q, "ano")
+        answer()
+        r.inboxIs(emptySet())
+        done[0](null); runCurrent()
+        assertNull(r.outcomes[q.key])
+        assertEquals("", r.draft(q), "it was sent all the same")
+        answer(); r.inboxIs(emptySet()); answer()
+        done[1](null); runCurrent()
+        assertEquals(ReplyOutcome.Sending, r.outcomes[q.key], "the result of an earlier answer")
+        done[2](null); runCurrent()
+        assertEquals(ReplyOutcome.Sent, r.outcomes[q.key])
+    }
+
     @Test fun aDraftIsNeverPutUnderAnotherQuestionOnlyOffered() = runTest {
         val r = VelinReplies(this)
         r.setDraft(item("q1"), "k první")

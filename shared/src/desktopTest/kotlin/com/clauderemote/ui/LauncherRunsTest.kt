@@ -79,6 +79,8 @@ class LauncherRunsTest {
 
     @Test fun aClickedNotificationHasOneTaker() {
         assertEquals(1, Regex("""LaunchedEffect\(openSessionRequests\)""").findAll(app).count(), "two would race for one request")
+        val taker = app.substringAfter("openSessionRequests?.takeEach { id ->").substringBefore("onSessionShown")
+        assertTrue("switchActiveSession(id)" in taker && "currentScreen = Screen.TERMINAL" in taker, taker)
     }
 
     // ---- connect all ----
@@ -160,6 +162,9 @@ class LauncherRunsTest {
         assertTrue("restartProblem(sessionOrchestrator.restartClaude(id))?.let { appError =" in app, "the user is told")
     }
 
+    @Test fun aKillThatFailedIsSaid() =
+        assertTrue("killOutcomeError(sessionName, killed, stillListed)?.let { appError =" in app)
+
     // ---- one way to say an error, one way back, one question before a delete ----
 
     @Test fun appSaysErrorsInOnePlace() {
@@ -179,6 +184,7 @@ class LauncherRunsTest {
 
     @Test fun exportNeverGoesToTheShareSheet() {
         assertFalse("shareText" in app.substringAfter("onExportServers =").substringBefore("\n\n"))
-        assertTrue("onSaveFile?.invoke(serversJson(" in app)
+        val export = app.substringAfter("        ExportServersDialog(").substringBefore("\n        )")
+        assertTrue("onExport = { withSecrets ->" in export && "onSaveFile?.invoke(serversJson(serverStorage.loadServers(), withSecrets)" in export, export)
     }
 }

@@ -7,6 +7,7 @@ import java.io.File
 import java.nio.file.AtomicMoveNotSupportedException
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
+import java.nio.file.attribute.PosixFilePermissions
 import javax.swing.JFileChooser
 import javax.swing.JOptionPane
 import javax.swing.SwingUtilities
@@ -86,13 +87,20 @@ internal fun pickSaveTarget(name: String, dir: File, portal: (List<String>) -> S
     return if (path.isBlank()) SavePick.Cancelled else SavePick.Target(File(path))
 }
 
-/** Writes beside [target] and renames, so a failure never leaves half a file there. The reason of a failure, or null. */
+/**
+ * Writes beside [target] and renames, so a failure never leaves half a file there. A file that was there keeps its
+ * permissions: an export with passwords may go over one only its owner can read. The reason of a failure, or null.
+ */
 internal fun writeBeside(target: File, bytes: ByteArray): String? {
     var temp: File? = null
     return try {
         val real = if (target.exists()) target.canonicalFile else target.absoluteFile // a link stays a link
         temp = File(real.parentFile, ".${real.name.take(100)}.${System.nanoTime()}.part")
+        val posix = "posix" in real.toPath().fileSystem.supportedFileAttributeViews()
+        val kept = if (posix && real.exists()) Files.getPosixFilePermissions(real.toPath()) else null
+        if (kept != null) Files.createFile(temp.toPath(), PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rw-------")))
         temp.writeBytes(bytes)
+        if (kept != null) Files.setPosixFilePermissions(temp.toPath(), kept)
         try {
             Files.move(temp.toPath(), real.toPath(), StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE)
         } catch (_: AtomicMoveNotSupportedException) {

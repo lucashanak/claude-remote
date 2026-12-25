@@ -117,6 +117,9 @@ internal class AccountSignIn(
         private set
     var error by mutableStateOf<String?>(null)
         private set
+    /** The code was sent, but the server doesn't know the login's deadline: nothing can tell whether it was renewed. */
+    var unverified = false
+        private set
 
     fun retry() {
         failed = false
@@ -140,7 +143,8 @@ internal class AccountSignIn(
 
     /**
      * Types [code]. Returns the server's accounts once one of them shows the sign-in went through, else null with
-     * [error] saying why the dialog stays. Neither the code nor the pane's text ever goes into [error].
+     * [error] saying why the dialog stays. An account with no known deadline can't show it: then the accounts as they are,
+     * with [unverified]. Neither the code nor the pane's text ever goes into [error].
      */
     suspend fun submit(code: String): List<ClaudeAccount>? {
         if (busy) return null
@@ -152,11 +156,16 @@ internal class AccountSignIn(
                 return null
             }
             val until = clock() + CONFIRM_MS
+            var now: List<ClaudeAccount>
             do {
                 delay(CONFIRM_POLL_MS)
-                val now = api.list(serverId)
+                now = api.list(serverId)
                 if (signedIn(before, now.firstOrNull { it.slug == slug })) return now
             } while (clock() < until)
+            if (now.firstOrNull { it.slug == slug }?.let { it.email.isNotBlank() && it.loginExpiresAtMs <= 0 } == true) {
+                unverified = true
+                return now
+            }
             error = "Sign-in not confirmed yet. Check the code and enter it again."
             return null
         } finally {
