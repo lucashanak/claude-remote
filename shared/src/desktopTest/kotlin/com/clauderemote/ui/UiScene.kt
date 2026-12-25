@@ -68,7 +68,11 @@ internal class UiScene private constructor(private val scene: androidx.compose.u
 
     fun buttonBounds(label: String): Rect = button(label).let { Rect(it.positionInRoot.x, it.positionInRoot.y, it.positionInRoot.x + it.size.width, it.positionInRoot.y + it.size.height) }
 
-    suspend fun click(label: String) { button(label).config[SemanticsActions.OnClick].action!!.invoke(); frames() }
+    suspend fun click(label: String) {
+        check(enabled(label)) { "'$label' is disabled" }
+        button(label).config[SemanticsActions.OnClick].action!!.invoke()
+        frames()
+    }
 
     /** The text field with the focus in the topmost layer, else the first one. */
     fun field(): SemanticsNode = nodes(merged = true).filter { SemanticsActions.SetText in it.config }

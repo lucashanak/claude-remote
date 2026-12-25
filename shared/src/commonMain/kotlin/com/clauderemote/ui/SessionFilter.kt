@@ -84,7 +84,7 @@ internal fun filterRemote(remote: List<RemoteSession>, query: String): List<Remo
 
 /** What a list that [query] and [filter] left empty says. */
 internal fun nothingFoundText(query: String, filter: SessionFilter): String = when {
-    query.isNotBlank() -> "No sessions match \"$query\""
+    query.isNotBlank() -> "Nic neodpovídá „$query“" + if (filter == SessionFilter.All) "" else " ve filtru ${filter.label}"
     filter == SessionFilter.NeedsYou -> "Nikdo na tebe nečeká"
     filter == SessionFilter.Running -> "Teď nic neběží"
     filter == SessionFilter.Done -> "Nic není hotové"
@@ -137,7 +137,11 @@ internal fun SessionFilterChips(
 
 /** Never takes the focus by itself: on a phone that would open the keyboard over the list. */
 @Composable
-internal fun SessionSearchField(query: String, onQuery: (String) -> Unit, modifier: Modifier = Modifier, placeholder: String = "Filter…") {
+internal fun SessionSearchField(
+    query: String, onQuery: (String) -> Unit, modifier: Modifier = Modifier, placeholder: String = "Filter…",
+    /** Also the height left to the cross, which lies inside. */
+    minHeight: Dp = 0.dp,
+) {
     val c = CRTheme.colors
     val shape = RoundedCornerShape(8.dp)
     Box(modifier) {
@@ -149,15 +153,18 @@ internal fun SessionSearchField(query: String, onQuery: (String) -> Unit, modifi
             cursorBrush = SolidColor(c.accent),
             modifier = Modifier
                 .fillMaxWidth()
+                .heightIn(min = minHeight)
                 .clip(shape)
                 .background(c.surface2)
                 .border(1.dp, c.border, shape)
                 .padding(start = 12.dp, end = if (query.isEmpty()) 12.dp else 36.dp, top = 8.dp, bottom = 8.dp),
             decorationBox = { innerTextField ->
-                if (query.isEmpty()) {
-                    Text(placeholder, style = CRType.bodyDim, color = c.textDim, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Box(contentAlignment = Alignment.CenterStart) {
+                    if (query.isEmpty()) {
+                        Text(placeholder, style = CRType.bodyDim, color = c.textDim, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                    innerTextField()
                 }
-                innerTextField()
             },
         )
         // Laid over the field, so that the field does not grow with the first letter.

@@ -74,8 +74,10 @@ class LauncherScreenTest {
         fun at(label: String): Rect = nodes(false).firstOrNull { label in it.labels() }?.let { Rect(it.positionInRoot, Size(it.size.width.toFloat(), it.size.height.toFloat())) }
             ?: error("no '$label' in $texts")
         fun all(label: String): List<Rect> = nodes(false).filter { label in it.labels() }.map { Rect(it.positionInRoot, Size(it.size.width.toFloat(), it.size.height.toFloat())) }
+        fun button(label: String): Rect = nodes(true).first { label in it.labels() && it.config.contains(SemanticsActions.OnClick) }.let { Rect(it.positionInRoot, Size(it.size.width.toFloat(), it.size.height.toFloat())) }
         suspend fun click(label: String) {
             val n = nodes(true).firstOrNull { label in it.labels() && it.config.contains(SemanticsActions.OnClick) } ?: error("nothing to click says '$label': $texts")
+            check(SemanticsProperties.Disabled !in n.config) { "'$label' is disabled" }
             n.config[SemanticsActions.OnClick].action!!.invoke()
             frames()
         }
@@ -228,20 +230,58 @@ class LauncherScreenTest {
         val search = LauncherSearch()
         draw(393, content = { Launcher(listOf(server), some, acts, silent = listOf("beta"), search = search) }) { d ->
             d.type("neexistuje")
-            assertTrue("No sessions match \"neexistuje\"" in d.texts && "beta neodpověděl, seznam může být starý" in d.texts, "${d.texts}")
+            assertTrue("Nic neodpovídá „neexistuje“" in d.texts && "beta neodpověděl, seznam může být starý" in d.texts, "${d.texts}")
             d.click("Zobrazit vše")
             assertTrue(!search.active && "faktury" in d.texts, "${d.texts}")
             d.type("alfa.test")
-            assertTrue("SERVERS · 1" in d.texts && d.texts.none { it.startsWith("No sessions") || it.startsWith("SESSIONS") }, "a server alone is a result: ${d.texts}")
+            assertTrue("SERVERS · 1" in d.texts && d.texts.none { it.startsWith("Nic neodpovídá") || it.startsWith("SESSIONS") }, "a server alone is a result: ${d.texts}")
         }
         search.clear(); search.filter = SessionFilter.Done
-        draw(393, content = { Launcher(tabs = listOf(idle), search = search) }) { d -> assertTrue("Nic není hotové" in d.texts, "${d.texts}") }
+        draw(393, content = { Launcher(tabs = listOf(idle), search = search) }) { d ->
+            assertTrue("Nic není hotové" in d.texts, "${d.texts}")
+            d.click("Zobrazit vše")
+            assertTrue(!search.active && "faktury" in d.texts, "${d.texts}")
+        }
+    }
+
+    /** Back on the Launcher clears as long as something is left out, and only then hides the app. */
+    @Test fun clearingTakesTheWordsAndTheFilter() {
+        for (filter in SessionFilter.entries) for (query in listOf("", "web")) {
+            val search = LauncherSearch().apply { this.filter = filter; this.query = query }
+            search.clear()
+            assertFalse(search.active, "$filter '$query'")
+        }
+    }
+
+    @Test fun theChipsCountWhatTheWordsFound() {
+        val search = LauncherSearch()
+        val twoWait = acts + ("faktury" to SessionActivity.APPROVAL_NEEDED)
+        draw(393, content = { Launcher(listOf(server), some, twoWait, listOf(remote("claude-alfa-kosikarna"), remote("claude-alfa-jine")), search = search) }) { d ->
+            for (chip in listOf("Vše 6", "Čeká 2", "Běží 1", "Hotovo 1")) assertTrue(chip in d.texts, "${d.texts}")
+            d.type("košík")
+            for (chip in listOf("Vše 2", "Čeká 1", "Běží 0", "Hotovo 0")) assertTrue(chip in d.texts, "$chip: ${d.texts}")
+            d.click("Čeká 1")
+            d.type("blog")
+            assertTrue("Nic neodpovídá „blog“ ve filtru Čeká" in d.texts && "Vše 1" in d.texts, "both left it out: ${d.texts}")
+            d.type("neexistuje")
+            assertTrue("Vše 0" in d.texts, "${d.texts}")
+        }
+    }
+
+    @Test fun theCrossOfTheSearchCanBeHitByAFinger() {
+        for (font in listOf(1f, 1.6f)) draw(393, font = font, content = { Launcher(tabs = some) }) { d ->
+            val words = d.at("Search sessions and servers…")
+            d.type("web")
+            val cross = d.button("Clear search")
+            assertTrue(cross.width >= 36 && cross.height >= 36, "$font: $cross")
+            assertTrue(kotlin.math.abs(words.center.y - cross.center.y) <= 1.5f, "$font: the words lie in the middle: $words $cross")
+        }
     }
 
     /** The remote listing also names the tabs' own sessions; its tmux name can match where the tab does not. */
     @Test fun aTabTheSearchLeavesOutDoesNotComeBackAsARemoteSession() = draw(393, content = {
         Launcher(tabs = listOf(idle.copy(tmuxSessionName = "claude-alfa-stare")), remotes = listOf(remote("claude-alfa-stare")), search = LauncherSearch().apply { query = "stare" })
-    }) { d -> assertTrue("No sessions match \"stare\"" in d.texts && "stare" !in d.texts, "${d.texts}") }
+    }) { d -> assertTrue("Nic neodpovídá „stare“" in d.texts && "stare" !in d.texts, "${d.texts}") }
 
     @Test fun theSearchOutlivesTheScreenAndItsResultsStartAtTheTop() {
         val state = LazyListState(); val search = LauncherSearch()
@@ -280,6 +320,35 @@ class LauncherScreenTest {
             assertTrue(d.at("Cancel").bottom <= 640, "${d.at("Cancel")}")
             assertEquals(listOf("2") to 1, picked to left)
         }
+    }
+
+    /** What App does with a press of "New session" is in LauncherRunsTest. */
+    @Test fun aPickedServerClosesTheChoiceAndConnects() {
+        val choice = NewSessionChoice(); val connected = mutableListOf<String>(); var added = 0
+        fun start(target: NewSessionTarget) = choice.start(target, { added++ }, { connected += it.id })
+        draw(393, content = { NewSessionChoiceSheet(choice) { connected += it.id } }) { d ->
+            start(NewSessionTarget.AddServer); d.frames()
+            assertEquals(1 to emptyList<String>(), added to connected)
+            start(NewSessionTarget.Connect(server)); d.frames()
+            assertEquals(listOf("a"), connected)
+            assertTrue("New session on…" !in d.texts)
+            start(NewSessionTarget.Choose(listOf(server, long))); d.frames()
+            d.click("Cancel")
+            assertTrue("New session on…" !in d.texts && connected.size == 1)
+            start(NewSessionTarget.Choose(listOf(server, long))); d.frames()
+            d.click(long.name)
+            assertEquals(listOf("a", long.id), connected)
+            assertTrue("New session on…" !in d.texts, "${d.texts}")
+        }
+        assertEquals(1, added)
+    }
+
+    /** PRUR-13 */
+    @Test fun aRestartDoesNotLookLikeAnUpdate() {
+        val bar = java.io.File("src/commonMain/kotlin/com/clauderemote/ui/LauncherBar.kt").readText()
+        val icons = Regex("""add\(Triple\("([^"]+)", Icons\.Default\.(\w+)\)""").findAll(bar).associate { it.groupValues[1] to it.groupValues[2] }
+        assertEquals(hidden.toSet(), icons.keys)
+        assertEquals(icons.size, icons.values.toSet().size, "$icons")
     }
 
     // ---- cards ----

@@ -123,6 +123,10 @@ class VelinScreenTest {
         frames(30)
         assertTrue(replies.outcomes.values.single() is ReplyOutcome.Refused, "no server is connected here: ${replies.outcomes.toMap()}")
         assertTrue(shows((replies.outcomes.values.single() as ReplyOutcome.Refused).why.message), "on its card")
+        // another session stops waiting: the first card still waits for the same thing
+        GalleryRig.flow<Map<String, SessionActivity>>(rig.orch.sessionActivities).value = D.activities + ("s5" to SessionActivity.WORKING)
+        frames()
+        assertTrue(shows((replies.outcomes.values.single() as ReplyOutcome.Refused).why.message), "still on its card")
         GalleryRig.flow<Map<String, SessionActivity>>(rig.orch.sessionActivities).value = emptyMap()
         frames()
         assertFalse(shows("Zamítnout"))
@@ -144,6 +148,10 @@ class VelinScreenTest {
             assertTrue(shows("Zahodit"), "the server did not take it")
             assertTrue(top("stav ověř obnovením") < top("Zahodit"), "what became of it is by the proposals")
             assertEquals(1, find("stav ověř obnovením").size)
+            click("Jen blokující")
+            frames(40)
+            assertTrue(shows("Zahodit"))
+            assertTrue(top("stav ověř obnovením") > top("Zahodit"), "what became of the mode is by the mode")
         }
     }
 

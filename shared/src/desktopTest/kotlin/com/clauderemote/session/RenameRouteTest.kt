@@ -80,8 +80,8 @@ class RenameRouteTest {
         val app = File("src/commonMain/kotlin/com/clauderemote/ui/App.kt").readText()
         assertEquals(1, Regex("""sessionOrchestrator\.renameTmuxSession\(""").findAll(app).count(), "one path, renameTab")
         assertTrue("onRenameSession = { id, newAlias -> renameTab(id, newAlias) }," in app, "the side panel's / terminal's rename")
-        assertTrue("renameTab(id, trimmed)" in app.substringAfter("RenameSessionDialog(").substringBefore("onDismiss"), "the rename dialog")
-        val inline = app.substringAfter("val renameTab: (String, String) -> Unit").substringBefore("\n    }\n")
+        assertTrue("renameTab(id, trimmed, action)" in app.substringAfter("RenameSessionDialog(").substringBefore("onDismiss"), "the rename dialog")
+        val inline = app.substringAfter("fun renameTab(").substringBefore("\n    }\n")
         assertTrue("sessionOrchestrator.renameTmuxSession(" in inline, inline)
         assertFalse("openChannel" in inline || "connect(" in inline, "no channel of its own: $inline")
     }
@@ -92,9 +92,9 @@ class RenameRouteTest {
      */
     @Test fun aRefusedRenameIsSaidToTheUser() {
         val app = File("src/commonMain/kotlin/com/clauderemote/ui/App.kt").readText()
-        val path = app.substringAfter("val renameTab: (String, String) -> Unit").substringBefore("\n    }\n")
+        val path = app.substringAfter("fun renameTab(").substringBefore("\n    }\n")
         assertTrue("val outcome = sessionOrchestrator.renameTmuxSession(" in path, path)
-        assertTrue("val problem = renameProblem(outcome) ?: return@launch" in path && "renameRetry = alias to problem" in path && "else appError = AppError(RENAME_ERROR_TITLE, problem)" in path, path)
+        assertTrue("val problem = renameProblem(outcome) ?: return@launch" in path && "renameRetry = RenameRetry(alias, problem, action)" in path && "else appError = AppError(RENAME_ERROR_TITLE, problem)" in path, path)
         assertTrue("if (outcome == com.clauderemote.session.service.RenameOutcome.NOT_KNOWN) quickNotice = RENAME_NOT_CONFIRMED" in path, path)
         val problem = app.substringAfter("private fun renameProblem(").substringBefore("\n}\n")
         for (o in listOf("REFUSED_UNSETTLED", "LOCK_BUSY", "FAILED")) assertTrue("RenameOutcome.$o" in problem, "$o is said: $problem")

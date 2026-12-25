@@ -18,7 +18,8 @@ internal class ScreenNav(start: Screen) {
     var current by mutableStateOf(start)
         private set
 
-    /** Grows with every change of the screen: "the user is still where they were" is an unchanged number. */
+    /** Grows with every change of the screen: "the user is still where they were" is an unchanged number. Read off the main thread too. */
+    @Volatile
     var moves = 0
         private set
 

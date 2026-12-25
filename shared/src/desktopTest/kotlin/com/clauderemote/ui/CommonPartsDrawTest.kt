@@ -194,7 +194,7 @@ class CommonPartsDrawTest {
         ComponentRig.run(content = { RenameSessionDialog("košík", {}, {}, action = RENAME_CS) }) {
             assertTrue("Přejmenovat session" in texts() && "Přejmenovat" in texts() && texts().none { "Rename" in it }, texts().toString())
         }
-        assertTrue("action = RENAME_CS," in File("src/commonMain/kotlin/com/clauderemote/ui/App.kt").readText().substringAfter("RenameSessionDialog(").substringBefore("AppErrorDialog("))
+        assertTrue("action = renameRetry?.action ?: RENAME_CS," in File("src/commonMain/kotlin/com/clauderemote/ui/App.kt").readText().substringAfter("RenameSessionDialog(").substringBefore("AppErrorDialog("))
     }
 
     /** SEZN-18 */

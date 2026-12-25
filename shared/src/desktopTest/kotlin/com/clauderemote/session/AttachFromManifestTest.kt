@@ -84,6 +84,19 @@ class AttachFromManifestTest {
         assertEquals(1, exec.reads.size)
     }
 
+    @Test fun anAttachLeavesTheActiveTabWhenItIsToldTo() {
+        val exec = Server { "---\n$manifest\n" }
+        val orch = orchestrator(exec)
+        val mine = runBlocking { withTimeout(30_000) { orch.attachRemoteSession(remote("claude-server-mine")) } }
+        assertEquals(mine.id, tabs.activeTabId.value)
+        val other = runBlocking { withTimeout(30_000) { orch.attachRemoteSession(remote(), activate = { false }) } }
+        assertEquals(mine.id, tabs.activeTabId.value, "by its entry")
+        runBlocking { withTimeout(30_000) { orch.attachRemoteSession(remote("claude-server-guess"), activate = { false }) } }
+        assertEquals(mine.id, tabs.activeTabId.value, "by its name")
+        assertEquals(other.id, runBlocking { withTimeout(30_000) { orch.attachRemoteSession(remote(), activate = { false }) } }.id)
+        assertEquals(mine.id to 3, tabs.activeTabId.value to tabs.tabs.value.size, "one that has its tab already")
+    }
+
     @Test fun theConnectScreensChoiceOfMoshIsKept() {
         val exec = Server { "---\n$manifest\n" }
         val tab = runBlocking { withTimeout(30_000) { orchestrator(exec).attachRemoteSession(remote(), com.clauderemote.model.ConnectionType.MOSH) } }

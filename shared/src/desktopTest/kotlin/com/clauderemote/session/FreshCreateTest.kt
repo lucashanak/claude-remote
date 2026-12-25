@@ -212,6 +212,29 @@ class FreshCreateTest {
         assertEquals(listOf(base), connects.map { it.tmuxName })
     }
 
+    /** Asked when the tab is there, not when the launch starts: the user may leave in between. */
+    @Test fun aLaunchLeavesTheActiveTabOfAUserWhoLeftMeanwhile() {
+        val gate = CompletableDeferred<Unit>()
+        val exec = FakeTmux()
+        val (o, _) = orchestrator(exec)
+        val mine = launch(o, "$base-mine")
+        exec.gate = gate
+        var here = true
+        runBlocking {
+            withTimeout(40_000) {
+                val launch = async(Dispatchers.IO) {
+                    o.launchSession(server, "/work", ClaudeMode.NORMAL, ClaudeModel.DEFAULT, ConnectionType.SSH, base, isNewTmuxSession = true, activate = { here })
+                }
+                assertTrue(waitFor(5_000) { exec.ran.count { "new-session" in it } == 2 }, "${exec.ran}")
+                here = false
+                gate.complete(Unit)
+                assertEquals(base, launch.await().tmuxSessionName)
+            }
+        }
+        assertEquals(mine.id, tabs.activeTabId.value)
+        assertEquals(2, tabs.tabs.value.size)
+    }
+
     @Test fun noTabExistsUntilTheSessionIsCreated() {
         val exec = FakeTmux().apply { gate = CompletableDeferred() }
         exec.sessions[base] = Tmux(null, 1L, 777)

@@ -191,10 +191,13 @@ internal fun LauncherScreen(
         val detached = remoteSessions
             .filter { it.tmuxSession.name !in connectedTmuxNames }
             .distinctBy { "${it.server.id}:${it.tmuxSession.name}" }
-        val shownTabs = filterSessions(activeSessions, search.query).filter { search.filter.accepts(sessionActivities[it.id]) }
-        val filteredRemote = if (search.filter.acceptsRemote) filterRemote(detached, search.query) else emptyList()
+        // The chips count what they would show of the found ones.
+        val foundTabs = filterSessions(activeSessions, search.query)
+        val foundRemote = filterRemote(detached, search.query)
+        val shownTabs = foundTabs.filter { search.filter.accepts(sessionActivities[it.id]) }
+        val filteredRemote = if (search.filter.acceptsRemote) foundRemote else emptyList()
         Column(Modifier.fillMaxSize().padding(padding)) {
-        LauncherSearchBar(search, sessionFilterCounts(activeSessions, sessionActivities, detached.size), Modifier.padding(horizontal = m.sectionPad))
+        LauncherSearchBar(search, sessionFilterCounts(foundTabs, sessionActivities, foundRemote.size), Modifier.padding(horizontal = m.sectionPad))
         PullToRefreshBox(
             isRefreshing = remoteSessionsLoading,
             onRefresh = {

@@ -58,6 +58,82 @@ class LauncherRunsTest {
         assertEquals(Screen.TERMINAL, nav.current)
     }
 
+    /** What an opening from [start] does to the real tabs, with [during] = what the user does before the server answers. */
+    private fun opened(tabs: TabManager, nav: ScreenNav, during: () -> Unit = {}, after: () -> Unit = {}): List<String> = runBlocking {
+        val told = mutableListOf<String>()
+        OpeningState().open("web", "a/web", nav, { tabs.activeTabId.value }, show = { tabs.switchTab(it.id) }, left = { told += it }, onError = { error(it) }) { activate ->
+            during()
+            tab("new").also { tabs.addTab(it, activate()); after() }
+        }
+        told
+    }
+
+    /** Back from Connect leads to the terminal used before: what is typed there must not end in the new session. */
+    @Test fun aNewSessionNeverTakesTheTerminalTheUserWentBackTo() {
+        for (late in listOf(false, true)) {
+            val nav = ScreenNav(Screen.TERMINAL).apply { open(Screen.CONNECT) }
+            val tabs = TabManager().apply { addTab(tab("old")) }
+            val back = { nav.back(terminalShown = true) }
+            val told = if (late) opened(tabs, nav, after = back) else opened(tabs, nav, during = back)
+            assertEquals(Screen.TERMINAL to "old", nav.current to tabs.activeTabId.value, "left after the tab was there: $late")
+            assertEquals(listOf("old", "new"), tabs.tabs.value.map { it.id })
+            assertEquals(listOf("web běží, najdeš ji v seznamu sessions"), told)
+        }
+    }
+
+    @Test fun aNewSessionIsShownToTheUserWhoWaited() {
+        val nav = ScreenNav(Screen.TERMINAL).apply { open(Screen.CONNECT) }
+        val tabs = TabManager().apply { addTab(tab("old")) }
+        assertEquals(emptyList(), opened(tabs, nav))
+        assertEquals(Screen.TERMINAL to "new", nav.current to tabs.activeTabId.value)
+    }
+
+    @Test fun aSessionPickedInTheTerminalIsShownAtOnceAndNotAgain() {
+        val nav = ScreenNav(Screen.TERMINAL)
+        val tabs = TabManager().apply { addTab(tab("old")) }
+        var atOnce: String? = null
+        assertEquals(emptyList(), opened(tabs, nav, after = { atOnce = tabs.activeTabId.value; tabs.switchTab("old") }))
+        assertEquals("new", atOnce)
+        assertEquals("old", tabs.activeTabId.value, "the user's own switch stays")
+    }
+
+    /** What is typed in the tab the user stepped to must not end in the one that opens a second later. */
+    @Test fun aTabTheUserSteppedToMeanwhileStaysTheActiveOne() {
+        val nav = ScreenNav(Screen.TERMINAL)
+        val tabs = TabManager().apply { addTab(tab("old")); addTab(tab("other")); switchTab("old") }
+        val told = opened(tabs, nav, during = { tabs.switchTab("other") })
+        assertEquals(Screen.TERMINAL to "other", nav.current to tabs.activeTabId.value)
+        assertEquals(listOf("web běží, najdeš ji v seznamu sessions"), told)
+    }
+
+    /** Two servers with a session of one name: the second is refused aloud, the impatient second tap is not. */
+    @Test fun anotherSessionOfTheSameLabelIsNotTheSecondTap() = runBlocking {
+        val o = OpeningState()
+        val gate = CompletableDeferred<Unit>()
+        val nav = ScreenNav(Screen.LAUNCHER)
+        val first = launch { o.open("web", openingKey("a", "web"), nav, { null }, {}, {}, { error(it) }) { gate.await(); tab("x") } }
+        yield()
+        assertEquals(false to true, o.isBusyWithAnother(openingKey("a", "web")) to o.isBusyWithAnother(openingKey("b", "web")))
+        o.open("web", openingKey("b", "web"), nav, { null }, {}, {}, { error(it) }) { error("ran") }
+        assertEquals(true, o.isBusyWithAnother(openingKey("b", "web")), "the refused one does not take the first one's place")
+        gate.complete(Unit); first.join()
+        assertEquals(false, o.isBusyWithAnother(openingKey("b", "web")))
+    }
+
+    @Test fun nothingOpenedShowsAndTellsNothing() = runBlocking {
+        val nav = ScreenNav(Screen.HISTORY)
+        OpeningState().open("web", "a/web", nav, { null }, { error("shown") }, { error(it) }, { error(it) }) { null }
+        assertEquals(Screen.HISTORY, nav.current)
+    }
+
+    @Test fun everyOpeningInAppAsksBeforeItTakesTheTerminal() {
+        val launches = app.split("sessionOrchestrator.launchSession(\n").drop(1).map { it.substringBefore("\n    }\n").lines().takeWhile { l -> l.trim() != ")" } }
+        assertEquals(4, launches.size, "quick connect, a closed one's conversation, Connect, History")
+        for (l in launches) assertTrue(l.any { it.trim() == "activate = activate," }, l.joinToString("\n"))
+        val opener = app.substringAfter("fun openWhenReady(").substringBefore("\n    }\n")
+        assertTrue("opening.open(" in opener && "opening.isBusyWithAnother(what)" in opener && "activeTab = { tabManager.activeTabId.value }, show = { switchActiveSession(it.id) }, left = { quickNotice = it }," in opener, opener)
+    }
+
     @Test fun aFailureIsSaidAndFreesTheSlot() = runBlocking {
         val o = OpeningState()
         val said = mutableListOf<String>()
@@ -73,7 +149,7 @@ class LauncherRunsTest {
 
     @Test fun noOpeningInAppFailsInSilence() {
         assertEquals(3, Regex("""attachRemoteSession\(""").findAll(app).count(), "openWhenReady's two and Connect all's")
-        assertEquals(2, Regex("""openWhenReady\(remoteLabel\(remote\)\) \{\s+sessionOrchestrator\.attachRemoteSession\(remote[,)]""").findAll(app).count(), "the lists and the Connect screen")
+        assertEquals(2, Regex("""openWhenReady\(remoteLabel\(remote\), openingKey\([^\n]*\)\) \{ activate ->\s+sessionOrchestrator\.attachRemoteSession\(remote, [^\n]*activate\)""").findAll(app).count(), "the lists and the Connect screen")
         assertTrue("onAttachRemote = { remote -> attachRemote(remote) }," in app, "the terminal's lists too")
     }
 
@@ -188,7 +264,14 @@ class LauncherRunsTest {
         assertEquals(listOf("currentScreen != Screen.LAUNCHER -> goBack()", "launcherSearch.active -> launcherSearch.clear()", "else -> hideApp?.invoke()"), steps)
         assertFalse("Exit app" in app)
         val android = File("../androidApp/src/main")
-        assertTrue("hideApp = { moveTaskToBack(true) }," in File(android, "kotlin/com/clauderemote/MainActivity.kt").readText())
+        val main = File(android, "kotlin/com/clauderemote/MainActivity.kt").readText()
+        assertTrue("hideApp = ::hideApp," in main)
+        // with the app lock on the next return asks, as a new start does
+        val hide = main.substringAfter("private fun hideApp() {").substringBefore("\n    }\n").lines().map { it.trim() }.filter { it.isNotEmpty() }
+        assertEquals(listOf("if (appSettings.biometricLockEnabled) {", "appUnlocked = false", "locked.value = true", "askOnReturn = true", "}", "moveTaskToBack(true)"), hide)
+        assertTrue("if (askOnReturn) { askOnReturn = false; askUnlock() }" in main.substringAfter("override fun onResume()").substringBefore("\n    }\n"))
+        val create = main.substringAfter("override fun onCreate(").substringBefore("\n    }\n")
+        assertTrue("\n        lockPrompt = androidx.biometric.BiometricPrompt(" in create, "also in an activity that started unlocked")
         // without it the icon starts a second activity over a task a notification started
         val activity = File(android, "AndroidManifest.xml").readText().substringAfter("android:name=\"com.clauderemote.MainActivity\"").substringBefore(">")
         assertTrue("android:launchMode=\"singleTop\"" in activity, activity)
@@ -198,6 +281,10 @@ class LauncherRunsTest {
     @Test fun newSessionGoesOneWayFromEverywhere() {
         assertTrue("onNewTab = { newSession(visibleTabs.firstOrNull { it.id == activeTabId }?.server?.id) }," in app)
         assertTrue("onNewSession = { newSession(currentServerId = null) }," in app)
+        val press = app.substringAfter("fun newSession(").substringBefore("\n    }\n")
+        assertTrue("newSessionTarget(serverList, currentServerId)," in press, press)
+        assertTrue("addServer = { editingServer = null; showServerDialog = true }, connect = { openConnect(it) }," in press, press)
+        assertTrue("NewSessionChoiceSheet(newSessionChoice, connect = { openConnect(it) })" in app)
         assertEquals(1, Regex("""currentScreen = Screen\.CONNECT""").findAll(app).count(), "openConnect alone, so the listing is always read")
         val open = app.substringAfter("fun openConnect(").substringBefore("\n    }\n")
         assertTrue("connectInitialFolder = folder" in open && "loadConnectListing(server, allowFresh = true)" in open, open)

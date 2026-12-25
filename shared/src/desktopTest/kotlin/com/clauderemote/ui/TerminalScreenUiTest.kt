@@ -42,11 +42,13 @@ class TerminalScreenUiTest {
     private var active by mutableStateOf("s1")
     private var entries by mutableStateOf(emptyList<TranscriptEntry>())
     private val attached = mutableListOf<String>()
+    private var newTabs = 0
+    private var menus = 0
 
     private fun screen(tabs: List<ClaudeSession>, view: CRTerminalView = CRTerminalView.Raw, remotes: List<RemoteSession> = emptyList(), act: suspend UiScene.() -> Unit) = UiScene.run(1200, 1000, 1f, {
         CompositionLocalProvider(LocalCRTerminalView provides view) {
             TerminalScreen(
-                tabs = tabs, activeTabId = active, onTabSwitch = { active = it }, remoteSessions = remotes, onAttachRemote = { attached += it.tmuxSession.name }, onTabClose = {}, onNewTab = {}, onMenuOpen = {}, onSendCommand = { sent += it },
+                tabs = tabs, activeTabId = active, onTabSwitch = { active = it }, remoteSessions = remotes, onAttachRemote = { attached += it.tmuxSession.name }, onTabClose = {}, onNewTab = { newTabs++ }, onMenuOpen = { menus++ }, onSendCommand = { sent += it },
                 onSwitchModel = {}, onSendEscape = {}, onRenameSession = { id, alias -> renamed += id to alias }, externalShortcuts = keys,
                 onTerminalContentVisible = { redrawn++ }, transcriptEntries = entries, liveModelId = "claude-opus-5-5", terminalContent = { Box(it) },
             )
@@ -67,9 +69,12 @@ class TerminalScreenUiTest {
     /** TERM-19 */
     @Test fun theArrowsStepThroughTheOpenTabsAsCtrlTabDoes() = screen(D.sessions, remotes = D.remotes) {
         fun counter() = texts().single { Regex("""\d+/\d+""").matches(it) }
+        fun bothWays() = enabled("Previous session") && enabled("Next session")
         assertEquals("1/6", counter())
+        assertTrue(bothWays(), "at the first one")
         click("Previous session")
         assertEquals("s6" to "6/6", active to counter(), "round the end")
+        assertTrue(bothWays(), "at the last one")
         for (id in listOf("s1", "s2", "s3")) { click("Next session"); assertEquals(id, active) }
         assertEquals("3/6", counter())
         keys.emit(AppShortcut.NEXT_SESSION); frames()
@@ -83,6 +88,35 @@ class TerminalScreenUiTest {
     @Test fun aSingleOpenTabHasNowhereToStepTo() = screen(D.sessions.take(1), remotes = D.remotes) {
         assertNotNull(find("1/1"))
         assertFalse(enabled("Previous session") || enabled("Next session"))
+    }
+
+    /** SEZN-8: to App's newSession, never to the Launcher. */
+    @Test fun aNewSessionIsAskedForTheSameWayFromEverywhere() = screen(D.sessions) {
+        keys.emit(AppShortcut.NEW_SESSION); frames()
+        assertEquals(1 to 0, newTabs to menus, "the shortcut")
+        click("New session")
+        assertEquals(2 to 0, newTabs to menus, "the list's button")
+        keys.emit(AppShortcut.PALETTE); frames()
+        type("New session")
+        key(Key.Enter)
+        assertEquals(3 to 0, newTabs to menus, "the palette")
+    }
+
+    /** SEZN-19: the times come from the servers' listing, by the server and the name. */
+    @Test fun theSidePanelOrdersTheOpenSessionsByTheirLastUse() {
+        fun at(s: ClaudeSession, name: String, minutes: Long) = RemoteSession(s.server, com.clauderemote.model.TmuxSession(name, 1, true, "0", lastActivity = D.now / 1000 - minutes * 60))
+        val (first, second) = D.sessions.take(2).map { it.copy(tmuxSessionName = "same-${it.id}") }
+        val elsewhere = D.sessions[4].copy(tmuxSessionName = first.tmuxSessionName)
+        val tabs = listOf(first, second, elsewhere)
+        fun order(remotes: List<RemoteSession>): Boolean {
+            var firstAbove = false
+            screen(tabs, remotes = remotes) { firstAbove = bounds("košík").top < bounds("platby").top }
+            return firstAbove
+        }
+        active = elsewhere.id
+        assertTrue(order(listOf(at(first, first.tmuxSessionName, 5), at(second, second.tmuxSessionName, 50))))
+        // the other server's session of the same name was used just now: that says nothing about this one
+        assertFalse(order(listOf(at(first, first.tmuxSessionName, 50), at(second, second.tmuxSessionName, 5), at(elsewhere, first.tmuxSessionName, 0))))
     }
 
     /** K3-3: the control bar's own part is in TerminalBarsTest; this is what the screen hands it. */
@@ -183,6 +217,17 @@ class TerminalScreenUiTest {
         UiScene.run(600, 500, 1f, { RenameSessionDialog("košík", { confirmed += it }, { dismissed++ }) }) { key(Key.Enter) }
         assertEquals(1, dismissed)
         assertEquals(1, confirmed.size)
+    }
+
+    @Test fun theRenameButtonsKeepTheirWordsWhole() {
+        for (font in listOf(1f, 1.6f)) {
+            var whole = 0f
+            UiScene.run(393, 700, font, { androidx.compose.material3.Text(RENAME_CS, style = com.clauderemote.ui.theme.CRType.cardTitle) }) { whole = bounds(RENAME_CS).width }
+            UiScene.run(393, 700, font, { RenameSessionDialog("košík", {}, {}, action = RENAME_CS) }) {
+                assertEquals(bounds("Cancel").height, bounds(RENAME_CS).height, "$font: one line")
+                assertEquals(whole + 24, bounds(RENAME_CS).width, "$font: not cut, with its padding")
+            }
+        }
     }
 
     private val opened = mutableListOf<String>()

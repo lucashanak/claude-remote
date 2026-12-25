@@ -5,6 +5,8 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -60,6 +62,12 @@ import com.clauderemote.ui.theme.CRType
 
 /** The action's name in [SessionContextSheet], carried on by the dialog it opens. */
 internal const val RENAME_CS = "Přejmenovat"
+
+/** The same action where the menu around it is English. */
+internal const val RENAME = "Rename"
+
+/** A rename the server turned down: what was typed, why it did not happen, and the [action] it was asked for by. */
+internal class RenameRetry(val typed: String, val problem: String, val action: String)
 
 /** Map a session activity to the status-dot style used in the menu header. */
 fun SessionActivity.toMenuCRStatus(): CRStatus = when (this) {
@@ -244,6 +252,7 @@ internal fun cappedField(value: TextFieldValue, max: Int): TextFieldValue =
  * App-styled rename dialog (alias input). The whole name is selected, Enter / Done confirms, an unchanged name only
  * closes. After a failed rename: [attempted] is what the user typed then, [problem] why it did not happen.
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun RenameSessionDialog(
     initialAlias: String,
@@ -252,7 +261,7 @@ fun RenameSessionDialog(
     attempted: String? = null,
     problem: String? = null,
     /** What the menu that opened the dialog calls the action. */
-    action: String = "Rename",
+    action: String = RENAME,
 ) {
     val c = CRTheme.colors
     val max = com.clauderemote.model.TmuxNameParser.ALIAS_MAX
@@ -314,7 +323,8 @@ fun RenameSessionDialog(
                     Text(problem, style = CRType.bodyDim, color = c.disconnected)
                 }
                 Spacer(Modifier.height(16.dp))
-                Row(
+                // Under each other where big letters leave no room for both, never a name broken in two.
+                FlowRow(
                     Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
                 ) {
@@ -322,12 +332,16 @@ fun RenameSessionDialog(
                         "Cancel",
                         style = CRType.cardTitle,
                         color = c.textDim,
+                        maxLines = 1,
+                        softWrap = false,
                         modifier = Modifier.clickable(onClick = onDismiss).padding(horizontal = 12.dp, vertical = 8.dp),
                     )
                     Text(
                         action,
                         style = CRType.cardTitle,
                         color = c.accent,
+                        maxLines = 1,
+                        softWrap = false,
                         modifier = Modifier.clickable { submit() }.padding(horizontal = 12.dp, vertical = 8.dp),
                     )
                 }

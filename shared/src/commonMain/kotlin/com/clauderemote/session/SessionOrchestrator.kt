@@ -1391,7 +1391,9 @@ class SessionOrchestrator(
         resumeClaudeSessionId: String? = null,
         // Which server-side Claude login to launch under. null = the default
         // `~/.claude` account (no CLAUDE_CONFIG_DIR at all — see claudeConfigDirFor).
-        accountSlug: String? = null
+        accountSlug: String? = null,
+        /** Asked when the tab is there: may it become the active one? No = the user is typing into another by now. */
+        activate: () -> Boolean = { true },
     ): ClaudeSession = withContext(Dispatchers.IO) {
         // Idempotency guard: a tab for this exact tmux session already exists
         // (typically a second tap on Create while the first launch is still
@@ -1404,7 +1406,7 @@ class SessionOrchestrator(
             it.server.id == server.id && it.tmuxSessionName == tmuxSessionName
         }?.let { existing ->
             FileLogger.log(TAG, "launchSession: '$tmuxSessionName' already open as tab ${existing.id} — switching instead of relaunching")
-            switchTab(existing.id)
+            if (activate()) switchTab(existing.id)
             return@withContext existing
         }
         val key = server.id to tmuxSessionName
@@ -1423,11 +1425,11 @@ class SessionOrchestrator(
                     null
                 }
                 if (tab != null) {
-                    switchTab(tab.id)
+                    if (activate()) switchTab(tab.id)
                     return@withContext tab
                 }
             }
-            return@withContext openTab(server, folder, mode, model, connectionType, tmuxSessionName, false, resumeClaudeSessionId, accountSlug) {}
+            return@withContext openTab(server, folder, mode, model, connectionType, tmuxSessionName, false, resumeClaudeSessionId, accountSlug, activate) {}
         }
         // R6-1: a launch creating its session has no tab yet, so the guard above cannot see it — a second tap, a second
         // quick connect or Launch re-armed on the Connect screen would create a second session and a second tab. A
@@ -1437,7 +1439,7 @@ class SessionOrchestrator(
         launchesInFlight.putIfAbsent(key, mine)?.let { first ->
             FileLogger.log(TAG, "launchSession: '$tmuxSessionName' on ${server.name} is being launched already — joining that launch")
             val tab = first.await()
-            switchTab(tab.id)
+            if (activate()) switchTab(tab.id)
             return@withContext tab
         }
         // LOW2: the claim ends with the tab (below), so a launch whose tab came between the guard above and this claim is
@@ -1445,13 +1447,13 @@ class SessionOrchestrator(
         tabManager.tabs.value.firstOrNull { it.server.id == server.id && it.tmuxSessionName == tmuxSessionName }?.let { existing ->
             launchesInFlight.remove(key, mine)
             mine.complete(existing)
-            switchTab(existing.id)
+            if (activate()) switchTab(existing.id)
             return@withContext existing
         }
         try {
             // LOW2 (review B-7): the claim ends when the tab exists, not after the whole attach: a launch of the name after
             // that tab was closed during its attach creates afresh instead of joining a tab that is gone
-            openTab(server, folder, mode, model, connectionType, tmuxSessionName, true, resumeClaudeSessionId, accountSlug) {
+            openTab(server, folder, mode, model, connectionType, tmuxSessionName, true, resumeClaudeSessionId, accountSlug, activate) {
                 mine.complete(it)
                 launchesInFlight.remove(key, mine)
             }
@@ -1474,6 +1476,7 @@ class SessionOrchestrator(
     suspend fun attachRemoteSession(
         remote: com.clauderemote.model.RemoteSession,
         connectionType: ConnectionType = ConnectionType.SSH,
+        activate: () -> Boolean = { true },
     ): ClaudeSession {
         val server = remote.server
         val name = remote.tmuxSession.name
@@ -1483,7 +1486,7 @@ class SessionOrchestrator(
             return launchSession(
                 server = server, folder = entry.folder, mode = entry.mode, model = entry.model,
                 connectionType = connectionType, tmuxSessionName = name, isNewTmuxSession = false,
-                resumeClaudeSessionId = entry.claudeSessionId, accountSlug = entry.accountSlug,
+                resumeClaudeSessionId = entry.claudeSessionId, accountSlug = entry.accountSlug, activate = activate,
             )
         }
         val parsed = TmuxNameParser.parse(name, server.name)
@@ -1491,7 +1494,7 @@ class SessionOrchestrator(
         return launchSession(
             server = server, folder = parsed.folder,
             mode = if (parsed.isYolo) ClaudeMode.YOLO else server.defaultClaudeMode, model = server.defaultClaudeModel,
-            connectionType = connectionType, tmuxSessionName = name, isNewTmuxSession = false,
+            connectionType = connectionType, tmuxSessionName = name, isNewTmuxSession = false, activate = activate,
         )
     }
 
@@ -1635,6 +1638,7 @@ class SessionOrchestrator(
         isNewTmuxSession: Boolean,
         resumeClaudeSessionId: String?,
         accountSlug: String?,
+        activate: () -> Boolean,
         onTab: (ClaudeSession) -> Unit,
     ): ClaudeSession {
         val sessionId = generateId()
@@ -1666,7 +1670,7 @@ class SessionOrchestrator(
                     hold.mayOwn = null
                     hold.release()
                     endLaunchPending(hold)
-                    switchTab(existing.id)
+                    if (activate()) switchTab(existing.id)
                     onTab(existing)
                     return existing
                 }
@@ -1688,7 +1692,7 @@ class SessionOrchestrator(
             )
 
             terminalIO.initBuffer(sessionId)
-            tabManager.addTab(created)
+            tabManager.addTab(created, activate())
             tabAdded = true
             created
         } catch (e: Throwable) {

@@ -50,6 +50,7 @@ internal class ComponentRig private constructor(private val scene: androidx.comp
 
     suspend fun click(label: String) {
         val n = all(label).first { it.config.contains(SemanticsActions.OnClick) }
+        check(SemanticsProperties.Disabled !in n.config) { "'$label' is disabled" }
         n.config[SemanticsActions.OnClick].action!!.invoke()
         frames()
     }

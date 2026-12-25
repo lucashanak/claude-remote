@@ -61,6 +61,7 @@ internal class SceneRig private constructor(private val w: Int, private val h: I
     suspend fun click(label: String, index: Int = 0) {
         val all = find(label).filter { it.config.contains(SemanticsActions.OnClick) }
         val n = all.getOrNull(if (index < 0) all.size + index else index) ?: error("nothing to click says '$label'")
+        check(SemanticsProperties.Disabled !in n.config) { "'$label' is disabled" }
         n.config[SemanticsActions.OnClick].action!!.invoke()
         frames()
     }

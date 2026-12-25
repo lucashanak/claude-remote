@@ -292,17 +292,28 @@ class MainActivity : FragmentActivity() {
         if (savedInstanceState == null) handleQuickAccessIntent(intent)
         if (savedInstanceState == null) handleJarvisUndoIntent(intent)
 
-        if (locked.value) {
-            // Built in onCreate also for a recreation: that is how a prompt still on screen finds its new callback.
-            lockPrompt = androidx.biometric.BiometricPrompt(this, ContextCompat.getMainExecutor(this),
-                object : androidx.biometric.BiometricPrompt.AuthenticationCallback() {
-                    override fun onAuthenticationSucceeded(result: androidx.biometric.BiometricPrompt.AuthenticationResult) =
-                        onLockPromptEnd(null, null)
-                    override fun onAuthenticationError(errorCode: Int, errString: CharSequence) =
-                        onLockPromptEnd(errorCode, errString.toString())
-                })
-            askUnlock()
+        // Built in onCreate also for a recreation: that is how a prompt still on screen finds its new callback. Unlocked
+        // too: hideApp locks later.
+        lockPrompt = androidx.biometric.BiometricPrompt(this, ContextCompat.getMainExecutor(this),
+            object : androidx.biometric.BiometricPrompt.AuthenticationCallback() {
+                override fun onAuthenticationSucceeded(result: androidx.biometric.BiometricPrompt.AuthenticationResult) =
+                    onLockPromptEnd(null, null)
+                override fun onAuthenticationError(errorCode: Int, errString: CharSequence) =
+                    onLockPromptEnd(errorCode, errString.toString())
+            })
+        if (locked.value) askUnlock()
+    }
+
+    private var askOnReturn = false
+
+    /** Back on the Launcher. With the app lock on it is the end of a visit, as when it still closed the app: the return asks. */
+    private fun hideApp() {
+        if (appSettings.biometricLockEnabled) {
+            appUnlocked = false
+            locked.value = true
+            askOnReturn = true
         }
+        moveTaskToBack(true)
     }
 
     // The app lock: while it is on, setContent draws LockScreen instead of App. The orchestrator and the notifications
@@ -787,7 +798,7 @@ class MainActivity : FragmentActivity() {
                 onApplyFontSize = { size ->
                     terminalHandle?.applyFontSize(size)
                 },
-                hideApp = { moveTaskToBack(true) },
+                hideApp = ::hideApp,
                 onInvertColorsChanged = { invert -> applyInvertLayer(invert) },
                 terminalContent = { modifier ->
                     SshTerminal(
@@ -858,6 +869,8 @@ class MainActivity : FragmentActivity() {
     override fun onResume() {
         super.onResume()
         isAppInForeground = true
+        // Once: the prompt itself may pause and resume the activity.
+        if (askOnReturn) { askOnReturn = false; askUnlock() }
         refreshNotificationsBlocked()
         // Re-apply invert layer on resume (layer can be lost across config changes).
         window.decorView.post { applyInvertLayer(appSettings.invertColors) }

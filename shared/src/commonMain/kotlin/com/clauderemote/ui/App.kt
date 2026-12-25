@@ -701,37 +701,37 @@ fun App(
     }
 
     // "New session" everywhere: from the terminal on the server of the shown session, else where newSessionTarget says.
-    var newSessionServers by remember { mutableStateOf<List<SshServer>?>(null) }
+    val newSessionChoice = remember { NewSessionChoice() }
     fun newSession(currentServerId: String?) {
         refreshServers()
-        when (val target = newSessionTarget(serverList, currentServerId)) {
-            NewSessionTarget.AddServer -> { editingServer = null; showServerDialog = true }
-            is NewSessionTarget.Connect -> openConnect(target.server)
-            is NewSessionTarget.Choose -> newSessionServers = target.servers
-        }
+        newSessionChoice.start(
+            newSessionTarget(serverList, currentServerId),
+            addServer = { editingServer = null; showServerDialog = true }, connect = { openConnect(it) },
+        )
     }
 
     // Everything that opens a session over the network goes through here: it says so while it runs, takes one at a
     // time, shows the terminal only to a user who waited for it, and never fails in silence.
     val opening = remember { OpeningState() }
-    fun openWhenReady(label: String, block: suspend () -> Boolean) {
+    fun openWhenReady(label: String, what: String, block: suspend (activate: () -> Boolean) -> ClaudeSession?) {
+        // the same one again is the impatient second tap; another one would vanish without a word
+        if (opening.isBusyWithAnother(what)) quickNotice = "Počkej, až se otevře předchozí session"
         scope.launch {
-            opening.run(
-                label, place = { nav.moves }, onReady = { currentScreen = Screen.TERMINAL },
+            opening.open(
+                label, what, nav, activeTab = { tabManager.activeTabId.value }, show = { switchActiveSession(it.id) }, left = { quickNotice = it },
                 onError = { appError = AppError(CONNECTION_ERROR_TITLE, it) }, block = block,
             )
         }
     }
 
     // Open a tmux session the server runs but no tab shows (Launcher, Velín and the terminal's lists alike).
-    fun attachRemote(remote: RemoteSession) = openWhenReady(remoteLabel(remote)) {
-        sessionOrchestrator.attachRemoteSession(remote)
-        true
+    fun attachRemote(remote: RemoteSession) = openWhenReady(remoteLabel(remote), openingKey(remote.server.id, remote.tmuxSession.name)) { activate ->
+        sessionOrchestrator.attachRemoteSession(remote, activate = activate)
     }
 
     // Quick connect (the Launcher's long press, the server menu): a new session in the server's default folder with
     // what the Connect screen would have preselected.
-    fun quickConnect(server: SshServer) = openWhenReady(server.name) {
+    fun quickConnect(server: SshServer) = openWhenReady(server.name, "quick/${server.id}") { activate ->
         val with = quickLaunch(
             server, appSettings.defaultClaudeMode, appSettings.defaultClaudeModel,
             folderPolicyStorage.get(server.id, server.defaultFolder, com.clauderemote.model.policyHomeFor(server.username)),
@@ -745,8 +745,8 @@ fun App(
             tmuxSessionName = quickConnectName(server),
             isNewTmuxSession = true,
             accountSlug = with.accountSlug,
+            activate = activate,
         )
-        true
     }
 
     val connectAllRun = remember { ConnectAllRun() }
@@ -776,9 +776,10 @@ fun App(
 
     // A rename the server turned down opens the dialog again with what was typed and the reason; one it did not
     // answer is only told: it settles before the tab's next connect, a blind second try could rename twice.
-    var renameRetry by remember { mutableStateOf<Pair<String, String>?>(null) }
-    val renameTab: (String, String) -> Unit = renameTab@{ id, alias ->
-        val tab = tabManager.getTab(id) ?: return@renameTab
+    var renameRetry by remember { mutableStateOf<RenameRetry?>(null) }
+    // [action]: what the menu that asked calls it, so that the dialog keeps its words when it comes back.
+    fun renameTab(id: String, alias: String, action: String = RENAME) {
+        val tab = tabManager.getTab(id) ?: return
         // kolo 6 X4: the alias changes with the rename's outcome, never before it. The one rename path (exec,
         // priority mark, the tab's name in memory, manifest) for the dialogs of the terminal and of the lists.
         val newTmux = TmuxNameParser.build(tab.server.name, tab.folder, tab.mode == ClaudeMode.YOLO, alias)
@@ -787,7 +788,7 @@ fun App(
             if (outcome == com.clauderemote.session.service.RenameOutcome.NOT_KNOWN) quickNotice = RENAME_NOT_CONFIRMED
             val problem = renameProblem(outcome) ?: return@launch
             if (renameMayRepeat(outcome) && renameSessionId == null) {
-                renameRetry = alias to problem
+                renameRetry = RenameRetry(alias, problem, action)
                 renameSessionId = id
             } else appError = AppError(RENAME_ERROR_TITLE, problem)
         }
@@ -1112,7 +1113,7 @@ fun App(
             return
         }
         val server = serverList.firstOrNull { it.id == entry.serverId } ?: return
-        openWhenReady(com.clauderemote.session.RecentlyClosed.label(entry.record, entry.serverName)) {
+        openWhenReady(com.clauderemote.session.RecentlyClosed.label(entry.record, entry.serverName), openingKey(server.id, tmuxName)) { activate ->
             sessionOrchestrator.launchSession(
                 server = server,
                 folder = entry.record.restoreFolder ?: server.defaultFolder,
@@ -1123,8 +1124,8 @@ fun App(
                 isNewTmuxSession = false,
                 resumeClaudeSessionId = entry.record.sessionId ?: entry.record.launchSessionId,
                 accountSlug = entry.record.account,
+                activate = activate,
             )
-            true
         }
     }
 
@@ -1627,12 +1628,11 @@ fun App(
                                     // from this form (the next push would write the form's values over it).
                                     val tmux = connectListing.sessions.firstOrNull { it.name == tmuxName } ?: TmuxSession(tmuxName, 1, false, "0")
                                     val remote = com.clauderemote.model.RemoteSession(server, tmux)
-                                    openWhenReady(remoteLabel(remote)) {
-                                        sessionOrchestrator.attachRemoteSession(remote, connType)
-                                        true
+                                    openWhenReady(remoteLabel(remote), openingKey(server.id, tmuxName)) { activate ->
+                                        sessionOrchestrator.attachRemoteSession(remote, connType, activate)
                                     }
-                                } else scope.launch {
-                                    try {
+                                } else {
+                                    openWhenReady(remoteLabel(com.clauderemote.model.RemoteSession(server, TmuxSession(tmuxName, 1, false, "0"))), openingKey(server.id, tmuxName)) { activate ->
                                         // The account is bound at LAUNCH, not after: it is
                                         // carried by CLAUDE_CONFIG_DIR in the process env, so
                                         // it only takes effect for a process that hasn't
@@ -1648,11 +1648,9 @@ fun App(
                                             connectionType = connType,
                                             tmuxSessionName = tmuxName,
                                             isNewTmuxSession = true,
-                                            accountSlug = accountSlug
+                                            accountSlug = accountSlug,
+                                            activate = activate,
                                         )
-                                        currentScreen = Screen.TERMINAL
-                                    } catch (e: Exception) {
-                                        appError = AppError(CONNECTION_ERROR_TITLE, errorText(e))
                                     }
                                 }
                             }
@@ -2202,7 +2200,7 @@ fun App(
                         onBack = { goBack() },
                         onRefresh = { scanHistory() },
                         onResume = { hist ->
-                            openWhenReady(hist.displayFolder) {
+                            openWhenReady(hist.displayFolder, "${hist.server.id}:${hist.cwd}") { activate ->
                                 val tmuxSessionName = TmuxNameParser.build(hist.server.name, hist.cwd, isYolo = false)
                                 // FIX 2: guard against killing an unrelated live session.
                                 // TmuxNameParser.build uses only the folder basename, so
@@ -2214,7 +2212,7 @@ fun App(
                                         CONNECTION_ERROR_TITLE,
                                         "A different session is already running as '$tmuxSessionName'. Rename or close it first.",
                                     )
-                                    false
+                                    null
                                 } else {
                                     // Same cwd: the session is there, attach. None: create & resume.
                                     sessionOrchestrator.launchSession(
@@ -2225,9 +2223,9 @@ fun App(
                                         connectionType = ConnectionType.SSH,
                                         tmuxSessionName = tmuxSessionName,
                                         isNewTmuxSession = false,
-                                        resumeClaudeSessionId = hist.uuid
+                                        resumeClaudeSessionId = hist.uuid,
+                                        activate = activate,
                                     )
-                                    true
                                 }
                             }
                         },
@@ -2337,9 +2335,7 @@ fun App(
             )
         }
 
-        newSessionServers?.let { choice ->
-            NewSessionServerSheet(choice, onPick = { newSessionServers = null; openConnect(it) }, onDismiss = { newSessionServers = null })
-        }
+        NewSessionChoiceSheet(newSessionChoice, connect = { openConnect(it) })
 
         // Server long-press context menu (mobile): the discoverable path to Edit
         // (server settings, e.g. Tailscale host), Quick connect, and Delete.
@@ -2392,14 +2388,15 @@ fun App(
             RenameSessionDialog(
                 initialAlias = session?.alias ?: "",
                 onConfirm = { trimmed ->
+                    val action = renameRetry?.action ?: RENAME_CS
                     renameSessionId = null
                     renameRetry = null
-                    renameTab(id, trimmed)
+                    renameTab(id, trimmed, action)
                 },
                 onDismiss = { renameSessionId = null; renameRetry = null },
-                attempted = renameRetry?.first,
-                problem = renameRetry?.second,
-                action = RENAME_CS,
+                attempted = renameRetry?.typed,
+                problem = renameRetry?.problem,
+                action = renameRetry?.action ?: RENAME_CS,
             )
         }
 

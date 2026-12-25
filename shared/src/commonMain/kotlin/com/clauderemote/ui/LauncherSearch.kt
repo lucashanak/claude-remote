@@ -51,7 +51,7 @@ internal class LauncherSearch {
 @Composable
 internal fun LauncherSearchBar(search: LauncherSearch, counts: Map<SessionFilter, Int>, modifier: Modifier = Modifier) {
     val field: @Composable (Modifier) -> Unit = { m ->
-        SessionSearchField(search.query, { search.query = it }, m, placeholder = "Search sessions and servers…")
+        SessionSearchField(search.query, { search.query = it }, m, placeholder = "Search sessions and servers…", minHeight = 36.dp)
     }
     val chips: @Composable () -> Unit = {
         SessionFilterChips(search.filter, counts, { search.filter = it }, countAll = true, touchHeight = 36.dp)

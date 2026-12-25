@@ -151,9 +151,9 @@ class ExecPortTableTest {
         /**
          * Receivers whose `.run(` is no exec: `ChannelOpen`'s opener task (`Open.run`), `SshSessionHelper`'s fallback
          * runner (it hands a block a session), the Jarvis undo guard (`InFlight.run`), the App's
-         * "Otevírám…" and Connect all (`OpeningState.run`, `ConnectAllRun.run`: they run a block that goes to the orchestrator).
+         * Connect all (`ConnectAllRun.run`: it runs a block that goes to the orchestrator).
          */
-        val NOT_EXEC_RUN = setOf("open", "fallbackRunner", "jarvisUndoInFlight", "opening", "connectAllRun")
+        val NOT_EXEC_RUN = setOf("open", "fallbackRunner", "jarvisUndoInFlight", "connectAllRun")
 
         val TAG_WORDS = mapOf(
             "RECONCILE" to TaggedExec.RECONCILE, "GIT_STATUS" to TaggedExec.GIT_STATUS, "HEALTH" to TaggedExec.HEALTH,

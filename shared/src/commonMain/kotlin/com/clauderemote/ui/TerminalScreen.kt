@@ -712,7 +712,8 @@ fun TerminalScreen(
                     CrumbBar(
                         session = activeSession,
                         activity = sessionActivities[activeSession.id],
-                        // Open tabs only, in Ctrl+Tab's order: an arrow never connects a session.
+                        // Open tabs only, in Ctrl+Tab's order: an arrow never opens a session that has no tab here. A tab
+                        // that waits for its first use gets its shell when stepped on, as by Ctrl+Tab or a tap.
                         index = tabs.indexOfFirst { it.id == activeTabId }.coerceAtLeast(0),
                         total = tabs.size.coerceAtLeast(1),
                         onOpenDrawer = { openSessions() },
