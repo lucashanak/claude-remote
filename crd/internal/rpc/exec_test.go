@@ -24,6 +24,7 @@ type fconn struct {
 	ch   chan crp.Frame
 	done chan struct{}
 	env  map[string]string
+	cmd  bool // negotiated rpc.cmd
 }
 
 func newConn(id string) *fconn {
@@ -33,6 +34,7 @@ func newConn(id string) *fconn {
 func (c *fconn) ID() string                    { return c.id }
 func (c *fconn) Send(f crp.Frame)              { c.ch <- f }
 func (c *fconn) Done() <-chan struct{}         { return c.done }
+func (c *fconn) Feat(n string) bool            { return c.cmd && n == crp.FeatRpcCmd }
 func (c *fconn) PreludeEnv() map[string]string { return c.env }
 
 type rig struct {

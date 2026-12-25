@@ -3251,7 +3251,16 @@ def build_vectors():
             cases.append((tg, template_render(tpl, **{**good, hole: ""}), "template", f"nothing instead of {hole}"))
     cases += [("claudemd.save", md("'/x/CLAUDE.md'", new="$(x)" * 16), "template", "a command as long as a hash"),
               ("claudemd.save", md("~/$(x)'x/CLAUDE.md'"), "template", "a command between ~/ and the quotes"),
-              ("fav.move", template_render(fav_move, Q1="ab'", Q2="cd'"), "template", "no opening quotes")]
+              ("fav.move", template_render(fav_move, Q1="ab'", Q2="cd'"), "template", "no opening quotes"),
+              ("claudemd.save", md("$(x)~/'x/CLAUDE.md'"), "template", "a command in front of ~/"),
+              ("claudemd.save", md("a;id ~/'x/CLAUDE.md'"), "template", "a command in front of ~/")]
+    # One other byte in front of the last hole, the length unchanged: the text between the holes is compared, not counted.
+    for tg, tpl, good, was, now in [("fav.write", fav_add, {"Q1": "'ab'"}, "N=", "M="), ("fav.write", fav_remove, {"Q1": "'ab'"}, "N=", "M="),
+                                    ("fav.move", fav_move, {"Q1": "'ab'", "Q2": "'cd'"}, "; N=", "; M="),
+                                    ("claudemd.save", save, {"P": "'/x/CLAUDE.md'", "H1": sha_new, "H0": sha_old}, "mktemp", "mktemq"),
+                                    ("logship", logship, {"L": "a.log"}, "logs", "logz")]:
+        assert was in tpl[:tpl.rindex("{{")]
+        cases.append((tg, template_render(tpl.replace(was, now, 1), **good), "template", "another byte in front of a hole"))
     for tg, c, rule, why in cases:
         got = rpc_check(tg, c, 0, NOW + 5000, NOW, CMD_FEATS)
         assert got == rule, (why, got, rule)

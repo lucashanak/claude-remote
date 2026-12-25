@@ -13,8 +13,8 @@ import (
 
 // Limits of one rpc (spec §6.1, dodatek 1 A5).
 const (
-	maxStdout     = 8 << 20  // E_OUTPUT above
-	maxHostBuffer = 32 << 20 // buffered stdout of all running rpcs together; over it the rpc that grows gets E_BUSY
+	maxStdout     = 8 << 20  // the largest TagRule.Stdout; E_OUTPUT starts at the tag's own
+	maxHostBuffer = 32 << 20 // buffered stdout of all running rpcs together; over it the rpc that grows ends
 	termGrace     = time.Second
 	drainGrace    = 200 * time.Millisecond // stdout after the leader ended (a grandchild may hold it)
 	killWait      = 500 * time.Millisecond // after KILL to what is left of a group, until the kernel has ended it
@@ -51,6 +51,9 @@ type job struct {
 	why   string
 	start time.Time
 	buf   int64 // bytes of this job counted in h.hostBuf
+
+	limits TagRule   // of tag; Stdout is where E_OUTPUT starts
+	until  time.Time // a write of rpc.cmd ends here, counted from its admission; zero: ms from the start of the process
 }
 
 func (j *job) end(why string) {
@@ -85,6 +88,14 @@ func (h *Handler) run(j *job, cmd string, stdinBlob []byte, env []string) {
 		inR.Close()
 		inW.Close()
 		h.reply(j, errFrame(j.id, crp.EBusy, "", nil), "start-failed")
+		return
+	}
+	if !j.until.IsZero() && time.Until(j.until) <= 0 { // too late already: a write never starts behind its exp
+		inR.Close()
+		inW.Close()
+		outR.Close()
+		outW.Close()
+		h.reply(j, errFrame(j.id, crp.EExpired, "", nil), "expired")
 		return
 	}
 	argv, viaChoom := h.argv(cmd)
@@ -129,7 +140,7 @@ func (h *Handler) run(j *job, cmd string, stdinBlob []byte, env []string) {
 			if n > 0 {
 				switch {
 				case overflow, busy:
-				case len(out)+n > maxStdout:
+				case len(out)+n > j.limits.Stdout:
 					overflow = true // read on and drop until the child ends or ms (vector 40)
 					h.release(j)
 					out = nil
@@ -146,7 +157,11 @@ func (h *Handler) run(j *job, cmd string, stdinBlob []byte, env []string) {
 			}
 		}
 	}()
-	timer := time.NewTimer(time.Duration(j.ms) * time.Millisecond)
+	left := time.Duration(j.ms) * time.Millisecond
+	if !j.until.IsZero() {
+		left = time.Until(j.until)
+	}
+	timer := time.NewTimer(left)
 	defer timer.Stop()
 	timedOut, why := false, ""
 	exited := h.waitExit(j, timer.C, &timedOut, &why)
@@ -190,6 +205,10 @@ func (h *Handler) run(j *job, cmd string, stdinBlob []byte, env []string) {
 	}
 	switch {
 	case why == "busy":
+		if j.limits.Feature { // E_BUSY tells a client of rpc.cmd that nothing was started
+			h.reply(j, errFrame(j.id, crp.EOutput, "", &rc), "busy-buffer")
+			return
+		}
 		h.reply(j, errFrame(j.id, crp.EBusy, "", nil), "busy-buffer")
 	case why != "":
 		h.reply(j, nil, why) // connection gone or SIGTERM/crd.off: no answer (BYE follows, dodatek 1 A6)

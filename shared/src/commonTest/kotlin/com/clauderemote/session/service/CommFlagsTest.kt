@@ -530,6 +530,22 @@ class CommFlagsTest {
         assertFalse(CommFlags.resolve(allOn, "s1", setOf(CommFlags.CRD), setOf(CommFlags.CRD_IN)).crdIn, "crd forced off takes it along")
     }
 
+    /** crd-cmd (batch B7): the same rules as crd-in; it needs no hooks. */
+    @Test fun crdCmdIsOnOnlyWhereTheServerOptedInAndCrdIsOn() {
+        assertEquals("crd-cmd", CommFlags.CRD_CMD)
+        val it = setOf(CommFlags.CRD_CMD)
+        assertTrue(CommFlags.CRD_CMD in CommFlags.ALL_GROUPS && CommFlags.CRD_CMD in CommFlags.OPT_IN_GROUPS)
+        val off = CommFlags.resolve(allOn, "s1", serverOn = CommFlags.OPT_IN_GROUPS - CommFlags.CRD_CMD)
+        assertTrue(off.crd && off.crdIn && !off.crdCmd && !off.isOn(CommFlags.CRD_CMD), "no other switch brings it")
+        val on = CommFlags.resolve(allOn, "s1", setOf(CommFlags.HOOKS), it)
+        assertTrue(on.crdCmd && on.isOn(CommFlags.CRD_CMD) && !on.hooks && !on.crdIn && !on.crdEv && !on.crdTx && !on.crdTerm, "$on")
+        assertFalse(CommFlags.resolve(allOn, "s2", serverOn = it).crdCmd, "never without crd")
+        val forced = CommFlags.resolve(allOn, "s1", it, it)
+        assertTrue(forced.crd && !forced.crdCmd)
+        assertEquals(listOf("CommFlags: crd-cmd forced off because server-side force-off"), forced.notes)
+        assertFalse(CommFlags.resolve(allOn, "s1", setOf(CommFlags.CRD), it).crdCmd, "crd forced off takes it along")
+    }
+
     // ---- crd-term, crd-term-desktop (batch B7): the terminal over crd, only by the server's opt-in, never without hooks ----
 
     private fun term(on: Set<String>, off: Set<String> = emptySet(), desktop: Boolean = true, raw: CommFlags.Raw = allOn, server: String = "s1") =

@@ -18,9 +18,14 @@ internal object WriteFence {
     /** The longest sleep without a look at the clock: a coroutine's own timer stands still while the device sleeps. */
     private const val LOOK_MS = 1_000L
 
-    /** Replaced only by tests. */
+    private val MONOTONIC = { System.nanoTime() / 1_000_000 }
+
+    /**
+     * Without the wall clock of [Stopwatch.SYSTEM]: one set forward would let the next write go while the older may still run. A
+     * sleep the monotonic clock does not count only makes the wait longer. Replaced only by tests.
+     */
     @Volatile
-    internal var clock: Stopwatch = Stopwatch.SYSTEM
+    internal var clock: Stopwatch = Stopwatch(MONOTONIC, MONOTONIC)
 
     /** One write on its way. It lets go of its group by itself [GRACE_MS] behind its time, or at once with [settled]. */
     class Token internal constructor(private val key: Pair<String, String>, private val ttlMs: Long, private val elapsed: () -> Long) {
@@ -57,6 +62,6 @@ internal object WriteFence {
 
     internal fun resetForTest() {
         open.value = emptyMap()
-        clock = Stopwatch.SYSTEM
+        clock = Stopwatch(MONOTONIC, MONOTONIC)
     }
 }

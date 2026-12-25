@@ -4,7 +4,7 @@
 running `crd --stdio` (the shim), which relays CRP/1 frames to the daemon's unix socket. It replaces the notify
 watcher (`tail -F`) and streamd with durable, resumable streams (B1a) and runs the app's tagged one-off commands
 (`rpc exec`, B1b) and, since 0.3.0, delivers whole chat messages and Escape (`in.once`, B6). Since 0.4.0 it
-carries terminals (`term.pty`, B7); the durable input is a later stage. The normative spec is B0 revision 2 (`.omc/research/relay-design/stage-b/B0-spec.md`, kept outside
+carries terminals (`term.pty`, B7), since 0.5.0 the app's small commands (`rpc.cmd`, B7); the durable input is a later stage. The normative spec is B0 revision 2 (`.omc/research/relay-design/stage-b/B0-spec.md`, kept outside
 the repo); the golden vectors in `protocol/crp/golden/` are the source of truth for the wire format since B1a.
 
 **On the dev box crd runs since 2026-12-10 (0.2.2 since 2026-12-16), installed under supervision;** the app's commands go through it,
@@ -148,7 +148,7 @@ start of the daemon:
   the next piece after the end of the terminal goes by the normal cap again.
 
 **The client's writer (`CrpWriter`, B7).** The other direction has classes too: HELLO, BYE, PING, PONG and STATE, then
-the short frames (SUB, UNSUB, ACK, IN, an RPC of at most 16 KiB), then an RPC over 16 KiB (a stdin). First come, first served
+the short frames (SUB, UNSUB, ACK, IN, an RPC of at most 16 KiB without a stdin), then an RPC with a stdin of any size or over 16 KiB. First come, first served
 within a class, so the SUB/UNSUB/ACK of a stream and the INs keep their order; two RPCs sent at once have none. A frame that
 started is finished first. The oldest waiting frame of a class lets at most 8 others pass (9 when a lower class is due too) and is then next.
 A BYE ends the write side: once it is queued, no other frame starts. Each waiting or later one is refused as "not sent", never
@@ -208,7 +208,10 @@ build; `crd version` from `crd/VERSION`.
 Does (B6, 0.3.0): `in.once` ("in.once" below).
 
 Does (B7, 0.4.0): `term.pty` ("term.pty" below), offered in WELCOME; the app uses it only where `crd-term` is on
-(`docs/connection.md` "Terminals over crd"). `rpc exec` refuses the tag `logship`: the app never sends it and it has no template.
+(`docs/connection.md` "Terminals over crd").
+
+Does (B7, 0.5.0): `rpc.cmd`, the app's small commands over `rpc exec` ("rpc.cmd" below), offered in WELCOME whenever
+`rpc.exec` is; the app uses it only where `crd-cmd` is on.
 
 Does not: the durable `in` and attaches the daemon holds without a client (B3); the Kotlin client, the release job and the
 Settings action that installs (B2). crd never offers `term` or `in`; a frame that needs them is `BYE E_PROTO`, and so
@@ -366,7 +369,8 @@ B1a:
 - Vector 01 (round 2): its login junk names `192.0.2.1` (RFC 5737) instead of a LAN address.
 
 B7 (`term.pty` in place of `term`):
-- §6.2: the tag `logship` is refused before the scan (`E_DENIED`, `tag:logship`).
+- §6.2 (0.5.0): the tag `logship` belongs to `rpc.cmd`; without that feature it is refused (`E_DENIED`, `tag:logship`),
+  as 0.4.0 refused it always. The tags of `rpc.cmd` have smaller limits, and the four that write need a template and `exp`.
 - §5: input is not durable and is not replayed after a reconnect; each `TIN` gets its own result, and one that is not applied stops the
   next ones. Its position is `gen`/`n` and the output's is `gen`/`o`, not `tseq`. An attach ends with its connection.
 - §6.5: `attach-session` runs with `-T sync` and `-E`, a SIGWINCH goes to crd's own tmux client only, and input goes in by
@@ -422,8 +426,9 @@ the app stays on the exec channel for its commands. The start-up reap (below) ru
 left behind ends without a working login shell.
 
 **Order of checks** (each refusal is `RPCRES{ok:false, code:"E_DENIED", rule}`, nothing starts): `m` other than
-`exec` (`rule=m:<m>`), header canonical > 32 KiB or stdin blob > 256 KiB (`size`), NUL in `cmd` (`nul`), then
-`deny_scan(tag, cmd)`. `deny_scan` is an exact port of `protocol/crp/golden/gen.py` (vectors 19–23, 38, 39 and a
+`exec` (`rule=m:<m>`), header canonical > 32 KiB or stdin blob > 256 KiB (`size`), NUL in `cmd` (`nul`), a tag of
+`rpc.cmd` on a connection without it (`tag:<tag>`), `deny_scan(tag, cmd)`, then the tag's own rules: `stdin`, `template`,
+`exp` ("rpc.cmd" below). `deny_scan` is an exact port of `protocol/crp/golden/gen.py` (vectors 19–23, 38, 39 and a
 differential test against gen.py itself): no rule of its own, no "improvement" — a change goes into gen.py first
 and reaches Go and Kotlin through the vectors. A running `id` sent again is a protocol error (`BYE E_PROTO`); `ms` is
 clipped to 1…120 000 (log `rpc-ms-clipped`), never refused.
@@ -507,9 +512,9 @@ without a signal; a file of another version or unreadable is moved to `children.
 only reads the file (a bad one is a warning, never moved).
 
 **Limits.** 6 running per connection, 16 per host, and none while the cgroup's `pids.current` is above 192 (75 % of
-`TasksMax=256`, which also holds ~50 B3 attaches and Go's threads): `E_BUSY`, no `rc`. stdout over 8 MiB:
-`E_OUTPUT` with the child's `rc` (read on and dropped until the child ends or `ms`). Buffered stdout of all running
-rpcs over 32 MiB: the rpc whose next piece would pass it gets `E_BUSY` and its group ends. `ms` passed: `E_TIMEOUT`,
+`TasksMax=256`, which also holds ~50 B3 attaches and Go's threads): `E_BUSY`, no `rc`. stdout over 8 MiB (128 KiB for
+the tags of `rpc.cmd`): `E_OUTPUT` with the child's `rc` (read on and dropped until the child ends or `ms`). Buffered stdout of all running
+rpcs over 32 MiB: the rpc whose next piece would pass it gets `E_BUSY` (a tag of `rpc.cmd`: `E_OUTPUT` with `rc`) and its group ends. `ms` passed: `E_TIMEOUT`,
 `rc:-1`. A result is cut into `RPCPART` pieces of 48 KiB, the last one rides on `RPCRES`; empty stdout = `RPCRES`
 without a blob.
 
@@ -526,6 +531,31 @@ daemon counts as unhealthy when the rpc heartbeat (1 s) stalls.
 **Probe.** `crd probe -rpc-every 15s` sends the soak's mix (vector 39's `reconcile`, `health`, `git.status`,
 `probe.has-session`, byte for byte; goldentest checks it) every interval and prints `rpc <tag> rc=… ms=… parts=…` or
 `rpcerr <tag> <code> <rule>`; `-rpc tag=cmd` replaces the mix (tests on the host use only synthetic commands).
+
+**rpc.cmd (B7, 0.5.0).** The app's small commands: eleven reads and four writes. The table of the tags and the templates
+are in gen.py (`TAG_RULES`, `RPC_TEMPLATES`, vectors 65–69) and in `rpc/template.go`.
+
+| Tags | stdin | stdout | template, `exp` | needs `rpc.cmd` |
+|---|---|---|---|---|
+| the seven of B1b and `flags` | 256 KiB | 8 MiB | no | no |
+| `manifest.read close.state closed.list sess.list pane.probe dir.list cmds.list history.list accounts.list omc.status claudemd.read` | none | 128 KiB | no | yes |
+| `fav.write fav.move` | none | 128 KiB | yes | yes |
+| `claudemd.save` | 32 KiB | 128 KiB | yes | yes |
+| `logship` | 16 KiB | 128 KiB | yes | yes |
+
+- A write runs only when every byte of it, outside the holes, is its template's. Whoever changes a builder in the app
+  changes the template with it; an app and a crd that differ end in `E_DENIED template`, and the app uses its exec channel.
+- `exp` is a time on the daemon's clock in ms, required for the writes, at most 20 s ahead (`E_DENIED exp`); other tags
+  may carry it and it is not read. Once it has passed the answer is `E_EXPIRED`: nothing was started. It is compared
+  under the lock that admits the job, after the check for a stop and before the limits.
+- An admitted write ends at the earlier of `ms` and `exp`, counted from its admission: the time until its process starts
+  counts too, and with nothing left it does not start (`E_EXPIRED`). Behind `exp` runs at most the ending of its group
+  (TERM, 1 s, KILL), and the answer is `E_TIMEOUT`: it may have written. The files it writes are replaced by a rename, so a
+  killed write leaves the old one whole; `logship` appends, its last line can be cut, and `claudemd.save` can
+  leave one `CLAUDE.md.XXXXXX` behind.
+- `E_BUSY` means for these tags that nothing was started. When the host's buffer is full once the command runs they get
+  `E_OUTPUT`.
+- A daemon that dies by SIGKILL leaves the running command without its limits until the next start reaps it.
 
 **Closes without BYE** (normative, dodatek 2 KH-1). A connection ends without a BYE in exactly these cases, and the
 client treats them as a lost link (`hung`/EOF → reconnect with `resume`):

@@ -69,14 +69,35 @@ internal object CrpFirst {
     @Volatile
     var layer: CrpLayer? = null
 
+    /** [gone] ended or its registry let go of it; the layer of another orchestrator stays. */
+    fun drop(gone: CrpLayer) = synchronized(this) { if (layer === gone) layer = null }
+
     /**
      * The output of [cmd], over crd when the server has it for [tag], else from [stageA], which gets what is left of [totalMs].
-     * null = no answer, or a [periodic] call that leaves this turn out.
+     * null = no answer, or a [periodic] call that leaves this turn out. A negative answer of crd that Stage A could not confirm is
+     * no answer either.
      */
-    // Every call takes Stage A until the layer routes the tags of rpc.cmd.
-    @Suppress("UNUSED_PARAMETER")
     suspend fun read(
         serverId: String, tag: String, cmd: String, totalMs: Long, periodic: Boolean = false,
         negative: ProbeAnswers? = null, stageA: suspend (leftMs: Long) -> String?,
-    ): String? = stageA(totalMs)
+    ): String? {
+        val started = System.nanoTime()
+        val l = layer
+        val t = l?.turn(serverId, tag, cmd, null, totalMs, periodic, negative)
+        val done = (t?.outcome as? CrpOutcome.Done)?.result
+        if (t?.next == CrpNext.RESULT || t?.next == CrpNext.CONFIRM) stat(serverId, ExecStats.CRP, tag, started)
+        when (t?.next) {
+            CrpNext.RESULT -> return done?.stdout
+            CrpNext.SKIP, CrpNext.FAIL -> return null
+            CrpNext.CONFIRM, CrpNext.STAGE_A, null -> Unit
+        }
+        val startedA = System.nanoTime()
+        val out = stageA(t?.leftMs ?: totalMs) ?: return null
+        stat(serverId, ExecStats.EXEC, tag, startedA)
+        if (t?.next == CrpNext.CONFIRM && negative?.positive?.invoke(out) == true) l?.noteParityMismatch(serverId, tag)
+        return out
+    }
+
+    private fun stat(serverId: String, route: String, tag: String, startedNanos: Long) =
+        ExecStats.record(serverId, route, tag, (System.nanoTime() - startedNanos) / 1_000_000)
 }

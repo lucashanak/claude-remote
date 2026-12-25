@@ -61,7 +61,7 @@ class CrpRemoteExecTest {
         val conn = CrpConnection(
             "srv-1", fake, FakeAttemptStore(), "android-706cbd7b", "1.0.600", scope,
             StandardTestDispatcher(testScheduler), clock, Random(3), { synchronized(logs) { logs += it } },
-            foreground = fg, policy = CrpRetryPolicy(Random(3)),
+            foreground = fg, policy = CrpRetryPolicy(Random(3)), extraFeats = listOf("rpc.cmd"),
         )
         // the writer's piece handling is tested with the daemon's own stdin limit; production sends at most 32 KiB (E1b)
         val exec = CrpRemoteExec(
@@ -233,7 +233,7 @@ class CrpRemoteExecTest {
     @Test
     fun prescanRefusalsNeverReachTheDaemon() = runTest {
         val h = setup()
-        val c = up(h, maxFrame = 65_536)
+        val c = up(h, maxFrame = 65_536, feats = listOf("rpc.exec", "rpc.cmd"))
         suspend fun refused(tag: String, cmd: String, stdin: ByteArray? = null): String {
             val d = call(h, tag, cmd, stdin)
             runCurrent()
