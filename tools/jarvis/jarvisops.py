@@ -6,7 +6,7 @@ sweep) and `cr_digest.py` (the delta, the weekly "staré sessions"). Design: `20
 
 The server path is `~/.claude-remote/bin/cr-session` (F0, generated from the app's own builders, I9): this module never
 runs tmux or touches a manifest or a tombstone itself. It only decides WHETHER and WHEN, and calls cr-session:
-- the version must be the one this wrapper knows, else it refuses ("connect the app so it reinstalls cr-session");
+- the version must be at least `CR_SESSION_MIN`, else it refuses ("connect the app so it reinstalls cr-session");
 - close always with the token of `cr-session facts`, never `--force` (that is Lukáš's own, from his shell);
 - PROD/DB-/deploy/Proxmox names (I7) and Jarvis himself are never closed;
 - at most 5 closes on one confirmation and 20 a day (counted in the ops ledger, by Jarvis only).

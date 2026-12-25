@@ -438,7 +438,10 @@ class SessionOpsIntegrationTest {
             assertContains(viaStdin(CloseFactsCommands.closeFactsCommand(name, null)).out, "FACT draft $want")
             assertContains(cr("facts", name).out, "FACT draft $want")
         }
-        val tok = assertNotNull(CloseFactsCommands.token(cr("facts", "claude-server-long").out))
+        // the pane's sleep counts as a process after PROC_MIN_AGE_S, which changes the token: take it only then
+        var long = ""
+        waitUntil(15_000, "the pane's sleep counted") { long = cr("facts", "claude-server-long").out; Regex("FACT procs [1-9]").containsMatchIn(long) }
+        val tok = assertNotNull(CloseFactsCommands.token(long))
         assertContains(cr("close", "claude-server-long", "--token", tok).out, Regex("^REFUSED_BLOCKED DRAFT"))
         assertTrue("claude-server-long" in fixture.tmuxSessions(), "a refused close leaves the session")
         assertEquals("rozepsaný vstup", CloseFactsCommands.parse(cr("facts", "claude-server-typed").out).reasons.first { it.code.name == "DRAFT" }.text)
