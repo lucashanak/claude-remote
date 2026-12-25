@@ -193,7 +193,7 @@ class WatcherCharacterizationTest {
         assertTrue(h.jarvisWatcherUp())
         first.endStream()
         h.waitUntil(3_000, "finally") { h.active().isEmpty() }
-        assertFalse(h.jarvisWatcherUp(), "`jarvis.disconnected` in finally")
+        h.waitUntil(2_000, "`jarvis.disconnected` in finally") { !h.jarvisWatcherUp() }   // posted after the fan-out
         h.waitUntil(2_000, "the collector of the timeline") { h.activeTimeline.size >= 3 }   // it runs on another thread
         assertEquals(listOf(emptySet(), setOf("sess-1"), emptySet()), h.activeTimeline.toList())
     }
