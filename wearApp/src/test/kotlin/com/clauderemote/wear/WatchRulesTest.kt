@@ -279,4 +279,14 @@ class WatchRulesTest {
         assertEquals("""{"periodic":true}""", json.encodeToString(WearJarvisProposalsRequest.serializer(), WearJarvisProposalsRequest(true)))
         assertEquals("""{"periodic":false}""", json.encodeToString(WearJarvisProposalsRequest.serializer(), WearJarvisProposalsRequest()))
     }
+
+    @Test fun calmIsClaimedOnlyWhenThePhoneAnswered() {
+        fun text(connected: Boolean = true, loaded: Boolean = true, reading: Boolean = false, failed: Boolean = false) =
+            WaitingRules.emptyText(connected, loaded, reading, failed)
+        assertEquals("Klid, pane.", text())
+        assertEquals("Nevím, telefon neodpověděl", text(connected = false))
+        assertEquals("Nevím, telefon neodpověděl", text(failed = true))
+        assertEquals("Načítám…", text(loaded = false))
+        assertEquals("Načítám návrhy…", text(reading = true))
+    }
 }

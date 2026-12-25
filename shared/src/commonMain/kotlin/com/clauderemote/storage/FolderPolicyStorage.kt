@@ -160,17 +160,18 @@ class FolderPolicyStorage(private val prefs: KeyValueStore) {
         return json.encodeToString(mine)
     }
 
-    /** Replace this server's cached policies with the server's copy. */
-    fun importFromServer(serverId: String, raw: String) {
+    /** Replace this server's cached policies with the server's copy; false = unreadable, the local ones are kept. */
+    fun importFromServer(serverId: String, raw: String): Boolean {
         val incoming = try {
             json.decodeFromString<Map<String, FolderPolicyDto>>(raw)
         } catch (e: Exception) {
             println("FolderPolicyStorage: server blob unparseable, keeping local (${e.message})")
-            return
+            return false
         }
         val prefix = "$serverId$SEPARATOR"
         val others = load().filterKeys { !it.startsWith(prefix) }
         save(others + incoming.mapKeys { prefix + it.key })
+        return true
     }
 
     private fun load(): Map<String, FolderPolicyDto> {

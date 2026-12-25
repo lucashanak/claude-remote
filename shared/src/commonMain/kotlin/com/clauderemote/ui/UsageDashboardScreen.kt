@@ -1,6 +1,5 @@
 package com.clauderemote.ui
 
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.*
@@ -18,6 +17,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
+import com.clauderemote.model.ClaudeAccount
 import com.clauderemote.model.ClaudeSession
 import com.clauderemote.model.SessionActivity
 import com.clauderemote.session.CostCalculator
@@ -40,7 +40,6 @@ fun UsageDashboardScreen(
     tokenReading: CostCalculator.TokenReading?,
     tokensLoading: Boolean,
     onRefreshTokens: () -> Unit,
-    daily: List<Float> = emptyList(),
     onBack: () -> Unit,
     /**
      * Opens the per-account page. The bars on THIS screen can only show the
@@ -48,6 +47,8 @@ fun UsageDashboardScreen(
      * "how much is left" for one account and say nothing about the others.
      */
     onPerAccountUsage: (() -> Unit)? = null,
+    /** The login the rate limits belong to (the active session's). */
+    accountLabel: String? = null,
 ) {
     val c = CRTheme.colors
     val m = CRTheme.metrics
@@ -57,9 +58,6 @@ fun UsageDashboardScreen(
     val nowMs by produceState(System.currentTimeMillis(), tokenReading) {
         while (true) { value = System.currentTimeMillis(); kotlinx.coroutines.delay(30_000) }
     }
-
-    // Range toggle for potential chart (7d / 30d)
-    var rangeIndex by remember { mutableStateOf(0) }
 
     Scaffold(
         containerColor = c.bg,
@@ -103,49 +101,24 @@ fun UsageDashboardScreen(
                 ) {
                     StatCard(
                         modifier = Modifier.weight(1f),
-                        label = "Session cost",
+                        label = "Cost · 5h block",
                         value = CostCalculator.formatCost(cost),
-                        caption = "${sessions.size} session${if (sessions.size != 1) "s" else ""}",
+                        caption = "this server, all sessions",
                     )
                     val totalTokens = usageTokens.inputTokens + usageTokens.outputTokens +
                         usageTokens.cacheCreationTokens + usageTokens.cacheReadTokens
                     StatCard(
                         modifier = Modifier.weight(1f),
-                        label = "Total tokens",
+                        label = "Tokens · 5h block",
                         value = formatTokenCount(totalTokens),
-                        caption = "this session",
+                        caption = "this server, all sessions",
                     )
-                }
-            }
-
-            // ── Daily cost bars ─────────────────────────────────────────────
-            if (daily.isNotEmpty()) {
-                DashSection("Daily Usage") {
-                    val accentColor = c.accent
-                    val maxVal = daily.max().coerceAtLeast(0.001f)
-                    Canvas(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(48.dp)
-                    ) {
-                        val barCount = daily.size
-                        val gap = 2.dp.toPx()
-                        val barWidth = (size.width - gap * (barCount - 1)) / barCount
-                        daily.forEachIndexed { i, value ->
-                            val barHeight = (value / maxVal) * size.height
-                            val x = i * (barWidth + gap)
-                            drawRect(
-                                color = accentColor,
-                                topLeft = androidx.compose.ui.geometry.Offset(x, size.height - barHeight),
-                                size = androidx.compose.ui.geometry.Size(barWidth, barHeight)
-                            )
-                        }
-                    }
                 }
             }
 
             // ── Rate limits ─────────────────────────────────────────────────
             DashSection("Rate Limits") {
+                if (accountLabel != null) Text("Account: $accountLabel", style = CRType.bodyDim, color = c.textDim)
                 UsageBar(
                     label = "5-hour window",
                     percent = sessionUsagePercent,
@@ -173,7 +146,7 @@ fun UsageDashboardScreen(
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Text("Current session", style = CRType.cardTitle, color = c.text)
+                        Text("Current 5h block", style = CRType.cardTitle, color = c.text)
                         Text(
                             CostCalculator.formatCost(cost),
                             style = CRType.cardTitle,
@@ -223,6 +196,20 @@ fun UsageDashboardScreen(
             Spacer(Modifier.height(32.dp))
         }
     }
+}
+
+/**
+ * Which login's limits the dashboard shows: the one the active session runs under. Its key may have no numbers yet
+ * ("No data"); the default login's would then be somebody else's.
+ */
+internal fun activeLogin(
+    tabs: List<ClaudeSession>, activeTabId: String?, serverId: String?, accounts: List<ClaudeAccount>,
+    keyFor: (serverId: String, slug: String?) -> String,
+): Pair<String, String>? {
+    if (serverId == null) return null
+    val slug = tabs.firstOrNull { it.id == activeTabId }?.accountSlug?.ifBlank { null }
+    val shown = slug ?: ClaudeAccount.DEFAULT_SLUG
+    return keyFor(serverId, slug) to (accounts.firstOrNull { it.slug == shown }?.label ?: shown)
 }
 
 /** How old the shown token counts are, or that there are none: a missing value is never shown as 0. */

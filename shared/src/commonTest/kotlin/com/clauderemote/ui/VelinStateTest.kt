@@ -1,0 +1,190 @@
+package com.clauderemote.ui
+
+import com.clauderemote.model.SshServer
+import com.clauderemote.session.service.JarvisAlert
+import com.clauderemote.session.service.JarvisAlertKind
+import com.clauderemote.session.service.JarvisData
+import com.clauderemote.session.service.JarvisMode
+import com.clauderemote.session.service.PromptFingerprint
+import com.clauderemote.session.service.PromptKind
+import com.clauderemote.session.service.RefuseReason
+import com.clauderemote.session.service.ReplyGuard
+import com.clauderemote.voice.conversation.JarvisTalk
+import com.clauderemote.voice.conversation.JarvisTalkHost
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.test.advanceUntilIdle
+import kotlinx.coroutines.test.runCurrent
+import kotlinx.coroutines.test.runTest
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertNull
+import kotlin.test.assertTrue
+
+/** The Velín's held state (drafts, Jarvis' panel) and the sentences it says when nothing waits. */
+@OptIn(ExperimentalCoroutinesApi::class)
+class VelinStateTest {
+    private fun row(state: VelinState) = VelinRow("k$state", "s", "srv", "p", "p", "t", state, null)
+
+    @Test fun nothingWaitsIsGreenOnlyWhenEverySessionIsKnown() {
+        fun rest(vararg s: VelinState, waiting: Int = 0, loading: Boolean = false, inbox: Boolean = false) =
+            Velin.restOf(s.map(::row), waiting, loading, inbox)
+        assertEquals(Velin.Rest("✓ Nic nečeká", true), rest(VelinState.WORKING, VelinState.IDLE))
+        assertEquals(Velin.Rest("✓ Nic na tebe nečeká", true), rest(VelinState.WORKING, inbox = true))
+        assertEquals(Velin.Rest("Nic známého nečeká · 1 odpojená", false), rest(VelinState.OFFLINE, VelinState.WORKING))
+        assertEquals(Velin.Rest("Nic známého nečeká · 2 odpojené", false), rest(VelinState.OFFLINE, VelinState.OFFLINE, loading = true, inbox = true))
+        assertEquals(Velin.Rest("Načítám sessions…", false), rest(loading = true))
+        assertNull(rest(VelinState.APPROVAL, VelinState.OFFLINE, waiting = 1))
+    }
+
+    @Test fun idleSessionsAreCountedInCzech() =
+        assertEquals(listOf("1 nečinná", "2 nečinné", "4 nečinné", "5 nečinných", "18 nečinných"), listOf(1, 2, 4, 5, 18).map(Velin::idleCount))
+
+    @Test fun aTextTheHookMayHaveCutIsMarked() {
+        assertFalse(Velin.looksCut("a".repeat(596)))
+        assertTrue(Velin.looksCut("a".repeat(597)))
+        assertTrue(Velin.looksCut("ř".repeat(299)), "598 bytes: bytes count, not characters")
+        assertFalse(Velin.looksCut("ř".repeat(298)))
+    }
+
+    // ── replies ───────────────────────────────────────────────────────────────────────────────────────────────
+
+    private fun item(key: String, session: String = "s1") =
+        InboxItem(session, "košík", InboxKind.QUESTION, "?", 1, PromptFingerprint(key, PromptKind.QUESTION))
+
+    @Test fun aRefusedReplyKeepsItsTextASentOneClearsIt() = runTest {
+        val r = VelinReplies(this)
+        val q = item("q1")
+        fun send(why: RefuseReason?) { r.answer(q, ReplyGuard.Reply.TEXT) { it(why) }; runCurrent() }
+        r.setDraft(q, "dlouhá odpověď")
+        for (why in listOf(RefuseReason.NOT_CONNECTED, RefuseReason.ALREADY_ANSWERED)) {
+            send(why)
+            assertEquals("dlouhá odpověď", r.draft(q))
+            assertEquals(ReplyOutcome.Refused(why), r.outcomes[q.key], "kept for whoever comes back to the screen")
+        }
+        for (why in listOf(null, RefuseReason.MAYBE_SENT, RefuseReason.TYPED_NOT_SENT)) {
+            r.setDraft(q, "x")
+            send(why)
+            assertEquals("", r.draft(q), "$why")
+        }
+    }
+
+    @Test fun onlyAReplyThatWentNowhereCountsAsNotAnsweredHere() = runTest {
+        val r = VelinReplies(this)
+        val q = item("q1")
+        var done: ((RefuseReason?) -> Unit)? = null
+        var sends = 0
+        repeat(2) { r.answer(q, ReplyGuard.Reply.TEXT) { sends++; done = it } }
+        assertEquals(1, sends, "one at a time")
+        assertEquals(listOf(q.key), r.answeredHere.toList())
+        done!!(RefuseReason.NOT_CONNECTED); runCurrent()
+        assertTrue(r.answeredHere.isEmpty())
+    }
+
+    @Test fun aDraftIsNeverPutUnderAnotherQuestionOnlyOffered() = runTest {
+        val r = VelinReplies(this)
+        r.setDraft(item("q1"), "k první")
+        val next = item("q2")
+        assertEquals("", r.draft(next))
+        assertEquals("k první", r.leftover(next))
+        assertNull(r.leftover(item("q9", session = "s2")), "another session's")
+        r.setDraft(next, "vlastní")
+        assertNull(r.leftover(next), "the field is not empty")
+        r.setDraft(next, "")
+        r.takeLeftover(next)
+        assertEquals("k první", r.draft(next))
+        assertEquals("", r.draft(item("q1")))
+        r.keepOnly(setOf("s2"))
+        assertEquals("", r.draft(next), "its session is closed")
+    }
+
+    // ── Jarvis' panel ─────────────────────────────────────────────────────────────────────────────────────────
+
+    private val server = SshServer(id = "srv", name = "atlas", host = "a", username = "u")
+    private fun alert(i: Int) = JarvisAlert("a$i", JarvisAlertKind.JSAY, i.toLong(), i.toLong(), "věta", null, "srv")
+
+    @Test fun twoTapsOnAModeSendOneCommand() = runTest {
+        val cmds = mutableListOf<String>()
+        val gate = CompletableDeferred<Unit>()
+        val p = JarvisPanelState { _, cmd, _ -> cmds += cmd; if (cmd == JarvisData.MODE_READ) "blocking" else { gate.await(); "__cr_rc=0" } }
+        p.mode = JarvisMode(JarvisMode.Kind.NORMAL)
+        launch { p.setMode(server, JarvisMode.Kind.BLOCKING, null) }
+        launch { p.setMode(server, JarvisMode.Kind.BLOCKING, null) }
+        runCurrent()
+        assertEquals(JarvisMode.Kind.BLOCKING, p.settingMode)
+        assertEquals(1, cmds.size)
+        gate.complete(Unit); advanceUntilIdle()
+        assertNull(p.settingMode)
+        assertEquals(JarvisMode.Kind.BLOCKING, p.mode?.mode)
+        assertNull(p.notice)
+    }
+
+    @Test fun aModeThatWasNotSetStaysAndOneNotReadBackIsUnknown() = runTest {
+        var answer: String? = null
+        val p = JarvisPanelState { _, cmd, _ -> if (cmd == JarvisData.MODE_READ) null else answer }
+        val before = JarvisMode(JarvisMode.Kind.NORMAL)
+        p.mode = before
+        p.setMode(server, JarvisMode.Kind.BLOCKING, null)
+        assertEquals(before, p.mode)
+        assertTrue(!p.notice.isNullOrBlank())
+        answer = "__cr_rc=0"
+        p.setMode(server, JarvisMode.Kind.BLOCKING, null)
+        assertNull(p.mode)
+        p.setMode(null, JarvisMode.Kind.BLOCKING, null)
+        assertEquals("Jarvis není na žádném známém serveru", p.notice)
+    }
+
+    private class Reads { var n = 0 }
+
+    private fun panel(reads: Reads, ms: Long = 300) = JarvisPanelState { _, cmd, _ -> if (cmd == JarvisData.PROPOSALS) { reads.n++; delay(ms) }; null }
+
+    @Test fun twoAlertsWithinASecondMakeOneRead() = runTest {
+        val reads = Reads()
+        val p = panel(reads)
+        p.noteNews(listOf(alert(1)))
+        p.loadJarvis(server)
+        p.onNews(listOf(alert(1)), server)
+        assertEquals(1, reads.n, "nothing new since the tab was entered")
+        launch { p.onNews(listOf(alert(2), alert(1)), server) }
+        delay(500)
+        launch { p.onNews(listOf(alert(3), alert(2)), server) }
+        delay(100)
+        p.onNews(listOf(alert(1)), server) // acknowledged: the newest left the list
+        advanceUntilIdle()
+        assertEquals(2, reads.n)
+    }
+
+    @Test fun callsDuringAReadShareTheNextOne() = runTest {
+        val reads = Reads()
+        val p = panel(reads)
+        repeat(4) { launch { p.loadJarvis(server) }; delay(10) }
+        assertTrue(p.jarvisLoading)
+        advanceUntilIdle()
+        assertEquals(2, reads.n)
+        assertFalse(p.jarvisLoading)
+    }
+
+    // ── conversation ──────────────────────────────────────────────────────────────────────────────────────────
+
+    @Test fun aHostThatCannotStartSaysWhyAndTheNextStartClearsIt() {
+        var why: String? = "Chybí oprávnění mikrofonu"
+        val was = JarvisTalk.host
+        JarvisTalk.host = object : JarvisTalkHost {
+            override fun start() { why?.let { JarvisTalk.showProblem(it) } }
+            override fun stop() {}
+            override fun button() {}
+        }
+        try {
+            JarvisTalk.start()
+            assertEquals("Chybí oprávnění mikrofonu", JarvisTalk.problem.value)
+            why = null
+            JarvisTalk.start()
+            assertNull(JarvisTalk.problem.value)
+        } finally {
+            JarvisTalk.host = was
+        }
+    }
+}

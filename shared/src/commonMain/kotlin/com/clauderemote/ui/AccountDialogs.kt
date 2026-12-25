@@ -88,18 +88,27 @@ fun AddAccountDialog(
 fun AccountLoginPendingDialog(
     timedOut: Boolean,
     onCancel: () -> Unit,
+    /** The account was just created by this sign-in; false = an existing one is being renewed. */
+    isNew: Boolean = true,
+    onRetry: (() -> Unit)? = null,
 ) {
     val c = CRTheme.colors
+    var asking by remember { mutableStateOf(false) }
+    if (asking && !timedOut) {
+        CancelSignInDialog(onKeep = { asking = false }, onCancel = onCancel)
+        return
+    }
     FloatingDialog(
         visible = true,
-        onDismiss = onCancel,
+        onDismiss = { if (timedOut) onCancel() else asking = true },
         theme = CRThemeSnapshot.current(),
         title = { Text(if (timedOut) "Sign-in didn't start" else "Starting sign-in…", color = c.text) },
         text = {
             if (timedOut) {
                 Text(
-                    "No sign-in page appeared on the server. The account folder was " +
-                        "created but has no login — remove it and try again.",
+                    if (isNew) "No sign-in page appeared on the server. The account folder may have been " +
+                        "created without a login — try again, or remove it."
+                    else "No sign-in page appeared on the server. The account was not changed.",
                     style = CRType.bodyDim,
                     color = c.textDim,
                 )
@@ -115,6 +124,24 @@ fun AccountLoginPendingDialog(
                 Text(if (timedOut) "OK" else "Cancel", color = c.text)
             }
         },
+        dismissButton = if (timedOut && onRetry != null) {
+            { TextButton(onClick = onRetry) { Text("Retry", color = c.accent) } }
+        } else null,
+    )
+}
+
+/** A tap beside a sign-in dialog (or Back) asks first: cancelling ends the login on the server and its code with it. */
+@Composable
+private fun CancelSignInDialog(onKeep: () -> Unit, onCancel: () -> Unit) {
+    val c = CRTheme.colors
+    FloatingDialog(
+        visible = true,
+        onDismiss = onKeep,
+        theme = CRThemeSnapshot.current(),
+        title = { Text("Cancel sign-in?", color = c.text) },
+        text = { Text("A code from the browser will stop working.", style = CRType.bodyDim, color = c.textDim) },
+        confirmButton = { TextButton(onClick = onKeep) { Text("Keep waiting", color = c.accent) } },
+        dismissButton = { TextButton(onClick = onCancel) { Text("Cancel sign-in", color = c.disconnected) } },
     )
 }
 
@@ -124,14 +151,22 @@ fun AccountLoginDialog(
     onOpenUrl: () -> Unit,
     onSubmitCode: (String) -> Unit,
     onCancel: () -> Unit,
+    /** A code is on its way or being confirmed. */
+    busy: Boolean = false,
+    error: String? = null,
 ) {
     val c = CRTheme.colors
     val clipboard = LocalClipboardManager.current
     var code by remember(url) { mutableStateOf("") }
+    var asking by remember { mutableStateOf(false) }
+    if (asking) {
+        CancelSignInDialog(onKeep = { asking = false }, onCancel = onCancel)
+        return
+    }
 
     FloatingDialog(
         visible = true,
-        onDismiss = onCancel,
+        onDismiss = { asking = true },
         theme = CRThemeSnapshot.current(),
         title = { Text("Sign in", color = c.text) },
         text = {
@@ -152,14 +187,16 @@ fun AccountLoginDialog(
                     modifier = Modifier.fillMaxWidth(),
                 )
                 Text(
-                    "Sign in in the browser, then paste the code Claude gives you.",
+                    if (busy) "Checking the sign-in…" else "Sign in in the browser, then paste the code Claude gives you.",
                     style = CRType.bodyDim, color = c.textDim,
                 )
+                if (error != null) Text(error, style = CRType.bodyDim, color = c.disconnected)
             }
         },
         confirmButton = {
-            TextButton(enabled = code.isNotBlank(), onClick = { onSubmitCode(code.trim()) }) {
-                Text("Submit", color = c.accent)
+            val can = code.isNotBlank() && !busy
+            TextButton(enabled = can, onClick = { onSubmitCode(code.trim()) }) {
+                Text("Submit", color = if (can) c.accent else c.textDim)
             }
         },
         dismissButton = {
@@ -174,6 +211,7 @@ fun RemoveAccountConfirmDialog(
     account: ClaudeAccount,
     onDismiss: () -> Unit,
     onConfirm: () -> Unit,
+    serverName: String? = null,
 ) {
     val c = CRTheme.colors
     FloatingDialog(
@@ -183,8 +221,8 @@ fun RemoveAccountConfirmDialog(
         title = { Text("Remove account", color = c.text) },
         text = {
             Text(
-                "Remove \"${account.label}\"? Its saved credentials and isolated config on the " +
-                    "server will be deleted. This does not affect the Claude account itself — only " +
+                "Remove \"${account.label}\"? Its saved credentials and isolated config on " +
+                    "${serverName ?: "the server"} will be deleted. This does not affect the Claude account itself — only " +
                     "this app's ability to use it.",
                 color = c.textDim,
             )

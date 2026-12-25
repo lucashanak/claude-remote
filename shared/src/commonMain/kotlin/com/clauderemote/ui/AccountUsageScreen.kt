@@ -24,6 +24,11 @@ import com.clauderemote.ui.components.CRCard
 import com.clauderemote.ui.components.Pill
 import com.clauderemote.ui.theme.CRTheme
 import com.clauderemote.ui.theme.CRType
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.launch
 
 /**
  * Every login's rate-limit standing in one place: the 5h window, the weekly
@@ -43,13 +48,13 @@ import com.clauderemote.ui.theme.CRType
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun AccountUsageScreen(
+internal fun AccountUsageScreen(
     servers: List<SshServer>,
     sessionOrchestrator: SessionOrchestrator,
     accountColorStorage: com.clauderemote.storage.AccountColorStorage,
     onBack: () -> Unit,
-    /** Opens the accounts screen, where a lapsed login can be renewed. */
-    onManageAccounts: (() -> Unit)? = null,
+    /** Opens the accounts screen of that server (id), where a lapsed login can be renewed. */
+    onManageAccounts: ((serverId: String) -> Unit)? = null,
     /**
      * Opens the per-SESSION dashboard, which is now the second page: its bars
      * only ever describe the active session's login, so with several seats
@@ -77,37 +82,34 @@ fun AccountUsageScreen(
     var resetAsk by remember { mutableStateOf<Triple<ClaudeAccount, com.clauderemote.model.ClaudeSession?, com.clauderemote.model.LimitResets>?>(null) }
     var resetRefused by remember { mutableStateOf<String?>(null) }
 
-    var rows by remember { mutableStateOf<List<AccountUsage>>(emptyList()) }
+    var page by remember { mutableStateOf(UsagePage()) }
+    val scope = rememberCoroutineScope()
     var loading by remember { mutableStateOf(true) }
     var refreshedAt by remember { mutableStateOf<Long?>(null) }
-    var partial by remember { mutableStateOf(false) }
     var reloadKey by remember { mutableStateOf(0) }
 
+    // One server: its accounts first, then the numbers as each account answers — a slow seat must not hide the fast
+    // ones. One account after another: the endpoint's quota and the server's SSH channels are shared.
+    suspend fun read(serverId: String) {
+        val accounts = try {
+            sessionOrchestrator.listClaudeAccounts(serverId)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            emptyList()
+        }
+        currentCoroutineContext().ensureActive()
+        page = page.answered(serverId, accounts)
+        for (account in accounts) {
+            val slug = if (account.isDefault) null else account.slug
+            if (!sessionOrchestrator.refreshAccountUsage(serverId, slug)) page = page.fetchFailed(serverId)
+        }
+    }
+    // The servers side by side, so an unreachable one holds up nobody else.
     LaunchedEffect(reloadKey, servers.map { it.id }) {
         loading = true
-        partial = false
-        val collected = mutableListOf<AccountUsage>()
-        var anyFetchFailed = false
-        for (server in servers) {
-            // listClaudeAccounts needs a live connection; a server the app isn't
-            // connected to contributes nothing rather than blocking the page.
-            val accounts = try {
-                sessionOrchestrator.listClaudeAccounts(server.id)
-            } catch (e: Exception) {
-                emptyList()
-            }
-            if (accounts.isEmpty()) continue
-            collected += accounts.map { AccountUsage(server.id, server.name, it) }
-            // Publish the identities immediately, then fill numbers in as each
-            // account answers — a slow seat must not hide the fast ones.
-            rows = collected.toList()
-            for (account in accounts) {
-                val slug = if (account.isDefault) null else account.slug
-                if (!sessionOrchestrator.refreshAccountUsage(server.id, slug)) anyFetchFailed = true
-            }
-        }
-        rows = collected.toList()
-        partial = anyFetchFailed
+        page = page.started(servers)
+        coroutineScope { servers.forEach { s -> launch { read(s.id) } } }
         refreshedAt = System.currentTimeMillis()
         loading = false
     }
@@ -130,7 +132,7 @@ fun AccountUsageScreen(
                 actions = {
                     if (loading) {
                         CircularProgressIndicator(
-                            modifier = Modifier.size(18.dp).padding(end = 4.dp),
+                            modifier = Modifier.padding(horizontal = 15.dp).size(18.dp),
                             strokeWidth = 2.dp,
                             color = c.accent,
                         )
@@ -151,7 +153,7 @@ fun AccountUsageScreen(
                 .padding(horizontal = m.sectionPad, vertical = m.sectionTopGap),
             verticalArrangement = Arrangement.spacedBy(m.cardGap),
         ) {
-            if (rows.isEmpty() && !loading) {
+            if (servers.isEmpty()) {
                 CRCard {
                     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         Text("Žádné účty k zobrazení.", style = CRType.cardTitle, color = c.text)
@@ -165,27 +167,44 @@ fun AccountUsageScreen(
 
             // Group by server so a multi-server setup stays readable; a single
             // server (the common case) just renders one flat list.
-            rows.groupBy { it.serverId }.forEach { (serverId, serverRows) ->
-                if (rows.map { it.serverId }.distinct().size > 1) {
+            page.servers.forEach { server ->
+                val serverId = server.serverId
+                if (page.servers.size > 1) {
                     Text(
-                        serverRows.first().serverName.uppercase(),
+                        server.serverName.uppercase(),
                         style = CRType.sectionH,
                         color = c.textDim,
                         modifier = Modifier.padding(top = 4.dp),
                     )
                 }
-                serverRows.forEach { row ->
+                if (server.read == ServerUsage.Read.LOADING && server.accounts.isEmpty()) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp, color = c.accent)
+                        Text("Načítám účty z ${server.serverName}…", style = CRType.bodyDim, color = c.textDim)
+                    }
+                }
+                if (server.read == ServerUsage.Read.NO_ANSWER) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text("${server.serverName}: neodpověděl", style = CRType.bodyDim, color = c.working, modifier = Modifier.weight(1f))
+                        TextButton(onClick = {
+                            page = page.loading(serverId)
+                            scope.launch { read(serverId) }
+                        }) { Text("Zkusit znovu", color = c.accent) }
+                    }
+                }
+                val accents = remember(server.accounts) { usageColors(server, accountColorStorage) }
+                server.accounts.map { AccountUsage(serverId, server.serverName, it) }.forEach { row ->
                     val key = sessionOrchestrator.usageKeyFor(
                         serverId,
                         if (row.account.isDefault) null else row.account.slug,
                     )
                     AccountUsageCard(
                         account = row.account,
-                        accentColor = accountColorStorage.colorFor(row.account.slug),
+                        accentColor = accents[row.account.slug],
                         buckets = buckets[key].orEmpty(),
                         fiveHourFallback = fiveHourFallback[key],
                         weekFallback = weekFallback[key],
-                        onManageAccounts = onManageAccounts,
+                        onManageAccounts = onManageAccounts?.let { open -> { open(serverId) } },
                         resets = limitResets[key],
                         onUseReset = if (onUseReset == null) null else { r ->
                             resetAsk = Triple(row.account, resetTarget(serverId, if (row.account.isDefault) null else row.account.slug), r)
@@ -194,11 +213,11 @@ fun AccountUsageScreen(
                 }
             }
 
-            if (rows.isNotEmpty()) {
+            if (page.hasAccounts) {
                 Text(
                     buildString {
                         append(refreshedAt?.let { "Aktualizováno " + clockTime(it) } ?: "Načítám…")
-                        if (partial) {
+                        if (page.partial) {
                             // Say so out loud: a silently stale number here is
                             // worse than no number, because it drives a decision
                             // about which seat to burn.
@@ -207,18 +226,18 @@ fun AccountUsageScreen(
                         }
                     },
                     style = CRType.bodyDim,
-                    color = if (partial) c.working else c.textDim,
+                    color = if (page.partial) c.working else c.textDim,
                 )
             }
 
-            // The old first page, now reachable from here: it charts the ACTIVE
-            // session's own usage, which is a different question from "which of
-            // my seats still has room" and worth keeping one tap away.
+            // The old first page, now reachable from here: tokens and cost of the
+            // ACTIVE session's server and the context of the open sessions, a
+            // different question from "which of my seats still has room".
             if (onSessionUsage != null) {
                 TextButton(
                     onClick = onSessionUsage,
                     contentPadding = PaddingValues(horizontal = 0.dp),
-                ) { Text("Usage aktivní session (kontext, tokeny, graf) →", color = c.accent) }
+                ) { Text("Usage serveru aktivní session →", color = c.accent) }
             }
 
             Spacer(Modifier.height(24.dp))

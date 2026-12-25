@@ -4948,6 +4948,8 @@ class SessionOrchestrator(
     suspend fun readFolderPolicies(serverId: String): String? =
         accountService.readFolderPolicies(serverId)
 
+    internal suspend fun readFolderPolicyFile(serverId: String) = accountService.readFolderPolicyFile(serverId)
+
     /** Publish folder policies so the other clients see the same rules. */
     suspend fun writeFolderPolicies(serverId: String, json: String): Boolean =
         accountService.writeFolderPolicies(serverId, json)

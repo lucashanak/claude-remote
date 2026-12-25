@@ -34,6 +34,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import com.clauderemote.ui.theme.CRTheme
 import com.clauderemote.ui.theme.CRType
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 
 /**
@@ -46,7 +47,7 @@ import kotlinx.coroutines.launch
  */
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
-fun AccountsScreen(
+internal fun AccountsScreen(
     accountColorStorage: com.clauderemote.storage.AccountColorStorage,
     appSettings: com.clauderemote.storage.AppSettings,
     servers: List<SshServer>,
@@ -57,31 +58,40 @@ fun AccountsScreen(
     folderPolicyStorage: FolderPolicyStorage,
     onBack: () -> Unit,
     onOpenUrl: ((String) -> Unit)? = null,
+    api: AccountsApi = remember(sessionOrchestrator) { OrchestratorAccountsApi(sessionOrchestrator) },
 ) {
     val c = CRTheme.colors
     val scope = rememberCoroutineScope()
 
-    var selectedServerId by remember { mutableStateOf(initialServerId ?: servers.firstOrNull()?.id) }
+    var selectedServerId by remember(initialServerId) { mutableStateOf(initialServerId ?: servers.firstOrNull()?.id) }
     val selectedServer = servers.firstOrNull { it.id == selectedServerId }
 
-    var accounts by remember { mutableStateOf<List<ClaudeAccount>>(emptyList()) }
-    var loading by remember { mutableStateOf(false) }
-    var loadError by remember { mutableStateOf<String?>(null) }
+    // Everything read from a server belongs to that server: empty from the first frame after a switch, and an answer
+    // that comes after it lands in the state it was asked for, not under the other server's name.
+    var accounts by remember(selectedServerId) { mutableStateOf<List<ClaudeAccount>>(emptyList()) }
+    var loading by remember(selectedServerId) { mutableStateOf(selectedServerId != null) }
+    var noAnswer by remember(selectedServerId) { mutableStateOf(false) }
+    var actionError by remember(selectedServerId) { mutableStateOf<String?>(null) }
+    /** The account action under way ("Removing …"); its buttons wait for it. */
+    var busy by remember { mutableStateOf<String?>(null) }
 
-    fun refreshAccounts() {
-        val server = selectedServer ?: return
-        scope.launch {
-            loading = true
-            loadError = null
-            try {
-                accounts = sessionOrchestrator.listClaudeAccounts(server.id)
-            } catch (e: Exception) {
-                loadError = e.message?.ifBlank { null } ?: "Failed to load accounts"
-            }
-            loading = false
+    var reloadKey by remember { mutableStateOf(0) }
+    fun refreshAccounts() { reloadKey++ }
+    LaunchedEffect(selectedServerId, reloadKey) {
+        val id = selectedServerId ?: return@LaunchedEffect
+        loading = true
+        val loaded = try {
+            api.list(id)
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            emptyList()
         }
+        ensureActive()
+        noAnswer = loaded.isEmpty()
+        if (loaded.isNotEmpty()) accounts = loaded
+        loading = false
     }
-    LaunchedEffect(selectedServerId) { refreshAccounts() }
 
     // FolderPolicyStorage is a plain synchronous KeyValueStore wrapper, not a
     // reactive store — we re-snapshot it ourselves after every edit rather
@@ -98,10 +108,28 @@ fun AccountsScreen(
     // freshly added row lives only here until the user actually sets something.
     var draftFolders by remember(selectedServerId) { mutableStateOf<List<String>>(emptyList()) }
 
+    val policySync = remember(folderPolicyStorage, api) { FolderPolicySync(folderPolicyStorage, api) }
+    /** Why the rules shown here are not the server's; [policyRetry] = sending them again can help. */
+    var policyNote by remember(selectedServerId) { mutableStateOf<String?>(null) }
+    var policyRetry by remember(selectedServerId) { mutableStateOf(false) }
+    suspend fun syncPolicies(serverId: String): PolicySync {
+        val r = policySync.sync(serverId)
+        policyRetry = r == PolicySync.NO_ANSWER && policySync.hasUnsent(serverId)
+        policyNote = when {
+            !policySync.hasUnsent(serverId) -> null
+            r == PolicySync.NO_ANSWER -> "Saved on this device only, the server didn't answer."
+            r == PolicySync.UNREADABLE -> "Saved on this device only, the server's rules can't be read."
+            else -> null
+        }
+        refreshPolicies()
+        return r
+    }
+    LaunchedEffect(selectedServerId, reloadKey) { selectedServerId?.let { syncPolicies(it) } }
+
     var addAccountOpen by remember { mutableStateOf(false) }
     // Chip colours held in state so a pick repaints immediately — the storage
     // itself re-reads prefs on every call and is not observable.
-    var accountColors by remember {
+    var accountColors by remember(selectedServerId) {
         mutableStateOf<Map<String, com.clauderemote.ui.theme.CRAccent>>(emptyMap())
     }
     LaunchedEffect(accounts) {
@@ -111,7 +139,7 @@ fun AccountsScreen(
     }
     // The default account is a slot, not an identity — warn when the person
     // behind it changes, since folder policies that name it silently follow.
-    var defaultAccountChangedFrom by remember { mutableStateOf<String?>(null) }
+    var defaultAccountChangedFrom by remember(selectedServerId) { mutableStateOf<String?>(null) }
     LaunchedEffect(accounts, selectedServerId) {
         val srv = selectedServerId ?: return@LaunchedEffect
         val current = accounts.firstOrNull { it.isDefault }?.email.orEmpty()
@@ -123,25 +151,32 @@ fun AccountsScreen(
             defaultAccountChangedFrom = remembered
         }
     }
-    var pendingLoginSlug by remember { mutableStateOf<String?>(null) }
-    var loginUrl by remember { mutableStateOf<String?>(null) }
-    var loginTimedOut by remember { mutableStateOf(false) }
-    var removeTarget by remember { mutableStateOf<ClaudeAccount?>(null) }
-    val loginFlow by sessionOrchestrator.loginFlow.collectAsState()
+    var signIn by remember { mutableStateOf<AccountSignIn?>(null) }
+    // With the server it is on: the dialog names it and the removal goes there.
+    var removeTarget by remember { mutableStateOf<Pair<SshServer, ClaudeAccount>?>(null) }
 
     Scaffold(
         containerColor = c.bg,
         topBar = {
             TopAppBar(
-                title = { Text("Accounts", style = CRType.cardTitle, color = c.text) },
+                title = {
+                    Text(
+                        if (servers.size > 1 && selectedServer != null) "Accounts · ${selectedServer.name}" else "Accounts",
+                        style = CRType.cardTitle, color = c.text, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                    )
+                },
                 navigationIcon = {
                     IconButton(onClick = onBack) {
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back", tint = c.textDim)
                     }
                 },
                 actions = {
-                    IconButton(onClick = { refreshAccounts(); refreshPolicies() }) {
-                        Icon(Icons.Default.Refresh, "Refresh", tint = c.textDim)
+                    if (loading && accounts.isNotEmpty()) {
+                        CircularProgressIndicator(Modifier.padding(horizontal = 15.dp).size(18.dp), strokeWidth = 2.dp, color = c.accent)
+                    } else {
+                        IconButton(onClick = { refreshAccounts() }) {
+                            Icon(Icons.Default.Refresh, "Refresh", tint = c.textDim)
+                        }
                     }
                 },
                 colors = TopAppBarDefaults.topAppBarColors(
@@ -175,7 +210,7 @@ fun AccountsScreen(
                                 text = srv.name,
                                 background = if (selected) c.tintAccent else c.surface2,
                                 foreground = if (selected) c.accent else c.textDim,
-                                modifier = Modifier.clickableNoRipple { selectedServerId = srv.id },
+                                modifier = Modifier.clickableNoRipple { if (busy == null) selectedServerId = srv.id },
                             )
                         }
                     }
@@ -207,31 +242,25 @@ fun AccountsScreen(
                 }
                 CRCard {
                     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        busy?.let { BusyLine(it) }
+                        actionError?.let { Text(it, style = CRType.bodyDim, color = c.disconnected) }
+                        if (noAnswer && !loading) {
+                            Text("Server didn't answer.", style = CRType.bodyDim, color = c.disconnected)
+                            TextButton(onClick = { refreshAccounts() }, contentPadding = PaddingValues(horizontal = 0.dp)) {
+                                Text("Retry", color = c.accent)
+                            }
+                        }
                         when {
                             loading && accounts.isEmpty() -> {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                ) {
-                                    CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = c.accent)
-                                    Text("Loading accounts…", style = CRType.bodyDim, color = c.textDim)
-                                }
-                            }
-                            loadError != null -> {
-                                Text(loadError ?: "", style = CRType.bodyDim, color = c.disconnected)
-                                TextButton(onClick = { refreshAccounts() }, contentPadding = PaddingValues(horizontal = 0.dp)) {
-                                    Text("Retry", color = c.accent)
-                                }
-                            }
-                            accounts.isEmpty() -> {
-                                Text("No accounts probed yet.", style = CRType.bodyDim, color = c.textDim)
+                                BusyLine("Loading accounts…")
                             }
                             else -> {
                                 accounts.forEachIndexed { idx, account ->
                                     if (idx > 0) HorizontalDivider(color = c.border.copy(alpha = 0.4f))
                                     AccountRow(
                                         account = account,
-                                        onRemove = if (!account.isDefault) ({ removeTarget = account }) else null,
+                                        onRemove = if (!account.isDefault && selectedServer != null) ({ removeTarget = selectedServer to account }) else null,
+                                        enabled = busy == null,
                                         selectedColor = accountColors[account.slug],
                                         onPickColor = { accent ->
                                             accountColorStorage.set(account.slug, accent)
@@ -242,11 +271,7 @@ fun AccountsScreen(
                                                 // Same path as the add flow, minus provisioning —
                                                 // the dir already exists (and the default account
                                                 // must never get one).
-                                                scope.launch {
-                                                    pendingLoginSlug = account.slug
-                                                    sessionOrchestrator.startClaudeAccountLogin(srv.id, account.slug)
-                                                }
-                                                Unit
+                                                signIn = AccountSignIn(api, srv.id, account.slug, before = account)
                                             }
                                         },
                                     )
@@ -254,11 +279,13 @@ fun AccountsScreen(
                             }
                         }
                         HorizontalDivider(color = c.border)
+                        // Off until the accounts are known: the name check below needs them.
+                        val canAdd = selectedServer != null && accounts.isNotEmpty() && busy == null
                         TextButton(
                             onClick = { addAccountOpen = true },
-                            enabled = selectedServer != null,
+                            enabled = canAdd,
                             contentPadding = PaddingValues(horizontal = 0.dp),
-                        ) { Text("+ Add account", color = c.accent) }
+                        ) { Text("+ Add account", color = if (canAdd) c.accent else c.textDim) }
                     }
                 }
 
@@ -270,6 +297,15 @@ fun AccountsScreen(
                 )
                 CRCard {
                     Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                        policyNote?.let { note ->
+                            Column {
+                                Text(note, style = CRType.bodyDim, color = c.disconnected)
+                                if (policyRetry) TextButton(
+                                    onClick = { selectedServerId?.let { id -> scope.launch { syncPolicies(id) } } },
+                                    contentPadding = PaddingValues(horizontal = 0.dp),
+                                ) { Text("Retry", color = c.accent) }
+                            }
+                        }
                         val configuredFolders = (policies.keys + draftFolders).distinct().sorted()
                         // Compared canonically: the file may spell a folder `kontexta`
                         // while a recent says `~/kontexta`, and offering or adding the
@@ -289,17 +325,12 @@ fun AccountsScreen(
                                     policy = policies[folder] ?: FolderPolicy(),
                                     accounts = accounts,
                                     onChange = { updated ->
-                                        selectedServer?.let { srv ->
-                                            folderPolicyStorage.set(srv.id, folder, updated, policyHome)
+                                        if (updated != (policies[folder] ?: FolderPolicy())) selectedServer?.let { srv ->
                                             // Publish immediately: a rule only kept
                                             // on this device is exactly the bug this
                                             // replaced.
-                                            scope.launch {
-                                                sessionOrchestrator.writeFolderPolicies(
-                                                    srv.id,
-                                                    folderPolicyStorage.exportForServer(srv.id),
-                                                )
-                                            }
+                                            policySync.edit(srv.id, folder, policyHome, updated)
+                                            scope.launch { syncPolicies(srv.id) }
                                             // set() deletes the stored row outright when the
                                             // resulting policy is empty (see FolderPolicyStorage.set)
                                             // — keep the row itself on screen via draftFolders so
@@ -310,9 +341,20 @@ fun AccountsScreen(
                                         }
                                     },
                                     onRemove = {
-                                        selectedServer?.let { srv -> folderPolicyStorage.clear(srv.id, folder, policyHome) }
                                         draftFolders = draftFolders - folder
-                                        refreshPolicies()
+                                        val was = policies[folder]
+                                        // Only a saved rule is on the server; a row just added is gone with the draft.
+                                        if (was != null) selectedServer?.let { srv ->
+                                            policySync.edit(srv.id, folder, policyHome, null)
+                                            refreshPolicies()
+                                            scope.launch {
+                                                if (syncPolicies(srv.id) != PolicySync.OK && policySync.undoRemoval(srv.id, folder, was)) {
+                                                    policyNote = "Couldn't remove the rule for $folder on the server."
+                                                    policyRetry = policySync.hasUnsent(srv.id)
+                                                    refreshPolicies()
+                                                }
+                                            }
+                                        }
                                     },
                                 )
                             }
@@ -347,12 +389,13 @@ fun AccountsScreen(
                 if (server != null) {
                     scope.launch {
                         val slug = accountSlugFromEmail(label)
-                        val provisioned = sessionOrchestrator.provisionClaudeAccount(server.id, slug)
-                        if (provisioned) {
-                            pendingLoginSlug = slug
-                            sessionOrchestrator.startClaudeAccountLogin(server.id, slug)
-                        } else {
-                            loadError = "Couldn't create account \"$slug\" on ${server.name}."
+                        actionError = null
+                        busy = "Creating $slug…"
+                        try {
+                            if (api.provision(server.id, slug)) signIn = AccountSignIn(api, server.id, slug, before = null)
+                            else actionError = "Couldn't create account \"$slug\" on ${server.name}."
+                        } finally {
+                            busy = null
                         }
                     }
                 }
@@ -360,88 +403,55 @@ fun AccountsScreen(
         )
     }
 
-    // ── OAuth sign-in for the account just provisioned ─────────────────────
-    // Read from the login PANE, not from sessionOrchestrator.loginFlow: that
-    // StateFlow is fed by InputPromptDetector, which only scans sessions the app
-    // has ATTACHED as tabs. The account-login pane deliberately has no tab, so
-    // nothing ever fed that flow — the dialog never appeared and the user was
-    // left with a provisioned dir and no login. Poll the pane instead.
-    val loginSlug = pendingLoginSlug
-    if (loginSlug != null) {
-        val server = selectedServer
-        LaunchedEffect(loginSlug, server?.id) {
-            if (server == null) return@LaunchedEffect
-            loginUrl = null
-            loginTimedOut = false
-            // The pane needs a moment to render the URL; give it a bounded number
-            // of tries so a login that never starts surfaces as an error instead
-            // of a dialog that spins forever.
-            repeat(LOGIN_URL_POLL_TRIES) {
-                val url = sessionOrchestrator.readClaudeAccountLoginUrl(server.id, loginSlug)
-                if (url != null) {
-                    loginUrl = url
-                    return@LaunchedEffect
-                }
-                kotlinx.coroutines.delay(LOGIN_URL_POLL_MS)
+    // ── OAuth sign-in (a new account, or a renewal) ─────────────────────────
+    signIn?.let { login ->
+        LaunchedEffect(login, login.attempt) { login.start() }
+        val cancel: () -> Unit = {
+            signIn = null
+            scope.launch {
+                busy = "Cancelling sign-in…"
+                try { api.cancelLogin(login.serverId, login.slug) } finally { busy = null }
+                // Even after a failure: provisioning already created the directory, so the half-made account must
+                // appear in the list or the user has no way to remove it.
+                refreshAccounts()
             }
-            loginTimedOut = true
         }
-
-        val url = loginUrl
+        val url = login.url
         if (url != null) {
             AccountLoginDialog(
                 url = url,
                 onOpenUrl = { onOpenUrl?.invoke(url) },
                 onSubmitCode = { code ->
                     scope.launch {
-                        server?.let { sessionOrchestrator.submitClaudeAccountLoginCode(it.id, loginSlug, code) }
-                        pendingLoginSlug = null
-                        loginUrl = null
-                        // The pane writes the credentials a beat after the code is
-                        // accepted, so give it a moment before re-probing or the
-                        // row comes back label-less.
-                        kotlinx.coroutines.delay(2500)
-                        refreshAccounts()
+                        val confirmed = login.submit(code) ?: return@launch
+                        if (signIn === login) signIn = null
+                        if (selectedServerId == login.serverId) accounts = confirmed
                     }
                 },
-                onCancel = {
-                    scope.launch {
-                        server?.let { sessionOrchestrator.cancelClaudeAccountLogin(it.id, loginSlug) }
-                        pendingLoginSlug = null
-                        loginUrl = null
-                    }
-                },
+                onCancel = cancel,
+                busy = login.busy,
+                error = login.error,
             )
         } else {
-            AccountLoginPendingDialog(
-                timedOut = loginTimedOut,
-                onCancel = {
-                    scope.launch {
-                        server?.let { sessionOrchestrator.cancelClaudeAccountLogin(it.id, loginSlug) }
-                        pendingLoginSlug = null
-                        loginTimedOut = false
-                        // Refresh even on failure: provisioning already created the
-                        // directory, so the half-made account must appear in the
-                        // list or the user has no way to remove it.
-                        refreshAccounts()
-                    }
-                },
-            )
+            AccountLoginPendingDialog(timedOut = login.failed, onCancel = cancel, isNew = login.isNew, onRetry = login::retry)
         }
     }
 
     // ── Remove account ───────────────────────────────────────────────────────
-    removeTarget?.let { account ->
+    removeTarget?.let { (server, account) ->
         RemoveAccountConfirmDialog(
             account = account,
+            serverName = server.name,
             onDismiss = { removeTarget = null },
             onConfirm = {
                 removeTarget = null
-                val server = selectedServer
-                if (server != null) {
-                    scope.launch {
-                        val ok = sessionOrchestrator.removeClaudeAccount(server.id, account.slug)
-                        if (ok) refreshAccounts() else loadError = "Couldn't remove ${account.label}."
+                scope.launch {
+                    actionError = null
+                    busy = "Removing ${account.label}…"
+                    try {
+                        if (api.remove(server.id, account.slug)) refreshAccounts() else actionError = "Couldn't remove ${account.label}."
+                    } finally {
+                        busy = null
                     }
                 }
             },
@@ -451,6 +461,7 @@ fun AccountsScreen(
 
 // ── Rows ─────────────────────────────────────────────────────────────────────
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun AccountRow(
     account: ClaudeAccount,
@@ -459,6 +470,7 @@ private fun AccountRow(
     onPickColor: ((com.clauderemote.ui.theme.CRAccent) -> Unit)? = null,
     /** Re-run the OAuth login for THIS account (renewal, or repairing a logged-out dir). */
     onRelogin: (() -> Unit)? = null,
+    enabled: Boolean = true,
     nowMs: Long = System.currentTimeMillis(),
 ) {
     val c = CRTheme.colors
@@ -466,19 +478,15 @@ private fun AccountRow(
     // probe from .credentials.json). Unknown ⇒ no badge at all: an account we
     // couldn't read must not be nagged about, only one we know is running out.
     val expiryDays = account.loginExpiresInDays(nowMs)
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.SpaceBetween,
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Column(modifier = Modifier.weight(1f)) {
+    val identity: @Composable (Modifier) -> Unit = { modifier ->
+        Column(modifier = modifier) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 Text(
                     account.label, style = CRType.cardTitle, color = c.text,
                     maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false),
                 )
                 if (account.isDefault) {
-                    Pill(text = "DEFAULT", background = c.tintAccent, foreground = c.accent)
+                    Pill(text = "DEFAULT", background = c.tintAccent, foreground = c.accent, singleLine = true)
                 }
                 // Only inside the warning window — a login with three weeks left
                 // is not news, and a badge on every row would train the user to
@@ -489,6 +497,7 @@ private fun AccountRow(
                         text = if (expired) "VYPRŠELO" else "${expiryDays}D",
                         background = if (expired) c.tintRed else c.tintYellow,
                         foreground = if (expired) c.disconnected else c.working,
+                        singleLine = true,
                     )
                 }
             }
@@ -512,13 +521,16 @@ private fun AccountRow(
                 )
             }
         }
+    }
+    val actions: @Composable () -> Unit = {
         if (onPickColor != null) {
             // Swatches inline on the row: the chip colour only makes sense next to
             // the account it marks, and this is the only place both are visible.
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(4.dp),
-                modifier = Modifier.padding(end = 6.dp),
+                // As high as the buttons beside it: FlowRow aligns a line to its top.
+                modifier = Modifier.padding(end = 6.dp).height(48.dp),
             ) {
                 com.clauderemote.ui.theme.CRAccent.entries.forEach { accent ->
                     val picked = accent == selectedColor
@@ -541,19 +553,35 @@ private fun AccountRow(
             // existed, `startLogin` was reachable from "+ Add account" alone, so
             // renewing a seat meant either doing it inside a session or removing
             // and re-adding the account (which throws away its config dir).
-            TextButton(onClick = onRelogin) {
+            TextButton(onClick = onRelogin, enabled = enabled) {
                 Text(
                     if (expiryDays != null && expiryDays <= ClaudeAccount.LOGIN_EXPIRY_WARN_DAYS) "Obnovit" else "Přihlásit",
                     style = CRType.pill,
-                    color = c.accent,
+                    color = if (enabled) c.accent else c.textDim,
                 )
             }
         }
         if (onRemove != null) {
-            TextButton(onClick = onRemove) { Text("Remove", style = CRType.pill, color = c.disconnected) }
+            TextButton(onClick = onRemove, enabled = enabled) { Text("Remove", style = CRType.pill, color = if (enabled) c.disconnected else c.textDim) }
+        }
+    }
+    BoxWithConstraints(Modifier.fillMaxWidth()) {
+        if (maxWidth >= WIDE_ROW) {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                identity(Modifier.weight(1f))
+                actions()
+            }
+        } else {
+            // A phone: next to five swatches and two buttons nothing was left of the name.
+            Column(Modifier.fillMaxWidth()) {
+                identity(Modifier.fillMaxWidth())
+                FlowRow { actions() }
+            }
         }
     }
 }
+
+private val WIDE_ROW = 600.dp
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -671,6 +699,15 @@ private fun AddFolderPolicyRow(suggestions: List<String>, onAdd: (String) -> Uni
 // ── Local helpers (file-scoped; mirrors SettingsScreen's private idiom) ────
 
 @Composable
+private fun BusyLine(text: String) {
+    val c = CRTheme.colors
+    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = c.accent)
+        Text(text, style = CRType.bodyDim, color = c.textDim)
+    }
+}
+
+@Composable
 private fun SectionHeader(title: String) {
     Text(
         title.uppercase(),
@@ -687,7 +724,3 @@ private fun Modifier.clickableNoRipple(onClick: () -> Unit): Modifier =
         indication = null,
         onClick = onClick,
     )
-
-/** How long to wait for the login pane to render its OAuth URL. */
-private const val LOGIN_URL_POLL_TRIES = 20
-private const val LOGIN_URL_POLL_MS = 1000L

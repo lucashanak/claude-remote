@@ -270,6 +270,39 @@ internal object Velin {
         else -> null
     }
 
+    /** "1 nečinná", "3 nečinné", "18 nečinných". */
+    fun idleCount(n: Int): String = "$n nečinn" + ending(n)
+
+    /** "1 odpojená", "2 odpojené", "5 odpojených". */
+    fun offlineCount(n: Int): String = "$n odpojen" + ending(n)
+
+    private fun ending(n: Int): String = when (n) { 1 -> "á"; in 2..4 -> "é"; else -> "ých" }
+
+    /** Nothing waits, as far as the app knows: [text], and whether it [known]s that about every session. */
+    data class Rest(val text: String, val known: Boolean)
+
+    /**
+     * What the Velín says when no session waits; null = say nothing. A dialog may stand open in a session whose tab is
+     * disconnected, so with some of those the green "nic nečeká" would be a claim nobody checked.
+     */
+    fun restOf(rows: List<VelinRow>, waiting: Int, loading: Boolean, inbox: Boolean): Rest? {
+        val offline = rows.count { it.state == VelinState.OFFLINE }
+        return when {
+            waiting > 0 -> null
+            rows.isEmpty() && loading -> Rest("Načítám sessions…", false)
+            offline > 0 -> Rest("Nic známého nečeká · ${offlineCount(offline)}", false)
+            else -> Rest(if (inbox) "✓ Nic na tebe nečeká" else "✓ Nic nečeká", true)
+        }
+    }
+
+    /**
+     * The hook cuts a permission's text at 600 bytes (HookCommands: `[:600]`), minus what is left of a character cut in
+     * half: up to 3 bytes. A text this long may be missing its end.
+     */
+    fun looksCut(text: String): Boolean = text.encodeToByteArray().size >= HOOK_TEXT_BYTES - 3
+
+    private const val HOOK_TEXT_BYTES = 600
+
     private val TRAILING_DECOR = charArrayOf('*', '_', '`', ')', '"', '\'', '”', '»', ' ', '\t')
 
     /** The last non-blank line of [text], stripped of markdown emphasis and quotes, ends with "?". */

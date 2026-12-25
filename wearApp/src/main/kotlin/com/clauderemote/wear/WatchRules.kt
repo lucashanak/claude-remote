@@ -66,6 +66,14 @@ internal object WaitingRules {
         return asks + proposals.map { Item.Proposal(it) }
     }
 
+    /** The empty Čeká page: "Klid, pane." only when the phone really answered. */
+    fun emptyText(phoneConnected: Boolean, hasLoaded: Boolean, readingProposals: Boolean, failed: Boolean): String = when {
+        !phoneConnected || failed -> "Nevím, telefon neodpověděl"
+        !hasLoaded -> "Načítám…"
+        readingProposals -> "Načítám návrhy…"
+        else -> "Klid, pane."
+    }
+
     /**
      * What a dialog card shows: the whole text the phone resolved for it (what is being approved must be readable in
      * full), the summary only when there is nothing else.

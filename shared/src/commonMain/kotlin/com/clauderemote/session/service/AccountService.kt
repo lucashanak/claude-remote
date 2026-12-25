@@ -13,6 +13,14 @@ import kotlinx.coroutines.withContext
 // user action stay on one grep.
 private const val TAG = "SessionOrchestrator"
 
+/** What a read of the server's folder rules saw. */
+internal sealed interface FolderPolicyFile {
+    data class Content(val json: String) : FolderPolicyFile
+    /** The server answered and has no rules file. */
+    data object Missing : FolderPolicyFile
+    data object Unknown : FolderPolicyFile
+}
+
 /**
  * Server-side Claude LOGIN management: enumerate the provisioned accounts,
  * provision a new config dir, drive `claude auth login` in a tmux pane, and drop
@@ -231,6 +239,17 @@ internal class AccountService(
         }
     }
 
+    /** The same file, telling "the server has none yet" from "no whole answer": only the first may be written over. */
+    suspend fun readFolderPolicyFile(serverId: String): FolderPolicyFile = withContext(Dispatchers.IO) {
+        val out = try {
+            withServerSession(serverId) { sess -> execReadWithWatchdog(sess, POLICY_FILE_CMD, totalMs = 10_000) }
+        } catch (e: Exception) {
+            FileLogger.error(TAG, "readFolderPolicyFile failed on $serverId: ${e.message}", e)
+            null
+        }
+        parsePolicyFile(out)
+    }
+
     /** Replace this server's folder-policy blob. Written atomically. */
     suspend fun writeFolderPolicies(serverId: String, json: String): Boolean =
         withContext(Dispatchers.IO) {
@@ -295,16 +314,9 @@ internal class AccountService(
     suspend fun submitLoginCode(serverId: String, slug: String, code: String): Boolean =
         withContext(Dispatchers.IO) {
             if (!isUsableSlug(slug) || code.isBlank()) return@withContext false
-            val target = "'=" + loginTmuxName(slug) + ":'"
-            val sq = "'" + code.trim().replace("'", "'\\''") + "'"
             try {
                 withServerSession(serverId) { sess ->
-                    execReadWithWatchdog(
-                        sess,
-                        "tmux send-keys -t $target -l -- $sq 2>/dev/null; " +
-                            "tmux send-keys -t $target Enter 2>/dev/null; echo SENT",
-                        totalMs = 10_000,
-                    )
+                    execReadWithWatchdog(sess, submitCodeCmd(slug, code), totalMs = 10_000)
                 }?.contains("SENT") == true
             } catch (e: Exception) {
                 FileLogger.error(TAG, "submitLoginCode($slug) failed on $serverId: ${e.message}", e)
@@ -379,6 +391,31 @@ internal class AccountService(
 
     internal companion object {
         private const val BLOCK_MARKER = "==="
+
+        private const val POLICY_FILE_END = "__CR_POLICIES_END__"
+        private const val POLICY_FILE_NONE = "__CR_POLICIES_NONE__"
+        internal const val POLICY_FILE_CMD =
+            "f=\"\$HOME/.claude-remote/folder-policies.json\"; " +
+                "if [ -e \"\$f\" ]; then cat \"\$f\" && echo && echo $POLICY_FILE_END; else echo $POLICY_FILE_NONE; fi"
+
+        /** A cut-off answer (no end marker) is [FolderPolicyFile.Unknown], never a short file. */
+        internal fun parsePolicyFile(out: String?): FolderPolicyFile {
+            val t = out?.trim().orEmpty()
+            return when {
+                t == POLICY_FILE_NONE || t == POLICY_FILE_END -> FolderPolicyFile.Missing
+                t.endsWith(POLICY_FILE_END) -> FolderPolicyFile.Content(t.removeSuffix(POLICY_FILE_END).trim())
+                else -> FolderPolicyFile.Unknown
+            }
+        }
+
+        /** Prints SENT only when the pane was there and took both the code and the Enter. */
+        internal fun submitCodeCmd(slug: String, code: String): String {
+            val name = loginTmuxName(slug)
+            val sq = "'" + code.trim().replace("'", "'\\''") + "'"
+            return "tmux has-session -t '=$name' 2>/dev/null && " +
+                "tmux send-keys -t '=$name:' -l -- $sq 2>/dev/null && " +
+                "tmux send-keys -t '=$name:' Enter 2>/dev/null && echo SENT"
+        }
 
         /** The exit status of the login launch, echoed after it (an exec read returns stdout only). */
         private val LAUNCH_RC = Regex("__CR_LOGIN_RC=(\\d+)\\s*")

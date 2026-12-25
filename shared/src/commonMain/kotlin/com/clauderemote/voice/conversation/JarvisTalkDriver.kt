@@ -231,7 +231,8 @@ object JarvisTalk {
 
     fun publish(s: TalkState) { _state.value = s }
 
-    fun report(problem: String?) { _problem.value = problem }
+    /** Not an overload of [report]: a String argument binds to that one, so the reason never got here. */
+    fun showProblem(problem: String?) { _problem.value = problem }
 
     fun start() { _problem.value = null; host?.start() }
 

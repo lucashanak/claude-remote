@@ -56,11 +56,11 @@ object AndroidJarvisTalk {
             override fun start() {
                 // Checked here, in the foreground tap, so the reason is said where he looks (the service has no UI).
                 if (ContextCompat.checkSelfPermission(app, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
-                    JarvisTalk.report("Chybí oprávnění mikrofonu – povol ho diktováním v aplikaci.")
+                    JarvisTalk.showProblem("Chybí oprávnění mikrofonu – povol ho diktováním v aplikaci.")
                     return
                 }
                 if (sonioxConfig(app).apiKey.isBlank()) {
-                    JarvisTalk.report("Chybí Soniox API klíč (Nastavení → Voice).")
+                    JarvisTalk.showProblem("Chybí Soniox API klíč (Nastavení → Voice).")
                     return
                 }
                 if (JarvisTalkService.driver != null) return
@@ -70,7 +70,7 @@ object AndroidJarvisTalk {
                     ContextCompat.startForegroundService(app, Intent(app, JarvisTalkService::class.java).setAction(JarvisTalkService.ACTION_START))
                 }.onFailure {
                     FileLogger.log(JarvisTalkService.TAG, "start refused: ${it.javaClass.simpleName}: ${it.message}")
-                    JarvisTalk.report("Konverzaci nejde spustit (${it.javaClass.simpleName}).")
+                    JarvisTalk.showProblem("Konverzaci nejde spustit (${it.javaClass.simpleName}).")
                 }
             }
 
@@ -138,7 +138,7 @@ class JarvisTalkService : Service() {
         if (started.isFailure) {
             val e = started.exceptionOrNull()
             FileLogger.log(TAG, "startForeground refused: ${e?.javaClass?.simpleName}: ${e?.message}")
-            JarvisTalk.report("Konverzaci nejde spustit na pozadí – spusť ji z aplikace.")
+            JarvisTalk.showProblem("Konverzaci nejde spustit na pozadí – spusť ji z aplikace.")
             // started with startForegroundService: stopping without ANY startForeground crashes the app ("did not
             // call startForeground"). The service also declares specialUse, which needs no while-in-use access.
             runCatching {
@@ -151,7 +151,7 @@ class JarvisTalkService : Service() {
         }
         val link = AndroidJarvisTalk.link
         if (link == null) {
-            JarvisTalk.report("Aplikace ještě není připravená – zkus to znovu.")
+            JarvisTalk.showProblem("Aplikace ještě není připravená – zkus to znovu.")
             stopForegroundCompat()
             stopSelf()
             return

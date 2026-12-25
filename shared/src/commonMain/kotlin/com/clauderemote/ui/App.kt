@@ -137,6 +137,8 @@ fun App(
     var velinStartOfferPending by remember { mutableStateOf(!appSettings.velinStartOffered) }
     // The Velín's tab to open on, and this device's alert routing (Jarvis F3).
     var velinTab by remember { mutableStateOf(VelinTab.PREHLED) }
+    var velinOpenSeq by remember { mutableStateOf(0) }
+    val velinReplies = rememberCoroutineScope().let { s -> remember { VelinReplies(s) } }
     var alertRouting by remember { mutableStateOf(appSettings.alertRouting) }
     // Which server's accounts the accounts screen is showing; set when opened
     // from that server's settings, which is the only way in.
@@ -740,6 +742,7 @@ fun App(
 
     fun openVelin(tab: VelinTab = VelinTab.PREHLED) {
         velinTab = tab
+        velinOpenSeq++
         currentScreen = Screen.VELIN
     }
 
@@ -791,8 +794,15 @@ fun App(
         com.clauderemote.session.QuickTarget.JARVIS_TALK -> {
             openJarvis()
             com.clauderemote.voice.conversation.JarvisTalk.start()
+            com.clauderemote.voice.conversation.JarvisTalk.problem.value?.let { quickNotice = it }
         }
     }
+    // Why the conversation could not start, also when the reason comes only later (the service): on Jarvis' tab and in
+    // the Velín the talk row says it, anywhere else nothing would.
+    val onJarvisTab = currentScreen == Screen.TERMINAL && activeTabId != null &&
+        activeTabId == sessionOrchestrator.jarvisTabIdForWatch()
+    val talkProblem by com.clauderemote.voice.conversation.JarvisTalk.problem.collectAsState()
+    LaunchedEffect(talkProblem) { if (!onJarvisTab && currentScreen != Screen.VELIN) talkProblem?.let { quickNotice = it } }
 
     // Requests from outside (launcher shortcuts, the tile): taken once, then cleared.
     LaunchedEffect(quickAccessRequests) {
@@ -1291,8 +1301,7 @@ fun App(
             // Jarvis' conversation mode: on his tab, and on every screen while it runs (F5a).
             JarvisTalkBar(
                 // the tab the mode talks to (jarvis/self of his server), not a fixed name (review LOW)
-                jarvisShown = currentScreen == Screen.TERMINAL && activeTabId != null &&
-                    activeTabId == sessionOrchestrator.jarvisTabIdForWatch(),
+                jarvisShown = onJarvisTab,
             )
 
             // Main content
@@ -2079,12 +2088,14 @@ fun App(
                         activeServerId?.let { sessionOrchestrator.refreshUsageTokens(it) }
                         tokensLoading = false // not reached by a cancelled read: the next one set it to true
                     }
+                    val login = activeLogin(tabs, activeTabId, activeServerId, terminalAccounts, sessionOrchestrator::usageKeyFor)
                     UsageDashboardScreen(
                         sessions = visibleTabs,
                         sessionActivities = sessionActivities,
                         contextPercents = contextPercents,
-                        sessionUsagePercent = activeServerId?.let { sessionUsagePercents[it] },
-                        weekUsagePercent = activeServerId?.let { weekUsagePercents[it] },
+                        sessionUsagePercent = login?.let { sessionUsagePercents[it.first] },
+                        weekUsagePercent = login?.let { weekUsagePercents[it.first] },
+                        accountLabel = login?.second,
                         tokenReading = activeServerId?.let { usageTokensState[it] },
                         tokensLoading = tokensLoading,
                         onRefreshTokens = { tokensReload++ },
@@ -2137,6 +2148,9 @@ fun App(
                             sessionOrchestrator.jarvisAlerts.noteRoutingChanged()
                         },
                         initialTab = velinTab,
+                        openSeq = velinOpenSeq,
+                        heldReplies = velinReplies,
+                        onNotice = { quickNotice = it },
                     )
                 }
 
@@ -2146,7 +2160,7 @@ fun App(
                         sessionOrchestrator = sessionOrchestrator,
                         accountColorStorage = accountColorStorage,
                         onBack = { currentScreen = usageReturnScreen },
-                        onManageAccounts = { currentScreen = Screen.ACCOUNTS },
+                        onManageAccounts = { accountsServerId = it; currentScreen = Screen.ACCOUNTS },
                         onSessionUsage = { currentScreen = Screen.USAGE_DASHBOARD },
                         // A limit reset goes through Claude Code's own `/limit-reset` (and its Yes/No dialog) in a
                         // connected session of that login: the tab on screen when it qualifies, else the first one.

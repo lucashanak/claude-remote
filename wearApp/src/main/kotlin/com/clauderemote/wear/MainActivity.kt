@@ -293,11 +293,7 @@ private fun WaitingPage(isCurrent: Boolean) {
         if (items.isEmpty()) {
             item(key = "empty") {
                 Text(
-                    when {
-                        !hasLoaded -> "Načítám…"
-                        props == null && loading -> "Načítám návrhy…"
-                        else -> "Klid, pane."
-                    },
+                    WaitingRules.emptyText(phoneConnected, hasLoaded, readingProposals = props == null && loading, failed = props?.error != null),
                     modifier = Modifier.fillMaxWidth(),
                 )
             }

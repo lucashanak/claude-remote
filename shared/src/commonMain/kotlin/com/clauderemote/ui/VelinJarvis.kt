@@ -9,6 +9,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -37,14 +38,21 @@ import com.clauderemote.ui.theme.CRTheme
 import com.clauderemote.ui.theme.CRType
 import com.clauderemote.voice.SpeakerButton
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 
 /**
  * The Velín's two F3 tabs: Úkoly (Jarvis' task ledger and watches) and Jarvis (mode, routing, news, proposals,
  * his conversation). Everything is read through Jarvis' own CLI on the server, one short exec per read; every
  * change is one CLI call as well — the app keeps no copy of his state beyond what the screen shows.
  */
-internal class JarvisPanelState {
+internal class JarvisPanelState(
+    private val installId: () -> String = { "" },
+    /** One command on Jarvis' server; null = no answer. */
+    private val run: suspend (server: SshServer, cmd: String, totalMs: Long) -> String?,
+) {
     var tasks by mutableStateOf<List<JarvisTask>?>(null)
     var watches by mutableStateOf<List<JarvisWatch>>(emptyList())
     var tasksError by mutableStateOf<String?>(null)
@@ -58,6 +66,9 @@ internal class JarvisPanelState {
     var skewMs by mutableStateOf<Long?>(null)
     var mailOff by mutableStateOf(false)
     var mode by mutableStateOf<JarvisMode?>(null)
+    /** The mode being written; another choice waits for it. */
+    var settingMode by mutableStateOf<JarvisMode.Kind?>(null)
+        private set
     var jarvisError by mutableStateOf<String?>(null)
     var jarvisLoading by mutableStateOf(false)
     /** Outcome of the last change (proposal, mode), shown under the header until the next one. */
@@ -76,6 +87,10 @@ internal class JarvisPanelState {
 
     companion object {
         const val RECENT_MAX = 20
+        /** Alerts closer together than this are answered by one read. */
+        const val NEWS_DELAY_MS = 1_000L
+        private const val RUN_MS = 10_000L
+        private const val NO_SERVER = "Jarvis není na žádném známém serveru"
 
         /**
          * The list of the Jarvis tab: pending alerts, Jarvis' own sentences (F5c, seen or not) and what was listed
@@ -85,11 +100,11 @@ internal class JarvisPanelState {
             (pending + said + shown).distinctBy { it.id }.sortedByDescending { it.atMs }.take(RECENT_MAX)
     }
 
-    suspend fun loadTasks(orch: SessionOrchestrator, server: SshServer?) {
-        if (server == null) { tasksError = "Jarvis není na žádném známém serveru"; return }
+    suspend fun loadTasks(server: SshServer?) {
+        if (server == null) { tasksError = NO_SERVER; return }
         tasksLoading = true
         try {
-            val list = JarvisData.parseTasks(orch.jarvisRun(server, JarvisData.TASK_LIST))
+            val list = JarvisData.parseTasks(run(server, JarvisData.TASK_LIST, RUN_MS))
             if (list == null) {
                 tasksError = "Úkoly nejdou načíst (server/Jarvis)"
             } else {
@@ -97,22 +112,61 @@ internal class JarvisPanelState {
                 tasksError = null
                 tasksAtMs = System.currentTimeMillis()
             }
-            JarvisData.parseWatches(orch.jarvisRun(server, JarvisData.WATCHES))?.let { watches = it }
+            JarvisData.parseWatches(run(server, JarvisData.WATCHES, RUN_MS))?.let { watches = it }
         } finally {
             tasksLoading = false
         }
     }
 
-    suspend fun loadTaskMail(orch: SessionOrchestrator, server: SshServer?, id: String) {
+    suspend fun loadTaskMail(server: SshServer?, id: String) {
         server ?: return
-        taskMail[id] = JarvisData.parseTaskMail(orch.jarvisRun(server, JarvisData.taskShow(id)))
+        taskMail[id] = JarvisData.parseTaskMail(run(server, JarvisData.taskShow(id), RUN_MS))
     }
 
-    suspend fun loadJarvis(orch: SessionOrchestrator, server: SshServer?) {
-        if (server == null) { jarvisError = "Jarvis není na žádném známém serveru"; return }
+    private val readLock = Mutex()
+    private var wantedReads = 0
+    private var doneReads = 0
+    private var readServer: SshServer? = null
+
+    /**
+     * Reads proposals, mode and account (three execs); returns with data no older than the call. Calls that come while
+     * one read runs share the single one after it.
+     */
+    suspend fun loadJarvis(server: SshServer?) {
+        if (server == null) { jarvisError = NO_SERVER; return }
+        val mine = ++wantedReads
+        readServer = server
+        readLock.withLock {
+            if (doneReads >= mine) return
+            val upTo = wantedReads
+            readJarvis(readServer ?: server)
+            doneReads = upTo
+        }
+    }
+
+    private var newsAtMs = Long.MIN_VALUE
+    private var newsSeq = 0
+
+    /** Remembers the newest of [alerts]; true when it is newer than what was known. */
+    fun noteNews(alerts: List<JarvisAlert>): Boolean {
+        val at = alerts.maxOfOrNull { it.atMs } ?: return false
+        if (at <= newsAtMs) return false
+        newsAtMs = at
+        return true
+    }
+
+    /** Jarvis said something new while his tab is open: read again, once for a burst. */
+    suspend fun onNews(alerts: List<JarvisAlert>, server: SshServer?) {
+        if (!noteNews(alerts)) return
+        val mine = ++newsSeq
+        delay(NEWS_DELAY_MS)
+        if (mine == newsSeq) loadJarvis(server)
+    }
+
+    private suspend fun readJarvis(server: SshServer) {
         jarvisLoading = true
         try {
-            val all = orch.jarvisRun(server, JarvisData.PROPOSALS)
+            val all = run(server, JarvisData.PROPOSALS, RUN_MS)
             val parsed = JarvisData.parseCombinedProposals(all)
             if (parsed == null) {
                 jarvisError = "Návrhy nejdou načíst (server/Jarvis)"
@@ -122,43 +176,51 @@ internal class JarvisPanelState {
                 mailOff = JarvisData.mailOff(JarvisData.mailHalf(all))
                 jarvisError = null
             }
-            orch.jarvisRun(server, JarvisData.MODE_READ)?.let { mode = JarvisData.parseMode(it) }
+            run(server, JarvisData.MODE_READ, RUN_MS)?.let { if (settingMode == null) mode = JarvisData.parseMode(it) }
             account = com.clauderemote.session.service.JarvisAccountView.parse(
-                orch.jarvisRun(server, com.clauderemote.session.service.JarvisAccountView.READ),
+                run(server, com.clauderemote.session.service.JarvisAccountView.READ, RUN_MS),
             )
         } finally {
             jarvisLoading = false
         }
     }
 
-    suspend fun decide(orch: SessionOrchestrator, server: SshServer?, p: JarvisProposal, approve: Boolean) {
+    suspend fun decide(server: SshServer?, p: JarvisProposal, approve: Boolean) {
         server ?: return
         if (p.id in deciding) return
         deciding.add(p.id)
         try {
             val r = JarvisData.parseRun(
-                orch.jarvisRun(server, JarvisData.decideProposal(p, approve, orch.installId), totalMs = JarvisData.decideTimeoutMs(p, approve)),
+                run(server, JarvisData.decideProposal(p, approve, installId()), JarvisData.decideTimeoutMs(p, approve)),
             )
             notice = if (r.ok) (if (approve) JarvisData.approvedNotice(p, r.message) else "Zahozeno") else r.message
-            loadJarvis(orch, server)
+            loadJarvis(server)
         } finally {
             deciding.remove(p.id)
         }
     }
 
-    suspend fun setMode(orch: SessionOrchestrator, server: SshServer?, kind: JarvisMode.Kind, forMinutes: Int?) {
-        server ?: return
-        val r = JarvisData.parseRun(orch.jarvisRun(server, JarvisData.setMode(kind, forMinutes)))
-        notice = if (r.ok) null else r.message
-        orch.jarvisRun(server, JarvisData.MODE_READ)?.let { mode = JarvisData.parseMode(it) }
+    suspend fun setMode(server: SshServer?, kind: JarvisMode.Kind, forMinutes: Int?) {
+        if (settingMode != null) return
+        if (server == null) { notice = NO_SERVER; return }
+        settingMode = kind
+        try {
+            val r = JarvisData.parseRun(run(server, JarvisData.setMode(kind, forMinutes), RUN_MS))
+            notice = if (r.ok) null else r.message
+            val read = run(server, JarvisData.MODE_READ, RUN_MS)
+            // Changed but not read back: unknown, not the mode from before.
+            if (read != null) mode = JarvisData.parseMode(read) else if (r.ok) mode = null
+        } finally {
+            settingMode = null
+        }
     }
 
-    suspend fun loadBriefing(orch: SessionOrchestrator, server: SshServer?) {
+    suspend fun loadBriefing(server: SshServer?) {
         server ?: return
         briefingLoading = true
         try {
             val hour = java.util.Calendar.getInstance().get(java.util.Calendar.HOUR_OF_DAY)
-            briefing = orch.jarvisRun(server, JarvisData.briefing(hour), totalMs = 20_000)?.trim()?.ifBlank { null }
+            briefing = run(server, JarvisData.briefing(hour), 20_000)?.trim()?.ifBlank { null }
                 ?: "Briefing nejde načíst"
         } finally {
             briefingLoading = false
@@ -286,6 +348,7 @@ private fun dndForMinutes(span: DndSpan): Int? = when (span) {
     DndSpan.FOREVER -> null
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun JarvisPane(
     state: JarvisPanelState,
@@ -295,6 +358,8 @@ internal fun JarvisPane(
     server: SshServer?,
     orch: SessionOrchestrator,
     scope: CoroutineScope,
+    /** Pulling the upper part down; returns when the read is done. */
+    onRefresh: suspend () -> Unit,
     jarvisTab: ClaudeSession?,
     now: Long,
     onOpenTmux: (serverId: String, tmux: String) -> Unit,
@@ -305,9 +370,16 @@ internal fun JarvisPane(
     modifier: Modifier = Modifier,
 ) {
     val c = CRTheme.colors
+    var pulled by remember { mutableStateOf(false) }
     Column(modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        // Around the scrolled part only: the conversation below scrolls (and loads) by itself.
+        PullToRefreshBox(
+            isRefreshing = pulled,
+            onRefresh = { scope.launch { pulled = true; try { onRefresh() } finally { pulled = false } } },
+            modifier = Modifier.fillMaxWidth().heightIn(max = if (jarvisTab != null) 380.dp else 2000.dp),
+        ) {
         Column(
-            Modifier.fillMaxWidth().heightIn(max = if (jarvisTab != null) 380.dp else 2000.dp).verticalScroll(rememberScrollState()),
+            Modifier.fillMaxWidth().verticalScroll(rememberScrollState()),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             CRCard {
@@ -319,15 +391,18 @@ internal fun JarvisPane(
                             style = CRType.monoTiny, color = if (feed.alive) c.working else c.disconnected,
                         )
                         if (state.mailOff) Text("pošta vypnutá", style = CRType.monoTiny, color = c.approval)
-                        Spacer(Modifier.weight(1f))
+                        Text(
+                            if (state.jarvisLoading) "načítám…" else "", style = CRType.monoTiny, color = c.textDim,
+                            maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f),
+                        )
                         if (onOpenJarvis != null) TextButton(onClick = onOpenJarvis) { Text("Terminál ›", color = c.accent) }
                     }
                     if (NotificationPolicy.jarvisFailedOpen(routing, feed.alive)) {
                         Text("Jarvis neodpovídá – upozornění jdou zase přímo ze sessions", style = CRType.bodyDim, color = c.approval)
                     }
                     Text("Rušit", style = CRType.monoTiny, color = c.textDim)
-                    ModeSelector(state.mode?.let { JarvisData.effectiveMode(it, now) }, now) { kind, until ->
-                        scope.launch { state.setMode(orch, server, kind, until) }
+                    ModeSelector(state.mode?.let { JarvisData.effectiveMode(it, now) }, state.settingMode, now) { kind, until ->
+                        scope.launch { state.setMode(server, kind, until) }
                     }
                     Text("Upozornění na tomto zařízení", style = CRType.monoTiny, color = c.textDim)
                     Segmented(
@@ -346,7 +421,7 @@ internal fun JarvisPane(
                     }
                     state.account?.let { JarvisAccountBlock(it, now) }
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        OutlinedButton(enabled = !state.briefingLoading && server != null, onClick = { scope.launch { state.loadBriefing(orch, server) } }) {
+                        OutlinedButton(enabled = !state.briefingLoading && server != null, onClick = { scope.launch { state.loadBriefing(server) } }) {
                             Text(if (state.briefingLoading) "Briefing…" else "Briefing")
                         }
                         state.briefing?.let { SpeakerButton(it, tint = c.accent) }
@@ -359,12 +434,13 @@ internal fun JarvisPane(
                 }
             }
             state.proposals.forEach { p ->
-                ProposalCard(p, now, state.skewMs, busy = p.id in state.deciding) { approve -> scope.launch { state.decide(orch, server, p, approve) } }
+                ProposalCard(p, now, state.skewMs, busy = p.id in state.deciding) { approve -> scope.launch { state.decide(server, p, approve) } }
             }
             if (state.recentAlerts.isNotEmpty()) {
                 Text("NOVINKY · ${state.recentAlerts.size}", style = CRType.sectionH, color = c.textDim)
                 state.recentAlerts.take(12).forEach { a -> AlertLine(a, now, onOpenTmux, onUndoClose, undoing) }
             }
+        }
         }
         if (jarvisTab != null) {
             // Once per tab, not per recomposition: transcriptFlow nudges a poll each time it is called.
@@ -383,25 +459,27 @@ internal fun JarvisPane(
 }
 
 @Composable
-private fun ModeSelector(mode: JarvisMode?, now: Long, onSet: (JarvisMode.Kind, Int?) -> Unit) {
+private fun ModeSelector(mode: JarvisMode?, setting: JarvisMode.Kind?, now: Long, onSet: (JarvisMode.Kind, Int?) -> Unit) {
     val c = CRTheme.colors
     var menu by remember { mutableStateOf(false) }
     Column {
-        Segmented(
+        // An unknown mode marks nothing; choosing one still works (the change may pass where the read did not).
+        Segmented<JarvisMode.Kind?>(
             options = JarvisMode.Kind.entries.toList(),
-            selected = mode?.mode ?: JarvisMode.Kind.NORMAL,
-            onSelect = { k -> if (k == JarvisMode.Kind.DND) menu = true else onSet(k, null) },
-            label = { it.label },
+            selected = setting ?: mode?.mode,
+            onSelect = { k -> if (setting != null || k == null) Unit else if (k == JarvisMode.Kind.DND) menu = true else onSet(k, null) },
+            label = { it?.label.orEmpty() },
         )
         DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
             DndSpan.entries.forEach { span ->
                 DropdownMenuItem(text = { Text("Nerušit ${span.label}") }, onClick = { menu = false; onSet(JarvisMode.Kind.DND, dndForMinutes(span)) })
             }
         }
-        if (mode?.mode == JarvisMode.Kind.DND && mode.untilMs != null) {
+        if (setting != null) Text("ukládám…", style = CRType.monoTiny, color = c.textDim)
+        else if (mode?.mode == JarvisMode.Kind.DND && mode.untilMs != null) {
             Text("nerušit ještě ${Velin.formatAge(now, mode.untilMs).ifBlank { "chvíli" }}", style = CRType.monoTiny, color = c.textDim)
         }
-        if (mode == null) Text("režim neznámý", style = CRType.monoTiny, color = c.textDim)
+        else if (mode == null) Text("režim neznámý", style = CRType.monoTiny, color = c.textDim)
     }
 }
 

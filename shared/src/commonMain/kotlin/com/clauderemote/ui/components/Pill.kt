@@ -19,6 +19,8 @@ fun Pill(
     background: Color = CRTheme.colors.tintAccent,
     foreground: Color = CRTheme.colors.accent,
     borderColor: Color? = null,
+    /** For a short badge: never broken into lines when its row is narrow. */
+    singleLine: Boolean = false,
 ) {
     val shape = RoundedCornerShape(999.dp)
     var m = modifier.background(background, shape)
@@ -27,6 +29,8 @@ fun Pill(
         text,
         style = CRType.pill,
         color = foreground,
+        maxLines = if (singleLine) 1 else Int.MAX_VALUE,
+        softWrap = !singleLine,
         modifier = m.padding(horizontal = 8.dp, vertical = 3.dp),
     )
 }

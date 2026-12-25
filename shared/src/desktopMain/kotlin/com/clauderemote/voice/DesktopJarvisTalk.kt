@@ -29,7 +29,7 @@ object DesktopJarvisTalk {
         JarvisTalk.host = object : JarvisTalkHost {
             override fun start() {
                 if (desktopSonioxApiKey().isBlank()) {
-                    JarvisTalk.report("Chybí Soniox API klíč (Nastavení → Voice).")
+                    JarvisTalk.showProblem("Chybí Soniox API klíč (Nastavení → Voice).")
                     return
                 }
                 synchronized(this@DesktopJarvisTalk) {

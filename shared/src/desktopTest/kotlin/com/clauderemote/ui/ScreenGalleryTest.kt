@@ -462,6 +462,8 @@ class ScreenGalleryTest {
         shot("ucet-dialog", "prihlaseni", dialogs) { AccountLoginDialog(url, {}, {}, {}) }
         shot("ucet-dialog", "ceka-na-odkaz", basic) { AccountLoginPendingDialog(false, {}) }
         shot("ucet-dialog", "vyprselo", basic) { AccountLoginPendingDialog(true, {}) }
+        shot("ucet-dialog", "obnova-nezacala", dialogs) { AccountLoginPendingDialog(true, {}, isNew = false, onRetry = {}) }
+        shot("ucet-dialog", "kod-neprosel", dialogs, act = { type("abc-123") }) { AccountLoginDialog(url, {}, {}, {}, error = "Sign-in not confirmed yet. Check the code and enter it again.") }
         shot("ucet-dialog", "odebrat-dlouhy", dialogs) { RemoveAccountConfirmDialog(D.third, {}, {}) }
         shot("ucet-dialog", "prepnout", dialogs + narrow) { SwitchAccountDialog(D.accounts, D.second.slug, FolderPolicy("default", setOf("default", D.second.slug)), {}, {}) }
         shot("ucet-dialog", "pridat-kolize", listOf(phone), act = { type("petr@example.org") }) { AddAccountDialog(setOf("petr-example.org", "petr@example.org"), {}, {}) }
@@ -483,7 +485,7 @@ class ScreenGalleryTest {
         val reading = CostCalculator.TokenReading(CostCalculator.UsageTokens(1_234_567, 345_678, 9_876_543, 123_456_789, "opus"), D.now - 90_000)
         @Composable fun screen(tabs: List<ClaudeSession>, act: Map<String, SessionActivity>, r: CostCalculator.TokenReading?, loading: Boolean = false) = UsageDashboardScreen(
             tabs, act, tabs.withIndex().associate { (i, s) -> s.id to (i * 23) % 101 }, 42.takeIf { r != null }, 91.takeIf { r != null }, r, loading, {},
-            daily = if (r == null) emptyList() else List(30) { (it * 37 % 100) / 100f }, onBack = {},
+            onBack = {}, accountLabel = D.second.label,
         )
         shot("usage-session", "bezny", everything + phone.whole(3000)) { screen(D.sessions, D.activities, reading) }
         shot("usage-session", "plny", listOf(phone.whole(6000), desktop)) { screen(D.manySessions, D.manyActivities, reading) }
