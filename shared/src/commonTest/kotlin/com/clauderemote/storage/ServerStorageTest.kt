@@ -343,6 +343,15 @@ class ServerStorageTest {
         assertEquals(listOf("renamed here", "srv-b"), storage.loadServers().map { it.name })
     }
 
+    /** The export leaves the secrets out by default; reading that file back must not empty the stored ones. */
+    @Test
+    fun importingAnExportWithoutSecretsKeepsTheStoredOnes() {
+        val stored = server("a").copy(password = "p", privateKey = "k", cloudflareToken = "t")
+        val storage = ServerStorage(FakeKeyValueStore()).apply { addServer(stored) }
+        storage.importServers(com.clauderemote.ui.serversJson(storage.loadServers(), withSecrets = false))
+        assertEquals(listOf(stored), storage.loadServers())
+    }
+
     @Test
     fun importTakesAServerListedTwiceOnceAndGivesOneWithoutAnIdItsOwn() {
         val storage = ServerStorage(FakeKeyValueStore())

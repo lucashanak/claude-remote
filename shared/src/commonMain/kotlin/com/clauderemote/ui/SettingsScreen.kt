@@ -27,8 +27,6 @@ import com.clauderemote.voice.WakeWordSettingsCard
 import com.clauderemote.ui.components.CRCard
 import com.clauderemote.ui.components.ChoicePill
 import com.clauderemote.ui.components.Segmented
-import androidx.compose.foundation.selection.toggleable
-import androidx.compose.ui.semantics.Role
 import com.clauderemote.ui.theme.AppearanceState
 import com.clauderemote.ui.theme.CRAccent
 import com.clauderemote.ui.theme.CRDensity

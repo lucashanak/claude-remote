@@ -297,7 +297,7 @@ class LauncherScreenTest {
         val state = UpdateState(info, downloading = true, progress = 100).handedToInstaller(onAndroid = true)
         draw(393, content = { UpdateBanner(state, { again++ }, { closed++ }) }) { d ->
             assertTrue(state.statusText in d.texts, "${d.texts}")
-            d.click("Retry"); d.click("X")
+            d.click("Retry"); d.click("Close")
             assertEquals(1 to 1, again to closed)
         }
     }

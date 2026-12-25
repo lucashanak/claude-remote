@@ -726,7 +726,7 @@ class ScreenGalleryTest {
         shot("menu-server", "dlouhy", basic) { ServerContextSheet(D.longServer.name, D.longServer.displayAddress, {}, {}, {}, {}) }
         shot("prejmenovat", "bezny", dialogs) { RenameSessionDialog("košík", {}, {}) }
         shot("prejmenovat", "dlouhy", basic) { RenameSessionDialog(D.manySessions[1].alias, {}, {}) }
-        shot("prejmenovat", "odmitnuto", basic) { RenameSessionDialog("košík", {}, {}, "platby", "Přejmenování se nepodařilo (jméno je obsazené, nebo server neodpověděl). Session zůstala pod původním jménem.") }
+        shot("prejmenovat", "odmitnuto", basic) { RenameSessionDialog("košík", {}, {}, "platby", "Jméno je obsazené, nebo server neodpověděl. Session zůstala pod původním jménem.") }
         shot("zkratky", "bezny", sizes) { ShortcutHelpDialog(true, CRThemeSnapshot.current(), {}) }
         shot("stahnout", "bezny", dialogs) { DownloadPathDialog(false, null, {}, {}) }
         shot("stahnout", "probiha", listOf(phone)) { DownloadPathDialog(true, null, {}, {}) }

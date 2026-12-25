@@ -72,9 +72,13 @@ class LauncherRunsTest {
     }
 
     @Test fun noOpeningInAppFailsInSilence() {
-        assertEquals(2, Regex("""attachRemoteSession\(""").findAll(app).count(), "openWhenReady's and Connect all's")
-        assertEquals(1, Regex("""openWhenReady\(remoteLabel\(remote\)\) \{\s+sessionOrchestrator\.attachRemoteSession\(remote\)""").findAll(app).count())
+        assertEquals(3, Regex("""attachRemoteSession\(""").findAll(app).count(), "openWhenReady's two and Connect all's")
+        assertEquals(2, Regex("""openWhenReady\(remoteLabel\(remote\)\) \{\s+sessionOrchestrator\.attachRemoteSession\(remote[,)]""").findAll(app).count(), "the lists and the Connect screen")
         assertTrue("onAttachRemote = { remote -> attachRemote(remote) }," in app, "the terminal's lists too")
+    }
+
+    @Test fun aClickedNotificationHasOneTaker() {
+        assertEquals(1, Regex("""LaunchedEffect\(openSessionRequests\)""").findAll(app).count(), "two would race for one request")
     }
 
     // ---- connect all ----
@@ -161,7 +165,7 @@ class LauncherRunsTest {
     @Test fun appSaysErrorsInOnePlace() {
         assertEquals(1, Regex("""AppErrorDialog\(appError""").findAll(app).count())
         assertFalse("e.message\n" in app.substringAfter("fun attachRemote("), "an exception without a message would say nothing: errorText")
-        assertEquals(2, Regex("""appError = AppError\(RENAME_ERROR_TITLE, it\)""").findAll(app).count(), "a rename is no connection error")
+        assertEquals(1, Regex("""appError = AppError\(RENAME_ERROR_TITLE, problem\)""").findAll(app).count(), "a rename is no connection error")
     }
 
     @Test fun noScreensArrowLeadsToAFixedScreen() {
