@@ -616,7 +616,10 @@ internal class ConnectionRegistry(
         val started = System.nanoTime()
         if (tag !in TaggedExec.CMD) {
             val r = crpRun(serverId, tag, cmd, stdin, totalMs, periodic)
-            if (r != null && answers?.negative?.invoke(r.stdout) != true) return CrpSaid(r, 0)
+            if (r != null && answers?.negative?.invoke(r.stdout) != true) {
+                com.clauderemote.session.service.crp.layer.CrpProcessState.parityGood(serverId, tag)
+                return CrpSaid(r, 0)
+            }
             return CrpSaid(null, afterCrp(totalMs, started), negative = r != null) // E5: confirmed before anyone acts on it
         }
         val t = layer.turn(serverId, tag, cmd, stdin, totalMs, periodic, answers)
@@ -764,7 +767,7 @@ internal class ConnectionRegistry(
         /**
          * B2a E5 (KHC-10): how this probe's answers read. A NEGATIVE answer over CRP ("no such session", "no transcript") is
          * asked once more over Stage A before anyone acts on it, and Stage A's answer is what the caller gets. Only a clear
-         * positive answer of Stage A contradicts it: the tag then rides Stage A on this server until the app restarts (the
+         * positive answer of Stage A contradicts it; twice in a row, and the tag rides Stage A on this server for a while (the
          * daemon's child runs in another environment). A confirmation that could not run is no answer (dodatek B2a-2 P2):
          * the call ends exactly as it would without CRP — its exception, or the tab fallback — never with the daemon's
          * unconfirmed negative.
@@ -811,7 +814,7 @@ internal class ConnectionRegistry(
 
     /**
      * E5/P2: Stage A's answer [out] to a probe; [negative] = CRP had given a negative one.
-     * Only a clear positive answer contradicts the daemon (an empty or cut-off one does not): the tag then rides Stage A.
+     * Only a clear positive answer contradicts the daemon (an empty or cut-off one does not): `CrpLayer.noteParityMismatch`.
      */
     private fun parityChecked(
         serverId: String, tag: String?, negative: Boolean, answers: ProbeAnswers?, out: String,

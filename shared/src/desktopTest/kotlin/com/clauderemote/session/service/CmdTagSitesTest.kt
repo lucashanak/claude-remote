@@ -170,6 +170,8 @@ class CmdTagSitesTest {
 
                 rig.stageA = { _, _ -> ExecResult(r.yes, 0) }
                 assertEquals(r.got, r.call(), "${r.what}: Stage A contradicts $answer")
+                assertFalse(CrpProcessState.isParityOff("s1", r.tag), "${r.what}: once may be a change in between")
+                assertEquals(r.got, r.call(), "${r.what}: Stage A contradicts $answer again")
                 assertTrue(CrpProcessState.isParityOff("s1", r.tag), "${r.what}: the daemon runs in another environment")
             }
         }
@@ -191,8 +193,8 @@ class CmdTagSitesTest {
         val took = (System.nanoTime() - started) / 1_000_000
         assertTrue(took < 13_000, "8 s over crd and 2 s on Stage A, not 10 s more: $took")
         fun openMs(cmd: String) = rig.stageCalls.single { it.cmd == cmd }.openMs
-        assertTrue(openMs(RemoteOpsService.paneCwdCmd(name)) in 1..1_500, "the floor of an open")
-        assertTrue(openMs(ManifestCommands.closeState(name)) in 1_500..2_000)
+        assertTrue(openMs(RemoteOpsService.paneCwdCmd(name)) in 1..3_000, "3 s of its 9 are left")
+        assertTrue(openMs(ManifestCommands.closeState(name)) in 1..3_000)
     }
 
     @Test fun theCloseStateOfAShellNoTabHasIsReadOnThatShell() = runBlocking {
@@ -225,7 +227,7 @@ class CmdTagSitesTest {
         assertEquals(emptyList(), tick(Reply.Out(snapshot(name, name)), snapshot("", name)))
         assertEquals(listOf(TaggedExec.MANIFEST_READ), rig.daemonCalls.map { it.tag })
         assertEquals(listOf(ManifestCommands.serverSnapshot()), rig.stageCalls.map { it.cmd })
-        assertTrue(CrpProcessState.isParityOff("s1", TaggedExec.MANIFEST_READ))
+        assertFalse(CrpProcessState.isParityOff("s1", TaggedExec.MANIFEST_READ), "one read is not enough")
     }
 
     @Test fun aTombstoneNobodyConfirmedForgetsNothing() = runBlocking {

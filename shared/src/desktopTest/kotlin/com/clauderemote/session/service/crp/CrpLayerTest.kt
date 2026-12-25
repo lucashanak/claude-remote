@@ -193,9 +193,11 @@ class CrpLayerTest {
         assertEquals(setOf("git.status"), l.layer.status(server).tagsOff, "denied 3× before the new layer: the tag stays off")
     }
 
-    @Test fun aParityMismatchSwitchesOnlyThatTagOffForTheServerUntilRestart() = runTest {
+    @Test fun aSecondParityMismatchSwitchesOnlyThatTagOffForTheServer() = runTest {
         val l = layer()
         routeAnswered(l, "health", "pong\n")
+        l.layer.noteParityMismatch(server, "probe.has-session")
+        assertEquals(emptySet(), l.layer.status(server).tagsOff, "once may be a change between the two reads")
         l.layer.noteParityMismatch(server, "probe.has-session")
         l.layer.noteParityMismatch(server, "probe.has-session")
         assertEquals(1, logs.count { it == "CRP $server parity tag=probe.has-session" }, "$logs")
@@ -208,6 +210,8 @@ class CrpLayerTest {
             again.layer.route(server, "probe.has-session", "x", null, 3_000, false)).why, "process-wide")
         assertTrue(CrpProcessState.isParityOff(server, "probe.has-session"))
         assertTrue(!CrpProcessState.isParityOff("srv-2", "probe.has-session"), "per server")
+        advanceTimeBy(CrpProcessState.PARITY_MS)
+        assertEquals(emptySet(), again.layer.status(server).tagsOff, "tried again after a while")
     }
 
     @Test fun anUnreadableJschWindowKeepsCrpOffWithOneLogLine() = runTest {

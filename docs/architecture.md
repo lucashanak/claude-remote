@@ -477,7 +477,7 @@ Runtime control is done by sending keystrokes/commands to stdin:
 | Clear context | `/clear\n` |
 | Interrupt | `Escape` (`\x1b`) |
 
-`CommandFetcher` (`session/CommandFetcher.kt`) provides slash command suggestions — fetched from the remote Claude installation or falling back to a hardcoded list of 70+ commands (shown, never cached: the next opening asks the server again).
+`CommandFetcher` (`session/CommandFetcher.kt`) provides slash command suggestions — fetched from the remote Claude installation or falling back to a hardcoded list of 70+ commands. An answer that names a command is kept for the run of the app (up to ten: the built-in list is shown and kept in its place); without one the next opening asks the server again.
 
 ## Multiple Claude accounts
 

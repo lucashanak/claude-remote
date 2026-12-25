@@ -907,7 +907,8 @@ func TestCmdAFullBufferIsNeverBusy(t *testing.T) {
 }
 
 // C-12: 16 history lists over transcripts with lines of megabytes, the daemon and its children in a scope of 256 MiB. The
-// kernel ends children (they carry oom_score_adj 1000), never the daemon, and an answer with a result is the whole one.
+// kernel ends children (they carry oom_score_adj 1000), never the daemon, and an answer with its end line is the whole one: the client
+// takes any other for a cut one (Stage A, then "incomplete").
 func TestCmdHistoryListsUnderMemoryPressure(t *testing.T) {
 	scope := []string{"env", fmt.Sprintf("XDG_RUNTIME_DIR=/run/user/%d", os.Getuid()), "systemd-run", "--user", "--scope", "--quiet", "--collect",
 		"-p", "MemoryMax=256M", "-p", "MemorySwapMax=0", "-p", "OOMPolicy=continue", "env", "XDG_RUNTIME_DIR=" + os.Getenv("XDG_RUNTIME_DIR")}
@@ -967,14 +968,15 @@ func TestCmdHistoryListsUnderMemoryPressure(t *testing.T) {
 	close(stop)
 	jq := <-peak
 	cs[0].want("one alone", res, "rc=0")
-	if kills() != 0 || strings.Count(string(whole), "\tkonec ") != 3 {
+	const end = "\n__CR_HISTORY_END__\n"
+	if kills() != 0 || strings.Count(string(whole), "\tkonec ") != 3 || !strings.HasSuffix(string(whole), end) {
 		t.Fatalf("one alone: %d kills, %.600q", kills(), whole)
 	}
 	ids := make([]int64, 16)
 	for i := range ids {
 		ids[i] = cs[i%3].start(cmdReq{tag: tag, cmd: cmd, ms: 60_000})
 	}
-	same, cut := 0, 0
+	same, cut, lied := 0, 0, 0
 	for i, id := range ids {
 		res, out := cs[i%3].await(id, 90*time.Second)
 		if rc, _ := crp.Int(res, "rc"); res["ok"] != true || rc < 0 {
@@ -982,20 +984,20 @@ func TestCmdHistoryListsUnderMemoryPressure(t *testing.T) {
 		}
 		if bytes.Equal(out, whole) {
 			same++
-		} else {
-			cut++
+		} else if cut++; strings.Contains("\n"+string(out), end) {
+			lied++
 		}
 	}
-	t.Logf("%d kills by the kernel, %d whole answers, %d cut; peak of the daemon %d KiB, of one jq over a 36 MB tail %d KiB",
-		kills(), same, cut, statusKB(d.pid(), "VmHWM"), jq)
+	t.Logf("%d kills by the kernel, %d whole answers, %d cut (%d with an end line); peak of the daemon %d KiB, of one jq over a 36 MB tail %d KiB",
+		kills(), same, cut, lied, statusKB(d.pid(), "VmHWM"), jq)
 	if kills() == 0 {
 		t.Fatal("no memory pressure: the test says nothing")
 	}
 	if exitedWithin(d, 100*time.Millisecond) {
 		t.Fatalf("the daemon ended: %s", d.stderr.String())
 	}
-	if cut != 0 {
-		t.Errorf("%d answers with rc=0 are not the whole list", cut)
+	if lied != 0 {
+		t.Errorf("%d answers with an end line are not the whole list", lied)
 	}
 	res, out := cs[0].call(cmdReq{tag: tag, cmd: cmd, ms: 60_000})
 	cs[0].want("behind the pressure", res, "rc=0")

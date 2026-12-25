@@ -220,7 +220,7 @@ class CrpFirstTest {
         "off" to listOf("A", "A", "A", "A", "fail"),
         "denied" to listOf("A", "A", "A", "A", "fail"),
         "busy" to listOf("A", "skip", "A", "A", "fail"),
-        "expired" to listOf("fail", "skip", "fail", "fail", "fail"),
+        "expired" to listOf("A", "skip", "A", "A", "fail"),
         "E_OUTPUT" to listOf("A", "skip", "A", "fail", "fail"),
         "E_TIMEOUT" to listOf("A", "skip", "A", "fail", "fail"),
         "lost" to listOf("A", "skip", "A", "fail", "fail"),
@@ -275,16 +275,31 @@ class CrpFirstTest {
         }
     }
 
-    /** `leftMs <= 0`: a read crd did not answer in all of its time is not asked anywhere else; a save has its own 15 s. */
-    @Test fun aCallThatUsedUpItsTimeFailsAndASaveKeepsTheRestForStageA() = runTest {
+    /** Two floors of the route (Cloudflare here: the lease is not known) stay for Stage A, of a short call half; a save has its own 15 s. */
+    @Test fun aSilentCrdLeavesAOneOffTheTimeForStageA() = runTest {
         val r = up()
         val read = start(r, TaggedExec.DIR_LIST, 10_000)
         val first = async { CrpFirst.read(SERVER, TaggedExec.DIR_LIST, "echo y", 10_000) { left -> r.asked += "first" to left; "from A" } }
-        after(10_000)
-        assertEquals(ExecUnavailableReason.TIMEOUT, assertIs<ExecUnavailable>(read.await().exceptionOrNull()).reason)
-        assertNull(first.await())
+        runCurrent()
+        assertEquals(listOf(7_000L, 7_000L), List(2) { r.c.rpc().int("ms") })
+        after(6_999)
         assertEquals(emptyList(), r.asked)
-        r.c.rpc(); r.c.rpc()
+        after(1)
+        assertEquals("from A", read.await().getOrThrow()!!.stdout)
+        assertEquals("from A", first.await())
+        assertEquals(setOf(cmdOf(TaggedExec.DIR_LIST) to 3_000L, "first" to 3_000L), r.asked.toSet())
+        r.asked.clear()
+        val short = start(r, TaggedExec.SESS_LIST, 3_000)
+        assertEquals(1_500L, r.c.rpc().int("ms"))
+        after(1_500)
+        assertEquals("from A", short.await().getOrThrow()!!.stdout)
+        assertEquals(1_500L, r.asked.single().second)
+        r.asked.clear()
+        val turn = start(r, TaggedExec.MANIFEST_READ, 10_000, periodic = true)
+        assertEquals(10_000L, r.c.rpc().int("ms"), "a periodic read as before: its turn is left out")
+        after(10_000)
+        assertEquals(ExecUnavailableReason.GATE_TIMEOUT, assertIs<ExecUnavailable>(turn.await().exceptionOrNull()).reason)
+        assertEquals(emptyList(), r.asked)
         val saving = start(r, TaggedExec.CLAUDEMD_SAVE, 40_000)
         assertEquals(15_000L, r.c.rpc().int("ms"))
         after(14_999)
@@ -313,14 +328,16 @@ class CrpFirstTest {
 
     @Test fun aNegativeAnswerStageAContradictsSwitchesTheTagOffOnBothWays() = runTest {
         val r = up()
-        val run = async { r.run(TaggedExec.SESS_LIST, negative = EMPTY) }
-        runCurrent(); r.c.ok(r.c.rpc(), ""); runCurrent()
-        assertEquals("from A", run.await().getOrThrow()!!.stdout)
-        assertTrue(CrpProcessState.isParityOff(SERVER, TaggedExec.SESS_LIST))
-        val first = async { CrpFirst.read(SERVER, TaggedExec.PANE_PROBE, "echo", 10_000, negative = EMPTY) { "from A" } }
-        runCurrent(); r.c.ok(r.c.rpc(), ""); runCurrent()
-        assertEquals("from A", first.await())
-        assertTrue(CrpProcessState.isParityOff(SERVER, TaggedExec.PANE_PROBE))
+        for (n in 1..2) {
+            val run = async { r.run(TaggedExec.SESS_LIST, negative = EMPTY) }
+            runCurrent(); r.c.ok(r.c.rpc(), ""); runCurrent()
+            assertEquals("from A", run.await().getOrThrow()!!.stdout)
+            assertEquals(n == 2, CrpProcessState.isParityOff(SERVER, TaggedExec.SESS_LIST))
+            val first = async { CrpFirst.read(SERVER, TaggedExec.PANE_PROBE, "echo", 10_000, negative = EMPTY) { "from A" } }
+            runCurrent(); r.c.ok(r.c.rpc(), ""); runCurrent()
+            assertEquals("from A", first.await())
+            assertEquals(n == 2, CrpProcessState.isParityOff(SERVER, TaggedExec.PANE_PROBE))
+        }
         r.run(TaggedExec.SESS_LIST); r.run(TaggedExec.PANE_PROBE); runCurrent()
         assertNull(r.c.rpcOrNull())
         assertFalse(r.reg.cmdReady(SERVER, TaggedExec.SESS_LIST))
@@ -330,6 +347,46 @@ class CrpFirstTest {
         runCurrent(); r.c.ok(r.c.rpc(), ""); runCurrent()
         assertEquals("", same.await().getOrThrow()!!.stdout)
         assertFalse(CrpProcessState.isParityOff(SERVER, TaggedExec.CLOSED_LIST))
+    }
+
+    /** One read of [tag] crd answers with [out]; false = it did not go to crd. */
+    private suspend fun TestScope.asks(r: Rig, tag: String, out: String): Boolean {
+        val run = async { r.run(tag, 10_000, negative = EMPTY) }
+        runCurrent()
+        val rpc = r.c.rpcOrNull()
+        if (rpc != null) r.c.ok(rpc, out)
+        runCurrent()
+        run.await().getOrThrow()
+        return rpc != null
+    }
+
+    @Test fun oneContradictionAmongGoodAnswersNeverSwitchesATagOff() = runTest {
+        val r = up()
+        for (tag in listOf(TaggedExec.SESS_LIST, TaggedExec.HAS_SESSION)) {
+            repeat(4) { assertTrue(asks(r, tag, "")); assertTrue(asks(r, tag, "good")) }
+            assertTrue(asks(r, tag, ""))
+            // two far apart are two chances, not a daemon in another environment
+            r.layer.noteParityMismatch(SERVER, TaggedExec.DIR_LIST)
+            assertFalse(CrpProcessState.parityStrike(SERVER, TaggedExec.DIR_LIST, testScheduler.currentTime + CrpProcessState.PARITY_MS, null))
+            CrpProcessState.resetForTest()
+        }
+    }
+
+    @Test fun aTagSwitchedOffIsTriedAgainAfterHalfAnHourOrOverANewConnection() = runTest {
+        val r = up()
+        val tag = TaggedExec.SESS_LIST
+        fun off() = repeat(2) { r.layer.noteParityMismatch(SERVER, tag) }
+        off()
+        assertFalse(asks(r, tag, "good"))
+        val link = r.layer.connection(SERVER)!!.link()!!.attempt
+        val now = testScheduler.currentTime
+        assertTrue(CrpProcessState.isParityOff(SERVER, tag, now + CrpProcessState.PARITY_MS - 1, link))
+        assertFalse(CrpProcessState.isParityOff(SERVER, tag, now + CrpProcessState.PARITY_MS, link))
+        r.c.eof(0); runCurrent()
+        assertFalse(asks(r, tag, "good"), "no connection: Stage A")
+        r.c = r.fake.next(120_000); r.c.expect(CrpType.HELLO); r.c.welcomeWith(FEATS, now = NOW); runCurrent()
+        assertTrue(asks(r, tag, "good"))
+        assertEquals(emptySet(), r.layer.status(SERVER).tagsOff)
     }
 
     // ---- when a tag rides crd (C-10) ------------------------------------------------------------------------------
@@ -440,7 +497,7 @@ class CrpFirstTest {
             val d = start(r, tag, 30_000)
             val f = r.c.rpc()
             assertNull(f["exp"], tag)
-            assertEquals(30_000L, f.int("ms"), tag)
+            assertEquals(if (tag in READS) 27_000L else 30_000L, f.int("ms"), "$tag: the older tags keep their whole time")
             r.c.ok(f, "x"); runCurrent(); d.await()
         }
     }
@@ -487,17 +544,26 @@ class CrpFirstTest {
     }
 
     /** The monotonic clock of a computer stands still while it sleeps: `exp` is then too early, and the daemon says so once. */
-    @Test fun anExpiredWriteThatHadTimeLeftEndsTheWritesOverThisConnection() = runTest {
+    /** A phone that slept: its monotonic clock stood still, so `exp` is early. It did not run, the user gets his write. */
+    @Test fun anExpiredWriteThatHadTimeLeftGoesToStageAAndTheSecondOneEndsTheWritesForAWhile() = runTest {
         val r = up()
-        val d = start(r, TaggedExec.FAV_WRITE)
-        after(1_000)
-        r.c.no(r.c.rpc(), "E_EXPIRED"); runCurrent()
-        assertTrue(d.await().isFailure)
-        assertEquals(emptyList(), r.asked, "an expired write is not repeated")
+        suspend fun write(code: String?): Boolean {
+            r.asked.clear()
+            val d = start(r, TaggedExec.FAV_WRITE, 5_000)
+            val rpc = r.c.rpcOrNull()
+            if (rpc != null) { after(500); if (code == null) r.c.ok(rpc) else r.c.no(rpc, code); runCurrent() }
+            assertTrue(d.await().isSuccess)
+            if (rpc != null && code != null) assertEquals(listOf(cmdOf(TaggedExec.FAV_WRITE) to 4_500L), r.asked)
+            return rpc != null
+        }
+        assertTrue(write("E_EXPIRED"))
+        assertTrue(write(null), "once may be a frame held up")
+        assertTrue(write("E_EXPIRED"))
+        assertTrue(write("E_EXPIRED"))
         assertFalse(r.reg.cmdReady(SERVER, TaggedExec.LOGSHIP))
         assertTrue(r.reg.cmdReady(SERVER, TaggedExec.DIR_LIST))
-        assertEquals("from A", r.run(TaggedExec.FAV_WRITE).getOrThrow()!!.stdout)
-        assertNull(r.c.rpcOrNull())
+        assertFalse(write(null))
+        assertEquals(listOf(cmdOf(TaggedExec.FAV_WRITE) to 5_000L), r.asked, "over Stage A with all of its time")
     }
 
     // ---- the wait behind an unknown write (C-5, C-4) --------------------------------------------------------------

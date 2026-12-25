@@ -8,6 +8,7 @@ import com.clauderemote.session.service.crp.layer.TaggedExec
 import com.jcraft.jsch.ChannelExec
 import com.jcraft.jsch.Session
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.runInterruptible
 import kotlinx.coroutines.withContext
 
 object TmuxManager {
@@ -57,14 +58,16 @@ object TmuxManager {
         return CrpFirst.read(
             server.id, tag = TaggedExec.SESS_LIST, cmd = cmd, totalMs = SCAN_MS,
             negative = ProbeAnswers(negative = { out -> answers.negative(out).also { unconfirmed = it } }, positive = answers.positive),
-        ) {
-            SshSessionHelper.withSession(server, 5000) { sess ->
-                withContext(Dispatchers.IO) {
-                    try {
-                        execCommand(sess, cmd)
-                    } catch (e: Exception) {
-                        if (unconfirmed) throw e
-                        ""
+        ) { leftMs ->
+            CrpFirst.within(leftMs, SCAN_MS) {
+                SshSessionHelper.withSession(server, minOf(5_000, leftMs).toInt()) { sess ->
+                    withContext(Dispatchers.IO) {
+                        try {
+                            execCommand(sess, cmd, CrpFirst.openMs(leftMs, 5_000)) { runInterruptible { it.bufferedReader().readText() } }
+                        } catch (e: Exception) {
+                            if (unconfirmed) throw e
+                            ""
+                        }
                     }
                 }
             }
@@ -132,13 +135,17 @@ object TmuxManager {
             negative = lacking(open) { out ->
                 try { parseFreshNameListing(out).sessions.map { it.name }.toSet() } catch (_: java.io.IOException) { null }
             },
-        ) { SshSessionHelper.withSession(server, allowFresh = allowFresh) { sess -> freshNameOutput(sess) } }
+        ) { leftMs ->
+            CrpFirst.within(leftMs, totalMs) {
+                SshSessionHelper.withSession(server, minOf(10_000, leftMs).toInt(), allowFresh) { sess -> freshNameOutput(sess, leftMs) }
+            }
+        }
         return parseFreshNameListing(out ?: throw java.io.IOException("no answer to the tmux listing"))
     }
 
     suspend fun listForFreshName(session: Session): FreshNameListing = parseFreshNameListing(freshNameOutput(session))
 
-    private suspend fun freshNameOutput(session: Session): String = withContext(Dispatchers.IO) {
+    private suspend fun freshNameOutput(session: Session, leftMs: Long = Long.MAX_VALUE): String = withContext(Dispatchers.IO) {
         val channel = session.openChannel("exec") as ChannelExec
         channel.setCommand(freshNameListingCommand())
         channel.inputStream = null
@@ -147,7 +154,7 @@ object TmuxManager {
             // K5-1: the OPEN is never interrupted. jsch gives up a channel interrupted before the server confirmed it
             // without sending CLOSE (it has no recipient yet), so a late confirmation left sshd a session nobody ever
             // closed: one MaxSessions slot gone for the life of the transport. Opened, the channel is closed below.
-            withContext(kotlinx.coroutines.NonCancellable) { ChannelMeter.connect(channel, 5000, "fresh-name") }
+            withContext(kotlinx.coroutines.NonCancellable) { ChannelMeter.connect(channel, CrpFirst.openMs(leftMs, 5_000), "fresh-name") }
             kotlinx.coroutines.runInterruptible { input.bufferedReader().readText() }
         } finally {
             try { channel.disconnect() } catch (_: Exception) {}
@@ -254,14 +261,16 @@ object TmuxManager {
         }
     }
 
-    private fun execCommand(session: Session, command: String): String {
+    private inline fun execCommand(
+        session: Session, command: String, connectMs: Int = 5000, read: (java.io.InputStream) -> String = { it.bufferedReader().readText() },
+    ): String {
         val channel = session.openChannel("exec") as ChannelExec
         channel.setCommand(command)
         channel.inputStream = null
         val input = channel.inputStream
         try {
-            ChannelMeter.connect(channel, 5000, "tmux")
-            return input.bufferedReader().readText()
+            ChannelMeter.connect(channel, connectMs, "tmux")
+            return read(input)
         } finally {
             // also when the read is interrupted (listForFreshName's timeout) or throws: never leak the channel
             try { channel.disconnect() } catch (_: Exception) {}

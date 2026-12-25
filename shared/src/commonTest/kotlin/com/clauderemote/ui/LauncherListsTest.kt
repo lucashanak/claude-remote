@@ -93,6 +93,8 @@ class LauncherListsTest {
         assertEquals(listOf("b2", "a1"), next.sessions.map { it.uuid })
         assertEquals(62, next.totalCount)
         assertEquals(listOf("alfa"), next.failed)
+        val cut = mergeHistory(next, listOf(a to ScanResult(listOf(h(a, "a2", 6)), 3, complete = false)))
+        assertEquals(listOf(emptyList(), listOf("alfa"), listOf("a2")), listOf(cut.failed, cut.incomplete, cut.sessions.map { it.uuid }), "part of an answer is shown and told")
         val gone = mergeHistory(next, listOf(b to ScanResult(emptyList(), 0)))
         assertEquals(HistoryList(totals = mapOf("b" to 0)), gone, "a removed server goes with its rows, a good empty answer empties")
     }
