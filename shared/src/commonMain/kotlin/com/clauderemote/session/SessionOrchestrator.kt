@@ -4926,7 +4926,7 @@ class SessionOrchestrator(
         val known = connectionRegistry.serverIdOf(sessionId)
         getConnection(sessionId)?.let { return CommandFetcher.fetchCommands(it, known) }
         val serverId = known?.takeIf { crdTabs.holds(sessionId) } ?: return CommandFetcher.getCachedOrFallback()
-        return CommandFetcher.fetchCommands { script -> connectionRegistry.execRead(serverId, script, totalMs = CommandFetcher.FETCH_MS, tag = TaggedExec.CMDS_LIST) }
+        return CommandFetcher.fetchCommands(serverId) { script -> connectionRegistry.execRead(serverId, script, totalMs = CommandFetcher.FETCH_MS, tag = TaggedExec.CMDS_LIST) }
     }
 
     /**
