@@ -64,7 +64,7 @@ class CrdTabWiringTest {
         o.reconnectShellSeam = {
             val typed = ByteArrayOutputStream().also { b -> shells += b }
             BudgetFixture.connectedManager(storage, FakeSession()).also { m: SshManager ->
-                m.javaClass.getDeclaredField("outputStream").also { f -> f.isAccessible = true }.set(m, typed)
+                m.openInputForTest(typed)
             }
         }
         o.onTerminalOutput = { _, text -> shown += text }
