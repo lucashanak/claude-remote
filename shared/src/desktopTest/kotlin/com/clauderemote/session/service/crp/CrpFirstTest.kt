@@ -564,6 +564,10 @@ class CrpFirstTest {
         assertTrue(r.reg.cmdReady(SERVER, TaggedExec.DIR_LIST))
         assertFalse(write(null))
         assertEquals(listOf(cmdOf(TaggedExec.FAV_WRITE) to 5_000L), r.asked, "over Stage A with all of its time")
+        answerPings(r.c, 1_799_000)
+        assertFalse(r.reg.cmdReady(SERVER, TaggedExec.LOGSHIP))
+        answerPings(r.c, 1_000)
+        assertTrue(write(null), "back after 30 min, on the same connection")
     }
 
     // ---- the wait behind an unknown write (C-5, C-4) --------------------------------------------------------------

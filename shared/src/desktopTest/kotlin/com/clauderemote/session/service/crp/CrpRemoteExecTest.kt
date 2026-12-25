@@ -609,6 +609,24 @@ class CrpRemoteExecTest {
         held.drop(1).forEach { it.cancel() }
     }
 
+    /** Only a one-off read hands time to Stage A: nobody takes over the turn of a periodic call or a [ExecKind.POLL]. */
+    @Test
+    fun aPeriodicReadAndAPollKeepTheirWholeTime() = runTest {
+        val h = setup(floorMs = 1_500)
+        val c = up(h, feats = listOf("rpc.exec", "rpc.cmd"))
+        for ((ms, kind, periodic) in listOf(
+            Triple(7_000L, ExecKind.SHORT, false), Triple(10_000L, ExecKind.SHORT, true), Triple(10_000L, ExecKind.POLL, false),
+        )) {
+            val d = call(h, "dir.list", "echo x", kind = kind, periodic = periodic)
+            runCurrent()
+            assertEquals(ms, c.expect(CrpType.RPC).int("ms"), "$kind periodic=$periodic")
+            answerPings(c, ms - 1_000)
+            assertTrue(!d.isCompleted, "$kind periodic=$periodic")
+            answerPings(c, 1_000)
+            assertTrue(d.isCompleted, "$kind periodic=$periodic")
+        }
+    }
+
     /** P2 c (RA-2 probe P4): a write that hangs in the transport — the call still ends with `TIMEOUT` at its totalMs. */
     @Test
     fun aCallWhoseWriteHangsIsTimeoutWithinItsTotalMs() = runTest {
