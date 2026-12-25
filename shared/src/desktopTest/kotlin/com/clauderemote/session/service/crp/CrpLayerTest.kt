@@ -16,6 +16,7 @@ import com.clauderemote.session.service.crp.conn.CrpConnection
 import com.clauderemote.session.service.crp.conn.CrpState
 import com.clauderemote.session.service.crp.layer.CrpStatus
 import com.clauderemote.session.service.crp.layer.CrpAttach
+import com.clauderemote.session.service.crp.layer.CrpFirst
 import com.clauderemote.session.service.crp.layer.CrpLayer
 import com.clauderemote.session.service.crp.layer.CrpProcessState
 import com.clauderemote.session.service.crp.layer.CrpRouted
@@ -61,7 +62,7 @@ class CrpLayerTest {
     @Volatile private var onLog: (String) -> Unit = {}
 
     @BeforeTest fun fresh() { CrpProcessState.resetForTest(); ChannelOpen.resetForTest() }
-    @AfterTest fun clean() { CrpProcessState.resetForTest(); ChannelOpen.resetForTest() }
+    @AfterTest fun clean() { CrpProcessState.resetForTest(); ChannelOpen.resetForTest(); CrpFirst.layer = null }
 
     private class Manager : ExecTransportManager {
         val link = MutableStateFlow<LinkState>(LinkState.Up("test"))
@@ -290,9 +291,9 @@ class CrpLayerTest {
     @Test fun aTagThatIsNoneOfTheSevenIsStageA() = runTest {
         val l = layer()
         repeat(2) {
-            assertEquals("tag", assertIs<CrpRouted.StageA>(l.layer.route(server, "logship", "tail -n 1000 x", null, 3_000, false)).why)
+            assertEquals("tag", assertIs<CrpRouted.StageA>(l.layer.route(server, "debug.shell", "tail -n 1000 x", null, 3_000, false)).why)
         }
-        assertEquals(1, logs.count { it == "CRP $server untagged tag=logship" }, "$logs")
+        assertEquals(1, logs.count { it == "CRP $server untagged tag=debug.shell" }, "$logs")
         assertNull(l.layer.connection(server), "no connection for it")
     }
 
@@ -573,8 +574,8 @@ class CrpLayerTest {
         override fun active(sessionId: String) = false
     }
 
-    /** `in.once`, then `term.pty`, last (golden vectors 46, 51); the layer offers them whatever crd-in and crd-term say. */
-    private val allFeats = listOf("rpc.exec", "ev", "tx", "gzip", "in.once", "term.pty")
+    /** `in.once`, `term.pty`, `rpc.cmd`, last (golden vectors 46, 51, 65); the layer offers them whatever crd-in, crd-term and crd-cmd say. */
+    private val allFeats = listOf("rpc.exec", "ev", "tx", "gzip", "in.once", "term.pty", "rpc.cmd")
 
     private class Src(val ev: FakeStreamHandler, val tx: FakeStreamHandler) {
         var evCalls = 0

@@ -3,6 +3,8 @@ package com.clauderemote.session
 import com.clauderemote.connection.SshSessionHelper
 import com.clauderemote.model.ClaudeHistorySession
 import com.clauderemote.model.SshServer
+import com.clauderemote.session.service.crp.layer.CrpFirst
+import com.clauderemote.session.service.crp.layer.TaggedExec
 import com.jcraft.jsch.ChannelExec
 import com.jcraft.jsch.Session
 import kotlinx.coroutines.Dispatchers
@@ -23,6 +25,9 @@ object ClaudeHistoryScanner {
 
     /** Cap: only the most-recently-modified N transcripts are scanned. */
     private const val MAX_TRANSCRIPTS = 50
+
+    /** The whole scan of one server, whichever way it goes. */
+    private const val SCAN_MS = 10_000L
 
     /** Lines of a transcript searched for its cwd. */
     private const val CWD_HEAD_LINES = 40
@@ -53,9 +58,10 @@ object ClaudeHistoryScanner {
      */
     suspend fun scan(server: SshServer): ScanResult = withContext(Dispatchers.IO) {
         try {
-            val raw = withTimeoutOrNull(10_000L) {
-                SshSessionHelper.withSession(server, timeout = 8000) { sess ->
-                    exec(sess, buildCommand())
+            val cmd = buildCommand()
+            val raw = withTimeoutOrNull(SCAN_MS) {
+                CrpFirst.read(server.id, tag = TaggedExec.HISTORY_LIST, cmd = cmd, totalMs = SCAN_MS) {
+                    SshSessionHelper.withSession(server, timeout = 8000) { sess -> exec(sess, cmd) }
                 }
             } ?: return@withContext ScanResult(emptyList(), 0, failed = true)
             parse(server, raw)

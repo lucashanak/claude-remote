@@ -110,7 +110,20 @@ class WriteFenceTest {
         assertTrue(w.isCompleted)
     }
 
-    /** The timer of a coroutine stands still while the phone sleeps; the write on the server does not. */
+    /**
+     * The wall clock is not asked: one set forward would let a write go while the older one may still run. In the source, as
+     * nobody can set the clock of the machine the test runs on.
+     */
+    @Test
+    fun theFenceKnowsNoWallClock() {
+        val code = java.io.File("src/commonMain/kotlin/com/clauderemote/session/service/crp/layer/WriteFence.kt").readLines()
+            .filterNot { it.trimStart().startsWith("*") || it.trimStart().startsWith("/*") }.joinToString("\n")
+        assertTrue("System.nanoTime()" in code)
+        assertFalse("currentTimeMillis" in code || "Stopwatch.SYSTEM" in code || "Instant" in code, code)
+        assertEquals(2, Regex("""Stopwatch\(MONOTONIC, MONOTONIC\)""").findAll(code).count())
+    }
+
+    /** The timer of a coroutine stands still while the device sleeps; a clock that counts the sleep is believed. */
     @Test
     fun aSleepOfTheDeviceCounts() = fenced {
         WriteFence.sent("a", "fav", 15_000)

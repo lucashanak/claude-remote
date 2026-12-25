@@ -207,6 +207,22 @@ class DenyScanTest {
         }
     }
 
+    /** Vector 66 has one changed byte per template; this is every byte of every text outside the holes. */
+    @Test
+    fun everyByteOfATemplateCounts() {
+        val fill = mapOf("Q1" to "'ab'", "Q2" to "'cd'", "P" to "~/'x/CLAUDE.md'", "H1" to "a1".repeat(32), "H0" to "0f".repeat(32), "L" to "a.log")
+        val hole = Regex("\\{\\{([A-Z][0-9]?)\\}\\}")
+        for ((tag, texts) in CmdTemplates.ALL) for (text in texts) {
+            fun render(t: String) = hole.replace(t) { fill.getValue(it.groupValues[1]) }
+            assertTrue(CmdTemplates.matches(tag, render(text)), tag)
+            val holes = hole.findAll(text).flatMap { it.range }.toSet()
+            for (i in text.indices.filter { it !in holes }) {
+                val other = if (text[i] == 'q') "z" else "q"
+                assertTrue(!CmdTemplates.matches(tag, render(text.replaceRange(i, i + 1, other))), "$tag, byte $i")
+            }
+        }
+    }
+
     /** `SessionStatusPoller.buildCmd` is a local function: its text is put together from the source here. */
     private fun omcStatusCmd(cwd: String, uuid: String): String {
         val body = src("session/status/SessionStatusPoller.kt").substringAfter("fun buildCmd(").substringBefore("\n        }\n")

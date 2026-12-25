@@ -40,6 +40,25 @@ class CrpLogTest {
         assertEquals("exec stats server=srv-2 route=tab tag=git.status n=2 p50=100 p95=100 opens=2", lines.last())
     }
 
+    /** Batch B7: a line caused by shipping the log would be shipped in turn. */
+    @Test fun logshipNeitherOpensNorEndsAWindow() {
+        for (t in 0..3_600L step 30) ExecStats.record("srv-1", ExecStats.CRP, "logship", 5, now = t * 1_000)
+        repeat(3) { ExecStats.logshipFailed("srv-1") }
+        ExecStats.logshipFailed("srv-2")
+        assertEquals(emptyList(), lines, "an hour of nothing but logship")
+        ExecStats.record("srv-1", ExecStats.CRP, "health", 7, now = 3_600_000)
+        assertEquals(emptyList(), lines, "the window opens with this call, not with the first logship")
+        ExecStats.record("srv-1", ExecStats.CRP, "logship", 5, now = 3_700_000)
+        assertEquals(emptyList(), lines, "the window is over, logship does not write the line")
+        ExecStats.record("srv-1", ExecStats.CRP, "health", 9, now = 3_700_001)
+        assertEquals(
+            listOf("exec stats server=srv-1 route=crp tag=logship n=122 p50=5 p95=5 opens=0 | route=crp tag=health n=2 p50=7 p95=7 opens=0 | logship fail=3"),
+            lines,
+        )
+        ExecStats.record("srv-1", ExecStats.CRP, "health", 1, now = 3_770_000)
+        assertEquals("exec stats server=srv-1 route=crp tag=health n=1 p50=1 p95=1 opens=0", lines.last(), "told once")
+    }
+
     @Test fun aHostileTagIsAWordInTheLine() {
         ExecStats.record("srv-1", ExecStats.CRP, "a b\$(id)", 1, now = 0)
         ExecStats.record("srv-1", ExecStats.CRP, "a b\$(id)", 1, now = 60_000)
