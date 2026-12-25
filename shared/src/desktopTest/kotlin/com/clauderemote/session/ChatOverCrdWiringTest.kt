@@ -160,7 +160,7 @@ class ChatOverCrdWiringTest {
             }
         }
         val typed = StringBuffer()
-        o.claudeControlForTest.routeOverride = { com.clauderemote.session.service.ClaudeControlService.InputRoute({ typed.append(it) }, {}) }
+        o.claudeControlForTest.routeOverride = { com.clauderemote.session.service.ClaudeControlService.InputRoute({ typed.append(it); true }, { true }) }
         val t = tab("t1", SessionStatus.ACTIVE)
         o.sendMessage("t1", "ahoj")
         eventually("the message through crd") { sent.toList() == listOf("claude-box-t1 ahoj\r") }
@@ -177,7 +177,7 @@ class ChatOverCrdWiringTest {
         val o = orchestrator()
         tab("t1", SessionStatus.ACTIVE)
         val sent = CopyOnWriteArrayList<String>()
-        o.claudeControlForTest.routeOverride = { com.clauderemote.session.service.ClaudeControlService.InputRoute({}, {}) }
+        o.claudeControlForTest.routeOverride = { com.clauderemote.session.service.ClaudeControlService.InputRoute({ true }, { true }) }
         o.claudeControlForTest.replyExecOverride = { _, cmd -> sent += cmd; "CR_REPLY SENT" }
         val status = field<com.clauderemote.session.service.StatusService>(o, "statusService")
         val at = System.currentTimeMillis()
@@ -203,7 +203,7 @@ class ChatOverCrdWiringTest {
         assertTrue("sendKey(\"\\u001bc\") }," in screen && Regex("Reset terminal").findAll(screen).count() == 1, "Reset terminal of the menu")
         assertFalse(Regex("[^=] onSendCommand\\(").containsMatchIn(screen.substringAfter("val sendKey =")), "nothing past the choice above")
         assertTrue("onSendCommand = onSendChatKey," in screen, "the palette")
-        assertTrue("onSendCommand = if (effectiveTerminalView == CRTerminalView.Transcript) { _ -> onSendMessage(\"\") } else onSendCommand," in screen, "an empty field says so")
+        assertTrue("emptySendsEnter = effectiveTerminalView == CRTerminalView.Raw," in screen, "an empty field of the chat sends no Enter")
         assertTrue("val canSubmit = loginCode.isNotBlank() && !loginSending" in screen && "loginError = onSubmitLoginCode(loginCode)" in screen)
         assertFalse("loginCode = \"\"" in screen, "the code stays until the card goes")
         assertTrue("submitLoginCode(it, clean).also { why -> if (why == null) sessionOrchestrator.clearLoginFlow(it) }" in File(ui, "App.kt").readText())

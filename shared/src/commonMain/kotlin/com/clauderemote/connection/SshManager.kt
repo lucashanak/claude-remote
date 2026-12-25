@@ -312,18 +312,26 @@ class SshManager(
     /** Test seam: what [connect] would report a lost connection to. */
     internal fun onLostForTest(block: () -> Unit) { onConnectionLost = block }
 
-    /** Never blocks and never writes: safe on any thread, Android's main thread included. */
-    fun sendInput(data: String) = enqueue(data.toByteArray(Charsets.UTF_8))
+    /** False: not taken (no connection, or this input overflowed the queue). Never blocks and never writes: safe on any thread, Android's main thread included. */
+    fun sendInput(data: String): Boolean = enqueue(data.toByteArray(Charsets.UTF_8))
 
-    fun sendBytes(data: ByteArray) = enqueue(data.copyOf())
+    fun sendBytes(data: ByteArray): Boolean = enqueue(data.copyOf())
+
+    /** Input it took is still queued or being written. */
+    val inputPending: Boolean get() = (input?.bytes?.get() ?: 0) > 0
+
+    /** Takes no input any more, in one step with the check that all it took is written. False = some is not, and nothing changes. */
+    fun endInput(): Boolean = input?.bytes?.compareAndSet(0, INPUT_ENDED) ?: true
 
     /** One send counts for at most half the limit: a huge paste (and the Enter behind it) is no overflow by itself. */
     private fun charge(data: ByteArray): Long = minOf(data.size.toLong(), maxQueuedBytes / 2)
 
-    private fun enqueue(data: ByteArray) {
-        val queue = input ?: return
-        if (disconnected) return
-        if (queue.bytes.addAndGet(charge(data)) > maxQueuedBytes) {
+    private fun enqueue(data: ByteArray): Boolean {
+        val queue = input ?: return false
+        if (disconnected) return false
+        val queued = queue.bytes.addAndGet(charge(data))
+        if (queued < 0) return false   // [endInput]
+        if (queued > maxQueuedBytes) {
             // Dropping only this one would let a later Enter submit a message with a hole in it: the whole connection
             // goes, with everything queued. Not reported to the pool: a slow link is no dead transport.
             queue.items.cancel()
@@ -331,9 +339,9 @@ class SshManager(
                 FileLogger.log(TAG, "SSH input queue over $maxQueuedBytes bytes — dropping the connection")
                 ioScope.launch { onConnectionLost?.invoke() }
             }
-            return
+            return false
         }
-        queue.items.trySend(data)
+        return queue.items.trySend(data).isSuccess
     }
 
     private suspend fun drain(queue: InputQueue) = coroutineScope {
@@ -576,6 +584,7 @@ class SshManager(
         private const val WRITE_CHUNK = 32 * 1024
         private const val PROBE_MS = 2_000L
         private const val MAX_QUEUED_BYTES = 4L * 1024 * 1024
+        private const val INPUT_ENDED = Long.MIN_VALUE / 2
     }
 }
 

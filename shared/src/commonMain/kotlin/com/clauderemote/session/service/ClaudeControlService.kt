@@ -97,7 +97,7 @@ internal class ClaudeControlService(
             warnNoConnection(sessionId)   // kolo 5: never queued, never sent later
             return false
         }
-        return hand(sessionId, data) { lost -> route.text(data, lost) }
+        return hand(sessionId, data, route) { lost -> route.text(data, lost) }
     }
 
     /**
@@ -105,11 +105,14 @@ internal class ClaudeControlService(
      * only after it was given: WORKING takes the terminal of an answered dialog off the display. Refused (false), the dialog, its terminal
      * and the reason above it stay. Taken but lost later, the session gets its state back, unless something has changed it since.
      */
-    private fun hand(sessionId: String, data: String, send: (lost: () -> Unit) -> Boolean): Boolean {
+    private fun hand(sessionId: String, data: String, route: InputRoute, send: (lost: () -> Unit) -> Boolean): Boolean {
         val lock = Any()
         var lost = false // maybe before [send] returns
         var undo = {}
-        if (!send { synchronized(lock) { lost = true; undo() } }) return false
+        if (!send { synchronized(lock) { lost = true; undo() } }) {
+            if (route.crd == null) warnNoConnection(sessionId) // a crd link says why above its terminal
+            return false
+        }
         synchronized(lock) {
             if (lost) return true
             val detector = notifications.promptDetector
@@ -141,7 +144,7 @@ internal class ClaudeControlService(
         registry.crdTabs?.typed(sessionId)
         val route = route(sessionId)
         if (route == null) { warnNoConnection(sessionId); return }
-        hand(sessionId, String(data, Charsets.ISO_8859_1)) { lost -> route.bytes(data, lost) }
+        hand(sessionId, String(data, Charsets.ISO_8859_1), route) { lost -> route.bytes(data, lost) }
     }
 
     /**
@@ -173,10 +176,10 @@ internal class ClaudeControlService(
         notifications.armSilenceWatch(sessionId)
     }
 
-    /** Where a send for one session goes: both write paths of one transport. Only [crd] can refuse a key; the others take all. */
-    internal class InputRoute(val text: (String) -> Unit, val bytes: (ByteArray) -> Unit, val crd: CrdTermLink? = null) {
-        fun text(data: String, lost: () -> Unit): Boolean = if (crd != null) crd.text(data, lost) else { text(data); true }
-        fun bytes(data: ByteArray, lost: () -> Unit): Boolean = if (crd != null) crd.bytes(data, lost) else { bytes(data); true }
+    /** Where a send for one session goes: both write paths of one transport, false = not taken (ET and mosh take all). */
+    internal class InputRoute(val text: (String) -> Boolean, val bytes: (ByteArray) -> Boolean, val crd: CrdTermLink? = null) {
+        fun text(data: String, lost: () -> Unit): Boolean = if (crd != null) crd.text(data, lost) else text(data)
+        fun bytes(data: ByteArray, lost: () -> Unit): Boolean = if (crd != null) crd.bytes(data, lost) else bytes(data)
     }
 
     /** Test seam: replaces the transport lookup below (a unit test has no live ET/mosh/SSH). */
@@ -283,7 +286,7 @@ internal class ClaudeControlService(
             return false
         }
         FileLogger.log(TAG, "sendClaudeCommand: ${command.length} bytes to $sessionId")
-        return hand(sessionId, command) { lost -> route.text(command, lost) }
+        return hand(sessionId, command, route) { lost -> route.text(command, lost) }
     }
 
     /**

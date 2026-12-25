@@ -26,8 +26,11 @@ internal interface CrdTabsHost {
     /** Text for the tab's emulator; [processed] once, false when nothing took it. */
     fun output(sessionId: String, text: String, processed: (Boolean) -> Unit)
 
-    /** The tab's own SSH shell is live, and no connect or reconnect of the tab runs. */
+    /** The tab's own SSH shell is live and has written all input it took, and no connect or reconnect of the tab runs. */
     fun sshSettled(sessionId: String): Boolean
+
+    /** The SSH shell takes no input any more; false (and it goes on) when some it took is not written yet. */
+    fun endSshInput(sessionId: String): Boolean
 
     /** Takes the tab's SSH shell out of the registry at once and closes it off this thread, without a loss report. */
     fun closeSsh(sessionId: String)
@@ -472,6 +475,10 @@ internal class CrdTabs(
         synchronized(t) { if (!t.crd) emit() }
     }
 
+    /**
+     * No attempt waits for input the SSH shell still writes: the tab stays on SSH, and [watchReturn] looks again. A piece that is not
+     * written within SshManager's 5 s ends that shell as a lost connection, so this ends either way.
+     */
     private fun mayReturn(id: String, t: Tab): Boolean {
         val server = host.serverOf(id) ?: return false
         return !t.crd && t.fellAt != null && terminals()?.ready(server) == true && host.sshSettled(id) &&
@@ -521,7 +528,7 @@ internal class CrdTabs(
 
     /** The whole [image] of the shadow [s] is here: the tab's path becomes crd. False = it may not any more. */
     private fun takeScreen(id: String, t: Tab, s: Shadow, image: ByteArray, processed: (Boolean) -> Unit): Boolean {
-        if (!onDisplay(id) || !mayReturn(id, t)) {
+        if (!onDisplay(id) || !mayReturn(id, t) || !host.endSshInput(id)) {
             dropShadow(t)
             return false
         }

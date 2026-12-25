@@ -46,6 +46,8 @@ class CrdTabWiringTest {
     private val switched = CopyOnWriteArrayList<Pair<String, String>>()
     private val ran = CopyOnWriteArrayList<String>()
     private val shells = CopyOnWriteArrayList<ByteArrayOutputStream>()
+    /** What the shells may write passes only while it is 0. */
+    @Volatile private var hold = java.util.concurrent.CountDownLatch(0)
     private lateinit var o: SessionOrchestrator
 
     @BeforeTest fun setUp() {
@@ -62,7 +64,9 @@ class CrdTabWiringTest {
         }
         o.tmuxCommandSeam = { _, _, _ -> true }
         o.reconnectShellSeam = {
-            val typed = ByteArrayOutputStream().also { b -> shells += b }
+            val typed = object : ByteArrayOutputStream() {
+                override fun write(b: ByteArray, off: Int, len: Int) { hold.await(); super.write(b, off, len) }
+            }.also { b -> shells += b }
             BudgetFixture.connectedManager(storage, FakeSession()).also { m: SshManager ->
                 m.openInputForTest(typed)
             }
@@ -75,6 +79,7 @@ class CrdTabWiringTest {
     }
 
     @AfterTest fun tearDown() {
+        hold.countDown()
         o.shutdownForTest()
         FileLogger.platformLog = savedLog
         SshSessionHelper.execChannelsProvider = null
@@ -182,6 +187,110 @@ class CrdTabWiringTest {
         assertFalse(shells.single().toString().endsWith("n"))
         assertEquals(SessionStatus.ACTIVE, status("a"))
         assertEquals(1, shells.size)
+    }
+
+    /** `a` has gone on over SSH, and crd is ready again. */
+    private fun fallen() {
+        two()
+        crd.up = false
+        link("a").end(null)
+        settled()
+        crd.up = true
+    }
+
+    /** `a` has its SSH shell, the reconnect is over and its own lines are written. */
+    private fun settled() = eventually("a over SSH") {
+        val reconnecting = service<Set<String>>("reconnectingSessionIds")
+        status("a") == SessionStatus.ACTIVE && synchronized(reconnecting) { "a" !in reconnecting } &&
+            o.getConnection("a")?.let { it.isConnected && !it.inputPending } == true
+    }
+
+    private fun there() { o.switchTab("b"); o.switchTab("a") }
+
+    @Test fun inputTheShellStillWritesHoldsTheWayBackToCrd() {
+        fallen()
+        val before = shells.single().size()
+        val gate = java.util.concurrent.CountDownLatch(1).also { hold = it }
+        o.sendInput("a", "a long message"); o.sendInput("a", "\r")
+        there()
+        assertEquals(2, crd.links.size, "no image is asked for")
+        gate.countDown()
+        eventually("all of it is written") { shells.single().toString().endsWith("a long message\r") }
+        assertEquals(before + 15, shells.single().size())
+        settled()
+        there()
+        link("a").out("image")
+        assertTrue(o.crdTabs.holds("a"), "written, so it goes over")
+    }
+
+    @Test fun aTabFromBeforeCrdGoesOverOnceItComes() {
+        crd.up = false
+        tab("a"); tab("b"); tabs.switchTab("a"); connectOverSsh()
+        crd.up = true; o.crdReady("srv")
+        there(); link("a").out("image")
+        assertTrue(o.crdTabs.holds("a"))
+    }
+
+    private fun connectOverSsh() {
+        val a = tabs.getTab("a")!!
+        runBlocking { withTimeout(60_000) { o.autoReconnect(a, o.terminalEmitter(a)) } }
+        settled()
+    }
+
+    /** A command of the app is no key: it does not stop the image that is on its way. */
+    @Test fun aCommandTypedBeforeTheImageCameKeepsTheShell() {
+        fallen()
+        there()
+        assertEquals(3, crd.links.size)
+        val gate = java.util.concurrent.CountDownLatch(1).also { hold = it }
+        assertTrue(o.claudeControlForTest.sendClaudeCommand("a", "/model\r"))
+        link("a").out("image")
+        assertFalse(o.crdTabs.holds("a")); assertTrue(o.getConnection("a")?.isConnected == true)
+        gate.countDown()
+        eventually("written") { shells.single().toString().endsWith("/model\r") }
+    }
+
+    /** The queue is full (4 MiB): what it does not take is told, and is no work of Claude. */
+    @Test fun inputTheShellDoesNotTakeIsToldAndChangesNoState() {
+        for (send in listOf<(String) -> Unit>({ o.sendInput("a", it) }, { o.sendBytes("a", it.toByteArray()) }, { assertFalse(o.claudeControlForTest.sendClaudeCommand("a", it)) })) {
+            tearDown(); shells.clear(); crd.links.clear(); shown.clear(); setUp(); fallen()
+            val status = service<com.clauderemote.session.service.StatusService>("statusService")
+            hold = java.util.concurrent.CountDownLatch(1)
+            repeat(2) { o.sendBytes("a", ByteArray(2 * 1024 * 1024)) }
+            assertTrue(shown.none { "not sent" in it })
+            status.updateActivity("a", SessionActivity.APPROVAL_NEEDED); latch(true)
+            send("\r")
+            assertEquals(1, shown.count { "Not connected — not sent" in it })
+            assertEquals(SessionActivity.APPROVAL_NEEDED, o.sessionActivities.value["a"]); assertTrue(latch())
+        }
+    }
+
+    @Test fun theLabelNamesTheWayOfTheExecTransport() {
+        val exec = kotlinx.coroutines.flow.MutableStateFlow<com.clauderemote.session.service.LinkState>(com.clauderemote.session.service.LinkState.Up("CF"))
+        o.connectionRegistry.execSessions = object : com.clauderemote.session.service.ExecTransportManager {
+            override fun ensure(serverId: String) {}
+            override fun session(serverId: String): com.jcraft.jsch.Session? = null
+            override suspend fun await(serverId: String, ms: Long): com.jcraft.jsch.Session? = null
+            override fun state(serverId: String) = exec
+            override fun close(serverId: String) {}
+            override fun onNetworkLost() {}
+            override fun onNetworkAvailable() {}
+            override fun generation(serverId: String): Long = 1
+            override fun setKeepAlive(ms: Int) {}
+        }
+        fun label() = o.connectionLabels.value["a"]
+        two()
+        assertEquals("Cloudflare · crd", label())
+        crd.up = false; link("a").end(null)
+        settled()
+        assertEquals("Direct · SSH", label())
+        exec.value = com.clauderemote.session.service.LinkState.Up("TS")
+        crd.up = true; o.crdReady("srv")
+        assertEquals("Direct · SSH", label(), "the tab is still on SSH")
+        there(); link("a").out("image")
+        assertEquals("Tailscale · crd", label())
+        exec.value = com.clauderemote.session.service.LinkState.Up("DIRECT"); o.crdReady("srv")
+        assertEquals("Direct · crd", label(), "the exec transport moved, and crd with it")
     }
 
     @Test fun autoReconnectTakesCrdWhenItIsReady() {
@@ -343,6 +452,7 @@ class CrdTabWiringTest {
         eventually("both told in the chat") { o.chatOutbound.state.value["a"].orEmpty().size == 2 }
         assertEquals(SessionActivity.APPROVAL_NEEDED, o.sessionActivities.value["a"]); assertTrue(latch())
         assertFalse(o.claudeControlForTest.sendClaudeCommand("a", "x"))
+        assertNull(o.terminalBars.value["a"], "the link itself says why, nobody else"); assertTrue(shown.none { "not sent" in it })
         status.updateActivity("a", SessionActivity.WAITING_FOR_INPUT)
         o.sendMessage("a", "ahoj")
         eventually("told") { o.chatOutbound.state.value["a"].orEmpty().size == 3 }

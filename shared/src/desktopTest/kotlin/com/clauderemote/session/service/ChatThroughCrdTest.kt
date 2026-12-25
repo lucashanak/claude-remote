@@ -87,7 +87,7 @@ class ChatThroughCrdTest {
             )
             status(status)
             control.routeOverride = {
-                if (!connected) null else ClaudeControlService.InputRoute({ s -> typed += (t.testScheduler.currentTime - t0) to s }, {})
+                if (!connected) null else ClaudeControlService.InputRoute({ s -> typed += (t.testScheduler.currentTime - t0) to s; true }, { true })
             }
             control.crdInput = crd
             control.stopwatch = Stopwatch({ t.testScheduler.currentTime }, { t.testScheduler.currentTime + slept })
@@ -117,6 +117,23 @@ class ChatThroughCrdTest {
             assertEquals("\u001b", r.typed.last().second, "Escape at once")
             assertTrue(r.crd.sent.isEmpty() && r.strip().isEmpty())
         }
+    }
+
+    @Test fun aMessageTheSshQueueDoesNotTakeIsNotDelivered() = runTest {
+        val r = Rig(this); r.crd.isReady = false
+        val ssh = com.clauderemote.connection.SshManager(ServerStorage(FakeKeyValueStore()), maxQueuedBytes = 100)
+        val hold = java.util.concurrent.CountDownLatch(1)
+        ssh.openInputForTest(object : java.io.OutputStream() {
+            override fun write(b: Int) = hold.await()
+            override fun write(b: ByteArray, off: Int, len: Int) = hold.await()
+        })
+        r.control.routeOverride = { ClaudeControlService.InputRoute(ssh::sendInput, ssh::sendBytes) }
+        assertTrue(ssh.sendInput("x".repeat(45)) && ssh.sendInput("y".repeat(45)))
+        val before = r.statuses.currentActivity(sid)
+        r.control.sendMessage(sid, "a message that does not fit"); r.run(2_000)
+        hold.countDown()
+        assertEquals(listOf("Nedošlo: " + ChatOutbound.NOT_CONNECTED), r.lines())
+        assertEquals(before, r.statuses.currentActivity(sid))
     }
 
     /** VSTUP-11: two writes side by side gave Claude one message, or a command mixed into a text. */
@@ -468,6 +485,7 @@ class ChatThroughCrdTest {
             override fun sizeOf(sessionId: String) = 80 to 24
             override fun output(sessionId: String, text: String, processed: (Boolean) -> Unit) = processed(true)
             override fun sshSettled(sessionId: String) = true
+            override fun endSshInput(sessionId: String) = true
             override fun closeSsh(sessionId: String) {}
             override fun toSsh(sessionId: String) {}
             override fun gone(sessionId: String) {}

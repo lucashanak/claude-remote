@@ -76,6 +76,8 @@ class CrdTabsTest {
         val gone = mutableListOf<String>()
         val sshClosed = mutableListOf<String>()
         var ssh = true
+        /** False: the SSH shell still has input to write. */
+        var written = true
         /** Null = the emulator works everything in at once; else the callbacks wait here. */
         var slow: MutableList<(Boolean) -> Unit>? = null
         val tabs = CrdTabs({ crd }, this, scope.backgroundScope) { scope.testScheduler.currentTime }
@@ -90,6 +92,7 @@ class CrdTabsTest {
             slow?.add(processed) ?: processed(true)
         }
         override fun sshSettled(sessionId: String) = ssh
+        override fun endSshInput(sessionId: String) = written
         override fun closeSsh(sessionId: String) { sshClosed += sessionId }
         override fun toSsh(sessionId: String) { toSsh += sessionId }
         override fun gone(sessionId: String) { gone += sessionId }
@@ -112,6 +115,22 @@ class CrdTabsTest {
     }
 
     private fun rig(block: TestScope.(Rig) -> Unit) = runTest { block(Rig(this)); runCurrent() }
+
+    @Test fun aShellThatStillWritesIsNotLeftForTheImage() = rig { r ->
+        r.fallen()
+        advanceTimeBy(CrdTabs.FELL_MS + CrdTabs.UP_MS + CrdTabs.WATCH_MS); runCurrent()
+        val shadow = r.link
+        assertTrue(shadow.quiet)
+        r.written = false
+        shadow.out("image")
+        assertEquals("image" to false, shadow.acks.single())
+        assertFalse(r.tabs.holds("a")); assertTrue(shadow.closed); assertEquals(emptyList(), r.sshClosed)
+        r.written = true
+        advanceTimeBy(CrdTabs.UP_MS + 2 * CrdTabs.WATCH_MS); runCurrent()
+        assertTrue(r.link !== shadow, "it looks again by itself")
+        r.link.out("image")
+        assertTrue(r.tabs.holds("a")); assertEquals(listOf("a"), r.sshClosed)
+    }
 
     @Test fun onlyTheTerminalOnTheDisplayHoldsAGen() = rig { r ->
         assertTrue(r.tabs.attach("a")); assertTrue(r.tabs.attach("b"))

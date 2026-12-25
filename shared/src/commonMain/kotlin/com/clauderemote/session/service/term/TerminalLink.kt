@@ -6,7 +6,8 @@ package com.clauderemote.session.service.term
  * one place that knows the order of the sources; asked for anew at every use, never kept (a reconnect replaces the source).
  */
 internal interface TerminalLink {
-    fun text(data: String)
-    fun bytes(data: ByteArray)
+    /** Both: false = not taken. */
+    fun text(data: String): Boolean
+    fun bytes(data: ByteArray): Boolean
     fun resize(cols: Int, rows: Int)
 }

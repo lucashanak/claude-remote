@@ -419,8 +419,10 @@ suspend fun launchSession(
   - Limit 4 MiB of queued or unfinished input, where one send counts for at most 2 MiB: a huge paste and the Enter behind
     it still go, but two huge pastes not yet written leave no room for anything more. Over the limit the whole connection
     is dropped as lost, with everything queued, never a single send: a later Enter would submit a message with a hole. The
-    transport is not reported dead. `sendInput` returns nothing for input dropped with the connection, so the chat may
-    show "delivered" for a moment.
+    transport is not reported dead.
+  - `sendInput` / `sendBytes` return whether the queue took the input. What it did not (no connection, over the limit) is told like
+    input without a route ("Not connected — not sent", in the chat "Nedošlo: …") and sets no WORKING. What it took and the connection
+    then lost is only the lost connection; it is not sent again, and the chat may show "delivered" for it.
   - ET and mosh write to their local client's pipe in the caller's thread, so their order was never at risk (unchanged).
 - **Input only into an ACTIVE tab (kolo 5, adv N3/N4).** `ClaudeControlService.route` gives a route only while the tab
   is ACTIVE: during a reconnect its new shell is a bare login shell until the attach (a message typed then ran as a
@@ -1713,6 +1715,12 @@ terminals within a second and leaves the rest of crd; `crd.off` ends all. A serv
 - **Back to crd.** By a quiet terminal that gets its whole first image behind the SSH one and only then takes its place and closes the
   shell: at once on a switch to the tab, or while the user only looks (crd up for 30 s, no key for 10 s); at most once in 2 min.
   After `E_TERM_TMUX` or `E_TERM_FAULT` the tab does not try until the server's next `onReady`, or for 30 min.
+  Not while the shell has input it took and has not written (`SshManager.inputPending`), and the end of its input is one step with that
+  check (`endInput`), so the way back drops none. An attempt does not wait for it: the tab stays on SSH and looks again every 5 s, over
+  a slow link as long as the writing takes. That ends either way: a piece not written in 5 s loses the shell as any lost connection.
+  Written means handed to the SSH transport, not read by the program. Closing the tab drops the queue.
+- **The label** ("Tailscale · crd") names what the exec transport rides (`ConnectionRegistry.execVia`), set at the attach, on the way
+  back from SSH and at every `onReady` (the exec transport may have moved).
 - **Unknown keys** are refused here (`CrpTermKeys.KNOWN`, the daemon's table), for a refusal of the daemon would stop the input.
 - **The start of the app.** Tabs connect before crd is up, so they get SSH shells. When crd is ready (`CrdTerminals.onReady`: the
   connection came up or the switch went on) they go over in the same two ways. A forced SSH shell, ET and mosh stay.

@@ -136,22 +136,22 @@ internal class ConnectionRegistry(
     }
 
     private class EtLink(private val et: EtManager) : TerminalLink {
-        override fun text(data: String) = et.sendInput(data)
-        override fun bytes(data: ByteArray) = et.sendBytes(data)
+        override fun text(data: String): Boolean { et.sendInput(data); return true }
+        override fun bytes(data: ByteArray): Boolean { et.sendBytes(data); return true }
         override fun resize(cols: Int, rows: Int) = et.resize(cols, rows)
     }
 
     /** mosh cannot be resized from outside; a shell left beside it still learns the size, as it always did. */
     private inner class MoshLink(private val sessionId: String, private val mosh: MoshManager) : TerminalLink {
-        override fun text(data: String) = mosh.sendInput(data)
-        override fun bytes(data: ByteArray) = mosh.sendBytes(data)
+        override fun text(data: String): Boolean { mosh.sendInput(data); return true }
+        override fun bytes(data: ByteArray): Boolean { mosh.sendBytes(data); return true }
         override fun resize(cols: Int, rows: Int) { ssh(sessionId)?.resize(cols, rows) }
     }
 
     /** Input the link cannot take now is told above the terminal, never kept. */
     internal class CrdLink(val crd: CrdTermLink) : TerminalLink {
-        override fun text(data: String) { crd.text(data) }
-        override fun bytes(data: ByteArray) { crd.bytes(data) }
+        override fun text(data: String) = crd.text(data)
+        override fun bytes(data: ByteArray) = crd.bytes(data)
         override fun resize(cols: Int, rows: Int) = crd.resize(cols, rows)
     }
 
@@ -197,6 +197,10 @@ internal class ConnectionRegistry(
     /** The exec transport manager of [serverId] is wired and its transport is UP (the condition for shell cap 8). */
     internal fun execUp(serverId: String): Boolean =
         execSessions != null && (execSessions as? ExecTransportManager)?.state(serverId)?.value is LinkState.Up
+
+    /** What the exec transport of [serverId] rides now (`ExecTransportPolicy.VIA_*`); null while it is not up. */
+    internal fun execVia(serverId: String): String? =
+        ((execSessions as? ExecTransportManager)?.state(serverId)?.value as? LinkState.Up)?.via
 
     fun transportPoolCount(): Int = transportPools.size
     /** Total live TCP transports across all servers — the real connection count. */

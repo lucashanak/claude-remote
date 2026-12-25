@@ -1600,8 +1600,9 @@ fun TerminalScreen(
                                 // the tab fixed at this send; a part that is not sent stops the rest (no Enter alone)
                                 onSendMessage(text)
                             },
-                            // an empty field sends nothing from the chat, it says so: its Enter could answer a dialog
-                            onSendCommand = if (effectiveTerminalView == CRTerminalView.Transcript) { _ -> onSendMessage("") } else onSendCommand,
+                            onSendCommand = onSendCommand,
+                            // an empty field sends nothing from the chat: its Enter could answer a dialog the user does not see
+                            emptySendsEnter = effectiveTerminalView == CRTerminalView.Raw,
                             onAttachFile = onAttachFile,
                             inputFocusRequester = inputFocusRequester,
                             onExpand = { showExpanded = true },

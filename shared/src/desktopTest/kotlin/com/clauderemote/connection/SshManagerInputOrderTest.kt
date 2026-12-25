@@ -15,6 +15,7 @@ import kotlin.concurrent.thread
 import kotlin.coroutines.CoroutineContext
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
 /**
@@ -138,16 +139,54 @@ class SshManagerInputOrderTest {
         m.onLostForTest { lost.incrementAndGet() }
         val out = Gated()
         m.openInputForTest(out)
-        m.sendInput("12345")
+        assertTrue(m.sendInput("12345"))
         assertTrue(out.entered.await(3, TimeUnit.SECONDS))
-        m.sendInput("67890")
-        m.sendInput("no fit")
-        m.sendInput("\r")
+        assertTrue(m.sendBytes("67890".toByteArray()))
+        assertFalse(m.sendInput("no fit"))
+        assertFalse(m.sendBytes("\r".toByteArray()), "the connection is gone")
         out.open.countDown()
         waitFor { lost.get() > 0 }
         Thread.sleep(200)
         assertEquals("12345", out.text())
         assertEquals(1, lost.get())
+    }
+
+    /** What closes a shell for another path asks here: the end of its input and the check that nothing waits are one step. */
+    @Test fun inputEndsOnlyWhenAllOfItIsWritten() {
+        val m = manager()
+        assertFalse(m.sendInput("x"), "no connection"); assertFalse(m.inputPending); assertTrue(m.endInput())
+        val out = Gated()
+        m.openInputForTest(out)
+        assertFalse(m.inputPending)
+        assertTrue(m.sendInput("ab"))
+        assertTrue(out.entered.await(3, TimeUnit.SECONDS))
+        assertTrue(m.inputPending, "being written"); assertFalse(m.endInput())
+        assertTrue(m.sendInput("\r"), "nothing has changed")
+        out.open.countDown()
+        waitFor { !m.inputPending }
+        assertEquals("ab\r", out.text())
+        assertTrue(m.endInput())
+        assertFalse(m.sendInput("c")); assertFalse(m.inputPending)
+        Thread.sleep(100)
+        assertEquals("ab\r", out.text())
+        val next = Gated(blocked = false)
+        m.openInputForTest(next)
+        assertTrue(m.sendInput("d"), "a new connection")
+    }
+
+    /** Whatever was taken is written, however close the end came. */
+    @Test fun noInputTakenIsLostToTheEnd() {
+        repeat(200) {
+            val m = manager()
+            val out = Gated(blocked = false)
+            m.openInputForTest(out)
+            val start = CountDownLatch(1)
+            val taken = AtomicInteger()
+            val typing = (0 until 2).map { thread { start.await(); repeat(20) { if (m.sendInput("x")) taken.incrementAndGet() } } }
+            val end = thread { start.await(); while (!m.endInput()) Thread.onSpinWait(); kotlinx.coroutines.runBlocking { m.disconnect() } }
+            start.countDown(); typing.forEach { it.join() }; end.join()
+            assertEquals(taken.get(), out.text().length)
+        }
     }
 
     @Test fun aPasteLargerThanTheLimitAndTheEnterBehindItStillGo() {

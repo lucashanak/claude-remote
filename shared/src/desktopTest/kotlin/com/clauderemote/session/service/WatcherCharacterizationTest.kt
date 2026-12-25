@@ -110,6 +110,7 @@ class WatcherCharacterizationTest {
             override fun sizeOf(sessionId: String) = 80 to 24
             override fun output(sessionId: String, text: String, processed: (Boolean) -> Unit) = kotlin.test.fail("output off the display")
             override fun sshSettled(sessionId: String) = false
+            override fun endSshInput(sessionId: String) = true
             override fun closeSsh(sessionId: String) {}
             override fun toSsh(sessionId: String) = kotlin.test.fail("no terminal is wanted for a dialog")
             override fun gone(sessionId: String) {}

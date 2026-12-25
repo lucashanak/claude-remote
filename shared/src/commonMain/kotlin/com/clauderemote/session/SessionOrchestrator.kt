@@ -293,6 +293,12 @@ class SessionOrchestrator(
 
     private val crdEmitters = java.util.concurrent.ConcurrentHashMap<String, CrdEmitter>()
 
+    /** Also after the exec transport moved to another path: crd comes ready again on the new one. */
+    internal fun crdReady(serverId: String) {
+        crdTabs.came(serverId)
+        connectionRegistry.sessionIdsOnServer(serverId).filter(crdTabs::holds).forEach(::labelCrd)
+    }
+
     private inner class CrdHost : com.clauderemote.session.service.term.CrdTabsHost {
         override fun activeTab(): String? = tabManager.activeTabId.value
         override fun serverOf(sessionId: String): String? = connectionRegistry.serverIdOf(sessionId)
@@ -306,12 +312,15 @@ class SessionOrchestrator(
         }
 
         override fun sshSettled(sessionId: String): Boolean =
-            connectionRegistry.ssh(sessionId)?.isConnected == true && !connectionRegistry.isEtCarrier(sessionId) &&
+            connectionRegistry.ssh(sessionId)?.let { it.isConnected && !it.inputPending } == true && !connectionRegistry.isEtCarrier(sessionId) &&
                 connectionRegistry.et(sessionId) == null && connectionRegistry.mosh(sessionId) == null &&
                 tabManager.getTab(sessionId)?.status == SessionStatus.ACTIVE &&
                 synchronized(reconnectingSessionIds) { sessionId !in reconnectingSessionIds }
 
+        override fun endSshInput(sessionId: String): Boolean = connectionRegistry.ssh(sessionId)?.endInput() ?: true
+
         override fun closeSsh(sessionId: String) {
+            labelCrd(sessionId)
             val ssh = connectionRegistry.removeSsh(sessionId) ?: return
             reconnectScope.launch { ssh.disconnect() }
         }
@@ -2331,11 +2340,17 @@ class SessionOrchestrator(
         return ::emit
     }
 
+    /** The label of a crd tab names what the exec transport rides, for its terminal goes there; it stays as it is while that is down. */
+    private fun labelCrd(sessionId: String) {
+        val via = connectionRegistry.serverIdOf(sessionId)?.let(connectionRegistry::execVia) ?: return
+        transportResolver.setConnectionLabel(sessionId, via, "crd")
+    }
+
     /** The tab's terminal goes through crd, and no shell is built. False = SSH: crd is off, not ready, or the tab has just lost it. */
     private fun attachOverCrd(session: ClaudeSession): Boolean {
         crdEmitters.remove(session.id) // the row may have changed since (the account)
         if (!crdTabs.attach(session.id)) return false
-        transportResolver.setConnectionLabel(session.id, session.server, session.server, "crd")
+        labelCrd(session.id)
         FileLogger.log(TAG, "Terminal of ${session.id} goes through crd")
         return true
     }
@@ -5613,7 +5628,7 @@ class SessionOrchestrator(
             sendReply(id, seen, com.clauderemote.session.service.ReplyGuard.Reply.APPROVE, "y")
         }
         // batch B7: the terminal of a tab through crd, only where the server opted in to crd-term
-        reg.crdTerminals = crpLayer.terminals.also { it.onReady = { serverId -> crdTabs.came(serverId) } }
+        reg.crdTerminals = crpLayer.terminals.also { it.onReady = ::crdReady }
         claudeControl.nameUncertain = { persistence.hasUncertainRename(it.id) }
         claudeControl.reachableWhileDown = ::reachableWhileDown
         launchGuarded("The record of tabs that were ACTIVE") {
