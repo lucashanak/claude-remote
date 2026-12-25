@@ -126,8 +126,8 @@ internal class SshdFixture private constructor(
     fun hostKeyFile(type: String = "ed25519"): File = File(root, if (type == "ed25519") "hostkey" else "hostkey_$type")
 
     /**
-     * Another key on the same port from the next connection on: OpenSSH re-executes itself per connection and reads the
-     * host key files again.
+     * Another key on the same port from the next connection on. sshd is told to start again: OpenSSH 9.2 reads the key
+     * files for every connection, 10.x (Ubuntu 26.04) only when it starts. Live connections stay.
      */
     fun replaceHostKey(type: String = "ed25519") {
         val target = hostKeyFile(type)
@@ -136,6 +136,13 @@ internal class SshdFixture private constructor(
         keygen(target, type)
         target.setReadable(false, false)
         target.setReadable(true, true)
+        val starts = { sshdLogLines().count { it.startsWith("Server listening on") } }
+        val before = starts()
+        val pid = File(root, "sshd.pid").readText().trim()
+        check(ProcessBuilder("kill", "-HUP", pid).start().waitFor() == 0) { "no sshd $pid to restart" }
+        waitUntil(10_000, "sshd to listen again with the new host key") {
+            starts() > before && File(root, "sshd.pid").let { it.isFile && it.readText().trim().let { p -> p.isNotEmpty() && p != pid } }
+        }
     }
 
     /** The public half as the app saves it: type and base64 blob. */
@@ -544,6 +551,20 @@ internal class SshdFixture private constructor(
             return File(out).also { it.setReadable(true, true); it.setExecutable(true, true) }
         }
 
+        /** The sshd under test; `CRIT_SSHD` names another one (OpenSSH 10.x behaves differently, see [penaltiesOff]). */
+        private val sshdBinary: String = System.getenv("CRIT_SSHD") ?: "/usr/sbin/sshd"
+
+        /**
+         * OpenSSH 9.8+ shuts out an address that leaves many connections unauthenticated, which is what a refused host key
+         * does and every test comes from 127.0.0.1. An older sshd does not know the option and would not start with it.
+         */
+        private val penaltiesOff: String by lazy {
+            val p = ProcessBuilder(sshdBinary, "-T", "-f", "/dev/null", "-o", "PerSourcePenalties=no").redirectErrorStream(true).start()
+            val out = p.inputStream.bufferedReader().readText()
+            p.waitFor()
+            if ("Bad configuration option" in out) "" else "PerSourcePenalties no\n"
+        }
+
         private fun build(root: File, extraSshdConfig: String, reapDelayMs: Long, extraHostKeys: List<String>): SshdFixture {
             val extraKeyLines = extraHostKeys.joinToString("") { type ->
                 val file = File(root, "hostkey_$type")
@@ -622,7 +643,7 @@ internal class SshdFixture private constructor(
             val port = freePort()
             val config = File(root, "sshd_config")
             config.writeText(
-                """
+                penaltiesOff + """
                 Port $port
                 ListenAddress 127.0.0.1
                 HostKey ${hostKey.absolutePath}
@@ -646,7 +667,7 @@ internal class SshdFixture private constructor(
             val startupSink = File(root, "sshd.startup")
             val pb = ProcessBuilder(
                 "env", "-u", "TMUX", "-u", "TMUX_PANE", "-u", "CLAUDE_CONFIG_DIR",
-                "/usr/sbin/sshd", "-f", config.absolutePath, "-E", sshdLog.absolutePath,
+                sshdBinary, "-f", config.absolutePath, "-E", sshdLog.absolutePath,
             ).redirectErrorStream(true).redirectOutput(ProcessBuilder.Redirect.to(startupSink))
             val proc = pb.start()
             check(proc.waitFor(20, TimeUnit.SECONDS)) { "sshd did not daemonize" }
