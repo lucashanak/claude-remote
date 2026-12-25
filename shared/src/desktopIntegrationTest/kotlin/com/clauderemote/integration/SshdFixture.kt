@@ -141,7 +141,8 @@ internal class SshdFixture private constructor(
         val pid = File(root, "sshd.pid").readText().trim()
         check(ProcessBuilder("kill", "-HUP", pid).start().waitFor() == 0) { "no sshd $pid to restart" }
         waitUntil(10_000, "sshd to listen again with the new host key") {
-            starts() > before && File(root, "sshd.pid").let { it.isFile && it.readText().trim().let { p -> p.isNotEmpty() && p != pid } }
+            // the process keeps its pid on Ubuntu 26.04 and gets a new one elsewhere: the file must name a live one
+            starts() > before && File(root, "sshd.pid").readTextOrEmpty().trim().let { it.isNotEmpty() && File("/proc/$it").exists() }
         }
     }
 
