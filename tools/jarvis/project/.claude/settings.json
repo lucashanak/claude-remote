@@ -10,7 +10,8 @@
       "Bash(cr-task:*)",
       "Bash(cr-rules:*)",
       "Bash(cr-jarvis:*)",
-      "Bash(cr-approve:*)"
+      "Bash(cr-approve:*)",
+      "Bash(cr-goal:*)"
     ],
     "deny": [
       "Agent",

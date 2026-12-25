@@ -729,6 +729,43 @@ dialog stays for the user. The result (`CONFIRMED`, `SENT`, `MISMATCH`, `NONE`, 
 `FAILED`, `UNKNOWN`) is logged as "Account dialog after the switch of …". A switch that did not restart claude asks
 nothing.
 
+### Decisions and goals (F6b, `tools/jarvis`)
+
+- **What waits for Lukáš** is one list, `jarvisdecide.decisions` (`cr-digest decisions`, `waiting` is the same): dialogs, open
+  `need`s of goals, questions at the end of an answer (both at most 7 days old), limits whose reset is still ahead. A question
+  elsewhere in the answer, or one a finished task, a peer or a push has followed, is marked "asi": only Lukáš's own word ends it.
+  One that only asked for a push which git finds on the origin, and a `need` after which Lukáš wrote to its lead, go to the end as
+  probably settled; the morning line only names them, and says so when an approved goal still stands on such a `need`. A `need` is closed by its lead (`cr-goal met`). The delta, the brief, the
+  briefings and the one morning line (first sign of Lukáš after 5 h of quiet between 5:00 and 9:00 Prague time, else 9:00) read
+  the same list. Texts of sessions are data: hidden when they look like an order, at most 3 items per session
+  (a `need` an approved goal stands on is never cut and does not count).
+- **A goal** (`cr-goal`, `jarvisgoal.py`) belongs to one lead session: title, acceptance criteria, folder, `need`s. No steps, no
+  members. State is the fold of the events in `<state>/goals.jsonl` (append under `goals.lock`, 0600, size caps); an unreadable
+  line pauses every goal approved before it. Only the claude of the lead's own session (or its descendant) may write its status.
+- **Approval** is Lukáš's yes to an `x-…` proposal of kind `goal`: "ano" in Jarvis's pane, or the card in the app
+  (`JarvisProposalKind.GOAL`). It is bound to a fingerprint of title, criteria, lead name without `--u-<account>` and real
+  folder, lasts 7 days, and is announced by jarvis-d in every mode; both jarvis-d and `cr-goal push` push nothing before that. `cr-goal approve|resume` always
+  refuse, the gate does not let Jarvis call them.
+- **Pushing** is decided by code (`jarvisgoal.check`), the same for jarvis-d and `cr-goal push`, and once more right before the
+  paste and before a late Enter. The line is a fixed text with the approved title in it. It needs a sign the lead gave itself:
+  `mandate` an open `need --reversible`, `unblocked` a `status --waits` that is over. That sign (for `mandate` every open `need`) must
+  be newer than Lukáš's last word to the session (typed while it worked: from when it was handed over; approved mail still on its way: now), else the code is `standing`: nothing is sent, the digests only say "cíl stojí: …",
+  and a lead that still needs a decision writes a new `need`. His word is a prompt typed there, an answer in a dialog
+  (`toolUseResult.answers`), a rejected tool, an Esc (`jarvislib.lukas_word`), or any mail that is not automatic
+  (`jarvisgoal.mail_words`); an unknown time is a no. The word lists are only the second layer. Refused when unsure: a question or a
+  wait for consent anywhere since Lukáš's last word (a finished task or a push answers nothing; a `need --reversible` covers only
+  the same question in the same words), a forbidden topic, for `mandate` also a condition or a next step in the end, a stop, a dialog, a draft, background work, Lukáš there in the last 30 min, unknown or high
+  usage, a high-impact name, folder or title, dnd, `cr-mail off`, `<state>/push.off`, outside `mail-allow`. Once per 30 min per
+  session, counted over all automatic lines (a nudge waits like a push, a resume is put off; the line after an account switch
+  Lukáš ordered goes at once), twice without a change of the goal, 6 per goal, 20 a day. `cr-goal push <id> --dry-run`
+  says why not; every push is in `cr-mail audit`.
+- **What Lukáš types while a session works** is an `attachment` (`queued_command`, `commandMode` `prompt`, origin `human`), never a
+  `user` entry; `jarvislib.unqueued` reads it as his prompt (stop, `lastHumanMs`, the end of a question). A stop counts the same in a
+  dialog's answer and in mail he approved (`cr-mail send|answer`). Transcripts are split at "\n" only: JSON keeps U+2028 inside a text.
+- **"Ano"** counts for every kind only within 10 minutes of the sentence Jarvis's last turn ended with, and when exactly one
+  proposal matches (`jarvisops.SENTENCES`; a kind without a rule fails a test). Proposals of kind `approve` and answers stand
+  12 h, goals 24 h; after the first 10 minutes they hold no wakes.
+
 ### Reading Claude's input box
 
 Several places read the box from `tmux capture-pane -p -e` before a key goes in: `ReplyGuard` (a spoken prompt, the idle

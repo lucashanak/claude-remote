@@ -342,12 +342,15 @@ def decide_refusal(m, a):
     decision 5): every session runs under the same uid, so a determined one could unset CLAUDECODE or write the queue
     itself. What it stops: Jarvis (the gate never lets him call it, and his pane is refused here), and any Claude
     session that runs `cr-mail approve` as it is (CLAUDECODE set), i.e. a working session "saying ano" by accident."""
+    import jarvisgoal as G
     if m.env.environ.get("CLAUDECODE"):
         return f"cr-mail {a.cmd} je Lukášovo rozhodnutí z aplikace, ne z Claude session"
     me = J.read_self(m.env)
     name, why = m.caller_session()
     if not why and me and name == me:
         return f"cr-mail {a.cmd} nejde z Jarvisova panu"
+    if G.claude_above(m.env):  # F6b: `env -u CLAUDECODE` is no way around it
+        return f"cr-mail {a.cmd} je Lukášovo rozhodnutí z aplikace, ne zpod Claude session"
     if not BY_RE.fullmatch(a.by or ""):
         return "--by je app:<installId> (písmena, číslice, . _ -)"
     return None

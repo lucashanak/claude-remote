@@ -218,11 +218,17 @@ class Base(unittest.TestCase):
         self.say_tr = self.fx.transcript("/home/u/jarvis", "0000aaaa-0000-4000-8000-000000000000", [
             user("ukaž"), assistant(text, ts=ts(self.fx.clock.ms - int(ago_s * 1000)))])
 
+    def newest_sentence(self, m):
+        import jarvisops as JO
+        asks = [(r["created"], r["ask"]) for r in m.all() if r["state"] == "proposed" and r.get("ask")]
+        asks += [(r["created"], next(s for s in JO.SENTENCES[r["kind"]](r) if s)) for r in JO.Ops(self.env, mail=m).all()
+                 if r["state"] == "proposed"]
+        return "Pane, " + sorted(asks, key=lambda a: a[0])[-1][1] if asks else "Pane, něco jiného."
+
     def lukas_says(self, text, m=None, said=None):
         """What prompt-delta.sh does: move last-prompt to .prev (or drop .prev), then cr-mail prompt-seen. `said`:
-        what Jarvis's last answer was; by default the sentence of the newest proposed message (F5g B3)."""
-        asks = [r["ask"] for r in (m or self.m).all() if r["state"] == "proposed" and r.get("ask")]
-        self.heard(said if said is not None else "Pane, " + asks[-1] if asks else "Pane, něco jiného.")
+        what Jarvis's last answer was; by default the sentence of the newest proposal (F5g B3, F6b)."""
+        self.heard(said if said is not None else self.newest_sentence(m or self.m))
         st = self.fx.state
         try:
             os.replace(os.path.join(st, "last-prompt"), os.path.join(st, "last-prompt.prev"))
@@ -280,12 +286,13 @@ class AnswerTest(Base):
         self.assertIsNone(why)
         self.assertEqual((rec["state"], rec["ask"]),
                          ("proposed", f"Na otázku «Mám to pushnout?» od {J.short_name(TARGET)} odpovím: „Ano, pushni to.“. Ano?"))
-        self.assertEqual(rec["expires"] - rec["created"], 30 * 60 * 1000)
+        self.assertEqual(rec["expires"] - rec["created"], 12 * 3600 * 1000)  # F6b: it stands with its question
         self.assertEqual(self.m.text_of(rec["id"]), "Ano, pushni to.")
         with open(self.m.msg_path(rec["id"])) as f:
             self.assertIn("Lukášova odpověď na tvou otázku: «Mám to pushnout?»", f.read())
         self.lukas_says("ano")
-        self.assertEqual(self.m.get(rec["id"])["state"], "queued")
+        r = self.m.get(rec["id"])
+        self.assertEqual((r["state"], r["expires"] - self.fx.clock.ms), ("queued", 30 * 60 * 1000))
         self.assertEqual(self.deliver(rec), "delivered")
 
     def refused(self, why, **kw):
@@ -487,6 +494,102 @@ class AnswerTest(Base):
         self.fx.clock.advance(3600)
         self.m.expire(self.fx.clock.ms)
         self.assertEqual(self.m.get(rec["id"])["state"], "delivered")
+
+    # F6b: the proposal of an answer stands with its question
+    def test_f6b_it_stands_over_another_prompt_and_its_repeated_sentence_sends_it(self):
+        self.prompt()
+        rec, _ = self.answer(yes=False)
+        self.lukas_says("a co limity?")
+        self.assertEqual(self.m.get(rec["id"])["state"], "proposed")
+        self.fx.clock.advance(5 * 3600)
+        self.m.expire(self.fx.clock.ms)
+        self.lukas_says("ano", said="Limity jsou v pořádku.")  # a yes to something else
+        self.assertEqual(self.m.get(rec["id"])["state"], "proposed")
+        self.lukas_says("ano")
+        r = self.m.get(rec["id"])
+        self.assertEqual((r["state"], r["expires"] - self.fx.clock.ms), ("queued", 30 * 60 * 1000))
+        self.assertEqual(self.deliver(rec), "delivered")
+
+    def test_f6b_a_yes_later_than_ten_minutes_after_the_sentence_sends_nothing(self):
+        self.prompt()
+        rec, _ = self.answer(yes=False)
+        self.heard(rec["ask"])
+        self.fx.clock.advance(601)
+        self.m.prompt_seen({"hook_event_name": "UserPromptSubmit", "prompt": "ano", "transcript_path": self.say_tr},
+                           self.fx.clock.ms)
+        r = self.m.get(rec["id"])
+        self.assertEqual((r["state"], r.get("reason")), ("proposed", "late"))
+
+    def test_f6b_a_waiting_answer_holds_the_wakes_ten_minutes_only(self):
+        rec, _ = self.answer(yes=False)
+        self.assertEqual(self.m._pending(), 1)
+        self.fx.clock.advance(600)
+        self.assertEqual((self.m._pending(), self.m.get(rec["id"])["state"]), (0, "proposed"))
+
+    def test_f6b_it_ends_with_its_question_with_no_and_after_twelve_hours(self):
+        self.prompt()
+        rec, _ = self.answer(yes=False)
+        self.asks("Pushnuto.")
+        self.m.expire(self.fx.clock.ms)
+        r = self.m.get(rec["id"])
+        self.assertEqual((r["state"], r["reason"]), ("dropped", "question-gone"))
+        rec, _ = self.answer(q=self.asks("Mám to pushnout?"), yes=False)
+        self.lukas_says("ne")
+        self.assertEqual(self.m.get(rec["id"])["reason"], "rejected")
+        rec, _ = self.answer(q=self.asks("Mám to pushnout?"), yes=False)
+        self.fx.clock.advance(12 * 3600 - 1)
+        self.m.expire(self.fx.clock.ms)
+        self.assertEqual(self.m.get(rec["id"])["state"], "proposed")
+        self.fx.clock.advance(1)
+        self.m.expire(self.fx.clock.ms)
+        self.assertEqual(self.m.get(rec["id"])["reason"], "no-yes")
+
+    def test_f6b_the_card_sends_it_hours_later_and_not_under_another_question(self):
+        rec, _ = self.answer(yes=False)
+        self.fx.clock.advance(6 * 3600)
+        self.assertIsNone(self.m.decide_by_app(rec["id"], True, "app:telefon"))
+        self.asks("A mám smazat zálohy?")
+        self.assertEqual((self.deliver(rec), self.tm.writes()), ("cancelled", []))
+
+    def test_v3_a_bare_yes_with_two_proposals_sends_no_answer(self):
+        self.allow(TARGET, OTHER)
+        self.prompt()
+        rec, _ = self.answer(yes=False)
+        _, why = self.send("Doplň testy.", to=OTHER, approve=False)
+        self.assertIsNone(why)
+        self.lukas_says("ano", said=f"Pane, {rec['ask']}")
+        r = self.m.get(rec["id"])
+        self.assertEqual((r["state"], r.get("reason")), ("proposed", "several"))
+        self.lukas_says(f"ano {rec['id']}", said=f"Pane, {rec['ask']}")  # by its id it goes
+        self.assertEqual(self.m.get(rec["id"])["state"], "queued")
+
+    def test_v3_a_yes_that_belongs_elsewhere_leaves_the_answer_alone(self):
+        self.prompt()
+        rec, _ = self.answer(yes=False)
+        self.fx.clock.advance(700)
+        before = self.m.get(rec["id"])
+        self.lukas_says("ano", said="Limity jsou v pořádku.")
+        self.assertEqual(self.m.get(rec["id"]), before)
+
+    def test_v3_an_expired_answer_goes_neither_by_word_nor_by_card(self):
+        for by_card in (False, True):
+            self.setUp()
+            self.prompt()
+            rec, _ = self.answer(yes=False)
+            self.fx.clock.advance(12 * 3600 + 1)
+            if by_card:
+                self.assertIn("starší než 12 hodin", self.m.decide_by_app(rec["id"], True, "app:telefon"))
+            else:
+                self.heard(rec["ask"])
+                self.m.decide_proposals("ano", "p-abc", self.fx.clock.ms, single=True, transcript=self.say_tr)
+            r = self.m.get(rec["id"])
+            self.assertEqual((r["state"], r["reason"]), ("dropped", "no-yes"))
+
+    def test_u1_only_the_line_of_an_answer_reads_as_his_word(self):
+        rec, _ = self.answer()
+        auto, _ = self.m.send_auto("nudge", TARGET, "Dokonči úkol.")
+        self.assertTrue(J.is_lukas_word(user(self.m.line_of(rec))))
+        self.assertFalse(J.is_lukas_word(user(self.m.line_of(auto))))
 
     def test_the_cli(self):
         out, err = io.StringIO(), io.StringIO()
@@ -2052,14 +2155,14 @@ class HeardTest(Base):
     def test_t2_no_line_of_the_docstring_runs_away(self):
         self.assertLessEqual(max(map(len, M.__doc__.splitlines())), 120)
 
-    def test_a_record_from_before_has_no_sentence_and_goes_as_it_did(self):
+    def test_a_record_without_its_sentence_waits_for_it(self):
         rec, _ = self.send(approve=False)
         with self.m.lock():
             r = self.m.get(rec["id"])
             del r["ask"], r["askLong"]
             self.m.put(r)
         self.lukas_says("ano", said="Pošlu to. Ano?")
-        self.assertEqual(self.state(rec), "queued")
+        self.assertEqual(self.state(rec), "proposed")
 
     def test_without_a_transcript_nothing_is_sent(self):
         rec, _ = self.send(approve=False)
@@ -2129,9 +2232,23 @@ class HeardMutationTest(unittest.TestCase):
                           "HeardTest.test_a_long_message_needs_the_app_or_its_id"),
         "mail-rekey": (M, "Mail", 'rec["prompt"] = cur_id', "pass",
                        "HeardTest.test_a_yes_to_other_words_waits_and_the_next_one_after_the_sentence_sends"),
-        "mail-legacy": (M, "Mail", 'if not rec.get("ask"):\n            return None',
-                        'if not rec.get("ask"):\n            return "unsaid"',
-                        "HeardTest.test_a_record_from_before_has_no_sentence_and_goes_as_it_did"),
+        "answer-late": (M, "Mail", "if how and not 0 <= self.env.now_ms() - at <= JO.YES_MAX_MS:", "if False:",
+                        "AnswerTest.test_f6b_a_yes_later_than_ten_minutes_after_the_sentence_sends_nothing"),
+        "answer-several": (M, "Mail", "elif why or not (named or single):", "elif why:",
+                           "AnswerTest.test_v3_a_bare_yes_with_two_proposals_sends_no_answer"),
+        "answer-elsewhere": (M, "Mail", 'elif not said and not named and not (lone and now < rec["hotUntil"]):', "elif False:",
+                             "AnswerTest.test_v3_a_yes_that_belongs_elsewhere_leaves_the_answer_alone"),
+        "answer-expired": (M, "Mail", 'if not isinstance(prompt, str) or now >= J._int(rec.get("expires")):',
+                           "if not isinstance(prompt, str):", "AnswerTest.test_v3_an_expired_answer_goes_neither_by_word_nor_by_card"),
+        "answer-card-expired": (M, "Mail", 'if answer_stands(rec) and now >= rec["expires"] or', "if",
+                                "AnswerTest.test_v3_an_expired_answer_goes_neither_by_word_nor_by_card"),
+        "answer-gone": (M, "Mail", 'gone = cur != rec["answer"] and', "gone = False and",
+                        "AnswerTest.test_f6b_it_ends_with_its_question_with_no_and_after_twelve_hours"),
+        "answer-holds": (M, "Mail", 'and not (answer_stands(r) and now >= r["hotUntil"])', "",
+                         "AnswerTest.test_f6b_a_waiting_answer_holds_the_wakes_ten_minutes_only"),
+        "mail-no-sentence": (M, "Mail", 'if not rec.get("ask"):\n            return "unsaid"',
+                             'if not rec.get("ask"):\n            return None',
+                        "HeardTest.test_a_record_without_its_sentence_waits_for_it"),
     }
 
     def test_every_rule_fails_its_test_without_it(self):

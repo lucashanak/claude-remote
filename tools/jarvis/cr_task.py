@@ -516,7 +516,8 @@ def main(argv=None, env=None, out=None, err=None, mail=None):
 
             def guard():
                 # again under mail.lock, only the count (rev-f5c L5: no git or CI under the mail's lock)
-                return nudge_count(m, a.id, now)
+                import jarvisgoal as G
+                return nudge_count(m, a.id, now) or (G.auto_gap(m, to, now) or (None, None))[1]
             rec, why = m.send_auto("nudge", to, text, task=a.id, base=base, guard=guard)
             if why:
                 raise Refused(why)

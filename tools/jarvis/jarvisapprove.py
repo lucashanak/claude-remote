@@ -474,6 +474,9 @@ def trust_screen(raw):
     if not J.trust_dialog(raw):
         return None
     lines = [l.rstrip() for l in trust_plain(raw).splitlines()]
+    i = next((k for k, l in enumerate(lines) if l.strip() == "Trust this folder?"), None)
+    if i is not None:
+        return _trust_screen_358(lines[i:])
     i = next((k for k, l in enumerate(lines) if l.strip() == "Accessing workspace:"), None)
     if i is None:
         return None
@@ -483,6 +486,21 @@ def trust_screen(raw):
     end = next((k for k in range(i, len(lines)) if "Enter to confirm" in lines[k]), len(lines) - 1)
     text = "\n".join(x for x in (re.sub(r"\s+", " ", l.replace("❯", " ")).strip() for l in lines[i:end + 1]) if x)
     return nxt, text
+
+
+def _trust_screen_358(lines):
+    """trust_screen of Claude 2.1.358: the folder stands under the heading, one it had to wrap in rows that start with
+    "│". A blank lost at such a break makes another path, and read_trust then refuses it: it is not claude's folder."""
+    end = next((k for k in range(1, len(lines)) if lines[k].strip() and not lines[k - 1].strip() and k > 2), len(lines))
+    rows = [l.strip() for l in lines[1:end] if l.strip()]
+    path = "".join(re.sub(r"^│ ?", "", l) for l in rows) if all(l.startswith("│") for l in rows) else \
+        rows[0] if len(rows) == 1 else ""
+    if not path.startswith("/"):
+        return None
+    rest = [re.sub(r"\s+", " ", l.replace("❯", " ")).strip() for l in lines[end:]]
+    # the address after "Learn more" is there only when the window is wide enough: no part of what is approved
+    text = re.sub(r" ?Learn more(?:: \S+)?", "", " ".join(x for x in rest if x))
+    return path, f"Trust this folder? {path} {text}"
 
 
 def trust_pane(mail, name):
@@ -558,7 +576,7 @@ def _trust_stands(mail, item, sessions):
     got = trust_screen(raw)
     if not got:
         # a mark of the dialog the width wraps is no other screen
-        return None if "Accessingworkspace:" in squash(trust_plain(raw)) else False
+        return None if re.search("Accessingworkspace:|Trustthisfolder", squash(trust_plain(raw))) else False
     return Trust(name, t, *got).fp == item.get("fp")
 
 

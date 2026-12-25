@@ -25,7 +25,7 @@ import jarvislib as J  # noqa: E402
 import jarvismail as M  # noqa: E402
 import jarvisops as JO  # noqa: E402
 import test_jarvismail as TM  # noqa: E402
-from jarvis_fixtures import T0, assistant, ev_line, user  # noqa: E402
+from jarvis_fixtures import T0, assistant, ev_line, queued, user  # noqa: E402
 
 JARVIS, TARGET, OTHER = TM.JARVIS, TM.TARGET, TM.OTHER
 MIN = 60 * 1000
@@ -736,6 +736,16 @@ class TrustTmux:
         return self.base(args)
 
 
+class Trust358Tmux(TrustTmux):
+    """The same dialog as Claude 2.1.358 draws it (F6b)."""
+
+    def screen(self, pane):
+        raw = J._ANSI.sub("", fixture("trust-358.ansi")).replace("/home/lucas", self.screens[pane])
+        if self.focus[pane] == 1:
+            return raw
+        return raw.replace("❯ No, exit", "  No, exit").replace("  Yes, I trust", "❯ Yes, I trust")
+
+
 class TrustTest(Base):
     NAMES = ("claude-server-~-yolo", "claude-server-~-yolo--home", "claude-server-~-yolo--etc",
              "claude-server-~-yolo--sub")
@@ -780,6 +790,20 @@ class TrustTest(Base):
         self.assertEqual(self.keys(), ["Down", "Enter"])
         self.assertEqual(self.tt.state["%20"], "trusted")
         self.assertTrue(recs[0]["message"].startswith("Potvrzena důvěra ke složce"))
+
+    def test_f6b_the_dialog_of_claude_2_1_358_is_read_and_confirmed(self):
+        path, text = JAP.trust_screen(fixture("trust-358.ansi"))
+        self.assertEqual(path, "/home/lucas")
+        self.assertNotIn("❯", text)
+        wrapped, _ = JAP.trust_screen(fixture("trust-358-wrap.ansi"))
+        self.assertTrue(wrapped.startswith("/home/lucas/velmi-dlouha-slozka"), wrapped)
+        self.assertNotRegex(wrapped, r"[│\s]")
+        self.tt = self.m.tmux = Trust358Tmux(self.tm, self.tt.screens)
+        rc, out, err = self.run_cli("propose", self.NAMES[0])
+        self.assertEqual(rc, 0, err)
+        self.approve_and_run()
+        self.assertEqual(self.keys(), ["Down", "Enter"])
+        self.assertEqual(self.tt.state["%20"], "trusted")
 
     def test_a_dead_session_never_shows_its_neighbours_dialog(self):
         del self.tm.panes["%20"]  # F5k: NAMES[1..3] live on, their names start with this one's
@@ -943,7 +967,7 @@ class StandingTest(Base):
     def test_ano_after_half_an_hour_waits_for_the_sentence_again(self):
         p = self.propose()
         self.later(1)
-        self.assertEqual(self.says(p["title"], "ano", ago_s=31 * 60), ["proposed"])
+        self.assertEqual(self.says(p["title"], "ano", ago_s=11 * 60), ["proposed"])
         self.assertEqual(self.reason(), ("unread", "late"))
         self.fx.clock.advance(20)
         self.assertEqual(self.says(p["title"], "ano", ago_s=5), ["approved"])
@@ -1030,7 +1054,7 @@ class StandingTest(Base):
         self.assertEqual(self.told(), [])  # he is being asked about it right now
         self.ticks(w, 3)
         self.assertEqual(self.told(), [("block", "jarvis-test chce povolení.")])  # cooled, and it still stands
-        self.assertEqual(self.says(p["title"], "ano", ago_s=(self.fx.clock.ms - said) / 1000), ["approved"])
+        self.assertEqual(self.says(p["title"], "ano", ago_s=min(599, (self.fx.clock.ms - said) / 1000)), ["approved"])
 
     def test_r2_the_registrys_name_of_the_dialog_is_the_same_dialog(self):
         self.propose()
@@ -1121,7 +1145,7 @@ class StandingTest(Base):
         self.assertEqual(self.says("Schválím to. Ano?", "ano", ago_s=12), ["proposed"])
         self.assertEqual(self.reason()[1], "newer-alert")
         self.later(1)
-        self.asked(p, JA._cap(p["title"]), ago_s=31 * 60)
+        self.asked(p, JA._cap(p["title"]), ago_s=11 * 60)
         self.assertEqual(self.says("Schválím to. Ano?", "ano", ago_s=31 * 60 + 2), ["proposed"])
         self.assertEqual(self.reason()[1], "late")
 
@@ -1145,8 +1169,8 @@ class StandingTest(Base):
             return self.propose()
         self.says(fresh(0)["title"][:-3], "ano")
         self.assertEqual(told(), ["Jarvis návrh neřekl doslova, nic jsem neprovedl. Zeptejte se ho znovu."])
-        self.says(fresh(1)["title"], "ano", ago_s=31 * 60)
-        self.assertEqual(told(), ["Od návrhu uplynulo víc než půl hodiny, pro jistotu ho přečtu znovu."])
+        self.says(fresh(1)["title"], "ano", ago_s=11 * 60)
+        self.assertEqual(told(), ["Od návrhu uplynulo víc než deset minut, pro jistotu ho přečtu znovu."])
         p = fresh(2)
         self.fx.clock.advance(5)
         self.alert("jsay", "RAG spadla.")
@@ -1206,6 +1230,17 @@ class StandingTest(Base):
             user("ukaž"), assistant("Podívám se.", ts=TM.ts(now - 60 * MIN)), assistant(p["title"], ts=TM.ts(now - MIN))])
         self.assertEqual(JO.last_turn(self.jarvis_tr)[1] // 1000, (now - MIN) // 1000)
         self.assertEqual(JO.heard(p, p["title"], self.jarvis_tr)[0], "said")
+
+    def test_f6b_d2_what_lukas_typed_while_jarvis_worked_ends_the_turn_before_it(self):
+        p, now = self.propose(), self.fx.clock.ms
+
+        def said(*typed, current="ano"):
+            tr = self.fx.transcript("/home/u/jarvis", f"{11:08x}-0000-4000-8000-000000000000", [
+                user("ukaž"), assistant(p["title"], ts=TM.ts(now - MIN)), *(queued(t, ts=TM.ts(now - 1000)) for t in typed)])
+            return JO.said_last(p["title"], tr, current)[0]
+        self.assertTrue(said())
+        self.assertFalse(said("a co je s RAG?"))
+        self.assertTrue(said("ano"))  # the "ano" itself, already written
 
     def test_another_prompt_only_cools_it_and_ne_rejects_it(self):
         p = self.propose()
@@ -1447,7 +1482,7 @@ class StandingTest(Base):
         self.assertEqual(self.told()[-1], ("jsay", JG.UP_TEXT))
         ago = (self.fx.clock.ms - said) / 1000
         self.assertEqual(self.says(p["title"], "ano", ago_s=ago), ["proposed"])
-        self.assertEqual(self.reason(), ("unread", "newer-alert"))
+        self.assertEqual(self.reason(), ("unread", "late"))
         self.assertEqual(self.says(p["title"], "ano"), ["approved"])  # said again after the outage
 
     def test_new_runs_of_jarvis_d_keep_it_until_its_dialog_goes(self):
@@ -1511,7 +1546,8 @@ class StandingTest(Base):
                 self.ops().put(p)
             return p
         p = old()
-        self.assertEqual(self.says(p["title"] + " Něco dalšího?", "ano")[-1], "approved")
+        self.assertEqual(self.says(p["title"] + " Něco dalšího?", "ano")[-1], "proposed")  # F6b (H8)
+        self.assertEqual(self.says(p["title"], "ano")[-1], "approved")
         old()
         self.assertEqual(self.says(p["title"], "co je nového?")[-1], "dropped")
         old()
@@ -1562,12 +1598,12 @@ class StandingMutationTest(unittest.TestCase):
     MUTANTS = {
         "hot-all": (JO, "Ops", 'if r["state"] == "proposed" and is_hot(r, now))', 'if r["state"] == "proposed")',
                     "StandingTest.test_after_10_min_it_holds_nothing_and_still_works"),
-        "stand-10-min": (JO, "Ops", "expires=now + APPROVE_STAND_MS", "expires=now + PROPOSAL_MS",
+        "stand-10-min": (JO, "Ops", "expires=now + STANDS[kind]", "expires=now + PROPOSAL_MS",
                          "StandingTest.test_after_10_min_it_holds_nothing_and_still_works"),
         "stand-all-kinds": (JO, "Ops", '"expires": now + PROPOSAL_MS, "state": "proposed"',
                             '"expires": now + APPROVE_STAND_MS, "state": "proposed"',
                             "StandingTest.test_12_h_is_the_end_and_the_others_keep_10_min"),
-        "candidates-all": (JO, "Ops", "not standing_kind(r) or heard(", "True or heard(",
+        "candidates-all": (JO, "Ops", "not standing_kind(r) or heard_any(", "True or heard_any(",
                            "StandingTest.test_ano_to_a_fresh_message_sends_it_and_the_approval_stands"),
         "several": (JO, "Ops", "elif not named and waiting != 1:", "elif False:",
                     "StandingTest.test_the_sentence_with_a_message_waiting_too_is_several"),
@@ -1577,7 +1613,7 @@ class StandingMutationTest(unittest.TestCase):
                         "else head", "return head", "StandingTest.test_the_sentence_of_a_longer_name_is_not_its_own"),
         "late": (JO, "Ops", "elif not 0 <= now - said_at <= YES_MAX_MS:", "elif False:",
                  "StandingTest.test_ano_after_half_an_hour_waits_for_the_sentence_again"),
-        "newer-alert": (JO, "Ops", 'elif self.newer_alert(said_at, rec["title"], rec.get("targets") or ()):', "elif False:",
+        "newer-alert": (JO, "Ops", 'elif self.newer_alert(said_at, rec["title"], (rec.get("targets") or ()) if rec["kind"] == "approve" else ()):', "elif False:",
                         "StandingTest.test_a_newer_alert_takes_the_ano_its_own_does_not"),
         "own-jask": (JO, "Ops", 'last["kind"] in ("jask", "jblockask") and', "False and",
                      "StandingTest.test_a_newer_alert_takes_the_ano_its_own_does_not"),
@@ -1622,7 +1658,7 @@ class StandingMutationTest(unittest.TestCase):
                           "StandingTest.test_r5_an_ano_under_the_exact_jask_counts"),
         "asked-for-ever": (JO, "heard", "if 0 < ms <= at else", "if at else",
                            "StandingTest.test_r5_but_not_after_another_turn_a_newer_line_or_half_an_hour"),
-        "asked-cut": (JA, "AlertWorker", 'if JO.before_sentence(text, prop["ask"] if is_mail else prop.get("title")) is None:',
+        "asked-cut": (JA, "AlertWorker", 'if all(JO.before_sentence(text, x) is None for x in said if x):',
                       "if False:", "StandingTest.test_r5_a_cut_sentence_is_not_the_exact_one"),
         "reason": (JA, "unread_text", 'UNREAD_TEXT.get(e.get("reason")) or UNREAD_TEXT["unsaid"]', 'UNREAD_TEXT["unsaid"]',
                    "StandingTest.test_r6_lukas_hears_the_true_reason"),
@@ -1641,7 +1677,7 @@ class StandingMutationTest(unittest.TestCase):
                                  "StandingTest.test_l5_the_registry_that_moved_on_means_answered"),
         "said-at-first": (JO, "last_turn", 'turns[-1][2] = J._ts_ms(', 'turns[-1][2] = turns[-1][2] or J._ts_ms(',
                           "StandingTest.test_n3_the_time_of_the_sentence_is_the_last_text_of_the_turn"),
-        "trust-wrapped": (JAP, "_trust_stands", 'return None if "Accessingworkspace:" in squash(trust_plain(raw)) else False',
+        "trust-wrapped": (JAP, "_trust_stands", 'return None if re.search("Accessingworkspace:|Trustthisfolder", squash(trust_plain(raw))) else False',
                           "return False", "TrustStandsTest.test_ap4_a_dialog_the_width_wraps_is_not_gone"),
         "trust-any-dialog": (JA, "AlertWorker", 'return b.get("sig") == "waiting|" + J.TRUST_CZ', "return True",
                              "TrustStandsTest.test_r2_the_trust_dialog_itself_is_not_told_while_he_is_asked"),
@@ -1749,7 +1785,7 @@ class MutationTest(unittest.TestCase):
                       Round4Test),
         "verbatim": (lambda: mock.patch.object(JO, "said_last", lambda s, t, c=None: (True, 10 ** 15)), Round4Test),
         "whole-command": (lambda: _mut(JAP, "_what", "CONTENT_MAX + 200)", "140)"), Round5Test),
-        "unread-told": (lambda: _mut(JA, "AlertWorker", 'elif e.get("ev") == "unread" and e.get("kind") == "approve":',
+        "unread-told": (lambda: _mut(JA, "AlertWorker", 'elif e.get("ev") == "unread":',
                                      "elif False:"), Round5Test),
         "unread-once": (lambda: _mut(JO, "Ops", 'ev="unread" if first else "unread-again"', 'ev="unread"'),
                         Round5Test),

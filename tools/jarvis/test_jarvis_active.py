@@ -1929,10 +1929,14 @@ class NudgeTest(CliBase):
             for _ in range(2):
                 self.assertEqual(self.run_cli(cr_task, "nudge", tid)[0], 0)
                 self.fx.clock.advance(180)
+                self.assertIn("2×" if _ else "už jde", self.run_cli(cr_task, "nudge", tid)[2])
                 for r in self.m.all():
                     if r.get("auto") == "nudge" and r["state"] == "queued":
                         with self.m.lock():
                             self.m.transition(r, "cancelled")
+                if not _:  # F6b: once per 30 minutes, whatever became of the last one
+                    self.assertIn("30 minutami", self.run_cli(cr_task, "nudge", tid)[2])
+                self.fx.clock.advance(30 * 60)
             rc, _, err = self.run_cli(cr_task, "nudge", tid)
         self.assertEqual(rc, 2)
         self.assertIn("2×", err)

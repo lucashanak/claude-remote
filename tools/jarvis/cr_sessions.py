@@ -213,7 +213,7 @@ def _acct(slug):
 
 def _proposal_out(out, p, question, why=None):
     out.write(f"Návrh {p['id']}: {p['title']}" + (f" ({why})" if why else "") + "\n"
-              f"Zeptej se Lukáše: „{question}“ Provede se po jeho ano v příští zprávě (do 10 minut) nebo po schválení "
+              f"Zeptej se Lukáše doslova a skonči tím: „{question}“ Provede se po jeho ano v příští zprávě (do 10 minut) nebo po schválení "
               f"v aplikaci; jinak se zahodí.\n")
 
 
@@ -302,10 +302,10 @@ def cmd_open(env, a, out, err, ops=None):
         rec, msg = ops.start_now("open", name, title, detail, args, pid, "named" if by == "jarvis" else "lukas",
                                  JO.OPEN_WAIT_S)
         return _result(out, rec, msg)
-    p = ops.propose("open", name, title, detail, args, pid, now)
     q = f"Otevřu {short} v {base} na účtu {_acct(acct)}"
     if acct != pick["account"] and pick["why"]:
         q = f"{base.capitalize()} má výchozí účet {_acct(pick['account'])}, ten {pick['why']}. " + q
+    p = ops.propose("open", name, title, detail, args, pid, now, say=q + ". Ano?")
     _proposal_out(out, p, q + ". Ano?", "; ".join(reasons))
     return 0
 
@@ -374,7 +374,7 @@ def cmd_close(env, a, out, err, ops=None):
         if by == "lukas":
             raise JO.Refused(f"{r['short']}: " + ", ".join(r["block"]) + f"; zavřít přes to jde jen ze shellu: "
                              f"cr-session facts {r['name']}, pak cr-session close {r['name']} --token … --force")
-        p = ops.propose("close", r["name"], title, detail, args, pid, now)
+        p = ops.propose("close", r["name"], title, detail, args, pid, now, say=r["question"] + " Ano?")
         why = ("BLOK: " + ", ".join(r["block"]) if blocked else "Lukáš ji ve zprávě nejmenoval"
                if r["name"] not in (lp.get("named") or []) else "Lukáš o zavření neřekl" if not lp.get("closeIntent")
                else "VAROVÁNÍ: " + ", ".join(r["warn"]) if r["warn"] else "nepůjde vrátit")
@@ -395,9 +395,9 @@ def cmd_close(env, a, out, err, ops=None):
             raise JO.Refused("BLOK: " + "; ".join(f"{r['short']} {', '.join(r['block'])}" for r in blocked))
         rec, msg = ops.start_now("close", names[0], title, detail, args, None, "lukas", JO.OPEN_WAIT_S)
         return _result(out, rec, msg)
-    p = ops.propose("close", " ".join(names), title, detail, args, pid, now, targets=names)
     warn = [f"{r['short']} {', '.join(r['block'] + r['warn'])}" for r in reps if r["block"] or r["warn"]]
     q = f"Zavřít {shorts}? Všechny jdou vrátit" + (", pozor: " + "; ".join(warn) if warn else "") + ". Ano?"
+    p = ops.propose("close", " ".join(names), title, detail, args, pid, now, targets=names, say=q)
     _proposal_out(out, p, q, "hromadné zavření")
     return 0
 
@@ -478,10 +478,10 @@ def cmd_reopen(env, a, out, err, ops=None):
         r, msg = ops.start_now("restore", new or name, title, detail, args, pid, "named" if by == "jarvis" else "lukas",
                                JO.OPEN_WAIT_S)
         return _result(out, r, msg)
-    p = ops.propose("restore", new or name, title, detail, args, pid, now)
     qq = f"Vrátím {J.short_name(name)}" + (f" jako {short}" if new else "")
     if not u["ok"]:
         qq = f"Její účet {_acct(acct)} {u['why']}. " + qq
+    p = ops.propose("restore", new or name, title, detail, args, pid, now, say=qq + ". Ano?")
     _proposal_out(out, p, qq + ". Ano?", "; ".join(reasons))
     return 0
 
@@ -608,7 +608,6 @@ def cmd_switch(env, a, out, err, ops=None):
     args["ask"] = q  # G2: the code's question the notification shows (jarvisalert._approve_sentence)
     p = ops.propose("switch", " ".join(names), title, detail, args, pid, now, targets=names, check=cap)
     _proposal_out(out, p, q, "; ".join(reasons))
-    out.write("Větu „" + title + "“ řekni Lukášovi doslova (bez ní jeho ano neplatí).\n")
     return 0
 
 

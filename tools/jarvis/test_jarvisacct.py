@@ -298,6 +298,23 @@ class TrustTest(Base):
         self.assertEqual((s["state"], s["waitingFor"]), ("waiting", J.TRUST_CZ))
         self.assertEqual((s["attention"]["kind"], s["attention"]["text"]), ("waiting", J.TRUST_CZ))
 
+    def test_f6b_the_dialog_of_claude_2_1_358(self):
+        for f in ("trust-358.ansi", "trust-358-wrap.ansi"):
+            with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "fixtures", f), encoding="utf-8") as h:
+                raw = h.read()
+            self.assertTrue(J.trust_dialog(raw), f)
+            text = J._ANSI.sub("", raw)
+            moved = text.replace("❯ No, exit", "  No, exit").replace("  Yes, I trust", "❯ Yes, I trust")
+            self.assertTrue(J.trust_dialog(moved), f)
+            for other in (text + "\n" + TM.screen(),                                 # quoted above an input box
+                          text.replace("Trust this folder?", "Trust that file?"),
+                          text.replace("❯", " "), moved.replace("  No, exit", "❯ No, exit"),
+                          text.replace("enter to confirm", "esc"), text.replace("─", " "),
+                          text.replace("No, exit\n", "No, exit\n   Maybe\n")):
+                self.assertFalse(J.trust_dialog(other), other[-300:])
+        s = self.noreg(raw)
+        self.assertEqual((s["state"], s["waitingFor"]), ("waiting", J.TRUST_CZ))
+
     def test_similar_text_is_not_the_dialog(self):
         quoted = TM.screen(extra_rows=[" claude ukázal: Yes, I trust this folder a No, exit; Accessing workspace:",
                                       " Enter to confirm"])

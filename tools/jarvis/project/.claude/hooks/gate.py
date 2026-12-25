@@ -54,6 +54,9 @@ cr_task.nudge_check); Jarvis passes a name or an id, never a text.
 
 F5g V2 adds `cr-mail answer --to X --q q-… "<text>"`: Lukáš's answer to a session's question, always a proposal; the CLI
 binds it to that question and checks it again before the paste.
+
+F6b adds `cr-goal list|show|open|propose|push|pause|drop`: the goals of the lead sessions. The CLI asks for a fresh prompt
+of Lukáš's where one is needed, a push carries a fixed text of the code's and goes only by jarvisgoal.check.
 """
 import json
 import re
@@ -69,7 +72,7 @@ MODE = "dontAsk"
 ALLOWED = {
     "cr-sessions": frozenset({"list", "show", "tail", "open", "check-close", "close", "closed", "reopen", "stale",
                               "pick-account", "switch-account"}),
-    "cr-digest": frozenset({"delta", "brief", "waiting", "usage", "briefing", "wake"}),
+    "cr-digest": frozenset({"delta", "brief", "waiting", "decisions", "usage", "briefing", "wake"}),
     "cr-mail": frozenset({"send", "answer", "status", "inbox", "cancel", "off", "audit", "resume"}),
     "cr-task": frozenset({"add", "list", "show", "done", "fail", "watch", "watches", "unwatch", "log", "remind",
                           "reminders", "unremind", "nudge"}),
@@ -77,12 +80,14 @@ ALLOWED = {
     "cr-jarvis": frozenset({"mode", "proposals"}),
     # F5e: read a session's dialog, propose its answer (the keys are the code's, after Lukáš's yes)
     "cr-approve": frozenset({"show", "propose"}),
+    # F6b: never approve | resume (Lukáš's yes to a proposal), nor the lead's own status | need | met | done | take
+    "cr-goal": frozenset({"list", "show", "open", "propose", "push", "pause", "drop"}),
 }
 # Options Jarvis may never pass. `cr-task done --force` closes a delegated task without its evidence; the CLI refuses
 # it to anyone but Lukáš's own shell already, this is the second layer.
 FORBIDDEN = {("cr-task", "done"): frozenset({"--force"}), ("cr-sessions", "close"): frozenset({"--force"})}
 # commands whose arguments may be quoted free text
-TEXT_CMDS = frozenset({"cr-mail", "cr-task", "cr-rules", "cr-sessions", "cr-approve"})
+TEXT_CMDS = frozenset({"cr-mail", "cr-task", "cr-rules", "cr-sessions", "cr-approve", "cr-goal"})
 HELP = frozenset({"-h", "--help"})
 # Options a subcommand cannot run without. `cr-digest delta` without --peek moves the cursor the UserPromptSubmit hook
 # reads from, so what changed (a perm, an ask) would never reach Lukáš's next delta.
@@ -132,7 +137,7 @@ def check(cmd):
     # different line than the one bash runs
     line = cmd.rstrip("\n")
     if not LINE.fullmatch(line):
-        return ("only one cr-sessions, cr-digest, cr-mail, cr-task, cr-rules or cr-jarvis command, without "
+        return ("only one cr-sessions, cr-digest, cr-mail, cr-task, cr-rules, cr-jarvis, cr-approve or cr-goal command, without "
                 "; & | $ ` < > ( ) \\ or a line break")
     if line.split(" ", 1)[0] in TEXT_CMDS:
         return check_text_cmd(line)

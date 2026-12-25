@@ -189,6 +189,16 @@ TRUST_MARKS = (re.compile(r"^\s*(?:❯\s*)?(?:\d\.\s*)?Yes, I trust this folder\
                re.compile(r"^\s*(?:❯\s*)?(?:\d\.\s*)?No, exit\s*$", re.M),
                re.compile(r"Accessing workspace:|Quick safety check: Is this a project you created or one you trust\?"),
                re.compile(r"Enter to confirm"))
+# F6b: Claude 2.1.358 (a private tmux, 30–100 columns) draws it differently, and without its rule the old marks see nothing:
+#   ──── / Trust this folder? / <folder, wrapped rows start with │> / Files here can run code … /
+#   ❯ No, exit / Yes, I trust this folder / enter to confirm · esc to cancel
+# The whole dialog in this order, the two options next to each other under one pointer and nothing below it: a transcript
+# that quotes it has the input box below.
+TRUST_358 = re.compile(
+    r"^─{10,}[ \t]*\n[ \t]*Trust this folder\?[ \t]*\n(?:(?!─)[^\n]*\n){1,20}?"
+    r"(?:[ \t]*❯[ \t]*No, exit[ \t]*\n[ \t]+Yes, I trust this folder"
+    r"|[ \t]+No, exit[ \t]*\n[ \t]*❯[ \t]*Yes, I trust this folder)[ \t]*\n"
+    r"[ \t]*\n[ \t]*enter to confirm\b[^\n]*(?:\n[ \t]*[a-z][^\n]{0,20})?\s*\Z", re.M)
 TRUST_CZ = "důvěra ke složce"
 
 
@@ -196,7 +206,7 @@ def trust_dialog(screen):
     if not isinstance(screen, str):
         return False
     text = _ANSI.sub("", screen).replace("\u00a0", " ")
-    return all(p.search(text) for p in TRUST_MARKS)
+    return all(p.search(text) for p in TRUST_MARKS) or bool(TRUST_358.search(text))
 
 
 def tmux_list_panes(tmux_bin):
@@ -311,7 +321,8 @@ def _size(path):
 
 
 def read_tail(path, max_bytes):
-    """Last `max_bytes` of a file as complete lines (a cut first line is dropped)."""
+    """Last `max_bytes` of a file as complete lines (a cut first line is dropped). Only "\n" ends a line: JSON keeps U+2028,
+    U+2029 and U+0085 as they are inside a text, and `splitlines` cut such an entry in two (F6b A4)."""
     try:
         with open(path, "rb") as f:
             f.seek(0, os.SEEK_END)
@@ -324,7 +335,8 @@ def read_tail(path, max_bytes):
     if start > 0:
         nl = raw.find(b"\n")
         raw = raw[nl + 1:] if nl >= 0 else b""
-    return raw.decode("utf-8", "replace").splitlines()
+    lines = raw.decode("utf-8", "replace").split("\n")
+    return lines if lines[-1] else lines[:-1]
 
 
 # --------------------------------------------------------------------------------------------------------------------
@@ -1008,10 +1020,164 @@ def question_id(s):
     return "q-" + s["questionHash"] if ok and s.get("questionHash") else None
 
 
+# F6b: what Lukáš has to decide is read from the last answer more broadly than `question` (which must end it): a question
+# anywhere in it, or a sentence that says the session waits for his word. Both are only a guess ("asi"): they are listed
+# for him, they never wake anybody. All three patterns read jarvismail.yes_fold (no diacritics, lower case).
+_ASK_FORM = re.compile(
+    r"\b(?:mam|mame|muzu|muzeme|smim|smime|mohu|chces|chcete|mas|mate|vadi|souhlasi[st]\w*|schval\w+|potvrdi[st]\w*|vyhovuje"
+    r"|should (?:i|we)|shall (?:i|we)|may i|can i|do you|would you|are you ok)\b")
+# "Proč to přestalo hrát?" is a heading of the session's own explanation, not a question to anybody
+_RHETORICAL = re.compile(r"\W*(?:a |ale |tak )?(?:proc|jak (?:to|se to)|co (?:se|to|je|z toho)|why|how|what (?:is|was|happened|changed))\b")
+_YOU = r"(?:tebe|tebou|tobe|vas|vami|tv(?:oj|e|uj|ym|ou)\w*|vas(?:e|i|im)\w*|lukas\w*)"
+_YOUR_WORD = r"(?:ano|slovo|souhlas\w*|potvrzeni|schvaleni|rozhodnuti|odpoved\w*|pokyn\w*)"
+_WAITS = re.compile(
+    rf"\b(?:cekam|cekame|ceka|cekaji|pockam|pockame|stoji)\b[^.!?\n]{{0,40}}\bna (?:{_YOU}|{_YOUR_WORD})\b"
+    rf"|\b(?:od|na) {_YOU} (?:cekam|cekame|ceka|potrebuj\w*)\b"
+    rf"|\bpotrebuj(?:u|i|eme)\b[^.!?\n]{{0,40}}\b(?:od {_YOU}|{_YOU} {_YOUR_WORD})\b"
+    rf"|\bna (?:tvoje|tve|vase) {_YOUR_WORD}\b"
+    r"|\bco je na (?:tobe|vas)\b|\b(?:otazk|rozhodnuti)\w* (?:na|pro) (?:tebe|vas)\b"
+    r"|\bceka(?:ji)? (?:(?:jeste|porad|dal|jedna|na odpoved) )*otazk\w*"
+    r"|\b(?:az|jakmile|kdyz|pokud) (?:to |mi )*(?:reknes|reknete|potvrdis|potvrdite|schvalis|schvalite|odsouhlasis|odsouhlasite"
+    r"|souhlasis|souhlasite)\b"
+    r"|\b(?:napis|napiste|rekni|reknete|odpovez|odpovezte)\b[^.!?\n]{0,20}[„“‚‘\"'«»]"
+    r"|\b(?:rekni|reknete|potvrd|potvrdte|schval|schvalte)(?: to| mi)*(?:,| a) (?:hned |pak )?\w+"
+    r"|\bwaiting (?:for|on) (?:you|your)\b|\bonce you (?:confirm|approve|say)\b|\blet me know (?:if|when|whether|which)\b")
+_SENTENCE_END = re.compile(r"(?<=[.!?\n])")
+# a question that asks only for a push is settled once its commits are on origin; one word of anything more is not
+_PUSH = re.compile(r"\bpush\w*|\b\w{0,3}(?:sl|sil)\w* [^.!?\n]{0,30}\b(?:github|origin)\w*")
+_MORE = re.compile(r"nasad|nasaz|deploy|smaz|maz[ae]|merg|slouc|slouz|vyd[ae]|releas|instal|restart|\bs?pust|\bspoust|force|prod|zalo[zs]"
+                   r"|vypn|zapn|zaplat")
+_COMMIT = re.compile(r"(?<![\w-])[0-9a-f]{7,40}(?![\w-])")
+ASK_COMMITS_MAX = 8
+
+
+def _fold(s):
+    s = unicodedata.normalize("NFKD", s)
+    return "".join(c for c in s if not unicodedata.combining(c)).lower()
+
+
+def _asked(sentence):
+    """Does a sentence with a "?" somewhere in an answer ask Lukáš something?"""
+    f = _fold(sentence)
+    heading = sentence.lstrip().startswith(("#", "**"))
+    return bool(_ASK_FORM.search(f)) or not (heading or _RHETORICAL.match(f))
+
+
+def ask_of(text):
+    """What a session's last answer leaves to Lukáš: {text, end, sure, commits} (text raw, `end` as in question_of), or
+    None. `sure` = the answer ends with a question. `commits` = the commits a question about nothing but a push is about
+    ([] when anything else is asked, too)."""
+    if not isinstance(text, str) or not text.strip():
+        return None
+    pars, reals = _PARAGRAPH.split(text), _PARAGRAPH.split(_real_questions(text))
+    found, asks = None, []
+    for i, (par, real) in enumerate(zip(pars, reals)):
+        qs = [q for q in _SENTENCE_END.split(real) if q.endswith("?") and _asked(q)] if "?" in real else []
+        lines = [ln for ln in par.split("\n") if _WAITS.search(_fold(ln))]
+        if not qs and not lines:
+            continue
+        asks += qs or [x for x in re.split(r"(?<=[.!?])\s+", "\n".join(lines)) if _WAITS.search(_fold(x))]
+        alone = "\n" not in par.strip() and (par.lstrip().startswith("#") or par.strip().endswith((":", "**")))
+        if qs:
+            found = (par, real.rfind("?"))
+        elif alone and i + 1 < len(pars):
+            joined = par.rstrip() + "\n" + pars[i + 1]  # a heading alone says nothing: what stands below it goes along
+            found = (joined, len(joined.rstrip()) - 1)
+        else:
+            found = (par, par.rfind(lines[-1]) + len(lines[-1]) - 1)
+    raw, end = question_of(text)
+    sure = raw is not None and text.rstrip().rstrip("*_`)\"' ").rstrip().endswith("?")
+    if sure:
+        asks = asks or [raw]
+    elif found:
+        par, end = found
+        raw, end = par.strip(), end - (len(par) - len(par.lstrip()))
+    else:
+        return None
+    commits = []
+    if all(_PUSH.search(_fold(a)) and not _MORE.search(_fold(a)) for a in asks):
+        commits = sorted(set(_COMMIT.findall(raw) or _COMMIT.findall(text)))
+        commits = commits if len(commits) <= ASK_COMMITS_MAX else []
+    return {"text": raw, "end": end, "sure": sure, "commits": commits}
+
+
+# The pasted line of Lukáš's own answer that Jarvis delivered (jarvismail.line_of): the one line of Jarvis's that answers
+# a question; his other mail, a push among it, answers nothing.
+ANSWER_SUBJECT = "Lukášova odpověď přes Jarvise"
+_ANSWER_LINE = re.compile(r"\s*" + JARVIS_MAIL_RE.pattern + " " + ANSWER_SUBJECT)
+_MAIL_LINE = re.compile(r"\s*\[jarvis (m-\d{8}T\d{6}-[0-9a-f]{4})\] ")
+
+
+def is_lukas_word(d):
+    """Does this prompt (_is_prompt) bring a word of Lukáš's? Only that ends a question or a wait for him: a finished task,
+    a peer's message or a push starts a turn, and the question before it still stands (F6b U1)."""
+    return _is_human(d) or bool(_ANSWER_LINE.match(_prompt_plain(d)))
+
+
+def mail_id(d):
+    """The id of the mail when this prompt is a line Jarvis delivered, else None. Whose word it is, its record says (`auto`)."""
+    m = _MAIL_LINE.match(_prompt_plain(d))
+    return m.group(1) if m else None
+
+
+ESC = "[Request interrupted"
+_REJECTED = "The user doesn't want to proceed with this tool use"
+
+
+def lukas_word(d):
+    """The text of what Lukáš did in the session with this entry (through `unqueued`), or None when it is not his (F6b E1): a
+    prompt he typed, the line of his answer Jarvis delivered, an Esc, his answer to AskUserQuestion, a tool he rejected ("" when
+    he wrote nothing to it). Any other mail of his is known by its record only (jarvisgoal.mail_words)."""
+    if d.get("type") != "user" or d.get("isSidechain"):
+        return None
+    if _is_prompt(d):
+        said = _prompt_plain(d)
+        return said if is_lukas_word(d) or said.lstrip().startswith(ESC) else None
+    r = d.get("toolUseResult")
+    if isinstance(r, dict) and isinstance(r.get("answers"), dict) and r["answers"]:
+        return "\n".join(str(v) for v in r["answers"].values())
+    c = (d.get("message") or {}).get("content")
+    for b in c if isinstance(c, list) else ():
+        if isinstance(b, dict) and b.get("type") == "tool_result" and b.get("is_error"):
+            t = b.get("content")
+            t = _prompt_plain({"message": {"content": t}}) if isinstance(t, list) else t
+            if isinstance(t, str) and t.startswith(_REJECTED):
+                return t.partition("the user said:")[2].strip()
+    return None
+
+
+def unqueued(d):
+    """What Lukáš types while the session works never becomes a `user` entry: Claude Code writes it as an `attachment`
+    (`queued_command`, commandMode `prompt`, origin `human`) when it hands it to the running turn (2.1.220 to 2.1.358,
+    718 of them in 400 live transcripts, none written a second time as `user`). Such an entry is returned as the prompt it is,
+    any other one unchanged: a machine's queued line (a finished task, a peer, a push) starts no turn and answers nothing."""
+    a = d.get("attachment")
+    if d.get("type") != "attachment" or not isinstance(a, dict) or a.get("type") != "queued_command" \
+            or a.get("commandMode") != "prompt" or a.get("isMeta") or not isinstance(a.get("origin"), dict) \
+            or a["origin"].get("kind") != "human":
+        return d
+    p = dict(d, type="user", origin=a["origin"], message={"role": "user", "content": a.get("prompt")})
+    return p if _is_prompt(p) and is_lukas_word(p) else d
+
+
+def handed_ms(d, before):
+    """When the entry (from `unqueued`) reached the session. A line typed while it worked carries the time of the typing, and
+    the session gets it only after what stands before it in the file (8 s later in the middle, 17 min at most in 700 live
+    transcripts): then it is `before`, the newest time of the earlier rows."""
+    ms = _ts_ms(d.get("timestamp"))
+    return max(ms, before) if ms is not None and d.get("attachment") else ms
+
+
+def _starts_no_turn(d):
+    """A prompt entry after which Claude does not work: the summary of a compaction (it compacts idle sessions by itself),
+    a local command (`/model`). The question before it still stands."""
+    return bool(d.get("isCompactSummary")) or _prompt_plain(d).lstrip().startswith(("<command-name>", "<local-command"))
+
+
 # The version of transcript_info's output, stored with every session (`trV`): jarvis-d seeds its transcript cache from
 # status.json only when it matches, so after an update every tail is read once again. Raise it with EVERY change of what
 # transcript_info returns or of how build_sessions stores it.
-TR_V = 5
+TR_V = 10
 
 
 def transcript_info(path, max_bytes=TRANSCRIPT_TAIL_BYTES, keep_texts=0):
@@ -1020,14 +1186,17 @@ def transcript_info(path, max_bytes=TRANSCRIPT_TAIL_BYTES, keep_texts=0):
     prompt: Claude Code writes each block of an answer as its own record, with the tools in between. `questionHash`
     names the question by all of it (U3, W1: "Smažu /tmp/x." and "Smažu zálohy." before one "Mám pokračovat?" are two
     questions); None when the turn began out of reach, such a question has no code."""
-    info = {"title": None, "lastPrompt": None, "lastPromptMs": None, "lastHumanMs": None, "lastAssistantMs": None,
+    info = {"title": None, "lastPrompt": None, "lastPromptMs": None, "lastHumanMs": None, "lastWordMs": None, "lastAssistantMs": None,
             "endsWithQuestion": False, "question": None, "questionEnd": -1, "questionHash": None,
-            "limitHit": None}
+            "limitHit": None, "ask": None}
+    said, said_ms = None, None  # the last answer nobody replied to yet (ask_of)
+    before = []  # the ends of the turns before it, since Lukáš's last word: a machine's prompt answers no question
     texts = collections.deque(maxlen=keep_texts or 1)
     custom = None
     turn, whole = [], False
     auto_cont = None
     mail_after_hit = False
+    newest = 0
     for line in read_tail(path, max_bytes):
         if not line.startswith("{"):
             continue
@@ -1037,6 +1206,10 @@ def transcript_info(path, max_bytes=TRANSCRIPT_TAIL_BYTES, keep_texts=0):
             continue
         if not isinstance(d, dict):
             continue
+        d = unqueued(d)
+        if lukas_word(d) is not None:
+            info["lastWordMs"] = handed_ms(d, newest)  # wider than lastHumanMs: a dialog's answer and an Esc, too
+        newest = max(newest, _ts_ms(d.get("timestamp")) or 0)
         t = d.get("type")
         if t == "ai-title" and isinstance(d.get("aiTitle"), str):
             info["title"] = d["aiTitle"]
@@ -1049,6 +1222,12 @@ def transcript_info(path, max_bytes=TRANSCRIPT_TAIL_BYTES, keep_texts=0):
             if _is_human(d):
                 info["lastHumanMs"] = info["lastPromptMs"]
             turn, whole = [], True
+            if not _starts_no_turn(d):
+                if is_lukas_word(d) or _prompt_plain(d).lstrip().startswith(ESC):
+                    before = []
+                elif said:
+                    before.append((said, said_ms))
+                said = None
             if info["limitHit"] and JARVIS_MAIL_RE.search(_prompt_plain(d)):
                 mail_after_hit = True
             if auto_cont and auto_cont.get("autoContinueMs") and \
@@ -1085,10 +1264,19 @@ def transcript_info(path, max_bytes=TRANSCRIPT_TAIL_BYTES, keep_texts=0):
                 mail_after_hit = False
                 turn.append(txt)
                 info["lastAssistantMs"] = _ts_ms(d.get("timestamp"))
+                said, said_ms = txt, info["lastAssistantMs"]
                 if keep_texts:
                     texts.append({"ms": info["lastAssistantMs"], "text": txt})
     if custom:
         info["title"] = custom
+    info["ask"] = ask_of(said)
+    if info["ask"]:
+        info["ask"]["ms"] = said_ms
+    else:
+        # one from before a machine's turn is only a guess: a peer or the session itself may have settled it
+        old = next(((a, ms) for a, ms in ((ask_of(t), ms) for t, ms in reversed(before)) if a), None)
+        if old:
+            info["ask"] = dict(old[0], ms=old[1], sure=False)
     if turn:
         tail = turn[-1].rstrip().rstrip("*_`)\"' ").rstrip()
         info["endsWithQuestion"] = tail.endswith("?")
@@ -1464,7 +1652,7 @@ def build_sessions(env, regs, panes, manifest, fold, self_name=None, tr_cache=No
             # `‹b›` -> `"b"`), and a text that changes by itself would be news in the delta (F5g).
             esc = (lambda t, _n: t or "") if ti.get("_safe") else safe_text
             s["lastPromptMs"] = ti.get("lastPromptMs")
-            s["lastHumanMs"] = ti.get("lastHumanMs")
+            s["lastHumanMs"], s["lastWordMs"] = ti.get("lastHumanMs"), ti.get("lastWordMs")
             s["lastAssistantMs"] = ti.get("lastAssistantMs")
             s["endsWithQuestion"] = bool(ti.get("endsWithQuestion"))
             lh = ti.get("limitHit")
@@ -1479,6 +1667,8 @@ def build_sessions(env, regs, panes, manifest, fold, self_name=None, tr_cache=No
             s["question"], s["questionCut"] = ((ti.get("question"), bool(ti.get("questionCut"))) if ti.get("_safe")
                                                else question_line(ti.get("question"), ti.get("questionEnd")))
             s["questionHash"] = ti.get("questionHash")
+            s["ask"] = _stored_ask(ti)
+            s["turnOver"] = _turn_over(s["state"], fs)
             att = _attention(s, fs, ti, now_ms)
             if att and att["kind"] == "question":
                 att["text"] = s["question"] or ""  # escaped above, once
@@ -1543,6 +1733,24 @@ def _claude_under(kids, root, limit=4096):
                 return c
             q.append(c)
     return None
+
+
+def _stored_ask(ti):
+    """The `ask` of transcript_info as status.json keeps it: its text escaped and cut like a question, once."""
+    a = ti.get("ask")
+    if not isinstance(a, dict) or ti.get("_safe"):
+        return a if isinstance(a, dict) else None
+    text, _cut = question_line(a.get("text"), a.get("end", -1))
+    return {"text": text or "", "sure": bool(a.get("sure")), "commits": a.get("commits") or [], "ms": a.get("ms")}
+
+
+def _turn_over(state, fs):
+    """Has the session said its last word? Idle, or its turn ended with something left running on the background. Wider
+    than _attention on purpose: after a restart the last event is `start`, and the question from before still stands."""
+    ev = (fs.get("last") or {}).get("ev")
+    if state in ("bg", "shell"):
+        return ev in (None, "stop", "start")
+    return state == "idle" or (state == "busy" and ev == "stop" and bool((fs.get("stop") or {}).get("bg")))
 
 
 def _attention(s, fs, ti, now_ms):

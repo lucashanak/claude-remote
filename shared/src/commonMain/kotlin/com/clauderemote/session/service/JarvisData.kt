@@ -65,14 +65,14 @@ data class JarvisProposal(
     val kind: JarvisProposalKind = JarvisProposalKind.MAIL,
     /** The CLI's one Czech sentence (`title`), null from the mail fallback (the card then words it itself). */
     val title: String? = null,
-    /** Server epoch ms after which the proposal lapsed (10 min for actions), null = unknown. */
+    /** Server epoch ms after which the proposal lapsed (10 min for actions, a day for a goal), null = unknown. */
     val expiresMs: Long? = null,
     val via: JarvisProposalSource = JarvisProposalSource.MAIL,
 )
 
 /** The contract's `kind`. An unknown kind is not shown: approving something the app cannot describe is not consent. */
 enum class JarvisProposalKind(val wire: String) {
-    MAIL("mail"), OPEN("open"), CLOSE("close"), RESTORE("restore");
+    MAIL("mail"), OPEN("open"), CLOSE("close"), RESTORE("restore"), GOAL("goal");
 
     companion object {
         fun of(wire: String?): JarvisProposalKind? = entries.firstOrNull { it.wire == wire }
@@ -251,10 +251,16 @@ object JarvisData {
         JarvisProposalKind.OPEN -> "Návrh: otevřít ${p.to.trimEnd('/').substringAfterLast('/').ifBlank { p.to }}"
         JarvisProposalKind.CLOSE -> "Návrh: zavřít ${aliasOf(p.to)}"
         JarvisProposalKind.RESTORE -> "Návrh: obnovit ${aliasOf(p.to)}"
+        // up to three leads, separated by a blank; the title below names the goals
+        JarvisProposalKind.GOAL -> "Návrh: hlídat a popohánět ${p.to.split(' ').joinToString(", ") { aliasOf(it) }}"
     }
 
-    /** The approve button's word: mail is sent, an action is carried out. */
-    fun approveLabel(p: JarvisProposal): String = if (p.kind == JarvisProposalKind.MAIL) "Poslat" else "Provést"
+    /** The approve button's word: mail is sent, a goal is approved, an action is carried out. */
+    fun approveLabel(p: JarvisProposal): String = when (p.kind) {
+        JarvisProposalKind.MAIL -> "Poslat"
+        JarvisProposalKind.GOAL -> "Schválit"
+        else -> "Provést"
+    }
 
     /** What the screen says after an approval went through: the CLI's own sentence when it has one. */
     fun approvedNotice(p: JarvisProposal, cliMessage: String): String =

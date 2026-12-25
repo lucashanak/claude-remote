@@ -7,7 +7,7 @@ import unittest
 from unittest import mock
 
 import jarvislib as J
-from jarvis_fixtures import Fx, T0, assistant, ev_line, tool_result, user
+from jarvis_fixtures import Fx, T0, assistant, dialog_answer, ev_line, queued, rejected, tool_result, user
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 
@@ -483,6 +483,38 @@ class TranscriptTest(unittest.TestCase):
         self.assertEqual(i["lastHumanMs"], T0 - 60000)
         i = J.transcript_info(self.fx.transcript("/w", "abcdef09-0000", [dict(user("ano, pushni", ts=ts(-10)), origin={"kind": "human"})]))
         self.assertEqual(i["lastHumanMs"], T0 - 10000)
+
+    def test_f6b_d2_what_he_types_while_it_works_is_his_message(self):
+        """Claude Code writes it as an `attachment`, never as a `user` entry."""
+        def info(*rows):
+            return J.transcript_info(self.fx.transcript("/w", "abcdef09-0000", [user("ahoj", ts=ts(-60)), *rows]))
+        ask = assistant("Mám pokračovat?", ts=ts(-30))
+        for more in ((), (assistant("Dobře.", ts=ts(-5)),)):
+            i = info(ask, queued("ano", ts=ts(-10)), *more)
+            self.assertEqual((i["lastHumanMs"], i["lastPromptMs"], i["endsWithQuestion"], i["ask"]), (T0 - 10000, T0 - 10000, False, None))
+        for q in (queued("ano", ts=ts(-10), kind="peer", isMeta=True), queued("[jarvis m-20261106T213400-ab12] Pokračuj.", ts=ts(-10))):
+            i = info(ask, q)
+            self.assertEqual((i["lastHumanMs"], i["lastPromptMs"], i["question"]), (T0 - 60000, T0 - 60000, "Mám pokračovat?"))
+
+    def test_f6b_e1_his_word_is_more_than_a_message(self):
+        """`lastWordMs`: a dialog's answer, a rejected tool and an Esc count, too; the alerts' `lastHumanMs` stays as it was."""
+        def info(row):
+            i = J.transcript_info(self.fx.transcript("/w", "abcdef09-0000", [user("ahoj", ts=ts(-60)), assistant("Jdu na to.", ts=ts(-30)), row]))
+            return i["lastWordMs"], i["lastHumanMs"]
+        for row in (dialog_answer({"Která?": "modrá"}, ts=ts(-10)), rejected("ne", ts=ts(-10)), rejected(ts=ts(-10)),
+                    user("[Request interrupted by user]", ts=ts(-10)), user(f"[jarvis m-20261106T213400-ab12] {J.ANSWER_SUBJECT}", ts=ts(-10))):
+            self.assertEqual(info(row), (T0 - 10000, T0 - 60000))
+        self.assertEqual(info(queued("ano", ts=ts(-10))), (T0 - 10000, T0 - 10000))
+        for row in (tool_result(ts(-10)), user("<task-notification>x</task-notification>", ts=ts(-10)),
+                    user("[jarvis m-20261106T213400-ab12] Pokračuj.", ts=ts(-10))):
+            self.assertEqual(info(row), (T0 - 60000, T0 - 60000))
+
+    def test_f6b_e3_only_a_newline_ends_a_line(self):
+        p = os.path.join(self.fx.home, "x.jsonl")
+        for raw, out in (("a\u2028b\u2029c\x85d\ne\n", ["a\u2028b\u2029c\x85d", "e"]), ("a\nb", ["a", "b"]), ("", []), ("a\n\n", ["a", ""])):
+            with open(p, "w", encoding="utf-8") as f:
+                f.write(raw)
+            self.assertEqual(J.read_tail(p, 1000), out)
 
     def test_u5_a_compaction_summary_is_no_human_message(self):
         i = J.transcript_info(self.fx.transcript("/w", "abcdef09-0000", [

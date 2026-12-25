@@ -28,6 +28,7 @@ import jarvisops as JO  # noqa: E402
 import jarvisswitch as JS  # noqa: E402
 import test_jarvisops as TO  # noqa: E402
 from jarvis_fixtures import T0, Fx, assistant, user  # noqa: E402
+from test_jarvismail import ts  # noqa: E402
 
 JARVIS, TARGET, OTHER = TO.JARVIS, TO.TARGET, TO.OTHER
 FIX = os.path.join(HERE, "fixtures")
@@ -297,7 +298,7 @@ class Base(TO.Base):
 
     def say(self, text):
         self.jarvis_tr = self.fx.transcript("/home/u/jarvis", f"{11:08x}-0000-4000-8000-000000000000",
-                                            [user("přesuň je"), assistant(text)])
+                                            [user("přesuň je"), assistant(text, ts=ts(self.fx.clock.ms))])
 
     def lukas_says(self, text, m=None, said=None):
         """The hook: Jarvis's last answer (`said`) is in his transcript, then Lukáš's prompt."""
@@ -1773,7 +1774,7 @@ class Round3Test(WorkerBase):
         short = J.short_name(TARGET)
         base = f"Přesunu {short} na účet lukas-kontexta (50 % týdne)."
         self.assertEqual(p["title"], base + f" Pozor, restart ukončí workflow a procesy, které v {short} běží.")
-        self.assertIn("Větu „" + p["title"] + "“ řekni", out)
+        self.assertIn("doslova a skonči tím: „" + p["title"] + " Ano?“", out)
         self.lukas_says("ano", said="Pane, " + base + " Ano?")
         self.assertEqual(self.ops.get(p["id"])["state"], "proposed")  # the warning was not said: no yes
         self.lukas_says("ano", said="Pane, " + p["title"] + " Ano?")
@@ -2444,7 +2445,8 @@ class Round5Test(WorkerBase):
         self.assertNotIn("switchIntent", JO.INTENT)
         with open(os.path.join(HERE, "project", "CLAUDE.jarvis.md"), encoding="utf-8") as f:
             doc = f.read()
-        self.assertIn("**Hned** jen na\n  celý krátký rozkaz ve tvaru „Přesuň X na Y“", doc)
+        self.assertIn("jde jen Lukášův celý rozkaz", " ".join(doc.split()))
+        self.assertIn("„Přesuň X na Y“", doc)
         self.assertLessEqual(len(doc.splitlines()), 200)
 
     # ---- K2
@@ -2547,7 +2549,7 @@ class Round5Test(WorkerBase):
 
     def test_k4_s11_the_stored_question_is_a_switchs_only(self):
         self.ops.propose("restore", TARGET, "Vrátím A.", "", {"ask": "Něco jiného. Ano?"}, "p-1", self.fx.clock.ms)
-        self.assertIsNone(self.approve_sentence())
+        self.assertEqual(self.approve_sentence(), "Vrátím A. Ano?")  # its own sentence, never another kind's `ask`
 
 
 class Round5bTest(WorkerBase):

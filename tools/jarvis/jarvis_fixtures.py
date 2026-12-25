@@ -149,9 +149,29 @@ def user(text, ts="2026-11-06T21:19:00Z", **kw):
     return dict({"type": "user", "timestamp": ts, "message": {"role": "user", "content": text}}, **kw)
 
 
+def queued(text, ts="2026-11-06T21:19:00Z", kind="human", **kw):
+    """What was typed (or came) while the session worked, as Claude Code 2.1.358 keeps it."""
+    a = dict({"type": "queued_command", "commandMode": "prompt", "prompt": text, "origin": {"kind": kind}, "timestamp": ts}, **kw)
+    return {"type": "attachment", "timestamp": ts, "isSidechain": False, "attachment": a}
+
+
 def tool_result(ts="2026-11-06T21:19:10Z"):
     return {"type": "user", "timestamp": ts,
             "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "t", "content": "ok"}]}}
+
+
+def dialog_answer(answers, ts="2026-11-06T21:19:10Z", **kw):
+    """Lukáš's answer to AskUserQuestion, as Claude Code 2.1.358 keeps it."""
+    return dict(tool_result(ts), toolUseResult={"questions": [], "answers": answers, "annotations": {}}, **kw)
+
+
+def rejected(said=None, ts="2026-11-06T21:19:10Z", blocks=False):
+    """A tool Lukáš rejected, with what he wrote to it."""
+    t = "The user doesn't want to proceed with this tool use. The tool use was rejected (eg. if it was a file edit, the new_string " \
+        "was NOT written to the file). " + (f"To tell you how to proceed, the user said:\n{said}" if said else
+                                           "STOP what you are doing and wait for the user to tell you how to proceed.")
+    return {"type": "user", "timestamp": ts, "toolUseResult": "Error: " + t, "message": {"role": "user", "content": [
+        {"type": "tool_result", "tool_use_id": "t", "is_error": True, "content": [{"type": "text", "text": t}] if blocks else t}]}}
 
 
 def assistant(text, ts="2026-11-06T21:19:30Z", **kw):

@@ -205,6 +205,21 @@ class JarvisDataTest {
         assertEquals("Odesláno do fronty: a", JarvisData.approvedNotice(ps.first { it.kind == JarvisProposalKind.MAIL }, ""))
     }
 
+    @Test fun aGoalProposalShowsItsSentenceAndDetailAndCanBeApproved() {
+        val p = JarvisData.parseJarvisProposals(
+            """[{"id": "x-20261225T070000-ab12", "kind": "goal", "target": "claude-server-kx-yolo--issues claude-server-web--fyzio",
+            "title": "Smím hlídat a popohánět? Ano?", "detail": "Cíl: Issues\nHotovo, když: CI zelené\nVede: issues (/home/u/kx)",
+            "created": 10, "expires": 86400010}]""",
+        )!!.single()
+        assertEquals(JarvisProposalKind.GOAL, p.kind)
+        assertEquals("Návrh: hlídat a popohánět issues, fyzio", JarvisData.heading(p))
+        assertEquals("Smím hlídat a popohánět? Ano?", p.title)
+        assertEquals("Cíl: Issues\nHotovo, když: CI zelené\nVede: issues (/home/u/kx)", p.text)
+        assertEquals("Schválit", JarvisData.approveLabel(p))
+        assertTrue(JarvisData.canApprove(p, seenWhole = true, nowMs = 20))
+        assertFalse(JarvisData.canApprove(p, seenWhole = false, nowMs = 20))
+    }
+
     @Test fun expiryIsJudgedByTheServersClock() {
         // LOW-2: `expires` is server time; a phone 5 min ahead must not see a live proposal as lapsed
         val close = JarvisData.parseJarvisProposals(jarvisProposalsJson)!!.first { it.kind == JarvisProposalKind.CLOSE }

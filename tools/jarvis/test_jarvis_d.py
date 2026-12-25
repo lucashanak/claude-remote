@@ -269,6 +269,11 @@ class DaemonTest(unittest.TestCase):
         with open(os.path.join(self.fx.state, "status.json")) as f:
             self.assertNotIn("<b>", f.read())
 
+    def test_f6b_the_time_of_his_last_word_is_in_the_status(self):
+        self.ask("Mám pokračovat?")
+        for _a, s, _g in self.runs():  # a fresh read and the seed of the next cron run
+            self.assertIsInstance(s["lastWordMs"], int)
+
     def test_f5g_a_status_of_an_older_version_is_read_again(self):
         self.ask("Mám pokračovat?")
         D.Daemon(self.fx.env()).tick()

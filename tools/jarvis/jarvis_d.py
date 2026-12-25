@@ -49,6 +49,12 @@ a sign of life for 30 min), crashed (gone/dead mid-work or with Jarvis's task), 
 every 30 min. `<state>/wake-off` switches the wakes off (templates only), the saver does the same while Jarvis's own
 account is spent (≥ 95 % 7 d / ≥ 85 % 5 h). `alerts` in status.json adds {wake: on|<why off>, saver}.
 
+F6b: jarvisdecide.Morning says once a day, on Lukáš's first sign of life after the night (at 9:00 at the latest), what he
+has to decide: a line of the code's own, without a wake; its state is `morning` in d-state.json.
+
+F6b: jarvisgoal.GoalWorker tells Lukáš about every approval of a goal and pushes the approved goals on (at most one a
+tick), by the rules of jarvisgoal.check; its state is `goals` in d-state.json, its verdicts `<state>/goal-push.json`.
+
 F5g: jarvisguard.Guard looks at Jarvis himself in every tick (dialog, not running, no registry record, tmux silent) and
 tells Lukáš once per outage, with the reason when three wakes in a row did not get through (F6a); its state is `guard` in
 d-state.json.
@@ -104,8 +110,9 @@ class Daemon:
                     "questionCut": s.get("questionCut"), "questionHash": s.get("questionHash"),
                     "title": s.get("title"), "lastPrompt": s.get("lastPrompt"),
                     "lastPromptMs": s.get("lastPromptMs"), "lastHumanMs": s.get("lastHumanMs"),
+                    "lastWordMs": s.get("lastWordMs"),
                     "lastAssistantMs": s.get("lastAssistantMs"),
-                    "endsWithQuestion": s.get("endsWithQuestion"),
+                    "endsWithQuestion": s.get("endsWithQuestion"), "ask": s.get("ask"),
                     # live 2026-11-10: without it every new cron run dropped `limit` of a session that stands on
                     # its limit (its transcript does not change, so the seeded entry is used as it is)
                     "limitHit": s.get("limit") if isinstance(s.get("limit"), dict) else None})
@@ -167,6 +174,23 @@ class Daemon:
             self.switch = JS.SwitchWorker(env, st.get("sw"), mail=self.mail.mail, log=self.log)
         except Exception:
             self.log("switch off: " + traceback.format_exc(limit=3))
+        # F6b: the morning line (what Lukáš has to decide); lazy like the rest
+        self.morning = None
+        self._morning_state = st.get("morning")
+        try:
+            import jarvisdecide as JD
+            self.morning = JD.Morning(env, st.get("morning"), mail=self.mail.mail, log=self.log,
+                                      persist=self._write_dstate)
+        except Exception:
+            self.log("morning off: " + traceback.format_exc(limit=3))
+        self.goals = None
+        self._goals_state = st.get("goals")
+        try:
+            import jarvisgoal as JG
+            self.goals = JG.GoalWorker(env, st.get("goals"), mail=self.mail.mail, log=self.log,
+                                       persist=self._write_dstate)
+        except Exception:
+            self.log("goals off: " + traceback.format_exc(limit=3))
         self.time_left = lambda: 60.0
         self.integrity, self.integrity_at = [], 0
         self.archive_pruned = False
@@ -257,6 +281,17 @@ class Daemon:
                 self._write_dstate()
         except Exception:
             self.log("alerts: " + traceback.format_exc(limit=3))
+        if self.morning:
+            try:
+                if self.morning.tick(sessions, now):
+                    self._write_dstate()
+            except Exception:
+                self.log("morning: " + traceback.format_exc(limit=3))
+        if self.goals:
+            try:
+                self.goals.tick(sessions, self.fold, self.usage, now, self.time_left)
+            except Exception:
+                self.log("goals: " + traceback.format_exc(limit=3))
         # F5d: after the alerts (an open wake holds a switch back); its summary reaches status.json next tick
         if self.acct and self.time_left() >= JO_MIN_TIME_LEFT_S:
             try:
@@ -313,6 +348,8 @@ class Daemon:
              "acct": self.acct.state if self.acct else self._acct_state,
              "guard": self.guard.state if self.guard else self._guard_state,
              "fresh": self.fresh.state if self.fresh else self._fresh_state,
+             "morning": self.morning.state if self.morning else self._morning_state,
+             "goals": self.goals.state if self.goals else self._goals_state,
              "sw": self.switch.state if self.switch else self._switch_state},
             separators=(",", ":")))
 

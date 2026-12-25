@@ -323,7 +323,7 @@ class OpenTest(Base):
     def test_a_project_jarvis_chose_is_a_proposal_and_yes_runs_it(self):
         rc, out, _ = self.sessions_cli("open", "kontexta", "--alias", "pdf")
         self.assertEqual(rc, 0)
-        self.assertIn("Zeptej se Lukáše: „Otevřu pdf v kontexta na účtu lukas-kontexta. Ano?“", out)
+        self.assertIn("Zeptej se Lukáše doslova a skonči tím: „Otevřu pdf v kontexta na účtu lukas-kontexta. Ano?“", out)
         self.assertIn("projekt Lukáš ve zprávě nejmenoval", out)
         self.assertEqual(self.actions(), [])
         p = self.ops.proposals(self.fx.clock.ms)
@@ -440,7 +440,7 @@ class CloseTest(Base):
 
     def test_not_named_is_a_proposal_with_the_question(self):
         rc, out, _ = self.sessions_cli("close", "jarvis-test")
-        self.assertIn("Zeptej se Lukáše: „Zavřít jarvis-test? Má 2 necommitnuté soubory, konverzaci si pamatuju. Ano?“",
+        self.assertIn("Zeptej se Lukáše doslova a skonči tím: „Zavřít jarvis-test? Má 2 necommitnuté soubory, konverzaci si pamatuju. Ano?“",
                       out)
         self.assertEqual(self.actions(), [])
         xid = self.ops.proposals(self.fx.clock.ms)[0]["id"]

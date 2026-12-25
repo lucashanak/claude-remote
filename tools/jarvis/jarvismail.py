@@ -171,7 +171,9 @@ HIGH_IMPACT = re.compile(r"prod|db-|deploy|proxmox", re.IGNORECASE)
 # F5g V2 `cr-mail answer`: the question's code (jarvislib.question_id) as Jarvis is shown it, how long the answer may
 # still go out, and what is never answered through him, in the question or in the answer (on yes_fold)
 QUESTION_RE = re.compile(r"(?:q-)?([0-9a-f]{16})")
-ANSWER_TTL_MS = 30 * 60 * 1000
+ANSWER_TTL_MS = 30 * 60 * 1000  # from Lukáš's yes to the paste
+ANSWER_CHECK_MS = 30 * 1000
+ANSWER_STAND_MS = 12 * 3600 * 1000  # F6b: how long the proposal of an answer waits for that yes, as an `approve` does
 # "prod", "na produ", "prod_db", "prodovou", "production", but not "produkt" or "prodej" (U4, W2)
 ANSWER_STOP = re.compile(r"(?<![a-z])prod(?:u|e|em|ov\w*|uction\w*)?(?![a-z])|produkc|deploy|\bnasad|\bnasaz|proxmox")
 
@@ -423,6 +425,11 @@ class Target:
 
     def __init__(self, name, pane, pane_pid, pid, reg):
         self.name, self.pane, self.pane_pid, self.pid, self.reg = name, pane, pane_pid, pid, reg
+
+
+def answer_stands(rec):
+    """F6b: the proposal of an answer stands with its question, like an `approve`; one written before F6b lives 10 min."""
+    return bool(rec.get("answer")) and rec.get("hotUntil") is not None
 
 
 class Mail:
@@ -766,18 +773,21 @@ class Mail:
 
     def _pending(self):
         """How many proposals (mail and actions) Lukáš is about to answer: they hold the wakes, the account switch and
-        another cr-approve. A standing `approve` (F5g B1) holds nothing."""
-        n = sum(1 for r in self.all() if r["state"] == "proposed")
+        another cr-approve. A standing `approve`, `goal` or answer (F5g B1, F6b) holds nothing."""
+        now = self.env.now_ms()
+        n = sum(1 for r in self.all() if r["state"] == "proposed" and not (answer_stands(r) and now >= r["hotUntil"]))
         try:
             import jarvisops as JO
-            n += JO.Ops(self.env, mail=self).hot(self.env.now_ms())
+            n += JO.Ops(self.env, mail=self).hot(now)
         except Exception:  # noqa: BLE001  unknown = something waits
             n += 1
         return n
 
     def _candidates(self, prompt, transcript):
-        """How many proposals (mail and actions) a bare yes may mean: it approves only a lone one (M1)."""
-        n = sum(1 for r in self.all() if r["state"] == "proposed")
+        """How many proposals (mail and actions) a bare yes may mean: it approves only a lone one (M1). A standing answer
+        counts only when he just got its sentence."""
+        n = sum(1 for r in self.all() if r["state"] == "proposed" and (
+            not answer_stands(r) or self._unheard(r, prompt, transcript) in (None, "late", "newer-alert")))
         try:
             import jarvisops as JO
             n += JO.Ops(self.env, mail=self).candidates(prompt, transcript)
@@ -854,14 +864,16 @@ class Mail:
     def _unheard(self, rec, prompt, transcript):
         """F5g B3: why a bare yes cannot mean this message, or None: Jarvis's last turn did not end with its sentence
         and no `jask` with it followed that turn (Lukáš would approve a text he never got; R5), another line came after
-        that `jask`, or it is too long to be said. A record from before B3 has no sentence and is decided as it was."""
+        that `jask`, he got it more than 10 minutes ago (F6b), or it is too long to be said."""
         if not rec.get("ask"):
-            return None
+            return "unsaid"
         if rec.get("askLong"):
             return "long"
         try:
             import jarvisops as JO
             how, at = JO.heard(rec, rec["ask"], transcript, prompt)
+            if how and not 0 <= self.env.now_ms() - at <= JO.YES_MAX_MS:
+                return "late"
             if how == "asked" and JO.Ops(self.env, mail=self).newer_alert(at, rec["ask"]):
                 return "newer-alert"
             if how:
@@ -880,19 +892,53 @@ class Mail:
             # an order with an id approves exactly that one, a bare yes only a lone one
             named = {r["id"] for r in props if orders_id(prompt, r["id"])}
             for rec in props:
+                if answer_stands(rec):
+                    self._decide_answer(rec, prompt, now, single, len(props) == 1, cur_id, transcript)
+                    continue
                 ok = (isinstance(prompt, str) and prev_id is not None and rec.get("prompt") == prev_id
                       and 0 <= now - (J._int(rec.get("created")) or 0) <= PROMPT_FRESH_MS
                       and (rec["id"] in named if named else short_yes))
                 why = self._unheard(rec, prompt, transcript) if ok and rec["id"] not in named else None
                 if why:
-                    rec["prompt"] = cur_id
-                    first, rec["unreadAt"] = not rec.get("unreadAt"), rec.get("unreadAt") or now
-                    # the first one is told to Lukáš too (jarvis-d; R5), as an approval's
-                    self.transition(rec, "proposed", ev="unread" if first else "unread-again", reason=why)
+                    self._unread(rec, now, cur_id, why)
                 elif ok:
                     self.transition(rec, "queued", ev="approved")
                 else:
                     self.transition(rec, "dropped", reason="no-yes")
+
+    def _unread(self, rec, now, cur_id, why):
+        rec["prompt"] = cur_id
+        first, rec["unreadAt"] = not rec.get("unreadAt"), rec.get("unreadAt") or now
+        # the first one is told to Lukáš too (jarvis-d; R5), as an approval's
+        self.transition(rec, "proposed", ev="unread" if first else "unread-again", reason=why)
+
+    def _decide_answer(self, rec, prompt, now, single, lone, cur_id, transcript):
+        """F6b, under lock(): Lukáš's prompt and one standing answer, by the rules of an `approve`
+        (jarvisops._decide_approve). A yes sends it for ANSWER_TTL_MS; whether the question still stands is checked by
+        deliver() right before the paste."""
+        import jarvisops as JO
+        why = self._unheard(rec, prompt, transcript)
+        said, named = why in (None, "late", "newer-alert"), orders_id(prompt, rec["id"])
+        if not isinstance(prompt, str) or now >= J._int(rec.get("expires")):
+            self.transition(rec, "dropped", reason="no-yes")
+        elif not (is_yes(prompt) or named):
+            words = yes_fold(prompt)
+            no = words.replace(rec["id"].lower(), " ")
+            if JO.NO_RE.fullmatch(no.strip(" ,:\t\n")) and (said or no != words):
+                self.transition(rec, "dropped", reason="rejected", decidedBy="prompt")
+            elif now < rec["hotUntil"]:
+                rec["hotUntil"] = now
+                self.transition(rec, "proposed", ev="parked")
+        elif not said and not named and not (lone and now < rec["hotUntil"]):
+            pass  # his yes belongs to something else
+        elif why or not (named or single):
+            self._unread(rec, now, cur_id, why or "several")
+        else:
+            self._answer_goes(rec, now, "prompt")
+
+    def _answer_goes(self, rec, now, by):
+        rec["expires"] = now + ANSWER_TTL_MS
+        self.transition(rec, "queued", ev="approved", decidedBy=by)
 
     # ------------------------------------------------------------------ send
 
@@ -992,6 +1038,21 @@ class Mail:
             return None, why
         return self._propose(name, clean, now, answer=bind, question=J.safe_text(raw, J.QUESTION_MAX))
 
+    def _gone(self, rec, in_box=False):
+        """What this record was queued for does not hold any more: it is cancelled. An answer whose question is gone, and
+        an automatic push (F6b) that jarvisgoal.check would not let out now, or whose session moved."""
+        if rec.get("auto") != "push":
+            return self._answer_gone(rec, in_box)
+        import jarvisgoal as G
+        why = G.push_gone(self.env, self, rec, self.env.now_ms())
+        if why:
+            with self.lock():
+                r = self.get(rec["id"])
+                if r and r["state"] in ("queued", "delivering", "uncertain"):
+                    r["inBox"] = in_box
+                    self.transition(r, "cancelled", ev="push-gone", reason=why)
+        return bool(why)
+
     def _answer_gone(self, rec, in_box=False):
         """F5g V2: the question of this answer does not stand any more: cancelled, once told. An unreadable target is
         left to the probe (it waits, at most ANSWER_TTL_MS). `in_box`: our line lies in its box, without its Enter."""
@@ -1033,7 +1094,7 @@ class Mail:
                "lastBlock": None, "reply": None, "base": base, "conflict": conflict}
         rec["ask"], rec["askLong"] = ask_sentence(name, clean, after_cz)
         if answer:
-            rec.update(answer=answer, question=question, named=False, expires=now + ANSWER_TTL_MS)
+            rec.update(answer=answer, question=question, named=False, expires=now + ANSWER_STAND_MS, hotUntil=now + PROMPT_FRESH_MS)
             rec["ask"], rec["askLong"] = answer_sentence(name, clean, question)
         if after_limit and not_before:
             rec["afterLimit"] = True  # F5c: the limit mark must not hold it after the reset (probe)
@@ -1107,13 +1168,15 @@ class Mail:
             self.transition(rec, "queued", ev="approved", decidedBy=by)
         return rec, None
 
-    def send_auto(self, kind, name, text, task=None, not_before=0, extra=None, base=None, guard=None):
-        """F5c: an automatic step (`resume`, `nudge`). The text is the CODE's, never Jarvis's; queued at once, audited
+    def send_auto(self, kind, name, text, task=None, not_before=0, extra=None, base=None, guard=None, daemon=False,
+                  line=False):
+        """F5c: an automatic step (`resume`, `nudge`, F6b `push`). The text is the CODE's, never Jarvis's; queued at once, audited
         as decidedBy "jarvis-auto". Every other check of `send` holds: Jarvis's pane, off, not Jarvis, I7, the
-        allowlist, the limits. `guard()` -> reason or None runs under mail.lock with the limits, so two calls never
+        allowlist, the limits. `daemon`: jarvis-d itself queues it, no Jarvis's pane is asked for. `line`: the whole text is
+        the pasted line, no message file (a fixed text of the code only, I13). `guard()` -> reason or None runs under mail.lock with the limits, so two calls never
         both pass a once-only rule. (record, None) or (None, reason)."""
         now = self.env.now_ms()
-        why = self.auto_caller()
+        why = None if daemon else self.auto_caller()
         if not why and self.off():
             why = "pošta je vypnutá (~/.claude-remote/jarvis/off)"
         for check in (self.check_not_self, self.check_high_impact):
@@ -1135,6 +1198,10 @@ class Mail:
                "enters": 0, "deliveredAt": None, "pasteAt": None, "lastBlock": None, "reply": None, "base": base,
                "conflict": None}
         rec.update(extra or {})
+        if line:
+            rec["line"] = clean
+            if len(self.line_of(rec)) > LINE_MAX:
+                return None, "řádek by se do pole nevešel celý"
         body = (f"# Zpráva od Jarvise {mid}\n\n"
                 f"Od: Jarvis (správce Lukášových sessions), sám podle pravidel, která mu Lukáš dal\n"
                 + (f"Úkol: {task}\n" if task else "")
@@ -1146,12 +1213,13 @@ class Mail:
             if why:
                 self.log("refused", to=name, reason=why, by=AUTO_BY, auto=kind)
                 return None, why
-            J.atomic_write(self.msg_path(mid), body)
+            if not line:
+                J.atomic_write(self.msg_path(mid), body)
             self.put(rec)
             self.log("proposed", id=mid, to=name, task=task, by=AUTO_BY)
             self.transition(rec, "queued", ev="approved", decidedBy=AUTO_BY)
             self.log("auto", id=mid, to=name, task=task, kind=kind, by=AUTO_BY,
-                     **{k: v for k, v in (extra or {}).items() if k in ("limitMs",)})
+                     **{k: v for k, v in (extra or {}).items() if k in ("limitMs", "goal", "gkind")})
         return rec, None
 
     def queue_switch(self, name, text, sw, deliver_until, verified_at=None, since=None):
@@ -1279,6 +1347,8 @@ class Mail:
 
         def guard():
             return self.resume_check(name, sessions, now)[1]
+        import jarvisgoal as JG
+        not_before = max(not_before or 0, JG.gap_end(self, name))  # F6b: it waits its half hour after a push or a nudge
         return self.send_auto("resume", name, AUTO_RESUME_TEXT, not_before=not_before,
                               extra={"afterLimit": True, "limitMs": ep}, guard=guard)
 
@@ -1343,7 +1413,7 @@ class Mail:
 
     def decide_by_app(self, mid, ok, by):
         """F3: Lukáš's yes or no from the app's proposal card (`cr-mail approve|reject --by app:<id>`), outside any
-        model. Only a proposal, only within its 10 minutes; the caller checks were done by the CLI."""
+        model. Only a proposal, only within its 10 minutes (an answer: while it stands); the caller checks were done by the CLI."""
         now = self.env.now_ms()
         with self.lock():
             rec = self.get(mid)
@@ -1351,17 +1421,23 @@ class Mail:
                 return f"zpráva {mid} neexistuje"
             if rec["state"] != "proposed":
                 return f"zpráva {mid} je {rec['state']}, rozhodnout jde jen o navrženou"
-            if now - J._int(rec.get("created")) > PROMPT_FRESH_MS:
+            if answer_stands(rec) and now >= rec["expires"] or \
+                    not answer_stands(rec) and now - J._int(rec.get("created")) > PROMPT_FRESH_MS:
                 self.transition(rec, "dropped", reason="no-yes")
-                return f"návrh {mid} je starší než 10 minut, zahozen"
-            if ok:
+                return f"návrh {mid} je starší než {'12 hodin' if answer_stands(rec) else '10 minut'}, zahozen"
+            if ok and answer_stands(rec):
+                self._answer_goes(rec, now, by)
+            elif ok:
                 self.transition(rec, "queued", ev="approved", decidedBy=by)
             else:
                 self.transition(rec, "dropped", reason="rejected", decidedBy=by)
         return None
 
     def line_of(self, rec):
-        return f"[jarvis {rec['id']}] {FIXED_SUBJECT} · Celé znění: cat {self.msg_path(rec['id'])}"[:LINE_MAX]
+        if rec.get("line"):
+            return f"[jarvis {rec['id']}] {rec['line']}"
+        subject = J.ANSWER_SUBJECT if rec.get("answer") else FIXED_SUBJECT  # jarvislib.is_lukas_word reads it back
+        return f"[jarvis {rec['id']}] {subject} · Celé znění: cat {self.msg_path(rec['id'])}"[:LINE_MAX]
 
     # ------------------------------------------------------------------ cancel, reply, expiry
 
@@ -1397,9 +1473,27 @@ class Mail:
 
     def expire(self, now):
         for rec in self.all():
-            if rec.get("answer") and rec["state"] in ("delivered", "uncertain"):
-                rec["expires"] = J._int(rec.get("created")) + EXPIRE_MS  # its 30 minutes were for the way there
-            if rec["state"] == "proposed" and now - J._int(rec.get("created")) > PROMPT_FRESH_MS:
+            if (rec.get("answer") or rec.get("auto") == "push") and rec["state"] in ("delivered", "uncertain"):
+                rec["expires"] = J._int(rec.get("created")) + EXPIRE_MS  # its minutes were for the way there
+            if answer_stands(rec) and rec["state"] == "proposed":
+                # it stands with its question: gone (Lukáš answered there himself) = the proposal ends without a word
+                if now < rec["expires"] and now - (J._int(rec.get("checkedAt")) or 0) >= ANSWER_CHECK_MS:
+                    cur, why = self.question_now(rec["to"])
+                    gone = cur != rec["answer"] and (cur is not None or why == "question-gone")
+                    with self.lock():
+                        r = self.get(rec["id"])
+                        if r and r["state"] == "proposed":
+                            r["checkedAt"] = now
+                            if gone:
+                                self.transition(r, "dropped", reason="question-gone")
+                            else:
+                                self.put(r)
+                elif now >= rec["expires"]:
+                    with self.lock():
+                        r = self.get(rec["id"])
+                        if r and r["state"] == "proposed":
+                            self.transition(r, "dropped", reason="no-yes")
+            elif rec["state"] == "proposed" and now - J._int(rec.get("created")) > PROMPT_FRESH_MS:
                 with self.lock():
                     r = self.get(rec["id"])
                     if r and r["state"] == "proposed":
@@ -1582,7 +1676,7 @@ class Mail:
                         if r and r["state"] == "queued":
                             self.transition(r, "cancelled", reason="limit-gone")
                     return "cancelled"
-            if self._answer_gone(cur):
+            if self._gone(cur):
                 return "cancelled"
             after = J._int(cur.get("notBefore")) if cur.get("afterLimit") else None
             # F5f C6 a: only the switch's own record, and only within its window, passes the old limit mark
@@ -1606,7 +1700,7 @@ class Mail:
                     r = self.get(rec["id"])
                     self.transition(r, "queued", ev="blocked", lastBlock=t2 if isinstance(t2, str) else "pane-changed")
                 return "queued"
-            if self._answer_gone(r):
+            if self._gone(r):
                 return "cancelled"
             return self._paste_and_enter(r, t2)
 
@@ -1784,16 +1878,16 @@ class Mail:
                                                     or self.ready_for_enter(t, line))
                 if why is None and (J._int(rec.get("enters")) or 0) >= MAX_ENTERS:
                     why = "enters-used"
-                if why is None and rec.get("answer"):
+                if why is None and (rec.get("answer") or rec.get("auto") == "push"):
                     # U6: what was checked before the paste holds for this Enter as well
-                    if now - J._int(rec.get("created")) >= ANSWER_TTL_MS:
+                    if now >= J._int(rec.get("expires")):
                         with self.lock():
                             r = self.get(rec["id"])
                             if r and r["state"] == st:
                                 r["inBox"] = True
                                 self.transition(r, "expired")
                         continue
-                    if self._answer_gone(rec, in_box=True):
+                    if self._gone(rec, in_box=True):
                         continue
                 with self.lock():
                     r = self.get(rec["id"])
@@ -2014,6 +2108,8 @@ def digest_items(env, since_ms, now):
             continue
         rec = m.get(e.get("id") or "") or {}
         to = rec.get("to") or e.get("to") or ""
+        if rec.get("auto") == "push" and ev not in ("uncertain", "give-up"):
+            continue  # F6b: the goal's own line tells it (jarvisgoal.news)
         if ev == "approved" and e.get("decidedBy") == AUTO_BY:
             ev = "auto"  # F5c: Jarvis's own step, never "Lukáš řekl ano"
         if ev in ("unread", "unread-again"):

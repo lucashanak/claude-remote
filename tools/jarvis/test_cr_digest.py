@@ -204,7 +204,7 @@ class DigestTest(unittest.TestCase):
                 lines = lines[:-1]  # delta's own tail, kept when it fits next to the note
             self.assertRegex(lines[-1], r"^… \+\d+ dalších$", cmd)
             body = lines[1:-1]
-            self.assertTrue(body and all("čeká" in ln or ln.startswith(("Limity", "Čeká na")) for ln in body[:5]),
+            self.assertTrue(body and all("čeká" in ln or ln.startswith(("Limity", "Čeká na", "⚑ rozhodnout")) for ln in body[:5]),
                             (cmd, body[:5]))
 
     def test_usage_say(self):

@@ -104,7 +104,7 @@ REPEAT_MS = 10 * 60 * 1000
 DIALOG_KINDS = ("perm", "ask", "waiting")
 EPISODE_MS = 10 * 60 * 1000
 EXPIRE_MS = {"task": 2 * 3600 * 1000, "watch": 3600 * 1000, "reminder": 2 * 3600 * 1000, "incident": 10 * 60 * 1000,
-             "closed": 2 * 3600 * 1000}
+             "closed": 2 * 3600 * 1000, "goal": 12 * 3600 * 1000}
 INCIDENT_N = 8
 INCIDENT_WINDOW_MS = 60 * 1000
 INCIDENT_COOLDOWN_MS = 10 * 60 * 1000
@@ -303,7 +303,7 @@ def wake_allowed(item, mode):
     if mode == "dnd":
         return item["src"] == "incident" or always_told(item)
     if mode == "blocking":
-        return item["src"] in ("block", "task", "incident")
+        return item["src"] in ("block", "task", "incident", "goal")
     return True
 
 
@@ -314,7 +314,7 @@ def always_told(item):
 
 def blocking_item(item):
     """jblock: the batch holds something that blocks Lukáš (perm/ask/waiting, a limit, an incident …)."""
-    return item["src"] in ("block", "incident")
+    return item["src"] in ("block", "incident", "goal")
 
 
 def jarvis_text(raw):
@@ -545,13 +545,14 @@ BLOCK_CZ = {"perm": "chce povolení", "ask": "se ptá", "waiting": "čeká na te
 UNREAD_TEXT = {
     "unsaid": "Jarvis návrh neřekl doslova, nic jsem neprovedl. Zeptejte se ho znovu.",
     "not-last": "Jarvis po návrhu zprávy řekl ještě něco dalšího, proto jsem ji neposlal. Zeptejte se ho znovu.",
-    "late": "Od návrhu uplynulo víc než půl hodiny, pro jistotu ho přečtu znovu.",
+    "late": "Od návrhu uplynulo víc než deset minut, pro jistotu ho přečtu znovu.",
     "newer-alert": "Mezitím přišlo jiné hlášení, pro jistotu návrh přečtu znovu.",
     "several": "Čeká víc návrhů, řekněte prosím, který.",
     "long": "Dlouhou zprávu po samotném ano neposílám. Schvalte ji v aplikaci, pane.",
 }
 TEMPLATE_KIND = {"task": "done", "watch": "done", "reminder": "done", "incident": "incident", "closed": "done",
-                 "stuck": "info", "crashed": "info", "usage": "info", "round": "info", "auto": "done", "approve": "jsay"}
+                 "stuck": "info", "crashed": "info", "usage": "info", "round": "info", "auto": "done", "approve": "jsay",
+                 "goal": "block"}
 # A message approved but stuck in the queue this long is told (2026-11-09: one waited 16 h, nobody knew).
 MAIL_STUCK_MS = 10 * 60 * 1000
 
@@ -1000,6 +1001,10 @@ class AlertWorker:
                           text=f"Otázka od {short} mezitím přestala platit, vaši odpověď jsem neposlal.{box}"
                           if ev == "question-gone" else
                           f"Vaši odpověď pro {short} se do půl hodiny nepodařilo doručit, neposlal jsem ji.{box}")
+            if rec.get("auto") == "push" and rec.get("inBox") and ev in ("push-gone", "expired"):
+                self._add(now, src="approve", sub="push", name=rec.get("to"), at=e["at"],
+                          text=f"Popohnání {J.short_name(rec.get('to') or '?')} jsem zastavil, ale můj řádek zůstal v jejím "
+                               f"poli. Smažte ho, prosím.")
             if ev not in ("reply", "give-up", "expired"):
                 continue
             t = tasks.get(rec.get("task") or "")
@@ -1057,16 +1062,29 @@ class AlertWorker:
             if e.get("ev") == "closed" and e.get("by") == "jarvis" and isinstance(e.get("name"), str):
                 self._add(now, src="closed", sub="closed", name=e["name"], at=e["at"],
                           text=f"Zavřel jsem {J.short_name(e['name'])}.")
-            elif e.get("ev") == "unread" and e.get("kind") == "approve":
+            elif e.get("ev") == "unread":
                 # kolo 5: Lukáš's "ano" (the jask Ano too) was not taken: never silently; once per proposal (the ops
                 # ledger writes `unread` only the first time)
                 self._add(now, src="approve", sub="unread", name=e.get("target"), at=e["at"], text=unread_text(e))
+            elif e.get("ev") == "failed" and e.get("kind") == "goal":  # the approval itself jarvis-d tells (GoalWorker)
+                self._add(now, src="approve", sub="failed", name=None, at=e["at"],
+                          text=clean(e.get("message"), 300) or "Cíl jsem neschválil.")
             elif e.get("ev") in ("done", "failed") and e.get("kind") == "approve" and isinstance(e.get("target"), str):
                 # F5e: the outcome of an approval Lukáš gave through Jarvis, in the code's words ("Schváleno: …" or
                 # "Dialog se mezitím změnil, nic jsem neschválil.")
                 self._add(now, src="approve", sub=e["ev"], name=e["target"], at=e["at"],
                           text=clean(e.get("message"), 300) or "Hotovo.")
         cur["ops"] = ox
+        # F6b: what the lead of an APPROVED goal left to Lukáš; a draft's need, or one it can take back, disturbs nobody
+        import jarvisgoal as G
+        since = _i(cur.setdefault("goal", now))
+        for g in (G.Goals(self.env).all().values() if G.Goals(self.env).exists() else ()):
+            for n in G.open_needs(g):
+                if n["at"] > since:
+                    cur["goal"] = max(_i(cur["goal"]), n["at"])
+                    if G.approved(g, now) and not n["reversible"]:
+                        self._add(now, src="goal", sub="need", name=g["lead"], at=n["at"], since=n["at"],
+                                  text=f"{J.short_name(g['lead'])} potřebuje rozhodnout: «{question_text(n['text'])}»")
         # reminders that are due: fired under the store's lock, so one is never told twice
         for r in self.reminders.fold().values():
             if r["state"] != "open" or r["due"] > now:
@@ -1324,7 +1342,7 @@ class AlertWorker:
         try:
             import jarvisops as JO
             return {n: r for r in JO.Ops(self.env, mail=self.mail).all() if r["state"] == "proposed"
-                    and JO.standing_kind(r) and JO.is_hot(r, now) for n in r.get("targets") or ()}
+                    and r["kind"] == "approve" and JO.standing_kind(r) and JO.is_hot(r, now) for n in r.get("targets") or ()}
         except Exception:  # noqa: BLE001
             return {}
 
@@ -1743,7 +1761,8 @@ class AlertWorker:
         Jarvis said it in other words. After the line went out: a crash in between only asks once more."""
         import jarvisops as JO
         is_mail = isinstance(prop.get("ask"), str)
-        if JO.before_sentence(text, prop["ask"] if is_mail else prop.get("title")) is None:
+        said = [prop["ask"]] if is_mail else JO.SENTENCES[prop["kind"]](prop)
+        if all(JO.before_sentence(text, x) is None for x in said if x):
             return
         store = self.mail if is_mail else JO.Ops(self.env, mail=self.mail)
         with store.lock():
@@ -1753,8 +1772,8 @@ class AlertWorker:
                 store.put(rec)
 
     def _approve_sentence(self, prop, reply=""):
-        """The code's sentence of an `approve` proposal, its question for a `switch` (F5f G2: the whole "Přesunu …
-        Pozor, … Ano?", never Jarvis's retelling cut at 400) or for a message (F5g B3: its exact text; what Jarvis said
+        """The code's sentence of an action proposal (jarvisops.SENTENCES; F5f G2: whole, never Jarvis's retelling cut at
+        400) or for a message (F5g B3: its exact text; what Jarvis said
         before it stays in front, as far as it fits), or None."""
         ask = prop.get("ask")
         if isinstance(ask, str):
@@ -1766,12 +1785,11 @@ class AlertWorker:
             return _cap(f"{lead} {ask}".strip())
         if not isinstance(prop.get("title"), str):
             return None
-        if prop.get("kind") == "approve":
-            return _cap(prop["title"])
-        if prop.get("kind") == "switch":
-            ask = (prop.get("args") or {}).get("ask")
-            return _cap(ask if isinstance(ask, str) else prop["title"] + " Ano?")
-        return None
+        import jarvisops as JO
+        ask = next((x for x in JO.SENTENCES.get(prop.get("kind"), lambda r: [])(prop) if isinstance(x, str) and x), None)
+        if ask is None:
+            return None
+        return _cap(ask if prop.get("kind") == "approve" or ask.endswith("Ano?") else ask + " Ano?")
 
     def _pending_one(self, wb):
         """The one proposal Jarvis made on THIS wake, or None (F5g K2: an older one that still stands is not what he
@@ -1856,6 +1874,8 @@ class AlertWorker:
         out = []
         try:
             for e in self.mail.auto_steps(since, until):
+                if e.get("kind") == "push":
+                    continue  # F6b: Lukáš approved the goal with this rule; the delta, the morning line and the audit show it
                 short = J.short_name(e.get("to") or "") if e.get("to") else "session"
                 text = (f"Poslal jsem {short} pokyn pokračovat po obnově limitu" if e.get("kind") == "resume"
                         else f"Popohnal jsem {short} k dokončení úkolu")

@@ -618,6 +618,10 @@ AUDIT_WATCH = {"add": "hlídka přidána", "fired": "hlídka splněna", "expired
 WHO = {"jarvis": "Jarvis", "lukas": "Lukáš", "jarvis-auto": "Jarvis sám"}
 
 
+AUDIT_GOAL = {"open": "cíl zapsán", "approve": "cíl schválen", "pause": "cíl pozastaven", "take": "cíl převzala jiná session",
+              "push": "cíl popohnán", "done": "cíl hotový podle vedení", "drop": "cíl zrušen"}
+
+
 def audit(env, since_ms, task=None):
     """One timeline from what is already written (the mail ledger, tasks.jsonl, watches.jsonl): no new writer.
     Rows {at, src, ev, what, id, to, task, who, text}; texts that came from sessions are escaped as data."""
@@ -646,7 +650,7 @@ def audit(env, since_ms, task=None):
             text = M.data_text(e.get("text") or e.get("result") or e.get("kind") or e.get("why") or "", 160)
             who = WHO.get(e.get("by"))
         elif ev == "auto":
-            text = {"resume": "pokračuj po limitu", "nudge": "popohnání k úkolu"}.get(e.get("kind"), e.get("kind") or "")
+            text = {"resume": "pokračuj po limitu", "nudge": "popohnání k úkolu", "push": "popohnání ke schválenému cíli"}.get(e.get("kind"), e.get("kind") or "")
             who = WHO.get(e.get("by"))
         else:
             who = None  # "Jarvis navrhl", "Lukáš řekl ano": the actor is in the words already
@@ -684,6 +688,15 @@ def audit(env, since_ms, task=None):
         txt = fired_text(dict(w, result=e.get("result"), detail=e.get("detail"))) if e["ev"] == "fired" else describe(w)
         rows.append({"at": e["at"], "src": "watch", "ev": e["ev"], "what": AUDIT_WATCH[e["ev"]], "id": e["id"],
                      "to": w.get("target"), "task": w.get("task"), "who": WHO.get(e.get("by")), "text": txt})
+    import jarvisgoal as G
+    goals = G.Goals(env)
+    gs = goals.all() if not task else {}
+    for e in goals.events() if not task else ():
+        g = gs.get(e.get("id")) if isinstance(e, dict) else None
+        if g and e.get("ev") in AUDIT_GOAL and (J._int(e.get("at")) or 0) > since_ms:
+            who = "lukas" if e["ev"] == "approve" else "jarvis-auto" if e["ev"] == "push" else e.get("by")
+            rows.append({"at": e["at"], "src": "goal", "ev": e["ev"], "what": AUDIT_GOAL[e["ev"]], "id": g["id"],
+                         "to": g["lead"], "task": None, "who": WHO.get(who), "text": G.title_of(g)})
     rows.sort(key=lambda r: r["at"])
     return rows
 
