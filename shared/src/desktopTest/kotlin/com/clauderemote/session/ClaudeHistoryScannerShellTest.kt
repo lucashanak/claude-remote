@@ -124,10 +124,46 @@ class ClaudeHistoryScannerShellTest {
     @Test fun theCommandStaysUnderFourKilobytes() =
         assertTrue(ClaudeHistoryScanner.buildCommand().toByteArray().size < 4096)
 
+    /** [how] = what becomes of the jq that reads the cwd (`-nrR`) or the preview (`-rs`) of transcript 2. */
+    private fun jqDies(flag: String, how: String) =
+        "jq() { case \"\$1\" in $flag) if grep -q dies >/dev/null 2>&1; then $how; return \$?; fi; return 5;; esac; command jq \"\$@\"; }; "
+
+    @Test fun aListWithoutAJqThatWasKilledOrDidNotRunHasNoEndLine() {
+        transcript("-w-a", uuid(1), 1_700_000_001, entry("/w/a", "one"))
+        transcript("-w-b", uuid(2), 1_700_000_002, entry("/w/b", "dies"))
+        val ends = mapOf("sh -c 'kill -9 \$\$'" to false, "sh -c 'kill -6 \$\$'" to false, "return 127" to false, "return 5" to true, "return 2" to true)
+        for ((shell, prelude) in shells) for (flag in listOf("-nrR", "-rs")) for ((how, whole) in ends) {
+            val r = scan(shell, prelude + jqDies(flag, how))
+            val at = "$prelude$shell $flag $how"
+            assertEquals(whole, r.complete, at)
+            assertEquals(2, r.totalCount, at)
+        }
+        for ((shell, prelude) in shells) assertTrue(scan(shell, prelude).complete, "$prelude$shell")
+    }
+
+    @Test fun aBrokenTranscriptCostsNeitherTheOthersNorTheEndLine() {
+        transcript("-w-a", uuid(1), 1_700_000_001, entry("/w/a", "one"))
+        transcript("-w-b", uuid(2), 1_700_000_003, "{\"cwd\":\"/w/b\"}", "{\"type\":\"us")
+        transcript("-w-c", uuid(3), 1_700_000_002, "\u0000garbage")
+        for ((shell, prelude) in shells) {
+            val r = scan(shell, prelude)
+            assertEquals(listOf("/w/b" to "", "/w/a" to "one"), r.sessions.map { it.cwd to it.preview }, "$prelude$shell")
+            assertTrue(r.complete, "$prelude$shell")
+        }
+    }
+
+    @Test fun aPreviewIsOneShortLine() {
+        transcript("-w-a", uuid(1), 1_700_000_001, entry("/w/a", "a\\nb\\tc\\r" + "ž".repeat(100)))
+        for ((shell, prelude) in shells) assertEquals("a b c " + "ž".repeat(74), scan(shell, prelude).sessions.single().preview, "$prelude$shell")
+    }
+
     @Test fun noTranscriptIsAnEmptyList() {
+        for ((shell, prelude) in shells) {
+            assertEquals(ClaudeHistoryScanner.ScanResult(emptyList(), 0, complete = true), scan(shell, prelude), "no projects dir: $prelude$shell")
+        }
         File(home, ".claude/projects").mkdirs()
         for ((shell, prelude) in shells) {
-            assertEquals(ClaudeHistoryScanner.ScanResult(emptyList(), 0), scan(shell, prelude), "$prelude$shell")
+            assertEquals(ClaudeHistoryScanner.ScanResult(emptyList(), 0, complete = true), scan(shell, prelude), "$prelude$shell")
         }
     }
 }

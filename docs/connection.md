@@ -1584,8 +1584,9 @@ exec transport ("Stage A"; the chat's messages have their own way, "Chat message
   A. `health` over CRP measures the daemon's round trip, not a channel open.
 - **Parity.** A negative probe answer over CRP (`probe.has-session` / `probe.transcript` "NO") is asked again on Stage
   A before launch or attach act on it, and only Stage A's answer is ever acted on. Only a clear positive answer of
-  Stage A contradicts the daemon: its answer counts and the tag stays on Stage A for that server until the app
-  restarts (`CRP <server> parity tag=<t>`). A confirmation that cannot run (no slot, a timeout below the route's
+  Stage A contradicts the daemon: its answer counts. The second contradiction in a row (within 30 min, over the same connection,
+  no answer in between that stood on its own) puts the tag on Stage A for that server for 30 min or until the next connection,
+  whichever comes first (`CRP <server> parity tag=<t>`). A confirmation that cannot run (no slot, a timeout below the route's
   floor, IO, no transport) or that answers empty or cut off is no answer: the daemon's negative stays unconfirmed and
   the call ends exactly as it would without CRP — its exception (a has-session probe then fails open: alive) or the
   tab fallback — and counts no parity. The tab fallback is Stage A by another route: its clear positive answer
@@ -1593,8 +1594,7 @@ exec transport ("Stage A"; the chat's messages have their own way, "Chat message
   budget for the confirmation: below the floor it is unknown. The daemon's children never take `TMUX_TMPDIR` (or any variable outside `PreludeEnv`) from the exec side
   (`crd/internal/client/client.go`): a daemon started in another environment answers "NO" for a live session, and
   parity is what catches it (`CrdIntegrationTest.aDaemonInAnotherTmuxEnvironmentIsCaughtByParity`). A real change
-  that races a CRP "NO" (the session appears between the two reads) switches the tag off as well — fail-safe, it
-  costs only the relay for that tag (review B2a-1 RK-12).
+  that races a CRP "NO" (the session appears between the two reads) is one contradiction and changes nothing.
 - **Fallback causes and Off.** `absent` (exit 127 before the magic), `version`, `off` (`~/.claude-remote/crd.off`)
   park the connection until the next bootstrap or app start; `hung`, `proto` are strikes (3 in 10 min ⇒ Off until the
   app restarts, as a repeated `superseded` is); `eof`, `daemon-down`, `timeout` back off; `shim-held` waits for the
@@ -1829,17 +1829,20 @@ sent none of these tags, `logship` included. The app always asks for the feature
 - **One way.** `CrpLayer.route` asks for the switch, `CrpRemoteExec` asks the connection for the feature, and `crpNext` alone decides what
   follows an answer, for `ConnectionRegistry.execRun`/`execRead`, `crpWriteOnly` (the log) and `CrpFirst.read` (the places with a session
   of their own). Stage A gets the caller's time minus what crd took. The seven older tags keep the rules above.
+- **Time for Stage A.** A one-off read gives crd its time minus twice the floor of an open on the route (Cloudflare 3 s, LAN 0.6 s: to
+  open and to answer), but at least half of it. So a crd that goes silent never turns a read into "no answer" while SSH works;
+  for `close.state` that would make a session again that another device closed. A periodic read gives crd all of its time.
 
 | crd said | one-off read | periodic read | `claudemd.save` | `fav.*` | `logship` |
 |---|---|---|---|---|---|
 | it did not run | Stage A | Stage A, skipped when crd is full | Stage A | Stage A | fail |
-| `E_EXPIRED` | fail | skipped | fail | fail | fail |
+| `E_EXPIRED` | – | – | Stage A | Stage A | fail |
 | unknown: lost, timed out, `E_OUTPUT`, `rc < 0` | Stage A once | skipped | Stage A once, the same save | fail | fail |
 | a negative answer | confirmed on Stage A | confirmed on Stage A | – | – | – |
 
 - **A negative answer** (no such session, a tombstone, an open tab missing from a listing, no CLAUDE.md) is never acted on until Stage A
-  says the same. A confirmation that cannot run is "unknown", never "not there". A clear positive one is a parity mismatch: that tag stays
-  on Stage A until the app restarts.
+  says the same. A confirmation that cannot run is "unknown", never "not there". A clear positive one is a parity mismatch;
+  the second in a row puts the tag on Stage A for a while ("Parity" above).
 - **A write whose answer was lost** may run until its `exp` (at most 15 s). `WriteFence` holds back every other write of its group (`fav`,
   `claudemd`, `logship`) on that server, over either way, until 2 s after it; a rename waits for `fav`, for it moves the mark. The same save
   of CLAUDE.md goes to Stage A at once. The fence is in memory: an app that ends forgets it, and another device does not know of it.
@@ -1850,9 +1853,13 @@ sent none of these tags, `logship` included. The app always asks for the feature
   fence. A lost piece can be in the file twice. `logship` never starts a crd connection and never writes a line of its own:
   ` | logship fail=<n>` at the end of the next `exec stats` line is all.
 - **Clocks.** `exp` is the monotonic end of the call plus the smallest measured distance to the daemon's clock, so a jump of the wall clock
-  does not move it. After a sleep of a desktop a write may expire early; then the writes of that connection go to Stage A.
-- **Known limit.** `jq` killed for lack of memory leaves `history.list` with `rc=0` and rows without a preview
-  (`TestCmdHistoryListsUnderMemoryPressure`).
+  does not move it. After a sleep the monotonic clock did not count (a phone, a desktop) a write expires early: it certainly did not run
+  and goes to Stage A with the rest of its time. After the second one in a row all writes of that connection do, for 30 min.
+- **A history that is not whole.** `ClaudeHistoryScanner.buildCommand` ends with `__CR_HISTORY_END__` only when no `jq` was killed, ran out
+  of memory or failed to start (status 126 and more). A transcript `jq` cannot read costs its own row or preview only. Without the
+  line crd's answer is asked for once on Stage A (no parity mismatch); when that has none either, or nobody answered, the history shows
+  what came and says "Seznam je neúplný" with the server's name. The same holds without crd
+  (`TestCmdHistoryListsUnderMemoryPressure`, `ClaudeHistoryScannerShellTest`).
 
 Tests: `CrpFirstStateTest`, `CrpFirstTest`, `WriteFenceTest`, `CmdTagSitesTest`, `CmdOverCrdSitesTest` against fakes, `CmdCrdIntegrationTest`
 with the real daemon, `TestCmd*` in `crd/internal/itest`.

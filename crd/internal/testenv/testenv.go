@@ -4,6 +4,7 @@
 // shim first on PATH, and no TMUX, TMUX_PANE, CLAUDE*, systemd or D-Bus variables. Children inherit exactly that.
 // After the tests it sweeps processes carrying this run's tag, walks the root for links that leave it, removes the
 // root without following links, and compares a read-only canary of the live box (never a connect, never tmux).
+// A run that is killed is cleaned up by its guard process (startGuard).
 //
 // Only _test.go files may import this package (crdlint): the tmux and signal helpers below never reach the crd
 // binary.
@@ -70,6 +71,13 @@ func run(m *testing.M, o Options) int {
 		fmt.Fprintln(os.Stderr, "testenv: refusing to run:", err)
 		return 2
 	}
+	guard, err := startGuard()
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "testenv: refusing to run: guard:", err)
+		return 2
+	}
+	defer guard.Close()
+	go watchParent()
 	if o.TmuxLock {
 		f, err := os.OpenFile(filepath.Join(realHome, ".cache", "crit-integration.lock"), os.O_RDWR|os.O_CREATE, 0o644)
 		if err != nil {
@@ -100,6 +108,94 @@ func run(m *testing.M, o Options) int {
 		code = 1
 	}
 	return code
+}
+
+// A run that is killed (SIGKILL, a `go test -timeout` panic, os.Exit in a test) never reaches the cleanup in run.
+// Pdeathsig of Command covers only direct children: private tmux servers, daemons an installer starts and the panes
+// lived on for hours. So every run has a guard, a second process of the same binary in its own session and without
+// a link to the run by parent pid, so that killing the run's group or process tree does not reach it. It holds the
+// read end of a pipe whose only write end is in the test process, and does the sweep when that process is gone.
+
+// guardEnv is "<stage> <tag> <root>". Only the guard has it, and it has no CRD_TEST_TAG: Orphans does not count it.
+const guardEnv = "CRD_TEST_GUARD"
+
+const (
+	guardQuiet = 3 // passes in a row that found nothing (a child between fork and exec does not show its tag yet)
+	guardMax   = 4 * time.Second
+)
+
+// startPpid is read before anything else runs: watchParent compares with it.
+var startPpid = os.Getppid()
+
+// init, not Main: some TestMains do other things first, and the guard must be nothing but the guard.
+func init() {
+	if v := os.Getenv(guardEnv); v != "" {
+		guardMain(v)
+		os.Exit(0)
+	}
+}
+
+// noT lets Command, the only place that builds a child, serve code that runs outside a test.
+type noT struct{ testing.TB }
+
+func (noT) Helper() {}
+
+func guardCmd(stage string, stdin *os.File) *exec.Cmd {
+	env := []string{"HOME=" + filepath.Join(pkgRoot, "h"), "TMUX_TMPDIR=" + filepath.Join(pkgRoot, "t"),
+		guardEnv + "=" + stage + " " + tag + " " + pkgRoot}
+	cmd := Command(noT{}, env, "/proc/self/exe")
+	cmd.Args, cmd.Env, cmd.Dir, cmd.Stdin = []string{"crd-test-guard"}, env, "/", stdin
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+	return cmd
+}
+
+// startGuard returns the write end that keeps the guard waiting; the end of this process closes it.
+func startGuard() (*os.File, error) {
+	r, w, err := os.Pipe() // close-on-exec: no child keeps the write end
+	if err != nil {
+		return nil, err
+	}
+	defer r.Close()
+	if err := guardCmd("detach", r).Run(); err != nil {
+		w.Close()
+		return nil, err
+	}
+	return w, nil
+}
+
+func guardMain(v string) {
+	f := strings.SplitN(v, " ", 3)
+	if len(f) != 3 || f[1] == "" || f[2] == "" {
+		os.Exit(2)
+	}
+	tag, pkgRoot = f[1], f[2]
+	if f[0] == "detach" {
+		if err := guardCmd("guard", os.Stdin).Start(); err != nil {
+			os.Exit(1)
+		}
+		return
+	}
+	_, _ = os.Stdin.Read(make([]byte, 1)) // nobody writes: it returns when the test process is gone
+	deadline := time.Now().Add(guardMax)
+	for quiet := 0; quiet < guardQuiet && time.Now().Before(deadline); time.Sleep(50 * time.Millisecond) {
+		if len(sweep()) > 0 {
+			quiet = 0
+		} else {
+			quiet++
+		}
+	}
+	_ = SafeRemoveAll(pkgRoot)
+}
+
+// watchParent ends the run when the process that started it (`go test`, a shell) is gone: nobody reads its result,
+// and a test binary started by hand has no -timeout. The guard cleans up.
+func watchParent() {
+	for os.Getppid() == startPpid {
+		time.Sleep(200 * time.Millisecond)
+	}
+	go fmt.Fprintln(os.Stderr, "testenv: the process that started this run is gone: ending it") // may block on a full pipe
+	time.Sleep(100 * time.Millisecond)
+	os.Exit(2)
 }
 
 func prepare() error {

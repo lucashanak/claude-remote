@@ -551,7 +551,7 @@ class CmdCrdIntegrationTest {
         CommandFetcher.clearCache()
         assertTrue(app.orch.fetchCommands(id).any { "mujprikaz" in it.toString() })
         CommandFetcher.clearCache()
-        assertEquals(2, assertNotNull(ClaudeHistoryScanner.scan(r.f.server)).sessions.size)
+        assertEquals(2 to true, ClaudeHistoryScanner.scan(r.f.server).let { it.sessions.size to it.complete })
     }
 
     private fun world(r: InputCrdRig): InputCrdRig.Tui {

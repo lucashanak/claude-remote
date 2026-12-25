@@ -93,6 +93,12 @@ class CmdOverCrdSitesTest {
         val a = CopyOnWriteArrayList<Pair<String, String>>()
         val rpcs = CopyOnWriteArrayList<Rpc>()
         @Volatile var rc = 0
+        /** The daemon takes a command and never answers. */
+        @Volatile var silent = false
+        /** Milliseconds the clock of the layer ran ahead: the time crd took, without waiting for it. */
+        @Volatile var crdTook = 0L
+        /** The output of a Stage A command stays open until its channel is closed. */
+        @Volatile var stageAHangs = false
         val tabs = TabManager()
         val storage = ServerStorage(FakeKeyValueStore()).also { it.addServer(server) }
         val o: SessionOrchestrator
@@ -110,11 +116,14 @@ class CmdOverCrdSitesTest {
                 private lateinit var cmd: String
                 override fun setCommand(command: String) { cmd = command }
                 override fun setInputStream(`in`: java.io.InputStream?) {}
-                override fun getInputStream(): java.io.InputStream = (stageA(cmd) ?: "").byteInputStream()
+                private val gone = java.util.concurrent.CountDownLatch(1)
+                override fun getInputStream(): java.io.InputStream = if (!stageAHangs) (stageA(cmd) ?: "").byteInputStream() else object : java.io.InputStream() {
+                    override fun read(): Int { gone.await(30, java.util.concurrent.TimeUnit.SECONDS); return -1 }
+                }
                 override fun connect(connectTimeout: Int) { a += "ssh" to cmd; if (stageA(cmd) == null) throw com.jcraft.jsch.JSchException("channel is not opened.") }
                 override fun getExitStatus(): Int = 0
                 override fun isConnected(): Boolean = false
-                override fun disconnect() {}
+                override fun disconnect() { gone.countDown() }
             }
         }
 
@@ -139,7 +148,7 @@ class CmdOverCrdSitesTest {
                 parent = scope, manager = Up, lease = { error("the test transport needs no lease") }, log = {}, windowReadable = { true },
                 transportOf = { _, _ -> fake }, queuedBytes = { null }, evFactory = { null }, txFactory = { null },
             )
-            layer.attach(CrpAttach(FakeAttemptStore(), "android-706cbd7b", { System.nanoTime() / 1_000_000 }, "1.0.600"))
+            layer.attach(CrpAttach(FakeAttemptStore(), "android-706cbd7b", { System.nanoTime() / 1_000_000 + crdTook }, "1.0.600"))
             o.connectionRegistry.crp = layer
             scope.launch { while (true) serve(fake.next(Long.MAX_VALUE / 2)) }
             assertTrue(layer.ensure(server.id))
@@ -153,6 +162,7 @@ class CmdOverCrdSitesTest {
                 CrpType.RPC -> {
                     val cmd = f.str("cmd")!!
                     rpcs += Rpc(f.str("tag")!!, cmd, f.blob?.decodeToString().orEmpty(), f.int("exp") != null)
+                    if (silent) continue
                     val out = daemon(cmd)
                     if (out == null) c.eof() else c.frame(CrpType.RPCRES, buildJsonObject {
                         put("id", f.int("id")!!); put("ok", true); put("part", 0); put("last", true); put("rc", rc)
@@ -217,7 +227,7 @@ class CmdOverCrdSitesTest {
             TmuxManager.freshNameListing(server, setOf(name), 3_000, allowFresh = false).names
         },
         Site(TaggedExec.DIR_LIST, "ssh", RemoteDirScan.command("~"), dirs, listOf("~/proj")) { scanRemoteFolders(server, "~").allEntries().map { it.path } },
-        Site(TaggedExec.HISTORY_LIST, "ssh", ClaudeHistoryScanner.buildCommand(), "TOTAL:7\n$uuid\t5\t/w\thi\n", 7 to listOf(uuid)) {
+        Site(TaggedExec.HISTORY_LIST, "ssh", ClaudeHistoryScanner.buildCommand(), "TOTAL:7\n$uuid\t5\t/w\thi\n${ClaudeHistoryScanner.END}\n", 7 to listOf(uuid)) {
             ClaudeHistoryScanner.scan(server).let { r -> r.totalCount to r.sessions.map { it.uuid } }
         },
         Site(TaggedExec.CMDS_LIST, "ssh", CommandFetcher.SCAN_SCRIPT, commands, true) {
@@ -294,7 +304,7 @@ class CmdOverCrdSitesTest {
             assertEquals(s.want, r.go(s.call), "${s.tag}: $no")
             assertEquals(1, r.rpcs.size, "${s.tag}: crd was asked")
             assertEquals(listOf(s.way to s.cmd), r.asked(s), s.tag)
-            assertTrue(CrpProcessState.isParityOff(server.id, s.tag), "${s.tag}: contradicted, so it rides Stage A from now on")
+            assertFalse(CrpProcessState.isParityOff(server.id, s.tag), "${s.tag}: once may be a change in between")
         }
     }
 
@@ -362,6 +372,91 @@ class CmdOverCrdSitesTest {
         assertEquals(listOf("t1"), forgot)
     }
 
+    // ---- a daemon that is silent ----
+
+    /** The time crd took comes off Stage A's, also where the place has no time limit of its own. */
+    @Test fun stageAGetsOnlyTheRestOfTheTime() {
+        needsRouting()
+        val calls = listOf<Triple<String, Long, suspend Rig.() -> Any?>>(
+            Triple("closed.list", 10_000) { o.readClosedRecords(server, allowFresh = false).also { assertEquals(ClosedRead.Unknown, it) } },
+            Triple("sess.list", 10_000) { assertNull(TmuxManager.scanSessions(server, setOf(name)), "never \"no sessions\"") },
+            Triple("sess.list for a name", 20_000) { TmuxManager.freshNameListing(server, setOf(name), 20_000, allowFresh = false) },
+            Triple("dir.list", 15_000) { scanRemoteFolders(server, "~") },
+            Triple("cmds.list", 15_000) {
+                assertEquals(CommandFetcher.FALLBACK_COMMANDS, CommandFetcher.fetchCommands(BudgetFixture.connectedManager(storage, session), server.id))
+            },
+        )
+        for ((what, total, call) in calls) {
+            val r = Rig(crd = true, stageA = { "" })
+            r.stageAHangs = true
+            r.daemon = { r.crdTook += total - 2_000; null }
+            val t0 = System.nanoTime()
+            r.go { try { call() } catch (_: java.io.IOException) { null } }
+            val ms = (System.nanoTime() - t0) / 1_000_000
+            assertEquals(1, r.a.size, what)
+            assertTrue(ms in 1_500..7_000, "$what: Stage A had 2 s, the call took $ms ms")
+        }
+    }
+
+    /** With the answer missing the session would be made again (`Rebuild`), although another device closed it. */
+    @Test fun aSilentCrdNeverBringsBackASessionClosedElsewhere() {
+        needsRouting()
+        val state = "${ManifestCommands.TOMBSTONED_PREFIX}1\n${ManifestCommands.CLOSE_STATE_SEPARATOR}\n[]\n"
+        val r = Rig(crd = true, stageA = { if (it == ManifestCommands.closeState(name)) state else null })
+        r.silent = true
+        r.tab("t1", name)
+        val shell = BudgetFixture.connectedManager(r.storage, r.session)
+        r.o.connectionRegistry.putSsh("t1", shell)
+        val decision = r.go {
+            var read: com.clauderemote.session.service.RemoteCloseState? = null
+            var asked = false
+            suspend fun state() = if (asked) read else o.persistence.fetchCloseState(shell, name).also { read = it; asked = true }
+            TmuxLaunchDecider.decide(
+                isNew = false, checkClosedElsewhere = true, hasClaudeSessionId = true, tmuxExists = { false },
+                tombstoned = { state()?.tombstoned == true }, stillTracked = { state()?.tracked ?: true }, hasLivePeers = { true }, hasTranscript = { true },
+            )
+        }
+        assertEquals(listOf(TaggedExec.CLOSE_STATE), r.rpcs.map { it.tag })
+        assertEquals(TmuxLaunchDecision.ForgetClosedElsewhere, decision)
+    }
+
+    // ---- a history that is not whole (C-12) ----
+
+    private val row1 = "$uuid\t5\t/w\thi\n"
+    private val row2 = "1f8e2c1a-1111-4222-8333-944455556666\t4\t/w2\tho\n"
+
+    private fun Rig.history() = go { ClaudeHistoryScanner.scan(server) }.let { r -> Triple(r.totalCount, r.sessions.map { it.cwd }, r.complete) }
+
+    @Test fun aHistoryWithoutItsEndIsAskedForOnceOnStageA() {
+        needsRouting()
+        val r = Rig(crd = true, stageA = { "TOTAL:2\n$row1$row2${ClaudeHistoryScanner.END}\n" }, daemon = { "TOTAL:2\n$row1" })
+        repeat(3) { assertEquals(Triple(2, listOf("/w", "/w2"), true), r.history()) }
+        assertEquals(3, r.a.size); assertEquals(3, r.rpcs.size, "no parity mismatch: crd is asked each time")
+        r.stageA = { "TOTAL:2\n$row2$uuid\t5\t/cut" }
+        assertEquals(Triple(2, listOf("/w", "/w2"), false), r.history(), "what came from both, without the row cut in its path")
+        assertEquals(4, r.a.size)
+        r.stageA = { null }
+        assertEquals(Triple(2, listOf("/w"), false), r.history())
+    }
+
+    @Test fun withoutCrdAHistoryWithoutItsEndIsIncompleteToo() {
+        val r = Rig(crd = false, stageA = { "TOTAL:2\n$row1" })
+        assertEquals(Triple(2, listOf("/w"), false), r.history())
+        assertEquals(1, r.a.size, "the same way is not asked twice")
+        r.stageA = { null }
+        assertEquals(Triple(0, emptyList(), false), r.history(), "no answer is not an empty history")
+        assertTrue(r.go { ClaudeHistoryScanner.scan(server) }.failed, "nor a list cut short")
+    }
+
+    @Test fun theHistoryScreenTellsAnIncompleteListApartFromAnEmptyOne() {
+        assertEquals("Seznam je neúplný: box, nas", com.clauderemote.ui.historyIncompleteText(listOf("box", "nas")))
+        val screen = File("src/commonMain/kotlin/com/clauderemote/ui/HistoryScreen.kt").readText()
+        assertTrue("if (incomplete.isNotEmpty() && !loading) {" in screen)
+        assertTrue("if (failedServers.isEmpty() && incomplete.isEmpty()) item(key = \"empty\")" in screen, "never \"none found\"")
+        val app = File("src/commonMain/kotlin/com/clauderemote/ui/App.kt").readText()
+        assertTrue("history = mergeHistory(history, results)" in app && "incomplete = history.incomplete," in app)
+    }
+
     // ---- a server without GNU find ----
 
     @Test fun aServerWithoutGnuFindIsListedOnTheSameTransport() {
@@ -389,8 +484,7 @@ class CmdOverCrdSitesTest {
 
     /** C-13. */
     @Test fun theBuiltInCommandsAreNeverKeptInPlaceOfTheServersOwn() {
-        val few = (1..7).joinToString("\n") { "/few-$it\tx\tUser" }
-        for (bad in listOf<String?>(null, "", few)) {
+        for (bad in listOf<String?>(null, "", "sh: not a command\n")) {
             CommandFetcher.clearCache()
             var answer = bad
             val run: suspend (String) -> String? = { answer }
@@ -400,6 +494,19 @@ class CmdOverCrdSitesTest {
             assertTrue(runBlocking { CommandFetcher.fetchCommands(run) }.any { it.command == "/only-here-3" }, "the next opening asks again")
             answer = null
             assertTrue(runBlocking { CommandFetcher.fetchCommands(run) }.any { it.command == "/only-here-3" }, "a real answer is kept")
+        }
+    }
+
+    @Test fun aShortAnswerOfTheServerIsKeptAndNotAskedForAgain() {
+        for (n in listOf(1, 7, 10)) {
+            CommandFetcher.clearCache()
+            var asked = 0
+            repeat(2) {
+                assertEquals(CommandFetcher.FALLBACK_COMMANDS, runBlocking {
+                    CommandFetcher.fetchCommands { asked++; (1..n).joinToString("\n") { "/few-$it\tx\tUser" } }
+                })
+            }
+            assertEquals(1, asked, "$n commands")
         }
     }
 
