@@ -477,7 +477,7 @@ Runtime control is done by sending keystrokes/commands to stdin:
 | Clear context | `/clear\n` |
 | Interrupt | `Escape` (`\x1b`) |
 
-`CommandFetcher` (`session/CommandFetcher.kt`) provides slash command suggestions — fetched from the remote Claude installation or falling back to a hardcoded list of 70+ commands.
+`CommandFetcher` (`session/CommandFetcher.kt`) provides slash command suggestions — fetched from the remote Claude installation or falling back to a hardcoded list of 70+ commands (shown, never cached: the next opening asks the server again).
 
 ## Multiple Claude accounts
 
@@ -1021,7 +1021,9 @@ Jarvis, drift/restore and `sessions.json` never read it.
   server answers them. A toggle shows at once; the write runs on IO, one at a time per server — taps made meanwhile
   coalesce into the last wish; a failed write puts the mark back and says so once ("Prioritní session"). A round that
   STARTED before the last answer of its server is not imported (it may have read the file before that write); both
-  times come from one monotonic clock (`FavoriteSessionsStore.MONOTONIC_MS`), never the wall clock. An unknown section
+  times come from one monotonic clock (`FavoriteSessionsStore.MONOTONIC_MS`), never the wall clock. With `crd-cmd` on
+  the write goes over crd; one whose answer was lost holds the next one back until it can no longer run, and the last wish is
+  picked only then ([connection.md](connection.md#small-commands-over-crd-rpccmd-batch-b7)). An unknown section
   never changes anything. Several server entries pointing at one box share its file; each sees a mark with its own
   round. Deleting a server drops its key here for good: a write's answer or a round still under way for it does not
   bring it back.

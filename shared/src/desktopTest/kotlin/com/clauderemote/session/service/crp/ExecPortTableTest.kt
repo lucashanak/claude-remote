@@ -12,13 +12,14 @@ import kotlin.test.fail
  * any call of `execRun(`/`execRead(` (whatever its receiver, or none) and any `.run(` (`RemoteExec.run`, or `.runAs(`, the same call named for the channel log: `exec.run(`,
  * `routed.run(`, a `PooledRemoteExec(...)` `.run(` also across a line break), outside comments and the definitions. A
  * `.run(` that is no exec is named in [NOT_EXEC_RUN] by its receiver (dodatek B2a-2 P9, RT-6: the scan goes by the call,
- * never by the receiver's name — a new `e.run(` is a new row). Each site is either
- * tagged with one of the 7 tags of [TaggedExec] (it may ride CRP) or Stage A (never CRP). A new site, a moved tag or a
- * tag on a writing builder fails here with the regenerated table to review and paste.
+ * never by the receiver's name — a new `e.run(` is a new row). Since B7 batch 3 `CrpFirst.read(` (the reads outside the
+ * registry) and `crpWriteOnly(` (the log) are sites too. Each site is either tagged with a tag of [TaggedExec] (it may
+ * ride CRP) or Stage A (never CRP). A new site, a moved tag or a tag on a writing builder fails here with the regenerated
+ * table to review and paste.
  *
- * KK-04 (a): the tagged sites are exactly the 7 read-only probes; (b): no site that sends a writing builder (rename,
- * favorites, tombstones, close, launch, install, restore) carries a tag. KH-20: no tagged site sends stdin or a
- * `StdinScript`. `logship` stays Stage A (dodatek B2a-1).
+ * KK-04 (a): each of the 7 read-only probes has one tagged site and every tag of [TaggedExec.CMD] has one; (b): of the
+ * sites that send a writing builder only the four writes of [TaggedExec.WRITES] carry a tag, each its own; rename,
+ * tombstones, close, launch, install and restore never do. KH-20: no other tagged site sends stdin or a `StdinScript`.
  */
 class ExecPortTableTest {
     private val roots = listOf(
@@ -26,16 +27,18 @@ class ExecPortTableTest {
         "../androidApp/src/main/kotlin", "../desktopApp/src/main/kotlin",
     ).map { File(it) }.filter { it.isDirectory }
 
-    private val site = Regex("""\bexec(?:Run|Read)\(|\.run(?:As)?\(""")
+    private val site = Regex("""\bexec(?:Run|Read)\(|\bCrpFirst\.read\(|\bcrpWriteOnly\(|\.run(?:As)?\(""")
     /** A definition (`fun execRun(`, `fun CoroutineScope.run(`): the line before the name ends in `fun ` [+ receiver.]. */
     private val definition = Regex("""\bfun\s+(?:[\w.<>]+)?$""")
     private val receiver = Regex("""([A-Za-z_]\w*)\s*\??$""")
 
     private data class Site(val file: String, val fn: String, val text: String) {
-        val tag: String? = Regex("""tag\s*=\s*(?:com\.clauderemote\.session\.service\.crp\.layer\.)?TaggedExec\.([A-Z_]+)""")
-            .find(text)?.groupValues?.get(1)
-        /** P9 (RK-8): a `tag =` that is not a literal `TaggedExec.<CONST>` (a variable, a string). */
-        val looseTag: Boolean = Regex("""\btag\s*=(?!=)""").containsMatchIn(text) && tag == null
+        /** `CrpFirst.read` and `crpWriteOnly` cannot be called without a tag; it may stand second, without its name. */
+        val crpOnly: Boolean = text.startsWith("CrpFirst.read(") || text.startsWith("crpWriteOnly(")
+        val tag: String? = (Regex("""\btag\s*=\s*(?:com\.clauderemote\.session\.service\.crp\.layer\.)?TaggedExec\.([A-Z_]+)""").find(text)
+            ?: Regex("""^[\w.]+\(\s*[\w.]+,\s*TaggedExec\.([A-Z_]+)""").find(text).takeIf { crpOnly })?.groupValues?.get(1)
+        /** P9 (RK-8): a tag that is not a literal `TaggedExec.<CONST>` (a variable, a string). */
+        val looseTag: Boolean = (crpOnly || Regex("""\btag\s*=(?!=)""").containsMatchIn(text)) && tag == null
     }
 
     /** The call's text: from the site to the balanced closing parenthesis of its call (the `.run(` of a PooledRemoteExec). */
@@ -114,23 +117,42 @@ class ExecPortTableTest {
     @Test
     fun theSevenTagsAreTheTaggedSitesKk04a() {
         val tagged = sites().mapNotNull { it.tag }.map { TAG_WORDS.getValue(it) }
-        assertEquals(TaggedExec.ALL.toSet(), tagged.toSet(), "every tag has its site and no other tag rides CRP")
-        assertEquals(7, tagged.size, "one site per tag: $tagged")
-        assertTrue("logship" !in tagged, "logship stays Stage A")
+        assertEquals(TaggedExec.ALL + TaggedExec.CMD, tagged.toSet(), "every tag has its site and no other tag rides CRP")
+        assertEquals(TaggedExec.ALL.toList().sorted(), tagged.filter { it in TaggedExec.ALL }.sorted(), "one site per tag of the seven")
+        // the seven keep today's rules, which only the registry has; `CrpFirst.read` is for reads
+        for (st in sites().filter { it.crpOnly }) {
+            val tag = TAG_WORDS.getValue(st.tag!!)
+            assertTrue(tag in TaggedExec.CMD, "${st.file}#${st.fn}: $tag")
+            assertEquals(st.text.startsWith("crpWriteOnly("), tag in TaggedExec.WRITES, "${st.file}#${st.fn}: $tag")
+        }
+    }
+
+    /** C-6 of batch 3: it forgets tabs by what it reads, so it asks Stage A only. */
+    @Test
+    fun thePruneOfStaleTabsIsStageA() {
+        assertEquals(listOf(null), sites().filter { it.fn == "pruneStaleTabs" }.map { it.tag })
     }
 
     @Test
     fun noWritingBuilderAndNoStdinIsTaggedKk04bKh20() {
-        val writers = listOf(
-            "renameSession", "renameCheck", "favoriteWrite", "favoriteMove", "clearTombstone", "writeTombstone", "StdinScript",
-            "INSTALL_RESTORE_EXEC", "buildFreshCreateCommand", "kill-session", "stdin =", "remoteAppendCommand",
-        )
+        // a builder, a stdin -> the tags that may send it
+        val writers = mapOf(
+            "favoriteWrite" to setOf("FAV_WRITE"), "favoriteMove" to setOf("FAV_MOVE"), "saveFileCmd" to setOf("CLAUDEMD_SAVE"),
+            "remoteAppendCommand" to setOf("LOGSHIP"), "stdin =" to setOf("CLAUDEMD_SAVE", "LOGSHIP"),
+        ) + listOf(
+            "renameSession", "renameCheck", "clearTombstone", "writeTombstone", "StdinScript", "INSTALL_RESTORE_EXEC",
+            "buildFreshCreateCommand", "kill-session",
+        ).associateWith { emptySet() }
         for (st in sites().filter { it.tag != null }) {
-            for (w in writers) assertTrue(w !in st.text, "${st.file}#${st.fn} is tagged ${st.tag} but sends $w")
+            for ((w, tags) in writers) assertTrue(w !in st.text || st.tag in tags, "${st.file}#${st.fn} is tagged ${st.tag} but sends $w")
+        }
+        // the three writes with a builder in the call go with their tag from every site
+        for (w in listOf("favoriteWrite", "favoriteMove", "saveFileCmd")) {
+            assertEquals(writers.getValue(w).toList(), sites().filter { w in it.text }.map { it.tag }, w)
         }
         // and every writing builder of the table's sites goes Stage A
         val stageA = sites().filter { it.tag == null }.joinToString("\n") { it.text }
-        for (w in listOf("renameSession", "renameCheck", "favoriteWrite", "favoriteMove", "clearTombstone", "INSTALL_RESTORE_EXEC")) {
+        for (w in listOf("renameSession", "renameCheck", "clearTombstone", "INSTALL_RESTORE_EXEC")) {
             assertTrue(w in stageA, "$w is sent by a Stage A site")
         }
     }
@@ -159,25 +181,39 @@ class ExecPortTableTest {
             "RECONCILE" to TaggedExec.RECONCILE, "GIT_STATUS" to TaggedExec.GIT_STATUS, "HEALTH" to TaggedExec.HEALTH,
             "REDRAW" to TaggedExec.REDRAW, "HAS_SESSION" to TaggedExec.HAS_SESSION, "TRANSCRIPT" to TaggedExec.TRANSCRIPT,
             "SCROLL" to TaggedExec.SCROLL,
+            "MANIFEST_READ" to TaggedExec.MANIFEST_READ, "CLOSE_STATE" to TaggedExec.CLOSE_STATE, "CLOSED_LIST" to TaggedExec.CLOSED_LIST,
+            "SESS_LIST" to TaggedExec.SESS_LIST, "PANE_PROBE" to TaggedExec.PANE_PROBE, "DIR_LIST" to TaggedExec.DIR_LIST,
+            "CMDS_LIST" to TaggedExec.CMDS_LIST, "HISTORY_LIST" to TaggedExec.HISTORY_LIST, "ACCOUNTS_LIST" to TaggedExec.ACCOUNTS_LIST,
+            "OMC_STATUS" to TaggedExec.OMC_STATUS, "CLAUDEMD_READ" to TaggedExec.CLAUDEMD_READ,
+            "FAV_WRITE" to TaggedExec.FAV_WRITE, "FAV_MOVE" to TaggedExec.FAV_MOVE, "CLAUDEMD_SAVE" to TaggedExec.CLAUDEMD_SAVE,
+            "LOGSHIP" to TaggedExec.LOGSHIP,
         )
 
         const val EXPECTED = """
+            TmuxManager.kt#scanSessions sess.list
+            TmuxManager.kt#freshNameListing sess.list
+            ClaudeHistoryScanner.kt#scan history.list
+            CommandFetcher.kt#fetchCommands cmds.list
+            SessionOrchestrator.kt#logOverCrd logship
             SessionOrchestrator.kt#shipLogChunk stage-a
-            SessionOrchestrator.kt#readServerSnapshot stage-a
+            SessionOrchestrator.kt#live manifest.read
             SessionOrchestrator.kt#pruneStaleTabs stage-a
             SessionOrchestrator.kt#abandonOwnSession stage-a
             SessionOrchestrator.kt#runFreshCreate stage-a
             SessionOrchestrator.kt#runFreshCreate#2 stage-a
-            SessionOrchestrator.kt#forgetSession stage-a
-            SessionOrchestrator.kt#forgetSession#2 stage-a
+            SessionOrchestrator.kt#forgetSession fav.write
+            SessionOrchestrator.kt#forgetSession#2 fav.move
             SessionOrchestrator.kt#forgetSession#3 stage-a
+            SessionOrchestrator.kt#readClosedRecords closed.list
             SessionOrchestrator.kt#restoreClosed stage-a
-            SessionOrchestrator.kt#fetchCommands stage-a
+            SessionOrchestrator.kt#fetchCommands cmds.list
             SessionOrchestrator.kt#restartClaude stage-a
             SessionOrchestrator.kt#confirmOwnerAfterSwitch stage-a
-            SessionOrchestrator.kt#folderForRestart stage-a
+            SessionOrchestrator.kt#folderForRestart pane.probe
             SessionOrchestrator.kt#switchJarvisAccountNow stage-a
             SessionOrchestrator.kt#switchSessionAccountNow stage-a
+            AccountService.kt#listAccountsQuick accounts.list
+            AccountService.kt#readSessionAccountSlug pane.probe
             ClaudeControlService.kt#sendCheckedReplyTimed stage-a
             ClaudeControlService.kt#sendCheckedReplyTimed#2 stage-a
             ClaudeControlService.kt#dialogExec stage-a
@@ -191,13 +227,16 @@ class ExecPortTableTest {
             GitStatusService.kt#probeGitStatusOnce git.status
             HeavyTransfers.kt#execHeavy stage-a
             RemoteOpsService.kt#tmuxScroll remote.scroll
+            RemoteOpsService.kt#tmuxPaneMatchesCwd pane.probe
             RemoteOpsService.kt#upload stage-a
-            RemoteOpsService.kt#readClaudeMd stage-a
-            RemoteOpsService.kt#saveClaudeMd stage-a
+            RemoteOpsService.kt#readClaudeMd claudemd.read
+            RemoteOpsService.kt#saveClaudeMd claudemd.save
             ServerBootstrap.kt#installSessionOps stage-a
             ServerBootstrap.kt#execText stage-a
             ServerHealthService.kt#startServerLatencyPolling health
             SessionPersistenceService.kt#newExecReconciler reconcile
+            SessionPersistenceService.kt#fetchSessionsFromServer manifest.read
+            SessionPersistenceService.kt#gone close.state
             SessionPersistenceService.kt#ensureRestoreService stage-a
             SessionPersistenceService.kt#ensureRestoreService#2 stage-a
             SessionPersistenceService.kt#pushSessionsToServer stage-a
@@ -214,6 +253,9 @@ class ExecPortTableTest {
             UsageService.kt#fetchRateLimitsOnce stage-a
             CrdInstallService.kt#runOnce stage-a
             CrdInstallService.kt#registryExec stage-a
+            SessionStatusPoller.kt#buildCmd omc.status
+            App.kt#scanRemoteFolders dir.list
+            App.kt#scanRemoteFolders#2 dir.list
         """
     }
 }

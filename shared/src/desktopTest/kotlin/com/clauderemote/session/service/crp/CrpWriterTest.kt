@@ -71,7 +71,7 @@ class CrpWriterTest {
         val started = ArrayList<String>()
         queue(
             w, started,
-            "bulk1" to frame(CrpType.RPC, bulkBytes), "bulk2" to frame(CrpType.RPC, bulkBytes), "rpc" to frame(CrpType.RPC, 100),
+            "bulk1" to frame(CrpType.RPC, bulkBytes), "bulk2" to frame(CrpType.RPC, bulkBytes), "rpc" to frame(CrpType.RPC),
             "ack" to frame(CrpType.ACK), "in" to frame(CrpType.IN, 5), "ping" to frame(CrpType.PING), "state" to frame(CrpType.STATE),
             "pong" to frame(CrpType.PONG), "ping2" to frame(CrpType.PING), "hello" to Crp.MAGIC + frame(CrpType.HELLO),
         )
@@ -80,6 +80,21 @@ class CrpWriterTest {
         // bulk2 passes ack and in: 5 control frames and rpc, ack, in are the 8 it lets by
         assertEquals(listOf("bulk1", "ping", "state", "pong", "ping2", "hello", "rpc", "ack", "in", "bulk2"), started)
         assertEquals(0, w.stalledMs(testScheduler.currentTime + 60_000), "the writer is idle")
+    }
+
+    /** Batch B7: a stdin is bulk however small it is; an RPC without one, or with an empty one, is short up to one piece. */
+    @Test fun anRpcWithAStdinIsBulkWhateverItsSize() = runTest {
+        val w = writer(Pipe())
+        val started = ArrayList<String>()
+        fun rpc(cmd: String, stdin: ByteArray?) = CrpCodec.encode(CrpType.RPC, buildJsonObject { put("cmd", cmd) }, stdin)
+        val long = "a".repeat(300) // a header of more than 255 bytes: both bytes of its length count
+        queue(
+            w, started, "first" to frame(CrpType.PING), "stdin1" to rpc("x", ByteArray(1)), "stdin2" to rpc(long, ByteArray(1)),
+            "big" to rpc("a".repeat(CrpWriter.CHUNK), null), "plain" to rpc("x", null), "long" to rpc(long, null),
+            "empty" to rpc("x", ByteArray(0)),
+        )
+        advanceTimeBy(60_000); runCurrent()
+        assertEquals(listOf("first", "plain", "long", "empty", "stdin1", "stdin2", "big"), started)
     }
 
     /** A frame that started is never cut: the PING that came during its first piece waits for the last one. */
@@ -187,8 +202,12 @@ class CrpWriterTest {
 
     /** An RPC of exactly one piece is short, one byte more is bulk. */
     @Test fun anRpcOfExactlyOnePieceIsShort() = runTest {
-        val over = frame(CrpType.RPC, CrpWriter.CHUNK - 100).let { frame(CrpType.RPC, 2 * CrpWriter.CHUNK - 100 - it.size + 1) }
-        val exact = frame(CrpType.RPC, CrpWriter.CHUNK - 100).let { frame(CrpType.RPC, 2 * CrpWriter.CHUNK - 100 - it.size) }
+        fun rpc(size: Int) = (size - 100).let { n ->
+            fun of(cmd: Int) = CrpCodec.encode(CrpType.RPC, buildJsonObject { put("cmd", "a".repeat(cmd)) })
+            of(n + size - of(n).size)
+        }
+        val over = rpc(CrpWriter.CHUNK + 1)
+        val exact = rpc(CrpWriter.CHUNK)
         assertEquals(listOf(CrpWriter.CHUNK + 1, CrpWriter.CHUNK), listOf(over.size, exact.size))
         val w = writer(Pipe())
         val started = ArrayList<String>()

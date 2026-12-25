@@ -35,6 +35,12 @@ type connKey = daemon.RPCConn
 // production).
 var beforeAdmit func()
 
+// hasFeat reports whether c negotiated name; a connection that cannot tell has not.
+func hasFeat(c daemon.RPCConn, name string) bool {
+	x, ok := c.(interface{ Feat(string) bool })
+	return ok && x.Feat(name)
+}
+
 func closed(ch <-chan struct{}) bool {
 	select {
 	case <-ch:
@@ -154,6 +160,7 @@ func (h *Handler) Exec(c daemon.RPCConn, f crp.Frame) error {
 	tag, _ := crp.Str(f.Header, "tag")
 	cmd, _ := crp.Str(f.Header, "cmd")
 	ms, _ := crp.Int(f.Header, "ms")
+	exp, hasExp := crp.Int(f.Header, "exp") // read for the writes of rpc.cmd only (Refused, Admit)
 	h.mu.Lock()
 	if h.stopping || h.gone[c] {
 		h.mu.Unlock()
@@ -176,10 +183,8 @@ func (h *Handler) Exec(c daemon.RPCConn, f crp.Frame) error {
 		rule = "size"
 	case strings.IndexByte(cmd, 0) >= 0:
 		rule = "nul"
-	case tag == "logship":
-		rule = "tag:" + tag // in the table of the vectors, but nobody sends it: closed until its commands have a template (B7 batch 3)
 	default:
-		rule = DenyScan(tag, cmd)
+		rule = Refused(tag, cmd, len(f.Blob), hasFeat(c, crp.FeatRpcCmd), exp, hasExp, time.Now().UnixMilli())
 	}
 	if rule != "" {
 		h.mu.Lock()
@@ -207,6 +212,18 @@ func (h *Handler) Exec(c daemon.RPCConn, f crp.Frame) error {
 	if h.stopping || h.gone[c] || closed(c.Done()) {
 		h.mu.Unlock()
 		return nil
+	}
+	// the clock is read under the lock: a write that waited for it past its exp starts nothing
+	now := time.Now()
+	left, code := Admit(tag, ms, exp, now.UnixMilli())
+	if code != "" {
+		h.total++
+		h.mu.Unlock()
+		h.sendLogged(j, *errFrame(id, code, "", nil), "expired", "")
+		return nil
+	}
+	if j.limits, _ = RuleOf(tag); j.limits.Exp {
+		j.until = now.Add(time.Duration(left) * time.Millisecond)
 	}
 	busy := len(h.byConn[c]) >= maxPerConn || len(h.jobs) >= maxPerHost
 	if !busy {

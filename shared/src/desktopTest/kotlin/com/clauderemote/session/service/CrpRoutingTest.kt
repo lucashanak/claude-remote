@@ -9,6 +9,7 @@ import com.clauderemote.session.service.crp.codec.CrpCodec
 import com.clauderemote.session.service.crp.codec.CrpType
 import com.clauderemote.session.service.crp.conn.CrpState
 import com.clauderemote.session.service.crp.layer.CrpAttach
+import com.clauderemote.session.service.crp.layer.CrpFirst
 import com.clauderemote.session.service.crp.layer.CrpLayer
 import com.clauderemote.session.service.crp.layer.CrpProcessState
 import com.clauderemote.session.service.crp.layer.TaggedExec
@@ -48,7 +49,7 @@ class CrpRoutingTest {
     private val logs = CopyOnWriteArrayList<String>()
 
     @BeforeTest fun setUp() { CommFlags.resetForTest(); CrpProcessState.resetForTest() }
-    @AfterTest fun tearDown() { CommFlags.resetForTest(); CrpProcessState.resetForTest() }
+    @AfterTest fun tearDown() { CommFlags.resetForTest(); CrpProcessState.resetForTest(); CrpFirst.layer = null }
 
     /** Stage A: records every command with its budget and answers [answer]. */
     private class StageA(var answer: String = "ok\n") : RemoteExec {

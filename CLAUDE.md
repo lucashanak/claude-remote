@@ -104,6 +104,9 @@ Details live in `docs/`; this file only points at the places of truth and at the
   foreground; `crd-tx` never on a crd older than 0.2.2). Way back: remove the key, or `~/.claude-remote/crd.off` for all of crd.
   Terminals (B7, crd 0.4.0): `crd-term` or `crd-term-desktop` in the same file, off by default, only over tmux 3.5a; off at once through
   `~/.claude-remote/crd-term.off`. Such a tab is ACTIVE with no `SshManager` (`docs/connection.md` "Terminals over crd").
+  Small commands (B7, crd 0.5.0): `crd-cmd` in the same file, off by default (`docs/connection.md` "Small commands over crd"). A write runs only
+  when it matches the daemon's template byte for byte: whoever changes `favoriteWrite`, `favoriteMove`, `saveFileCmd` or `remoteAppendCommand`
+  changes `gen.py`, `rpc/template.go` and `CrpPrescan.kt` with it (`DenyScanTest`). A new write in one of the groups goes through `WriteFence`.
   Clients log `ev stats`/`tx stats … route=crp|watcher|streamd`; the daemon logs to `~/.claude-remote/crd/crd.log`. Go 1.27.3 in
   `~/.local/go`; CI job `crd` runs `go test -race` and `CGO_ENABLED=0`, crdlint and the static-binary check.
 
