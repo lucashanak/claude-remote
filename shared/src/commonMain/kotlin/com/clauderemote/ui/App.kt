@@ -2116,6 +2116,7 @@ fun App(
                         loading = historyLoading,
                         liveUuids = liveUuids,
                         totalCount = history.totalCount,
+                        incomplete = history.incomplete,
                         failedServers = history.failed,
                         listState = historyListState,
                         onBack = { goBack() },
@@ -2552,14 +2553,18 @@ internal suspend fun scanRemoteFolders(server: SshServer, path: String): com.cla
     val cmd = RemoteDirScan.command(path)
     val fallbackCmd = RemoteDirScan.fallbackCommand(path)
     var listed: String? = null
-    val scanned = RemoteDirScan.parse(path, CrpFirst.read(server.id, tag = TaggedExec.DIR_LIST, cmd = cmd, totalMs = FOLDER_SCAN_MS) {
-        com.clauderemote.connection.SshSessionHelper.withSession(server) { sess ->
-            readCapped(sess, cmd).also { if (!RemoteDirScan.parse(path, it).parsed) listed = readCapped(sess, fallbackCmd) }
+    val scanned = RemoteDirScan.parse(path, CrpFirst.read(server.id, tag = TaggedExec.DIR_LIST, cmd = cmd, totalMs = FOLDER_SCAN_MS) { leftMs ->
+        CrpFirst.within(leftMs, FOLDER_SCAN_MS) {
+            com.clauderemote.connection.SshSessionHelper.withSession(server, minOf(10_000, leftMs).toInt()) { sess ->
+                readCapped(sess, cmd).also { if (!RemoteDirScan.parse(path, it).parsed) listed = readCapped(sess, fallbackCmd) }
+            }
         }
     } ?: throw java.io.IOException("no answer to the folder scan"))
     if (scanned.parsed) return@withContext scanned
-    val ls = listed ?: CrpFirst.read(server.id, tag = TaggedExec.DIR_LIST, cmd = fallbackCmd, totalMs = FOLDER_SCAN_MS) {
-        com.clauderemote.connection.SshSessionHelper.withSession(server) { sess -> readCapped(sess, fallbackCmd) }
+    val ls = listed ?: CrpFirst.read(server.id, tag = TaggedExec.DIR_LIST, cmd = fallbackCmd, totalMs = FOLDER_SCAN_MS) { leftMs ->
+        CrpFirst.within(leftMs, FOLDER_SCAN_MS) {
+            com.clauderemote.connection.SshSessionHelper.withSession(server, minOf(10_000, leftMs).toInt()) { sess -> readCapped(sess, fallbackCmd) }
+        }
     }
     RemoteDirScan.parseFallback(path, ls ?: throw java.io.IOException("no answer to the folder listing"))
 }

@@ -409,6 +409,8 @@ class CrdIntegrationTest {
         reg.crp = layer
         val out = reg.execRead(server, cmd, totalMs = 10_000, tag = TaggedExec.HAS_SESSION, crpNegative = TaggedExec.NEGATIVE_NO)
         assertEquals("YES", out?.trim()?.takeLast(3), "the caller gets Stage A's answer")
+        assertTrue(!CrpProcessState.isParityOff(server, TaggedExec.HAS_SESSION), "once may be a change in between")
+        reg.execRead(server, cmd, totalMs = 10_000, tag = TaggedExec.HAS_SESSION, crpNegative = TaggedExec.NEGATIVE_NO)
         assertTrue(CrpProcessState.isParityOff(server, TaggedExec.HAS_SESSION), "the tag is off on this server")
         assertTrue(logs.any { it.startsWith("CRP $server parity tag=${TaggedExec.HAS_SESSION}") }, "one parity line: $logs")
         assertIs<CrpRouted.StageA>(layer.route(server, TaggedExec.HAS_SESSION, cmd, null, 5_000, false))

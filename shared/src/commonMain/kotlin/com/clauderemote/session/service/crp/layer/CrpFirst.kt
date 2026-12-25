@@ -1,8 +1,10 @@
 package com.clauderemote.session.service.crp.layer
 
+import com.clauderemote.connection.ChannelOpen
 import com.clauderemote.session.service.ExecResult
 import com.clauderemote.session.service.ExecUnavailableReason
 import com.clauderemote.session.service.crp.rpc.CrpRefusal
+import kotlinx.coroutines.withTimeoutOrNull
 
 /** What became of a command sent with a tag of [TaggedExec.CMD]. */
 internal sealed interface CrpOutcome {
@@ -12,7 +14,7 @@ internal sealed interface CrpOutcome {
     /** It certainly did not run: crd off, no connection, no clock, refused. [why] = [BUSY] when only the room was missing. */
     data class NotRun(val why: String) : CrpOutcome
 
-    /** `E_EXPIRED`: it came behind its `exp` and did not run. */
+    /** `E_EXPIRED`: by the daemon's clock it came behind its `exp`; it certainly did not run. */
     data object Expired : CrpOutcome
 
     /** It was sent and nobody knows what it did. */
@@ -56,7 +58,7 @@ internal fun crpNext(tag: String, o: CrpOutcome, periodic: Boolean, leftMs: Long
         tag == TaggedExec.LOGSHIP -> CrpNext.FAIL // LogShipper keeps the lines and chooses the way of its next turn
         o is CrpOutcome.NotRun -> if (skips && o.why == CrpOutcome.BUSY) CrpNext.SKIP else CrpNext.STAGE_A
         skips -> CrpNext.SKIP
-        o is CrpOutcome.Expired -> CrpNext.FAIL
+        o is CrpOutcome.Expired -> CrpNext.STAGE_A // the clocks disagree (a phone that slept), not the caller's time
         write && tag != TaggedExec.CLAUDEMD_SAVE -> CrpNext.FAIL
         else -> CrpNext.STAGE_A
     }
@@ -97,6 +99,16 @@ internal object CrpFirst {
         if (t?.next == CrpNext.CONFIRM && negative?.positive?.invoke(out) == true) l?.noteParityMismatch(serverId, tag)
         return out
     }
+
+    /**
+     * [block] of a Stage A within [leftMs], null = the time is up. With all of [totalMs] left crd took nothing: then the call has
+     * only the limits it always had. [block] must end when it is cancelled.
+     */
+    suspend fun <T> within(leftMs: Long, totalMs: Long, block: suspend () -> T): T? =
+        if (leftMs >= totalMs) block() else withTimeoutOrNull(leftMs) { block() }
+
+    /** The time for a channel to open: never below the floor of an open, one that timed out leaves its slot taken in sshd. */
+    fun openMs(leftMs: Long, atMost: Long): Int = leftMs.coerceIn(ChannelOpen.tuning.minOpenCfMs, atMost).toInt()
 
     private fun stat(serverId: String, route: String, tag: String, startedNanos: Long) =
         ExecStats.record(serverId, route, tag, (System.nanoTime() - startedNanos) / 1_000_000)
