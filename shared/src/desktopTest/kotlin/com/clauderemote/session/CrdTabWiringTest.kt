@@ -232,6 +232,55 @@ class CrdTabWiringTest {
         assertTrue(o.crdTabs.holds("a"))
     }
 
+    /** `a` got its shell off the display before crd was there. Nothing here asks whether its input landed: that is the app's work. */
+    private fun beforeCrd() {
+        crd.up = false
+        val a = tab("a"); tab("b"); tabs.switchTab("b")
+        runBlocking { withTimeout(60_000) { o.autoReconnect(a, o.terminalEmitter(a)) } }
+        eventually("the attach line is written") { queued("a", "taken") > 0 && pending("a") == 0L }
+    }
+
+    private fun queue(id: String): Any = SshManager::class.java.getDeclaredField("input").also { it.isAccessible = true }.get(o.getConnection(id)!!)
+    private fun queued(id: String, field: String): Long = queue(id).let { q -> q.javaClass.getDeclaredField(field).also { it.isAccessible = true }.get(q) as Long }
+    private fun pending(id: String): Long =
+        queue(id).let { q -> (q.javaClass.getDeclaredField("bytes").also { it.isAccessible = true }.get(q) as java.util.concurrent.atomic.AtomicLong).get() }
+
+    @Test fun aTabFromBeforeCrdGoesOverAtItsFirstSwitch() {
+        beforeCrd()
+        crd.up = true; o.crdReady("srv")
+        Thread.sleep(3_000)
+        o.switchTab("a")
+        assertEquals(1, crd.links.count { it.sid == "claude-server-a" }, "the image is asked for at once")
+        link("a").out("image")
+        assertTrue(o.crdTabs.holds("a"))
+        eventually("the shell is closed") { o.getConnection("a") == null }
+    }
+
+    /** What the shell took after the question, or was still writing at it, is not covered by the answer. */
+    @Test fun aTabFromBeforeCrdStaysWhileItsInputHasNotLanded() {
+        for (writing in listOf(false, true)) {
+            if (writing) { tearDown(); shells.clear(); crd.links.clear(); setUp() }
+            beforeCrd()
+            val attach = queued("a", "taken")
+            val gate = java.util.concurrent.CountDownLatch(if (writing) 1 else 0).also { hold = it }
+            if (writing) o.sendInput("a", "a long message\r")
+            crd.up = true; o.crdReady("srv")
+            if (!writing) {
+                o.sendInput("a", "a long message\r")
+                eventually("the answer about the attach line") { queued("a", "landed") == attach }
+            }
+            o.switchTab("a")
+            assertEquals(0, crd.links.count { it.sid == "claude-server-a" }, "no image is asked for, writing=$writing")
+            assertTrue(o.getConnection("a")?.isConnected == true)
+            gate.countDown()
+            eventually("all of it is written") { shells.single().toString().endsWith("a long message\r") }
+            settled()
+            there()
+            link("a").out("image")
+            assertTrue(o.crdTabs.holds("a"), "landed, so it goes over")
+        }
+    }
+
     private fun connectOverSsh() {
         val a = tabs.getTab("a")!!
         runBlocking { withTimeout(60_000) { o.autoReconnect(a, o.terminalEmitter(a)) } }

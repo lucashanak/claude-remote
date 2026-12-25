@@ -276,7 +276,7 @@ internal class CrdTabs(
             locked(id) { t ->
                 if (t.crd || t.fellAt != null) return@locked
                 t.fellAt = now() - FELL_MS
-                if (onDisplay(id)) watchReturn(id, t)
+                if (onDisplay(id)) watchReturn(id, t) else host.sshSettled(id) // as in [leave]: known by its first switch
             }
         }
     }

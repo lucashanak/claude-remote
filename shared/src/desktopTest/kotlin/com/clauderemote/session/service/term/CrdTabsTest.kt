@@ -91,8 +91,8 @@ class CrdTabsTest {
             screen.append(text)
             slow?.add(processed) ?: processed(true)
         }
-        var settledAsked = 0
-        override fun sshSettled(sessionId: String): Boolean { settledAsked++; return ssh }
+        val settledAsked = mutableListOf<String>()
+        override fun sshSettled(sessionId: String): Boolean { settledAsked += sessionId; return ssh }
         override fun endSshInput(sessionId: String) = written
         override fun closeSsh(sessionId: String) { sshClosed += sessionId }
         override fun toSsh(sessionId: String) { toSsh += sessionId }
@@ -137,9 +137,9 @@ class CrdTabsTest {
     @Test fun aTabThatIsLeftFindsOutWhetherItsInputLanded() = rig { r ->
         r.fallen()
         repeat(30) { r.tabs.typed("a"); advanceTimeBy(2_000); runCurrent() }
-        assertEquals(0, r.settledAsked)
+        assertEquals(emptyList(), r.settledAsked)
         r.switchTo("b")
-        assertEquals(1, r.settledAsked)
+        assertEquals(listOf("a"), r.settledAsked)
     }
 
     @Test fun onlyTheTerminalOnTheDisplayHoldsAGen() = rig { r ->
@@ -355,6 +355,22 @@ class CrdTabsTest {
         r.active = "a"; r.tabs.setView(false); r.tabs.setView(true)
         advanceTimeBy(40_000); runCurrent()
         assertTrue(r.link.quiet && r.link.sid == "s-a", "by a shadow")
+    }
+
+    /** Its shell took the attach line, and nobody has left the tab since: without the question its first switch finds nothing out. */
+    @Test fun aTabFromBeforeCrdFindsOutWhetherItsInputLandedAsSoonAsCrdComes() = rig { r ->
+        r.crd.up = false
+        r.tabs.setView(true)
+        assertFalse(r.tabs.attach("a")); assertFalse(r.tabs.attach("b"))
+        r.crd.up = true
+        assertEquals(emptyList(), r.settledAsked)
+        r.tabs.came("srv")
+        assertEquals(listOf("b"), r.settledAsked, "not the shown one: the user may type there")
+        r.tabs.came("srv")
+        assertEquals(listOf("b"), r.settledAsked, "once")
+        assertEquals(0, r.crd.links.size, "asking moves nothing")
+        advanceTimeBy(CrdTabs.UP_MS + 2 * CrdTabs.WATCH_MS); runCurrent()
+        assertEquals("s-a", r.link.sid, "the shown one goes over by itself")
     }
 
     /** Ready between the question and the note that the tab waits. */
