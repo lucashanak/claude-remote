@@ -37,7 +37,7 @@ printf '%s\\n' "$*" >> "$HOME/cr-calls.log"
 printf 'TMUX=%s PANE=%s CC=%s CFG=%s\\n' "${TMUX:-}" "${TMUX_PANE:-}" "${CLAUDECODE:-}" "${CLAUDE_CONFIG_DIR:-}" >> "$HOME/cr-env.log"
 R="$HOME/cr-resp"
 case "$1" in
-  version) if [ -f "$R/version" ]; then cat "$R/version"; else echo "cr-session v2"; fi ;;
+  version) if [ -f "$R/version" ]; then cat "$R/version"; else echo "cr-session v6"; fi ;;
   facts) if [ -f "$R/facts.$2" ]; then cat "$R/facts.$2"; else printf 'FACT alive 0\\nTOKEN 1.none\\n__CR_FACTS_END__\\n'; fi ;;
   close) if [ -f "$R/close.$2" ]; then cat "$R/close.$2"; else echo CLOSED; fi ;;
   open) if [ -f "$R/open" ]; then cat "$R/open"; else echo 'OPENED {"name":"x","pane":"%9","pid":900,"sessionId":"s"}'; fi ;;
@@ -429,12 +429,29 @@ class OpenTest(Base):
         self.sessions_cli("open", "kontexta")
         self.assertEqual(self.actions()[0][2], "claude-server-kontexta-2-yolo")
 
+    def test_a_newer_cr_session_is_fine(self):
+        self.named(projects=[self.proj["kontexta"]])
+        self.resp("version", "cr-session v17\n")
+        rc, _, err = self.sessions_cli("open", "kontexta")
+        self.assertEqual(rc, 0, err)
+
+    def test_the_cr_session_of_this_repo_is_new_enough(self):
+        """The app installs the newest version of the golden list: these tools must take it (v3 to v5 were refused)."""
+        path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "shared", "src", "desktopTest",
+                            "resources", "golden", "cr-session-versions.txt")
+        if not os.path.exists(path):
+            self.skipTest("not in the repo")
+        with open(path, encoding="utf-8") as f:
+            newest = max(int(x.split()[0]) for x in f if x.strip() and not x.startswith("#"))
+        self.assertIsNone(JO.CrSession(self.fx.env(), run=lambda a: (0, f"cr-session v{newest}\n")).check())
+
     def test_wrong_or_missing_cr_session_refuses(self):
         self.named(projects=[self.proj["kontexta"]])
-        self.resp("version", "cr-session v3\n")
-        rc, _, err = self.sessions_cli("open", "kontexta")
-        self.assertEqual(rc, 2)
-        self.assertIn("jinou verzi", err)
+        for v in ("cr-session v5\n", "cr-session v\n", "cr-session v6x\n", "v6\n"):
+            self.resp("version", v)
+            rc, _, err = self.sessions_cli("open", "kontexta")
+            self.assertEqual(rc, 2, v)
+            self.assertIn("jinou verzi", err)
         os.unlink(os.path.join(self.fx.cr, "bin", "cr-session"))
         rc, _, err = self.sessions_cli("open", "kontexta")
         self.assertIn("připoj aplikaci k serveru", err)
@@ -1152,7 +1169,7 @@ class MutationTest(unittest.TestCase):
                              [("CloseTest", "test_limits_five_per_confirmation_twenty_a_day")]),
         "per day": (lambda: mock.patch.object(JO, "CLOSE_PER_DAY", 999),
                     [("CloseTest", "test_limits_five_per_confirmation_twenty_a_day")]),
-        "version": (lambda: mock.patch.object(JO, "CR_SESSION_VERSION", "cr-session v3"),
+        "version": (lambda: mock.patch.object(JO, "CR_SESSION_MIN", 7),
                     [("OpenTest", "test_named_project_on_the_default_account_opens_at_once")]),
         "usage limits": (lambda: mock.patch.object(JO, "SEVEN_DAY_MAX", 101),
                          [("OpenTest", "test_a_spent_default_account_proposes_the_other_allowed_one")]),

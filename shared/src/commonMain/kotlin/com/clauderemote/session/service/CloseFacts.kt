@@ -59,44 +59,22 @@ internal object CloseFactsCommands {
      *
      * Prints `FACT <name> <values…>` lines (see [parse]), then `TOKEN <epoch>.<sha256>`, then [END].
      *
-     * This text is a part of `cr-session` ([SessionOpsScript.VERSION] is bound to its hash), so it still reads the input
-     * box the old way ([CR_SESSION_DRAFT_AWK]); what the app sends itself is [closeFactsCommand].
+     * The input box is read by [InputBoxAwk]. This text is a part of `cr-session`: a change of it, or of [InputBoxAwk],
+     * needs a new [SessionOpsScript.VERSION].
      */
-    fun closeFactsBody(): String = facts(CR_SESSION_DRAFT_AWK)
-
-    private fun facts(draftAwk: String) = FACTS.replace("@@DRAFT@@", draftAwk).replace("@@JSON@@", ManifestCommands.JSON_SH)
+    fun closeFactsBody(): String = FACTS.replace("@@DRAFT@@", InputBoxAwk.command()).replace("@@JSON@@", ManifestCommands.JSON_SH)
 
     /**
-     * The facts of [tmuxName], the input box read by [InputBoxAwk]; [selfMarker] = [selfMarkerFor] of this device, or null
+     * The facts of [tmuxName]; [selfMarker] = [selfMarkerFor] of this device, or null
      * (no own client).
      */
     fun closeFactsCommand(tmuxName: String, selfMarker: String? = null): String =
-        "N=${ManifestCommands.sq(tmuxName)}; SELF=${ManifestCommands.sq(selfMarker.orEmpty())}\n" + facts(InputBoxAwk.command())
+        "N=${ManifestCommands.sq(tmuxName)}; SELF=${ManifestCommands.sq(selfMarker.orEmpty())}\n" + closeFactsBody()
 
     /** The marker file name `TmuxProbes.singleClientPreamble` writes for ([deviceKey], [tmuxName]). */
     fun selfMarkerFor(tmuxName: String, deviceKey: String): String = TmuxProbes.clientMarkerKey(tmuxName, deviceKey)
 
     private fun sh(s: String) = s.replace('§', '$')
-
-    /**
-     * The reading of the input box in the installed `cr-session` v5. It misses a box whose upper rule is all the session's
-     * name (`FACT draft -`: no claim, so `cr-session close` does not refuse over a draft there). To be replaced by
-     * [InputBoxAwk] with the next [SessionOpsScript.VERSION], which rewrites a script on live servers.
-     */
-    private val CR_SESSION_DRAFT_AWK = sh(
-        """
-        LC_ALL=C awk -v esc="§(printf '\033')" '
-            function plain(s) { gsub(esc "\\[[0-9;]*m", "", s); return s }
-            { p = plain(§0); if (rule && index(p, "\342\235\257\302\240") == 1) cand = §0; rule = (index(p, "\342\224\200") == 1) }
-            END {
-              if (cand == "") { print "-"; exit }
-              s = cand; sub(/^[^\342]*\342\235\257\302\240/, "", s)
-              gsub(esc "\\[(0;)?2m[^" esc "]*", "", s); gsub(esc "\\[7m[^" esc "]*", "", s)
-              s = plain(s); gsub(/\302\240/, "", s); gsub(/[ \t]/, "", s)
-              print (s == "" ? 0 : 1)
-            }'
-        """.trimIndent(),
-    )
 
     private val FACTS = sh(
         """

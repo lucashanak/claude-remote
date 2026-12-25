@@ -431,12 +431,16 @@ class SessionOpsIntegrationTest {
         assertContains(cr("facts", "claude-server-typed").out, "FACT draft 1")
         assertContains(cr("facts", "claude-server-hint").out, "FACT draft 0")
         assertContains(cr("facts", "claude-server-empty").out, "FACT draft 0")
-        // F6a A1: the session's name over the whole upper rule. The app's own facts read that box; `cr-session` v5 says "-"
+        // F6a A1: the session's name over the whole upper rule. `cr-session` v5 said "-" and closed over a draft there
         val grey = "\\033[38;5;244m"
         for ((name, input, want) in listOf(Triple("claude-server-long", "hello", "1"), Triple("claude-server-long0", "", "0"))) {
             pane(name, "\\033[39m$input", top = "$grey a \\342\\224\\200\\033[39m", bottom = "$grey$rule\\033[39m")
             assertContains(viaStdin(CloseFactsCommands.closeFactsCommand(name, null)).out, "FACT draft $want")
+            assertContains(cr("facts", name).out, "FACT draft $want")
         }
+        val tok = assertNotNull(CloseFactsCommands.token(cr("facts", "claude-server-long").out))
+        assertContains(cr("close", "claude-server-long", "--token", tok).out, Regex("^REFUSED_BLOCKED DRAFT"))
+        assertTrue("claude-server-long" in fixture.tmuxSessions(), "a refused close leaves the session")
         assertEquals("rozepsaný vstup", CloseFactsCommands.parse(cr("facts", "claude-server-typed").out).reasons.first { it.code.name == "DRAFT" }.text)
 
         // a stand-in claude: its sleep is claude's own child (an MCP-like helper), not a foreign process

@@ -223,7 +223,7 @@ object ReplyGuard {
      * the typed text stays in the input, but no selector default gets picked.
      *
      * [emptyInput] (Jarvis' conversation mode): right before the first key the pane is captured and its input box must
-     * be empty, as [InputBoxAwk] reads it (the installed `cr-session` v5 still reads it the old way, [CloseFacts]). A draft, or no box at all (another screen),
+     * be empty, as [InputBoxAwk] reads it. A draft, or no box at all (another screen),
      * prints `CR_REPLY DRAFT` and nothing is typed: the spoken text would be glued to whatever was typed there.
      *
      * `claude-remote-ev <EV> <name_b64> <epoch_ms> <pid> <extra_b64>` lines come from

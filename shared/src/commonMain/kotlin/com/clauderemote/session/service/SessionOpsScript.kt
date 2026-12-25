@@ -30,8 +30,10 @@ internal object SessionOpsScript {
      * Bumped with every change of [SCRIPT]'s content: a server keeps a file of the same version that is intact, so
      * two builds with one version and different scripts would rewrite each other's copy forever. A test binds the
      * script's SHA-256 to this number (`SessionOpsScriptTest`, `golden/cr-session-versions.txt`).
+     * `tools/jarvis/jarvisops.py` works with every version from its `CR_SESSION_MIN` up: options and output lines may
+     * be added, never renamed or removed.
      */
-    const val VERSION = 5
+    const val VERSION = 6
     const val PATH = "~/.claude-remote/bin/cr-session"
     /** How old a `facts` token `close` still accepts. */
     const val TOKEN_MAX_AGE_S = 120
