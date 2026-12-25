@@ -30,12 +30,12 @@ object ClaudeHistoryScanner {
     /** Cap: only the most-recently-modified N transcripts are scanned. */
     private const val MAX_TRANSCRIPTS = 50
 
-    /** The whole scan of one server, whichever way it goes. */
-    private const val SCAN_MS = 10_000L
+    /** The whole scan of one server, whichever way it goes: 7.5 s measured over 366 transcripts on a loaded box. */
+    private const val SCAN_MS = 30_000L
 
     /**
-     * The last line of the output, printed only when no jq was killed or could not run. Without it transcripts or previews may
-     * be missing. A transcript jq cannot read is no such case.
+     * The last line of the output, printed only when no program behind the list was killed or could not run. Without it
+     * transcripts or previews may be missing. A transcript jq cannot read is no such case.
      */
     internal const val END = "__CR_HISTORY_END__"
 
@@ -136,52 +136,56 @@ object ClaudeHistoryScanner {
     internal fun buildCommand(): String = buildString {
         append("D=\"\$HOME/.claude/projects\"; ")
         append("[ -d \"\$D\" ] || { echo $END; exit 0; }; ")
+        // What a pipe hides from its shell goes to fd 3: from 126 on a program was killed, ran out of memory or did not start.
+        // 141 is SIGPIPE, the reader had enough. The list itself goes to fd 4, the real output. A lone "." = all of it was
+        // written and nobody was lost.
+        append("k() { [ \$1 -lt 126 ] || [ \$1 = 141 ] || echo x >&3; }; ")
+        append("{ K=\$( { ")
 
         // Emit total count before applying the cap so the UI can show
         // "Showing 50 of N" when older transcripts are hidden.
         val find = "find \"\$D\" -mindepth 2 -maxdepth 2 -type f -name '*.jsonl'"
         val uuidOnly = "grep -E '/[0-9a-fA-F-]{36}\\.jsonl\$'"
-        append("ALL=\$($find 2>/dev/null | $uuidOnly); ")
-        append("TOTAL=\$(printf '%s\\n' \"\$ALL\" | grep -c .); ")
+        append("ALL=\$({ $find 2>/dev/null; k \$?; } | $uuidOnly) || k \$?; ")
+        // no conversation at all: only when find could look into every directory
+        append("[ -n \"\$ALL\" ] || find \"\$D\" -mindepth 2 -maxdepth 2 >/dev/null 2>&1 || k 126; ")
+        append("TOTAL=\$(printf '%s\\n' \"\$ALL\" | grep -c .) || k \$?; ")
         append("printf 'TOTAL:%s\\n' \"\$TOTAL\"; ")
 
         // Sort by mtime descending, take cap. GNU find -printf first; stat fallback (its tab by printf: bash's echo
         // prints "\t" as two characters).
-        append("FILES=\$($find -printf '%T@\\t%p\\n' 2>/dev/null ")
-        append("| $uuidOnly | sort -rn | head -n $MAX_TRANSCRIPTS | cut -f2-); ")
+        val newest = "{ sort -rn; k \$?; } | { head -n $MAX_TRANSCRIPTS; k \$?; } | cut -f2-) || k \$?; "
+        append("FILES=\$({ $find -printf '%T@\\t%p\\n' 2>/dev/null; k \$?; } | { $uuidOnly; k \$?; } | $newest")
         append("if [ -z \"\$FILES\" ]; then ")
         append("FILES=\$(printf '%s\\n' \"\$ALL\" ")
         append("| while IFS= read -r f; do ")
         append("printf '%s\\t%s\\n' \"\$(stat -c '%Y' \"\$f\" 2>/dev/null || stat -f '%m' \"\$f\" 2>/dev/null || echo 0)\" \"\$f\"; ")
-        append("done | sort -rn | head -n $MAX_TRANSCRIPTS | cut -f2-); ")
+        append("done | $newest")
         append("fi; ")
 
         // One path per line, read as a line: `IFS=$(printf '\n')` leaves IFS empty (the substitution strips the
         // newline), and zsh never splits an unquoted $FILES — either way the whole list was one missing file.
-        append("printf '%s\\n' \"\$FILES\" | { OK=1; while IFS= read -r f; do ")
+        append("printf '%s\\n' \"\$FILES\" | { while IFS= read -r f; do ")
         append("[ -f \"\$f\" ] || continue; ")
-        append("U=\$(basename \"\$f\" .jsonl); ")
+        append("U=\${f##*/}; U=\${U%.jsonl}; ")
         append("MT=\$(stat -c '%Y' \"\$f\" 2>/dev/null || stat -f '%m' \"\$f\" 2>/dev/null || echo 0); ")
-        // jq stands last in both substitutions, so their status is its own: from 126 on it was killed, ran out of memory or
-        // did not start. A lower one (a broken transcript) costs that row alone.
-        val lost = "|| [ \$? -lt 126 ] || OK=; "
         // cwd: the one the project directory is named after (Claude turns every character but a letter or a digit into
         // "-"), else the first one. Claude starts a transcript with entries that carry none (mode, snapshots), and a
         // row without a cwd is dropped by [parse].
         append("P=\${f%/*}; ")
-        append("CWD=\$(head -n $CWD_HEAD_LINES \"\$f\" 2>/dev/null | jq -nrR --arg p \"\${P##*/}\" '")
+        append("CWD=\$({ head -n $CWD_HEAD_LINES \"\$f\" 2>/dev/null; k \$?; } | jq -nrR --arg p \"\${P##*/}\" '")
         append("[inputs | fromjson? | .cwd? | strings | select(.!=\"\")] ")
-        append("| (map(select(gsub(\"[^a-zA-Z0-9]\";\"-\")==\$p)) + .)[0] // empty | split(\"\\n\")[0]' 2>/dev/null) $lost")
+        append("| (map(select(gsub(\"[^a-zA-Z0-9]\";\"-\")==\$p)) + .)[0] // empty | split(\"\\n\")[0]' 2>/dev/null) || k \$?; ")
         // preview: tail to avoid reading multi-MB files. One combined jq pass
         // extracts the last non-empty user/assistant text. Content can be a
         // plain string or an array of {type,text} blocks.
-        append("PV=\$(tail -n 40 \"\$f\" 2>/dev/null | jq -rs '")
+        append("PV=\$({ tail -n 40 \"\$f\" 2>/dev/null; k \$?; } | jq -rs '")
         append("[.[] | (.message.content) | select(.!=null) ")
         append("| if type==\"string\" then . ")
         append("else ([.[]? | .text? // \"\"] | join(\" \")) end ")
-        append("| select(.!=\"\")] | last // \"\" | .[0:80] | gsub(\"[\\n\\t\\r]\";\" \")' 2>/dev/null) $lost")
+        append("| select(.!=\"\")] | last // \"\" | .[0:80] | gsub(\"[\\n\\t\\r]\";\" \")' 2>/dev/null) || k \$?; ")
         append("printf '%s\\t%s\\t%s\\t%s\\n' \"\$U\" \"\$MT\" \"\$CWD\" \"\$PV\"; ")
-        append("done; [ -z \"\$OK\" ] || echo $END; }")
+        append("done; echo . >&3; }; } 3>&1 >&4 ); } 4>&1; [ \"\$K\" != . ] || echo $END")
     }
 
     internal fun parse(server: SshServer, raw: String): ScanResult {

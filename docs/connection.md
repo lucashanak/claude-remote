@@ -1855,8 +1855,10 @@ sent none of these tags, `logship` included. The app always asks for the feature
 - **Clocks.** `exp` is the monotonic end of the call plus the smallest measured distance to the daemon's clock, so a jump of the wall clock
   does not move it. After a sleep the monotonic clock did not count (a phone, a desktop) a write expires early: it certainly did not run
   and goes to Stage A with the rest of its time. After the second one in a row all writes of that connection do, for 30 min.
-- **A history that is not whole.** `ClaudeHistoryScanner.buildCommand` ends with `__CR_HISTORY_END__` only when no `jq` was killed, ran out
-  of memory or failed to start (status 126 and more). A transcript `jq` cannot read costs its own row or preview only. Without the
+- **A history that is not whole.** `ClaudeHistoryScanner.buildCommand` ends with `__CR_HISTORY_END__` only when no program behind the list (`find`,
+  `grep`, `sort`, `head`, `cut`, `tail`, `jq`) was killed, ran out of memory or failed to start (status 126 and more; not SIGPIPE), and
+  an empty list only when `find` read every directory. A transcript `jq` cannot read costs its own row or preview only. The scan has
+  30 s (crd 27 s of them on Cloudflare, 7.5 s measured over 366 transcripts at load 39). Without the
   line crd's answer is asked for once on Stage A (no parity mismatch); when that has none either, or nobody answered, the history shows
   what came and says "Seznam je neúplný" with the server's name. The same holds without crd
   (`TestCmdHistoryListsUnderMemoryPressure`, `ClaudeHistoryScannerShellTest`).

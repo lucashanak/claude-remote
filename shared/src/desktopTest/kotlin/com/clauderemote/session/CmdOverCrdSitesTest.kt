@@ -92,6 +92,8 @@ class CmdOverCrdSitesTest {
         /** Every command Stage A got, in order: `exec` through the registry, `ssh` through `withSession`. */
         val a = CopyOnWriteArrayList<Pair<String, String>>()
         val rpcs = CopyOnWriteArrayList<Rpc>()
+        /** The `ms` of each of [rpcs]. */
+        val times = CopyOnWriteArrayList<Long>()
         @Volatile var rc = 0
         /** The daemon takes a command and never answers. */
         @Volatile var silent = false
@@ -162,6 +164,7 @@ class CmdOverCrdSitesTest {
                 CrpType.RPC -> {
                     val cmd = f.str("cmd")!!
                     rpcs += Rpc(f.str("tag")!!, cmd, f.blob?.decodeToString().orEmpty(), f.int("exp") != null)
+                    times += f.int("ms")!!
                     if (silent) continue
                     val out = daemon(cmd)
                     if (out == null) c.eof() else c.frame(CrpType.RPCRES, buildJsonObject {
@@ -439,6 +442,14 @@ class CmdOverCrdSitesTest {
         assertEquals(Triple(2, listOf("/w"), false), r.history())
     }
 
+    /** The scan of a large server takes well over 7 s: what a cut after 10 s left was "incomplete" on every opening. */
+    @Test fun aHistoryHasTimeForALargeServer() {
+        needsRouting()
+        val r = Rig(crd = true, stageA = { null }, daemon = { "TOTAL:1\n$row1${ClaudeHistoryScanner.END}\n" })
+        assertEquals(Triple(1, listOf("/w"), true), r.history())
+        assertTrue(r.times.single() >= 25_000, "crd has ${r.times.single()} ms")
+    }
+
     @Test fun withoutCrdAHistoryWithoutItsEndIsIncompleteToo() {
         val r = Rig(crd = false, stageA = { "TOTAL:2\n$row1" })
         assertEquals(Triple(2, listOf("/w"), false), r.history())
@@ -488,12 +499,12 @@ class CmdOverCrdSitesTest {
             CommandFetcher.clearCache()
             var answer = bad
             val run: suspend (String) -> String? = { answer }
-            assertEquals(CommandFetcher.FALLBACK_COMMANDS, runBlocking { CommandFetcher.fetchCommands(run) }, "$bad")
-            assertEquals(CommandFetcher.FALLBACK_COMMANDS, runBlocking { CommandFetcher.fetchCommands { throw java.io.IOException("cut") } })
+            assertEquals(CommandFetcher.FALLBACK_COMMANDS, runBlocking { CommandFetcher.fetchCommands("a", run) }, "$bad")
+            assertEquals(CommandFetcher.FALLBACK_COMMANDS, runBlocking { CommandFetcher.fetchCommands("a") { throw java.io.IOException("cut") } })
             answer = commands
-            assertTrue(runBlocking { CommandFetcher.fetchCommands(run) }.any { it.command == "/only-here-3" }, "the next opening asks again")
+            assertTrue(runBlocking { CommandFetcher.fetchCommands("a", run) }.any { it.command == "/only-here-3" }, "the next opening asks again")
             answer = null
-            assertTrue(runBlocking { CommandFetcher.fetchCommands(run) }.any { it.command == "/only-here-3" }, "a real answer is kept")
+            assertTrue(runBlocking { CommandFetcher.fetchCommands("a", run) }.any { it.command == "/only-here-3" }, "a real answer is kept")
         }
     }
 
@@ -503,11 +514,19 @@ class CmdOverCrdSitesTest {
             var asked = 0
             repeat(2) {
                 assertEquals(CommandFetcher.FALLBACK_COMMANDS, runBlocking {
-                    CommandFetcher.fetchCommands { asked++; (1..n).joinToString("\n") { "/few-$it\tx\tUser" } }
+                    CommandFetcher.fetchCommands("a") { asked++; (1..n).joinToString("\n") { "/few-$it\tx\tUser" } }
                 })
             }
             assertEquals(1, asked, "$n commands")
         }
+    }
+
+    @Test fun aShortAnswerOfOneServerSaysNothingAboutAnother() {
+        CommandFetcher.clearCache()
+        fun fetch(serverId: String?, answer: String) = runBlocking { CommandFetcher.fetchCommands(serverId) { answer } }
+        assertEquals(CommandFetcher.FALLBACK_COMMANDS, fetch("a", "/few\tx\tUser"))
+        assertEquals(CommandFetcher.FALLBACK_COMMANDS, fetch(null, "/few\tx\tUser"))
+        assertTrue(fetch("b", commands).any { it.command == "/only-here-3" }, "the other server is asked")
     }
 
     @Test fun aShellWhoseServerIsNotKnownNeverUsesCrd() {
