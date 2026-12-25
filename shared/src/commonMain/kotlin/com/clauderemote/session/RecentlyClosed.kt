@@ -260,6 +260,9 @@ internal class HiddenAdoptions private constructor(private val stamps: Map<Pair<
     fun isSuppressed(serverId: String, tmuxName: String, markerMtimeEpochS: Long): Boolean =
         stamps[serverId to tmuxName]?.let { markerMtimeEpochS <= it } ?: false
 
+    /** Hidden at all, whatever its marker says since ("Connect all" asks for the user's wish, not for a new event). */
+    fun isHidden(serverId: String, tmuxName: String): Boolean = (serverId to tmuxName) in stamps
+
     fun with(serverId: String, tmuxName: String, stampEpochS: Long): HiddenAdoptions {
         val k = serverId to tmuxName
         return HiddenAdoptions(stamps + (k to maxOf(stampEpochS, stamps[k] ?: Long.MIN_VALUE)))

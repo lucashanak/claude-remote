@@ -38,7 +38,7 @@ class FreshNamePickTest {
         TmuxManager.FreshNameListing(live.map { TmuxSession(it, 1, false, "0") }, manifest)
 
     private fun pick(ownTabs: Set<String> = emptySet(), lastScan: List<String> = emptyList(), timeoutMs: Long = 3_000, list: suspend () -> TmuxManager.FreshNameListing) =
-        runBlocking { withTimeout(10_000) { pickQuickConnectName(server, { ownTabs }, lastScan, timeoutMs, list) } }
+        runBlocking { withTimeout(10_000) { pickQuickConnectName(server, server.defaultClaudeMode, { ownTabs }, lastScan, timeoutMs, list) } }
 
     // ---- quick connect ----
 
@@ -84,7 +84,7 @@ class FreshNamePickTest {
         val started = CompletableDeferred<Unit>()
         runBlocking {
             val job = async(Dispatchers.Default) {
-                pickQuickConnectName(server, { emptySet() }, emptyList(), 10_000) { started.complete(Unit); throw CancellationException("composition left") }
+                pickQuickConnectName(server, server.defaultClaudeMode, { emptySet() }, emptyList(), 10_000) { started.complete(Unit); throw CancellationException("composition left") }
             }
             started.await()
             assertFailsWith<CancellationException> { withTimeout(3_000) { job.await() } }

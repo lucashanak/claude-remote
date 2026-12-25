@@ -1,0 +1,180 @@
+package com.clauderemote.ui
+
+import com.clauderemote.connection.TmuxManager
+import com.clauderemote.model.*
+import com.clauderemote.session.RestartOutcome
+import com.clauderemote.session.SessionOrchestrator
+import com.clauderemote.session.TabManager
+import com.clauderemote.storage.FakeKeyValueStore
+import com.clauderemote.storage.ServerStorage
+import com.clauderemote.storage.SessionStorage
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.yield
+import java.io.File
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertNull
+import kotlin.test.assertTrue
+
+/** What the Launcher starts: opening one session, connecting all, a quick connect, a restart. */
+class LauncherRunsTest {
+    private val app = File("src/commonMain/kotlin/com/clauderemote/ui/App.kt").readText()
+    private val server = SshServer(id = "a", name = "alfa", host = "127.0.0.1", port = 1, username = "u", password = "p")
+    private fun tab(id: String, uuid: String? = null) = ClaudeSession(
+        id = id, server = server, folder = "/w", mode = ClaudeMode.NORMAL, model = ClaudeModel.DEFAULT, tmuxSessionName = "t-$id",
+        connectionType = ConnectionType.SSH, status = SessionStatus.DISCONNECTED, claudeSessionId = uuid,
+    )
+
+    // ---- opening ----
+
+    @Test fun aSecondTapWhileOpeningIsIgnored() = runBlocking {
+        val o = OpeningState()
+        val gate = CompletableDeferred<Unit>()
+        var runs = 0; var shown = 0
+        val tap: suspend () -> Unit = { o.run("web", { 0 }, { shown++ }, { error(it) }) { runs++; gate.await(); true } }
+        val first = launch { tap() }
+        yield()
+        assertEquals("Otevírám web…", o.notice)
+        tap()
+        gate.complete(Unit)
+        first.join()
+        assertEquals(1 to 1, runs to shown)
+        assertNull(o.notice)
+    }
+
+    @Test fun aUserWhoWentElsewhereIsNotPulledBack() = runBlocking {
+        val nav = ScreenNav(Screen.LAUNCHER)
+        val o = OpeningState()
+        o.run("web", { nav.moves }, { nav.open(Screen.TERMINAL) }, { error(it) }) { nav.open(Screen.SETTINGS); true }
+        assertEquals(Screen.SETTINGS, nav.current)
+        o.run("web", { nav.moves }, { nav.open(Screen.TERMINAL) }, { error(it) }) { false }
+        assertEquals(Screen.SETTINGS, nav.current, "nothing was opened")
+        o.run("web", { nav.moves }, { nav.open(Screen.TERMINAL) }, { error(it) }) { true }
+        assertEquals(Screen.TERMINAL, nav.current)
+    }
+
+    @Test fun aFailureIsSaidAndFreesTheSlot() = runBlocking {
+        val o = OpeningState()
+        val said = mutableListOf<String>()
+        o.run("web", { 0 }, { error("shown") }, { said += it }) { throw java.io.IOException() }
+        assertEquals(listOf("IOException"), said)
+        assertNull(o.notice)
+        val left = launch { o.run("web", { 0 }, { error("shown") }, { said += it }) { awaitCancellation() } }
+        yield()
+        left.cancel(); left.join()
+        assertEquals(1, said.size, "leaving is no error")
+        assertNull(o.notice)
+    }
+
+    @Test fun noOpeningInAppFailsInSilence() {
+        assertEquals(2, Regex("""attachRemoteSession\(""").findAll(app).count(), "openWhenReady's and Connect all's")
+        assertEquals(1, Regex("""openWhenReady\(remoteLabel\(remote\)\) \{\s+sessionOrchestrator\.attachRemoteSession\(remote\)""").findAll(app).count())
+        assertTrue("onAttachRemote = { remote -> attachRemote(remote) }," in app, "the terminal's lists too")
+    }
+
+    // ---- connect all ----
+
+    private val remotes = listOf(RemoteSession(server, TmuxSession("r1", 1, false, "0")), RemoteSession(server, TmuxSession("r2", 1, false, "0")))
+
+    @Test fun connectAllCountsAndAFailureDoesNotEndIt() = runBlocking {
+        val run = ConnectAllRun()
+        val seen = mutableListOf<String?>()
+        val end = run.run(ConnectAllTargets(listOf(tab("1"), tab("2")), remotes),
+            reconnect = { seen += run.notice; it.id == "1" },
+            attach = { seen += run.notice; if (it.tmuxSession.name == "r1") throw java.io.IOException("x") else true })
+        assertEquals(listOf<String?>("Připojuji 1/4", "Připojuji 2/4", "Připojuji 3/4", "Připojuji 4/4"), seen)
+        assertEquals("Připojeno 2, nepovedlo se 2", end)
+        assertFalse(run.running)
+    }
+
+    @Test fun connectAllStopsAfterTheSessionInWork() = runBlocking {
+        val run = ConnectAllRun()
+        var attached = 0
+        val end = run.run(ConnectAllTargets(listOf(tab("1")), remotes), reconnect = { run.stop(); true }, attach = { attached++; true })
+        assertEquals(0, attached)
+        assertEquals("Připojeno 1, zastaveno, zbývá 2", end)
+        assertEquals("Není co připojit", run.run(ConnectAllTargets(emptyList(), emptyList()), { true }, { true }))
+    }
+
+    @Test fun connectAllPassesACancellationOn() = runBlocking {
+        val run = ConnectAllRun()
+        var end: String? = null
+        val job = launch { end = run.run(ConnectAllTargets(listOf(tab("1"), tab("2")), emptyList()), { awaitCancellation() }, { true }) }
+        yield()
+        job.cancel(); job.join()
+        assertNull(end)
+        assertFalse(run.running)
+    }
+
+    // ---- quick connect ----
+
+    private fun quick(policy: FolderPolicy?, s: SshServer = server, accounts: suspend () -> List<ClaudeAccount>) =
+        runBlocking { quickLaunch(s, ClaudeMode.YOLO, ClaudeModel.OPUS, policy, accountsTimeoutMs = 200, accounts) }
+
+    @Test fun aQuickConnectStartsWhatTheConnectScreenWouldOffer() {
+        val known = listOf(ClaudeAccount("default", isDefault = true), ClaudeAccount("firma"), ClaudeAccount("doma"))
+        val plain = quick(null) { error("not asked without a rule") }
+        assertEquals(QuickLaunch(ClaudeMode.YOLO, ClaudeModel.OPUS, null, ConnectionType.SSH), plain)
+        assertEquals("firma", quick(FolderPolicy(defaultAccountSlug = "firma")) { known }.accountSlug)
+        assertEquals("doma", quick(FolderPolicy(allowedAccountSlugs = setOf("doma"))) { known }.accountSlug)
+        assertNull(quick(FolderPolicy(defaultAccountSlug = ClaudeAccount.DEFAULT_SLUG)) { known }.accountSlug, "the default login has no slug")
+        assertEquals(ConnectionType.MOSH, quick(null, server.copy(preferMosh = true)) { known }.connectionType)
+    }
+
+    @Test fun aRuleHoldsAlsoWhenTheServerDoesNotNameItsAccounts() {
+        val rule = FolderPolicy(defaultAccountSlug = "firma")
+        assertEquals("firma", quick(rule) { emptyList() }.accountSlug)
+        assertEquals("firma", quick(rule) { throw java.io.IOException("no route") }.accountSlug)
+        assertEquals("firma", quick(rule) { awaitCancellation() }.accountSlug)
+        assertEquals("doma", quick(FolderPolicy(allowedAccountSlugs = setOf("doma"))) { emptyList() }.accountSlug)
+    }
+
+    @Test fun theNameCarriesTheModeThatStarts() {
+        fun name(mode: ClaudeMode) = runBlocking { pickQuickConnectName(server.copy(defaultFolder = "/w/web"), mode, { emptySet() }, emptyList()) { TmuxManager.FreshNameListing(emptyList(), emptySet()) } }
+        assertTrue(name(ClaudeMode.YOLO).endsWith("web-yolo"), name(ClaudeMode.YOLO))
+        assertTrue(name(ClaudeMode.PLAN).endsWith("web"), name(ClaudeMode.PLAN))
+    }
+
+    // ---- restart ----
+
+    @Test fun aRestartSaysWhyItDidNotRun() {
+        val tabs = TabManager()
+        val o = SessionOrchestrator(ServerStorage(FakeKeyValueStore()), tabs, SessionStorage(FakeKeyValueStore()))
+        try {
+            tabs.addTab(tab("new")); tabs.addTab(tab("off", uuid = "00000000-0000-4000-8000-000000000001"))
+            assertEquals(RestartOutcome.NO_CONVERSATION, runBlocking { o.restartClaude("new") })
+            assertEquals(RestartOutcome.NOT_CONNECTED, runBlocking { o.restartClaude("off") })
+            assertEquals(RestartOutcome.NOT_CONNECTED, runBlocking { o.restartClaude("gone") })
+        } finally {
+            o.shutdownForTest()
+        }
+        assertTrue("restartProblem(sessionOrchestrator.restartClaude(id))?.let { appError =" in app, "the user is told")
+    }
+
+    // ---- one way to say an error, one way back, one question before a delete ----
+
+    @Test fun appSaysErrorsInOnePlace() {
+        assertEquals(1, Regex("""AppErrorDialog\(appError""").findAll(app).count())
+        assertFalse("e.message\n" in app.substringAfter("fun attachRemote("), "an exception without a message would say nothing: errorText")
+        assertEquals(2, Regex("""appError = AppError\(RENAME_ERROR_TITLE, it\)""").findAll(app).count(), "a rename is no connection error")
+    }
+
+    @Test fun noScreensArrowLeadsToAFixedScreen() {
+        assertFalse(Regex("""onBack = \{ currentScreen = """).containsMatchIn(app))
+        val system = app.substringAfter("PlatformBackHandler(enabled = true) {").substringBefore("showExitConfirm = true")
+        assertTrue("goBack()" in system, system)
+        for ((f, call) in listOf("SessionDrawer.kt" to "PlatformBackHandler(enabled = open) { onClose() }", "CommandPalette.kt" to "PlatformBackHandler(enabled = true) { onDismiss() }")) {
+            assertTrue(call in File("src/commonMain/kotlin/com/clauderemote/ui/$f").readText(), f)
+        }
+    }
+
+    @Test fun exportNeverGoesToTheShareSheet() {
+        assertFalse("shareText" in app.substringAfter("onExportServers =").substringBefore("\n\n"))
+        assertTrue("onSaveFile?.invoke(serversJson(" in app)
+    }
+}

@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
@@ -130,9 +131,11 @@ fun App(
     remember { PowerSaving.enabled = appSettings.powerSaving; PowerSaving.terminalMaxFps = appSettings.terminalMaxFps }
 
     // The start screen is a setting (Launcher unless the user chose the Velín), read once here.
-    var currentScreen by remember {
-        mutableStateOf(if (appSettings.startScreen == AppSettings.START_VELIN) Screen.VELIN else Screen.LAUNCHER)
-    }
+    val nav = remember { ScreenNav(if (appSettings.startScreen == AppSettings.START_VELIN) Screen.VELIN else Screen.LAUNCHER) }
+    var currentScreen by nav
+    // The Launcher's and History's scroll position outlives the screen: coming back lands where the user left.
+    val launcherListState = rememberLazyListState()
+    val historyListState = rememberLazyListState()
     // The Velín asks once whether the app should open there; answered, it never asks again.
     var velinStartOfferPending by remember { mutableStateOf(!appSettings.velinStartOffered) }
     // The Velín's tab to open on, and this device's alert routing (Jarvis F3).
@@ -149,15 +152,12 @@ fun App(
     // The Connect screen's listing of the selected server: its sessions, whether it still runs, and the names a new
     // session must not take beyond the listed ones (see onConnectServer, ConnectListing)
     val connectListing = remember { ConnectListing() }
-    var connectionError by remember { mutableStateOf<String?>(null) }
-    var priorityError by remember { mutableStateOf<String?>(null) }
+    // The folder chip the Connect screen was opened from; null = the server's default folder.
+    var connectInitialFolder by remember { mutableStateOf<String?>(null) }
+    var appError by remember { mutableStateOf<AppError?>(null) }
+    var exportServersAsked by remember { mutableStateOf(false) }
     // Long-press session context menu (mobile): which session it's open for.
     var sessionMenuId by remember { mutableStateOf<String?>(null) }
-    // Usage is reachable from the launcher AND from the chat's "..." menu, so
-    // Back has to return where it was opened from rather than to a fixed
-    // screen — landing in the launcher after opening it mid-session loses the
-    // terminal you were reading.
-    var usageReturnScreen by remember { mutableStateOf(Screen.LAUNCHER) }
     // Long-press server context menu (mobile): which server it's open for.
     var serverMenuServer by remember { mutableStateOf<SshServer?>(null) }
     // Delete-server confirmation: which server is pending deletion. Both the
@@ -335,9 +335,15 @@ fun App(
         if (id != activeTabId) sessionOrchestrator.switchTab(id)
     }
 
+    // Tabs by their last use, the latest first: a closed tab gives way to the one used before it.
+    var recentTabs by remember { mutableStateOf<List<String>>(emptyList()) }
+    LaunchedEffect(activeTabId) {
+        activeTabId?.let { id -> recentTabs = withRecent(recentTabs, id, tabManager.tabs.value.mapTo(HashSet()) { it.id }) }
+    }
+
     // Closing a tab (Jarvis F0a, R6 = 6d): no question asked; it leaves the bar at once, the real close (durable
     // tombstone, kill) waits out the undo window in PendingCloses while the server's close facts decide whether it
-    // may happen at all. Selection moves on as TabManager.removeTab moves it: to the last tab left.
+    // may happen at all. Selection moves on to the tab used before it (nextAfterClose).
     // Reads the flows' current values, not the composed ones, because shortcuts and menus may hold an older lambda.
     fun beginTabClose(id: String) {
         val tab = tabManager.getTab(id) ?: return
@@ -345,7 +351,8 @@ fun App(
         if (!pendingCloses.close(tab, wasActive)) return
         val hidden = pendingCloses.state.value.hiddenIds
         val rest = tabManager.tabs.value.filter { it.id !in hidden }
-        if (wasActive) rest.lastOrNull()?.let { switchActiveSession(it.id) }
+        if (wasActive) nextAfterClose(id, tabManager.tabs.value.map { it.id }, rest, recentTabs, sessionOrchestrator.parkedTabs.value.keys)
+            ?.let { switchActiveSession(it) }
         if (rest.isEmpty()) currentScreen = Screen.LAUNCHER
     }
 
@@ -376,8 +383,8 @@ fun App(
     LaunchedEffect(activeTabId, pendingCloseState.pending, currentScreen) {
         val id = activeTabId ?: return@LaunchedEffect
         if (id !in pendingCloseState.hiddenIds || currentScreen != Screen.TERMINAL) return@LaunchedEffect
-        val next = visibleTabs.lastOrNull()
-        if (next != null) switchActiveSession(next.id) else currentScreen = Screen.LAUNCHER
+        val next = nextAfterClose(id, tabs.map { it.id }, visibleTabs, recentTabs, sessionOrchestrator.parkedTabs.value.keys)
+        if (next != null) switchActiveSession(next) else currentScreen = Screen.LAUNCHER
     }
 
     // FIX 2: Per-pane transcript collection keyed on BOTH sid AND claudeSessionId
@@ -423,6 +430,8 @@ fun App(
     var remoteSessionsLoading by remember { mutableStateOf(false) }
     // The servers whose LAST scan answered (quick access tells "not running" from "no answer" by it).
     var remoteScanOk by remember { mutableStateOf<Set<String>>(emptySet()) }
+    // … and those whose last scan did not: their rows are from before.
+    var remoteScanFailed by remember { mutableStateOf<Set<String>>(emptySet()) }
     // Stale-tab prune strike counter: tab.id → consecutive successful scans of
     // its server that did NOT contain its tmux session. A tab is forgotten only
     // at 2 strikes (see scanRemoteSessions) so one flaky scan can't delete it.
@@ -434,6 +443,7 @@ fun App(
     // launcher's last scan of the server stands in.
     suspend fun quickConnectName(server: SshServer): String = pickQuickConnectName(
         server,
+        appSettings.defaultClaudeMode,
         // R6-1: the names launches are creating right now count as own: a second quick connect joins that launch.
         // N7-3: read once the listing answered, not before it — a launch begun meanwhile is joined, not named around.
         ownTabs = { sessionOrchestrator.ownTmuxNames(server.id) },
@@ -456,15 +466,13 @@ fun App(
     }
 
     // Past Claude conversations discovered from server transcripts (history browser)
-    var historySessions by remember { mutableStateOf<List<ClaudeHistorySession>>(emptyList()) }
+    var history by remember { mutableStateOf(HistoryList()) }
     var historyLoading by remember { mutableStateOf(false) }
-    var historyTotalCount by remember { mutableStateOf(0) }
 
     fun scanHistory() {
         val servers = serverList
         if (servers.isEmpty()) {
-            historySessions = emptyList()
-            historyTotalCount = 0
+            history = HistoryList()
             return
         }
         scope.launch {
@@ -473,25 +481,17 @@ fun App(
                 val results = withContext(Dispatchers.IO) {
                     servers.map { server ->
                         async {
-                            try {
-                                com.clauderemote.session.ClaudeHistoryScanner.scan(server)
-                            } catch (_: Exception) {
-                                com.clauderemote.session.ClaudeHistoryScanner.ScanResult(emptyList(), 0)
-                            }
+                            server to com.clauderemote.session.ClaudeHistoryScanner.scan(server)
                         }
                     }.awaitAll()
                 }
-                historySessions = results.flatMap { it.sessions }
-                    .sortedByDescending { it.lastModifiedEpoch }
-                historyTotalCount = results.sumOf { it.totalCount }
-                if (historyTotalCount > historySessions.size) {
-                    FileLogger.log("App", "History: showing ${historySessions.size} of $historyTotalCount transcripts (capped)")
+                history = mergeHistory(history, results)
+                if (history.totalCount > history.sessions.size) {
+                    FileLogger.log("App", "History: showing ${history.sessions.size} of ${history.totalCount} transcripts (capped)")
                 }
-            } catch (_: Exception) {
-                historySessions = emptyList()
-                historyTotalCount = 0
+            } finally {
+                historyLoading = false
             }
-            historyLoading = false
         }
     }
 
@@ -522,13 +522,11 @@ fun App(
                         }
                     }.awaitAll().toMap()
                 }
-                // Only overwrite the visible list when at least one server
-                // answered; blanking it on an all-failed scan flashed
-                // "No sessions" on every connectivity dip.
-                if (perServer.values.any { it != null }) {
-                    remoteSessions = perServer.values.filterNotNull().flatten()
-                }
+                // A server that did not answer keeps the rows it had: dropping
+                // them read as "its sessions are gone" on every connectivity dip.
+                remoteSessions = mergeRemoteScan(perServer, remoteSessions)
                 remoteScanOk = perServer.filterValues { it != null }.keys
+                remoteScanFailed = perServer.filterValues { it == null }.keys
                 // Prune disconnected tabs whose tmux session no longer exists.
                 // Flaky-network guards:
                 //  • a tab is only "confirmed absent" when ITS OWN server's
@@ -652,23 +650,33 @@ fun App(
         } catch (_: Exception) {}
     }
 
-    // Manual update check function
+    // One line in the snackbar slot, gone by itself after QUICK_NOTICE_MS ("Jarvis neběží", how a check ended).
+    var quickNotice by remember { mutableStateOf<String?>(null) }
+
+    // Manual update check: the user asked, so it says how it ended.
+    var checkingUpdate by remember { mutableStateOf(false) }
     fun checkForUpdate() {
+        if (checkingUpdate) return
+        checkingUpdate = true
         scope.launch {
             try {
-                val info = UpdateChecker.checkUpdate(appVersion)
-                if (info != null) {
-                    updateState = UpdateState(info = info)
-                }
-            } catch (_: Exception) {}
+                val found = UpdateChecker.check(appVersion)
+                if (found is com.clauderemote.util.UpdateCheck.Available) updateState = UpdateState(info = found.info)
+                quickNotice = updateCheckNotice(found, appVersion)
+            } finally {
+                checkingUpdate = false
+            }
         }
     }
 
-    // Back handler (Android only, no-op on desktop)
+    // Where Back leads, for the system's Back and every screen's arrow alike (ScreenNav).
+    fun goBack() = nav.back(terminalShown = visibleTabs.any { it.id == activeTabId })
+
+    // Back handler (Android only, no-op on desktop). A drawer or a palette open over the terminal has its own.
     var showExitConfirm by remember { mutableStateOf(false) }
     PlatformBackHandler(enabled = true) {
         if (currentScreen != Screen.LAUNCHER) {
-            currentScreen = Screen.LAUNCHER
+            goBack()
         } else {
             showExitConfirm = true
         }
@@ -695,22 +703,62 @@ fun App(
         serverList = serverStorage.loadServers()
     }
 
-    // Open a tmux session the server runs but no tab shows (Launcher and Velín alike).
-    fun attachRemote(remote: RemoteSession) {
+    // Everything that opens a session over the network goes through here: it says so while it runs, takes one at a
+    // time, shows the terminal only to a user who waited for it, and never fails in silence.
+    val opening = remember { OpeningState() }
+    fun openWhenReady(label: String, block: suspend () -> Boolean) {
         scope.launch {
-            try {
-                connectionError = null
-                sessionOrchestrator.attachRemoteSession(remote)
-                currentScreen = Screen.TERMINAL
-            } catch (e: Exception) {
-                connectionError = e.message
-            }
+            opening.run(
+                label, place = { nav.moves }, onReady = { currentScreen = Screen.TERMINAL },
+                onError = { appError = AppError(CONNECTION_ERROR_TITLE, it) }, block = block,
+            )
+        }
+    }
+
+    // Open a tmux session the server runs but no tab shows (Launcher, Velín and the terminal's lists alike).
+    fun attachRemote(remote: RemoteSession) = openWhenReady(remoteLabel(remote)) {
+        sessionOrchestrator.attachRemoteSession(remote)
+        true
+    }
+
+    // Quick connect (the Launcher's long press, the server menu): a new session in the server's default folder with
+    // what the Connect screen would have preselected.
+    fun quickConnect(server: SshServer) = openWhenReady(server.name) {
+        val with = quickLaunch(
+            server, appSettings.defaultClaudeMode, appSettings.defaultClaudeModel,
+            folderPolicyStorage.get(server.id, server.defaultFolder, com.clauderemote.model.policyHomeFor(server.username)),
+        ) { sessionOrchestrator.listClaudeAccountsQuick(server.id) }
+        sessionOrchestrator.launchSession(
+            server = server,
+            folder = server.defaultFolder,
+            mode = with.mode,
+            model = with.model,
+            connectionType = with.connectionType,
+            tmuxSessionName = quickConnectName(server),
+            isNewTmuxSession = true,
+            accountSlug = with.accountSlug,
+        )
+        true
+    }
+
+    val connectAllRun = remember { ConnectAllRun() }
+    // Connect everything in the list so all sessions' data (terminal, usage, activity, transcript) loads after an app
+    // restart. Sequential to avoid a connection storm. A second tap stops it.
+    fun connectAll() {
+        if (connectAllRun.running) return connectAllRun.stop()
+        fun connected(id: String) = tabManager.getTab(id)?.status == SessionStatus.ACTIVE
+        val targets = connectAllTargets(visibleTabs, tabManager.tabs.value, remoteSessions, sessionOrchestrator::isHiddenHere)
+        scope.launch {
+            quickNotice = connectAllRun.run(
+                targets,
+                reconnect = { sessionOrchestrator.reconnectSession(it.id); connected(it.id) },
+                attach = { connected(sessionOrchestrator.attachRemoteSession(it).id) },
+            )
         }
     }
 
     // ── Rychlý přístup: Jarvis a Velín odkudkoli (tlačítko v liště, Ctrl+Shift+J/D, paleta, zkratky, dlaždice) ──
     // "Jarvis neběží" (or no server answered): a short notice in the snackbar slot, then the Velín.
-    var quickNotice by remember { mutableStateOf<String?>(null) }
     LaunchedEffect(quickNotice) {
         if (quickNotice != null) {
             kotlinx.coroutines.delay(QUICK_NOTICE_MS)
@@ -733,7 +781,7 @@ fun App(
             if (renameMayRepeat(outcome) && renameSessionId == null) {
                 renameRetry = alias to problem
                 renameSessionId = id
-            } else connectionError = problem
+            } else appError = AppError(RENAME_ERROR_TITLE, problem)
         }
     }
     // One Jarvis lookup at a time: a second tap while the scan runs would only attach twice (launchSession joins it,
@@ -860,7 +908,7 @@ fun App(
 
     // A priority toggle the server did not take: the mark is back, say why once.
     LaunchedEffect(Unit) {
-        sessionOrchestrator.favorites.errors.collect { priorityError = it }
+        sessionOrchestrator.favorites.errors.collect { appError = AppError("Prioritní session", it) }
     }
 
     // The hide list lives in this device's settings; adoption adopts nothing until it is wired.
@@ -906,6 +954,18 @@ fun App(
             Screen.LAUNCHER -> loadRecentlyClosed(full = closedExpanded)
             Screen.HISTORY -> loadRecentlyClosed(full = true)
             else -> {}
+        }
+    }
+    // Back from the background on the Launcher: what it shows may be hours old (the effect above scans for the terminal
+    // and the Velín only). Here, not there, because loadRecentlyClosed is defined below it.
+    val launcherSlept = remember { booleanArrayOf(false) }
+    LaunchedEffect(appInBackground) {
+        val slept = launcherSlept[0]
+        launcherSlept[0] = appInBackground
+        if (!appInBackground && launcherRefreshDue(slept, currentScreen)) {
+            scanRemoteSessions()
+            sessionOrchestrator.probeServers(serverList, false)
+            loadRecentlyClosed(full = closedExpanded)
         }
     }
     // A close that went through writes its record a moment later (tombstone → record → kill in the background).
@@ -1035,24 +1095,19 @@ fun App(
             return
         }
         val server = serverList.firstOrNull { it.id == entry.serverId } ?: return
-        scope.launch {
-            try {
-                connectionError = null
-                sessionOrchestrator.launchSession(
-                    server = server,
-                    folder = entry.record.restoreFolder ?: server.defaultFolder,
-                    mode = entry.record.claudeMode,
-                    model = entry.record.claudeModel,
-                    connectionType = ConnectionType.SSH,
-                    tmuxSessionName = tmuxName,
-                    isNewTmuxSession = false,
-                    resumeClaudeSessionId = entry.record.sessionId ?: entry.record.launchSessionId,
-                    accountSlug = entry.record.account,
-                )
-                currentScreen = Screen.TERMINAL
-            } catch (e: Exception) {
-                connectionError = e.message
-            }
+        openWhenReady(com.clauderemote.session.RecentlyClosed.label(entry.record, entry.serverName)) {
+            sessionOrchestrator.launchSession(
+                server = server,
+                folder = entry.record.restoreFolder ?: server.defaultFolder,
+                mode = entry.record.claudeMode,
+                model = entry.record.claudeModel,
+                connectionType = ConnectionType.SSH,
+                tmuxSessionName = tmuxName,
+                isNewTmuxSession = false,
+                resumeClaudeSessionId = entry.record.sessionId ?: entry.record.launchSessionId,
+                accountSlug = entry.record.account,
+            )
+            true
         }
     }
 
@@ -1140,7 +1195,7 @@ fun App(
                         return@launch
                     }
 
-                    updateState = updateState.copy(downloading = true, error = null, statusText = "Downloading...")
+                    updateState = updateState.copy(downloading = true, handedOver = false, error = null, statusText = "Downloading...")
 
                     val bytes = UpdateChecker.downloadFile(downloadUrl) { progress, dl, total ->
                         updateState = updateState.copy(
@@ -1165,18 +1220,15 @@ fun App(
                     // On Linux the system package installer opens in its own
                     // window and we hand control to it (no in-place swap /
                     // relaunch like macOS), so clear the spinner instead of
-                    // leaving the banner stuck on "Installing...".
-                    if (!onAndroid &&
-                        UpdateChecker.desktopPlatform() == UpdateChecker.DesktopPlatform.LINUX
-                    ) {
-                        updateState = updateState.copy(
-                            downloading = false,
-                            statusText = "Installer opened — finish it, then restart the app."
-                        )
+                    // leaving the banner stuck on "Installing...". Android's
+                    // installer is the same: the user may cancel it, and
+                    // nothing tells the app.
+                    if (onAndroid || UpdateChecker.desktopPlatform() == UpdateChecker.DesktopPlatform.LINUX) {
+                        updateState = updateState.handedToInstaller(onAndroid)
                     }
                 } else {
                     // Patch update path
-                    updateState = updateState.copy(downloading = true, error = null, statusText = "Reading current APK...")
+                    updateState = updateState.copy(downloading = true, handedOver = false, error = null, statusText = "Reading current APK...")
 
                     val currentApk = withContext(Dispatchers.IO) { onGetCurrentApk!!() }
                     var apkBytes = currentApk
@@ -1222,6 +1274,7 @@ fun App(
 
                     updateState = updateState.copy(statusText = "Installing v${info.version}...", progress = 100)
                     onInstallUpdate?.invoke(apkBytes, info)
+                    updateState = updateState.handedToInstaller(onAndroid)
                 }
             } catch (e: Exception) {
                 FileLogger.error("App", "Update failed", e)
@@ -1315,33 +1368,10 @@ fun App(
                         sessionActivities = sessionActivities,
                         remoteSessions = remoteSessions,
                         remoteSessionsLoading = remoteSessionsLoading,
+                        silentServers = serverList.filter { it.id in remoteScanFailed }.map { it.name },
+                        listState = launcherListState,
                         onRefreshRemote = { scanRemoteSessions() },
-                        onConnectAll = {
-                            // Connect everything in the list so all sessions' data
-                            // (terminal, usage, activity, transcript) loads after an
-                            // app restart. Sequential to avoid a connection storm.
-                            scope.launch {
-                                // 1) Reconnect restored-but-disconnected tabs.
-                                visibleTabs.filter { it.status != SessionStatus.ACTIVE }
-                                    .forEach { tab ->
-                                        try {
-                                            sessionOrchestrator.reconnectSession(tab.id)
-                                        } catch (_: Exception) {}
-                                    }
-                                // 2) Attach remote tmux sessions that aren't open as
-                                //    a tab yet (the "1w" entries discovered on the
-                                //    server) — reconnectSession only covers tabs.
-                                val openTmux = tabManager.tabs.value
-                                    .map { it.tmuxSessionName }.toSet()
-                                remoteSessions
-                                    .filter { it.tmuxSession.name !in openTmux }
-                                    .forEach { remote ->
-                                        try {
-                                            sessionOrchestrator.attachRemoteSession(remote)
-                                        } catch (_: Exception) {}
-                                    }
-                            }
-                        },
+                        onConnectAll = { connectAll() },
                         onSwitchModelAll = { model ->
                             sessionOrchestrator.switchModelForAllSessions(model)
                         },
@@ -1352,32 +1382,16 @@ fun App(
                             scope.launch { sessionOrchestrator.restartClaudeForAllSessions() }
                         },
                         onAttachRemote = { remote -> attachRemote(remote) },
-                        onQuickConnect = { server ->
-                            // Long-press: connect directly with defaults
-                            scope.launch {
-                                try {
-                                    connectionError = null
-                                    sessionOrchestrator.launchSession(
-                                        server = server,
-                                        folder = server.defaultFolder,
-                                        mode = server.defaultClaudeMode,
-                                        model = server.defaultClaudeModel,
-                                        // Honor the server's Mosh preference when a direct-UDP
-                                        // path exists (plain SSH or Tailscale); the orchestrator
-                                        // still falls back to SSH if mosh can't run.
-                                        connectionType = if (server.preferMosh && (!server.useCloudflareProxy || server.hasTailscale))
-                                            ConnectionType.MOSH else ConnectionType.SSH,
-                                        tmuxSessionName = quickConnectName(server),
-                                        isNewTmuxSession = true
-                                    )
-                                    currentScreen = Screen.TERMINAL
-                                } catch (e: Exception) {
-                                    connectionError = e.message
-                                }
-                            }
+                        onQuickConnect = { server -> quickConnect(server) },
+                        onConnectFolder = { server, folder ->
+                            selectedServer = server
+                            connectInitialFolder = folder
+                            currentScreen = Screen.CONNECT
+                            loadConnectListing(server, allowFresh = true)
                         },
                         onConnectServer = { server ->
                             selectedServer = server
+                            connectInitialFolder = null
                             currentScreen = Screen.CONNECT
                             loadConnectListing(server, allowFresh = true)
                         },
@@ -1401,12 +1415,7 @@ fun App(
                             refreshServers()
                             sessionOrchestrator.probeServers(serverList, force = true)
                         },
-                        onDeleteServer = { server ->
-                            serverStorage.deleteServer(server.id)
-                            refreshServers()
-                            sessionOrchestrator.pruneServerHealth(server.id)
-                            sessionOrchestrator.favorites.forgetServer(server.id)
-                        },
+                        onDeleteServer = { server -> serverDeleteConfirm = server },
                         onToggleFavorite = { server ->
                             serverStorage.updateServer(server.copy(favorite = !server.favorite))
                             refreshServers()
@@ -1428,10 +1437,7 @@ fun App(
                         // room" is the question being asked, and the
                         // per-session dashboard can only answer it for the
                         // active login.
-                        onUsageDashboard = {
-                            usageReturnScreen = Screen.LAUNCHER
-                            currentScreen = Screen.ACCOUNT_USAGE
-                        },
+                        onUsageDashboard = { currentScreen = Screen.ACCOUNT_USAGE },
                         onCheckUpdate = { checkForUpdate() },
                         sessionBadges = parkedTabs.mapValues { com.clauderemote.session.OpenedAdoption.badge(it.value) },
                         recentlyClosed = {
@@ -1458,7 +1464,8 @@ fun App(
                             // H16: the names this device's launches are creating right now (not its tabs) are joined, not named around
                             inFlightNames = { connectInFlightNames(sessionOrchestrator.ownTmuxNames(server.id), tabManager.tabs.value, server.id) },
                             appSettings = appSettings,
-                            onBack = { currentScreen = Screen.LAUNCHER },
+                            initialFolder = connectInitialFolder,
+                            onBack = { goBack() },
                             // ONE exec brings back the whole subtree with the
                             // mtimes and project markers the picker ranks by.
                             // This used to be an `ls` per click, and because no
@@ -1600,7 +1607,6 @@ fun App(
                             onLaunch = { folder, mode, model, connType, tmuxName, isNewTmux, accountSlug ->
                                 scope.launch {
                                     try {
-                                        connectionError = null
                                         // The account is bound at LAUNCH, not after: it is
                                         // carried by CLAUDE_CONFIG_DIR in the process env, so
                                         // it only takes effect for a process that hasn't
@@ -1620,7 +1626,7 @@ fun App(
                                         )
                                         currentScreen = Screen.TERMINAL
                                     } catch (e: Exception) {
-                                        connectionError = e.message
+                                        appError = AppError(CONNECTION_ERROR_TITLE, errorText(e))
                                     }
                                 }
                             }
@@ -1692,10 +1698,7 @@ fun App(
                         activeTabId = activeTabId,
                         liveModelId = activeTabId?.let { activeModels[it] },
                         appSettings = appSettings,
-                        onUsage = {
-                            usageReturnScreen = Screen.TERMINAL
-                            currentScreen = Screen.ACCOUNT_USAGE
-                        },
+                        onUsage = { currentScreen = Screen.ACCOUNT_USAGE },
                         invertColors = invertColors,
                         onToggleInvertColors = {
                             val next = !invertColors
@@ -1714,7 +1717,9 @@ fun App(
                             scope.launch { sessionOrchestrator.reconnectSession(id) }
                         },
                         onRestartClaude = { id ->
-                            scope.launch { sessionOrchestrator.restartClaude(id) }
+                            scope.launch {
+                                restartProblem(sessionOrchestrator.restartClaude(id))?.let { appError = AppError("Restart Claude Code", it) }
+                            }
                         },
                         onTabClose = { id -> beginTabClose(id) },
                         onSessionLongPress = { id -> sessionMenuId = id },
@@ -1843,13 +1848,7 @@ fun App(
                         remoteSessions = remoteSessions,
                         onRefreshRemote = { scanRemoteSessions() },
                         remoteSessionsLoading = remoteSessionsLoading,
-                        onAttachRemote = { remote ->
-                            scope.launch {
-                                try {
-                                    sessionOrchestrator.attachRemoteSession(remote)
-                                } catch (_: Exception) {}
-                            }
-                        },
+                        onAttachRemote = { remote -> attachRemote(remote) },
                         sessionUsagePercent = activeServerId?.let { sessionUsagePercents[it] },
                         weekUsagePercent = activeServerId?.let { weekUsagePercents[it] },
                         sessionResetMin = activeServerId?.let { sessionResetMin[it] },
@@ -1882,15 +1881,9 @@ fun App(
                         gitStatus = activeTabId?.let { gitStatuses[it] },
                         latencyMs = activeTabId?.let { latencies[it] },
                         onNavigate = { target ->
-                            // This navigation starts FROM the terminal, so Usage
-                            // opened through it must come back here — otherwise
-                            // Back drops you in the launcher and you lose the
-                            // session you were reading. (The usage screens are
-                            // the only ones that track a return point; the rest
-                            // go home by design.)
-                            if (target == "dashboard" || target == "account-usage") {
-                                usageReturnScreen = Screen.TERMINAL
-                            }
+                            // Every screen opened from here comes back here on
+                            // Back (ScreenNav), so the session you were reading
+                            // is not lost.
                             currentScreen = when (target) {
                                 "settings" -> Screen.SETTINGS
                                 "dashboard" -> Screen.USAGE_DASHBOARD
@@ -2030,17 +2023,10 @@ fun App(
                         sshKeyManager = sshKeyManager,
                         appearance = appearance,
                         onAppearanceChange = updateAppearance,
-                        onBack = { currentScreen = Screen.LAUNCHER },
+                        onBack = { goBack() },
                         onCheckUpdate = { checkForUpdate() },
-                        onExportServers = shareText?.let { emit ->
-                            {
-                                val json = kotlinx.serialization.json.Json { prettyPrint = true }
-                                    .encodeToString(kotlinx.serialization.builtins.ListSerializer(
-                                        com.clauderemote.model.SshServer.serializer()
-                                    ), serverStorage.loadServers())
-                                emit(json, "claude-remote-servers.json")
-                            }
-                        },
+                        // Always a file, never the share sheet: it may hold passwords and keys.
+                        onExportServers = onSaveFile?.let { { exportServersAsked = true } },
                         onImportServers = onImportServers,
                         onViewLog = { currentScreen = Screen.LOG_VIEWER },
                         onTestNotification = onTestNotification,
@@ -2059,7 +2045,7 @@ fun App(
 
                 Screen.LOG_VIEWER -> {
                     LogViewerScreen(
-                        onBack = { currentScreen = Screen.LAUNCHER },
+                        onBack = { goBack() },
                         onShare = shareText?.let { emit ->
                             { text: String -> emit(text, "claude-remote-log.txt") }
                         }
@@ -2074,7 +2060,7 @@ fun App(
                         accountColorStorage = accountColorStorage,
                         appSettings = appSettings,
                         initialServerId = accountsServerId,
-                        onBack = { currentScreen = Screen.LAUNCHER },
+                        onBack = { goBack() },
                         onOpenUrl = onOpenUrl,
                     )
                 }
@@ -2099,10 +2085,9 @@ fun App(
                         tokenReading = activeServerId?.let { usageTokensState[it] },
                         tokensLoading = tokensLoading,
                         onRefreshTokens = { tokensReload++ },
-                        // Second page now — Back goes to the accounts page, and
-                        // the link that used to lead there would point at its
-                        // own caller.
-                        onBack = { currentScreen = Screen.ACCOUNT_USAGE },
+                        // Second page now: the link that used to lead to the
+                        // accounts page would point at its own caller.
+                        onBack = { goBack() },
                         onPerAccountUsage = null,
                     )
                 }
@@ -2116,7 +2101,7 @@ fun App(
                         accountTags = buildAccountTags(emptyList(), tabs) { slugs ->
                             accountColorStorage.assign(slugs).mapValues { it.value.color }
                         },
-                        onBack = { currentScreen = Screen.LAUNCHER },
+                        onBack = { goBack() },
                         onRefresh = {
                             sessionOrchestrator.probeServers(serverList, true)
                             scanRemoteSessions()
@@ -2129,10 +2114,7 @@ fun App(
                             currentScreen = Screen.TERMINAL
                         },
                         onAttachRemote = { remote -> attachRemote(remote) },
-                        onAccountUsage = {
-                            usageReturnScreen = Screen.VELIN
-                            currentScreen = Screen.ACCOUNT_USAGE
-                        },
+                        onAccountUsage = { currentScreen = Screen.ACCOUNT_USAGE },
                         // Settings may have answered it meanwhile (choosing a start screen there counts).
                         onStartOffer = if (velinStartOfferPending && !appSettings.velinStartOffered) { yes ->
                             if (yes) appSettings.startScreen = AppSettings.START_VELIN
@@ -2159,7 +2141,7 @@ fun App(
                         servers = serverList,
                         sessionOrchestrator = sessionOrchestrator,
                         accountColorStorage = accountColorStorage,
-                        onBack = { currentScreen = usageReturnScreen },
+                        onBack = { goBack() },
                         onManageAccounts = { accountsServerId = it; currentScreen = Screen.ACCOUNTS },
                         onSessionUsage = { currentScreen = Screen.USAGE_DASHBOARD },
                         // A limit reset goes through Claude Code's own `/limit-reset` (and its Yes/No dialog) in a
@@ -2185,65 +2167,41 @@ fun App(
                     // two encoded-cwd dirs.
                     val liveUuids = tabs.mapNotNull { it.claudeSessionId }.toSet()
                     HistoryScreen(
-                        sessions = historySessions,
+                        sessions = history.sessions,
                         loading = historyLoading,
                         liveUuids = liveUuids,
-                        totalCount = historyTotalCount,
-                        onBack = { currentScreen = Screen.LAUNCHER },
+                        totalCount = history.totalCount,
+                        failedServers = history.failed,
+                        listState = historyListState,
+                        onBack = { goBack() },
                         onRefresh = { scanHistory() },
                         onResume = { hist ->
-                            scope.launch {
-                                try {
-                                    connectionError = null
-                                    val tmuxSessionName = TmuxNameParser.build(
-                                        hist.server.name, hist.cwd, isYolo = false
+                            openWhenReady(hist.displayFolder) {
+                                val tmuxSessionName = TmuxNameParser.build(hist.server.name, hist.cwd, isYolo = false)
+                                // FIX 2: guard against killing an unrelated live session.
+                                // TmuxNameParser.build uses only the folder basename, so
+                                // two projects with the same basename produce the same
+                                // tmux name. Probe first: if a session exists with a
+                                // different cwd, abort rather than kill it.
+                                if (sessionOrchestrator.tmuxPaneMatchesCwd(hist.server, tmuxSessionName, hist.cwd) == false) {
+                                    appError = AppError(
+                                        CONNECTION_ERROR_TITLE,
+                                        "A different session is already running as '$tmuxSessionName'. Rename or close it first.",
                                     )
-                                    // FIX 2: guard against killing an unrelated live session.
-                                    // TmuxNameParser.build uses only the folder basename, so
-                                    // two projects with the same basename produce the same
-                                    // tmux name. Probe first: if a session exists with a
-                                    // different cwd, abort rather than kill it.
-                                    val paneMatch = sessionOrchestrator.tmuxPaneMatchesCwd(
-                                        hist.server, tmuxSessionName, hist.cwd
+                                    false
+                                } else {
+                                    // Same cwd: the session is there, attach. None: create & resume.
+                                    sessionOrchestrator.launchSession(
+                                        server = hist.server,
+                                        folder = hist.cwd,
+                                        mode = hist.server.defaultClaudeMode,
+                                        model = hist.server.defaultClaudeModel,
+                                        connectionType = ConnectionType.SSH,
+                                        tmuxSessionName = tmuxSessionName,
+                                        isNewTmuxSession = false,
+                                        resumeClaudeSessionId = hist.uuid
                                     )
-                                    when (paneMatch) {
-                                        false -> {
-                                            // Collision: a DIFFERENT live session owns that name.
-                                            connectionError =
-                                                "A different session is already running as '$tmuxSessionName'. " +
-                                                "Rename or close it first."
-                                        }
-                                        true -> {
-                                            // Same cwd — session is already there; just attach.
-                                            sessionOrchestrator.launchSession(
-                                                server = hist.server,
-                                                folder = hist.cwd,
-                                                mode = hist.server.defaultClaudeMode,
-                                                model = hist.server.defaultClaudeModel,
-                                                connectionType = ConnectionType.SSH,
-                                                tmuxSessionName = tmuxSessionName,
-                                                isNewTmuxSession = false,
-                                                resumeClaudeSessionId = hist.uuid
-                                            )
-                                            currentScreen = Screen.TERMINAL
-                                        }
-                                        null -> {
-                                            // No existing session — safe to create & resume.
-                                            sessionOrchestrator.launchSession(
-                                                server = hist.server,
-                                                folder = hist.cwd,
-                                                mode = hist.server.defaultClaudeMode,
-                                                model = hist.server.defaultClaudeModel,
-                                                connectionType = ConnectionType.SSH,
-                                                tmuxSessionName = tmuxSessionName,
-                                                isNewTmuxSession = false,
-                                                resumeClaudeSessionId = hist.uuid
-                                            )
-                                            currentScreen = Screen.TERMINAL
-                                        }
-                                    }
-                                } catch (e: Exception) {
-                                    connectionError = e.message
+                                    true
                                 }
                             }
                         },
@@ -2363,27 +2321,7 @@ fun App(
                     editingServer = srv
                     showServerDialog = true
                 },
-                onQuickConnect = {
-                    serverMenuServer = null
-                    scope.launch {
-                        try {
-                            connectionError = null
-                            sessionOrchestrator.launchSession(
-                                server = srv,
-                                folder = srv.defaultFolder,
-                                mode = srv.defaultClaudeMode,
-                                model = srv.defaultClaudeModel,
-                                connectionType = if (srv.preferMosh && (!srv.useCloudflareProxy || srv.hasTailscale))
-                                    ConnectionType.MOSH else ConnectionType.SSH,
-                                tmuxSessionName = quickConnectName(srv),
-                                isNewTmuxSession = true
-                            )
-                            currentScreen = Screen.TERMINAL
-                        } catch (e: Exception) {
-                            connectionError = e.message
-                        }
-                    }
-                },
+                onQuickConnect = { serverMenuServer = null; quickConnect(srv) },
                 onDelete = {
                     serverMenuServer = null
                     serverDeleteConfirm = srv
@@ -2392,13 +2330,14 @@ fun App(
             )
         }
 
-        // Delete-server confirmation — shared by the edit dialog's "Delete
-        // server" button and the long-press context menu's "Delete".
+        // Delete-server confirmation — shared by the card's bin, the edit dialog's
+        // "Delete server" button and the long-press context menu's "Delete".
         serverDeleteConfirm?.let { srv ->
             AlertDialog(
                 onDismissRequest = { serverDeleteConfirm = null },
-                title = { Text("Delete Server") },
-                text = { Text("Permanently delete \"${srv.name}\"? Saved connection details (host, key, Tailscale config) will be lost. This does not affect any tmux sessions already running on the server.") },
+                containerColor = CRTheme.colors.surface,
+                title = { Text("Delete Server", color = CRTheme.colors.text) },
+                text = { Text("Permanently delete \"${srv.name}\"? Saved connection details (host, key, Tailscale config) will be lost. This does not affect any tmux sessions already running on the server.", color = CRTheme.colors.textDim) },
                 confirmButton = {
                     TextButton(onClick = {
                         serverDeleteConfirm = null
@@ -2407,10 +2346,10 @@ fun App(
                         refreshServers()
                         sessionOrchestrator.pruneServerHealth(srv.id)
                         sessionOrchestrator.favorites.forgetServer(srv.id)
-                    }) { Text("Delete") }
+                    }) { Text("Delete", color = CRTheme.colors.disconnected) }
                 },
                 dismissButton = {
-                    TextButton(onClick = { serverDeleteConfirm = null }) { Text("Cancel") }
+                    TextButton(onClick = { serverDeleteConfirm = null }) { Text("Cancel", color = CRTheme.colors.textDim) }
                 }
             )
         }
@@ -2432,28 +2371,16 @@ fun App(
             )
         }
 
-        // Connection error dialog
-        priorityError?.let { error ->
-            AlertDialog(
-                onDismissRequest = { priorityError = null },
-                title = { Text("Prioritní session") },
-                text = { Text(error) },
-                confirmButton = {
-                    TextButton(onClick = { priorityError = null }) { Text("OK") }
-                }
-            )
-        }
+        AppErrorDialog(appError, onDismiss = { appError = null })
 
-        connectionError?.let { error ->
-            AlertDialog(
-                onDismissRequest = { connectionError = null },
-                title = { Text("Connection Error") },
-                text = { Text(error) },
-                confirmButton = {
-                    TextButton(onClick = { connectionError = null }) { Text("OK") }
-                }
-            )
-        }
+        ExportServersDialog(
+            visible = exportServersAsked,
+            onDismiss = { exportServersAsked = false },
+            onExport = { withSecrets ->
+                exportServersAsked = false
+                onSaveFile?.invoke(serversJson(serverStorage.loadServers(), withSecrets).encodeToByteArray(), "claude-remote-servers.json")
+            },
+        )
 
         // Undo snackbar for closed tabs (bottom left, on a phone at the top), on every screen. FloatingSnackbar for the
         // same reason the dialogs use FloatingDialog: on desktop an in-window overlay would draw under the Raw-view terminal.
@@ -2462,12 +2389,16 @@ fun App(
         var hiddenCloses by remember { mutableStateOf(emptySet<String>()) }
         LaunchedEffect(pendingCloseState) { hiddenCloses = hiddenCloses intersect pendingCloseState.seenKeys() }
         val shownCloses = pendingCloseState.withoutHidden(hiddenCloses)
-        // The quick-access notice ("Jarvis neběží") shares the slot: two floating windows would stack on desktop.
+        // The quick-access notice ("Jarvis neběží") and what is running share the slot: two floating windows would stack
+        // on desktop.
+        val running = opening.notice ?: if (checkingUpdate) "Kontroluji aktualizace…" else null
         com.clauderemote.ui.components.FloatingSnackbar(
-            visible = !shownCloses.isEmpty || quickNotice != null,
+            visible = !shownCloses.isEmpty || quickNotice != null || running != null || connectAllRun.notice != null,
             theme = snackbarTheme,
         ) {
           Column {
+            connectAllRun.notice?.let { QuickNoticeCard(it, action = "Zastavit", onAction = { connectAllRun.stop() }) }
+            running?.let { QuickNoticeCard(it) }
             quickNotice?.let { QuickNoticeCard(it) }
             if (!shownCloses.isEmpty) PendingCloseSnackbar(
                 state = shownCloses,
@@ -2500,11 +2431,11 @@ private const val QUICK_NOTICE_MS = 3_500L
  */
 private fun renameProblem(outcome: com.clauderemote.session.service.RenameOutcome): String? = when (outcome) {
     com.clauderemote.session.service.RenameOutcome.REFUSED_UNSETTLED ->
-        "Přejmenování neproběhlo: předchozí přejmenování této session server zatím nepotvrdil. Zkus to znovu, až bude spojení."
+        "Předchozí přejmenování této session server zatím nepotvrdil. Zkus to znovu, až bude spojení."
     com.clauderemote.session.service.RenameOutcome.LOCK_BUSY ->
-        "Přejmenování neproběhlo: server právě upravoval seznam session. Zkus to za chvíli znovu."
+        "Server právě upravoval seznam session. Zkus to za chvíli znovu."
     com.clauderemote.session.service.RenameOutcome.FAILED ->
-        "Přejmenování se nepodařilo (jméno je obsazené, nebo server neodpověděl). Session zůstala pod původním jménem."
+        "Jméno je obsazené, nebo server neodpověděl. Session zůstala pod původním jménem."
     com.clauderemote.session.service.RenameOutcome.DONE, com.clauderemote.session.service.RenameOutcome.NOT_KNOWN -> null
 }
 
@@ -2514,23 +2445,29 @@ private const val RENAME_NOT_CONFIRMED = "Přejmenování server nepotvrdil, ov�
 internal fun renameMayRepeat(outcome: com.clauderemote.session.service.RenameOutcome): Boolean =
     outcome == com.clauderemote.session.service.RenameOutcome.LOCK_BUSY || outcome == com.clauderemote.session.service.RenameOutcome.FAILED
 
+/** A rename that did not happen is no connection error. */
+private const val RENAME_ERROR_TITLE = "Přejmenování neproběhlo"
+
 /** The quick-access notice in the snackbar slot: one line, the look of the undo snackbar's card. */
 @Composable
-private fun QuickNoticeCard(text: String) {
+private fun QuickNoticeCard(text: String, action: String? = null, onAction: () -> Unit = {}) {
     val c = CRTheme.colors
     val shape = androidx.compose.foundation.shape.RoundedCornerShape(10.dp)
-    Text(
-        text,
-        color = c.text,
-        style = CRType.cardTitle,
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
         modifier = Modifier
             .padding(bottom = 6.dp)
             .widthIn(min = 200.dp, max = 440.dp)
             .clip(shape)
             .background(c.surface2)
-            .border(1.dp, c.border, shape)
-            .padding(horizontal = 14.dp, vertical = 10.dp),
-    )
+            .border(1.dp, c.border, shape),
+    ) {
+        Text(text, color = c.text, style = CRType.cardTitle, modifier = Modifier.weight(1f, fill = false).padding(horizontal = 14.dp, vertical = 10.dp))
+        if (action != null) Text(
+            action.uppercase(), color = c.accent, style = CRType.pill,
+            modifier = Modifier.clickable(onClick = onAction).padding(horizontal = 14.dp, vertical = 14.dp),
+        )
+    }
 }
 
 /** Retries for the account probe — a restored session has no transport yet. */
@@ -2627,6 +2564,8 @@ internal sealed interface ListingState {
  */
 internal suspend fun pickQuickConnectName(
     server: SshServer,
+    /** The mode the session starts in: a YOLO one carries it in its name. */
+    mode: ClaudeMode,
     /** Read AFTER the listing (N7-3): a launch that began while the listing ran counts as own, so this one joins it. */
     ownTabs: () -> Set<String>,
     lastScan: Collection<String>,
@@ -2642,7 +2581,7 @@ internal suspend fun pickQuickConnectName(
     }
     if (listed == null) FileLogger.log("App", "quick connect: no listing of ${server.name} — naming from the last scan")
     return com.clauderemote.session.ClaudeConfig.freshTmuxSessionName(
-        server.name, server.defaultFolder, server.defaultClaudeMode == ClaudeMode.YOLO,
+        server.name, server.defaultFolder, mode == ClaudeMode.YOLO,
         taken = (listed.orEmpty() + lastScan) - ownTabs(),
     )
 }

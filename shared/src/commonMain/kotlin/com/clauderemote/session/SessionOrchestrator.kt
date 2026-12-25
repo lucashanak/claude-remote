@@ -4410,6 +4410,10 @@ class SessionOrchestrator(
         launchGuarded("Hide of ${tab.tmuxSessionName}") { disconnectSession(sessionId) }
     }
 
+    /** Whether [tmuxName] was hidden (or closed) on this device; known for [HiddenAdoptions.KEEP_S] only. */
+    internal fun isHiddenHere(serverId: String, tmuxName: String): Boolean =
+        HiddenAdoptions.parse(hiddenAdoptionsStore?.load()).pruned(System.currentTimeMillis() / 1000).isHidden(serverId, tmuxName)
+
     /** Never adopt the marker [tmuxName] has now (hidden or closed here). */
     private fun suppressAdoption(serverId: String, tmuxName: String) {
         val store = hiddenAdoptionsStore ?: return
@@ -4667,17 +4671,17 @@ class SessionOrchestrator(
      * replaced, resuming the same transcript. Used to pick up a Claude Code
      * update without losing the session.
      */
-    suspend fun restartClaude(sessionId: String): Boolean {
-        val tab = tabManager.getTab(sessionId) ?: return false
+    suspend fun restartClaude(sessionId: String): RestartOutcome {
+        val tab = tabManager.getTab(sessionId) ?: return RestartOutcome.NOT_CONNECTED
         val uuid = tab.claudeSessionId
         if (uuid.isNullOrBlank()) {
             FileLogger.log(TAG, "restartClaude: no claudeSessionId for $sessionId — cannot resume")
-            return false
+            return RestartOutcome.NO_CONVERSATION
         }
         val sshSession = connectionRegistry.ssh(sessionId)?.getSession()
         if (sshSession == null) {
             FileLogger.log(TAG, "restartClaude: no live connection for $sessionId")
-            return false
+            return RestartOutcome.NOT_CONNECTED
         }
         // A session nobody has spoken to yet has NO transcript, and `--resume` on
         // one exits with "No conversation found with session ID" — which is how
@@ -4700,10 +4704,10 @@ class SessionOrchestrator(
         notificationService.promptDetector.suppressFor(sessionId, 5000)
         return try {
             whileRespawning(sessionId) { execReadWithWatchdog(sshSession, cmd, totalMs = 15_000) }
-            true
+            RestartOutcome.DONE
         } catch (e: Exception) {
             FileLogger.error(TAG, "restartClaude failed for $sessionId", e)
-            false
+            RestartOutcome.UNCONFIRMED
         }
     }
 
@@ -4814,8 +4818,7 @@ class SessionOrchestrator(
         FileLogger.log(TAG, "restartAll: ${targets.size} of ${tabManager.tabs.value.size} sessions eligible")
         var done = 0
         for (id in targets) {
-            restartClaude(id)
-            done++
+            if (restartClaude(id) == RestartOutcome.DONE) done++
             kotlinx.coroutines.delay(RESTART_ALL_GAP_MS)
         }
         FileLogger.log(TAG, "restartAll: restarted $done session(s)")
@@ -5018,7 +5021,7 @@ class SessionOrchestrator(
             // The chips belong to the login — start (idempotently) the poller for
             // the account we just moved to.
             usageService.startServerRateLimitPolling(tab.server.id, target)
-            if (restarted) confirmOwnerAfterSwitch(tab.server.id, sessionId, tab.tmuxSessionName, target)
+            if (restarted == RestartOutcome.DONE) confirmOwnerAfterSwitch(tab.server.id, sessionId, tab.tmuxSessionName, target)
         }
     }
 

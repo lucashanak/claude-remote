@@ -33,6 +33,13 @@ data class UpdateInfo(
     val hasPatch: Boolean get() = patchChain.isNotEmpty()
 }
 
+/** What a check for updates found; [Failed] is not "nothing new". */
+sealed interface UpdateCheck {
+    data class Available(val info: UpdateInfo) : UpdateCheck
+    data object UpToDate : UpdateCheck
+    data class Failed(val reason: String) : UpdateCheck
+}
+
 object UpdateChecker {
 
     private const val REPO = "lucashanak/claude-remote"
@@ -89,10 +96,11 @@ object UpdateChecker {
         ProcessBuilder("sh", "-c", "command -v $cmd").start().waitFor() == 0
     } catch (_: Exception) { false }
 
-    /**
-     * Check for updates. Returns null if current version is latest.
-     */
-    suspend fun checkUpdate(currentVersion: String): UpdateInfo? = withContext(Dispatchers.IO) {
+    /** The check at app start: only a newer version matters, null for everything else. */
+    suspend fun checkUpdate(currentVersion: String): UpdateInfo? = (check(currentVersion) as? UpdateCheck.Available)?.info
+
+    /** One check that says how it ended (the user's own "Check for update"). */
+    suspend fun check(currentVersion: String): UpdateCheck = withContext(Dispatchers.IO) {
         try {
             val conn = (URL("https://api.github.com/repos/$REPO/releases?per_page=15")
                 .openConnection() as HttpURLConnection).apply {
@@ -101,97 +109,105 @@ object UpdateChecker {
                 connectTimeout = 10000
                 readTimeout = 10000
             }
-
-            val releases = JSONArray(conn.inputStream.bufferedReader().readText())
-            conn.disconnect()
-
-            if (releases.length() == 0) return@withContext null
-
-            val latest = releases.getJSONObject(0)
-            val latestVer = latest.optString("tag_name", "").trimStart('v')
-
-            if (latestVer.isBlank() || latestVer == currentVersion) return@withContext null
-            if (!isNewer(latestVer, currentVersion)) return@withContext null
-
-            // Find assets in latest release
-            var apkUrl = ""
-            var apkSize = 0L
-            var dmgUrl = ""
-            var dmgSize = 0L
-            var pkgUrl = ""
-            var pkgSize = 0L
-            var debUrl = ""
-            var debSize = 0L
-            var tarGzUrl = ""
-            var tarGzSize = 0L
-            val latestAssets = latest.optJSONArray("assets") ?: return@withContext null
-            for (i in 0 until latestAssets.length()) {
-                val a = latestAssets.getJSONObject(i)
-                val name = a.optString("name", "")
-                val url = a.optString("browser_download_url", "")
-                val size = a.optLong("size", 0)
-                when {
-                    // The phone APK is "ClaudeRemote.apk"; skip the Wear companion.
-                    name.endsWith(".apk") && !name.contains("Wear") -> { apkUrl = url; apkSize = size }
-                    name.endsWith(".dmg") -> { dmgUrl = url; dmgSize = size }
-                    name.endsWith(".pkg.tar.zst") -> { pkgUrl = url; pkgSize = size }
-                    name.endsWith(".deb") -> { debUrl = url; debSize = size }
-                    name.endsWith(".tar.gz") -> { tarGzUrl = url; tarGzSize = size }
-                }
+            val body = try {
+                conn.inputStream.bufferedReader().readText()
+            } finally {
+                conn.disconnect()
             }
-            if (apkUrl.isBlank() && dmgUrl.isBlank() &&
-                pkgUrl.isBlank() && debUrl.isBlank() && tarGzUrl.isBlank()
-            ) return@withContext null
-
-            // Extract SHA-256 from release body
-            val body = latest.optString("body", "")
-            // Use last SHA — CI appends new hash when overwriting APK
-            val sha256 = Regex("sha256:([a-f0-9]{64})").findAll(body).lastOrNull()?.groupValues?.get(1)
-
-            // Build patch chain across releases
-            val patchMap = mutableMapOf<String, PatchStep>()
-            for (r in 0 until releases.length()) {
-                val rel = releases.getJSONObject(r)
-                val assets = rel.optJSONArray("assets") ?: continue
-                for (i in 0 until assets.length()) {
-                    val a = assets.getJSONObject(i)
-                    val name = a.optString("name", "")
-                    if (!name.endsWith(".bspatch")) continue
-                    val match = Regex("patch-(.*)-to-(.*)\\.bspatch").find(name) ?: continue
-                    val from = match.groupValues[1]
-                    val to = match.groupValues[2]
-                    val candidate = PatchStep(
-                        url = a.optString("browser_download_url", ""),
-                        size = a.optLong("size", 0),
-                        from = from,
-                        to = to
-                    )
-                    val existing = patchMap[from]
-                    if (existing == null || isNewer(candidate.to, existing.to)) {
-                        patchMap[from] = candidate
-                    }
-                }
-            }
-
-            // Walk chain: current → ... → latest (max MAX_PATCH_CHAIN steps)
-            val chain = mutableListOf<PatchStep>()
-            var ver = currentVersion
-            for (step in 0 until MAX_PATCH_CHAIN) {
-                val patch = patchMap[ver] ?: break
-                chain.add(patch)
-                ver = patch.to
-                if (ver == latestVer) break
-            }
-            val validChain = if (ver == latestVer) chain else emptyList()
-
-            UpdateInfo(
-                latestVer, apkUrl, apkSize, validChain, sha256, dmgUrl, dmgSize,
-                pkgUrl, pkgSize, debUrl, debSize, tarGzUrl, tarGzSize
-            )
+            parseReleases(body, currentVersion)
         } catch (e: Exception) {
             FileLogger.error("UpdateChecker", "Check failed", e)
-            null
+            UpdateCheck.Failed(if (e is java.net.UnknownHostException) "server není dostupný" else e.message ?: e.javaClass.simpleName)
         }
+    }
+
+    /** GitHub's list of releases, newest first. */
+    internal fun parseReleases(json: String, currentVersion: String): UpdateCheck {
+        val releases = JSONArray(json)
+        if (releases.length() == 0) return UpdateCheck.UpToDate
+
+        val latest = releases.getJSONObject(0)
+        val latestVer = latest.optString("tag_name", "").trimStart('v')
+
+        if (latestVer.isBlank() || latestVer == currentVersion) return UpdateCheck.UpToDate
+        if (!isNewer(latestVer, currentVersion)) return UpdateCheck.UpToDate
+        val noFiles = UpdateCheck.Failed("v$latestVer zatím nemá soubory ke stažení")
+
+        // Find assets in latest release
+        var apkUrl = ""
+        var apkSize = 0L
+        var dmgUrl = ""
+        var dmgSize = 0L
+        var pkgUrl = ""
+        var pkgSize = 0L
+        var debUrl = ""
+        var debSize = 0L
+        var tarGzUrl = ""
+        var tarGzSize = 0L
+        val latestAssets = latest.optJSONArray("assets") ?: return noFiles
+        for (i in 0 until latestAssets.length()) {
+            val a = latestAssets.getJSONObject(i)
+            val name = a.optString("name", "")
+            val url = a.optString("browser_download_url", "")
+            val size = a.optLong("size", 0)
+            when {
+                // The phone APK is "ClaudeRemote.apk"; skip the Wear companion.
+                name.endsWith(".apk") && !name.contains("Wear") -> { apkUrl = url; apkSize = size }
+                name.endsWith(".dmg") -> { dmgUrl = url; dmgSize = size }
+                name.endsWith(".pkg.tar.zst") -> { pkgUrl = url; pkgSize = size }
+                name.endsWith(".deb") -> { debUrl = url; debSize = size }
+                name.endsWith(".tar.gz") -> { tarGzUrl = url; tarGzSize = size }
+            }
+        }
+        if (apkUrl.isBlank() && dmgUrl.isBlank() &&
+            pkgUrl.isBlank() && debUrl.isBlank() && tarGzUrl.isBlank()
+        ) return noFiles
+
+        // Extract SHA-256 from release body
+        val body = latest.optString("body", "")
+        // Use last SHA — CI appends new hash when overwriting APK
+        val sha256 = Regex("sha256:([a-f0-9]{64})").findAll(body).lastOrNull()?.groupValues?.get(1)
+
+        // Build patch chain across releases
+        val patchMap = mutableMapOf<String, PatchStep>()
+        for (r in 0 until releases.length()) {
+            val rel = releases.getJSONObject(r)
+            val assets = rel.optJSONArray("assets") ?: continue
+            for (i in 0 until assets.length()) {
+                val a = assets.getJSONObject(i)
+                val name = a.optString("name", "")
+                if (!name.endsWith(".bspatch")) continue
+                val match = Regex("patch-(.*)-to-(.*)\\.bspatch").find(name) ?: continue
+                val from = match.groupValues[1]
+                val to = match.groupValues[2]
+                val candidate = PatchStep(
+                    url = a.optString("browser_download_url", ""),
+                    size = a.optLong("size", 0),
+                    from = from,
+                    to = to
+                )
+                val existing = patchMap[from]
+                if (existing == null || isNewer(candidate.to, existing.to)) {
+                    patchMap[from] = candidate
+                }
+            }
+        }
+
+        // Walk chain: current → ... → latest (max MAX_PATCH_CHAIN steps)
+        val chain = mutableListOf<PatchStep>()
+        var ver = currentVersion
+        for (step in 0 until MAX_PATCH_CHAIN) {
+            val patch = patchMap[ver] ?: break
+            chain.add(patch)
+            ver = patch.to
+            if (ver == latestVer) break
+        }
+        val validChain = if (ver == latestVer) chain else emptyList()
+
+        return UpdateCheck.Available(UpdateInfo(
+            latestVer, apkUrl, apkSize, validChain, sha256, dmgUrl, dmgSize,
+            pkgUrl, pkgSize, debUrl, debSize, tarGzUrl, tarGzSize
+        ))
     }
 
     /**

@@ -7,8 +7,12 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
@@ -17,9 +21,11 @@ import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Settings
-import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.RestartAlt
 import androidx.compose.material.icons.filled.SwapHoriz
 import androidx.compose.material.icons.filled.Speed
+import androidx.compose.material.icons.filled.SystemUpdate
 import androidx.compose.material3.*
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.*
@@ -27,6 +33,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -51,7 +59,7 @@ import com.clauderemote.ui.theme.CRStatusViz
 import com.clauderemote.ui.theme.CRTheme
 import com.clauderemote.ui.theme.CRType
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun LauncherScreen(
     servers: List<SshServer>,
@@ -59,6 +67,10 @@ fun LauncherScreen(
     sessionActivities: Map<String, SessionActivity> = emptyMap(),
     remoteSessions: List<RemoteSession> = emptyList(),
     remoteSessionsLoading: Boolean = false,
+    /** Names of the servers whose last scan did not answer: their rows are from before. */
+    silentServers: List<String> = emptyList(),
+    /** Held by the caller, so that the place in the list outlives the screen. */
+    listState: LazyListState = rememberLazyListState(),
     onRefreshRemote: (() -> Unit)? = null,
     onConnectAll: (() -> Unit)? = null,
     onSwitchModelAll: ((ClaudeModel) -> Unit)? = null,
@@ -71,10 +83,13 @@ fun LauncherScreen(
     onRestartAllSessions: (() -> Unit)? = null,
     onAttachRemote: ((RemoteSession) -> Unit)? = null,
     onConnectServer: (SshServer) -> Unit,
+    /** A recent-folder chip: connect with that folder filled in; null = the chip does what the card does. */
+    onConnectFolder: ((SshServer, String) -> Unit)? = null,
     onQuickConnect: ((SshServer) -> Unit)? = null,
     onAddServer: () -> Unit,
     onEditServer: (SshServer) -> Unit,
     onDuplicateServer: ((SshServer) -> Unit)? = null,
+    /** Asks to delete: the caller shows the confirmation. */
     onDeleteServer: (SshServer) -> Unit,
     onToggleFavorite: ((SshServer) -> Unit)? = null,
     onResumeSession: (ClaudeSession) -> Unit,
@@ -107,14 +122,69 @@ fun LauncherScreen(
     // Probe server reachability on first composition (debounced); pull-to-refresh forces.
     LaunchedEffect(Unit) { onProbeServers(false) }
 
+    // "Switch all to…" waits here for its confirmation: what it switches to, and the switch itself.
+    var switchAll by remember { mutableStateOf<Pair<String, () -> Unit>?>(null) }
+    switchAll?.let { (target, run) ->
+        SwitchAllDialog(
+            target, switchAllCounts(activeSessions, sessionActivities),
+            onConfirm = { switchAll = null; run() }, onDismiss = { switchAll = null },
+        )
+    }
+    var confirmRestartAll by remember { mutableStateOf(false) }
+    if (confirmRestartAll) {
+        // The heaviest of the confirmed ones: this one kills and respawns every pane. The count is in the question
+        // because "all sessions" does not convey that it is forty of them.
+        val eligible = com.clauderemote.session.RestartTargets
+            .eligible(activeSessions).size
+        AlertDialog(
+            onDismissRequest = { confirmRestartAll = false },
+            title = { Text("Restart Claude everywhere?", color = c.text) },
+            text = {
+                Text(
+                    if (eligible == 0)
+                        "No session can be restarted right now — it needs to be " +
+                            "connected and have a conversation to resume."
+                    else
+                        "Restarts Claude in $eligible session(s), one after another. " +
+                            "Each conversation is resumed, so nothing is lost — but " +
+                            "anything Claude is working on right now is interrupted.",
+                    color = c.textDim,
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = { confirmRestartAll = false; onRestartAllSessions?.invoke() },
+                    enabled = eligible > 0,
+                ) { Text("Restart", color = if (eligible > 0) c.accent else c.textDim) }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmRestartAll = false }) {
+                    Text("Cancel", color = c.textDim)
+                }
+            },
+            containerColor = c.surface,
+        )
+    }
+
     Scaffold(
         containerColor = c.bg,
-        topBar = {
+        topBar = { BoxWithConstraints {
+            // The bar cuts what does not fit off at its end, which is where Settings is: the rarest go to a menu then.
+            val buttons = 1 + listOf(onJarvis, onConnectAll, onSwitchModelAll, onSwitchEffortAll, onRestartAllSessions, onUsageDashboard, onCheckUpdate).count { it != null }
+            val rare = buildList {
+                onCheckUpdate?.let { add(BarAction("Check for update", Icons.Default.SystemUpdate, it)) }
+                onUsageDashboard?.let { add(BarAction("Usage", Icons.Default.DateRange, it)) }
+                onRestartAllSessions?.let { add(BarAction("Restart Claude in all sessions", Icons.Default.RestartAlt) { confirmRestartAll = true }) }
+            }
+            val room = ((maxWidth - 8.dp) / 48.dp).toInt()
+            val hidden = if (buttons <= room) emptyList() else rare.take(buttons - room + 1)
             TopAppBar(
                 title = {
-                    Text(
+                    if (hidden.isEmpty()) Text(
                         "Claude Remote",
                         style = CRType.cardTitle.copy(fontSize = 17.sp, color = c.accent),
+                        maxLines = 1,
+                        softWrap = false,
                     )
                 },
                 actions = {
@@ -146,7 +216,7 @@ fun LauncherScreen(
                                         text = { Text("Switch all to ${model.displayName}") },
                                         onClick = {
                                             showModelMenu = false
-                                            onSwitchModelAll(model)
+                                            switchAll = model.displayName to { onSwitchModelAll(model) }
                                         },
                                     )
                                 }
@@ -169,68 +239,31 @@ fun LauncherScreen(
                                         text = { Text("Switch all to ${effort.displayName}") },
                                         onClick = {
                                             showEffortMenu = false
-                                            onSwitchEffortAll(effort)
+                                            switchAll = "${effort.displayName} effort" to { onSwitchEffortAll(effort) }
                                         },
                                     )
                                 }
                             }
                         }
                     }
-                    if (onRestartAllSessions != null) {
-                        var confirmRestartAll by remember { mutableStateOf(false) }
-                        IconButton(onClick = { confirmRestartAll = true }) {
-                            Icon(
-                                Icons.Default.Refresh,
-                                contentDescription = "Restart Claude in all sessions",
-                                tint = c.textDim,
-                            )
-                        }
-                        if (confirmRestartAll) {
-                            // Confirmed, unlike the model/effort switches next to
-                            // it: those type a slash command into a running
-                            // Claude, this one kills and respawns every pane. The
-                            // count is in the question because "all sessions" does
-                            // not convey that it is forty of them.
-                            val eligible = com.clauderemote.session.RestartTargets
-                                .eligible(activeSessions).size
-                            AlertDialog(
-                                onDismissRequest = { confirmRestartAll = false },
-                                title = { Text("Restart Claude everywhere?", color = c.text) },
-                                text = {
-                                    Text(
-                                        if (eligible == 0)
-                                            "No session can be restarted right now — it needs to be " +
-                                                "connected and have a conversation to resume."
-                                        else
-                                            "Restarts Claude in $eligible session(s), one after another. " +
-                                                "Each conversation is resumed, so nothing is lost — but " +
-                                                "anything Claude is working on right now is interrupted.",
-                                        color = c.textDim,
+                    rare.reversed().filter { it !in hidden }.forEach { a ->
+                        IconButton(onClick = a.onClick) { Icon(a.icon, contentDescription = a.label, tint = c.textDim) }
+                    }
+                    if (hidden.isNotEmpty()) {
+                        var showMore by remember { mutableStateOf(false) }
+                        Box {
+                            IconButton(onClick = { showMore = true }) {
+                                Icon(Icons.Default.MoreVert, contentDescription = "More", tint = c.textDim)
+                            }
+                            DropdownMenu(expanded = showMore, onDismissRequest = { showMore = false }) {
+                                hidden.reversed().forEach { a ->
+                                    DropdownMenuItem(
+                                        text = { Text(a.label) },
+                                        leadingIcon = { Icon(a.icon, contentDescription = null) },
+                                        onClick = { showMore = false; a.onClick() },
                                     )
-                                },
-                                confirmButton = {
-                                    TextButton(
-                                        onClick = { confirmRestartAll = false; onRestartAllSessions() },
-                                        enabled = eligible > 0,
-                                    ) { Text("Restart", color = if (eligible > 0) c.accent else c.textDim) }
-                                },
-                                dismissButton = {
-                                    TextButton(onClick = { confirmRestartAll = false }) {
-                                        Text("Cancel", color = c.textDim)
-                                    }
-                                },
-                                containerColor = c.surface,
-                            )
-                        }
-                    }
-                    if (onUsageDashboard != null) {
-                        IconButton(onClick = onUsageDashboard) {
-                            Icon(Icons.Default.DateRange, contentDescription = "Usage", tint = c.textDim)
-                        }
-                    }
-                    if (onCheckUpdate != null) {
-                        IconButton(onClick = onCheckUpdate) {
-                            Icon(Icons.Default.Refresh, contentDescription = "Check for update", tint = c.textDim)
+                                }
+                            }
                         }
                     }
                     IconButton(onClick = onSettings) {
@@ -242,7 +275,7 @@ fun LauncherScreen(
                     scrolledContainerColor = c.surface,
                 ),
             )
-        },
+        } },
         floatingActionButton = {
             FloatingActionButton(
                 onClick = onAddServer,
@@ -264,6 +297,7 @@ fun LauncherScreen(
                 .padding(padding),
         ) {
             LazyColumn(
+                state = listState,
                 modifier = Modifier.fillMaxSize(),
                 contentPadding = PaddingValues(start = m.sectionPad, end = m.sectionPad, top = 0.dp, bottom = 80.dp),
                 verticalArrangement = Arrangement.spacedBy(m.cardGap),
@@ -285,6 +319,7 @@ fun LauncherScreen(
                     items(needsAttention, key = { "attention_" + it.id }) { s ->
                         SessionLauncherCard(
                             session = s,
+                            activity = sessionActivities[s.id],
                             onClick = { onResumeSession(s) },
                             // Passed through unconditionally: SessionRow itself
                             // decides mobile long-press vs desktop right-click.
@@ -312,6 +347,7 @@ fun LauncherScreen(
                     items(priority.tabs, key = { "priority_" + it.id }) { s ->
                         SessionLauncherCard(
                             session = s,
+                            activity = sessionActivities[s.id],
                             onClick = { onResumeSession(s) },
                             onLongPress = onSessionLongPress?.let { lp -> { lp(s) } },
                             badge = sessionBadges[s.id],
@@ -341,7 +377,7 @@ fun LauncherScreen(
                         modifier = Modifier.padding(top = m.sectionTopGap, bottom = 4.dp),
                         trailing = if (onHistory != null || onUsageDashboard != null || onVelin != null) {
                             {
-                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                FlowRow(horizontalArrangement = Arrangement.End) {
                                     if (onVelin != null) {
                                         TextButton(onClick = onVelin) {
                                             Text("Velín ›", style = CRType.bodyDim, color = c.textDim)
@@ -363,23 +399,17 @@ fun LauncherScreen(
                     )
                 }
 
+                if (silentServers.isNotEmpty()) {
+                    item(key = "silent_servers") {
+                        SilentServersLine(silentServers, onRetry = onRefreshRemote)
+                    }
+                }
+
                 // Compact activity roll-up over all active sessions, omitting
                 // zero buckets. Derived purely from sessionActivities (no polling).
                 if (activeSessions.isNotEmpty()) {
-                    val needYou = activeSessions.count { sessionActivities[it.id] == SessionActivity.APPROVAL_NEEDED }
-                    val working = activeSessions.count { sessionActivities[it.id] == SessionActivity.WORKING }
-                    val ready = activeSessions.count { sessionActivities[it.id] == SessionActivity.WAITING_FOR_INPUT }
-                    val idle = activeSessions.count { val a = sessionActivities[it.id]; a == null || a == SessionActivity.IDLE }
-                    if (needYou + working + ready + idle > 0) {
-                        item(key = "activity_rollup") {
-                            ActivityRollup(
-                                needYou = needYou,
-                                working = working,
-                                ready = ready,
-                                idle = idle,
-                                modifier = Modifier.padding(bottom = 4.dp),
-                            )
-                        }
+                    item(key = "activity_rollup") {
+                        ActivityRollup(activityCounts(activeSessions, sessionActivities), modifier = Modifier.padding(bottom = 4.dp))
                     }
                 }
 
@@ -423,11 +453,12 @@ fun LauncherScreen(
                     )
                 )
 
-                if (merged.isEmpty() && !remoteSessionsLoading) {
-                    item(key = "empty_active") {
-                        CRCard {
+                if (merged.isEmpty()) {
+                    // Every session may be in the sections above: that is not "no sessions".
+                    if (totalSessionCount == 0) item(key = "empty_active") {
+                        CRCard(modifier = Modifier.fillMaxWidth()) {
                             Text(
-                                "No sessions. Connect to a server to start.",
+                                if (remoteSessionsLoading) "Loading sessions…" else "No sessions. Connect to a server to start.",
                                 style = CRType.bodyDim,
                                 color = c.textDim,
                                 modifier = Modifier.padding(4.dp),
@@ -447,10 +478,12 @@ fun LauncherScreen(
                         if (s != null) {
                             SessionLauncherCard(
                                 session = s,
+                                activity = sessionActivities[s.id],
                                 onClick = { onResumeSession(s) },
                                 // Passed through unconditionally: SessionRow itself
                                 // decides mobile long-press vs desktop right-click.
                                 onLongPress = onSessionLongPress?.let { lp -> { lp(s) } },
+                                badge = sessionBadges[s.id],
                             )
                         } else if (r != null) {
                             RemoteSessionCard(
@@ -476,7 +509,7 @@ fun LauncherScreen(
 
                 if (servers.isEmpty()) {
                     item(key = "empty_servers") {
-                        CRCard {
+                        CRCard(modifier = Modifier.fillMaxWidth()) {
                             Text(
                                 "No servers yet. Tap + to add your first server.",
                                 style = CRType.bodyDim,
@@ -495,6 +528,7 @@ fun LauncherScreen(
                             activeSessionCount = activeCount,
                             health = serverHealth[server.id] ?: ServerHealth.UNKNOWN,
                             onConnect = { onConnectServer(server) },
+                            onConnectFolder = onConnectFolder?.let { cf -> { folder -> cf(server, folder) } },
                             onQuickConnect = onQuickConnect?.let { qc -> { qc(server) } },
                             // Long-press (mobile) or right-click (desktop) opens
                             // the server context menu (Edit / Quick connect /
@@ -514,6 +548,9 @@ fun LauncherScreen(
     }
 }
 
+/** A top bar button that can move into the "More" menu. */
+private class BarAction(val label: String, val icon: androidx.compose.ui.graphics.vector.ImageVector, val onClick: () -> Unit)
+
 // ── Section header ────────────────────────────────────────────────────────────
 
 @Composable
@@ -531,32 +568,43 @@ private fun LauncherSectionHeader(
             title.uppercase(),
             style = CRType.sectionH,
             color = c.textDim,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
             modifier = Modifier.weight(1f),
         )
         trailing?.invoke()
     }
 }
 
+/** Some servers did not answer the last scan: their sessions below may be gone, or new ones missing. */
+@Composable
+private fun SilentServersLine(names: List<String>, onRetry: (() -> Unit)?) {
+    val c = CRTheme.colors
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        Text(
+            "${names.joinToString(", ")} neodpověděl${if (names.size > 1) "y" else ""}, seznam může být starý",
+            style = CRType.bodyDim, color = c.textDim, modifier = Modifier.weight(1f),
+        )
+        if (onRetry != null) TextButton(onClick = onRetry) { Text("Zkusit znovu", style = CRType.bodyDim, color = c.accent) }
+    }
+}
+
 // ── Activity roll-up strip ────────────────────────────────────────────────────
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun ActivityRollup(
-    needYou: Int,
-    working: Int,
-    ready: Int,
-    idle: Int,
-    modifier: Modifier = Modifier,
-) {
+private fun ActivityRollup(counts: ActivityCounts, modifier: Modifier = Modifier) {
     val c = CRTheme.colors
-    Row(
+    FlowRow(
         modifier = modifier.fillMaxWidth(),
-        verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
     ) {
-        if (needYou > 0) ActivityRollupItem("⚠ $needYou need you", c.approval)
-        if (working > 0) ActivityRollupItem("▶ $working working", c.working)
-        if (ready > 0) ActivityRollupItem("✓ $ready ready", c.ready)
-        if (idle > 0) ActivityRollupItem("• $idle idle", c.idle)
+        if (counts.needYou > 0) ActivityRollupItem("⚠ ${counts.needYou} need you", c.approval)
+        if (counts.working > 0) ActivityRollupItem("▶ ${counts.working} working", c.working)
+        if (counts.ready > 0) ActivityRollupItem("✓ ${counts.ready} ready", c.ready)
+        if (counts.idle > 0) ActivityRollupItem("• ${counts.idle} idle", c.idle)
+        if (counts.offline > 0) ActivityRollupItem("○ ${counts.offline} offline", c.disconnected)
     }
 }
 
@@ -566,6 +614,8 @@ private fun ActivityRollupItem(label: String, color: Color) {
         text = label,
         style = CRType.monoTiny,
         color = color,
+        maxLines = 1,
+        softWrap = false,
     )
 }
 
@@ -575,6 +625,7 @@ private fun ActivityRollupItem(label: String, color: Color) {
 @OptIn(ExperimentalFoundationApi::class)
 private fun SessionLauncherCard(
     session: ClaudeSession,
+    activity: SessionActivity?,
     onClick: () -> Unit,
     onLongPress: (() -> Unit)? = null,
     badge: String? = null,
@@ -586,6 +637,7 @@ private fun SessionLauncherCard(
 
     val folderBasename = session.folder.trimEnd('/').substringAfterLast('/').ifBlank { session.folder }
     val sessionAlias = session.alias.ifBlank { null }
+    val showHeatmap = m.showHeatmap && session.history.isNotEmpty() // without samples it is a blank strip
 
     SessionRow(
         serverName = session.server.name,
@@ -594,13 +646,15 @@ private fun SessionLauncherCard(
         pill = {
             PriorityStar(priority, onToggle = null)
             ModePillSmall(mode = session.mode)
-            badge?.let { Pill(text = it) }
         },
-        statusDot = { mod, viz -> StatusIndicator(status = session.status.toCRStatus(), modifier = mod, viz = viz ?: CRTheme.statusViz) },
+        badge = badge,
+        statusDot = { mod, viz ->
+            StatusIndicator(status = launcherStatus(session.status, activity), modifier = mod, viz = viz ?: CRTheme.statusViz)
+        },
         trailingTime = session.durationText,
         onClick = onClick,
         onLongPress = onLongPress,
-        extraContent = if (m.showPreviewLine || m.showHeatmap) {
+        extraContent = if (m.showPreviewLine || showHeatmap) {
             {
                 if (m.showPreviewLine) {
                     Spacer(Modifier.height(8.dp))
@@ -613,7 +667,7 @@ private fun SessionLauncherCard(
                     )
                 }
 
-                if (m.showHeatmap) {
+                if (showHeatmap) {
                     Spacer(Modifier.height(8.dp))
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
@@ -639,6 +693,8 @@ private fun SessionRow(
     folderBasename: String,
     alias: String?,
     pill: (@Composable () -> Unit)?,
+    /** Next to the pills in the one-line card, else on a line of its own: beside them it took the name's whole room. */
+    badge: String? = null,
     /** The viz is null where the user's own setting applies. */
     statusDot: @Composable (Modifier, CRStatusViz?) -> Unit,
     trailingTime: String,
@@ -666,30 +722,38 @@ private fun SessionRow(
                 // Dense row is one line — always a dot, regardless of statusViz
                 // (a Pill has no room for its text here).
                 statusDot(Modifier.size(8.dp), CRStatusViz.Dot)
-                Text(
-                    if (alias != null) "$folderBasename · $alias" else folderBasename,
-                    style = CRType.cardTitle,
-                    color = c.text,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f),
-                )
-                Text(
-                    serverName,
-                    style = CRType.monoTiny,
-                    color = c.textDim,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
+                // The two share what is left; the room neither needs stays between them.
+                Row(Modifier.weight(1f), Arrangement.SpaceBetween, Alignment.CenterVertically) {
+                    Text(
+                        if (alias != null) "$folderBasename · $alias" else folderBasename,
+                        style = CRType.cardTitle,
+                        color = c.text,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false),
+                    )
+                    Text(
+                        serverName,
+                        style = CRType.monoTiny,
+                        color = c.textDim,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(0.6f, fill = false).padding(start = 8.dp),
+                    )
+                }
                 pill?.invoke()
+                badge?.let { Pill(text = it, singleLine = true) }
                 Text(
                     trailingTime,
                     style = CRType.monoTiny,
                     color = c.textDim,
+                    maxLines = 1,
+                    softWrap = false,
                 )
             }
         } else {
-            // Regular / Compact: folder as title, alias as subtitle secondary
+            // Regular / Compact: folder as title, alias as subtitle secondary. In a Column: CRCard itself is a Box.
+            Column(Modifier.fillMaxWidth()) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -722,6 +786,7 @@ private fun SessionRow(
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
+                    badge?.let { Pill(text = it, modifier = Modifier.padding(top = 4.dp), singleLine = true) }
                 }
 
                 Column(horizontalAlignment = Alignment.End) {
@@ -731,11 +796,14 @@ private fun SessionRow(
                         trailingTime,
                         style = CRType.monoTiny,
                         color = c.textDim,
+                        maxLines = 1,
+                        softWrap = false,
                     )
                 }
             }
 
             extraContent?.invoke()
+            }
         }
     }
 }
@@ -752,13 +820,13 @@ private fun ModePillSmall(mode: ClaudeMode) {
         ClaudeMode.AUTO_ACCEPT -> Triple(c.tintGreen,  c.modeAuto,   "EDIT")
         ClaudeMode.NORMAL      -> Triple(c.surface2,   c.modeNormal, "NORM")
     }
-    Pill(text = label, background = bg, foreground = fg)
+    Pill(text = label, background = bg, foreground = fg, singleLine = true)
 }
 
 @Composable
 private fun YoloPillSmall() {
     val c = CRTheme.colors
-    Pill(text = "YOLO", background = c.tintRed, foreground = c.modeYolo)
+    Pill(text = "YOLO", background = c.tintRed, foreground = c.modeYolo, singleLine = true)
 }
 
 // ── Server launcher card ──────────────────────────────────────────────────────
@@ -770,6 +838,7 @@ private fun ServerLauncherCard(
     activeSessionCount: Int = 0,
     health: ServerHealth = ServerHealth.UNKNOWN,
     onConnect: () -> Unit,
+    onConnectFolder: ((String) -> Unit)? = null,
     onQuickConnect: (() -> Unit)? = null,
     onLongPress: (() -> Unit)? = null,
     onEdit: () -> Unit,
@@ -779,7 +848,6 @@ private fun ServerLauncherCard(
 ) {
     val c = CRTheme.colors
     val m = CRTheme.metrics
-    var showDeleteConfirm by remember { mutableStateOf(false) }
 
     // Long-press opens the context menu on mobile; otherwise it falls back to
     // Quick Connect (desktop's old press-and-hold gesture / its buttons).
@@ -818,12 +886,19 @@ private fun ServerLauncherCard(
                     server.displayAddress,
                     style = CRType.monoTiny,
                     color = c.textDim,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(0.6f, fill = false),
                 )
+                if (health == ServerHealth.OFFLINE) {
+                    Text("offline", style = CRType.monoTiny, color = c.disconnected, maxLines = 1, softWrap = false)
+                }
                 if (activeSessionCount > 0) {
                     Pill(
                         text = "$activeSessionCount",
                         background = c.tintGreen,
                         foreground = c.ready,
+                        singleLine = true,
                     )
                 }
                 // Edit (server settings) — the dense layout previously had no
@@ -842,45 +917,7 @@ private fun ServerLauncherCard(
             }
         } else {
             // Regular / Compact layout
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
-            ) {
-                ServerGlyph(name = server.name, modifier = Modifier.size(36.dp))
-
-                Column(modifier = Modifier.weight(1f)) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
-                        ServerHealthDot(health)
-                        Text(
-                            server.name,
-                            style = CRType.cardTitle,
-                            color = c.text,
-                        )
-                        if (server.favorite) {
-                            Text("★", color = c.working, style = CRType.bodyDim)
-                        }
-                        if (activeSessionCount > 0) {
-                            Pill(
-                                text = "$activeSessionCount live",
-                                background = c.tintGreen,
-                                foreground = c.ready,
-                            )
-                        }
-                    }
-                    Spacer(Modifier.height(2.dp))
-                    Text(
-                        server.displayAddress,
-                        style = CRType.mono,
-                        color = c.textDim,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
-
-                // Action buttons
+            val actions: @Composable () -> Unit = {
                 if (onToggleFavorite != null) {
                     IconButton(onClick = onToggleFavorite, modifier = Modifier.size(32.dp)) {
                         Text(
@@ -904,54 +941,106 @@ private fun ServerLauncherCard(
                         Icon(Icons.Default.Add, contentDescription = "Duplicate", tint = c.textDim, modifier = Modifier.size(16.dp))
                     }
                 }
-                IconButton(onClick = { showDeleteConfirm = true }, modifier = Modifier.size(32.dp)) {
+                IconButton(onClick = onDelete, modifier = Modifier.size(32.dp)) {
                     Icon(Icons.Default.Delete, contentDescription = "Delete", tint = c.textDim, modifier = Modifier.size(16.dp))
                 }
+            }
+            BoxWithConstraints(Modifier.fillMaxWidth()) {
+            // Beside each other the controls take ~230 dp: on a phone that is the name's room, so they go below it.
+            val wide = maxWidth >= 480.dp
+            Column(Modifier.fillMaxWidth()) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                ServerGlyph(name = server.name, modifier = Modifier.size(36.dp))
+
+                Column(modifier = Modifier.weight(1f)) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        ServerHealthDot(health)
+                        Text(
+                            server.name,
+                            style = CRType.cardTitle,
+                            color = c.text,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false),
+                        )
+                        if (server.favorite) {
+                            Text("★", color = c.working, style = CRType.bodyDim)
+                        }
+                        if (activeSessionCount > 0) {
+                            Pill(
+                                text = "$activeSessionCount live",
+                                background = c.tintGreen,
+                                foreground = c.ready,
+                                singleLine = true,
+                            )
+                        }
+                    }
+                    Spacer(Modifier.height(2.dp))
+                    Row {
+                        Text(
+                            server.displayAddress,
+                            style = CRType.mono,
+                            color = c.textDim,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false),
+                        )
+                        val state = when (health) {
+                            ServerHealth.OFFLINE -> " · offline" to c.disconnected
+                            ServerHealth.CHECKING -> " · checking…" to c.textDim
+                            else -> null
+                        }
+                        state?.let { (text, color) -> Text(text, style = CRType.mono, color = color, maxLines = 1, softWrap = false) }
+                    }
+                }
+
+                if (wide) actions()
+            }
+            if (!wide) {
+                Spacer(Modifier.height(8.dp))
+                Row(
+                    Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+                ) { actions() }
             }
 
             // Recent folders chips
             if (server.recentFolders.isNotEmpty()) {
                 Spacer(Modifier.height(10.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Row(
+                    Modifier.horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
                     server.recentFolders.take(3).forEach { folder ->
-                        val label = folder.trimEnd('/').substringAfterLast('/').let {
-                            if (it.length > 22) "…${folder.takeLast(21)}" else folder
-                        }
+                        val label = folder.trimEnd('/').substringAfterLast('/').ifBlank { folder }
                         val shape = RoundedCornerShape(6.dp)
                         Text(
                             label,
                             style = CRType.mono,
                             color = c.textDim,
                             maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
                             modifier = Modifier
+                                .widthIn(max = 200.dp)
                                 .clip(shape)
                                 .background(c.surface2)
                                 .border(1.dp, c.border, shape)
-                                .clickable(onClick = onConnect)
+                                .clickable { if (onConnectFolder != null) onConnectFolder(folder) else onConnect() }
                                 .padding(horizontal = 8.dp, vertical = 3.dp),
                         )
                     }
                 }
             }
+            }
+            }
         }
-    }
-
-    if (showDeleteConfirm) {
-        AlertDialog(
-            onDismissRequest = { showDeleteConfirm = false },
-            title = { Text("Delete server", style = CRType.cardTitle) },
-            text = { Text("Delete ${server.name}?", style = CRType.bodyDim, color = CRTheme.colors.textDim) },
-            confirmButton = {
-                TextButton(onClick = { showDeleteConfirm = false; onDelete() }) {
-                    Text("Delete", color = CRTheme.colors.disconnected)
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { showDeleteConfirm = false }) {
-                    Text("Cancel")
-                }
-            },
-        )
     }
 }
 
@@ -970,6 +1059,7 @@ private fun ServerHealthDot(health: ServerHealth) {
     }
     Box(
         Modifier
+            .semantics { contentDescription = health.name.lowercase() }
             .size(8.dp)
             .clip(RoundedCornerShape(999.dp))
             .background(color),
@@ -986,6 +1076,7 @@ private fun RemoteSessionCard(
     /** Tapping the ★/☆ marks or unmarks it (a session with no tab here has no context menu). */
     onTogglePriority: (() -> Unit)? = null,
 ) {
+    val c = CRTheme.colors
     val parsed = TmuxNameParser.parse(remote.tmuxSession.name, remote.server.name)
     val alias = parsed.alias.ifBlank { null }
 
@@ -993,27 +1084,16 @@ private fun RemoteSessionCard(
         serverName = remote.server.name,
         folderBasename = parsed.folder,
         alias = alias,
-        pill = if (parsed.isYolo || priority || onTogglePriority != null) { {
+        pill = {
             PriorityStar(priority, onTogglePriority)
             if (parsed.isYolo) YoloPillSmall()
-        } } else null,
+            if (remote.tmuxSession.attached) Pill(text = "attached", background = c.surface2, foreground = c.textDim, singleLine = true)
+        },
         statusDot = { mod, viz ->
-            StatusIndicator(
-                status = if (remote.tmuxSession.attached) CRStatus.Ready else CRStatus.Idle,
-                modifier = mod,
-                viz = viz ?: CRTheme.statusViz,
-            )
+            // All that is known without a tab: it runs. "Ready" is about Claude, not about somebody being attached.
+            StatusIndicator(status = CRStatus.Idle, modifier = mod, viz = viz ?: CRTheme.statusViz)
         },
         trailingTime = remote.durationText,
         onClick = onClick,
     )
-}
-
-// ── SessionStatus → CRStatus mapping ─────────────────────────────────────────
-
-private fun SessionStatus.toCRStatus(): com.clauderemote.ui.components.CRStatus = when (this) {
-    SessionStatus.ACTIVE       -> com.clauderemote.ui.components.CRStatus.Working
-    SessionStatus.CONNECTING   -> com.clauderemote.ui.components.CRStatus.Idle
-    SessionStatus.DISCONNECTED -> com.clauderemote.ui.components.CRStatus.Disconnected
-    SessionStatus.ERROR        -> com.clauderemote.ui.components.CRStatus.Disconnected
 }

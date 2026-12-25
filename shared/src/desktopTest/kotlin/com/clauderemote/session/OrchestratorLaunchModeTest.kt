@@ -326,7 +326,8 @@ class OrchestratorLaunchModeTest {
         // itself is pickQuickConnectName's (FreshNamePickTest)
         assertTrue("lastScan = remoteSessions.filter { it.server.id == server.id }" in fn,
             "the launcher's last scan of this server names taken sessions: $fn")
-        assertEquals(2, Regex("""tmuxSessionName = quickConnectName\((server|srv)\),\s*isNewTmuxSession = true""").findAll(app).count(),
-            "both quick-connect entries launch a new session under quickConnectName")
+        assertEquals(1, Regex("""tmuxSessionName = quickConnectName\((server|srv)\),\s*isNewTmuxSession = true""").findAll(app).count(),
+            "quickConnect launches a new session under quickConnectName")
+        assertEquals(2, Regex("""onQuickConnect = \{[^\n]*quickConnect\((server|srv)\) \}""").findAll(app).count(), "both entries go through it")
     }
 }

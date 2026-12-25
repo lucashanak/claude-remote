@@ -171,6 +171,9 @@ fun SessionDrawer(
 ) {
     if (!open && sessions.isEmpty() && remoteSessions.isEmpty()) return  // skip composition when not needed
 
+    // Android's Back closes the drawer, not the terminal under it.
+    PlatformBackHandler(enabled = open) { onClose() }
+
     val c = CRTheme.colors
     var query by remember { mutableStateOf("") }
     // Status filter. Kept across opens on purpose (unlike the text query): it

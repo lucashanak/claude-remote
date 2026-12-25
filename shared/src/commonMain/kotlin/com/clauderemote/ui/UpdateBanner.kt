@@ -13,6 +13,7 @@ import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.unit.dp
 import com.clauderemote.ui.theme.CRColorScheme
 import com.clauderemote.ui.theme.CRTheme
+import com.clauderemote.util.UpdateCheck
 import com.clauderemote.util.UpdateChecker
 import com.clauderemote.util.UpdateInfo
 
@@ -21,12 +22,28 @@ data class UpdateState(
     val downloading: Boolean = false,
     val progress: Int = 0,
     val statusText: String = "",
-    val error: String? = null
+    val error: String? = null,
+    /** The system's installer has the file; whether the user finished there, nothing tells. */
+    val handedOver: Boolean = false,
 )
 
 /** A failed download must not look like the offer. */
 internal fun updateBannerTextColor(state: UpdateState, c: CRColorScheme): Color =
     if (state.error != null && !state.downloading) c.disconnected else c.text
+
+/** The download is over and the installer open: the banner stays usable in case the user closed it. */
+internal fun UpdateState.handedToInstaller(onAndroid: Boolean): UpdateState = copy(
+    downloading = false,
+    handedOver = true,
+    statusText = if (onAndroid) "Installer opened. Closed it? Try again." else "Installer opened — finish it, then restart the app.",
+)
+
+/** How the user's own check ended; null = the banner says it. */
+internal fun updateCheckNotice(found: UpdateCheck, currentVersion: String): String? = when (found) {
+    is UpdateCheck.Available -> null
+    UpdateCheck.UpToDate -> "Máš poslední verzi (v$currentVersion)"
+    is UpdateCheck.Failed -> "Kontrola se nepodařila: ${found.reason}"
+}
 
 @Composable
 fun UpdateBanner(
@@ -57,7 +74,7 @@ fun UpdateBanner(
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
                         val info = state.info
-                        if (state.downloading) {
+                        if (state.downloading || (state.handedOver && state.error == null)) {
                             Text(
                                 state.statusText,
                                 color = textColor,
@@ -96,7 +113,7 @@ fun UpdateBanner(
                     }
 
                     if (!state.downloading) {
-                        if (state.error != null) {
+                        if (state.error != null || state.handedOver) {
                             TextButton(onClick = onDownload) {
                                 Text("Retry", color = c.accent)
                             }

@@ -50,7 +50,7 @@ class FavoriteRouteTest {
      * another name than [aCloseDropsTheMarkOnlyAfterItReallyHappened] watches; the close request names no store at all.
      */
     @Test fun theUiTouchesTheStoreOnlyThroughItsKnownCalls() {
-        val allowed = mapOf("state" to 1, "errors" to 1, "toggle" to 3, "forgetServer" to 2, "removeAfterClose" to 1)
+        val allowed = mapOf("state" to 1, "errors" to 1, "toggle" to 3, "forgetServer" to 1, "removeAfterClose" to 1)
         val uses = HashMap<String, Int>()
         app.lines().forEachIndexed { i, line ->
             val t = line.trim()
@@ -75,7 +75,7 @@ class FavoriteRouteTest {
 
     @Test fun everyServerDeletionForgetsItsMarks() {
         val deletions = Regex("""serverStorage\.deleteServer\((\w+)\.id\)""").findAll(app).toList()
-        assertEquals(2, deletions.size, "the server list's delete and the dialog's")
+        assertEquals(1, deletions.size, "the one confirmation behind every Delete")
         for (d in deletions) {
             val v = d.groupValues[1]
             val after = app.substring(d.range.last).take(400)

@@ -180,7 +180,7 @@ class ConnectScreenListingTest {
         val own = java.util.concurrent.CopyOnWriteArraySet<String>()
         val name = runBlocking {
             withTimeout(10_000) {
-                pickQuickConnectName(server, { own.toSet() }, emptyList()) {
+                pickQuickConnectName(server, server.defaultClaudeMode, { own.toSet() }, emptyList()) {
                     own += base // a launch of this device starts creating `base` while the listing runs …
                     listing(base) // … and the listing already shows it
                 }

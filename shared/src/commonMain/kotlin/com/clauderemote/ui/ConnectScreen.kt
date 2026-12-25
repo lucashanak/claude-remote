@@ -67,12 +67,14 @@ fun ConnectScreen(
     onRetryListing: (() -> Unit)? = null,
     /** H16: names this device's launches are creating right now; read when the name is picked, so a second Launch joins one. */
     inFlightNames: () -> Set<String> = { emptySet() },
+    /** The folder to start with (a recent folder tapped in the Launcher); null = the server's default. */
+    initialFolder: String? = null,
     onLaunch:(folder: String, mode: ClaudeMode, model: ClaudeModel, connectionType: ConnectionType, tmuxSession: String, isNewTmuxSession: Boolean, accountSlug: String?) -> Unit
 ) {
     val c = CRTheme.colors
     val m = CRTheme.metrics
 
-    var folder by remember { mutableStateOf(server.defaultFolder) }
+    var folder by remember { mutableStateOf(initialFolder ?: server.defaultFolder) }
 
     // ── Accounts (multi-account) ────────────────────────────────────────────
     var accounts by remember { mutableStateOf<List<ClaudeAccount>>(emptyList()) }
@@ -108,7 +110,7 @@ fun ConnectScreen(
     }
     var sessionAlias by remember { mutableStateOf("") }
     var tmuxSessionName by remember {
-        mutableStateOf(TmuxNameParser.build(server.name, server.defaultFolder, appSettings.defaultClaudeMode == ClaudeMode.YOLO))
+        mutableStateOf(TmuxNameParser.build(server.name, folder, appSettings.defaultClaudeMode == ClaudeMode.YOLO))
     }
     var useExistingTmux by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()

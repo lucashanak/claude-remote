@@ -193,6 +193,8 @@ fun CommandPaletteDialog(
     asWindow: Boolean = false,
 ) {
     if (!asWindow) {
+        // Android's Back closes the palette, not the terminal under it.
+        PlatformBackHandler(enabled = true) { onDismiss() }
         // An in-window overlay, over the desktop terminal (see TerminalOverlays).
         TerminalOverlays.Covering()
         Box(

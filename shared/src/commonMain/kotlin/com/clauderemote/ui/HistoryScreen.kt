@@ -12,7 +12,9 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Refresh
@@ -20,8 +22,10 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
@@ -59,6 +63,9 @@ fun HistoryScreen(
     onAttachLive: (ClaudeHistorySession) -> Unit,
     /** "Nedávno zavřené" above the transcripts (§3.9); null = not shown. */
     recentlyClosed: (@Composable () -> Unit)? = null,
+    /** Names of the servers whose last scan did not come back: their rows are from before, or missing. */
+    failedServers: List<String> = emptyList(),
+    listState: LazyListState = rememberLazyListState(),
 ) {
     val c = CRTheme.colors
     val m = CRTheme.metrics
@@ -70,7 +77,7 @@ fun HistoryScreen(
 
     Scaffold(
         containerColor = c.bg,
-        topBar = {
+        topBar = { Column {
             TopAppBar(
                 title = {
                     Text(
@@ -93,9 +100,14 @@ fun HistoryScreen(
                     scrolledContainerColor = c.surface,
                 ),
             )
-        },
+            // A first scan has its own line in the list; this one is a refresh of what is shown.
+            if (loading && sessions.isNotEmpty()) {
+                LinearProgressIndicator(Modifier.fillMaxWidth().height(2.dp), color = c.accent, trackColor = c.surface)
+            }
+        } },
     ) { padding ->
         LazyColumn(
+            state = listState,
             modifier = Modifier
                 .fillMaxSize()
                 .padding(padding),
@@ -103,6 +115,15 @@ fun HistoryScreen(
             verticalArrangement = Arrangement.spacedBy(m.cardGap),
         ) {
             if (recentlyClosed != null) item(key = "recently_closed") { recentlyClosed() }
+            if (failedServers.isNotEmpty() && !loading) item(key = "failed") {
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        "${failedServers.joinToString(", ")} could not be loaded",
+                        style = CRType.bodyDim, color = c.disconnected, modifier = Modifier.weight(1f),
+                    )
+                    TextButton(onClick = onRefresh) { Text("Retry", style = CRType.bodyDim, color = c.accent) }
+                }
+            }
             if (loading && sessions.isEmpty()) {
                 item(key = "loading") {
                     Row(
@@ -116,7 +137,7 @@ fun HistoryScreen(
                     }
                 }
             } else if (sessions.isEmpty()) {
-                item(key = "empty") {
+                if (failedServers.isEmpty()) item(key = "empty") {
                     CRCard {
                         Text(
                             "No past conversations found.",

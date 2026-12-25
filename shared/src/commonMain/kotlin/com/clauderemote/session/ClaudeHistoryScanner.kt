@@ -42,11 +42,14 @@ object ClaudeHistoryScanner {
         val sessions: List<ClaudeHistorySession>,
         /** Total number of transcripts found before the [MAX_TRANSCRIPTS] cap. */
         val totalCount: Int,
+        /** The server did not answer: an empty list that says nothing about its transcripts. */
+        val failed: Boolean = false,
     )
 
     /**
      * Scan [server] for recent Claude transcripts. Returns sessions newest-first.
-     * Unreachable servers / scan failures yield an empty [ScanResult] (never throws).
+     * Unreachable servers / scan failures yield an empty [ScanResult] marked [ScanResult.failed] (never throws,
+     * except a cancellation).
      */
     suspend fun scan(server: SshServer): ScanResult = withContext(Dispatchers.IO) {
         try {
@@ -54,10 +57,12 @@ object ClaudeHistoryScanner {
                 SshSessionHelper.withSession(server, timeout = 8000) { sess ->
                     exec(sess, buildCommand())
                 }
-            } ?: return@withContext ScanResult(emptyList(), 0)
+            } ?: return@withContext ScanResult(emptyList(), 0, failed = true)
             parse(server, raw)
-        } catch (_: Exception) {
-            ScanResult(emptyList(), 0)
+        } catch (e: Exception) {
+            // a cancelled scan is no answer of the server's; a timeout inside the transport is one
+            if (e is kotlinx.coroutines.CancellationException && e !is kotlinx.coroutines.TimeoutCancellationException) throw e
+            ScanResult(emptyList(), 0, failed = true)
         }
     }
 

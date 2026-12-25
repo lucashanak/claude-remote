@@ -270,12 +270,13 @@ class ScreenGalleryTest {
     private fun Launcher(
         servers: List<SshServer>, tabs: List<ClaudeSession>, activities: Map<String, SessionActivity>, remotes: List<RemoteSession>,
         loading: Boolean = false, health: Map<String, ServerHealth> = emptyMap(), closed: RecentlyClosedUi? = null, priorities: Map<String, Set<String>> = emptyMap(),
+        silent: List<String> = emptyList(),
     ) = LauncherScreen(
         servers = servers, activeSessions = tabs, sessionActivities = activities, remoteSessions = remotes, remoteSessionsLoading = loading,
         onRefreshRemote = {}, onConnectAll = {}, onSwitchModelAll = {}, onSwitchEffortAll = {}, onRestartAllSessions = {}, onAttachRemote = {},
         onConnectServer = {}, onQuickConnect = {}, onAddServer = {}, onEditServer = {}, onDuplicateServer = {}, onDeleteServer = {},
         onToggleFavorite = {}, onResumeSession = {}, onSessionLongPress = {}, onServerLongPress = {}, onSettings = {}, onHistory = {}, onVelin = {},
-        onJarvis = {}, onUsageDashboard = {}, onCheckUpdate = {}, serverHealth = health,
+        onJarvis = {}, onUsageDashboard = {}, onCheckUpdate = {}, serverHealth = health, silentServers = silent,
         sessionBadges = tabs.getOrNull(2)?.let { mapOf(it.id to "od Jarvise") } ?: emptyMap(),
         recentlyClosed = closed?.let { ui -> { Closed(ui, expanded = false) } }, priorities = priorities, onTogglePriority = { _, _ -> },
     )
@@ -296,10 +297,16 @@ class ScreenGalleryTest {
         }
         shot("launcher", "menu-modelu", listOf(phone, phone.light()), act = { click("Switch model for all sessions") }, content = normal)
         shot("launcher", "menu-effortu", listOf(phone), act = { click("Switch effort for all sessions") }, content = normal)
+        shot("launcher", "menu-dalsi", listOf(narrow), act = { click("More") }, content = normal)
+        shot("launcher", "prepnout-vse", dialogs, act = { click("Switch model for all sessions"); click("Switch all to") }, content = normal)
+        shot("launcher", "server-neodpovedel", listOf(phone)) { Launcher(D.servers, D.sessions, D.activities, D.remotes, health = healthy, silent = listOf(D.borealis.name)) }
     }
 
-    @Test fun launcherDeleteServer() =
-        shot("launcher", "smazat-server", dialogs + phone.light(), act = { click("Delete") }) { Launcher(D.servers, emptyList(), emptyMap(), emptyList(), health = healthy) }
+    // "Smazat server" is App's dialog now (it is not drawn here); these are the other dialogs App shows over its screens.
+    @Test fun appDialogs() {
+        shot("app", "export-serveru", dialogs, act = { click("With passwords and keys") }) { ExportServersDialog(true, {}, {}) }
+        shot("app", "chyba", listOf(phone, desktop)) { AppErrorDialog(AppError("Přejmenování neproběhlo", "Jméno je obsazené, nebo server neodpověděl."), {}) }
+    }
 
     @Composable
     private fun Drawer(
@@ -359,12 +366,14 @@ class ScreenGalleryTest {
     }
 
     @Test fun history() {
-        @Composable fun screen(list: List<ClaudeHistorySession>, loading: Boolean = false, closed: RecentlyClosedUi? = null) =
-            HistoryScreen(list, loading, setOf("h1", "hm2"), totalCount = if (list.size > 20) 412 else list.size, {}, {}, {}, {}, recentlyClosed = closed?.let { u -> { Closed(u, true, showEmpty = true) } })
+        @Composable fun screen(list: List<ClaudeHistorySession>, loading: Boolean = false, closed: RecentlyClosedUi? = null, failed: List<String> = emptyList()) =
+            HistoryScreen(list, loading, setOf("h1", "hm2"), totalCount = if (list.size > 20) 412 else list.size, {}, {}, {}, {}, recentlyClosed = closed?.let { u -> { Closed(u, true, showEmpty = true) } }, failedServers = failed)
         shot("historie", "bezny", everything) { screen(D.history, closed = RecentlyClosedUi(D.closedEntries.take(2), loaded = true)) }
         shot("historie", "plny", sizes) { screen(D.manyHistory) }
         shot("historie", "prazdny", basic) { screen(emptyList(), closed = RecentlyClosedUi(loaded = true)) }
         shot("historie", "nacitani", basic) { screen(emptyList(), loading = true) }
+        shot("historie", "obnovuje", listOf(phone)) { screen(D.history, loading = true) }
+        shot("historie", "nenactene", listOf(phone)) { screen(D.history, failed = listOf(D.borealis.name)) }
     }
 
     // ---- connect, server editing ----------------------------------------------------------------------------------
@@ -742,6 +751,7 @@ class ScreenGalleryTest {
                 "k dispozici" to { UpdateBanner(UpdateState(info), {}, {}) },
                 "stahuje" to { UpdateBanner(UpdateState(info, true, 42, "Downloading… 42 %"), {}, {}) },
                 "chyba" to { UpdateBanner(UpdateState(info, error = "Download failed: connection reset by peer while reading the release asset"), {}, {}) },
+                "instalátor otevřen" to { UpdateBanner(UpdateState(info).handedToInstaller(onAndroid = true), {}, {}) },
             )
         }
     }
