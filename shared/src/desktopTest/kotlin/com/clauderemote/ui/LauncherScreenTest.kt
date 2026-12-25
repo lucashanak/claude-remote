@@ -79,6 +79,9 @@ class LauncherScreenTest {
             n.config[SemanticsActions.OnClick].action!!.invoke()
             frames()
         }
+        private fun field() = nodes(true).first { it.config.contains(SemanticsActions.SetText) }
+        val fieldFocused: Boolean get() = field().config.getOrNull(SemanticsProperties.Focused) == true
+        suspend fun type(text: String) { field().config[SemanticsActions.SetText].action!!.invoke(androidx.compose.ui.text.AnnotatedString(text)); frames() }
         fun assertInside(label: String) {
             val r = at(label)
             assertTrue(r.left >= 0 && r.right <= w, "'$label' lies at $r in a window $w wide")
@@ -116,44 +119,166 @@ class LauncherScreenTest {
         servers: List<SshServer> = emptyList(), tabs: List<ClaudeSession> = emptyList(), activities: Map<String, SessionActivity> = emptyMap(),
         remotes: List<RemoteSession> = emptyList(), loading: Boolean = false, silent: List<String> = emptyList(), health: Map<String, ServerHealth> = emptyMap(),
         badges: Map<String, String> = emptyMap(), priorities: Map<String, Set<String>> = emptyMap(), listState: LazyListState = LazyListState(), did: MutableList<String> = mutableListOf(),
+        search: LauncherSearch = LauncherSearch(), closed: (@Composable () -> Unit)? = null,
     ) = LauncherScreen(
         servers = servers, activeSessions = tabs, sessionActivities = activities, remoteSessions = remotes, remoteSessionsLoading = loading,
-        silentServers = silent, listState = listState, onRefreshRemote = { did += "refresh" }, onConnectAll = {},
+        silentServers = silent, listState = listState, search = search, onRefreshRemote = { did += "refresh" }, onConnectAll = { did += "all" },
         onSwitchModelAll = { did += "model ${it.name}" }, onSwitchEffortAll = { did += "effort ${it.name}" }, onRestartAllSessions = { did += "restart" },
-        onConnectServer = { did += "connect ${it.id}" }, onConnectFolder = { s, f -> did += "connect ${s.id} $f" }, onAddServer = {}, onEditServer = {},
+        onConnectServer = { did += "connect ${it.id}" }, onConnectFolder = { s, f -> did += "connect ${s.id} $f" }, onAddServer = { did += "add" }, onNewSession = { did += "new" }, onEditServer = {},
         onDuplicateServer = {}, onDeleteServer = { did += "delete ${it.id}" }, onToggleFavorite = {}, onResumeSession = {}, onSettings = { did += "settings" },
-        onHistory = {}, onVelin = {}, onJarvis = {}, onUsageDashboard = {}, onCheckUpdate = { did += "update" }, serverHealth = health, sessionBadges = badges, priorities = priorities,
+        onHistory = {}, onVelin = {}, onJarvis = {}, onUsageDashboard = { did += "usage" }, onCheckUpdate = { did += "update" }, serverHealth = health, sessionBadges = badges, priorities = priorities, recentlyClosed = closed,
     )
 
     // ---- the top bar ----
 
-    @Test fun settingsStayInTheBarAndTheRareOnesMoveToAMenu() {
-        for (w in listOf(320, 360)) {
+    private val hidden = listOf("Switch model for all sessions…", "Switch effort for all sessions…", "Restart Claude everywhere…", "Usage", "Check for update")
+
+    /** PRUR-13 */
+    @Test fun theBarKeepsTheEverydayButtonsAndNamesTheRest() {
+        for (w in listOf(320, 393, 1000)) for (font in listOf(1f, 1.6f)) {
             val did = mutableListOf<String>()
-            draw(w, content = { Launcher(did = did) }) { d ->
-                d.assertInside("Settings")
-                assertFalse("Check for update" in d.texts, "$w")
-                assertFalse("Claude Remote" in d.texts, "$w: no room for the title, it broke into letters")
-                d.click("More"); d.click("Check for update")
-                d.click("Settings")
-                assertEquals(listOf("update", "settings"), did)
+            draw(w, font = font, content = { Launcher(tabs = listOf(tab("1")), did = did) }) { d ->
+                val bar = listOf("Claude Remote", "Connect all sessions", "Settings", "More")
+                bar.forEach(d::assertInside)
+                val lefts = bar.map { d.at(it).left }
+                assertEquals(lefts.sorted(), lefts, "$w $font: in this order")
+                assertTrue(d.at("Claude Remote").width > 60, "$w $font: ${d.at("Claude Remote")}")
+                assertTrue(d.at("Claude Remote").right <= d.at("Connect all sessions").left - 48, "$w $font: Jarvis lies between")
+                assertTrue(hidden.none { it in d.texts }, "$w $font: ${d.texts}")
+                d.click("More")
+                hidden.forEach(d::assertInside)
+                d.click("Usage"); d.click("More"); d.click("Check for update")
+                assertTrue(hidden.none { it in d.texts }, "the menu closes: ${d.texts}")
+                d.click("Settings"); d.click("Connect all sessions")
+                assertEquals(listOf("usage", "update", "settings", "all"), did)
             }
         }
-        draw(420, content = { Launcher() }) { d -> d.assertInside("Settings"); d.assertInside("Check for update"); assertFalse("More" in d.texts) }
+    }
+
+    @Test fun aRestartOfAllStillAsks() {
+        val did = mutableListOf<String>()
+        val running = tab("1").copy(claudeSessionId = "00000000-0000-4000-8000-000000000001")
+        draw(393, content = { Launcher(tabs = listOf(running), did = did) }) { d ->
+            d.click("More"); d.click("Restart Claude everywhere…")
+            assertTrue("Restart Claude everywhere?" in d.texts && did.isEmpty(), "$did ${d.texts}")
+            d.click("Restart")
+            assertEquals(listOf("restart"), did)
+        }
     }
 
     @Test fun aSwitchOfAllAsksFirst() {
         val did = mutableListOf<String>()
         val tabs = listOf(tab("1"), tab("2"), tab("3"))
         draw(420, content = { Launcher(tabs = tabs, activities = mapOf("2" to SessionActivity.APPROVAL_NEEDED), did = did) }) { d ->
-            d.click("Switch model for all sessions"); d.click("Switch all to ${ClaudeModel.OPUS.displayName}")
+            d.click("More"); d.click("Switch model for all sessions…"); d.click("Switch all to ${ClaudeModel.OPUS.displayName}")
             assertEquals(emptyList<String>(), did)
             assertTrue("Switch 2 session(s) to ${ClaudeModel.OPUS.displayName}?" in d.texts, "${d.texts}")
             assertTrue(d.texts.any { "1 waiting for approval" in it }, "${d.texts}")
             d.click("Cancel")
             assertEquals(emptyList<String>(), did)
-            d.click("Switch effort for all sessions"); d.click("Switch all to ${ClaudeEffort.HIGH.displayName}"); d.click("Switch")
+            d.click("More"); d.click("Switch effort for all sessions…"); d.click("Switch all to ${ClaudeEffort.HIGH.displayName}"); d.click("Switch")
             assertEquals(listOf("effort HIGH"), did)
+        }
+    }
+
+    // ---- search (SEZN-11) ----
+
+    private val waits = tab("kosik").copy(alias = "košík")
+    private val works = tab("blog"); private val done = tab("sklad"); private val idle = tab("faktury")
+    private val some = listOf(waits, works, done, idle)
+    private val acts = mapOf("kosik" to SessionActivity.APPROVAL_NEEDED, "blog" to SessionActivity.WORKING, "sklad" to SessionActivity.WAITING_FOR_INPUT)
+
+    @Test fun theSearchFindsInEverySectionAndShowsNothingElse() {
+        for (density in CRDensity.entries) for (w in listOf(320, 1000)) {
+            val search = LauncherSearch()
+            val remotes = listOf(remote("claude-alfa-kosikarna"), remote("claude-alfa-jine"))
+            draw(w, density = density, content = {
+                Launcher(listOf(server, long), some, acts, remotes, silent = listOf("beta"), priorities = mapOf("a" to setOf("t-blog")), search = search, closed = { androidx.compose.material3.Text("CLOSED") })
+            }) { d ->
+                fun shown(name: String) = d.texts.any { it == name || it.startsWith("$name ·") }
+                assertFalse(d.fieldFocused, "the keyboard would open")
+                assertTrue(listOf("kosik", "blog", "sklad", "faktury", "kosikarna", "jine", "CLOSED").all(::shown), "$w $density: ${d.texts}")
+                d.type("KOŠÍK")
+                assertTrue(shown("kosik") && shown("kosikarna"), "$w $density: ${d.texts}")
+                assertTrue(listOf("blog", "sklad", "faktury", "jine", "CLOSED", long.name).none(::shown), "$w $density: ${d.texts}")
+                assertTrue(d.texts.none { "neodpověděl" in it || it.startsWith("SERVERS") || it.startsWith("PRIORITNÍ") }, "${d.texts}")
+                d.type("srv blog")
+                assertTrue(shown("blog") && "PRIORITNÍ · 1" in d.texts && d.texts.none { it.startsWith("SESSIONS") }, "$w $density: ${d.texts}")
+                d.click("Clear search")
+                assertTrue(!search.active && shown("faktury") && shown("CLOSED"), "${d.texts}")
+            }
+        }
+    }
+
+    @Test fun theChipsCountAndFilter() {
+        val search = LauncherSearch()
+        for (font in listOf(1f, 1.6f)) draw(320, font = font, content = { Launcher(listOf(server), some, acts, listOf(remote("claude-alfa-jine")), search = search) }) { d ->
+            for (chip in listOf("Vše 5", "Čeká 1", "Běží 1", "Hotovo 1")) d.assertInside(chip)
+            for ((chip, folder) in listOf("Čeká 1" to "kosik", "Běží 1" to "blog", "Hotovo 1" to "sklad")) {
+                d.click(chip)
+                assertEquals(listOf(folder), listOf("kosik", "blog", "sklad", "faktury", "jine").filter { it in d.texts }, "$chip: ${d.texts}")
+                assertTrue(d.texts.none { it.startsWith("SERVERS") }, "a server has no status")
+            }
+            d.click("Vše 5")
+            assertTrue("jine" in d.texts && "faktury" in d.texts)
+        }
+    }
+
+    @Test fun nothingFoundIsSaidAndCanBeUndone() {
+        val search = LauncherSearch()
+        draw(393, content = { Launcher(listOf(server), some, acts, silent = listOf("beta"), search = search) }) { d ->
+            d.type("neexistuje")
+            assertTrue("No sessions match \"neexistuje\"" in d.texts && "beta neodpověděl, seznam může být starý" in d.texts, "${d.texts}")
+            d.click("Zobrazit vše")
+            assertTrue(!search.active && "faktury" in d.texts, "${d.texts}")
+            d.type("alfa.test")
+            assertTrue("SERVERS · 1" in d.texts && d.texts.none { it.startsWith("No sessions") || it.startsWith("SESSIONS") }, "a server alone is a result: ${d.texts}")
+        }
+        search.clear(); search.filter = SessionFilter.Done
+        draw(393, content = { Launcher(tabs = listOf(idle), search = search) }) { d -> assertTrue("Nic není hotové" in d.texts, "${d.texts}") }
+    }
+
+    /** The remote listing also names the tabs' own sessions; its tmux name can match where the tab does not. */
+    @Test fun aTabTheSearchLeavesOutDoesNotComeBackAsARemoteSession() = draw(393, content = {
+        Launcher(tabs = listOf(idle.copy(tmuxSessionName = "claude-alfa-stare")), remotes = listOf(remote("claude-alfa-stare")), search = LauncherSearch().apply { query = "stare" })
+    }) { d -> assertTrue("No sessions match \"stare\"" in d.texts && "stare" !in d.texts, "${d.texts}") }
+
+    @Test fun theSearchOutlivesTheScreenAndItsResultsStartAtTheTop() {
+        val state = LazyListState(); val search = LauncherSearch()
+        var shown by mutableStateOf(true)
+        val tabs = (1..40).map { tab("s$it") } + (1..30).map { tab("web$it") }
+        draw(393, 600, content = { if (shown) Launcher(tabs = tabs, listState = state, search = search) }) { d ->
+            state.scrollToItem(50); d.frames()
+            d.type("web")
+            assertEquals(0, state.firstVisibleItemIndex)
+            state.scrollToItem(12); d.frames()
+            shown = false; d.frames(); shown = true; d.frames()
+            assertEquals("web" to 12, search.query to state.firstVisibleItemIndex)
+        }
+        val app = java.io.File("src/commonMain/kotlin/com/clauderemote/ui/App.kt").readText()
+        assertTrue("val launcherSearch = remember { LauncherSearch() }" in app && "search = launcherSearch," in app)
+    }
+
+    // ---- new session, new server (SEZN-8) ----
+
+    @Test fun thePlusStartsASessionAndServersAreAddedAtTheirHeading() {
+        for (servers in listOf(emptyList(), listOf(server))) for (font in listOf(1f, 1.6f)) {
+            val did = mutableListOf<String>()
+            draw(320, font = font, content = { Launcher(servers, did = did) }) { d ->
+                d.assertInside("+ Server")
+                d.click("+ Server")
+                d.click(if (servers.isEmpty()) "Add server" else "New session")
+                assertEquals(listOf("add", "new"), did)
+            }
+        }
+    }
+
+    @Test fun theChoiceOfAServerNamesThemAndPicksOne() {
+        val picked = mutableListOf<String>(); var left = 0
+        draw(320, 640, font = 1.6f, content = { NewSessionServerSheet((1..12).map { server.copy(id = "$it", name = "uzel-$it") }, { picked += it.id }, { left++ }) }) { d ->
+            d.assertInside("uzel-1"); d.click("uzel-2"); d.click("Cancel")
+            assertTrue(d.at("Cancel").bottom <= 640, "${d.at("Cancel")}")
+            assertEquals(listOf("2") to 1, picked to left)
         }
     }
 
@@ -236,9 +361,11 @@ class LauncherScreenTest {
     }
 
     @Test fun denseCardsFillTheRowWhateverTheirTexts() {
-        val tabs = listOf(tab("a"), tab("delsi-nazev-slozky-ktery-se-nevejde"))
+        // days old: the shown age stays the same for the length of the test
+        val since = System.currentTimeMillis() - (3 * 24 * 60 + 30) * 60_000L
+        val tabs = listOf(tab("a"), tab("delsi-nazev-slozky-ktery-se-nevejde")).map { it.copy(connectedAt = since) }
         for (w in listOf(320, 1000)) draw(w, density = CRDensity.Dense, content = { Launcher(tabs = tabs, badges = mapOf("a" to "x")) }) { d ->
-            val last = d.all(tabs[0].durationText)
+            val last = d.all("3d0h")
             assertEquals(2, last.size, "${d.texts}")
             assertEquals(1, last.map { it.right }.toSet().size, "$w: $last")
         }

@@ -16,7 +16,6 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowRight
 import androidx.compose.material.icons.Icons
@@ -35,7 +34,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.coerceAtMost
@@ -66,31 +64,6 @@ import com.clauderemote.ui.theme.CRType
 /** Stable list key for a remote pane — its tmux name is unique per server. */
 private fun rowId(serverId: String, r: RemoteSession): String =
     "remote_${serverId}_" + r.tmuxSession.name
-
-/**
- * Status filter above the list. Deliberately three states, not a chip per
- * activity: with 44 sessions the question is almost always "what is waiting on
- * me" or "what is still running", and every extra chip costs a row of the list
- * it is meant to make findable.
- */
-private enum class DrawerStatusFilter(val label: String) {
-    All("Vše"),
-    NeedsYou("Čeká"),
-    Running("Běží");
-
-    fun accepts(activity: SessionActivity?): Boolean = when (this) {
-        All -> true
-        NeedsYou -> activity == SessionActivity.APPROVAL_NEEDED
-        Running -> activity == SessionActivity.WORKING
-    }
-
-    /**
-     * Un-attached tmux sessions have no activity of their own — the app isn't
-     * reading their screen — so they can only ever answer "unknown". Showing
-     * them under a status filter would be a guess presented as a fact.
-     */
-    val acceptsRemote: Boolean get() = this == All
-}
 
 /** One server's worth of prepared rows, built before the list so the key order is known. */
 private data class DrawerSection(
@@ -179,7 +152,7 @@ fun SessionDrawer(
     // Status filter. Kept across opens on purpose (unlike the text query): it
     // is a working mode — "show me only what's waiting on me" — not a one-off
     // lookup, and re-picking it on every open would defeat the point.
-    var statusFilter by remember { mutableStateOf(DrawerStatusFilter.All) }
+    var statusFilter by remember { mutableStateOf(SessionFilter.All) }
 
     // Reset filter when drawer closes
     LaunchedEffect(open) { if (!open) query = "" }
@@ -251,12 +224,7 @@ fun SessionDrawer(
                         }
                     }
                     val allCollapsed = allGroupKeys.isNotEmpty() && collapsedGroups.containsAll(allGroupKeys)
-                    val statusCounts = remember(sessions, activities) {
-                        DrawerStatusFilter.entries.associateWith { f ->
-                            if (f == DrawerStatusFilter.All) sessions.size
-                            else sessions.count { f.accepts(activities[it.id]) }
-                        }
-                    }
+                    val statusCounts = remember(sessions, activities) { sessionFilterCounts(sessions, activities) }
 
                     DrawerHeader(
                         count = sessions.size,
@@ -267,11 +235,13 @@ fun SessionDrawer(
                         },
                     )
                     HorizontalDivider(color = c.border, thickness = 1.dp)
-                    DrawerSearch(query = query, onQuery = { query = it })
-                    DrawerStatusChips(
+                    SessionSearchField(query, { query = it }, Modifier.padding(horizontal = 12.dp, vertical = 8.dp))
+                    SessionFilterChips(
                         selected = statusFilter,
                         counts = statusCounts,
                         onSelect = { statusFilter = it },
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 6.dp),
+                        filters = SessionFilter.drawer,
                     )
                     HorizontalDivider(color = c.border, thickness = 1.dp)
 
@@ -368,7 +338,7 @@ fun SessionDrawer(
                             rows = SessionGrouping.build(
                                 entries, collapsedGroups,
                                 // a filter too: a folded folder must not hide what it found
-                                flat = query.isNotBlank() || statusFilter != DrawerStatusFilter.All,
+                                flat = query.isNotBlank() || statusFilter != SessionFilter.All,
                                 sortByRecency = true,
                             ),
                             activeById = activeList.associateBy { it.id },
@@ -418,19 +388,14 @@ fun SessionDrawer(
                                 .fillMaxWidth(),
                             contentAlignment = Alignment.Center,
                         ) {
-                            val filtered = query.isBlank() && statusFilter != DrawerStatusFilter.All
+                            val filtered = query.isBlank() && statusFilter != SessionFilter.All
                             Column(horizontalAlignment = Alignment.CenterHorizontally) {
                                 Text(
-                                    when {
-                                        query.isNotBlank() -> "No sessions match \"$query\""
-                                        statusFilter == DrawerStatusFilter.NeedsYou -> "Nikdo na tebe nečeká"
-                                        statusFilter == DrawerStatusFilter.Running -> "Teď nic neběží"
-                                        else -> "No sessions"
-                                    },
+                                    nothingFoundText(query, statusFilter),
                                     style = CRType.bodyDim,
                                     color = c.textDim,
                                 )
-                                if (filtered) TextButton(onClick = { statusFilter = DrawerStatusFilter.All }) {
+                                if (filtered) TextButton(onClick = { statusFilter = SessionFilter.All }) {
                                     Text("Zobrazit vše", style = CRType.bodyDim, color = c.accent)
                                 }
                             }
@@ -577,71 +542,6 @@ private fun DrawerHeader(
             Icon(Icons.Default.Close, contentDescription = "Close", tint = c.textDim, modifier = Modifier.size(16.dp))
         }
     }
-}
-
-// ── Search field ──────────────────────────────────────────────────────────────
-
-@Composable
-private fun DrawerStatusChips(
-    selected: DrawerStatusFilter,
-    counts: Map<DrawerStatusFilter, Int>,
-    onSelect: (DrawerStatusFilter) -> Unit,
-) {
-    val c = CRTheme.colors
-    Row(
-        Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 10.dp, vertical = 6.dp),
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        DrawerStatusFilter.entries.forEach { filter ->
-            val count = counts[filter] ?: 0
-            val isSelected = filter == selected
-            // A filter that would empty the list is disabled rather than hidden:
-            // a chip that appears and vanishes as sessions change state is a
-            // moving target, and "Čeká 0" is itself the answer to the question.
-            val enabled = count > 0 || filter == DrawerStatusFilter.All
-            Pill(
-                text = if (filter == DrawerStatusFilter.All) filter.label else "${filter.label} $count",
-                background = if (isSelected) c.tintAccent else c.surface2,
-                foreground = when {
-                    isSelected -> c.accent
-                    enabled -> c.textDim
-                    else -> c.textDim.copy(alpha = 0.4f)
-                },
-                modifier = Modifier.clickable(enabled = enabled) { onSelect(filter) },
-            )
-        }
-    }
-}
-
-// ── Search field ──────────────────────────────────────────────────────────────
-
-@Composable
-private fun DrawerSearch(query: String, onQuery: (String) -> Unit) {
-    val c = CRTheme.colors
-    val shape = RoundedCornerShape(8.dp)
-    BasicTextField(
-        value = query,
-        onValueChange = onQuery,
-        singleLine = true,
-        textStyle = CRType.bodyDim.copy(color = c.text),
-        cursorBrush = SolidColor(c.accent),
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 12.dp, vertical = 8.dp)
-            .clip(shape)
-            .background(c.surface2)
-            .border(1.dp, c.border, shape)
-            .padding(horizontal = 12.dp, vertical = 8.dp),
-        decorationBox = { innerTextField ->
-            if (query.isEmpty()) {
-                Text("Filter…", style = CRType.bodyDim, color = c.textDim)
-            }
-            innerTextField()
-        },
-    )
 }
 
 // ── Group label ───────────────────────────────────────────────────────────────
@@ -988,21 +888,6 @@ private fun DrawerFooter(onNew: () -> Unit, onRefresh: (() -> Unit)?, refreshing
             if (refreshing) CircularProgressIndicator(Modifier.size(16.dp), color = c.accent, strokeWidth = 2.dp)
             else Icon(Icons.Default.Refresh, contentDescription = "Obnovit seznam", tint = c.textDim, modifier = Modifier.size(16.dp))
         }
-    }
-}
-
-// ── Filter helper ─────────────────────────────────────────────────────────────
-
-private fun filterSessions(sessions: List<ClaudeSession>, query: String): List<ClaudeSession> {
-    if (query.isBlank()) return sessions
-    return sessions.filter { s -> TextMatch.matches(query, s.folder, s.alias, s.server.name, s.mode.name) }
-}
-
-private fun filterRemote(remote: List<RemoteSession>, query: String): List<RemoteSession> {
-    if (query.isBlank()) return remote
-    return remote.filter { r ->
-        val parsed = TmuxNameParser.parse(r.tmuxSession.name, r.server.name)
-        TextMatch.matches(query, parsed.folder, parsed.alias, r.server.name, r.tmuxSession.name)
     }
 }
 

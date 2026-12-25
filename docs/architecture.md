@@ -42,6 +42,14 @@ The app uses a state machine with 5 screens defined in `shared/src/commonMain/..
 
 **Flow:** `LAUNCHER → CONNECT → TERMINAL` (main path), `LAUNCHER → SETTINGS`, `SETTINGS → LOG_VIEWER`
 
+**New session** (`newSessionTarget`, `App.newSession`): from the terminal straight to Connect on the shown session's
+server; from the Launcher's "+" to the only server, a choice of servers, or the new-server form when there is none.
+
+**Back** (`ScreenNav`) returns where the user came from. On the Launcher it first clears a search or status filter
+(`LauncherSearch`, held by App), then hides the app (`moveTaskToBack`): the activity, its orchestrator and connections
+live on as after Home. `MainActivity` is `singleTop`, else the icon would start a second one over a task that a
+notification had started.
+
 ## Data Models
 
 ### SshServer (`model/SshServer.kt`)

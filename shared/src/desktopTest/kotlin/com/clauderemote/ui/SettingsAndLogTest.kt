@@ -203,7 +203,7 @@ class SettingsAndLogTest {
             LauncherScreen(
                 servers = storage.loadServers(), activeSessions = emptyList(), sessionActivities = emptyMap(), remoteSessions = emptyList(), remoteSessionsLoading = false,
                 onRefreshRemote = {}, onConnectAll = {}, onSwitchModelAll = {}, onSwitchEffortAll = {}, onRestartAllSessions = {}, onAttachRemote = {},
-                onConnectServer = {}, onQuickConnect = {}, onAddServer = {}, onEditServer = {}, onDuplicateServer = {}, onDeleteServer = {},
+                onConnectServer = {}, onQuickConnect = {}, onAddServer = {}, onNewSession = {}, onEditServer = {}, onDuplicateServer = {}, onDeleteServer = {},
                 onToggleFavorite = {}, onResumeSession = {}, onSessionLongPress = {}, onServerLongPress = {}, onSettings = {}, onHistory = {}, onVelin = {},
                 onJarvis = {}, onUsageDashboard = {}, onCheckUpdate = {},
             )

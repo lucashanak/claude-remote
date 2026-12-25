@@ -1044,7 +1044,6 @@ private fun runApp() = application {
                         com.clauderemote.util.FileLogger.error("Login", "openUrl failed: ${e.message}", e)
                     }
                 },
-                exitApp = exitAfterPendingCloses,
                 // The pref is already written by the caller; the settings provider
                 // reads it live, so this only has to make the panel pick it up.
                 onApplyFontSize = { size ->

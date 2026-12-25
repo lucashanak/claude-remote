@@ -277,8 +277,9 @@ class ScreenGalleryTest {
     private fun Launcher(
         servers: List<SshServer>, tabs: List<ClaudeSession>, activities: Map<String, SessionActivity>, remotes: List<RemoteSession>,
         loading: Boolean = false, health: Map<String, ServerHealth> = emptyMap(), closed: RecentlyClosedUi? = null, priorities: Map<String, Set<String>> = emptyMap(),
-        silent: List<String> = emptyList(),
+        silent: List<String> = emptyList(), filter: SessionFilter = SessionFilter.All,
     ) = LauncherScreen(
+        search = androidx.compose.runtime.remember { LauncherSearch().also { it.filter = filter } }, onNewSession = {},
         servers = servers, activeSessions = tabs, sessionActivities = activities, remoteSessions = remotes, remoteSessionsLoading = loading,
         onRefreshRemote = {}, onConnectAll = {}, onSwitchModelAll = {}, onSwitchEffortAll = {}, onRestartAllSessions = {}, onAttachRemote = {},
         onConnectServer = {}, onQuickConnect = {}, onAddServer = {}, onEditServer = {}, onDuplicateServer = {}, onDeleteServer = {},
@@ -302,10 +303,20 @@ class ScreenGalleryTest {
         shot("launcher", "odpojeno", basic) {
             Launcher(D.servers, D.sessions.map { it.copy(status = SessionStatus.DISCONNECTED) }, D.sessions.associate { it.id to SessionActivity.DISCONNECTED }, emptyList(), health = D.servers.associate { it.id to ServerHealth.OFFLINE })
         }
-        shot("launcher", "menu-modelu", listOf(phone, phone.light()), act = { click("Switch model for all sessions") }, content = normal)
-        shot("launcher", "menu-effortu", listOf(phone), act = { click("Switch effort for all sessions") }, content = normal)
-        shot("launcher", "menu-dalsi", listOf(narrow), act = { click("More") }, content = normal)
-        shot("launcher", "prepnout-vse", dialogs, act = { click("Switch model for all sessions"); click("Switch all to") }, content = normal)
+        shot("launcher", "menu-modelu", listOf(phone, phone.light()), act = { click("More"); click("Switch model") }, content = normal)
+        shot("launcher", "menu-effortu", listOf(phone), act = { click("More"); click("Switch effort") }, content = normal)
+        shot("launcher", "menu-dalsi", sizes, act = { click("More") }, content = normal)
+        shot("launcher", "prepnout-vse", dialogs, act = { click("More"); click("Switch model"); click("Switch all to") }, content = normal)
+        val full: @Composable () -> Unit = {
+            Launcher(D.manyServers, D.manySessions, D.manyActivities, D.manyRemotes, health = healthy, closed = RecentlyClosedUi(D.closedEntries, loaded = true), priorities = D.manyPriorities)
+        }
+        shot("launcher", "hledani", sizes + phone.dense() + desktop.dense(), act = { type("web") }, content = full)
+        shot("launcher", "hledani-server", listOf(phone), act = { type("uzel") }, content = full)
+        shot("launcher", "hledani-nenalezeno", basic, act = { type("neexistuje") }) { Launcher(D.servers, D.sessions, D.activities, D.remotes, silent = listOf(D.borealis.name)) }
+        shot("launcher", "filtr-hotovo", listOf(phone, narrow, desktop)) {
+            Launcher(D.manyServers, D.manySessions, D.manyActivities, D.manyRemotes, health = healthy, priorities = D.manyPriorities, filter = SessionFilter.Done)
+        }
+        shot("nova-session", "vyber-serveru", sizes) { full(); NewSessionServerSheet((newSessionTarget(D.manyServers, null) as NewSessionTarget.Choose).servers, {}, {}) }
         shot("launcher", "server-neodpovedel", listOf(phone)) { Launcher(D.servers, D.sessions, D.activities, D.remotes, health = healthy, silent = listOf(D.borealis.name)) }
     }
 

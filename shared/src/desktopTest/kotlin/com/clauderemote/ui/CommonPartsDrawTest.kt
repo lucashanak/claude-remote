@@ -72,7 +72,7 @@ class CommonPartsDrawTest {
                 assertTrue(c.working.toArgb() in row, "menu, $viz")
             }
             ComponentRig.run(look = AppearanceState(statusViz = viz, density = CRDensity.Dense), content = {
-                LauncherScreen(emptyList(), D.sessions.take(1), mapOf("s1" to SessionActivity.WORKING), onAddServer = {}, onConnectServer = {}, onEditServer = {}, onDeleteServer = {}, onResumeSession = {}, onSettings = {})
+                LauncherScreen(emptyList(), D.sessions.take(1), mapOf("s1" to SessionActivity.WORKING), onAddServer = {}, onNewSession = {}, onConnectServer = {}, onEditServer = {}, onDeleteServer = {}, onResumeSession = {}, onSettings = {})
             }) {
                 val name = box("eshop")
                 val row = pixels().let { p -> (0 until name.left.toInt()).map { p.getColor(it, name.center.y.toInt()) } }

@@ -16,16 +16,8 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.filled.DateRange
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
-import androidx.compose.material.icons.filled.PlayArrow
-import androidx.compose.material.icons.filled.Settings
-import androidx.compose.material.icons.filled.MoreVert
-import androidx.compose.material.icons.filled.RestartAlt
-import androidx.compose.material.icons.filled.SwapHoriz
-import androidx.compose.material.icons.filled.Speed
-import androidx.compose.material.icons.filled.SystemUpdate
 import androidx.compose.material3.*
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.*
@@ -39,7 +31,6 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import com.clauderemote.model.ClaudeEffort
 import com.clauderemote.model.ClaudeMode
 import com.clauderemote.model.ClaudeModel
@@ -63,7 +54,7 @@ import com.clauderemote.ui.theme.CRType
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
-fun LauncherScreen(
+internal fun LauncherScreen(
     servers: List<SshServer>,
     activeSessions: List<ClaudeSession>,
     sessionActivities: Map<String, SessionActivity> = emptyMap(),
@@ -73,6 +64,8 @@ fun LauncherScreen(
     silentServers: List<String> = emptyList(),
     /** Held by the caller, so that the place in the list outlives the screen. */
     listState: LazyListState = rememberLazyListState(),
+    /** Held by the caller for the same reason. */
+    search: LauncherSearch = remember { LauncherSearch() },
     onRefreshRemote: (() -> Unit)? = null,
     onConnectAll: (() -> Unit)? = null,
     onSwitchModelAll: ((ClaudeModel) -> Unit)? = null,
@@ -89,6 +82,8 @@ fun LauncherScreen(
     onConnectFolder: ((SshServer, String) -> Unit)? = null,
     onQuickConnect: ((SshServer) -> Unit)? = null,
     onAddServer: () -> Unit,
+    /** The "+" button: the caller finds out on which server. */
+    onNewSession: () -> Unit,
     onEditServer: (SshServer) -> Unit,
     onDuplicateServer: ((SshServer) -> Unit)? = null,
     /** Asks to delete: the caller shows the confirmation. */
@@ -119,7 +114,9 @@ fun LauncherScreen(
 ) {
     val c = CRTheme.colors
     val m = CRTheme.metrics
-    val sortedServers = servers.sortedByDescending { it.favorite }
+    val searching = search.active
+    val shownServers = search.servers(servers).sortedByDescending { it.favorite }
+    ScrollToResults(search, listState)
 
     // Probe server reachability on first composition (debounced); pull-to-refresh forces.
     LaunchedEffect(Unit) { onProbeServers(false) }
@@ -170,133 +167,41 @@ fun LauncherScreen(
 
     Scaffold(
         containerColor = c.bg,
-        topBar = { BoxWithConstraints {
-            // The bar cuts what does not fit off at its end, which is where Settings is: the rarest go to a menu then.
-            val buttons = 1 + listOf(onJarvis, onConnectAll, onSwitchModelAll, onSwitchEffortAll, onRestartAllSessions, onUsageDashboard, onCheckUpdate).count { it != null }
-            val rare = buildList {
-                onCheckUpdate?.let { add(BarAction("Check for update", Icons.Default.SystemUpdate, it)) }
-                onUsageDashboard?.let { add(BarAction("Usage", Icons.Default.DateRange, it)) }
-                onRestartAllSessions?.let { add(BarAction("Restart Claude in all sessions", Icons.Default.RestartAlt) { confirmRestartAll = true }) }
-            }
-            val room = ((maxWidth - 8.dp) / 48.dp).toInt()
-            val hidden = if (buttons <= room) emptyList() else rare.take(buttons - room + 1)
-            TopAppBar(
-                title = {
-                    if (hidden.isEmpty()) Text(
-                        "Claude Remote",
-                        style = CRType.cardTitle.copy(fontSize = 17.sp, color = c.accent),
-                        maxLines = 1,
-                        softWrap = false,
-                    )
-                },
-                actions = {
-                    if (onJarvis != null) {
-                        JarvisButton(onJarvis = onJarvis, onVelin = onVelin, tint = c.accent, size = 48.dp, iconSize = 22.dp)
-                    }
-                    if (onConnectAll != null) {
-                        IconButton(onClick = onConnectAll) {
-                            Icon(
-                                Icons.Default.PlayArrow,
-                                contentDescription = "Connect all sessions",
-                                tint = c.accent,
-                            )
-                        }
-                    }
-                    if (onSwitchModelAll != null) {
-                        var showModelMenu by remember { mutableStateOf(false) }
-                        Box {
-                            IconButton(onClick = { showModelMenu = true }) {
-                                Icon(
-                                    Icons.Default.SwapHoriz,
-                                    contentDescription = "Switch model for all sessions",
-                                    tint = c.textDim,
-                                )
-                            }
-                            DropdownMenu(expanded = showModelMenu, onDismissRequest = { showModelMenu = false }) {
-                                ClaudeModel.switchable.filter { it != ClaudeModel.DEFAULT }.forEach { model ->
-                                    DropdownMenuItem(
-                                        text = { Text("Switch all to ${model.displayName}") },
-                                        onClick = {
-                                            showModelMenu = false
-                                            switchAll = model.displayName to { onSwitchModelAll(model) }
-                                        },
-                                    )
-                                }
-                            }
-                        }
-                    }
-                    if (onSwitchEffortAll != null) {
-                        var showEffortMenu by remember { mutableStateOf(false) }
-                        Box {
-                            IconButton(onClick = { showEffortMenu = true }) {
-                                Icon(
-                                    Icons.Default.Speed,
-                                    contentDescription = "Switch effort for all sessions",
-                                    tint = c.textDim,
-                                )
-                            }
-                            DropdownMenu(expanded = showEffortMenu, onDismissRequest = { showEffortMenu = false }) {
-                                ClaudeEffort.entries.forEach { effort ->
-                                    DropdownMenuItem(
-                                        text = { Text("Switch all to ${effort.displayName}") },
-                                        onClick = {
-                                            showEffortMenu = false
-                                            switchAll = "${effort.displayName} effort" to { onSwitchEffortAll(effort) }
-                                        },
-                                    )
-                                }
-                            }
-                        }
-                    }
-                    rare.reversed().filter { it !in hidden }.forEach { a ->
-                        IconButton(onClick = a.onClick) { Icon(a.icon, contentDescription = a.label, tint = c.textDim) }
-                    }
-                    if (hidden.isNotEmpty()) {
-                        var showMore by remember { mutableStateOf(false) }
-                        Box {
-                            IconButton(onClick = { showMore = true }) {
-                                Icon(Icons.Default.MoreVert, contentDescription = "More", tint = c.textDim)
-                            }
-                            DropdownMenu(expanded = showMore, onDismissRequest = { showMore = false }) {
-                                hidden.reversed().forEach { a ->
-                                    DropdownMenuItem(
-                                        text = { Text(a.label) },
-                                        leadingIcon = { Icon(a.icon, contentDescription = null) },
-                                        onClick = { showMore = false; a.onClick() },
-                                    )
-                                }
-                            }
-                        }
-                    }
-                    IconButton(onClick = onSettings) {
-                        Icon(Icons.Default.Settings, contentDescription = "Settings", tint = c.textDim)
-                    }
-                },
-                colors = TopAppBarDefaults.topAppBarColors(
-                    containerColor = c.surface,
-                    scrolledContainerColor = c.surface,
-                ),
+        topBar = {
+            LauncherBar(
+                onSettings = onSettings, onJarvis = onJarvis, onVelin = onVelin, onConnectAll = onConnectAll,
+                onSwitchModel = onSwitchModelAll?.let { go -> { model -> switchAll = model.displayName to { go(model) } } },
+                onSwitchEffort = onSwitchEffortAll?.let { go -> { effort -> switchAll = "${effort.displayName} effort" to { go(effort) } } },
+                onRestart = onRestartAllSessions?.let { { confirmRestartAll = true } },
+                onUsage = onUsageDashboard, onCheckUpdate = onCheckUpdate,
             )
-        } },
+        },
         floatingActionButton = {
             FloatingActionButton(
-                onClick = onAddServer,
+                onClick = onNewSession,
                 containerColor = c.accent,
                 contentColor = c.accentInk,
             ) {
-                Icon(Icons.Default.Add, contentDescription = "Add Server")
+                Icon(Icons.Default.Add, contentDescription = if (servers.isEmpty()) "Add server" else "New session")
             }
         },
     ) { padding ->
+        // By every tab, also one the search leaves out: a remote session it stands for is not another one.
+        val connectedTmuxNames = activeSessions.map { it.tmuxSessionName }.toSet()
+        val detached = remoteSessions
+            .filter { it.tmuxSession.name !in connectedTmuxNames }
+            .distinctBy { "${it.server.id}:${it.tmuxSession.name}" }
+        val shownTabs = filterSessions(activeSessions, search.query).filter { search.filter.accepts(sessionActivities[it.id]) }
+        val filteredRemote = if (search.filter.acceptsRemote) filterRemote(detached, search.query) else emptyList()
+        Column(Modifier.fillMaxSize().padding(padding)) {
+        LauncherSearchBar(search, sessionFilterCounts(activeSessions, sessionActivities, detached.size), Modifier.padding(horizontal = m.sectionPad))
         PullToRefreshBox(
             isRefreshing = remoteSessionsLoading,
             onRefresh = {
                 onProbeServers(true)
                 onRefreshRemote?.invoke()
             },
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(padding),
+            modifier = Modifier.fillMaxSize(),
         ) {
             LazyColumn(
                 state = listState,
@@ -306,7 +211,7 @@ fun LauncherScreen(
             ) {
                 // ── Needs attention (pinned) ──────────────────────────
                 // Active sessions awaiting approval from the user only.
-                val needsAttention: List<ClaudeSession> = activeSessions
+                val needsAttention: List<ClaudeSession> = shownTabs
                     .filter { sessionActivities[it.id] == SessionActivity.APPROVAL_NEEDED }
                     .sortedWith(compareBy({ it.server.name.lowercase() }, { it.alias.lowercase() }, { it.id }))
                 val needsAttentionIds = needsAttention.map { it.id }.toSet()
@@ -333,11 +238,7 @@ fun LauncherScreen(
 
                 // ── Prioritní (pinned, below attention) ──────────────
                 // Global here, per server in the drawer and the side panel: this list has no server sections.
-                val connectedTmuxNames = activeSessions.map { it.tmuxSessionName }.toSet()
-                val filteredRemote = remoteSessions
-                    .filter { it.tmuxSession.name !in connectedTmuxNames }
-                    .distinctBy { "${it.server.id}:${it.tmuxSession.name}" }
-                val priority = LauncherPriority.select(activeSessions, filteredRemote, needsAttentionIds, priorities)
+                val priority = LauncherPriority.select(shownTabs, filteredRemote, needsAttentionIds, priorities)
                 val priorityTabIds = priority.tabs.map { it.id }.toSet()
                 if (!priority.isEmpty()) {
                     item(key = "header_priority") {
@@ -367,13 +268,17 @@ fun LauncherScreen(
                 }
 
                 // ── Sessions section (active + remote merged) ─────────
-                val totalSessionCount = activeSessions.size + remoteSessions.count {
-                    it.tmuxSession.name !in activeSessions.map { a -> a.tmuxSessionName }.toSet()
-                }
+                val totalSessionCount = shownTabs.size + filteredRemote.size
                 val sectionTitle = if (totalSessionCount == 0) "Sessions"
                     else "Sessions · $totalSessionCount"
 
-                item(key = "header_active") {
+                if (searching && totalSessionCount == 0 && shownServers.isEmpty()) {
+                    item(key = "nothing_found") {
+                        Box(Modifier.padding(top = m.sectionTopGap)) { NothingFoundCard(search, silentServers) }
+                    }
+                }
+                // Results may all lie in the sections above, or be servers only.
+                if (!searching || totalSessionCount > needsAttention.size + priority.size) item(key = "header_active") {
                     LauncherSectionHeader(
                         title = sectionTitle,
                         modifier = Modifier.padding(top = m.sectionTopGap, bottom = 4.dp),
@@ -401,7 +306,7 @@ fun LauncherScreen(
                     )
                 }
 
-                if (silentServers.isNotEmpty()) {
+                if (silentServers.isNotEmpty() && !searching) {
                     item(key = "silent_servers") {
                         SilentServersLine(silentServers, onRetry = onRefreshRemote)
                     }
@@ -409,7 +314,7 @@ fun LauncherScreen(
 
                 // Compact activity roll-up over all active sessions, omitting
                 // zero buckets. Derived purely from sessionActivities (no polling).
-                if (activeSessions.isNotEmpty()) {
+                if (activeSessions.isNotEmpty() && !searching) {
                     item(key = "activity_rollup") {
                         ActivityRollup(activityCounts(activeSessions, sessionActivities), modifier = Modifier.padding(bottom = 4.dp))
                     }
@@ -428,7 +333,7 @@ fun LauncherScreen(
                     val remote: RemoteSession?,
                 )
                 val merged: List<LauncherEntry> = buildList {
-                    activeSessions.filter { it.id !in needsAttentionIds && it.id !in priorityTabIds }.forEach { s ->
+                    shownTabs.filter { it.id !in needsAttentionIds && it.id !in priorityTabIds }.forEach { s ->
                         add(LauncherEntry(
                             serverKey = s.server.name.lowercase(),
                             folderKey = s.folder.trimEnd('/').substringAfterLast('/').lowercase(),
@@ -457,7 +362,7 @@ fun LauncherScreen(
 
                 if (merged.isEmpty()) {
                     // Every session may be in the sections above: that is not "no sessions".
-                    if (totalSessionCount == 0) item(key = "empty_active") {
+                    if (totalSessionCount == 0 && !searching) item(key = "empty_active") {
                         CRCard(modifier = Modifier.fillMaxWidth()) {
                             Text(
                                 if (remoteSessionsLoading) "Loading sessions…" else "No sessions. Connect to a server to start.",
@@ -497,20 +402,23 @@ fun LauncherScreen(
                     }
                 }
 
-                if (recentlyClosed != null) {
+                if (recentlyClosed != null && !searching) {
                     item(key = "recently_closed") { recentlyClosed() }
                 }
 
                 // ── Servers section ──────────────────────────────────
-                item(key = "header_servers") {
+                if (!searching || shownServers.isNotEmpty()) item(key = "header_servers") {
                     LauncherSectionHeader(
-                        title = if (servers.isEmpty()) "Servers" else "Servers · ${servers.size}",
+                        title = if (servers.isEmpty()) "Servers" else "Servers · ${shownServers.size}",
                         modifier = Modifier.padding(top = m.sectionTopGap, bottom = 4.dp),
+                        trailing = {
+                            TextButton(onClick = onAddServer) { Text("+ Server", style = CRType.bodyDim, color = c.accent) }
+                        },
                     )
                 }
 
                 if (servers.isEmpty()) {
-                    item(key = "empty_servers") {
+                    if (!searching) item(key = "empty_servers") {
                         CRCard(modifier = Modifier.fillMaxWidth()) {
                             Text(
                                 "No servers yet. Tap + to add your first server.",
@@ -521,7 +429,7 @@ fun LauncherScreen(
                         }
                     }
                 } else {
-                    items(sortedServers, key = { it.id }) { server ->
+                    items(shownServers, key = { it.id }) { server ->
                         val activeCount = activeSessions.count {
                             it.server.id == server.id && it.status == SessionStatus.ACTIVE
                         }
@@ -547,11 +455,9 @@ fun LauncherScreen(
                 }
             }
         }
+        }
     }
 }
-
-/** A top bar button that can move into the "More" menu. */
-private class BarAction(val label: String, val icon: androidx.compose.ui.graphics.vector.ImageVector, val onClick: () -> Unit)
 
 // ── Section header ────────────────────────────────────────────────────────────
 
@@ -583,7 +489,7 @@ private fun SilentServersLine(names: List<String>, onRetry: (() -> Unit)?) {
     val c = CRTheme.colors
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
         Text(
-            "${names.joinToString(", ")} neodpověděl${if (names.size > 1) "y" else ""}, seznam může být starý",
+            silentServersText(names),
             style = CRType.bodyDim, color = c.textDim, modifier = Modifier.weight(1f),
         )
         if (onRetry != null) TextButton(onClick = onRetry) { Text("Zkusit znovu", style = CRType.bodyDim, color = c.accent) }

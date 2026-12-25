@@ -175,11 +175,32 @@ class LauncherRunsTest {
 
     @Test fun noScreensArrowLeadsToAFixedScreen() {
         assertFalse(Regex("""onBack = \{ currentScreen = """).containsMatchIn(app))
-        val system = app.substringAfter("PlatformBackHandler(enabled = true) {").substringBefore("showExitConfirm = true")
+        val system = app.substringAfter("PlatformBackHandler(enabled = true) {").substringBefore("\n    }\n")
         assertTrue("goBack()" in system, system)
         for ((f, call) in listOf("SessionDrawer.kt" to "PlatformBackHandler(enabled = open) { onClose() }", "CommandPalette.kt" to "PlatformBackHandler(enabled = true) { onDismiss() }")) {
             assertTrue(call in File("src/commonMain/kotlin/com/clauderemote/ui/$f").readText(), f)
         }
+    }
+
+    /** VELI-22 */
+    @Test fun backOnTheLauncherClearsTheSearchThenHidesTheApp() {
+        val steps = app.substringAfter("PlatformBackHandler(enabled = true) {").substringBefore("\n    }\n").lines().map { it.trim() }.filter { "->" in it }
+        assertEquals(listOf("currentScreen != Screen.LAUNCHER -> goBack()", "launcherSearch.active -> launcherSearch.clear()", "else -> hideApp?.invoke()"), steps)
+        assertFalse("Exit app" in app)
+        val android = File("../androidApp/src/main")
+        assertTrue("hideApp = { moveTaskToBack(true) }," in File(android, "kotlin/com/clauderemote/MainActivity.kt").readText())
+        // without it the icon starts a second activity over a task a notification started
+        val activity = File(android, "AndroidManifest.xml").readText().substringAfter("android:name=\"com.clauderemote.MainActivity\"").substringBefore(">")
+        assertTrue("android:launchMode=\"singleTop\"" in activity, activity)
+    }
+
+    /** SEZN-8 */
+    @Test fun newSessionGoesOneWayFromEverywhere() {
+        assertTrue("onNewTab = { newSession(visibleTabs.firstOrNull { it.id == activeTabId }?.server?.id) }," in app)
+        assertTrue("onNewSession = { newSession(currentServerId = null) }," in app)
+        assertEquals(1, Regex("""currentScreen = Screen\.CONNECT""").findAll(app).count(), "openConnect alone, so the listing is always read")
+        val open = app.substringAfter("fun openConnect(").substringBefore("\n    }\n")
+        assertTrue("connectInitialFolder = folder" in open && "loadConnectListing(server, allowFresh = true)" in open, open)
     }
 
     @Test fun exportNeverGoesToTheShareSheet() {

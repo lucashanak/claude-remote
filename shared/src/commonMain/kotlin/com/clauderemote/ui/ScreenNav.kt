@@ -28,7 +28,9 @@ internal class ScreenNav(start: Screen) {
         val from = current
         if (to == from) return
         origins.remove(to)
-        if (to == Screen.LAUNCHER) origins.clear() else if (from != Screen.LAUNCHER) origins += from
+        // Connect has done its work once a session opens from it: Back from that session does not return there.
+        val done = from == Screen.CONNECT && to == Screen.TERMINAL
+        if (to == Screen.LAUNCHER) origins.clear() else if (from != Screen.LAUNCHER && !done) origins += from
         show(to)
     }
 
@@ -37,8 +39,8 @@ internal class ScreenNav(start: Screen) {
         var from = current
         while (true) {
             val origin = origins.removeLastOrNull() ?: return open(Screen.LAUNCHER)
-            // home by design: a session (unless the Velín opened it) and the Connect screen
-            if (from == Screen.CONNECT || (from == Screen.TERMINAL && origin != Screen.VELIN)) return open(Screen.LAUNCHER)
+            // home by design: a session, unless the Velín opened it
+            if (from == Screen.TERMINAL && origin != Screen.VELIN) return open(Screen.LAUNCHER)
             if (origin != Screen.TERMINAL || terminalShown) return show(origin)
             from = origin
         }

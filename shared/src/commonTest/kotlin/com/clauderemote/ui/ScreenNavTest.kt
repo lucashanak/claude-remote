@@ -38,10 +38,25 @@ class ScreenNavTest {
         assertEquals(VELIN, nav(VELIN, TERMINAL, SETTINGS).after(terminal = false))
     }
 
-    @Test fun homeForgetsTheWayAndConnectLeadsHome() {
+    @Test fun homeForgetsTheWay() {
         assertEquals(LAUNCHER, nav(TERMINAL, SETTINGS, LAUNCHER, HISTORY).after())
-        assertEquals(LAUNCHER, nav(HISTORY, CONNECT).after())
         assertEquals(LAUNCHER, ScreenNav(VELIN).after(), "a start on the Velín")
+    }
+
+    /** SEZN-8: "New session" opens Connect also from the terminal. */
+    @Test fun connectLeadsBackWhereItWasOpened() {
+        assertEquals(LAUNCHER, nav(CONNECT).after())
+        assertEquals(TERMINAL, nav(TERMINAL, CONNECT).after())
+        assertEquals(LAUNCHER, nav(TERMINAL, CONNECT).after(terminal = false), "that session is gone")
+        val n = nav(VELIN, TERMINAL, CONNECT, ACCOUNTS)
+        assertEquals(listOf(CONNECT, TERMINAL, VELIN), List(3) { n.after() })
+    }
+
+    @Test fun aSessionStartedFromConnectDoesNotLeadBackToIt() {
+        assertEquals(LAUNCHER, nav(CONNECT, TERMINAL).after())
+        assertEquals(LAUNCHER, nav(TERMINAL, CONNECT, TERMINAL).after())
+        assertEquals(VELIN, nav(VELIN, TERMINAL, CONNECT, TERMINAL).after())
+        assertEquals(TERMINAL, nav(CONNECT, TERMINAL, SETTINGS).after())
     }
 
     @Test fun everyMoveCountsAndStayingDoesNot() {

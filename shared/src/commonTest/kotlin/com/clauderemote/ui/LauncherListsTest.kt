@@ -22,6 +22,30 @@ class LauncherListsTest {
     )
     private fun remote(server: SshServer, name: String) = RemoteSession(server, TmuxSession(name, 1, false, "0"))
 
+    // ---- new session (SEZN-8), status filter (SEZN-11) ----
+
+    @Test fun aNewSessionGoesToTheShownServerElseToTheOnlyOneElseAsks() {
+        val fav = b.copy(id = "c", name = "gama", favorite = true)
+        assertEquals(NewSessionTarget.Connect(b), newSessionTarget(listOf(a, b, fav), "b"))
+        assertEquals(NewSessionTarget.Choose(listOf(fav, a, b)), newSessionTarget(listOf(a, b, fav), null))
+        assertEquals(NewSessionTarget.Choose(listOf(a, b)), newSessionTarget(listOf(a, b), "deleted"))
+        assertEquals(NewSessionTarget.Connect(a), newSessionTarget(listOf(a), null))
+        assertEquals(NewSessionTarget.AddServer, newSessionTarget(emptyList(), null))
+        assertEquals(NewSessionTarget.AddServer, newSessionTarget(emptyList(), "deleted"))
+    }
+
+    @Test fun aStatusFilterTakesOneActivityAndNoRemoteSession() {
+        val taken = SessionFilter.entries.associateWith { f -> SessionActivity.entries.filter(f::accepts) }
+        assertEquals(SessionActivity.entries.toList(), taken[SessionFilter.All])
+        assertEquals(listOf(SessionActivity.APPROVAL_NEEDED), taken[SessionFilter.NeedsYou])
+        assertEquals(listOf(SessionActivity.WORKING), taken[SessionFilter.Running])
+        assertEquals(listOf(SessionActivity.WAITING_FOR_INPUT), taken[SessionFilter.Done])
+        assertEquals(listOf(SessionFilter.All), SessionFilter.entries.filter { it.acceptsRemote })
+        val counts = sessionFilterCounts(listOf(tab("1"), tab("2")), mapOf("1" to SessionActivity.WORKING), remotes = 3)
+        assertEquals(mapOf(SessionFilter.All to 5, SessionFilter.NeedsYou to 0, SessionFilter.Running to 1, SessionFilter.Done to 0), counts)
+        assertFalse(SessionFilter.Done in SessionFilter.drawer)
+    }
+
     // ---- status, counts ----
 
     @Test fun aConnectedCardShowsWhatClaudeDoes() {

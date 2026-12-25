@@ -98,7 +98,8 @@ fun App(
     onOpenUrl: ((String) -> Unit)? = null,
     onApplyFontSize: ((Int) -> Unit)? = null,
     sshKeyManager: com.clauderemote.connection.SshKeyManager? = null,
-    exitApp: (() -> Unit)? = null,
+    /** Android: puts the app away as the Home button does; the activity and its connections live on. */
+    hideApp: (() -> Unit)? = null,
     onInvertColorsChanged: ((Boolean) -> Unit)? = null,
     terminalScrolledUp: Boolean = false,
     terminalPendingOutput: Boolean = false,
@@ -139,6 +140,7 @@ fun App(
     // The Launcher's and History's scroll position outlives the screen: coming back lands where the user left.
     val launcherListState = rememberLazyListState()
     val historyListState = rememberLazyListState()
+    val launcherSearch = remember { LauncherSearch() }
     // The Velín asks once whether the app should open there; answered, it never asks again.
     var velinStartOfferPending by remember { mutableStateOf(!appSettings.velinStartOffered) }
     // The Velín's tab to open on, and this device's alert routing (Jarvis F3).
@@ -678,34 +680,35 @@ fun App(
     fun goBack() = nav.back(terminalShown = visibleTabs.any { it.id == activeTabId })
 
     // Back handler (Android only, no-op on desktop). A drawer or a palette open over the terminal has its own.
-    var showExitConfirm by remember { mutableStateOf(false) }
+    // An open menu or sheet is a window of its own and takes Back first.
     PlatformBackHandler(enabled = true) {
-        if (currentScreen != Screen.LAUNCHER) {
-            goBack()
-        } else {
-            showExitConfirm = true
+        when {
+            currentScreen != Screen.LAUNCHER -> goBack()
+            launcherSearch.active -> launcherSearch.clear()
+            else -> hideApp?.invoke()
         }
-    }
-    if (showExitConfirm) {
-        AlertDialog(
-            onDismissRequest = { showExitConfirm = false },
-            title = { Text("Exit app?") },
-            text = { Text("Active sessions will continue running in tmux.") },
-            confirmButton = {
-                TextButton(onClick = {
-                    showExitConfirm = false
-                    // Let the system handle the back press (exit)
-                    exitApp?.invoke()
-                }) { Text("Exit") }
-            },
-            dismissButton = {
-                TextButton(onClick = { showExitConfirm = false }) { Text("Cancel") }
-            }
-        )
     }
 
     fun refreshServers() {
         serverList = serverStorage.loadServers()
+    }
+
+    fun openConnect(server: SshServer, folder: String? = null) {
+        selectedServer = server
+        connectInitialFolder = folder
+        currentScreen = Screen.CONNECT
+        loadConnectListing(server, allowFresh = true)
+    }
+
+    // "New session" everywhere: from the terminal on the server of the shown session, else where newSessionTarget says.
+    var newSessionServers by remember { mutableStateOf<List<SshServer>?>(null) }
+    fun newSession(currentServerId: String?) {
+        refreshServers()
+        when (val target = newSessionTarget(serverList, currentServerId)) {
+            NewSessionTarget.AddServer -> { editingServer = null; showServerDialog = true }
+            is NewSessionTarget.Connect -> openConnect(target.server)
+            is NewSessionTarget.Choose -> newSessionServers = target.servers
+        }
     }
 
     // Everything that opens a session over the network goes through here: it says so while it runs, takes one at a
@@ -1384,6 +1387,7 @@ fun App(
                         remoteSessionsLoading = remoteSessionsLoading,
                         silentServers = serverList.filter { it.id in remoteScanFailed }.map { it.name },
                         listState = launcherListState,
+                        search = launcherSearch,
                         onRefreshRemote = { scanRemoteSessions() },
                         onConnectAll = { connectAll() },
                         onSwitchModelAll = { model ->
@@ -1397,18 +1401,9 @@ fun App(
                         },
                         onAttachRemote = { remote -> attachRemote(remote) },
                         onQuickConnect = { server -> quickConnect(server) },
-                        onConnectFolder = { server, folder ->
-                            selectedServer = server
-                            connectInitialFolder = folder
-                            currentScreen = Screen.CONNECT
-                            loadConnectListing(server, allowFresh = true)
-                        },
-                        onConnectServer = { server ->
-                            selectedServer = server
-                            connectInitialFolder = null
-                            currentScreen = Screen.CONNECT
-                            loadConnectListing(server, allowFresh = true)
-                        },
+                        onConnectFolder = { server, folder -> openConnect(server, folder) },
+                        onConnectServer = { server -> openConnect(server) },
+                        onNewSession = { newSession(currentServerId = null) },
                         onAddServer = {
                             editingServer = null
                             showServerDialog = true
@@ -1756,7 +1751,7 @@ fun App(
                         onSessionLongPress = { id -> sessionMenuId = id },
                         priorities = priorities,
                         onTogglePriority = { serverId, name -> sessionOrchestrator.favorites.toggle(serverId, name) },
-                        onNewTab = { currentScreen = Screen.LAUNCHER },
+                        onNewTab = { newSession(visibleTabs.firstOrNull { it.id == activeTabId }?.server?.id) },
                         onMenuOpen = { currentScreen = Screen.LAUNCHER },
                         onSendCommand = { cmd ->
                             activeTabId?.let { sessionOrchestrator.sendClaudeCommand(it, cmd) }
@@ -2340,6 +2335,10 @@ fun App(
                     { sessionMenuId = null; sessionOrchestrator.favorites.toggle(s.server.id, s.tmuxSessionName) }
                 },
             )
+        }
+
+        newSessionServers?.let { choice ->
+            NewSessionServerSheet(choice, onPick = { newSessionServers = null; openConnect(it) }, onDismiss = { newSessionServers = null })
         }
 
         // Server long-press context menu (mobile): the discoverable path to Edit

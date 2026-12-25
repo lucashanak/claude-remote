@@ -787,7 +787,7 @@ class MainActivity : FragmentActivity() {
                 onApplyFontSize = { size ->
                     terminalHandle?.applyFontSize(size)
                 },
-                exitApp = { finishAffinity() },
+                hideApp = { moveTaskToBack(true) },
                 onInvertColorsChanged = { invert -> applyInvertLayer(invert) },
                 terminalContent = { modifier ->
                     SshTerminal(
