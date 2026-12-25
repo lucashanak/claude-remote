@@ -6,6 +6,7 @@ import com.clauderemote.session.service.crp.layer.TaggedExec
 import com.clauderemote.util.FileLogger
 import com.jcraft.jsch.ChannelExec
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.runInterruptible
 import kotlinx.coroutines.withContext
 
 data class SlashCommand(
@@ -26,24 +27,29 @@ object CommandFetcher {
 
     /** On the tab's own shell; with the [serverId] known, over crd first. */
     suspend fun fetchCommands(sshManager: SshManager, serverId: String?): List<SlashCommand> = fetchCommands { script ->
-        val onShell: suspend (Long) -> String? = {
+        val onShell: suspend (Long) -> String? = { leftMs ->
             val session = sshManager.getSession()
             if (session == null) null else withContext(Dispatchers.IO) {
                 val channel = session.openChannel("exec") as ChannelExec
                 channel.setCommand(script)
                 channel.inputStream = null
                 val input = channel.inputStream
-                com.clauderemote.connection.ChannelMeter.connect(channel, 5000, "commands")
-                val output = input.bufferedReader().readText()
-                channel.disconnect()
-                output
+                try {
+                    com.clauderemote.connection.ChannelMeter.connect(channel, CrpFirst.openMs(leftMs, 5_000), "commands")
+                    CrpFirst.within(leftMs, FETCH_MS) { runInterruptible { input.bufferedReader().readText() } }
+                } finally {
+                    try { channel.disconnect() } catch (_: Exception) {}
+                }
             }
         }
         if (serverId == null) onShell(FETCH_MS)
         else CrpFirst.read(serverId, tag = TaggedExec.CMDS_LIST, cmd = script, totalMs = FETCH_MS, stageA = onShell)
     }
 
-    /** [run] gives the output of the script on the server; null = no way there now. Only a real answer is cached. */
+    /**
+     * [run] gives the output of the script on the server; null = no way there now. An answer that names
+     * a command is kept for the run of the app, also when it is so short that the built-in list is shown in its place.
+     */
     internal suspend fun fetchCommands(run: suspend (script: String) -> String?): List<SlashCommand> {
         cachedCommands?.let { return it }
         val commands = try {
@@ -55,7 +61,8 @@ object CommandFetcher {
             null
         }
 
-        if (commands == null || commands.size <= 10) {
+        if (commands.isNullOrEmpty() || commands.size <= 10) {
+            if (!commands.isNullOrEmpty()) cachedCommands = FALLBACK_COMMANDS
             FileLogger.log("CommandFetcher", "Loaded ${FALLBACK_COMMANDS.size} commands (fallback)")
             return FALLBACK_COMMANDS
         }
@@ -90,9 +97,9 @@ object CommandFetcher {
         fi
     """.trimIndent()
 
-    private fun parseCommands(output: String): List<SlashCommand>? {
+    private fun parseCommands(output: String): List<SlashCommand> {
         val seen = mutableSetOf<String>()
-        val commands = output.lines()
+        return output.lines()
             .mapNotNull { line ->
                 val parts = line.split('\t')
                 val cmd = parts.getOrNull(0)?.trim() ?: return@mapNotNull null
@@ -103,8 +110,6 @@ object CommandFetcher {
                 SlashCommand(cmd, desc, category)
             }
             .sortedWith(compareBy({ categoryOrder(it.category) }, { it.command }))
-
-        return if (commands.size > 5) commands else null
     }
 
     private fun categoryOrder(category: String): Int = when (category) {

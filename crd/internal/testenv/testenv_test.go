@@ -1,17 +1,20 @@
 package testenv
 
 import (
+	"bytes"
 	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 )
 
-func TestMain(m *testing.M) { Main(m, Options{}) }
+// The victim (TestGuardVictim) runs under this binary's lock: it must not wait for it.
+func TestMain(m *testing.M) { Main(m, Options{TmuxLock: os.Getenv(victimEnv) == ""}) }
 
 func TestEnvironmentIsPrivate(t *testing.T) {
 	for _, k := range []string{"TMUX", "TMUX_PANE", "NOTIFY_SOCKET", "INVOCATION_ID", "DBUS_SESSION_BUS_ADDRESS", "XDG_CACHE_HOME"} {
@@ -362,4 +365,147 @@ func TestCanaryReadsWhatTheLiveDaemonWrote(t *testing.T) {
 	b = takeLive(home)
 	appendTo("crd.log", "ts=8 ev=reap-gone pid="+strconv.Itoa(cmd.Process.Pid)+" sig=15\n")
 	check("swept pid", b, "live crd.log got a line of this run")
+}
+
+// victimEnv names the file the victim run writes "<pid> <tag> <root>" to once its processes are up.
+const victimEnv = "TESTENV_GUARD_VICTIM"
+
+// TestGuardVictim is not a test of its own: a nested run that leaves behind what a killed run left on the box (a private
+// tmux server with a pane, a daemon in its own session without Pdeathsig, a child of Command) and waits to be killed.
+func TestGuardVictim(t *testing.T) {
+	out := os.Getenv(victimEnv)
+	if out == "" {
+		t.Skip("the nested run of TestGuard*")
+	}
+	sock := filepath.Join(NewRoot(t).Dir, "s")
+	StartTmux(t, sock, "a")
+	if TmuxPid(t, sock) == 0 {
+		t.Fatal("no private tmux")
+	}
+	daemon := Command(t, nil, "sleep", "600")
+	daemon.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+	for _, c := range []*exec.Cmd{daemon, Command(t, nil, "sleep", "600")} {
+		if err := c.Start(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(out+".new", []byte(fmt.Sprintf("%d %s %s", os.Getpid(), Tag(), PkgRoot())), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(out+".new", out); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(2 * time.Minute)
+}
+
+type victim struct {
+	pid       int
+	tag, root string
+}
+
+// left lists the live processes of the victim's run: the test process, those with its tag, and its guard.
+func (v victim) left() []string {
+	var out []string
+	ents, _ := os.ReadDir("/proc")
+	for _, e := range ents {
+		pid, err := strconv.Atoi(e.Name())
+		if err != nil {
+			continue
+		}
+		st, err := os.ReadFile(fmt.Sprintf("/proc/%d/stat", pid))
+		if err != nil || procState(st) == 'Z' {
+			continue
+		}
+		env, _ := os.ReadFile(fmt.Sprintf("/proc/%d/environ", pid))
+		if pid == v.pid || bytes.Contains(env, []byte("CRD_TEST_TAG="+v.tag)) || bytes.Contains(env, []byte(guardEnv+"=guard "+v.tag)) {
+			cmdline, _ := os.ReadFile(fmt.Sprintf("/proc/%d/cmdline", pid))
+			out = append(out, fmt.Sprintf("%d %q", pid, cmdline))
+		}
+	}
+	return out
+}
+
+// startVictim starts the nested run through start and returns once all its processes are up.
+func startVictim(t *testing.T, start func(env []string, exe string, args ...string) *exec.Cmd) (*exec.Cmd, victim) {
+	t.Helper()
+	RequireTmux(t)
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	file := filepath.Join(NewRoot(t).Dir, "victim")
+	cmd := start([]string{victimEnv + "=" + file}, exe, "-test.run=^TestGuardVictim$", "-test.timeout=3m")
+	var out bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &out, &out
+	cmd.WaitDelay = time.Second // the shell's orphan holds the pipe
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	var v victim
+	for deadline := time.Now().Add(time.Minute); ; time.Sleep(20 * time.Millisecond) {
+		if b, err := os.ReadFile(file); err == nil {
+			if _, err := fmt.Sscan(string(b), &v.pid, &v.tag, &v.root); err != nil {
+				t.Fatal(err)
+			}
+			break
+		}
+		if time.Now().After(deadline) {
+			Signal(t, cmd.Process.Pid, syscall.SIGKILL)
+			_ = cmd.Wait()
+			t.Fatalf("the victim run is not up: %s", out.String())
+		}
+	}
+	t.Cleanup(func() { // only when the guard failed: nothing of the victim may outlive this test
+		was := tag
+		tag = v.tag
+		sweep()
+		tag = was
+	})
+	// test process, tmux server, pane, daemon, child, guard
+	if l := v.left(); len(l) < 6 {
+		t.Fatalf("the victim run has %d processes, want at least 6: %s", len(l), strings.Join(l, "; "))
+	}
+	return cmd, v
+}
+
+func (v victim) wantGone(t *testing.T, killed time.Time) {
+	t.Helper()
+	for {
+		l := v.left()
+		_, err := os.Lstat(v.root)
+		if len(l) == 0 && os.IsNotExist(err) {
+			t.Logf("gone %v after the kill", time.Since(killed).Round(time.Millisecond))
+			return
+		}
+		if time.Since(killed) > 5*time.Second {
+			t.Fatalf("5 s after the kill: root %v, processes %s", err, strings.Join(l, "; "))
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+}
+
+// A run killed by SIGKILL (its pid alone) leaves no private tmux, daemon, child, guard or root behind.
+func TestGuardCleansUpAfterAKilledRun(t *testing.T) {
+	cmd, v := startVictim(t, func(env []string, exe string, args ...string) *exec.Cmd { return Command(t, env, exe, args...) })
+	if cmd.Process.Pid != v.pid {
+		t.Fatalf("victim pid %d, started %d", v.pid, cmd.Process.Pid)
+	}
+	killed := time.Now()
+	Signal(t, cmd.Process.Pid, syscall.SIGKILL)
+	_ = cmd.Wait()
+	v.wantGone(t, killed)
+}
+
+// The same when the process that started the run is killed (`go test`, a shell): the test binary ends too.
+func TestGuardEndsARunWhoseParentWasKilled(t *testing.T) {
+	cmd, v := startVictim(t, func(env []string, exe string, args ...string) *exec.Cmd {
+		return Command(t, env, "sh", append([]string{"-c", `"$0" "$@"; exit $?`, exe}, args...)...)
+	})
+	if cmd.Process.Pid == v.pid {
+		t.Fatal("the shell is not between the test and the victim")
+	}
+	killed := time.Now()
+	Signal(t, cmd.Process.Pid, syscall.SIGKILL)
+	_ = cmd.Wait()
+	v.wantGone(t, killed)
 }
