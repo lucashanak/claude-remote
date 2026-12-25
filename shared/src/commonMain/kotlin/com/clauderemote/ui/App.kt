@@ -48,6 +48,8 @@ import com.clauderemote.model.*
 import com.clauderemote.session.SessionOrchestrator
 import com.clauderemote.session.TabManager
 import com.clauderemote.session.takeEach
+import com.clauderemote.session.service.crp.layer.CrpFirst
+import com.clauderemote.session.service.crp.layer.TaggedExec
 import com.clauderemote.storage.AppSettings
 import com.clauderemote.storage.ServerStorage
 import com.clauderemote.ui.theme.AppearanceState
@@ -449,6 +451,10 @@ fun App(
     // at 2 strikes (see scanRemoteSessions) so one flaky scan can't delete it.
     val stalePruneStrikes = remember { mutableMapOf<String, Int>() }
 
+    // The tmux names of this device's tabs on a server: a listing over crd that lacks one of them is confirmed.
+    fun openNames(server: SshServer): Set<String> =
+        tabManager.tabs.value.filter { it.server.id == server.id }.map { it.tmuxSessionName }.toSet()
+
     // V14/V16: quick connect starts a FRESH claude in the default folder under a name no session holds — see
     // pickQuickConnectName. The listing never pays a handshake of its own (`allowFresh = false`): the exec transport
     // or a counted channel of a transport the server already has; without one, or when it fails or hangs, the
@@ -460,7 +466,7 @@ fun App(
         // N7-3: read once the listing answered, not before it — a launch begun meanwhile is joined, not named around.
         ownTabs = { sessionOrchestrator.ownTmuxNames(server.id) },
         lastScan = remoteSessions.filter { it.server.id == server.id }.map { it.tmuxSession.name },
-    ) { com.clauderemote.connection.SshSessionHelper.withSession(server, allowFresh = false) { sess -> TmuxManager.listForFreshName(sess) } }
+    ) { TmuxManager.freshNameListing(server, openNames(server), totalMs = QUICK_CONNECT_LIST_MS, allowFresh = false) }
 
     // The Connect screen's listing of [server] (C2). V15: a NEW session's name must skip every name in use, not just
     // the listed ones: the launcher's last scan and this device's tabs always, the manifest when the listing ran. A
@@ -472,7 +478,7 @@ fun App(
         val opening = connectListing.open(fallbackTaken)
         return scope.launch {
             connectListing.load(opening, fallbackTaken) {
-                com.clauderemote.connection.SshSessionHelper.withSession(server, allowFresh = allowFresh) { sess -> TmuxManager.listForFreshName(sess) }
+                TmuxManager.freshNameListing(server, openNames(server), totalMs = CONNECT_LIST_MS, allowFresh = allowFresh)
             }
         }
     }
@@ -525,9 +531,7 @@ fun App(
                     servers.map { server ->
                         async {
                             server.id to try {
-                                com.clauderemote.connection.SshSessionHelper.withSession(server, 5000) { sess ->
-                                    TmuxManager.listSessions(sess).map { RemoteSession(server, it) }
-                                }
+                                TmuxManager.scanSessions(server, openNames(server))?.map { RemoteSession(server, it) }
                             } catch (_: Exception) {
                                 null
                             }
@@ -1498,101 +1502,7 @@ fun App(
                             // per click over the Cloudflare tunnel.
                             onScanFolders = { path ->
                                 try {
-                                    // Dispatchers.IO is not optional here. The
-                                    // caller is a rememberCoroutineScope(), i.e.
-                                    // Main, and withSession only wraps connect()
-                                    // in IO — block(sess) runs on the CALLER's
-                                    // context, and on the pooled-reuse path it
-                                    // returns before any dispatch at all. Without
-                                    // this the channel connect and the read would
-                                    // block the UI thread for the whole
-                                    // handshake: the spinner could not even
-                                    // animate, and on Android that is an ANR.
-                                    withContext(Dispatchers.IO) {
-                                    com.clauderemote.connection.SshSessionHelper.withSession(server) { sess ->
-                                        // runInterruptible, not a plain blocking
-                                        // call. kotlinx cancellation is
-                                        // cooperative and this chain has no
-                                        // suspension point, so the caller's 15s
-                                        // withTimeoutOrNull would mark the job
-                                        // cancelled and then sit waiting for the
-                                        // read regardless — a timeout in name
-                                        // only. This maps cancellation onto
-                                        // Thread.interrupt(), which the channel's
-                                        // stream honours: it is a
-                                        // PipedInputStream (jsch 0.2.21:
-                                        // PassiveInputStream -> MyPipedInputStream
-                                        // -> java.io.PipedInputStream), whose
-                                        // read() waits in wait(1000) loops and
-                                        // turns InterruptedException into
-                                        // InterruptedIOException — an IOException
-                                        // the catch below already handles.
-                                        suspend fun exec(cmd: String): String =
-                                            kotlinx.coroutines.runInterruptible(Dispatchers.IO) {
-                                            val ch = sess.openChannel("exec") as com.jcraft.jsch.ChannelExec
-                                            try {
-                                                ch.setCommand(cmd)
-                                                // Two unrelated JSch calls hide
-                                                // behind one Kotlin property name:
-                                                // setInputStream is the remote
-                                                // STDIN (we send nothing) and
-                                                // getInputStream is its STDOUT.
-                                                // Spelled out so the asymmetry
-                                                // does not read as a typo. The
-                                                // getter must precede connect().
-                                                ch.setInputStream(null)
-                                                val input = ch.getInputStream()
-                                                com.clauderemote.connection.ChannelMeter.connect(ch, 8000, "ui-exec")
-                                                // Bounded read: MAX_DIRS is
-                                                // enforced only by `head` INSIDE
-                                                // the remote command, i.e. only by
-                                                // a cooperative server. A wedged or
-                                                // hostile one that streams forever
-                                                // would OOM the client through
-                                                // readText().
-                                                val cap = RemoteDirScan.MAX_OUTPUT_CHARS
-                                                val reader = input.bufferedReader()
-                                                val sb = StringBuilder()
-                                                val buf = CharArray(8192)
-                                                while (sb.length < cap) {
-                                                    val n = reader.read(
-                                                        buf, 0, minOf(buf.size, cap - sb.length)
-                                                    )
-                                                    if (n < 0) break
-                                                    sb.appendRange(buf, 0, n)
-                                                }
-                                                sb.toString()
-                                            } finally {
-                                                // The CHANNEL only, never the
-                                                // session: withSession may have
-                                                // handed us a pooled transport
-                                                // other features are using, and it
-                                                // owns that lifetime. In a finally
-                                                // because a throwing or interrupted
-                                                // read used to leak the channel —
-                                                // disconnect sat on the success
-                                                // path alone.
-                                                try { ch.disconnect() } catch (_: Exception) {}
-                                            }
-                                        }
-                                        val scanned = RemoteDirScan.parse(
-                                            path, exec(RemoteDirScan.command(path))
-                                        )
-                                        // `find -printf` is GNU-only, so a BSD or
-                                        // macOS server returns NO dirs section at
-                                        // all — retry one level with `ls` on the
-                                        // same (already open) transport. Gated on
-                                        // `parsed`, not on emptiness: a GNU server
-                                        // reporting a genuinely empty directory is
-                                        // a real answer, and treating it as a
-                                        // failure spent a second exec every time.
-                                        if (!scanned.parsed) {
-                                            RemoteDirScan.parseFallback(
-                                                path, exec(RemoteDirScan.fallbackCommand(path))
-                                            )
-                                        } else scanned
-                                    }
-                                    }
+                                    scanRemoteFolders(server, path)
                                 } catch (e: kotlinx.coroutines.CancellationException) {
                                     // Never swallowed: it is how the caller's
                                     // scope tears this down, not a scan failure.
@@ -2620,3 +2530,68 @@ internal suspend fun pickQuickConnectName(
         taken = (listed.orEmpty() + lastScan) - ownTabs(),
     )
 }
+
+/** What the folder picker waits for one scan at most (`ConnectScreen`), and so what crd gets. */
+private const val FOLDER_SCAN_MS = 15_000L
+
+/**
+ * The folders under [path] on [server] in one round trip; throws when it gave no answer.
+ *
+ * `find -printf` is GNU-only, so a BSD or macOS server returns NO dirs section at all and gets one level with `ls`, on the
+ * same (already open) transport. Gated on `parsed`, not on emptiness: a GNU server reporting a genuinely empty directory is
+ * a real answer, and treating it as a failure spent a second exec every time.
+ *
+ * Dispatchers.IO is not optional: the caller is Main, and withSession runs its block on the CALLER's context — the channel
+ * connect and the read would block the UI thread for the whole handshake (on Android an ANR).
+ */
+internal suspend fun scanRemoteFolders(server: SshServer, path: String): com.clauderemote.model.RemoteDirTree = withContext(Dispatchers.IO) {
+    val cmd = RemoteDirScan.command(path)
+    val fallbackCmd = RemoteDirScan.fallbackCommand(path)
+    var listed: String? = null
+    val scanned = RemoteDirScan.parse(path, CrpFirst.read(server.id, tag = TaggedExec.DIR_LIST, cmd = cmd, totalMs = FOLDER_SCAN_MS) {
+        com.clauderemote.connection.SshSessionHelper.withSession(server) { sess ->
+            readCapped(sess, cmd).also { if (!RemoteDirScan.parse(path, it).parsed) listed = readCapped(sess, fallbackCmd) }
+        }
+    } ?: throw java.io.IOException("no answer to the folder scan"))
+    if (scanned.parsed) return@withContext scanned
+    val ls = listed ?: CrpFirst.read(server.id, tag = TaggedExec.DIR_LIST, cmd = fallbackCmd, totalMs = FOLDER_SCAN_MS) {
+        com.clauderemote.connection.SshSessionHelper.withSession(server) { sess -> readCapped(sess, fallbackCmd) }
+    }
+    RemoteDirScan.parseFallback(path, ls ?: throw java.io.IOException("no answer to the folder listing"))
+}
+
+/**
+ * runInterruptible, not a plain blocking call: cancellation is cooperative and this chain has no suspension point, so the
+ * caller's withTimeoutOrNull would mark the job cancelled and then sit waiting for the read regardless. It maps cancellation
+ * onto Thread.interrupt(), which the channel's stream honours (jsch 0.2.21: a java.io.PipedInputStream, whose read() waits in
+ * wait(1000) loops and turns InterruptedException into an IOException).
+ *
+ * The read is bounded: MAX_DIRS is enforced only by `head` INSIDE the remote command, i.e. only by a cooperative server. A
+ * wedged or hostile one that streams forever would OOM the client through readText().
+ */
+private suspend fun readCapped(sess: com.jcraft.jsch.Session, cmd: String): String =
+    kotlinx.coroutines.runInterruptible(Dispatchers.IO) {
+        val ch = sess.openChannel("exec") as com.jcraft.jsch.ChannelExec
+        try {
+            ch.setCommand(cmd)
+            // Two unrelated JSch calls hide behind one Kotlin property name: setInputStream is the remote STDIN (we send
+            // nothing) and getInputStream is its STDOUT. The getter must precede connect().
+            ch.setInputStream(null)
+            val input = ch.getInputStream()
+            com.clauderemote.connection.ChannelMeter.connect(ch, 8000, "ui-exec")
+            val cap = RemoteDirScan.MAX_OUTPUT_CHARS
+            val reader = input.bufferedReader()
+            val sb = StringBuilder()
+            val buf = CharArray(8192)
+            while (sb.length < cap) {
+                val n = reader.read(buf, 0, minOf(buf.size, cap - sb.length))
+                if (n < 0) break
+                sb.appendRange(buf, 0, n)
+            }
+            sb.toString()
+        } finally {
+            // The CHANNEL only, never the session: withSession may have handed us a pooled transport other features are
+            // using, and it owns that lifetime.
+            try { ch.disconnect() } catch (_: Exception) {}
+        }
+    }

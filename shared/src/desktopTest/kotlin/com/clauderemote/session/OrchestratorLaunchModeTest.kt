@@ -321,7 +321,7 @@ class OrchestratorLaunchModeTest {
         val app = java.io.File("src/commonMain/kotlin/com/clauderemote/ui/App.kt").readText()
         val start = app.indexOf("suspend fun quickConnectName(").also { assertTrue(it >= 0, "quickConnectName not found") }
         val fn = app.substring(start, app.indexOf("\n\n", start))
-        assertTrue("SshSessionHelper.withSession(server, allowFresh = false)" in fn, "the listing must not open a fresh connection: $fn")
+        assertTrue("TmuxManager.freshNameListing(" in fn && "allowFresh = false)" in fn, "the listing must not open a fresh connection: $fn")
         // round 5 (V15): the last scan is part of the taken names always, not only without a transport — the fallback
         // itself is pickQuickConnectName's (FreshNamePickTest)
         assertTrue("lastScan = remoteSessions.filter { it.server.id == server.id }" in fn,

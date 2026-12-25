@@ -57,15 +57,21 @@ object CommFlags {
     const val CRD_TERM = "crd-term"
     const val CRD_TERM_DESKTOP = "crd-term-desktop"
 
+    /**
+     * The small commands of the app over crd (`rpc.cmd`, batch B7): narrows [CRD], on ONLY where the server opts in, like [CRD_IN].
+     * Without it none of `TaggedExec.CMD` rides crd.
+     */
+    const val CRD_CMD = "crd-cmd"
+
     /** What a server may opt in to (`client-flags.json` `on`, [applyServerOn]). */
-    val OPT_IN_GROUPS: Set<String> = linkedSetOf(CRD_EV, CRD_TX, CRD_IN, CRD_TERM, CRD_TERM_DESKTOP)
+    val OPT_IN_GROUPS: Set<String> = linkedSetOf(CRD_EV, CRD_TX, CRD_IN, CRD_TERM, CRD_TERM_DESKTOP, CRD_CMD)
 
     /**
      * The gate of the stream levers (dodatek B2bc-4 §3, variant c): false until the live acceptance of round 2 — a lever is then on
      * only on a server whose `client-flags.json` lists it in `on`; after it, this one line becomes true (variant a: lever = crd).
      */
     const val STREAMS_DEFAULT_ON = false
-    val ALL_GROUPS: Set<String> = linkedSetOf(POOL, EXEC, HOOKS, LAZY, FG_DEADLINK, CRD, CRD_EV, CRD_TX, CRD_IN, CRD_TERM, CRD_TERM_DESKTOP)
+    val ALL_GROUPS: Set<String> = linkedSetOf(POOL, EXEC, HOOKS, LAZY, FG_DEADLINK, CRD, CRD_EV, CRD_TX, CRD_IN, CRD_TERM, CRD_TERM_DESKTOP, CRD_CMD)
 
     const val WARM_TABS_MIN = 5
     const val WARM_TABS_MAX = 8
@@ -114,11 +120,14 @@ object CommFlags {
         val crdIn: Boolean = false,
         /** The terminal over crd: [crd] ∧ [hooks] ∧ server opt-in ([CRD_TERM], or [CRD_TERM_DESKTOP] in the desktop app) ∧ not force-off (B7). */
         val crdTerm: Boolean = false,
+        /** The small commands over crd: [crd] ∧ server opt-in `crd-cmd` ∧ not force-off `crd-cmd` (B7). Never on without [crd]. */
+        val crdCmd: Boolean = false,
     ) {
         val shellCap: Int get() = if (pool && exec) SHELL_CAP_V2 else SHELL_CAP_LEGACY
         fun isOn(group: String): Boolean = when (group) {
             POOL -> pool; EXEC -> exec; HOOKS -> hooks; LAZY -> lazy; FG_DEADLINK -> fgDeadlink; CRD -> crd; CRD_EV -> crdEv; CRD_TX -> crdTx; CRD_IN -> crdIn
             CRD_TERM, CRD_TERM_DESKTOP -> crdTerm
+            CRD_CMD -> crdCmd
             else -> false
         }
     }
@@ -133,7 +142,7 @@ object CommFlags {
      *  - crd ⇒ pool ∧ exec          (crd itself only for a server in [Raw.crdServers])
      * A group that fails an implication is downgraded and a note is produced.
      * [serverOn] is the server's opt-in (`client-flags.json` `on`): it switches on only the stream levers (only while
-     * [STREAMS_DEFAULT_ON] is false), [CRD_IN] and [CRD_TERM], only where crd is on; any other name in it is ignored, and the force-off
+     * [STREAMS_DEFAULT_ON] is false), [CRD_IN], [CRD_TERM] and [CRD_CMD], only where crd is on; any other name in it is ignored, and the force-off
      * wins over it. [desktop] = this is the desktop app ([CRD_TERM_DESKTOP]).
      */
     fun resolve(
@@ -203,7 +212,9 @@ object CommFlags {
         var crdTerm = crd && (CRD_TERM in srvOn || (desktop && CRD_TERM_DESKTOP in srvOn))
         if (crdTerm && (CRD_TERM in srvOff || (desktop && CRD_TERM_DESKTOP in srvOff))) { crdTerm = false; off(termName, "server-side force-off") }
         if (crdTerm && !hooks) { crdTerm = false; off(termName, "$HOOKS is off") }
-        return Effective(pool, exec, hooks, lazy, fg, warm, grace, crd, notes, crdEv, crdTx, crdIn, crdTerm)
+        var crdCmd = crd && CRD_CMD in srvOn
+        if (crdCmd && CRD_CMD in srvOff) { crdCmd = false; off(CRD_CMD, "server-side force-off") }
+        return Effective(pool, exec, hooks, lazy, fg, warm, grace, crd, notes, crdEv, crdTx, crdIn, crdTerm, crdCmd)
     }
 
     /** As `AppSettings.isDesktop`: everything that does not run on Android's VM. */

@@ -7,6 +7,10 @@ import com.clauderemote.model.SessionActivity
 import com.clauderemote.model.SessionStatus
 import com.clauderemote.model.TmuxNameParser
 import com.clauderemote.session.TabManager
+import com.clauderemote.session.service.crp.layer.CrpFirst
+import com.clauderemote.session.service.crp.layer.ProbeAnswers
+import com.clauderemote.session.service.crp.layer.TaggedExec
+import com.clauderemote.session.service.crp.layer.WriteFence
 import com.clauderemote.storage.PersistedSession
 import com.clauderemote.storage.ServerStorage
 import com.clauderemote.storage.SessionStorage
@@ -164,6 +168,11 @@ internal class SessionPersistenceService(
          * lock run out the check that did its work.
          */
         const val RENAME_CHECK_MS = 10_000L
+
+        private val FAV_GROUP = TaggedExec.WRITES.getValue(TaggedExec.FAV_WRITE)
+
+        /** The limit of a read of the server's shared state (the manifest, the close state) and of its confirmation together. */
+        private const val STATE_READ_MS = 10_000L
 
         /** How long a local close is remembered (the reducer asks within minutes at most). */
         private const val CLOSED_LOCALLY_RETAIN_MS = 30 * 60_000L
@@ -1907,25 +1916,48 @@ fi
      * daemon or restore.sh). Returns null on transport failure, empty
      * sessions on a missing file or parse error.
      */
-    private suspend fun fetchSessionsFromServer(sshManager: SshManager): ServerSnapshot? {
+    private suspend fun fetchSessionsFromServer(serverId: String?, sshManager: SshManager): ServerSnapshot? {
         return withContext(Dispatchers.IO) {
             try {
-                val sshSession = sshManager.getSession() ?: return@withContext null
-                val ch = sshSession.openChannel("exec") as com.jcraft.jsch.ChannelExec
-                ch.setCommand(ManifestCommands.serverSnapshot())
-                ch.inputStream = null
-                val input = ch.inputStream
-                val out = try {
-                    com.clauderemote.connection.ChannelMeter.connect(ch, 3000, "snapshot")
-                    input.bufferedReader().readText()
-                } finally {
-                    try { ch.disconnect() } catch (_: Exception) {}
-                }
-                parseServerSnapshot(out, fetchJson)
+                val cmd = ManifestCommands.serverSnapshot()
+                val out = if (serverId == null) readOnTab(sshManager, cmd, STATE_READ_MS, "snapshot") else CrpFirst.read(
+                    serverId, TaggedExec.MANIFEST_READ, cmd, totalMs = STATE_READ_MS, periodic = true, negative = manifestAnswers(serverId),
+                ) { leftMs -> readOnTab(sshManager, cmd, leftMs, "snapshot") }
+                out?.let { parseServerSnapshot(it, fetchJson) }
             } catch (e: Exception) {
                 FileLogger.error(TAG, "fetchSessionsFromServer failed: ${e.message}", e)
                 null
             }
+        }
+    }
+
+    /**
+     * The answers of the shared manifest read: every tab of [serverId] acts on it, so one of them missing in the manifest or
+     * tombstoned makes the whole answer negative.
+     */
+    private fun manifestAnswers(serverId: String): ProbeAnswers {
+        fun someTabGone(raw: String): Boolean? = parseServerSnapshot(raw, fetchJson)?.let { s ->
+            val listed = s.sessions.map { it.tmuxSessionName }.toSet()
+            tabManager.tabs.value.any { it.server.id == serverId && (it.tmuxSessionName in s.tombstoned || it.tmuxSessionName !in listed) }
+        }
+        return ProbeAnswers(negative = { someTabGone(it) == true }, positive = { someTabGone(it) == false })
+    }
+
+    /**
+     * [cmd] on the tab's own session, its channel open within [leftMs]: 3 s at most, never below the floor of an open (one
+     * that timed out leaves its slot taken in sshd). Null = the tab has no session.
+     */
+    private suspend fun readOnTab(sshManager: SshManager, cmd: String, leftMs: Long, why: String): String? {
+        val sshSession = sshManager.getSession() ?: return null
+        val ch = sshSession.openChannel("exec") as com.jcraft.jsch.ChannelExec
+        ch.setCommand(cmd)
+        ch.inputStream = null
+        val input = ch.inputStream
+        return try {
+            com.clauderemote.connection.ChannelMeter.connect(ch, leftMs.coerceIn(com.clauderemote.connection.ChannelOpen.tuning.minOpenCfMs, 3_000).toInt(), why)
+            input.bufferedReader().readText()
+        } finally {
+            try { ch.disconnect() } catch (_: Exception) {}
         }
     }
 
@@ -1952,18 +1984,15 @@ fi
     suspend fun fetchCloseState(sshManager: SshManager, tmuxSessionName: String): RemoteCloseState? {
         return withContext(Dispatchers.IO) {
             try {
-                val sshSession = sshManager.getSession() ?: return@withContext null
-                val ch = sshSession.openChannel("exec") as com.jcraft.jsch.ChannelExec
-                ch.setCommand(ManifestCommands.closeState(tmuxSessionName))
-                ch.inputStream = null
-                val input = ch.inputStream
-                val out = try {
-                    com.clauderemote.connection.ChannelMeter.connect(ch, 3000, "close-state")
-                    input.bufferedReader().readText()
-                } finally {
-                    try { ch.disconnect() } catch (_: Exception) {}
-                }
-                parseCloseState(out, tmuxSessionName, fetchJson)
+                val cmd = ManifestCommands.closeState(tmuxSessionName)
+                val serverId = registry.serverIdOfManager(sshManager)
+                // tombstoned and missing in the manifest both lead to forgetting the tab: neither is taken from crd alone
+                fun gone(raw: String): Boolean? = parseCloseState(raw, tmuxSessionName, fetchJson)?.let { it.tombstoned || !it.tracked }
+                val out = if (serverId == null) readOnTab(sshManager, cmd, STATE_READ_MS, "close-state") else CrpFirst.read(
+                    serverId, TaggedExec.CLOSE_STATE, cmd, totalMs = STATE_READ_MS,
+                    negative = ProbeAnswers(negative = { gone(it) == true }, positive = { gone(it) == false }),
+                ) { leftMs -> readOnTab(sshManager, cmd, leftMs, "close-state") }
+                out?.let { parseCloseState(it, tmuxSessionName, fetchJson) }
             } catch (e: Exception) {
                 FileLogger.error(TAG, "fetchCloseState failed: ${e.message}", e)
                 null
@@ -2042,7 +2071,7 @@ fi
         serverId: String?,
         sshManager: SshManager,
     ): ServerSnapshot? {
-        if (serverId == null) return fetchSessionsFromServer(sshManager)
+        if (serverId == null) return fetchSessionsFromServer(null, sshManager)
         val ttl = 12_000L // just under the 15 s loop period
         sessionsJsonCache[serverId]?.let {
             if (System.currentTimeMillis() - it.at < ttl) return it.snapshot
@@ -2053,7 +2082,7 @@ fi
             sessionsJsonCache[serverId]?.let {
                 if (System.currentTimeMillis() - it.at < ttl) return@withLock it.snapshot
             }
-            val fresh = fetchSessionsFromServer(sshManager)
+            val fresh = fetchSessionsFromServer(serverId, sshManager)
             if (fresh != null) {
                 sessionsJsonCache[serverId] = SessionsSnapshot(System.currentTimeMillis(), fresh)
             }
@@ -2448,6 +2477,8 @@ fi
         withContext(Dispatchers.IO) {
             try {
                 val serverId = registry.serverIdOf(sessionId)
+                // the rename moves the priority mark: a priority write that may still run would put the old name back
+                if (serverId != null) WriteFence.await(serverId, FAV_GROUP)
                 if (serverId != null && registry.execActive(serverId)) {
                     // Exec transport: a parked tab (no shell of its own) can be renamed too.
                     val record = UncertainRename(sessionId, oldName, newName, alias)
@@ -2549,6 +2580,7 @@ fi
 
     /** The check after a rename without an answer ([ManifestCommands.renameCheck]: it completes the rename when it can). */
     private suspend fun renameCheck(serverId: String, oldName: String, newName: String): RenameCheck {
+        WriteFence.await(serverId, FAV_GROUP) // the check moves the priority mark too
         val res = try {
             registry.execRun(serverId, ManifestCommands.renameCheck(oldName, newName), totalMs = RENAME_CHECK_MS)
         } catch (e: ExecUnavailable) {

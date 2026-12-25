@@ -72,7 +72,7 @@ class CrpFirstStateTest {
 
     @Test
     fun aReadWithoutTheLayerIsStageAWithTheWholeTime() = runTest {
-        assertNull(CrpFirst.layer)
+        CrpFirst.layer = null // an orchestrator of another class that nobody shut down may have left its own
         val lefts = ArrayList<Long>()
         assertEquals("out", CrpFirst.read("srv", TaggedExec.SESS_LIST, "true", 10_000) { lefts += it; "out" })
         assertNull(CrpFirst.read("srv", TaggedExec.SESS_LIST, "true", 5_000, periodic = true) { lefts += it; null })
