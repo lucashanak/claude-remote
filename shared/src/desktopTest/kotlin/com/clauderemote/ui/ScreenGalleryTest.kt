@@ -1,0 +1,736 @@
+package com.clauderemote.ui
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.ExperimentalComposeUiApi
+import androidx.compose.ui.InternalComposeUiApi
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asComposeCanvas
+import androidx.compose.ui.platform.PlatformContext
+import androidx.compose.ui.platform.WindowInfo
+import androidx.compose.ui.scene.CanvasLayersComposeScene
+import androidx.compose.ui.scene.ComposeSceneContext
+import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.semantics.SemanticsNode
+import androidx.compose.ui.semantics.SemanticsOwner
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.semantics.getAllSemanticsNodes
+import androidx.compose.ui.semantics.getOrNull
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.dp
+import com.clauderemote.connection.HostKeyMismatchException
+import com.clauderemote.connection.HostKeyPins
+import com.clauderemote.connection.PinnedHostKey
+import com.clauderemote.connection.SshKeyManager
+import com.clauderemote.model.*
+import com.clauderemote.session.BlockedClose
+import com.clauderemote.session.ClaudeMdFile
+import com.clauderemote.session.ClaudeMdSave
+import com.clauderemote.session.CostCalculator
+import com.clauderemote.session.PendingClose
+import com.clauderemote.session.PendingClosesState
+import com.clauderemote.session.ReconnectInfo
+import com.clauderemote.session.RestoreAction
+import com.clauderemote.session.SlashCommand
+import com.clauderemote.session.service.JarvisAlert
+import com.clauderemote.session.service.JarvisAlertKind
+import com.clauderemote.session.service.JarvisFeed
+import com.clauderemote.session.service.crp.install.CrdInstallService
+import com.clauderemote.storage.AccountColorStorage
+import com.clauderemote.storage.AppSettings
+import com.clauderemote.storage.FakeKeyValueStore
+import com.clauderemote.storage.FolderPolicyStorage
+import com.clauderemote.ui.components.CRStatus
+import com.clauderemote.ui.components.DesktopWindowing
+import com.clauderemote.ui.theme.*
+import com.clauderemote.util.FileLogger
+import com.clauderemote.util.UpdateInfo
+import com.clauderemote.voice.conversation.JarvisTalk
+import com.clauderemote.voice.conversation.JarvisTalkHost
+import com.clauderemote.voice.conversation.TalkPhase
+import com.clauderemote.voice.conversation.TalkState
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.runBlocking
+import org.jetbrains.skia.Bitmap
+import org.jetbrains.skia.IRect
+import org.jetbrains.skia.Image
+import org.jetbrains.skia.Surface
+import java.io.File
+import java.util.concurrent.atomic.AtomicInteger
+import kotlin.coroutines.CoroutineContext
+import kotlin.coroutines.ContinuationInterceptor
+import kotlin.test.AfterTest
+import kotlin.test.BeforeTest
+import kotlin.test.Test
+import kotlin.test.assertTrue
+import com.clauderemote.ui.GalleryData as D
+
+/**
+ * Pictures of the app's screens for a design review, drawn from invented data. Writes nothing and is skipped unless
+ * the environment has CR_SHOTS=<absolute folder>; CR_SHOTS_ONLY=<regex> keeps only the pictures whose name matches:
+ *
+ *     CR_SHOTS=/tmp/shots gradle :shared:desktopTest --tests '*ScreenGalleryTest'
+ *
+ * The code runs as the desktop app (`isMobile` is false, floating dialogs in their in-window form), also in the
+ * phone-sized pictures. Not a check of how anything looks: it fails only when a picture could not be drawn or is blank.
+ */
+@OptIn(ExperimentalComposeUiApi::class, InternalComposeUiApi::class)
+class ScreenGalleryTest {
+    private val dir: File? = System.getenv("CR_SHOTS")?.takeIf { it.isNotBlank() }?.let(::File)
+    private val only: Regex? = System.getenv("CR_SHOTS_ONLY")?.takeIf { it.isNotBlank() }?.let(::Regex)
+    private val problems = mutableListOf<String>()
+    private val rigs = mutableListOf<GalleryRig>()
+    private val drawn = AtomicInteger()
+
+    @BeforeTest fun setUp() {
+        org.junit.Assume.assumeTrue("screen gallery SKIPPED: set CR_SHOTS=<folder>", dir != null)
+        require(dir!!.isAbsolute) { "CR_SHOTS must be an absolute folder" }
+        dir.mkdirs()
+        DesktopWindowing.inWindowSurfaces = true
+    }
+
+    @AfterTest fun tearDown() {
+        if (dir == null) return
+        DesktopWindowing.inWindowSurfaces = false
+        rigs.forEach { it.close() }
+        clearRefusals()
+        JarvisTalk.host = null
+        JarvisTalk.publish(TalkState())
+        println("gallery: ${drawn.get()} pictures in $dir")
+        assertTrue(problems.isEmpty(), problems.joinToString("\n"))
+    }
+
+    // ---- drawing ----------------------------------------------------------------------------------------------
+
+    /** [trim] cuts the empty rows below the content: for a whole scrolled screen or a single component. */
+    private data class Size(val tag: String, val w: Int, val h: Int, val density: Float, val font: Float = 1f, val look: AppearanceState = AppearanceState(), val trim: Boolean = false, val dark: Boolean = true)
+
+    private val phone = Size("telefon", 393, 852, 2f)
+    private val phoneBig = phone.copy(tag = "telefon-pismo16", font = 1.6f)
+    private val narrow = Size("uzky", 320, 640, 2f)
+    private val desktop = Size("desktop", 1280, 800, 1f)
+    /** Settings → Theme → Light: it changes Material's own colors only, the app's stay dark. */
+    private fun Size.light() = copy(tag = "$tag-svetly", dark = false)
+    private fun Size.glass() = copy(tag = "$tag-glass", look = look.copy(variant = CRVariant.Glass))
+    private fun Size.dense() = copy(tag = "$tag-dense", look = look.copy(density = CRDensity.Dense))
+    private fun Size.compact() = copy(tag = "$tag-compact", look = look.copy(density = CRDensity.Compact))
+    private fun Size.whole(height: Int = 5000) = copy(tag = "$tag-cele", h = height, trim = true)
+    /** For a screen with something pinned to its bottom edge, where [whole] finds nothing to cut. */
+    private fun Size.tall(height: Int) = copy(tag = "$tag-cele", h = height)
+    private fun Size.strip() = copy(h = 2600, trim = true)
+
+    private val basic = listOf(phone, desktop)
+    private val sizes = listOf(phone, phoneBig, narrow, desktop)
+    private val everything = sizes + listOf(phone.glass(), desktop.glass(), phone.dense(), desktop.dense(), phone.compact(), desktop.compact())
+    private val dialogs = listOf(phone, phoneBig, desktop)
+    private val strips = listOf(phone.strip(), phoneBig.strip(), narrow.strip(), phone.strip().glass())
+
+    /** ImageComposeScene, plus the semantics of every layer (it hides them since 1.7), so that a menu can be opened by its text. */
+    private class Scene(private val w: Int, private val h: Int, density: Density, loop: CoroutineContext, content: @Composable () -> Unit) {
+        val owners = mutableListOf<SemanticsOwner>()
+        private val platform = object : PlatformContext by PlatformContext.Empty {
+            override val windowInfo = object : WindowInfo {
+                override val isWindowFocused = true
+                override val containerSize = IntSize(w, h)
+            }
+            override val semanticsOwnerListener = object : PlatformContext.SemanticsOwnerListener {
+                override fun onSemanticsOwnerAppended(semanticsOwner: SemanticsOwner) { owners += semanticsOwner }
+                override fun onSemanticsOwnerRemoved(semanticsOwner: SemanticsOwner) { owners -= semanticsOwner }
+                override fun onSemanticsChange(semanticsOwner: SemanticsOwner) {}
+                override fun onLayoutChange(semanticsOwner: SemanticsOwner, semanticsNodeId: Int) {}
+            }
+        }
+        private val surface = Surface.makeRasterN32Premul(w, h)
+        private val scene = CanvasLayersComposeScene(density, size = IntSize(w, h), coroutineContext = loop, composeSceneContext = object : ComposeSceneContext {
+            override val platformContext = platform
+        }).also { it.setContent(content) }
+
+        fun render(nanoTime: Long): Image {
+            surface.canvas.clear(0)
+            scene.render(surface.canvas.asComposeCanvas(), nanoTime)
+            return surface.makeImageSnapshot()
+        }
+
+        fun close() { scene.close(); surface.close() }
+    }
+
+    private class Stage(private val scene: Scene, val frames: suspend (Int) -> Unit) {
+        private fun nodes(): List<SemanticsNode> = scene.owners.toList().flatMap { it.getAllSemanticsNodes(mergingEnabled = true) }
+        private fun SemanticsNode.says(label: String) =
+            config.getOrNull(SemanticsProperties.Text).orEmpty().any { it.text.contains(label) } ||
+                config.getOrNull(SemanticsProperties.ContentDescription).orEmpty().any { it.contains(label) }
+
+        /** Presses the first control whose text or description contains [label]. */
+        suspend fun click(label: String) {
+            val n = nodes().firstOrNull { it.says(label) && it.config.contains(SemanticsActions.OnClick) } ?: error("nothing to click says '$label'")
+            n.config[SemanticsActions.OnClick].action!!.invoke()
+            frames(12)
+        }
+
+        /** Puts [text] into the [index]-th text field. */
+        suspend fun type(text: String, index: Int = 0) {
+            val n = nodes().filter { it.config.contains(SemanticsActions.SetText) }.getOrNull(index) ?: error("no text field $index")
+            n.config[SemanticsActions.SetText].action!!.invoke(AnnotatedString(text))
+            frames(12)
+        }
+    }
+
+    private fun shot(
+        screen: String, state: String, at: List<Size>, settle: Int = 14,
+        act: suspend Stage.() -> Unit = {}, content: @Composable () -> Unit,
+    ) = at.forEach { s ->
+        val name = "$screen-$state-${s.tag}"
+        if (only?.containsMatchIn(name) == false) return@forEach
+        try {
+            draw(name, s, settle, act, content)
+            drawn.incrementAndGet()
+        } catch (e: Throwable) {
+            problems += "$name: ${e.javaClass.simpleName}: ${e.message?.take(300)} @ ${e.stackTrace.firstOrNull { "clauderemote" in it.className }}"
+        }
+    }
+
+    private fun draw(name: String, s: Size, settle: Int, act: suspend Stage.() -> Unit, content: @Composable () -> Unit) = runBlocking {
+        // One thread for the composition, its effects and the frames, as in the app's event loop.
+        val loop = coroutineContext[ContinuationInterceptor]!!
+        val scene = Scene((s.w * s.density).toInt(), (s.h * s.density).toInt(), Density(s.density, s.font), loop) {
+            CRTheme(s.look) { ClaudeRemoteTheme(darkTheme = s.dark) { Box(Modifier.fillMaxSize().background(CRTheme.colors.bg)) { content() } } } // nested as in App.kt
+        }
+        try {
+            var time = 0L
+            // 100 ms of animation per frame; the short real pause lets the reads on other threads come back.
+            val frames: suspend (Int) -> Unit = { n -> repeat(n) { time += 100_000_000L; scene.render(time).close(); delay(8) } }
+            frames(settle)
+            Stage(scene, frames).act()
+            val image = scene.render(time + 100_000_000L)
+            save(name, image, s.trim, (16 * s.density).toInt())
+            image.close()
+        } finally {
+            scene.close()
+        }
+    }
+
+    private fun save(name: String, image: Image, trim: Boolean, margin: Int) {
+        val all = Bitmap.makeFromImage(image)
+        val pixels = all.readPixels()!!
+        val row = all.rowBytes
+        fun same(y: Int, of: Int) = (0 until row).all { pixels[y * row + it] == pixels[of * row + it] }
+        val last = all.height - 1
+        val contentEnd = (last downTo 0).firstOrNull { !same(it, last) }
+        val firstPixel = pixels.copyOf(4)
+        check((0 until pixels.size step 4).any { i -> (0..3).any { pixels[i + it] != firstPixel[it] } }) { "blank picture" }
+        val out = if (trim && contentEnd != null && contentEnd + margin < last) Bitmap().also { check(all.extractSubset(it, IRect.makeLTRB(0, 0, all.width, contentEnd + margin))) } else all
+        if (trim && out === all) problems += "$name: taller than the canvas, cut"
+        val png = Image.makeFromBitmap(out)
+        File(dir, "$name.png").writeBytes(png.encodeToData()!!.bytes)
+        png.close(); if (out !== all) out.close(); all.close()
+    }
+
+    private fun rig(
+        servers: List<SshServer> = D.servers, answers: Answers = Answers.OK, accounts: List<ClaudeAccount> = D.accounts,
+    ) = GalleryRig(servers, answers, accounts).also { rigs += it }
+
+    private fun settings() = AppSettings(FakeKeyValueStore())
+    private val colors = AccountColorStorage(FakeKeyValueStore())
+    private fun tags(tabs: List<ClaudeSession>) = buildAccountTags(D.accounts, tabs) { s -> colors.assign(s).mapValues { it.value.color } }
+
+    /** Several states of one component under each other, each with a caption. */
+    @Composable
+    private fun States(vararg states: Pair<String, @Composable () -> Unit>) {
+        Column(Modifier.fillMaxWidth().padding(vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            states.forEach { (caption, body) ->
+                Column(Modifier.fillMaxWidth()) {
+                    Text("‹ $caption ›", style = CRType.monoTiny, color = Color(0xFFFF00FF), modifier = Modifier.padding(horizontal = 4.dp))
+                    body()
+                }
+            }
+        }
+    }
+
+    // ---- launcher, drawer, history ------------------------------------------------------------------------------
+
+    @Composable
+    private fun Launcher(
+        servers: List<SshServer>, tabs: List<ClaudeSession>, activities: Map<String, SessionActivity>, remotes: List<RemoteSession>,
+        loading: Boolean = false, health: Map<String, ServerHealth> = emptyMap(), closed: RecentlyClosedUi? = null, priorities: Map<String, Set<String>> = emptyMap(),
+    ) = LauncherScreen(
+        servers = servers, activeSessions = tabs, sessionActivities = activities, remoteSessions = remotes, remoteSessionsLoading = loading,
+        onRefreshRemote = {}, onConnectAll = {}, onSwitchModelAll = {}, onSwitchEffortAll = {}, onRestartAllSessions = {}, onAttachRemote = {},
+        onConnectServer = {}, onQuickConnect = {}, onAddServer = {}, onEditServer = {}, onDuplicateServer = {}, onDeleteServer = {},
+        onToggleFavorite = {}, onResumeSession = {}, onSessionLongPress = {}, onServerLongPress = {}, onSettings = {}, onHistory = {}, onVelin = {},
+        onJarvis = {}, onUsageDashboard = {}, onCheckUpdate = {}, serverHealth = health,
+        sessionBadges = tabs.getOrNull(2)?.let { mapOf(it.id to "od Jarvise") } ?: emptyMap(),
+        recentlyClosed = closed?.let { ui -> { Closed(ui, expanded = false) } }, priorities = priorities, onTogglePriority = { _, _ -> },
+    )
+
+    private val healthy = mapOf(D.atlas.id to ServerHealth.ONLINE, D.borealis.id to ServerHealth.CHECKING, D.longServer.id to ServerHealth.OFFLINE)
+
+    @Test fun launcher() {
+        shot("launcher", "prazdny", basic + phoneBig) { Launcher(emptyList(), emptyList(), emptyMap(), emptyList()) }
+        shot("launcher", "bezservju", listOf(phone)) { Launcher(D.servers, emptyList(), emptyMap(), emptyList(), health = healthy) }
+        val normal: @Composable () -> Unit = { Launcher(D.servers, D.sessions, D.activities, D.remotes, health = healthy, closed = RecentlyClosedUi(D.closedEntries, loaded = true), priorities = D.priorities) }
+        shot("launcher", "bezny", everything + phone.tall(1480), content = normal)
+        shot("launcher", "plny", listOf(phone, phoneBig, narrow, desktop, phone.dense(), desktop.dense(), phone.tall(5660), phone.dense().tall(3090))) {
+            Launcher(D.manyServers, D.manySessions, D.manyActivities, D.manyRemotes, health = healthy, closed = RecentlyClosedUi(D.closedEntries, loaded = true), priorities = D.manyPriorities)
+        }
+        shot("launcher", "nacitani", basic + phone.light()) { Launcher(D.servers, emptyList(), emptyMap(), emptyList(), loading = true, health = D.servers.associate { it.id to ServerHealth.CHECKING }) }
+        shot("launcher", "odpojeno", basic) {
+            Launcher(D.servers, D.sessions.map { it.copy(status = SessionStatus.DISCONNECTED) }, D.sessions.associate { it.id to SessionActivity.DISCONNECTED }, emptyList(), health = D.servers.associate { it.id to ServerHealth.OFFLINE })
+        }
+        shot("launcher", "menu-modelu", listOf(phone, phone.light()), act = { click("Switch model for all sessions") }, content = normal)
+        shot("launcher", "menu-effortu", listOf(phone), act = { click("Switch effort for all sessions") }, content = normal)
+    }
+
+    @Test fun launcherDeleteServer() =
+        shot("launcher", "smazat-server", dialogs + phone.light(), act = { click("Delete") }) { Launcher(D.servers, emptyList(), emptyMap(), emptyList(), health = healthy) }
+
+    @Composable
+    private fun Drawer(
+        tabs: List<ClaudeSession>, activities: Map<String, SessionActivity>, remotes: List<RemoteSession>, active: String = "",
+        collapsed: Set<String> = emptySet(), priorities: Map<String, Set<String>> = emptyMap(), behind: @Composable () -> Unit = {},
+    ) {
+        behind()
+        SessionDrawer(
+            open = true, sessions = tabs, activities = activities, activeId = active, remoteSessions = remotes, onAttachRemote = {},
+            onLongPressSession = {}, onLogin = {}, collapsedGroups = collapsed, onToggleGroup = {}, onSetCollapsedGroups = {},
+            accountTags = tags(tabs), fableSessionIds = tabs.filter { it.model == ClaudeModel.FABLE }.map { it.id }.toSet(),
+            priorities = priorities, onTogglePriority = { _, _ -> },
+        )
+    }
+
+    @Test fun drawer() {
+        shot("drawer", "bezny", everything) { Drawer(D.sessions, D.activities, D.remotes, "s1", priorities = D.priorities) }
+        shot("drawer", "plny", listOf(phone, phoneBig, narrow, desktop, phone.dense(), phone.tall(3240))) { Drawer(D.manySessions, D.manyActivities, D.manyRemotes, "m0", priorities = D.manyPriorities) }
+        shot("drawer", "sbaleny", listOf(phone)) {
+            val keys = D.manySessions.map { SessionGrouping.groupKey(it.server.id, it.folder.substringAfterLast('/').lowercase()) }.toSet()
+            Drawer(D.manySessions, D.manyActivities, D.manyRemotes, "m0", keys)
+        }
+        shot("drawer", "prazdny", basic) { Drawer(emptyList(), emptyMap(), emptyList()) }
+        shot("drawer", "nenalezeno", listOf(phone), act = { type("neexistuje") }) { Drawer(D.sessions, D.activities, D.remotes, "s1") }
+    }
+
+    @Composable
+    private fun Closed(ui: RecentlyClosedUi, expanded: Boolean, compact: Boolean = false, showEmpty: Boolean = false, restoring: Set<String> = emptySet()) =
+        RecentlyClosedSection(ui, D.OWN, D.now / 1000, expanded, onToggle = {}, restoring = restoring, onRestore = {}, onRetry = {}, onHistory = {}, showEmpty = showEmpty, compact = compact)
+
+    @Test fun recentlyClosed() {
+        val full = RecentlyClosedUi(D.closedEntries, loaded = true)
+        fun states(compact: Boolean): @Composable () -> Unit = {
+            States(
+                "sbaleno" to { Closed(full, false, compact) },
+                "rozbaleno, první se obnovuje" to { Closed(full, true, compact, restoring = setOf(D.closedEntries[0].key)) },
+                "načítá se" to { Closed(RecentlyClosedUi(loading = true), true, compact, showEmpty = true) },
+                "server neodpověděl" to { Closed(RecentlyClosedUi(D.closedEntries.take(1), failedServers = listOf("borealis"), loaded = true, partial = true), true, compact) },
+                "prázdné" to { Closed(RecentlyClosedUi(loaded = true), true, compact, showEmpty = true) },
+            )
+        }
+        shot("nedavno-zavrene", "stavy", strips, content = states(false))
+        shot("nedavno-zavrene", "stavy-panel", listOf(Size("panel220", 220, 2600, 2f, trim = true)), content = states(true))
+        val e = D.closedEntries[0]
+        listOf(
+            "jmeno-obsazene" to RestoreAction.OfferName("claude-atlas-eshop-yolo--doprava-2"), "uz-bezi" to RestoreAction.GoTo("claude-server-eshop-yolo--doprava"),
+            "bez-transkriptu" to RestoreAction.OfferCandidate("22222222-2222-4222-8222-222222222222"), "zprava" to RestoreAction.Message("Obnova selhala", "Obnova „doprava“ selhala (timeout)."),
+            "prihlaseni" to RestoreAction.OpenTab(true),
+        ).forEach { (state, action) ->
+            shot("obnova-dialog", state, if (state == "bez-transkriptu") dialogs + narrow else basic) { RestoreOutcomeDialog(RestoreOutcome(e, action), {}, { _, _ -> }, { _, _ -> }, {}, { _, _ -> }) }
+        }
+    }
+
+    @Test fun history() {
+        @Composable fun screen(list: List<ClaudeHistorySession>, loading: Boolean = false, closed: RecentlyClosedUi? = null) =
+            HistoryScreen(list, loading, setOf("h1", "hm2"), totalCount = if (list.size > 20) 412 else list.size, {}, {}, {}, {}, recentlyClosed = closed?.let { u -> { Closed(u, true, showEmpty = true) } })
+        shot("historie", "bezny", everything) { screen(D.history, closed = RecentlyClosedUi(D.closedEntries.take(2), loaded = true)) }
+        shot("historie", "plny", sizes) { screen(D.manyHistory) }
+        shot("historie", "prazdny", basic) { screen(emptyList(), closed = RecentlyClosedUi(loaded = true)) }
+        shot("historie", "nacitani", basic) { screen(emptyList(), loading = true) }
+    }
+
+    // ---- connect, server editing ----------------------------------------------------------------------------------
+
+    @Composable
+    private fun Connect(
+        server: SshServer, tmux: List<TmuxSession>, listing: Boolean = false, failed: String? = null,
+        accounts: List<ClaudeAccount> = D.accounts, scan: suspend (String) -> RemoteDirTree? = { D.dirTree },
+    ) = ConnectScreen(
+        server, tmux, listing, emptySet(), settings(), {}, onKillTmux = {}, onScanFolders = scan, onLoadAccounts = { accounts },
+        folderPolicyStorage = FolderPolicyStorage(FakeKeyValueStore()), listingFailed = failed, onRetryListing = {}, onLaunch = { _, _, _, _, _, _, _ -> },
+    )
+
+    @Test fun connect() {
+        val some = D.remotes.map { it.tmuxSession } + TmuxSession(D.sessions[0].tmuxSessionName, 1, true, "0")
+        shot("pripojit", "bezny", everything + phone.light() + phone.whole(3000)) { Connect(D.atlas, some) }
+        shot("pripojit", "plny", sizes + phone.whole(6000)) { Connect(D.longServer, D.manyRemotes.map { it.tmuxSession } + D.manySessions.map { TmuxSession(it.tmuxSessionName, 1, it.id == "m1", "0") }) }
+        shot("pripojit", "prazdny", basic) { Connect(D.borealis, emptyList(), accounts = emptyList()) }
+        shot("pripojit", "nacitani", basic) { Connect(D.atlas, emptyList(), listing = true, accounts = emptyList()) }
+        shot("pripojit", "chyba", basic + phoneBig) { Connect(D.atlas, emptyList(), failed = "server neodpověděl do 10 s", accounts = emptyList(), scan = { null }) }
+    }
+
+    @Test fun pathPicker() {
+        @Composable fun picker(tree: RemoteDirTree, loading: Boolean = false, failed: Boolean = false) = RemotePathPicker(
+            "~/projekty", tree, loading, D.atlas.recentFolders, 1, { failed }, {}, {}, {}, {},
+        )
+        shot("vyber-slozky", "bezny", sizes + phone.glass()) { picker(D.dirTree) }
+        shot("vyber-slozky", "plny", sizes) { picker(D.longTree) }
+        shot("vyber-slozky", "nacitani", listOf(phone)) { picker(RemoteDirTree.empty("~"), loading = true) }
+        shot("vyber-slozky", "chyba", basic) { picker(RemoteDirTree.empty("~"), failed = true) }
+        shot("vyber-slozky", "nenalezeno", listOf(phone), act = { type("neexistuje") }) { picker(D.dirTree) }
+    }
+
+    private fun clearRefusals() { GalleryRig.flow<List<HostKeyMismatchException>>(HostKeyPins.refusals).value = emptyList() }
+    private val refusal = HostKeyMismatchException(
+        D.atlas.id, "atlas", "atlas.example.net:22", PinnedHostKey("ssh-ed25519", "AAAAC3NzaC1lZDI1NTE5"), PinnedHostKey("ssh-ed25519", "AAAAC3NzaC1lZDI1NTE2"),
+    )
+
+    @Test fun serverEdit() {
+        val advanced: suspend Stage.() -> Unit = { click("Advanced") }
+        shot("server-dialog", "novy", sizes) { ServerEditDialog(null, {}, {}, onPickKeyFile = {}) }
+        shot("server-dialog", "upravit", sizes + phone.light() + phone.glass() + phone.tall(1500)) { ServerEditDialog(D.atlas, {}, {}, onPickKeyFile = {}, onDelete = {}, onManageAccounts = {}) }
+        shot("server-dialog", "pokrocile", listOf(phone.tall(1500), desktop), act = advanced) { ServerEditDialog(D.atlas, {}, {}, onPickKeyFile = {}, onDelete = {}, onManageAccounts = {}) }
+        shot("server-dialog", "dlouhe", sizes) { ServerEditDialog(D.longServer, {}, {}, onPickKeyFile = {}, onDelete = {}, onManageAccounts = {}) }
+        GalleryRig.flow<List<HostKeyMismatchException>>(HostKeyPins.refusals).value = listOf(refusal)
+        shot("server-dialog", "zmeneny-klic", dialogs) { ServerEditDialog(D.atlas, {}, {}, onPickKeyFile = {}, onDelete = {}) }
+        shot("host-key-banner", "nad-launcherem", dialogs) {
+            HostKeyBannerColumn({}) { Box(Modifier.weight(1f)) { Launcher(D.servers, D.sessions, D.activities, D.remotes, health = healthy) } }
+        }
+        clearRefusals()
+    }
+
+    // ---- settings, accounts, usage, log -----------------------------------------------------------------------------
+
+    @Test fun settingsScreen() {
+        val keys = SshKeyManager(FakeKeyValueStore()).apply { generateKey("notebook", "rsa", 2048); generateKey("velmi-dlouhy-nazev-klice-pro-produkcni-server", "rsa", 2048) }
+        val rig = rig()
+        val jarvisTab = D.session("sj", D.atlas, "~/jarvis", "jarvis").copy(tmuxSessionName = com.clauderemote.session.QuickAccess.JARVIS_TMUX_NAME)
+        val crd = CrdInstallService({ _, _, _, _ -> null })
+        @Composable fun screen(servers: List<SshServer>, keyManager: SshKeyManager, look: AppearanceState = CRTheme.let { AppearanceState(it.variant, it.density) }) {
+            val s = settings()
+            val named = servers.map { it.id to it.name }
+            SettingsScreen(
+                s, "1.0.700", {}, onCheckUpdate = {}, onExportServers = {}, onImportServers = {}, onViewLog = {}, onTestNotification = {}, sshKeyManager = keyManager,
+                appearance = look, onAppearanceChange = {}, notificationsBlocked = { true }, hookServers = named,
+                jarvisAccounts = { JarvisAccountsCard(rig.orch, listOf(jarvisTab)) }, crdServers = { CrdServersBlock(named, crd, s) },
+            )
+        }
+        shot("nastaveni", "bezny", everything) { screen(D.servers, keys) }
+        shot("nastaveni", "bezny", listOf(phone.whole(9000), phoneBig.whole(14000).copy(density = 1.5f), narrow.whole(9000), desktop.whole(7000), phone.glass().whole(9000), phone.light().whole(9000)), settle = 40) { screen(D.servers, keys) }
+        shot("nastaveni", "prazdny", listOf(phone.whole(9000)), settle = 40) { screen(emptyList(), SshKeyManager(FakeKeyValueStore())) }
+        shot("nastaveni", "novy-klic", listOf(phone, phone.light()), act = { click("Generate key") }) { screen(D.servers, keys) }
+        shot("nastaveni", "hooky-potvrzeni", listOf(phone, phone.light()), act = { click("Install hooks on server") }) { screen(D.servers, keys) }
+    }
+
+    @Test fun accountsScreen() {
+        fun policies() = FolderPolicyStorage(FakeKeyValueStore()).apply {
+            set(D.atlas.id, "~/projekty/eshop", FolderPolicy("petr-example.org", setOf("petr-example.org", "default")))
+            set(D.atlas.id, D.longServer.defaultFolder, FolderPolicy(null, setOf(D.third.slug)))
+        }
+        fun screen(rig: GalleryRig, servers: List<SshServer>, storage: FolderPolicyStorage): @Composable () -> Unit = {
+            AccountsScreen(colors, settings(), servers, null, rig.orch, storage, {}, {})
+        }
+        val ok = rig()
+        shot("ucty", "bezny", everything + phone.light() + phone.whole(3500), settle = 40, content = screen(ok, D.servers, policies()))
+        shot("ucty", "pridat", dialogs, settle = 40, act = { click("+ Add account") }, content = screen(ok, D.servers, policies()))
+        shot("ucty", "odebrat", basic, settle = 40, act = { click("Remove") }, content = screen(ok, D.servers, policies()))
+        shot("ucty", "bez-serveru", listOf(phone), content = screen(ok, emptyList(), policies()))
+        shot("ucty", "chyba", basic, settle = 40, content = screen(rig(answers = Answers.FAIL), D.servers, policies()))
+        shot("ucty", "nacitani", listOf(phone), content = screen(rig(answers = Answers.PENDING), D.servers, policies()))
+    }
+
+    @Test fun accountDialogs() {
+        val url = "https://claude.example.com/oauth/authorize?client_id=00000000&scope=user&state=" + "abc123".repeat(12)
+        shot("ucet-dialog", "prihlaseni", dialogs) { AccountLoginDialog(url, {}, {}, {}) }
+        shot("ucet-dialog", "ceka-na-odkaz", basic) { AccountLoginPendingDialog(false, {}) }
+        shot("ucet-dialog", "vyprselo", basic) { AccountLoginPendingDialog(true, {}) }
+        shot("ucet-dialog", "odebrat-dlouhy", dialogs) { RemoveAccountConfirmDialog(D.third, {}, {}) }
+        shot("ucet-dialog", "prepnout", dialogs + narrow) { SwitchAccountDialog(D.accounts, D.second.slug, FolderPolicy("default", setOf("default", D.second.slug)), {}, {}) }
+        shot("ucet-dialog", "pridat-kolize", listOf(phone), act = { type("petr@example.org") }) { AddAccountDialog(setOf("petr-example.org", "petr@example.org"), {}, {}) }
+    }
+
+    @Test fun accountUsage() {
+        fun screen(rig: GalleryRig, target: ClaudeSession?): @Composable () -> Unit = {
+            AccountUsageScreen(D.servers, rig.orch, colors, {}, {}, {}, resetTarget = { _, _ -> target }, onUseReset = { _, _ -> null })
+        }
+        val ok = rig()
+        shot("usage-ucty", "bezny", everything + phone.whole(4000), settle = 60, content = screen(ok, D.sessions[1]))
+        shot("usage-ucty", "reset-dialog", dialogs, settle = 60, act = { click("Použít reset") }, content = screen(ok, D.sessions[1]))
+        shot("usage-ucty", "reset-bez-session", listOf(phone), settle = 60, act = { click("Použít reset") }, content = screen(ok, null))
+        shot("usage-ucty", "prazdny", basic, settle = 40, content = screen(rig(answers = Answers.EMPTY), null))
+        shot("usage-ucty", "nacitani", listOf(phone), content = screen(rig(answers = Answers.PENDING), null))
+    }
+
+    @Test fun usageDashboard() {
+        val reading = CostCalculator.TokenReading(CostCalculator.UsageTokens(1_234_567, 345_678, 9_876_543, 123_456_789, "opus"), D.now - 90_000)
+        @Composable fun screen(tabs: List<ClaudeSession>, act: Map<String, SessionActivity>, r: CostCalculator.TokenReading?, loading: Boolean = false) = UsageDashboardScreen(
+            tabs, act, tabs.withIndex().associate { (i, s) -> s.id to (i * 23) % 101 }, 42.takeIf { r != null }, 91.takeIf { r != null }, r, loading, {},
+            daily = if (r == null) emptyList() else List(30) { (it * 37 % 100) / 100f }, onBack = {},
+        )
+        shot("usage-session", "bezny", everything + phone.whole(3000)) { screen(D.sessions, D.activities, reading) }
+        shot("usage-session", "plny", listOf(phone.whole(6000), desktop)) { screen(D.manySessions, D.manyActivities, reading) }
+        shot("usage-session", "prazdny", basic) { screen(emptyList(), emptyMap(), null) }
+        shot("usage-session", "nacitani", listOf(phone)) { screen(D.sessions, D.activities, null, loading = true) }
+    }
+
+    @Test fun logViewer() {
+        val tmp = File(System.getProperty("user.home"), "gallery-log").apply { mkdirs() } // the test sandbox's own home
+        shot("log", "prazdny", listOf(phone)) { LogViewerScreen({}, {}) }
+        FileLogger.init(tmp, "1.0.700")
+        repeat(60) { FileLogger.log("SshManager", "atlas: channel ${it + 1} opened in ${20 + it * 3} ms, 4 of 10 in use, exec transport up, keepalive 60 s") }
+        FileLogger.error("SessionOrchestrator", "borealis: connection refused (attempt 3)")
+        shot("log", "bezny", sizes) { LogViewerScreen({}, {}) }
+    }
+
+    // ---- Velín and Jarvis ---------------------------------------------------------------------------------------
+
+    private fun alert(i: Int, kind: JarvisAlertKind, text: String, tmux: String?) = JarvisAlert("a$i", kind, D.now, D.now - i * 400_000L, text, tmux, D.atlas.id)
+    private val feed = JarvisFeed(
+        alive = true, heartbeatAtMs = D.now, serverId = D.atlas.id,
+        pending = listOf(
+            alert(1, JarvisAlertKind.BLOCK, "košík čeká na povolení: smazat složku dist.", D.sessions[0].tmuxSessionName),
+            alert(2, JarvisAlertKind.JSAY, "Faktury jsou hotové, export má 214 řádků a součty sedí. Zítra ráno pustím kontrolu znovu, protože účetní ještě posílá dvě opravy z minulého měsíce.", D.sessions[2].tmuxSessionName),
+            alert(3, JarvisAlertKind.DONE, "Zavřel jsem mapy.", "claude-atlas-mapy-yolo"),
+            alert(4, JarvisAlertKind.INCIDENT, "Během minuty skončilo 5 sessions.", null),
+        ),
+    )
+
+    private fun velin(answers: Answers, tabs: List<ClaudeSession>, act: Map<String, SessionActivity>, remotes: List<RemoteSession>, tab: VelinTab, f: JarvisFeed, offer: Boolean = false, loading: Boolean = false): @Composable () -> Unit {
+        val r = rig(answers = answers)
+        r.show(tabs, act)
+        GalleryRig.flow<JarvisFeed>(r.orch.jarvisAlerts.state).value = f
+        GalleryRig.flow<Map<String, List<UsageBucket>>>(r.orch.usageBuckets).value = mapOf(
+            D.atlas.id to listOf(UsageBucket("five_hour", 42, 95), UsageBucket("seven_day", 71, 4000)),
+            "${D.atlas.id}#${D.second.slug}" to listOf(UsageBucket("five_hour", 97, 12), UsageBucket("seven_day", 18, 4000)),
+        )
+        return {
+            VelinScreen(tabs, remotes, loading, r.orch, tags(tabs), {}, {}, {}, {}, {}, onStartOffer = if (offer) ({ _ -> }) else null, onJarvis = {}, initialTab = tab)
+        }
+    }
+
+    @Test fun velinOverview() {
+        shot("velin-prehled", "bezny", everything + phone.whole(4000), content = velin(Answers.OK, D.sessions, D.activities, D.remotes, VelinTab.PREHLED, feed, offer = true))
+        shot("velin-prehled", "plny", sizes + phone.whole(9000), content = velin(Answers.OK, D.manySessions, D.manyActivities, D.manyRemotes, VelinTab.PREHLED, feed))
+        shot("velin-prehled", "prazdny", basic, content = velin(Answers.EMPTY, emptyList(), emptyMap(), emptyList(), VelinTab.PREHLED, JarvisFeed()))
+        shot("velin-prehled", "nacitani", listOf(phone), content = velin(Answers.EMPTY, emptyList(), emptyMap(), emptyList(), VelinTab.PREHLED, JarvisFeed(), loading = true))
+    }
+
+    @Test fun velinInbox() {
+        shot("velin-ceka", "bezny", everything + phone.light(), content = velin(Answers.OK, D.sessions, D.activities, D.remotes, VelinTab.CEKA, feed))
+        shot("velin-ceka", "plny", sizes, content = velin(Answers.OK, D.manySessions, D.manyActivities, emptyList(), VelinTab.CEKA, feed))
+        shot("velin-ceka", "prazdny", basic, content = velin(Answers.OK, emptyList(), emptyMap(), emptyList(), VelinTab.CEKA, feed))
+    }
+
+    @Test fun velinTasks() {
+        val ok = velin(Answers.OK, D.sessions, D.activities, D.remotes, VelinTab.UKOLY, feed)
+        shot("velin-ukoly", "bezny", everything, settle = 50, content = ok)
+        shot("velin-ukoly", "rozbaleny", basic, settle = 50, act = { click("Opravit ztrátu košíku"); frames(40) }, content = ok)
+        shot("velin-ukoly", "prazdny", listOf(phone), settle = 50, content = velin(Answers.EMPTY, D.sessions, D.activities, D.remotes, VelinTab.UKOLY, feed))
+        shot("velin-ukoly", "chyba", basic, settle = 50, content = velin(Answers.FAIL, D.sessions, D.activities, D.remotes, VelinTab.UKOLY, JarvisFeed(serverId = D.atlas.id)))
+        shot("velin-ukoly", "nacitani", listOf(phone), content = velin(Answers.PENDING, D.sessions, D.activities, D.remotes, VelinTab.UKOLY, feed))
+    }
+
+    @Test fun velinJarvis() {
+        shot("velin-jarvis", "bezny", everything + phone.whole(4000), settle = 50, content = velin(Answers.OK, D.sessions, D.activities, D.remotes, VelinTab.JARVIS, feed))
+        shot("velin-jarvis", "neodpovida", basic, settle = 50, content = velin(Answers.FAIL, D.sessions, D.activities, D.remotes, VelinTab.JARVIS, JarvisFeed(serverId = D.atlas.id)))
+        shot("velin-jarvis", "nerusit-menu", listOf(phone), settle = 50, act = { click("Nerušit") }, content = velin(Answers.OK, D.sessions, D.activities, D.remotes, VelinTab.JARVIS, feed))
+    }
+
+    @Test fun jarvisTalk() {
+        JarvisTalk.host = object : JarvisTalkHost {
+            override fun start() {}
+            override fun stop() {}
+            override fun button() {}
+        }
+        listOf(
+            "vypnuto" to TalkState(), "posloucham" to TalkState(phase = TalkPhase.LISTENING), "premysli" to TalkState(phase = TalkPhase.THINKING, heard = "Jarvisi, ať někdo opraví košík a pak mi dej vědět, jak dopadly testy plateb"),
+            "mluvi" to TalkState(phase = TalkPhase.SPEAKING, heard = "Co je nového?"),
+        ).forEach { (name, state) ->
+            JarvisTalk.publish(state)
+            shot("jarvis-hovor", name, listOf(phone.strip(), phoneBig.strip(), narrow.strip())) { Column { JarvisTalkBar(true) } }
+        }
+    }
+
+    // ---- terminal chrome ----------------------------------------------------------------------------------------------
+
+    private val git = GitStatus("feature/ztrata-kosiku-po-prihlaseni", true, 2, 1)
+
+    @Composable
+    private fun TopBar(
+        tabs: List<ClaudeSession>, act: Map<String, SessionActivity>, active: Int = 0, wide: Boolean = false, chips: Boolean = true, slim: Boolean = false, latency: Long? = 84, priority: Boolean = false,
+        ctx: Int = 34, view: CRTerminalView = CRTerminalView.Raw,
+    ) {
+        val s = tabs.getOrNull(active)
+        CRTopBar(
+            s, act, tabs.size > 1, wide, tabs, D.items(tabs, D.remotes), s?.id, false, view, latency, accountLabel = "JP".takeIf { chips },
+            accountColor = CRAccent.Mint.color, onAccountClick = {}, contextPercent = ctx.takeIf { chips }, gitStatus = git.takeIf { chips }, sessionUsagePercent = 42.takeIf { chips }, weekUsagePercent = 91.takeIf { chips },
+            compactMode = false, showControlBar = true, onMenuOpen = {}, onTabSwitch = {}, onTabClose = {}, onNewTab = {}, onAttachRemote = {}, onToggleInvertColors = {}, onTerminalViewChange = {},
+            onToggleCompact = {}, onToggleControlBar = {}, onMoreMenu = {}, onOpenDrawer = {}, slim = slim, onJarvis = {}, onVelin = {}, priority = priority,
+        )
+    }
+
+    @Test fun terminalBars() {
+        val both = strips + desktop.strip()
+        shot("terminal-horni-lista", "stavy", both) {
+            States(
+                "jedna session" to { TopBar(D.sessions.take(1), D.activities) },
+                "běžný stav, prioritní" to { TopBar(D.sessions, D.activities, 1, priority = true) },
+                "dlouhý název, plný kontext, pomalá odezva" to { TopBar(D.manySessions, D.manyActivities, 1, latency = 1480, ctx = 97) },
+                "název s diakritikou, chat" to { TopBar(D.manySessions, D.manyActivities, 2, view = CRTerminalView.Transcript) },
+                "bez údajů" to { TopBar(D.sessions, D.activities, 2, chips = false, latency = null) },
+                "odpojeno" to { TopBar(D.sessions, D.activities, 5, chips = false, latency = null) },
+                "režim klávesnice" to { TopBar(D.sessions, D.activities, 0, slim = true) },
+                "široké okno" to { TopBar(D.sessions, D.activities, 0, wide = true) },
+                "bez session" to { TopBar(emptyList(), emptyMap()) },
+            )
+        }
+        shot("terminal-drobecky", "stavy", both) {
+            States(
+                "běžná" to { CrumbBar(D.sessions[0], emptyList(), 0, 6, {}, {}, {}, SessionActivity.APPROVAL_NEEDED) },
+                "dlouhá" to { CrumbBar(D.manySessions[1], emptyList(), 28, 30, {}, {}, {}, SessionActivity.WORKING) },
+                "odpojená" to { CrumbBar(D.sessions[5], emptyList(), 5, 6, {}, {}, {}, SessionActivity.DISCONNECTED) },
+            )
+        }
+        shot("terminal-ovladaci-lista", "stavy", both) {
+            States(
+                "běžná" to { ControlBar(D.sessions[0], SessionActivity.WAITING_FOR_INPUT) },
+                "pracuje" to { ControlBar(D.sessions[2], SessionActivity.WORKING) },
+                "povolení" to { ControlBar(D.sessions[4], SessionActivity.APPROVAL_NEEDED) },
+            )
+        }
+        shot("terminal-klavesy", "bezny", both) { Column { SpecialKeysRow({}, {}) } }
+        shot("terminal-cipy", "stavy", both) {
+            States(
+                "ukazatele" to { Column { MiniBar("Ctx", 12); MiniBar("5h", 72); MiniBar("Wk", 98) } },
+                "git" to { Column(verticalArrangement = Arrangement.spacedBy(4.dp)) { GitChip(git); GitChip(GitStatus("main", false)) } },
+                "modely" to { Column(verticalArrangement = Arrangement.spacedBy(4.dp)) { ClaudeModel.selectable.forEach { ModelChip(it) } } },
+                "tlačítka" to { androidx.compose.foundation.layout.Row { CtrlButton("Esc") {}; CtrlButton("Stop", true) {} } },
+                "účet, Fable, hvězda" to { androidx.compose.foundation.layout.Row { AccountTagChip(AccountTag("JP", CRAccent.Amber.color)); AccountTagChip(AccountTag("PE", null)); FableBadge(); PriorityStar(true) {}; PriorityStar(false) {} } },
+                "nejnovější" to { JumpToLatestPill(true, {}) },
+                "obnovování spojení" to { Column {
+                    Text(rememberReconnectLabel(ReconnectInfo(2, 3, null)).toString(), style = CRType.bodyDim, color = CRTheme.colors.text)
+                    Text(rememberReconnectLabel(ReconnectInfo(7, 0, D.now + 3_600_000)).toString(), style = CRType.bodyDim, color = CRTheme.colors.text)
+                } },
+            )
+        }
+    }
+
+    @Composable
+    private fun ControlBar(s: ClaudeSession, a: SessionActivity) = CRControlBar(s, a, {}, {}, onSwitchModel = {}, onSwitchEffort = {}, onOpenCommands = {})
+
+    @Composable
+    private fun SidePanel(tabs: List<ClaudeSession>, act: Map<String, SessionActivity>, remotes: List<RemoteSession>, active: String?, priorities: Map<String, Set<String>>) = SessionSidePanel(
+        D.items(tabs, remotes), active, act, {}, {}, {}, {}, {}, onRenameSession = { _, _ -> }, onSessionLongPress = {}, onToggleGroup = {}, accountTags = tags(tabs),
+        fableSessionIds = tabs.filter { it.model == ClaudeModel.FABLE }.map { it.id }.toSet(), priorities = priorities, onTogglePriority = { _, _ -> },
+        footer = { Closed(RecentlyClosedUi(D.closedEntries, loaded = true), false, compact = true) },
+    )
+
+    @Test fun sidePanel() {
+        val panel = Size("panel220", 220, 800, 2f)
+        val panels = listOf(panel, panel.copy(tag = "panel360", w = 360), panel.glass(), panel.dense(), panel.compact())
+        shot("bocni-panel", "bezny", panels) { SidePanel(D.sessions, D.activities, D.remotes, "s1", D.priorities) }
+        shot("bocni-panel", "plny", panels) { SidePanel(D.manySessions, D.manyActivities, D.manyRemotes, "m0", D.manyPriorities) }
+        shot("bocni-panel", "prazdny", panels.take(1)) { SidePanel(emptyList(), emptyMap(), emptyList(), null, emptyMap()) }
+    }
+
+    /** The whole terminal screen with a drawn stand-in for the terminal itself. */
+    private fun terminal(tabs: List<ClaudeSession>, act: Map<String, SessionActivity>, active: Int, keys: MutableSharedFlow<AppShortcut>? = null, reconnect: Map<String, ReconnectInfo> = emptyMap(), login: LoginFlowState? = null, grid: GridLayout = GridLayout.ONE): @Composable () -> Unit = {
+        TerminalScreen(
+            tabs = tabs, activeTabId = tabs.getOrNull(active)?.id, appSettings = settings(), onTabSwitch = {}, onTabClose = {}, onSessionLongPress = {}, onUsage = {}, onNewTab = {}, onMenuOpen = {},
+            onSendCommand = {}, onSwitchModel = {}, onSwitchEffort = {}, onSendEscape = {}, onReconnect = {}, onRestartClaude = {}, onRenameSession = { _, _ -> }, onAttachFile = { null }, onDownloadFile = { null },
+            onSaveFile = { _, _ -> }, onFetchClaudeMd = { null }, onFetchCommands = { commands }, onAttachRemote = {}, remoteSessions = if (tabs.size > 1) D.remotes else emptyList(), contextPercent = 34, gitStatus = git, sessionUsagePercent = 42, weekUsagePercent = 91,
+            sessionActivities = act, reconnectStatus = reconnect, loginFlow = login, onLogin = {}, latencyMs = 84, onNavigate = {}, onReopenClosed = {}, onToggleInvertColors = {}, onTerminalViewChange = {},
+            terminalContent = { m -> Box(m.background(Color(0xFF0B0E14)).padding(8.dp), Alignment.TopStart) { Text(if (tabs.isEmpty()) "" else D.terminalText, style = CRType.mono, color = Color(0xFFD5D8DD)) } },
+            onSetLayout = {}, onFocusPane = { _, _ -> }, onAssignPane = { _, _ -> }, gridLayout = grid, paneSessions = List(4) { tabs.getOrNull(it)?.id }, accounts = D.accounts, activeAccountColor = CRAccent.Mint.color,
+            accountTags = tags(tabs), priorities = D.priorities, onSwitchAccount = { _, _ -> }, externalShortcuts = keys, onOpenJarvis = {}, onOpenVelin = {},
+            sidePanelFooter = { Closed(RecentlyClosedUi(D.closedEntries, loaded = true), false, compact = true) },
+        )
+    }
+
+    private val commands = listOf(
+        SlashCommand("/compact", "Zkrátit konverzaci"), SlashCommand("/model", "Vybrat model"), SlashCommand("/clear", "Začít znovu"),
+        SlashCommand("/muj-velmi-dlouhy-prikaz-z-projektu", "Popis příkazu, který je delší než řádek telefonu, a tak se musí někde zkrátit nebo zalomit", "Project"),
+    )
+
+    @Test fun terminalScreen() {
+        val single = D.sessions.take(1)
+        shot("terminal", "jedna-session", listOf(phone, phoneBig, narrow, phone.glass(), phone.dense()), content = terminal(single, D.activities, 0))
+        shot("terminal", "bezny", listOf(desktop, desktop.glass(), desktop.dense()), content = terminal(D.sessions, D.activities, 1))
+        shot("terminal", "plny", listOf(desktop), content = terminal(D.manySessions, D.manyActivities, 1))
+        shot("terminal", "ctyri-panely", listOf(desktop), content = terminal(D.sessions, D.activities, 1, grid = GridLayout.QUAD))
+        shot("terminal", "prazdny", basic, content = terminal(emptyList(), emptyMap(), 0))
+        val lost = listOf(D.sessions[5])
+        shot("terminal", "odpojeno", basic, content = terminal(lost, D.activities, 0))
+        shot("terminal", "obnovuje-spojeni", basic, content = terminal(lost, D.activities, 0, reconnect = mapOf("s6" to ReconnectInfo(2, 3, D.now + 3_600_000))))
+        shot("terminal", "prihlaseni", basic, content = terminal(single, D.activities, 0, login = LoginFlowState("s1", "https://claude.example.com/oauth/authorize?state=abc")))
+        shot("terminal", "menu", dialogs + phone.light(), act = { click("⋮") }, content = terminal(single, D.activities, 0))
+        shot("terminal", "menu-prejmenovat", basic, act = { click("⋮"); click("Rename session") }, content = terminal(single, D.activities, 0))
+        shot("terminal", "menu-restart", basic, act = { click("⋮"); click("Restart Claude Code") }, content = terminal(single, D.activities, 0))
+        val keys = MutableSharedFlow<AppShortcut>(extraBufferCapacity = 4)
+        shot("terminal", "napoveda", basic, act = { keys.emit(AppShortcut.HELP); frames(20) }, content = terminal(single, D.activities, 0, keys))
+    }
+
+    // ---- dialogs, menus, banners -------------------------------------------------------------------------------------
+
+    @Test fun commandPalette() {
+        fun actions(tabs: List<ClaudeSession>) = buildPaletteActions(tabs, tabs.first().id, commands, {}, {}, {}, {}, {}, {}, {}, {}, onSwitchEffort = {}, restoreClosed = listOf("doprava" to {}))
+        shot("paleta", "bezny", sizes + phone.glass() + phone.dense()) { CommandPaletteDialog(actions(D.sessions), {}) }
+        shot("paleta", "plny", basic, act = { type("switch to:") }) { CommandPaletteDialog(actions(D.manySessions), {}) }
+        shot("paleta", "nenalezeno", listOf(phone), act = { type("neexistuje") }) { CommandPaletteDialog(actions(D.sessions), {}) }
+    }
+
+    @Test fun menusAndDialogs() {
+        shot("menu-session", "bezny", sizes + phone.glass()) { SessionContextSheet("košík", "atlas · ~/projekty/eshop", CRStatus.Approval, true, {}, {}, {}, {}, onHide = {}, priority = true, onTogglePriority = {}) }
+        shot("menu-session", "dlouhy", dialogs) { D.manySessions[1].let { SessionContextSheet(it.alias, "${it.server.name} · ${it.folder}", CRStatus.Disconnected, false, {}, {}, {}, {}, onHide = {}, onTogglePriority = {}) } }
+        shot("menu-server", "bezny", basic) { ServerContextSheet("atlas", D.atlas.displayAddress, {}, {}, {}, {}) }
+        shot("menu-server", "dlouhy", basic) { ServerContextSheet(D.longServer.name, D.longServer.displayAddress, {}, {}, {}, {}) }
+        shot("prejmenovat", "bezny", dialogs) { RenameSessionDialog("košík", {}, {}) }
+        shot("prejmenovat", "dlouhy", basic) { RenameSessionDialog(D.manySessions[1].alias, {}, {}) }
+        shot("zkratky", "bezny", sizes) { ShortcutHelpDialog(true, CRThemeSnapshot.current(), {}) }
+        shot("stahnout", "bezny", dialogs) { DownloadPathDialog(false, null, {}, {}) }
+        shot("stahnout", "probiha", listOf(phone)) { DownloadPathDialog(true, null, {}, {}) }
+        shot("stahnout", "chyba", basic) { DownloadPathDialog(false, "Download failed. Check the path and try again.", {}, {}) }
+        shot("stahnout-odkaz", "dlouhy", dialogs) { RemoteFileLinkDialog("${D.longServer.defaultFolder}/vystupy/zprava-za-prosinec-2026-konecna-verze.pdf", false, null, {}, {}) }
+        val scope = CoroutineScope(Dispatchers.Unconfined)
+        fun editor(text: String?) = ClaudeMdEditor(text?.let { ClaudeMdFile(D.atlas.id, "atlas", "~/projekty/eshop", false, it, "sha") }) { _, _ -> ClaudeMdSave.Changed }
+        val md = "# Eshop\n\n- testy: `npm test`\n- nikdy nesahej na produkci\n\n" + (1..30).joinToString("\n") { "$it. pravidlo projektu, které je potřeba dodržet i při malých změnách" }
+        shot("claude-md", "bezny", dialogs) { ClaudeMdDialog(editor(md), scope, CRThemeSnapshot.current(), {}) }
+        shot("claude-md", "uprava-neulozena", basic, act = {}) {
+            ClaudeMdDialog(androidx.compose.runtime.remember { editor(md).also { it.edit(); runBlocking { it.save() } } }, scope, CRThemeSnapshot.current(), {})
+        }
+        shot("claude-md", "chyba", listOf(phone)) { ClaudeMdDialog(editor(null), scope, CRThemeSnapshot.current(), {}) }
+    }
+
+    @Test fun snackbarAndBanner() {
+        @Composable fun snack(state: PendingClosesState) = PendingCloseSnackbar(state, { 6_400 }, 10_000, {}, {}, {}, {}, {})
+        shot("snackbar-zavreni", "stavy", strips + desktop.strip()) {
+            States(
+                "jedna" to { snack(PendingClosesState(listOf(PendingClose("s1", "košík", true)))) },
+                "víc, s varováním" to { snack(PendingClosesState(listOf(PendingClose("s1", "košík", true, "neuložené změny v gitu (3 soubory)"), PendingClose("s2", "platby", false)))) },
+                "odmítnuté" to { snack(PendingClosesState(blocked = listOf(BlockedClose("s3", D.manySessions[1].alias, "právě pracuje")))) },
+                "pozastavené, dlouhý název" to { snack(PendingClosesState(listOf(PendingClose("m1", D.manySessions[3].alias, false)), paused = true)) },
+            )
+        }
+        val info = UpdateInfo("1.0.701", "https://example.com/a.apk", 48_000_000, emptyList(), null, pkgUrl = "https://example.com/a.pkg", pkgSize = 91_000_000, tarGzUrl = "https://example.com/a.tgz", tarGzSize = 90_000_000)
+        shot("aktualizace-pruh", "stavy", strips + desktop.strip()) {
+            States(
+                "k dispozici" to { UpdateBanner(UpdateState(info), {}, {}) },
+                "stahuje" to { UpdateBanner(UpdateState(info, true, 42, "Downloading… 42 %"), {}, {}) },
+                "chyba" to { UpdateBanner(UpdateState(info, error = "Download failed: connection reset by peer while reading the release asset"), {}, {}) },
+            )
+        }
+    }
+}

@@ -133,6 +133,19 @@ tasks.named<Test>("desktopTest") {
 }
 // end crp golden (B2 P)
 
+// ScreenGalleryTest draws the app's screens into CR_SHOTS (skipped without it). Read through the providers API, like
+// CRD_BIN of integrationTest below: the configuration cache would otherwise hand the tests the environment it was stored with.
+tasks.named<Test>("desktopTest") {
+    for (name in listOf("CR_SHOTS", "CR_SHOTS_ONLY")) {
+        val value = providers.environmentVariable(name).orNull
+        if (value != null) environment(name, value) else environment.remove(name)
+    }
+    if (providers.environmentVariable("CR_SHOTS").orNull != null) {
+        outputs.upToDateWhen { false } // the pictures are no declared output
+        outputs.cacheIf { false }
+    }
+}
+
 // ---- crd release (B2 I) ------------------------------------------------------------------------------------
 // CrdReleaseGenerated.kt (commonMain, generated): the crd pin of this build and the installer script.
 //  - Pin from Gradle properties `-PcrdVer=<x.y.z> -PcrdSha=<64 hex> -PcrdUrl=<release asset URL>` (or the
