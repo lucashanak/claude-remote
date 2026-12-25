@@ -155,6 +155,44 @@ class SshTransportIntegrationTest {
         }
     }
 
+    /**
+     * The way back to crd closes the SSH shell once [SshManager.endInput] says yes. What was typed must be in the pane by
+     * then: written to the transport is not enough (100 kB closed 50 ms after the last write lost its end, the Enter too).
+     */
+    @Test
+    fun aBigPasteAndItsEnterAreInThePaneBeforeTheShellEnds() = runBlocking {
+        fixture.startTmuxServer()
+        repeat(20) { pasteAndLeave(fixture.port, "leave$it", seed = it) }
+        pasteAndLeave(fixture.port, "leaveBig", seed = 21, size = 2_000_000)   // sshd passes it on for a second and more
+        Relay(fixture.port, bytesPerSecond = 200_000, latencyMs = 300).use { pasteAndLeave(it.port, "leaveSlow", seed = 20) }
+    }
+
+    private suspend fun pasteAndLeave(port: Int, name: String, seed: Int, size: Int = 300_000) {
+        val pool = ServerTransportPool(ServerStorage(InMemoryKeyValueStore()))
+        val sibling = Tab(SshManager(ServerStorage(InMemoryKeyValueStore()), transportPool = pool))
+        val tab = Tab(SshManager(ServerStorage(InMemoryKeyValueStore()), transportPool = pool))
+        val got = File(fixture.home, "$name.got")
+        val sink = File(fixture.home, "$name.sh").apply { writeText("stty raw -echo; echo READY; exec cat > '${got.path}'\n") }
+        try {
+            fixture.tmux("new-session", "-d", "-s", name, "sh '${sink.path}'")
+            sibling.open(port); tab.open(port)
+            tab.manager.sendInput("unset TMUX TMUX_PANE; exec tmux -S '${fixture.tmuxSocket.path}' attach -t $name\n")
+            tab.await("READY")
+            // random letters: compression would shrink a repeated one to nothing
+            val paste = java.util.Random(seed.toLong()).let { r -> CharArray(size) { 'a' + r.nextInt(26) }.concatToString() }
+            tab.manager.sendInput(paste); tab.manager.sendInput("\r")
+            waitUntil(60_000, "$name: the input to end") { tab.manager.endInput() }
+            tab.manager.disconnect()
+            Thread.sleep(500)   // what is still on its way inside the server
+            assertEquals(size + 1L, got.length(), "$name: bytes in the pane")
+            assertEquals(paste + "\r", got.readText(), name)
+            assertEquals(0, tab.lost.get()); assertEquals(0, sibling.lost.get())
+        } finally {
+            tab.manager.shutdownForTest(); sibling.manager.shutdownForTest()
+            fixture.tmux("kill-session", "-t", "=$name")
+        }
+    }
+
     private inner class Tab(val manager: SshManager) {
         private val output = StringBuffer()
         val lost = AtomicInteger()
@@ -164,8 +202,8 @@ class SshTransportIntegrationTest {
         fun await(what: String) = waitUntil(15_000, "$what: ${output.takeLast(300)}") { what in output }
     }
 
-    /** Loopback relay to the fixture's sshd: client to server at [bytesPerSecond]; [freeze] stops it carrying anything. */
-    private class Relay(private val target: Int, private val bytesPerSecond: Int = 0) : AutoCloseable {
+    /** Loopback relay to the fixture's sshd: client to server at [bytesPerSecond] and [latencyMs] late; [freeze] stops it carrying anything. */
+    private class Relay(private val target: Int, private val bytesPerSecond: Int = 0, private val latencyMs: Long = 0) : AutoCloseable {
         private val listener = ServerSocket(0, 5, InetAddress.getByName("127.0.0.1"))
         private val sockets = java.util.concurrent.CopyOnWriteArrayList<Socket>()
         private val generation = AtomicInteger()
@@ -188,14 +226,32 @@ class SshTransportIntegrationTest {
         }
 
         private fun pipe(from: Socket, to: Socket, mine: Int, rate: Int) = thread(isDaemon = true) {
+            val late = if (latencyMs > 0) java.util.concurrent.LinkedBlockingQueue<Pair<Long, ByteArray>>() else null
+            if (rate > 0 && late != null) deliverLate(late, to, rate)
             runCatching {
                 val buffer = ByteArray(4096)
                 while (true) {
                     val n = from.getInputStream().read(buffer)
                     if (n < 0) break
                     while (mine <= frozenBelow) Thread.sleep(50)
+                    if (rate > 0 && late != null) { late.put(System.nanoTime() to buffer.copyOf(n)); continue }
                     to.getOutputStream().write(buffer, 0, n)
                     if (rate > 0) Thread.sleep(n * 1000L / rate)
+                }
+            }
+            runCatching { if (rate > 0 && late != null) late.put(0L to ByteArray(0)) else to.close() }
+        }
+
+        /** Takes all the client writes at once, as a deep buffer on the way does: what is written has not arrived for long. */
+        private fun deliverLate(late: java.util.concurrent.BlockingQueue<Pair<Long, ByteArray>>, to: Socket, rate: Int) = thread(isDaemon = true) {
+            runCatching {
+                while (true) {
+                    val (at, data) = late.take()
+                    if (data.isEmpty()) break
+                    val wait = latencyMs - (System.nanoTime() - at) / 1_000_000
+                    if (wait > 0) Thread.sleep(wait)
+                    to.getOutputStream().write(data)
+                    Thread.sleep(data.size * 1000L / rate)
                 }
             }
             runCatching { to.close() }

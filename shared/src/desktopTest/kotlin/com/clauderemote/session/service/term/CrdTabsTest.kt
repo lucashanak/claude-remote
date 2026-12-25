@@ -91,7 +91,8 @@ class CrdTabsTest {
             screen.append(text)
             slow?.add(processed) ?: processed(true)
         }
-        override fun sshSettled(sessionId: String) = ssh
+        var settledAsked = 0
+        override fun sshSettled(sessionId: String): Boolean { settledAsked++; return ssh }
         override fun endSshInput(sessionId: String) = written
         override fun closeSsh(sessionId: String) { sshClosed += sessionId }
         override fun toSsh(sessionId: String) { toSsh += sessionId }
@@ -130,6 +131,15 @@ class CrdTabsTest {
         assertTrue(r.link !== shadow, "it looks again by itself")
         r.link.out("image")
         assertTrue(r.tabs.holds("a")); assertEquals(listOf("a"), r.sshClosed)
+    }
+
+    /** Finding out whether the typed input landed takes a second: it starts when the user leaves, and not while he types. */
+    @Test fun aTabThatIsLeftFindsOutWhetherItsInputLanded() = rig { r ->
+        r.fallen()
+        repeat(30) { r.tabs.typed("a"); advanceTimeBy(2_000); runCurrent() }
+        assertEquals(0, r.settledAsked)
+        r.switchTo("b")
+        assertEquals(1, r.settledAsked)
     }
 
     @Test fun onlyTheTerminalOnTheDisplayHoldsAGen() = rig { r ->

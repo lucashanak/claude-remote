@@ -26,10 +26,13 @@ internal interface CrdTabsHost {
     /** Text for the tab's emulator; [processed] once, false when nothing took it. */
     fun output(sessionId: String, text: String, processed: (Boolean) -> Unit)
 
-    /** The tab's own SSH shell is live and has written all input it took, and no connect or reconnect of the tab runs. */
+    /**
+     * The tab's own SSH shell is live, all input it took has landed in it, and no connect or reconnect of the tab runs. While
+     * some has not, asking here starts finding out (about a second and a round trip).
+     */
     fun sshSettled(sessionId: String): Boolean
 
-    /** The SSH shell takes no input any more; false (and it goes on) when some it took is not written yet. */
+    /** The SSH shell takes no input any more; false (and it goes on) when some it took has not landed yet. */
     fun endSshInput(sessionId: String): Boolean
 
     /** Takes the tab's SSH shell out of the registry at once and closes it off this thread, without a loss report. */
@@ -167,6 +170,7 @@ internal class CrdTabs(
         t.watch = null
         dropShadow(t)
         off(t)
+        if (!t.crd && t.fellAt != null) host.sshSettled(id) // known by the time the user comes back
     }
 
     private fun off(t: Tab) {
@@ -476,8 +480,8 @@ internal class CrdTabs(
     }
 
     /**
-     * No attempt waits for input the SSH shell still writes: the tab stays on SSH, and [watchReturn] looks again. A piece that is not
-     * written within SshManager's 5 s ends that shell as a lost connection, so this ends either way.
+     * No attempt waits for input that has not landed in the SSH shell: the tab stays on SSH, and [watchReturn] looks again. A piece
+     * that is not written within SshManager's 5 s ends that shell as a lost connection, and so does a server that no longer answers.
      */
     private fun mayReturn(id: String, t: Tab): Boolean {
         val server = host.serverOf(id) ?: return false
@@ -504,8 +508,9 @@ internal class CrdTabs(
         val ready = host.serverOf(id)?.let { terminals()?.ready(it) } == true
         if (!ready) t.readySince = null else if (t.readySince == null) t.readySince = now()
         val since = t.readySince ?: return
-        if (t.shadow != null || !onDisplay(id) || !mayReturn(id, t)) return
+        if (t.shadow != null || !onDisplay(id)) return
         if (now() - since < UP_MS || t.keyAt?.let { now() - it < KEY_MS } == true) return
+        if (!mayReturn(id, t)) return // last: it may ask the server
         startShadow(id, t)
     }
 

@@ -312,7 +312,7 @@ class SessionOrchestrator(
         }
 
         override fun sshSettled(sessionId: String): Boolean =
-            connectionRegistry.ssh(sessionId)?.let { it.isConnected && !it.inputPending } == true && !connectionRegistry.isEtCarrier(sessionId) &&
+            connectionRegistry.ssh(sessionId)?.let { it.isConnected && it.inputLanded() } == true && !connectionRegistry.isEtCarrier(sessionId) &&
                 connectionRegistry.et(sessionId) == null && connectionRegistry.mosh(sessionId) == null &&
                 tabManager.getTab(sessionId)?.status == SessionStatus.ACTIVE &&
                 synchronized(reconnectingSessionIds) { sessionId !in reconnectingSessionIds }
@@ -799,6 +799,7 @@ class SessionOrchestrator(
      * is reconnecting right now is left to that reconnect ([endReconnect] parks it when it ends here).
      */
     private suspend fun parkShellsOf(serverId: String) {
+        var landing = false
         val shells = synchronized(bgParkLock) {
             if (!bgHidden || released) return
             bgParkDue.add(serverId)
@@ -812,10 +813,16 @@ class SessionOrchestrator(
                 if (connectionRegistry.et(tab.id) != null || connectionRegistry.mosh(tab.id) != null ||
                     connectionRegistry.isEtCarrier(tab.id)) return@mapNotNull null
                 if (crdTabs.holds(tab.id)) return@mapNotNull null   // no shell to let go
+                // the end of a big paste may still be on its way: this shell goes a little later
+                if (connectionRegistry.ssh(tab.id)?.endInput() == false) { landing = true; return@mapNotNull null }
                 bgParked.add(tab.id)
                 tabManager.updateTab(tab.id) { if (it.status == SessionStatus.ERROR) null else it.copy(status = SessionStatus.DISCONNECTED) }
                 connectionRegistry.removeSsh(tab.id)
             }
+        }
+        if (landing) reconnectScope.launch {
+            kotlinx.coroutines.delay(BG_PARK_LANDING_MS)
+            if (serverId in bgParkDue) parkShellsOf(serverId)
         }
         if (shells.isEmpty()) return
         FileLogger.log(TAG, "Background park: letting ${shells.size} tab shell(s) of $serverId go; they re-attach in the foreground")
@@ -4796,6 +4803,10 @@ class SessionOrchestrator(
         reconnectScope.coroutineContext[kotlinx.coroutines.Job]?.cancel()
         kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.IO).launch {
             for (n in natives) try { n() } catch (e: Exception) { FileLogger.log(TAG, "Stopping a replaced mosh/ET client failed: ${e.message}") }
+            // typed just before the activity was recreated: the end of a big paste may still be on its way
+            kotlinx.coroutines.withTimeoutOrNull(RELEASE_LANDING_MS) {
+                while (shells.count { it.isConnected && !it.inputLanded() } > 0) kotlinx.coroutines.delay(100)
+            }
             for (m in shells) try { m.disconnect() } catch (e: Exception) { FileLogger.log(TAG, "Detaching a replaced shell failed: ${e.message}") }
             connectionRegistry.clearSsh()
             connectionRegistry.teardownAllTransports()
@@ -5691,6 +5702,10 @@ class SessionOrchestrator(
         private const val TAG = "SessionOrchestrator"
         /** How long [SessionOrchestrator.pruneStaleTabs] keeps a missing tab that drift should start again (a full relaunch takes ~2 min). */
         const val SELF_HEAL_GRACE_MS = 10 * 60_000L
+        /** Background park: a shell whose input had not landed is looked at again after this. */
+        private const val BG_PARK_LANDING_MS = 5_000L
+        /** How long the shells of a replaced orchestrator stay for input that has not landed. */
+        private const val RELEASE_LANDING_MS = 10_000L
         /** How long [manifestEntryFor] reuses one read of a server's manifest ("connect all" opens many in a row). */
         internal const val MANIFEST_READ_TTL_MS = 10_000L
         /** F5d: how often a device holding Jarvis' tab looks for a switch request (it lives 10 min on the server). */

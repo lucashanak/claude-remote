@@ -2,6 +2,8 @@ package com.clauderemote.connection
 
 import com.clauderemote.storage.FakeKeyValueStore
 import com.clauderemote.storage.ServerStorage
+import com.jcraft.jsch.FakeSession
+import com.jcraft.jsch.RefusedTcpChannel
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
@@ -51,8 +53,13 @@ class SshManagerInputOrderTest {
         }
     }
 
-    private fun manager(dispatcher: CoroutineDispatcher = Dispatchers.IO, timeoutMs: Long = 30_000, maxQueued: Long = 1_000_000) =
-        SshManager(ServerStorage(FakeKeyValueStore()), ioDispatcher = dispatcher, writeTimeoutMs = timeoutMs, maxQueuedBytes = maxQueued)
+    private fun manager(dispatcher: CoroutineDispatcher = Dispatchers.IO, timeoutMs: Long = 30_000, maxQueued: Long = 1_000_000, landMs: Long = 0) =
+        SshManager(ServerStorage(FakeKeyValueStore()), ioDispatcher = dispatcher, writeTimeoutMs = timeoutMs, maxQueuedBytes = maxQueued, landMs = landMs)
+
+    /** The server of [this] answers what is asked when [gate] returns; false from it = it did not answer. */
+    private fun SshManager.answers(gate: () -> Boolean = { true }) = also {
+        SshManager::class.java.getDeclaredField("session").also { it.isAccessible = true }.set(it, FakeSession { RefusedTcpChannel(gate) })
+    }
 
     private fun waitFor(done: () -> Boolean) {
         val end = System.currentTimeMillis() + 3_000
@@ -117,7 +124,7 @@ class SshManagerInputOrderTest {
 
     /** No later key comes to notice it: the write itself is watched. */
     @Test fun aHungWriteIsReportedLostOnceAndWhatWaitedBehindItIsDropped() {
-        val m = manager(timeoutMs = 200)
+        val m = manager(timeoutMs = 200).answers()
         val lost = AtomicInteger()
         m.onLostForTest { lost.incrementAndGet() }
         val out = Gated()
@@ -131,6 +138,7 @@ class SshManagerInputOrderTest {
         assertEquals(1, reported, "lost while the write still hangs")
         assertEquals(1, lost.get())
         assertEquals("a", out.text())
+        assertEquals(0, m.probesSent.get(), "a transport of its own has no pool to tell")
     }
 
     @Test fun anOverflowDropsTheWholeConnectionSoNoEnterFollowsAHole() {
@@ -153,20 +161,22 @@ class SshManagerInputOrderTest {
 
     /** What closes a shell for another path asks here: the end of its input and the check that nothing waits are one step. */
     @Test fun inputEndsOnlyWhenAllOfItIsWritten() {
-        val m = manager()
-        assertFalse(m.sendInput("x"), "no connection"); assertFalse(m.inputPending); assertTrue(m.endInput())
+        val asked = AtomicInteger()
+        val m = manager().answers { asked.incrementAndGet(); true }
+        assertFalse(m.sendInput("x"), "no connection"); assertTrue(m.inputLanded()); assertTrue(m.endInput())
         val out = Gated()
         m.openInputForTest(out)
-        assertFalse(m.inputPending)
+        assertTrue(m.inputLanded())
         assertTrue(m.sendInput("ab"))
         assertTrue(out.entered.await(3, TimeUnit.SECONDS))
-        assertTrue(m.inputPending, "being written"); assertFalse(m.endInput())
+        assertFalse(m.inputLanded(), "being written"); assertFalse(m.endInput())
         assertTrue(m.sendInput("\r"), "nothing has changed")
         out.open.countDown()
-        waitFor { !m.inputPending }
-        assertEquals("ab\r", out.text())
+        assertEquals(0, asked.get(), "not before all is written")
+        waitFor { m.inputLanded() }
+        assertEquals("ab\r", out.text()); assertEquals(1, asked.get())
         assertTrue(m.endInput())
-        assertFalse(m.sendInput("c")); assertFalse(m.inputPending)
+        assertFalse(m.sendInput("c")); assertTrue(m.inputLanded())
         Thread.sleep(100)
         assertEquals("ab\r", out.text())
         val next = Gated(blocked = false)
@@ -174,10 +184,53 @@ class SshManagerInputOrderTest {
         assertTrue(m.sendInput("d"), "a new connection")
     }
 
+    /** Written is not landed: the server's answer, and [SshManager]'s pause behind it. */
+    @Test fun inputLandsOnlyBehindTheAnswerOfTheServer() {
+        val asked = AtomicInteger()
+        val answer = java.util.concurrent.LinkedBlockingQueue<Boolean>()
+        val m = manager(landMs = 300).answers { asked.incrementAndGet(); answer.poll(5, TimeUnit.SECONDS) == true }
+        val out = Gated(blocked = false)
+        m.openInputForTest(out)
+        m.sendInput("ab")
+        waitFor { out.text() == "ab" }
+        Thread.sleep(100)
+        assertEquals(0, asked.get(), "only when somebody wants to know")
+        repeat(20) { assertFalse(m.endInput()); Thread.sleep(5) }
+        assertEquals(1, asked.get(), "one question at a time")
+        answer.put(false)
+        waitFor { !m.endInput() && asked.get() == 2 }
+        assertEquals(2, asked.get(), "no answer: asked again, and not ended")
+        answer.put(true)
+        Thread.sleep(150)
+        assertFalse(m.endInput(), "the pause behind the answer")
+        m.sendInput("c")   // taken before the first ones landed
+        Thread.sleep(400)
+        assertFalse(m.endInput(), "a new input starts it anew")
+        waitFor { asked.get() == 3 }
+        answer.put(true)
+        waitFor { m.endInput() }
+        assertFalse(m.sendInput("d")); assertEquals(3, asked.get()); assertEquals("abc", out.text())
+    }
+
+    /** sshd passes a big input to the pty for a while after it answered. */
+    @Test fun aBigInputLandsLaterThanASmallOne() {
+        val m = manager().answers()
+        m.openInputForTest(Gated(blocked = false))
+        fun landsIn(size: Int): Long {
+            m.sendBytes(ByteArray(size))
+            val t0 = System.nanoTime()
+            waitFor { m.inputLanded() }
+            assertTrue(m.inputLanded())
+            return (System.nanoTime() - t0) / 1_000_000
+        }
+        assertTrue(landsIn(200_000) >= 1_000)
+        assertTrue(landsIn(1) < 500, "what has landed is not waited for again")
+    }
+
     /** Whatever was taken is written, however close the end came. */
     @Test fun noInputTakenIsLostToTheEnd() {
         repeat(200) {
-            val m = manager()
+            val m = manager().answers()
             val out = Gated(blocked = false)
             m.openInputForTest(out)
             val start = CountDownLatch(1)

@@ -1715,10 +1715,18 @@ terminals within a second and leaves the rest of crd; `crd.off` ends all. A serv
 - **Back to crd.** By a quiet terminal that gets its whole first image behind the SSH one and only then takes its place and closes the
   shell: at once on a switch to the tab, or while the user only looks (crd up for 30 s, no key for 10 s); at most once in 2 min.
   After `E_TERM_TMUX` or `E_TERM_FAULT` the tab does not try until the server's next `onReady`, or for 30 min.
-  Not while the shell has input it took and has not written (`SshManager.inputPending`), and the end of its input is one step with that
-  check (`endInput`), so the way back drops none. An attempt does not wait for it: the tab stays on SSH and looks again every 5 s, over
-  a slow link as long as the writing takes. That ends either way: a piece not written in 5 s loses the shell as any lost connection.
-  Written means handed to the SSH transport, not read by the program. Closing the tab drops the queue.
+  Not while input the shell took has not landed in it (`SshManager.inputLanded`), and the end of its input is one step with that
+  check (`endInput`), so the way back drops none. Written is not landed: a shell closed within 50 ms of the last write lost the end of
+  100 kB, the Enter too. Once all is written the server is asked on the same transport (a `direct-tcpip` open to port 1, no session
+  channel): its answer comes behind the input. sshd still has to pass that through the pty to tmux (measured 2 MB in 0.9-1.8 s, 4 s
+  on a loaded box, and a close cuts the last ~18 kB), so the input counts as landed 1 s and 5 ms per kB after the answer.
+  Input taken meanwhile starts that anew; no answer in 10 s = asked again at the next look, and the shell stays. It is asked only when
+  somebody wants to close the shell: when the tab leaves the display, and at a look for the way back. An attempt does not wait: the
+  tab stays on SSH and looks again every 5 s, over a slow link as long as the input takes. That ends either way: a piece not written
+  in 5 s, or a dead link, loses the shell as any lost connection. Closing the tab drops the queue.
+  The background park asks the same and lets such a shell go 5 s later; a replaced orchestrator (`shutdown`) waits for it up to 10 s,
+  then closes all the same. The other closes without the user's word (`autoReconnect`,
+  the sweeps, the ET carrier) only take a shell that is dead already or never was the terminal.
 - **The label** ("Tailscale · crd") names what the exec transport rides (`ConnectionRegistry.execVia`), set at the attach, on the way
   back from SSH and at every `onReady` (the exec transport may have moved).
 - **Unknown keys** are refused here (`CrpTermKeys.KNOWN`, the daemon's table), for a refusal of the daemon would stop the input.

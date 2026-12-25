@@ -67,7 +67,7 @@ class CrdTabWiringTest {
             val typed = object : ByteArrayOutputStream() {
                 override fun write(b: ByteArray, off: Int, len: Int) { hold.await(); super.write(b, off, len) }
             }.also { b -> shells += b }
-            BudgetFixture.connectedManager(storage, FakeSession()).also { m: SshManager ->
+            BudgetFixture.connectedManager(storage, FakeSession { com.jcraft.jsch.RefusedTcpChannel() }).also { m: SshManager ->
                 m.openInputForTest(typed)
             }
         }
@@ -170,6 +170,7 @@ class CrdTabWiringTest {
         eventually("a over SSH") { status("a") == SessionStatus.ACTIVE && o.getConnection("a")?.isConnected == true }
         o.sendInput("a", "k")
         eventually("the key in the shell") { shells.single().toString().endsWith("k") }
+        settled()   // about a second: a shell is not left before its input landed
         assertEquals("", link("a").typed.toString())
         assertEquals(1, shells.size, "only the shown tab builds one")
         assertEquals(SessionStatus.ACTIVE, status("b"))
@@ -198,11 +199,11 @@ class CrdTabWiringTest {
         crd.up = true
     }
 
-    /** `a` has its SSH shell, the reconnect is over and its own lines are written. */
+    /** `a` has its SSH shell, the reconnect is over and its own lines have landed. */
     private fun settled() = eventually("a over SSH") {
         val reconnecting = service<Set<String>>("reconnectingSessionIds")
         status("a") == SessionStatus.ACTIVE && synchronized(reconnecting) { "a" !in reconnecting } &&
-            o.getConnection("a")?.let { it.isConnected && !it.inputPending } == true
+            o.getConnection("a")?.let { it.isConnected && it.inputLanded() } == true
     }
 
     private fun there() { o.switchTab("b"); o.switchTab("a") }
