@@ -371,6 +371,21 @@ class ReplyServerCommandTest {
         assertTrue(run(ServerExpectation.Idle, emptyInput = true).startsWith("CR_REPLY SENT "), "the placeholder without the cursor is empty too")
     }
 
+    /** F6a A1: Claude 2.1.357 writes the session's name over the whole upper rule. */
+    @Test fun aLongNameOfTheSessionIsStillTheRuleOfTheBox() {
+        val name = "$esc[38;5;114m $esc[38;5;244m[jarvis wake w-20261201T101500-ab12]… ─"
+        events(ev("stop", 1_000))
+        drawScreen(box = null)
+        screen.writeText(screen.readText().replaceFirst(rule, name))
+        assertEquals("CR_REPLY IDLE", runIdleCheck())
+        assertTrue(run(ServerExpectation.Idle, emptyInput = true).startsWith("CR_REPLY SENT "))
+        sent.delete()
+        drawScreen(box = "rozepsan")
+        screen.writeText(screen.readText().replaceFirst(rule, name))
+        assertEquals("CR_REPLY DRAFT", run(ServerExpectation.Idle, emptyInput = true))
+        assertEquals("", keys())
+    }
+
     @Test fun aDraftInTheBoxStopsASpokenPrompt() {
         events(ev("stop", 1_000))
         drawScreen(box = "rozepsan")

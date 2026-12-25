@@ -57,6 +57,8 @@ object OwnerDialog {
      *   "Continue"). Only when the dialog names the target login's e-mail, exactly one row has the focus (`❯` + blank)
      *   and no input box (`❯` + NBSP) stands below the title.
      * - `other`: a dialog's title without all of that; `box`: no dialog, Claude's input box (under its rule); `none`.
+     *   A rule all covered by the session's name is told from text by its colour, so `none` is checked once more on a
+     *   capture with the colours ([InputBoxAwk]).
      * The e-mail is compared as a fixed string with its end, so a.b@c.cz never passes for a.b@c.c.
      *
      * A key is sent only when the look differs from the one the last key was sent on, so a slow redraw never gets a
@@ -112,6 +114,9 @@ object OwnerDialog {
               S=${'$'}(timeout -k 1 2 tmux -u capture-pane -p -J -t "${'$'}P" 2>/dev/null)
               [ -n "${'$'}S" ] || { sleep 0.4; continue; }
               R=${'$'}(printf '%s\n' "${'$'}S" | LC_ALL=C awk -v em="${'$'}EM" -v title=${sq(DIALOG_TITLE)} -v title2=${sq(COPY_TITLE)} "${'$'}LOOK")
+              if [ "${'$'}R" = none ]; then
+                case "${'$'}(timeout -k 1 2 tmux -u capture-pane -p -e -t "${'$'}P" 2>/dev/null | ${InputBoxAwk.command()})" in 0|1) R=box;; esac
+              fi
               K=
               case "${'$'}R" in
                 exit|login) [ ${'$'}E1 = 1 ] || K=Down;;

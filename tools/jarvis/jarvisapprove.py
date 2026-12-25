@@ -33,12 +33,18 @@ import time
 import jarvislib as J
 
 ANSI = re.compile(r"\x1b\[[0-9;:?]*[A-Za-z]|\x1b\][^\x07]*\x07")
-RULE_RE = re.compile(r"^\s*─{20,}\s*$")
+# only from the first column: a wrapped command can hold an indented row of nothing but `─`, and taken for the frame it
+# left everything above it out of what Lukáš hears (V1)
+RULE_RE = re.compile(r"^─{20,}\s*$")
+NAMED_RE = re.compile(r"^─+ .* ─$")
 OPTION_RE = re.compile(r"^\s*(❯)?\s*(\d{1,2})\.\s+(.*?)\s*$")
-FOOTER_RE = re.compile(r"Esc to cancel")
+FOOTER_RE = re.compile(r"esc to cancel", re.IGNORECASE)  # 2.1.357 writes it with a small e
+FRAME_RE = re.compile(r"^\s*╌{10,}\s*$")
+# the head of a question, 2.1.357: `Ask · Databáze`; several questions: `Ask  Databáze   Fronta   Submit`
+ASK_RE = re.compile(r"^\s*Ask(\s+·)?\s+(\S.*?)\s*$")
 PERM_QUESTION_RE = re.compile(r"^\s*Do you want to\b.*\?\s*$")
 CHIP_RE = re.compile(r"[☐☒✔]")
-NOT_AN_ANSWER = ("Type something", "Type something.", "Chat about this")
+NOT_AN_ANSWER = ("Type something", "Type something.", "Type something else", "Chat about this")
 # verified live by the lead (2026-11-11, an isolated `tmux -L`, Claude 2.1.322): `n`+Enter RAN the command, `y`+Enter
 # ran it, Escape denied it. "Ano" = Enter ONLY while the screen shows the focus on "1. Yes" (the app's regex), else
 # stale; "Ne" = Escape. Never an option with "always" or "auto mode" (a persistent approval).
@@ -53,14 +59,17 @@ STEP_S = 0.15
 
 # what the width of the pane decides: blanks and line breaks, and the frames Claude draws around the text
 LAYOUT = re.compile(r"[\s│─╌]+")
+# the hints before "esc to cancel", squashed; a narrow pane gets fewer of them (2.1.357)
+HINTS_RE = re.compile(r"(?:(?:↑/↓tonavigate|←/→toswitch|enterto(?:select|confirm|submit)|spacetotoggle|tabtoamend|"
+                      r"ctrl\+gtoeditin\w{1,20})·)+$")
 
 
 def squash(text):
     """The text without its layout, up to the footer (the last "Esc to cancel" with the hints before it, which wrap
     too). Only for a fingerprint that holds the event or the process as well: "a b" and "ab" are one here."""
     s = LAYOUT.sub("", text)
-    i = s.rfind("Esctocancel")
-    return re.sub(r"Enterto(?:select|confirm).{0,40}$", "", s[:i]) if i >= 0 else s
+    i = max(s.rfind("Esctocancel"), s.rfind("esctocancel"))
+    return HINTS_RE.sub("", re.sub(r"Enterto(?:select|confirm).{0,40}$", "", s[:i])) if i >= 0 else s
 
 
 def plain(raw):
@@ -83,8 +92,13 @@ def parse_screen(raw):
             break
     if first is None:
         return None
-    start = next((i for i in range(first - 1, -1, -1) if RULE_RE.match(lines[i])), None)
-    if start is None:
+    # F6a A1: Claude writes the session's name into its rules. `──── jarvis ─` is the frame like a plain rule; a name over
+    # the whole row can only be guessed at here (no second rule to compare it with): then the dialog is not read at all,
+    # because a frame passed over would take the conversation above it for the dialog's own words
+    start = next((i for i in range(first - 1, -1, -1) if RULE_RE.match(lines[i]) or NAMED_RE.match(lines[i])), None)
+    cols = max(len(l) for l in lines)
+    if start is None or any(l.startswith(" ") and l.endswith(" ─") and 2 * len(l) >= cols
+                            for l in lines[start + 1:first]):
         return None
     options, pointer, cur = [], None, None
     for i in range(first, foot):
@@ -100,35 +114,42 @@ def parse_screen(raw):
                 pointer = cur["n"]
         elif cur is not None and not FOOTER_RE.search(l):
             cur["desc"] = (cur["desc"] + " " + l.strip()).strip()
-    head = [l for l in lines[start + 1:first] if l.strip() and not RULE_RE.match(l)
-            and not re.match(r"^\s*╌{10,}\s*$", l)]
+    rows = [l for l in lines[start + 1:first] if l.strip() and not RULE_RE.match(l)]
+    head = [l for l in rows if not FRAME_RE.match(l)]
     perm = bool(head) and bool(PERM_QUESTION_RE.match(head[-1]))
     chips = head[0] if head and CHIP_RE.search(head[0]) else ""
+    asks = None if perm or chips or not head else ASK_RE.match(head[0])
     if perm:
         question = head[-1].strip()
         title = head[0].strip()
-        # the command / file and the warnings are the `│` lines; the subtitle ("Run shell command") is not content.
+        # the command / file and the warnings: all rows below the first `╌` frame. A `│` stands only before a text of
+        # several rows (2.1.357), so a row without one counts too: a command left out would be approved unheard. The
+        # subtitle above the frame ("Run shell command") is not content; without a frame the `│` rows are, else all
         # A line Claude cut in the middle of a word fills the box to its last column: it joins the next WITHOUT a
         # blank (the live `…36f14f6a035` + `2/scratchpad`), a line wrapped at a blank joins with one
         width = len(lines[start].rstrip())
         content, cut = "", False
-        for l in head[1:-1]:
-            if not re.match(r"^\s*│", l):
+        framed = next((i for i, l in enumerate(rows) if FRAME_RE.match(l)), None)
+        body = rows[framed + 1:-1] if framed is not None else \
+            [l for l in head[1:-1] if re.match(r"^\s*│", l)] or head[1:-1]
+        for l in body:
+            if FRAME_RE.match(l):
+                cut = False
                 continue
             piece = re.sub(r"^\s*│\s?", "", l).strip()
             if piece:
                 content = content + piece if content and cut else (content + " " + piece).strip()
             cut = len(l.rstrip()) >= width - 1
     else:
-        title = re.sub(r"[☐☒✔←→]", "", chips).strip() if chips else ""
-        question = " ".join(re.sub(r"^\s*│\s?", "", l).strip() for l in head[1 if chips else 0:])
+        title = re.sub(r"[☐☒✔←→]", "", chips).strip() if chips else asks[2] if asks else ""
+        question = " ".join(re.sub(r"^\s*│\s?", "", l).strip() for l in head[1 if title else 0:])
         content = ""
     region = squash("\n".join(lines[start + 1:foot + 1]).replace("❯", " "))
     # rev-f5e LOW: the "❯ 1. Yes" check reads the dialog's own lines only (a "❯ 1. Yes" quoted above it is no focus)
     shown = "\n".join(lines[start + 1:foot + 1])
     return {"kind": "perm" if perm else "ask", "title": title, "content": content, "question": question,
             "options": options, "pointer": pointer,
-            "tabs": len(CHIP_RE.findall(chips)) > 1 or "Submit" in chips,
+            "tabs": len(CHIP_RE.findall(chips)) > 1 or "Submit" in chips or bool(asks and not asks[1]),
             "multi": any(o["label"] == "Type something" or o["label"].startswith(("[ ]", "[✔]", "[x]", "☐", "☒"))
                          for o in options),
             "region": region, "shown": shown}
@@ -183,6 +204,8 @@ def read_dialog(mail, name, fold=None, now=None):
         return None, f"dialog {J.short_name(name)} na obrazovce nepoznám; schval to v aplikaci"
     if p["kind"] != ("perm" if op["ev"] == "perm" else "ask"):
         return None, f"obrazovka {J.short_name(name)} neodpovídá hlášenému dialogu; schval to v aplikaci"
+    if p["kind"] == "perm" and not p["content"]:
+        return None, f"nepřečtu, co chce {J.short_name(name)} povolit; schval to v aplikaci"
     if p["kind"] == "perm" and len(p["content"]) > CONTENT_MAX:
         return None, LONG  # rev-f5e MED: what Lukáš would approve must fit the sentence he hears, whole
     return Dialog(name, t, op["ev"], op["ms"], op.get("extra") or "", p), None

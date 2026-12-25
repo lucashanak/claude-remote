@@ -8,6 +8,7 @@ import datetime
 import json
 import os
 import sys
+import textwrap
 import unittest
 from unittest import mock
 
@@ -26,6 +27,7 @@ MIN = 60 * 1000
 DAY = 24 * 60
 SID = "0000000b-0000-4000-8000-000000000000"
 T = JG.TEXT
+B = JG.BLOCKED
 # Claude Code 2.1.34x after an account switch or a restart (2026-12-23): the focus may stand on the way out
 OWNER_DIALOG = """  This session belongs to another account
   ❯ 1. Exit Claude Code
@@ -41,6 +43,10 @@ class Base(TM.Base):
         self.prompt(age_s=86400)
         self.t0 = self.fx.clock.ms
         self.g = None
+
+    def tearDown(self):
+        for c in self.tm.keys():
+            self.assertIn(c[3:], (["Enter"], ["C-e", "C-u"]), c)  # never C-c, never Escape
 
     def lines(self):
         """[(minute, kind, text)] of what Lukáš was told, each under the name of Jarvis's session."""
@@ -93,10 +99,10 @@ class PolicyTest(Base):
         self.assertEqual(self.lines(), [(15, "jblock", T["dialog"]), (37, "jsay", JG.UP_TEXT)])
         self.assertEqual(self.names, {JARVIS})  # the app replaces the warning only by a line of the same session
 
-    def test_a_dialog_of_three_days_is_reminded_once_a_day(self):
+    def test_a_dialog_of_three_days_is_reminded_every_twelve_hours(self):
         self.ok()
         self.run_min(3 * DAY, lambda: self.me("waiting"), step=2)
-        self.assertEqual([m for m, _k, _t in self.lines()], [15, 15 + DAY, 15 + 2 * DAY])
+        self.assertEqual([m for m, _k, _t in self.lines()], [15 + n * DAY // 2 for n in range(6)])
 
     def test_nine_minutes_are_no_outage(self):
         self.ok()
@@ -354,12 +360,12 @@ class PolicyTest(Base):
             self.setUp()
             self.held(*["hold:" + w] * 3)
             self.ok(1)
-            self.assertEqual([t for _m, _k, t in self.lines()], [T["blocked"]], w)
+            self.assertEqual([t for _m, _k, t in self.lines()], [B[w.removeprefix("time/")]], w)
         self.ok(60)
         self.assertEqual(len(self.lines()), 1)
         self.wake("wake", result="delivered")
         self.ok(5)
-        self.assertEqual([t for _m, _k, t in self.lines()], [T["blocked"], JG.UP_BLOCKED_TEXT])
+        self.assertEqual([t for _m, _k, t in self.lines()], [B["draft"], JG.UP_BLOCKED_TEXT])
 
     def test_r8_unreachable_is_reminded_only_after_another_failure(self):
         self.held(*["hold:draft"] * 3)
@@ -367,7 +373,7 @@ class PolicyTest(Base):
         self.assertEqual(len(self.lines()), 1)
         self.wake(why="hold:draft")
         self.ok(4)
-        self.assertEqual([t for _m, _k, t in self.lines()], [T["blocked"]] * 2)
+        self.assertEqual([t for _m, _k, t in self.lines()], [B["draft"]] * 2)
 
     def test_r8_another_process_starts_the_count_of_wakes_again(self):
         self.held("hold:draft", "hold:draft")
@@ -381,7 +387,7 @@ class PolicyTest(Base):
         self.setUp()
         self.held(*["hold:draft"] * 3)
         self.ok(2)
-        self.assertEqual([t for _m, _k, t in self.lines()], [T["blocked"]])
+        self.assertEqual([t for _m, _k, t in self.lines()], [B["draft"]])
         return (self.fx.clock.ms - self.t0) // MIN
 
     def test_t1_another_outage_after_unreachable_is_a_new_one(self):
@@ -396,7 +402,7 @@ class PolicyTest(Base):
         self.unreachable()
         self.run_min(9, self.me("dead", pid=None))
         self.ok()
-        self.assertEqual([t for _m, _k, t in self.lines()], [T["blocked"], JG.UP_BLOCKED_TEXT])
+        self.assertEqual([t for _m, _k, t in self.lines()], [B["draft"], JG.UP_BLOCKED_TEXT])
 
     def test_w3_a_moment_without_an_answer_does_not_reach_him(self):
         for kw in ({"me": self.me(), "tmux_ok": False}, {"me": None, "tmux_ok": False},
@@ -407,13 +413,13 @@ class PolicyTest(Base):
             self.assertEqual(len(self.lines()), 1, kw)  # the draft still lies in his box
             self.wake("wake", result="delivered")
             self.ok(5)
-            self.assertEqual([t for _m, _k, t in self.lines()], [T["blocked"], JG.UP_BLOCKED_TEXT], kw)
+            self.assertEqual([t for _m, _k, t in self.lines()], [B["draft"], JG.UP_BLOCKED_TEXT], kw)
 
     def test_w3_another_process_after_unreachable_can_be_reached(self):
         self.unreachable()
         self.run_min(1, self.me(), tmux_ok=False)
         self.ok(pid=12)
-        self.assertEqual([t for _m, _k, t in self.lines()], [T["blocked"], JG.UP_BLOCKED_TEXT])
+        self.assertEqual([t for _m, _k, t in self.lines()], [B["draft"], JG.UP_BLOCKED_TEXT])
 
     def test_t1_a_switch_after_unreachable_may_say_he_is_down(self):
         self.unreachable()
@@ -439,8 +445,9 @@ class PolicyTest(Base):
         self.assertEqual(saved, [self.fx.clock.ms])
 
     def test_what_is_no_unreachable_jarvis(self):
-        for whys, every in ((["hold:draft"] * 2, 70), (["hold:draft"] * 3, 20), (["hold:conversation"] * 5, 31),
-                            (["hold:proposal", "hold:gap", "saver", "hold:time", "no-reply", "hold:time/gap"], 31)):
+        for whys, every in ((["hold:draft"] * 2, 70), (["hold:conversation"] * 5, 31),
+                            (["hold:proposal", "hold:gap", "saver", "hold:time", "hold:question", "hold:time/gap", "hold:busy", "wake-off",
+                              "no-reply"], 31)):
             self.setUp()
             self.held(*whys, every=every)
             self.ok(1)
@@ -461,6 +468,230 @@ class PolicyTest(Base):
         self.prompt(age_s=0)
         self.ok(5)
         self.assertEqual(self.lines(), [])
+
+    def test_f6a_three_batches_in_a_quarter_of_an_hour_say_why_and_what_to_do(self):
+        """24. 12.: 31 wakes in a row ended in `screen-unknown` and nobody was told."""
+        for w, word in (("screen-unknown", "/rename jarvis"), ("waiting", "dialogu"), ("selector", "samotný Enter"),
+                        ("no-claude", "Spusťte"), ("dead", "Spusťte"), ("draft", "smažte"), ("mode", "na konec"),
+                        ("unknown", "Otevřete")):
+            self.setUp()
+            self.held("hold:" + w, "hold:" + w, every=6)
+            self.ok(5)
+            self.assertEqual(self.lines(), [], w)
+            self.held("hold:conversation", "hold:proposal", "hold:question", "hold:gap", "saver", "hold:" + w, every=6)
+            self.ok(1)
+            self.assertEqual([(k, t) for _m, k, t in self.lines()], [("jblock", B[w])], w)
+            self.assertIn(word, B[w])
+            self.held(*["hold:" + w] * 5)
+            self.assertEqual(len(self.lines()), 1, w)
+
+    def test_f6a_wakes_he_took_and_did_not_answer(self):
+        for w in ("no-reply", "unreadable"):
+            self.setUp()
+            for n in range(3):
+                self.assertEqual(self.lines(), [], w)
+                self.ok(6)
+                self.wake("wake", result="delivered")
+                self.ok(3)
+                self.wake(why=w)
+            self.ok(3)
+            self.assertEqual([t for _m, _k, t in self.lines()], [B[w]], w)
+            self.wake("wake", result="delivered")
+            self.ok(4)
+            self.assertEqual(len(self.lines()), 1, w)  # taken is not answered
+            self.wake("wake-said", kind="silent")
+            self.ok(4)
+            self.assertEqual([t for _m, _k, t in self.lines()], [B[w], JG.UP_BLOCKED_TEXT], w)
+
+    def test_f6a_the_reminder_after_twelve_hours_of_failures(self):
+        self.held(*["hold:screen-unknown"] * 28)
+        self.assertEqual([m for m, _k, _t in self.lines()], [93, 93 + 12 * 60])
+
+    # ------------------------------------------------------------- the line of a wake left in his box
+
+    WAKE = "w-20261224T101500-ab12"
+
+    LINE = f"[jarvis wake {WAKE}] 1 událost · cr-digest wake {WAKE}"
+
+    def claude_box(self, cols=80, on_key=lambda: None):
+        """His box as Claude 2.1.358 draws it: wrapped at blanks, and C-u takes out one row of the screen."""
+        orig, p = self.tm.__call__, self.tm.panes["%1"]
+
+        def rows():
+            return textwrap.wrap(p.box, cols - 3, break_on_hyphens=False) or [""]
+
+        def tmux(args):
+            if args[-2:] == ["C-e", "C-u"]:
+                self.tm.calls.append(list(args))
+                p.box = " ".join(rows()[:-1])
+                on_key()
+                return 0, ""
+            if args[0] == "capture-pane" and p.box and p.raw is None:
+                self.tm.calls.append(list(args))
+                return 0, "\n".join(["● Hotovo", "─" * cols, "❯\u00a0" + "\n  ".join(rows()), "─" * cols, "  profile:x"])
+            return orig(args)
+        self.m.tmux = tmux
+
+    def left(self, box=None, over=True, **kw):
+        self.setUp()
+        self.ok(5)
+        self.tm.panes["%1"].box = self.LINE if box is None else box
+        self.claude_box(**kw)
+        if over:
+            self.wake(wake=self.WAKE, why="no-reply")
+        self.wake(wake="w-20261224T102500-cd34", why="hold:draft")
+
+    def test_f6a_the_line_of_a_wake_that_is_over_is_taken_out(self):
+        for cols, keys in ((200, 1), (80, 2), (45, 3)):
+            self.left(cols=cols)
+            self.ok(1)
+            self.assertEqual((self.tm.panes["%1"].box, [c[3:] for c in self.tm.keys()]), ("", [["C-e", "C-u"]] * keys), cols)
+            self.assertEqual([e["result"] for e in self.m.ledger() if e["ev"] == "wake-box"], ["cleared"])
+            self.held("hold:draft")
+            self.ok(1)
+            self.assertEqual(self.lines(), [])  # the "draft" of that line is over with it
+            self.held("hold:draft")
+            self.ok(1)
+            self.assertEqual(len(self.lines()), 1)  # the wake nobody answered is not
+
+    def test_f6a_what_an_older_guard_left_of_the_line_is_taken_out_too(self):
+        for box in (f"[jarvis wake {self.WAKE}] 1 událost · cr-digest wake", f"[jarvis wake {self.WAKE}] 12",
+                    f"[jarvis wake {self.WAKE}] 3 události · cr-dig", f"[jarvis wake {self.WAKE}]"):
+            self.left(box)
+            self.ok(1)
+            self.assertEqual(self.tm.panes["%1"].box, "", box)
+
+    def test_f6a_the_next_row_goes_only_after_the_same_questions(self):
+        p = lambda: self.tm.panes["%1"]  # noqa: E731
+        for what, act in (("he types", lambda: setattr(p(), "activity", [self.fx.clock.ms // 1000])),
+                          ("copy-mode", lambda: setattr(p(), "mode", "1")),
+                          ("a dialog", lambda: setattr(p(), "raw", TM.screen(selector=True))),
+                          ("other words", lambda: setattr(p(), "box", "ahoj")),
+                          ("he works", lambda: self.fx.registry(JARVIS, 11, "%1", status="busy"))):
+            self.left(cols=45, on_key=act)
+            self.ok(1)
+            self.assertEqual(len(self.tm.keys()), 1, what)
+            self.assertEqual([e["result"] for e in self.m.ledger() if e["ev"] == "wake-box"], ["failed"], what)
+
+    def test_f6a_wakes_whose_enter_gets_lost_are_told_though_the_box_is_emptied(self):
+        """He takes no Enter: every wake leaves its line, every line is taken out, and that is no recovery."""
+        self.ok(5)
+        self.claude_box()
+        for n in range(12):
+            self.assertEqual(len(self.lines()), int(n >= 3), n)
+            self.tm.panes["%1"].box = self.LINE
+            self.wake("wake", result="uncertain:no-confirm", wake=self.WAKE)
+            self.ok(3)
+            self.wake(wake=self.WAKE, why="no-reply")
+            self.ok(4)
+            self.assertEqual(self.tm.panes["%1"].box, "")
+        self.assertEqual([t for _m, _k, t in self.lines()], [B["no-enter"]])
+        self.assertEqual([e["result"] for e in self.m.ledger() if e["ev"] == "wake-box"], ["cleared"] * 12)
+        self.wake("wake", result="delivered")
+        self.ok(4)
+        self.assertEqual([t for _m, _k, t in self.lines()], [B["no-enter"], JG.UP_BLOCKED_TEXT])
+
+    def test_f6a_three_in_a_row_is_said_only_of_three_of_a_kind(self):
+        for whys, text in ((["unreadable", "no-reply", "no-reply"], "Jarvis se probudí, ale neodpověděl, pane."),
+                           (["no-reply", "no-reply", "unreadable"], "ale jeho odpověď nešla přečíst, pane."),
+                           (["no-reply"] * 3, "třikrát po sobě neodpověděl")):
+            self.setUp()
+            for w in whys:
+                self.ok(6)
+                self.wake("wake", result="delivered")
+                self.wake(why=w)
+            self.ok(1)
+            self.assertIn(text, self.lines()[-1][2], whys)
+        # and a wake whose Enter did not go is no wake that he left without an answer
+        self.setUp()
+        self.held("hold:draft", "hold:draft")
+        self.wake("wake", result="uncertain:marker-missing")
+        self.held("no-reply")
+        self.ok(1)
+        self.assertEqual([t for _m, _k, t in self.lines()], [B["no-enter"]])
+
+    def test_f6a_a_prompt_does_not_mend_a_screen_that_cannot_be_read(self):
+        def talk():
+            self.fx.clock.advance(1)
+            self.prompt(age_s=0)
+        self.tm.panes["%1"].raw = "● Hotovo\n\n$ "
+        for _ in range(4):
+            self.held(*["hold:screen-unknown"] * 3)
+            self.ok(2)
+            talk()
+            self.ok(10)
+        self.assertEqual([t for _m, _k, t in self.lines()], [B["screen-unknown"]])
+        self.tm.panes["%1"].raw = None  # `/rename jarvis`, and the box is there
+        talk()
+        self.ok(5)
+        self.assertEqual([t for _m, _k, t in self.lines()], [B["screen-unknown"], JG.UP_BLOCKED_TEXT])
+        self.held("hold:screen-unknown", "hold:screen-unknown")  # counted from the start
+        self.ok(1)
+        self.assertEqual(len(self.lines()), 2)
+
+    def test_f6a_after_his_prompt_the_count_starts_again(self):
+        self.held(*["hold:draft"] * 3)
+        self.fx.clock.advance(1)
+        self.prompt(age_s=0)
+        self.held("hold:draft", "hold:draft")
+        self.ok(1)
+        self.assertEqual([k for _m, k, _t in self.lines()], ["jblock", "jsay"][:len(self.lines())])
+        n = len(self.lines())
+        self.held("hold:draft")
+        self.ok(1)
+        self.assertEqual(len(self.lines()), n + 1)
+
+    def test_f6a_a_batch_lukas_took_over_starts_the_count_again(self):
+        self.held("hold:draft", "hold:draft", "lukas-took-over", "hold:draft")
+        self.ok(1)
+        self.assertEqual(self.lines(), [])
+
+    def test_f6a_the_line_goes_right_after_the_wake_that_left_it(self):
+        self.ok(5)
+        self.claude_box()
+        self.tm.panes["%1"].box = self.LINE
+        self.wake(wake=self.WAKE, why="no-reply")
+        self.ok(1)
+        self.assertEqual(self.tm.panes["%1"].box, "")
+
+    def test_f6a_anything_else_in_the_box_stays(self):
+        line = self.LINE
+        for box in ("rozepsaný text", "[jarvis wake", f"[jarvis wake {self.WAKE}] 1 udělej", line[:-1] + "9", line + " a ještě", "Pane: " + line, "/clear"):
+            self.left(box)
+            self.ok(3)
+            self.assertEqual((self.tm.panes["%1"].box, self.tm.keys()), (box, []), box)
+        self.left(over=False)  # that wake is still under way: its Enter may come
+        self.ok(3)
+        self.assertEqual(self.tm.keys(), [])
+
+    def test_f6a_no_key_into_a_dialog_or_over_somebodys_hands(self):
+        for what in ("selector", "activity", "mode", "busy", "off"):
+            self.left()
+            p = self.tm.panes["%1"]
+            if what == "selector":
+                p.raw = TM.screen(box=p.box) + "\n  1. Ano\n❯ 2. Ne\nEnter to confirm"
+            elif what == "activity":
+                p.activity = [self.fx.clock.ms // 1000 - 5]
+            elif what == "mode":
+                p.mode = "1"
+            elif what == "busy":
+                self.fx.registry(JARVIS, 11, "%1", status="busy")
+            else:
+                open(self.env.path("off"), "w").close()
+            self.ok(1)
+            self.assertEqual(self.tm.keys(), [], what)
+
+    def test_f6a_one_try_for_every_failed_wake(self):
+        self.left()
+        self.tm.panes["%1"].echo = True
+        orig = self.tm.__call__
+        self.m.tmux = orig  # the keys do nothing
+        self.ok(10)
+        self.assertEqual(len(self.tm.keys()), 1)
+        self.wake(why="hold:draft")
+        self.ok(3)
+        self.assertEqual(len(self.tm.keys()), 2)
+        self.assertEqual([t for _m, _k, t in self.lines()], [B["draft"]])
 
     def test_wakes_lost_in_an_outage_are_not_counted_after_it(self):
         self.ok()

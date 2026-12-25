@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """A stand-in for Claude Code in a tmux pane, for the mail tests on a PRIVATE tmux socket (test_jarvismail.py).
 
-    jarvis_fake_claude.py --home H --name N [--mode idle|selector|noecho|deafenter] [--turn S]
+    jarvis_fake_claude.py --home H --name N [--mode idle|selector|noecho|deafenter] [--title T] [--turn S]
 
 Draws what the 2.1.319 spike showed (rule, `❯`+NBSP input row with a dim placeholder, rule, footer; a selector with
 its key hints; "✶ …… (Ns" while a turn runs, "✻ … done" after it), reads keys in raw mode, and on Enter with text
@@ -80,7 +80,9 @@ class Fake:
         else:
             if self.status_line:
                 rows.append(self.status_line)
-            rows.append(rule)
+            # 2.1.357: the session's name in the upper rule, over all of it when it is long
+            t = self.a.title if len(self.a.title) <= W - 3 else self.a.title[:W - 4] + "…"
+            rows.append(f"{ESC}[38;5;244m{(' ' + t).rjust(W - 2, '─')} ─{ESC}[39m" if t else rule)
             shown = "" if self.mode == "noecho" else self.buf
             if shown:
                 chunks = [shown[i:i + W - 2] for i in range(0, len(shown), W - 2)]
@@ -164,6 +166,7 @@ def main():
     ap.add_argument("--home", required=True)
     ap.add_argument("--name", required=True)
     ap.add_argument("--mode", default="idle", choices=["idle", "selector", "noecho", "deafenter"])
+    ap.add_argument("--title", default="")
     ap.add_argument("--turn", type=float, default=0.4)
     Fake(ap.parse_args()).run()
 

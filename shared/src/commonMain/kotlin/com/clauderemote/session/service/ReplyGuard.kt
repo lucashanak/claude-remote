@@ -223,8 +223,7 @@ object ReplyGuard {
      * the typed text stays in the input, but no selector default gets picked.
      *
      * [emptyInput] (Jarvis' conversation mode): right before the first key the pane is captured and its input box must
-     * be empty — the row under a rule that starts with `❯`+NBSP, once the dim placeholder and the reversed cursor are
-     * cut (the same reading as `cr-session facts`' draft, [CloseFacts]). A draft, or no box at all (another screen),
+     * be empty, as [InputBoxAwk] reads it (the installed `cr-session` v5 still reads it the old way, [CloseFacts]). A draft, or no box at all (another screen),
      * prints `CR_REPLY DRAFT` and nothing is typed: the spoken text would be glued to whatever was typed there.
      *
      * `claude-remote-ev <EV> <name_b64> <epoch_ms> <pid> <extra_b64>` lines come from
@@ -400,18 +399,8 @@ object ReplyGuard {
             "[ -n \"\$LT\" ] && [ -n \"\$LW\" ] && [ \"\$LT\" -gt \"\$LW\" ] 2>/dev/null; }; "
     }
 
-    /**
-     * Prints `0` for an empty input box, `1` for a draft, `-` when no box is on the screen. A copy of the reading in
-     * [CloseFacts] (`FACT draft`), spelled with `$` here (that one is a `§` template): the box row is the one right
-     * below a `─` rule that starts with `❯`+NBSP; dim (`ESC[2m`, the "Try …" placeholder) and reversed (`ESC[7m`, the
-     * cursor) runs are dropped, then the colours, NBSPs and blanks; whatever is left was typed.
-     */
-    private val DRAFT_AWK = "LC_ALL=C awk -v esc=\"\$(printf '\\033')\" '" +
-        "function plain(s) { gsub(esc \"\\\\[[0-9;]*m\", \"\", s); return s } " +
-        "{ p = plain(\$0); if (rule && index(p, \"\\342\\235\\257\\302\\240\") == 1) cand = \$0; rule = (index(p, \"\\342\\224\\200\") == 1) } " +
-        "END { if (cand == \"\") { print \"-\"; exit } s = cand; sub(/^[^\\342]*\\342\\235\\257\\302\\240/, \"\", s); " +
-        "gsub(esc \"\\\\[(0;)?2m[^\" esc \"]*\", \"\", s); gsub(esc \"\\\\[7m[^\" esc \"]*\", \"\", s); " +
-        "s = plain(s); gsub(/\\302\\240/, \"\", s); gsub(/[ \\t]/, \"\", s); print (s == \"\" ? 0 : 1) }'"
+    /** Prints `0` for an empty input box, `1` for a draft, `-` when no box is on the screen ([InputBoxAwk]). */
+    private val DRAFT_AWK = InputBoxAwk.command()
 
     /** The server's ms of `CR_REPLY SENT <ms>` (emptyInput), null when it did not say (or not in ms). */
     fun sentAtServerMs(output: String?): Long? =

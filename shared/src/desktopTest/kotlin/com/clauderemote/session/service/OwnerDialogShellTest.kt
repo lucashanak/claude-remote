@@ -159,6 +159,14 @@ class OwnerDialogShellTest {
         assertEquals(OwnerDialog.Result.NONE, r.result, r.out)
     }
 
+    /** F6a A1: a long name of the session covers the whole upper rule of the box. */
+    @Test fun noDialogEndsAtTheInputBoxUnderALongName() {
+        val g = "\u001b[38;5;244m"
+        val r = run("Welcome back\n$g dlouhý název… ─\n\u001b[39m\u276F\u00a0\n$g${"─".repeat(17)}")
+        assertFalse(r.entered)
+        assertEquals(OwnerDialog.Result.NONE, r.result, r.out)
+    }
+
     @Test fun withoutTheTargetsEmailNothingIsSent() {
         val r = run(dialog(" ❯ Copy to $em (Org) and continue"), email = null)
         assertFalse(r.entered)

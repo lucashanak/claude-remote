@@ -50,7 +50,8 @@ every 30 min. `<state>/wake-off` switches the wakes off (templates only), the sa
 account is spent (≥ 95 % 7 d / ≥ 85 % 5 h). `alerts` in status.json adds {wake: on|<why off>, saver}.
 
 F5g: jarvisguard.Guard looks at Jarvis himself in every tick (dialog, not running, no registry record, tmux silent) and
-tells Lukáš once per outage; its state is `guard` in d-state.json.
+tells Lukáš once per outage, with the reason when three wakes in a row did not get through (F6a); its state is `guard` in
+d-state.json.
 """
 import argparse
 import fcntl
@@ -145,7 +146,7 @@ class Daemon:
             self.acct = JC.AccountWorker(env, st.get("acct"), mail=self.mail.mail, log=self.log, guard=self.guard)
         except Exception:
             self.log("acct off: " + traceback.format_exc(limit=3))
-        # F5g V3: Jarvis's fresh conversation once a day (`/clear`); lazy, and only next to a working guard
+        # F5g V3: Jarvis's fresh conversation once a day (`/clear`, then its name); lazy, and only next to a working guard
         self.fresh = None
         self._fresh_state = st.get("fresh")
         try:

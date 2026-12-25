@@ -1272,9 +1272,13 @@ class SlotAndReasonTest(Base):
             self.advance(1.6)
         return [e["why"] for e in self.m.ledger() if e["ev"] == "wake-fallback"]
 
-    def test_time_carries_the_last_real_reason(self):
+    def test_the_end_of_the_run_does_not_hide_the_reason(self):
         self.tm.panes["%1"].box = "rozepsané"
-        self.assertEqual(self.fallback_why(60, 10, 10), ["hold:time/draft"])
+        self.assertEqual(self.fallback_why(60, 10, 10), ["hold:draft"])
+
+    def test_f6a_the_reason_is_known_even_when_every_look_came_late(self):
+        self.tm.panes["%1"].box = "rozepsané"
+        self.assertEqual(self.fallback_why(10, 10, 10), ["hold:draft"])
 
     def test_time_alone_stays_time(self):
         self.assertEqual(self.fallback_why(10, 10, 10), ["hold:time"])

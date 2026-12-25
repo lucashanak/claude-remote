@@ -43,7 +43,8 @@ switch) and the mode lets it (`wake_allowed`: dnd = incidents and perm/ask; bloc
 The sources: blocks after their grace (perm/ask/waiting/question/limit/stuck mail), task results, fired watches and
 reminders, incidents, and three new ones: a session busy without any sign of life for 30 min (`stuck`), a session
 that vanished or lost its claude in the middle of work or with Jarvis's task (`crashed`), an account crossing 80/90 %
-of its 5 h or 7 d window (`usage`); plus a round every 30 min when something Jarvis has not seen changed (`round`).
+of its 5 h or 7 d window (`usage`); plus a round every 30 min when something Jarvis has not seen changed (`round`),
+unless all of it is new and closed sessions (F6a A5, `_no_news`).
 One wake at a time, ≤ 1 per 5 min, ≤ 60 a day; never while Lukáš talks to Jarvis (his prompt or a client's input on
 Jarvis < 2 min, or Jarvis not idle), never while a proposal waits, never with mail off. The line is FIXED:
 `[jarvis wake w-…] N událostí · cr-digest wake w-…` (the batch is `<state>/wakes/<w-id>.json`), pasted through the
@@ -52,8 +53,8 @@ I5 no client input in 20 s / copy-mode / hold). His FINAL text of that turn (sto
 his Stop) becomes one j-line; an answer starting `[ticho]` says nothing (perm/ask/waiting and his own steps are told
 anyway); a lost Enter gets two more over exactly our line (a deliberate deviation from the mail's I4 "≤ 2 Enters per
 message": a wake may get up to 4 Enters, each only while the box holds exactly our line, see `_recover_enter`); no
-paste within 3 min or no answer within 3 min of the Enter that took
-of the paste = the batch's template lines. Jarvis's own account at ≥ 95 % 7 d or ≥ 85 % 5 h = the saver: no wakes,
+paste within 3 min (a little longer when only the end of jarvis-d's run holds it, F6a A4) or no answer within 3 min
+of the Enter that took = the batch's template lines. Jarvis's own account at ≥ 95 % 7 d or ≥ 85 % 5 h = the saver: no wakes,
 templates only, said once in the delta.
 """
 import base64
@@ -116,6 +117,8 @@ MIN_TIME_LEFT_S = 25
 # the wake must be in Jarvis's box this long after its batch formed, and his answer must follow this long after the
 # paste; otherwise the batch goes out as today's template lines (the fallback)
 PASTE_WAIT_MS = 3 * 60 * 1000
+# F6a A4: a wake that only the end of jarvis-d's run holds waits for the next run (cron, every minute) past its 3 minutes
+NEXT_RUN_MS = 90 * 1000
 REPLY_WAIT_MS = 3 * 60 * 1000
 # F5g R4: a batch that blocks nobody waits for the question Lukáš is about to answer at most this long past its deadline,
 # also when nobody can tell whether one is open (Mail._pending counts an error as a question)
@@ -123,6 +126,10 @@ QUESTION_WAIT_MS = 10 * 60 * 1000
 # "never during Lukáš's conversation": his prompt to Jarvis, or input of a client attached to Jarvis, this fresh
 CONVERSATION_MS = 2 * 60 * 1000
 ROUND_MS = 30 * 60 * 1000
+# F6a A5: a round is no news when all of it is sessions Lukáš or the app closed and new ones, except on an account at
+# ROUND_USAGE % or more, and except within ROUND_TALK_MS of Lukáš's words to Jarvis (he may wait for the end of them)
+ROUND_TALK_MS = 6 * 3600 * 1000
+ROUND_USAGE = 80
 STUCK_MS = 30 * 60 * 1000
 # live 2026-11-12: one session waiting for its workflow agents was "stuck" 4x in a day; one episode is told at most
 # once in 3 h per session, even when an event comes in between and the silence starts again
@@ -1537,10 +1544,7 @@ class AlertWorker:
         if self._today(now, "wakes") >= WAKE_DAY_MAX:
             return "day-cap"
         # never into Lukáš's conversation with Jarvis: his prompt (typed or spoken) or a client's input on Jarvis
-        lp = 0
-        for p in ("last-prompt", "last-prompt.prev", "last-prompt.held"):
-            d = J.read_json(self.env.path(p))
-            lp = max(lp, _i(d.get("at")) if isinstance(d, dict) else 0)
+        lp = self._lukas_at()
         if lp and now - lp < CONVERSATION_MS:
             return "conversation"
         rc, out = self.mail.tmux(["list-clients", "-t", "=" + self_name, "-F", "#{client_activity}"])
@@ -1577,23 +1581,28 @@ class AlertWorker:
             # paste time left, so it always went out as templates; its 3 minutes start when the gap ends
             gap_end = (max(self.s["wakes"]) + WAKE_GAP_MS) if self.s["wakes"] else 0
             deadline = wb["at"] if wb.get("urgent") else max(wb["at"], gap_end) + PASTE_WAIT_MS
-            why = self.wake_hold(now, self_name, sessions) or (None if time_left() >= MIN_TIME_LEFT_S else "time")
+            why = self.wake_hold(now, self_name, sessions)
             t = None
             if not why:
                 t = self.mail.probe(self_name, fold, self.mail.env.now_ms())
                 why = t if isinstance(t, str) else None
-            if why:
-                if why != "time":
-                    wb["why"] = why
-                elif wb.get("why"):
-                    why = "time/" + wb["why"]  # F5g: "time" alone hid what really held it (140 of 340 in the outage)
+            # F6a A4: the run's end is asked about last. It used to come before the probe, and in the second half of every
+            # minute it hid what really held the wake (250 of 666 fallbacks said "time", nearly all in an outage)
+            late = not why and time_left() < MIN_TIME_LEFT_S
+            if late:
+                wb.setdefault("lateAt", now)
+            else:
+                wb.pop("lateAt", None)
+            if why or late:
                 # F5g B1: Lukáš is about to answer a proposal; a template now would make its Ano stale in the app, and
                 # nothing in this batch blocks him. It waits until the question cools
                 if not (wb.get("urgent") or wb.get("blocking")) and now < deadline + QUESTION_WAIT_MS \
                         and self._question_open():
                     return
+                if late and not wb.get("urgent") and now < wb["lateAt"] + NEXT_RUN_MS:
+                    return  # F6a A4: nothing holds it but the end of this run: the next one wakes him within a minute
                 if now >= deadline:
-                    self._fallback(now, mode, wb, "hold:" + why)
+                    self._fallback(now, mode, wb, "hold:" + (why or "time"))
                 return
             line = self.wake_line(wb)
             if self.M.bad_chars(line) is not None:
@@ -1833,10 +1842,7 @@ class AlertWorker:
         steps = self.auto_entries(self.s["autoAt"], now)
         if not steps:
             return
-        lukas = 0
-        for p in ("last-prompt", "last-prompt.prev", "last-prompt.held"):
-            d = J.read_json(self.env.path(p))
-            lukas = max(lukas, _i(d.get("at")) if isinstance(d, dict) else 0)
+        lukas = self._lukas_at()
         last_wake = max(self.s["wakes"]) if self.s["wakes"] else 0
         self.s["autoAt"] = now
         if last_wake > lukas:
@@ -1872,7 +1878,8 @@ class AlertWorker:
         """F5c: every 30 min a round, only when something Jarvis has not seen yet (since his delta cursor) changed
         since the last round. Normal mode only; never a template (it is not alert-worthy on its own). A session that
         merely finished (`done`) and works on no task of Jarvis's is no reason (live 2026-11-10: 12 of 26 wakes ended
-        in [ticho], nearly all such rounds); it stays in the delta."""
+        in [ticho], nearly all such rounds); it stays in the delta. F6a A5: neither are closed and new sessions alone
+        (`_no_news`)."""
         if not wake_on or mode != "normal" or self.s["wb"] is not None:
             return
         if not self.s["roundAt"]:
@@ -1904,11 +1911,35 @@ class AlertWorker:
             items.append({"name": name, "short": J.short_name(name), "kind": k})
         if not items:
             return
+        if own is None:
+            own = self.task_sessions(tasks or {}, mails or [])
+        if all(i["name"] not in own and self._no_news(sessions[i["name"]], i["kind"]) for i in items) \
+                and now - self._lukas_at() >= ROUND_TALK_MS:
+            with self.mail.lock():
+                self.mail.log("round-quiet", n=len(items))
+            return  # it stays in his delta
         n = len(items)
         self._new_batch(now, [{"src": "round", "sub": "round", "name": None, "kind": "info",
                                "text": f"Obchůzka: {n} {J.plural(n, 'změna', 'změny', 'změn')} od minula",
                                "items": items[:20]}])
         self._persist()
+
+    def _no_news(self, s, kind):
+        """F6a A5: a change of a round Jarvis answered with `[ticho]` every time (rozhodnuti-F6a.md). Not sure = news."""
+        if kind == "gone":
+            return self._closed_on_purpose(s["name"], _i(s.get("changedAt")))
+        if kind != "new":
+            return False
+        import jarvisacct as JC
+        u = (self.usage or {}).get(JC.slot_of(s, self.env)) or {}
+        v = [u.get(k) for k in ("fiveHour", "sevenDay")]
+        return all(isinstance(x, (int, float)) and x < ROUND_USAGE for x in v) \
+            and (u.get("ageS") or 0) * 1000 <= ROUND_TALK_MS
+
+    def _lukas_at(self):
+        """When Lukáš last spoke to Jarvis (a wake's own prompt is not among these files), 0 = not known."""
+        ds = [J.read_json(self.env.path(p)) for p in ("last-prompt", "last-prompt.prev", "last-prompt.held")]
+        return max(_i(d.get("at")) if isinstance(d, dict) else 0 for d in ds)
 
     def paste(self, t, line):
         """The mail's sequence without a record: load-buffer, paste-buffer -d, Enter only over exactly our line

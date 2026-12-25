@@ -1,0 +1,392 @@
+[
+ {
+  "name": "plain rule, 24 columns",
+  "screen": "● Hotovo, pane.\n\n\u001b[38;5;244m────────────────────────\n\u001b[39m❯ \n\u001b[38;5;244m────────────────────────\n  \u001b[38;5;246mprofile:x\u001b[39m",
+  "box": true,
+  "text": ""
+ },
+ {
+  "name": "short name, 24 columns",
+  "screen": "● Hotovo, pane.\n\n\u001b[38;5;244m─────────────── jarvis ─\n\u001b[39m❯ \n\u001b[38;5;244m────────────────────────\n  \u001b[38;5;246mprofile:x\u001b[39m",
+  "box": true,
+  "text": ""
+ },
+ {
+  "name": "plain rule, 45 columns",
+  "screen": "● Hotovo, pane.\n\n\u001b[38;5;244m─────────────────────────────────────────────\n\u001b[39m❯ \n\u001b[38;5;244m─────────────────────────────────────────────\n  \u001b[38;5;246mprofile:x\u001b[39m",
+  "box": true,
+  "text": ""
+ },
+ {
+  "name": "short name, 45 columns",
+  "screen": "● Hotovo, pane.\n\n\u001b[38;5;244m──────────────────────────────────── jarvis ─\n\u001b[39m❯ \n\u001b[38;5;244m─────────────────────────────────────────────\n  \u001b[38;5;246mprofile:x\u001b[39m",
+  "box": true,
+  "text": ""
+ },
+ {
+  "name": "plain rule, 96 columns",
+  "screen": "● Hotovo, pane.\n\n\u001b[38;5;244m────────────────────────────────────────────────────────────────────────────────────────────────\n\u001b[39m❯ \n\u001b[38;5;244m────────────────────────────────────────────────────────────────────────────────────────────────\n  \u001b[38;5;246mprofile:x\u001b[39m",
+  "box": true,
+  "text": ""
+ },
+ {
+  "name": "short name, 96 columns",
+  "screen": "● Hotovo, pane.\n\n\u001b[38;5;244m─────────────────────────────────────────────────────────────────────────────────────── jarvis ─\n\u001b[39m❯ \n\u001b[38;5;244m────────────────────────────────────────────────────────────────────────────────────────────────\n  \u001b[38;5;246mprofile:x\u001b[39m",
+  "box": true,
+  "text": ""
+ },
+ {
+  "name": "plain rule, 246 columns",
+  "screen": "● Hotovo, pane.\n\n\u001b[38;5;244m──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────\n\u001b[39m❯ \n\u001b[38;5;244m──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────\n  \u001b[38;5;246mprofile:x\u001b[39m",
+  "box": true,
+  "text": ""
+ },
+ {
+  "name": "short name, 246 columns",
+  "screen": "● Hotovo, pane.\n\n\u001b[38;5;244m───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────── jarvis ─\n\u001b[39m❯ \n\u001b[38;5;244m──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────\n  \u001b[38;5;246mprofile:x\u001b[39m",
+  "box": true,
+  "text": ""
+ },
+ {
+  "name": "name over the whole width, 24 columns",
+  "screen": "● Hotovo, pane.\n\n\u001b[38;5;114m \u001b[38;5;244m[jarvis wake w-20261… ─\n\u001b[39m❯ \n\u001b[38;5;244m────────────────────────\n  \u001b[38;5;246mprofile:x\u001b[39m",
+  "box": true,
+  "text": ""
+ },
+ {
+  "name": "name over the whole width, 45 columns",
+  "screen": "● Hotovo, pane.\n\n\u001b[38;5;114m \u001b[38;5;244m[jarvis wake w-20261201T101500-ab12] 1 ud… ─\n\u001b[39m❯ \n\u001b[38;5;244m─────────────────────────────────────────────\n  \u001b[38;5;246mprofile:x\u001b[39m",
+  "box": true,
+  "text": ""
+ },
+ {
+  "name": "name over the whole width, 96 columns",
+  "screen": "● Hotovo, pane.\n\n\u001b[38;5;114m \u001b[38;5;244m[jarvis wake w-20261201T101500-ab12] 1 událost · cr-digest wake w-20261201T101500-ab12 (Bran… ─\n\u001b[39m❯ \n\u001b[38;5;244m────────────────────────────────────────────────────────────────────────────────────────────────\n  \u001b[38;5;246mprofile:x\u001b[39m",
+  "box": true,
+  "text": ""
+ },
+ {
+  "name": "name over the whole width, 246 columns",
+  "screen": "● Hotovo, pane.\n\n\u001b[38;5;114m \u001b[38;5;244m[jarvis wake w-20261201T101500-ab12] 1 událost · cr-digest wake w-20261201T101500-ab12 (Branch 3) příliš žluťoučký kůň úpěl ďábelské ódy a pak se vydal na cestu kolem celého světa i s celou svou rodinou příliš žluťoučký kůň úpěl ďábelské ódy … ─\n\u001b[39m❯ \n\u001b[38;5;244m──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────\n  \u001b[38;5;246mprofile:x\u001b[39m",
+  "box": true,
+  "text": ""
+ },
+ {
+  "name": "name that just fits, not cut",
+  "screen": "● Hotovo, pane.\n\n\u001b[38;5;114m \u001b[38;5;244mxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx ─\n\u001b[39m❯ \n\u001b[38;5;244m────────────────────────────────────────────────────────────────────────────────────────────────\n  \u001b[38;5;246mprofile:x\u001b[39m",
+  "box": true,
+  "text": ""
+ },
+ {
+  "name": "name with Czech letters",
+  "screen": "● Hotovo, pane.\n\n\u001b[38;5;114m \u001b[38;5;244mpříliš žluťoučký kůň úpěl ďábelské ódy a pak se vydal na cestu kolem celého světa i s celou … ─\n\u001b[39m❯ \n\u001b[38;5;244m────────────────────────────────────────────────────────────────────────────────────────────────\n  \u001b[38;5;246mprofile:x\u001b[39m",
+  "box": true,
+  "text": ""
+ },
+ {
+  "name": "name with combining accents",
+  "screen": "● Hotovo, pane.\n\n\u001b[38;5;114m \u001b[38;5;244mpříliš žluťoučký kůň úpěl ďábelské ódy a pak se vydal na cestu kolem celého světa i s celou … ─\n\u001b[39m❯ \n\u001b[38;5;244m────────────────────────────────────────────────────────────────────────────────────────────────\n  \u001b[38;5;246mprofile:x\u001b[39m",
+  "box": true,
+  "text": ""
+ },
+ {
+  "name": "name of wide letters",
+  "screen": "● Hotovo, pane.\n\n\u001b[38;5;114m \u001b[38;5;244m会话名称很长会话名称很长会话名称很长会话名称很长会话名称很长会话名称很长会话名称很长会话名称… ─\n\u001b[39m❯ \n\u001b[38;5;244m────────────────────────────────────────────────────────────────────────────────────────────────\n  \u001b[38;5;246mprofile:x\u001b[39m",
+  "box": true,
+  "text": ""
+ },
+ {
+  "name": "name with emoji",
+  "screen": "● Hotovo, pane.\n\n\u001b[38;5;114m \u001b[38;5;244m🚀 nasazení 🚀 🚀 nasazení 🚀 🚀 nasazení 🚀 🚀 nasazení 🚀 🚀 nasazení 🚀 🚀 nasazení 🚀 🚀… ─\n\u001b[39m❯ \n\u001b[38;5;244m────────────────────────────────────────────────────────────────────────────────────────────────\n  \u001b[38;5;246mprofile:x\u001b[39m",
+  "box": true,
+  "text": ""
+ },
+ {
+  "name": "box in the session colour",
+  "screen": "● Hotovo, pane.\n\n\u001b[38;5;114m \u001b[38;5;204m[jarvis wake w-20261201T101500-ab12] 1 událost · cr-digest wake w-20261201T101500-ab12 (Bran… ─\n\u001b[39m❯ \n\u001b[38;5;204m────────────────────────────────────────────────────────────────────────────────────────────────\n  \u001b[38;5;246mprofile:x\u001b[39m",
+  "box": true,
+  "text": ""
+ },
+ {
+  "name": "box in a true colour",
+  "screen": "● Hotovo, pane.\n\n\u001b[38;5;114m \u001b[38;2;10;22;7m[jarvis wake w-20261201T101500-ab12] 1 událost · cr-digest wake w-20261201T101500-ab12 (Bran… ─\n\u001b[39m❯ \n\u001b[38;2;10;22;7m────────────────────────────────────────────────────────────────────────────────────────────────\n  \u001b[38;5;246mprofile:x\u001b[39m",
+  "box": true,
+  "text": ""
+ },
+ {
+  "name": "box in one of the 16 colours",
+  "screen": "● Hotovo, pane.\n\n\u001b[38;5;114m \u001b[96m[jarvis wake w-20261201T101500-ab12] 1 událost · cr-digest wake w-20261201T101500-ab12 (Bran… ─\n\u001b[39m❯ \n\u001b[96m────────────────────────────────────────────────────────────────────────────────────────────────\n  \u001b[38;5;246mprofile:x\u001b[39m",
+  "box": true,
+  "text": ""
+ },
+ {
+  "name": "name drawn reversed in its own colour",
+  "screen": "● Hotovo, pane.\n\n\u001b[7m\u001b[38;5;204m nnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnn\u001b[0m\u001b[38;5;244m… ─\n\u001b[39m❯ \n\u001b[38;5;244m────────────────────────────────────────────────────────────────────────────────────────────────\n  \u001b[38;5;246mprofile:x\u001b[39m",
+  "box": true,
+  "text": ""
+ },
+ {
+  "name": "dim suggestion under the name",
+  "screen": "● Hotovo, pane.\n\n\u001b[38;5;114m \u001b[38;5;244m[jarvis wake w-20261201T101500-ab12] 1 událost · cr-digest wake w-20261201T101500-ab12 (Bran… ─\n\u001b[39m❯ \u001b[2mzkus opravit testy\u001b[0m\n\u001b[38;5;244m────────────────────────────────────────────────────────────────────────────────────────────────\n  \u001b[38;5;246mprofile:x\u001b[39m",
+  "box": true,
+  "text": ""
+ },
+ {
+  "name": "dim suggestion, then a colour",
+  "screen": "● Hotovo, pane.\n\n\u001b[38;5;244m────────────────────────────────────────────────────────────────────────────────────────────────\n\u001b[39m❯ \u001b[2m\u001b[38;5;246mzkus opravit testy\u001b[0m\n\u001b[38;5;244m────────────────────────────────────────────────────────────────────────────────────────────────\n  \u001b[38;5;246mprofile:x\u001b[39m",
+  "box": true,
+  "text": ""
+ },
+ {
+  "name": "dim suggestion over two rows",
+  "screen": "● Hotovo, pane.\n\n\u001b[38;5;244m────────────────────────\n\u001b[39m❯ \u001b[2mzkus opravit všechny\n  testy a potom build\u001b[0m\n\u001b[38;5;244m────────────────────────\n  \u001b[38;5;246mprofile:x\u001b[39m",
+  "box": true,
+  "text": ""
+ },
+ {
+  "name": "cursor on the suggestion",
+  "screen": "● Hotovo, pane.\n\n\u001b[38;5;114m \u001b[38;5;244m[jarvis wake w-20261201T101500-ab12] 1 událost · cr-digest wake w-20261201T101500-ab12 (Bran… ─\n\u001b[39m❯ \u001b[7mz\u001b[0m\u001b[2mkus opravit testy\u001b[0m\n\u001b[38;5;244m────────────────────────────────────────────────────────────────────────────────────────────────\n  \u001b[38;5;246mprofile:x\u001b[39m",
+  "box": true,
+  "text": ""
+ },
+ {
+  "name": "draft under the name",
+  "screen": "● Hotovo, pane.\n\n\u001b[38;5;114m \u001b[38;5;244m[jarvis wake w-20261201T101500-ab12] 1 událost · cr-digest wake w-20261201T101500-ab12 (Bran… ─\n\u001b[39m❯ rozepsaná věta\n\u001b[38;5;244m────────────────────────────────────────────────────────────────────────────────────────────────\n  \u001b[38;5;246mprofile:x\u001b[39m",
+  "box": true,
+  "text": "rozepsaná věta"
+ },
+ {
+  "name": "draft under a plain rule",
+  "screen": "● Hotovo, pane.\n\n\u001b[38;5;244m────────────────────────────────────────────────────────────────────────────────────────────────\n\u001b[39m❯ rozepsaná věta\n\u001b[38;5;244m────────────────────────────────────────────────────────────────────────────────────────────────\n  \u001b[38;5;246mprofile:x\u001b[39m",
+  "box": true,
+  "text": "rozepsaná věta"
+ },
+ {
+  "name": "draft whose first row is empty",
+  "screen": "● Hotovo, pane.\n\n\u001b[38;5;114m \u001b[38;5;244m[jarvis wake w-20261201T101500-ab12] 1 událost · cr-digest wake w-20261201T101500-ab12 (Bran… ─\n\u001b[39m❯ \n  druhý řádek\n\u001b[38;5;244m────────────────────────────────────────────────────────────────────────────────────────────────\n  \u001b[38;5;246mprofile:x\u001b[39m",
+  "box": true,
+  "text": "druhý řádek"
+ },
+ {
+  "name": "draft over two rows",
+  "screen": "● Hotovo, pane.\n\n\u001b[38;5;244m────────────────────────\n\u001b[39m❯ oprav všechny testy\n  a potom build\n\u001b[38;5;244m────────────────────────\n  \u001b[38;5;246mprofile:x\u001b[39m",
+  "box": true,
+  "text": "oprav všechny testy a potom build"
+ },
+ {
+  "name": "draft of a coloured command",
+  "screen": "● Hotovo, pane.\n\n\u001b[38;5;244m────────────────────────────────────────────────────────────────────────────────────────────────\n\u001b[39m❯ \u001b[38;5;153m/clear\u001b[39m\n\u001b[38;5;244m────────────────────────────────────────────────────────────────────────────────────────────────\n  \u001b[38;5;246mprofile:x\u001b[39m",
+  "box": true,
+  "text": "/clear"
+ },
+ {
+  "name": "an older prompt in the history, then the box",
+  "screen": "\u001b[48;5;236m❯ dřívější dotaz ─\u001b[49m\n\n● Odpověď\n\n\u001b[38;5;114m \u001b[38;5;244m[jarvis wake w-20261201T101500-ab12] 1 událost · cr-digest wake w-20261201T101500-ab12 (Bran… ─\n\u001b[39m❯ \n\u001b[38;5;244m────────────────────────────────────────────────────────────────────────────────────────────────\n  \u001b[38;5;246mprofile:x\u001b[39m",
+  "box": true,
+  "text": ""
+ },
+ {
+  "name": "no box at all",
+  "screen": "● Hotovo\n\n$ ",
+  "box": false,
+  "text": ""
+ },
+ {
+  "name": "text that ends like the rule, in the colour of text",
+  "screen": "● Hotovo, pane.\n\n v tabulce je na konci řádku znak v tabulce je na konci řádku znak xxxxxxxxxxxxxxxxxxxxxxxxxx ─\n\u001b[39m❯ \n\u001b[38;5;244m────────────────────────────────────────────────────────────────────────────────────────────────\n  \u001b[38;5;246mprofile:x\u001b[39m",
+  "box": false,
+  "text": ""
+ },
+ {
+  "name": "text above in another colour",
+  "screen": "● Hotovo, pane.\n\n\u001b[38;5;114m \u001b[38;5;246m[jarvis wake w-20261201T101500-ab12] 1 událost · cr-digest wake w-20261201T101500-ab12 (Bran… ─\n\u001b[39m❯ \n\u001b[38;5;244m────────────────────────────────────────────────────────────────────────────────────────────────\n  \u001b[38;5;246mprofile:x\u001b[39m",
+  "box": false,
+  "text": ""
+ },
+ {
+  "name": "text above, no colours at all",
+  "screen": " nnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnn… ─\n❯ \n────────────────────────────────────────────────────────────────────────────────────────────────",
+  "box": false,
+  "text": ""
+ },
+ {
+  "name": "text above too short for the pane",
+  "screen": "● Hotovo, pane.\n\n\u001b[38;5;244m konec ─\n\u001b[39m❯ \n\u001b[38;5;244m────────────────────────────────────────────────────────────────────────────────────────────────\n  \u001b[38;5;246mprofile:x\u001b[39m",
+  "box": false,
+  "text": ""
+ },
+ {
+  "name": "name without the closing rule",
+  "screen": "● Hotovo, pane.\n\n\u001b[38;5;244m nnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnn\n\u001b[39m❯ \n\u001b[38;5;244m────────────────────────────────────────────────────────────────────────────────────────────────\n  \u001b[38;5;246mprofile:x\u001b[39m",
+  "box": false,
+  "text": ""
+ },
+ {
+  "name": "name, the row below is no whole rule",
+  "screen": "● Hotovo, pane.\n\n\u001b[38;5;114m \u001b[38;5;244m[jarvis wake w-20261201T101500-ab12] 1 událost · cr-digest wake w-20261201T101500-ab12 (Bran… ─\n\u001b[39m❯ \n\u001b[38;5;244m──────────────────────────────────────── x ─────────────────────────────────────────────────────\n  \u001b[38;5;246mprofile:x\u001b[39m",
+  "box": false,
+  "text": ""
+ },
+ {
+  "name": "name, no lower rule",
+  "screen": "\u001b[38;5;114m \u001b[38;5;244m[jarvis wake w-20261201T101500-ab12] 1 událost · cr-digest wake w-20261201T101500-ab12 (Bran… ─\n\u001b[39m❯ \n  konec obrazovky",
+  "box": false,
+  "text": ""
+ },
+ {
+  "name": "plain rule, no lower rule",
+  "screen": "\u001b[38;5;244m────────────────────────────────────────────────────────────────────────────────────────────────\n\u001b[39m❯ \n  konec obrazovky",
+  "box": false,
+  "text": ""
+ },
+ {
+  "name": "prompt mark in the history, no frame",
+  "screen": "● Text\n❯ dřívější dotaz\n\n● Odpověď",
+  "box": false,
+  "text": ""
+ },
+ {
+  "name": "an older box above, the last one not recognised",
+  "screen": "\u001b[38;5;244m────────────────────────────────────────────────────────────────────────────────────────────────\n\u001b[39m❯ \n\u001b[38;5;244m────────────────────────────────────────────────────────────────────────────────────────────────\n\n nějaký text\n\u001b[39m❯ nový text\n\u001b[38;5;244m────────────────────────────────────────────────────────────────────────────────────────────────",
+  "box": false,
+  "text": ""
+ },
+ {
+  "name": "a selector",
+  "screen": " ☐ Volba\nZvolte variantu: A, nebo B?\n\u001b[38;5;244m────────────────────────────────────────────────────────────────────────────────────────────────\n❯ 1. A\n  2. B\n\u001b[38;5;244m────────────────────────────────────────────────────────────────────────────────────────────────\nEnter to select · ↑/↓ to navigate · Esc to cancel",
+  "box": false,
+  "text": ""
+ },
+ {
+  "name": "a selector below the session name",
+  "screen": "\u001b[38;5;114m \u001b[38;5;244m[jarvis wake w-20261201T101500-ab12] 1 událost · cr-digest wake w-20261201T101500-ab12 (Bran… ─\n❯ 1. Yes\n  2. No\n\u001b[38;5;244m────────────────────────────────────────────────────────────────────────────────────────────────\nEsc to cancel",
+  "box": false,
+  "text": ""
+ },
+ {
+  "name": "draft in the colour 38;5;2",
+  "screen": "● Hotovo, pane.\n\n\u001b[38;5;244m────────────────────────────────────────────────────────────────────────────────────────────────\n\u001b[39m❯ \u001b[38;5;2msmaž vše\u001b[0m\n\u001b[38;5;244m────────────────────────────────────────────────────────────────────────────────────────────────\n  \u001b[38;5;246mprofile:x\u001b[39m",
+  "box": true,
+  "text": "smaž vše"
+ },
+ {
+  "name": "draft in the colour 38;5;7",
+  "screen": "● Hotovo, pane.\n\n\u001b[38;5;244m────────────────────────────────────────────────────────────────────────────────────────────────\n\u001b[39m❯ \u001b[38;5;7msmaž vše\u001b[0m\n\u001b[38;5;244m────────────────────────────────────────────────────────────────────────────────────────────────\n  \u001b[38;5;246mprofile:x\u001b[39m",
+  "box": true,
+  "text": "smaž vše"
+ },
+ {
+  "name": "draft in the colour 38;2;0;2;7",
+  "screen": "● Hotovo, pane.\n\n\u001b[38;5;244m────────────────────────────────────────────────────────────────────────────────────────────────\n\u001b[39m❯ \u001b[38;2;0;2;7msmaž vše\u001b[0m\n\u001b[38;5;244m────────────────────────────────────────────────────────────────────────────────────────────────\n  \u001b[38;5;246mprofile:x\u001b[39m",
+  "box": true,
+  "text": "smaž vše"
+ },
+ {
+  "name": "draft in the colour 48;5;2",
+  "screen": "● Hotovo, pane.\n\n\u001b[38;5;244m────────────────────────────────────────────────────────────────────────────────────────────────\n\u001b[39m❯ \u001b[48;5;2msmaž vše\u001b[0m\n\u001b[38;5;244m────────────────────────────────────────────────────────────────────────────────────────────────\n  \u001b[38;5;246mprofile:x\u001b[39m",
+  "box": true,
+  "text": "smaž vše"
+ },
+ {
+  "name": "draft in the colour 48;2;2;7;2",
+  "screen": "● Hotovo, pane.\n\n\u001b[38;5;244m────────────────────────────────────────────────────────────────────────────────────────────────\n\u001b[39m❯ \u001b[48;2;2;7;2msmaž vše\u001b[0m\n\u001b[38;5;244m────────────────────────────────────────────────────────────────────────────────────────────────\n  \u001b[38;5;246mprofile:x\u001b[39m",
+  "box": true,
+  "text": "smaž vše"
+ },
+ {
+  "name": "draft in the colour 58;5;7",
+  "screen": "● Hotovo, pane.\n\n\u001b[38;5;244m────────────────────────────────────────────────────────────────────────────────────────────────\n\u001b[39m❯ \u001b[58;5;7msmaž vše\u001b[0m\n\u001b[38;5;244m────────────────────────────────────────────────────────────────────────────────────────────────\n  \u001b[38;5;246mprofile:x\u001b[39m",
+  "box": true,
+  "text": "smaž vše"
+ },
+ {
+  "name": "draft after the default colour",
+  "screen": "● Hotovo, pane.\n\n\u001b[38;5;244m────────────────────────────────────────────────────────────────────────────────────────────────\n\u001b[39m❯ \u001b[38;5;2m\u001b[39msmaž vše\n\u001b[38;5;244m────────────────────────────────────────────────────────────────────────────────────────────────\n  \u001b[38;5;246mprofile:x\u001b[39m",
+  "box": true,
+  "text": "smaž vše"
+ },
+ {
+  "name": "draft after the end of dim",
+  "screen": "● Hotovo, pane.\n\n\u001b[38;5;244m────────────────────────────────────────────────────────────────────────────────────────────────\n\u001b[39m❯ \u001b[2mnáv\u001b[22msmaž vše\n\u001b[38;5;244m────────────────────────────────────────────────────────────────────────────────────────────────\n  \u001b[38;5;246mprofile:x\u001b[39m",
+  "box": true,
+  "text": "smaž vše"
+ },
+ {
+  "name": "draft after a reset of dim",
+  "screen": "● Hotovo, pane.\n\n\u001b[38;5;244m────────────────────────────────────────────────────────────────────────────────────────────────\n\u001b[39m❯ \u001b[2mnáv\u001b[0msmaž vše\n\u001b[38;5;244m────────────────────────────────────────────────────────────────────────────────────────────────\n  \u001b[38;5;246mprofile:x\u001b[39m",
+  "box": true,
+  "text": "smaž vše"
+ },
+ {
+  "name": "draft after a reset without a number",
+  "screen": "● Hotovo, pane.\n\n\u001b[38;5;244m────────────────────────────────────────────────────────────────────────────────────────────────\n\u001b[39m❯ \u001b[2mnáv\u001b[msmaž vše\n\u001b[38;5;244m────────────────────────────────────────────────────────────────────────────────────────────────\n  \u001b[38;5;246mprofile:x\u001b[39m",
+  "box": true,
+  "text": "smaž vše"
+ },
+ {
+  "name": "cursor on the only character",
+  "screen": "● Hotovo, pane.\n\n\u001b[38;5;244m────────────────────────────────────────────────────────────────────────────────────────────────\n\u001b[39m❯ \u001b[7ma\u001b[0m\u001b[39m\u001b[49m\n\u001b[38;5;244m────────────────────────────────────────────────────────────────────────────────────────────────\n  \u001b[38;5;246mprofile:x\u001b[39m",
+  "box": true,
+  "text": "a"
+ },
+ {
+  "name": "cursor inside a draft",
+  "screen": "● Hotovo, pane.\n\n\u001b[38;5;244m────────────────────────────────────────────────────────────────────────────────────────────────\n\u001b[39m❯ ab\u001b[7mc\u001b[0m\u001b[39m\u001b[49md\n\u001b[38;5;244m────────────────────────────────────────────────────────────────────────────────────────────────\n  \u001b[38;5;246mprofile:x\u001b[39m",
+  "box": true,
+  "text": "abcd"
+ },
+ {
+  "name": "cursor on the only character of the second row",
+  "screen": "● Hotovo, pane.\n\n\u001b[38;5;244m────────────────────────────────────────────────────────────────────────────────────────────────\n\u001b[39m❯ \n  \u001b[7ma\u001b[0m\n\u001b[38;5;244m────────────────────────────────────────────────────────────────────────────────────────────────\n  \u001b[38;5;246mprofile:x\u001b[39m",
+  "box": true,
+  "text": "a"
+ },
+ {
+  "name": "cursor behind a draft",
+  "screen": "● Hotovo, pane.\n\n\u001b[38;5;244m────────────────────────────────────────────────────────────────────────────────────────────────\n\u001b[39m❯ abc\u001b[7m \u001b[0m\u001b[39m\u001b[49m\n\u001b[38;5;244m────────────────────────────────────────────────────────────────────────────────────────────────\n  \u001b[38;5;246mprofile:x\u001b[39m",
+  "box": true,
+  "text": "abc"
+ },
+ {
+  "name": "cursor in an empty box",
+  "screen": "● Hotovo, pane.\n\n\u001b[38;5;244m────────────────────────────────────────────────────────────────────────────────────────────────\n\u001b[39m❯ \u001b[7m \u001b[0m\u001b[39m\u001b[49m\n\u001b[38;5;244m────────────────────────────────────────────────────────────────────────────────────────────────\n  \u001b[38;5;246mprofile:x\u001b[39m",
+  "box": true,
+  "text": ""
+ },
+ {
+  "name": "cursor on a suggestion of one letter and more words",
+  "screen": "● Hotovo, pane.\n\n\u001b[38;5;244m────────────────────────────────────────────────────────────────────────────────────────────────\n\u001b[39m❯ \u001b[7mA\u001b[0m\u001b[2m co dál\u001b[0m\n\u001b[38;5;244m────────────────────────────────────────────────────────────────────────────────────────────────\n  \u001b[38;5;246mprofile:x\u001b[39m",
+  "box": true,
+  "text": ""
+ },
+ {
+  "name": "cursor on the rest of a command",
+  "screen": "● Hotovo, pane.\n\n\u001b[38;5;244m────────────────────────────────────────────────────────────────────────────────────────────────\n\u001b[39m❯ /mod\u001b[7me\u001b[0m\u001b[2ml\u001b[0m\n\u001b[38;5;244m────────────────────────────────────────────────────────────────────────────────────────────────\n  \u001b[38;5;246mprofile:x\u001b[39m",
+  "box": true,
+  "text": "/mod"
+ },
+ {
+  "name": "text in the colour of the rule, no blank before it",
+  "screen": "● Hotovo, pane.\n\n\u001b[38;5;244mnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnn…… ─\n\u001b[39m❯ \n\u001b[38;5;244m────────────────────────────────────────────────────────────────────────────────────────────────\n  \u001b[38;5;246mprofile:x\u001b[39m",
+  "box": false,
+  "text": ""
+ },
+ {
+  "name": "name, the closing rule in the default colour after 39",
+  "screen": "● Hotovo, pane.\n\n\u001b[38;5;244m nnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnn…\u001b[39m ─\n\u001b[39m❯ \n\u001b[38;5;244m────────────────────────────────────────────────────────────────────────────────────────────────\n  \u001b[38;5;246mprofile:x\u001b[39m",
+  "box": false,
+  "text": ""
+ },
+ {
+  "name": "name, the closing rule in the default colour after 0",
+  "screen": "● Hotovo, pane.\n\n\u001b[38;5;244m nnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnn…\u001b[0m ─\n\u001b[39m❯ \n\u001b[38;5;244m────────────────────────────────────────────────────────────────────────────────────────────────\n  \u001b[38;5;246mprofile:x\u001b[39m",
+  "box": false,
+  "text": ""
+ },
+ {
+  "name": "rules in the default colour after 39",
+  "screen": "● Hotovo, pane.\n\n\u001b[38;5;244m nnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnn…\u001b[39m ─\n❯ \n────────────────────────────────────────────────────────────────────────────────────────────────\n  profile:x",
+  "box": false,
+  "text": ""
+ }
+]

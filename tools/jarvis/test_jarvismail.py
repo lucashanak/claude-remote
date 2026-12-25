@@ -1375,6 +1375,23 @@ class ScreenTest(unittest.TestCase):
         self.assertFalse(f["selector"])
         self.assertEqual(f["norm"], "1.opravparser")
 
+    def test_f6a_the_shared_screens(self):
+        """The same screens the shell reads (InputBoxAwkTest.kt): the name of the session in the upper rule, and what must
+        stay unknown."""
+        with open(os.path.join(HERE, "fixtures", "input-box.json"), encoding="utf-8") as fh:
+            vectors = json.load(fh)
+        self.assertGreater(len(vectors), 60)
+        for v in vectors:
+            with self.subTest(v["name"]):
+                f = M.screen_facts(v["screen"])
+                self.assertEqual((f["box"], f["text"]), (v["box"], v["text"]))
+
+    def test_f6a_the_name_in_the_rule_is_no_work_and_no_dialog(self):
+        for name in ("1. oprav parser", "Čekám… (4s)", "esc to cancel", "enter to confirm"):
+            for top in (f"{ESC}[38;5;244m──── {name} ─", f"{ESC}[38;5;244m {name} " + "x" * 40 + " ─"):
+                f = M.screen_facts("\n".join(["  2. druhá", top, f"{ESC}[39m❯\u00a0", f"{ESC}[38;5;244m" + "─" * 60]))
+                self.assertEqual((f["box"], f["norm"], f["selector"], f["working"]), (True, "", False, False), top)
+
 
 # ------------------------------------------------------------------------------------------------- real tmux
 
@@ -1411,9 +1428,9 @@ class PrivateTmuxTest(unittest.TestCase):
     def t(self, *args):
         return subprocess.run([self.wrap, *args], env=self.tenv, capture_output=True, text=True, timeout=10)
 
-    def start(self, mode="idle", name=TARGET):
+    def start(self, mode="idle", name=TARGET, title=""):
         cmd = f"'{sys.executable}' '{os.path.join(HERE, 'jarvis_fake_claude.py')}' --home '{self.home}' " \
-              f"--name '{name}' --mode {mode}"
+              f"--name '{name}' --mode {mode} --title '{title}'"
         self.assertEqual(self.t("new-session", "-d", "-s", name, "-x", "100", "-y", "30", cmd).returncode, 0)
         reg = os.path.join(self.home, ".claude", "sessions")
         for _ in range(100):
@@ -1458,6 +1475,13 @@ class PrivateTmuxTest(unittest.TestCase):
         r = self.m.get(rec["id"])
         self.assertEqual(r["state"], "replied")
         self.assertTrue(r["reply"].startswith("Hotovo: [jarvis " + rec["id"]))
+
+    def test_f6a_a_delivery_under_a_name_over_the_whole_rule(self):
+        self.start(title="[jarvis wake w-20261207T135531-d843] 1 událost · cr-digest wake w-20261207T135531-d843 (Branch 3) a dál")
+        top = next(ln for ln in self.t("capture-pane", "-p", "-t", "=" + TARGET + ":").stdout.splitlines() if "…" in ln)
+        self.assertEqual((len(top), top[0], top[-2:]), (100, " ", " ─"))
+        self.assertEqual(self.m.deliver(self.queue(), self.fold()), "delivered")
+        self.assertEqual(self.keys().count(b"\r"), 1)
 
     def test_a_dead_session_never_reaches_its_longer_named_neighbour(self):
         """F5k: TARGET is gone, TARGET-2 lives: nothing is typed into it and no pane of it is taken for TARGET's."""

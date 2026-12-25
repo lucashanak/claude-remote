@@ -57,6 +57,25 @@ def ask_multi():
                       "  3. [ ] Type something", "", "  4. Submit", "Enter to select · ↑/↓ to navigate · Esc to cancel"])
 
 
+# Claude 2.1.357 and 2.1.358 (drawn by the real one over a made-up API, the words are invented): a small "esc", the head
+# `Ask · …`, a `│` only before a text of several rows, the name of the session BELOW the footer
+NAME_357 = " dlouhý název session přes celou šířku okna, který se do linky nevejde cel… ─"
+
+
+def perm_357(body, pointer=1, note=(), options=("Yes", "Yes, and don't ask again for touch commands", "No")):
+    return "\n".join(["● Zkusím to.", "", RULE, " Bash command", " Zkušební příkaz", "", "╌" * 80, *body, "╌" * 80, "", *note,
+                      " Do you want to proceed?"]
+                     + [f" {'❯' if i == pointer else ' '} {i}. {o}" for i, o in enumerate(options, 1)]
+                     + ["", " tab to amend · esc to cancel", NAME_357])
+
+
+def ask_357(pointer=1, head="Ask · Databáze", box="", foot="↑/↓ to navigate · enter to select · esc to cancel"):
+    rows = [RULE, "  " + head, "", "  Kterou databázi použít?"]
+    for i, (o, d) in enumerate((("Postgres (Recommended)", "Už běží."), ("SQLite", "Jeden soubor.")), 1):
+        rows += [f"  {'❯' if i == pointer else ' '} {i}. {box}{o}", "       " + d]
+    return "\n".join(rows + [f"  {'❯' if pointer == 3 else ' '} 3. {box}Type something else", "", "  " + foot, NAME_357])
+
+
 class DialogTmux:
     """TM.FakeTmux with one dialog drawn in a pane: `screen(pointer)` draws it, Down/Up move the pointer, Enter answers
     the focused option (the dialog goes, a `work` event follows), Escape denies (the dialog goes)."""
@@ -198,6 +217,58 @@ class ParseTest(Base):
         self.assertTrue(JAP.parse_screen(ask_tabs())["tabs"])
         self.assertTrue(JAP.parse_screen(ask_multi())["multi"])
 
+    def test_f6a_the_name_of_the_session_in_the_rule_of_the_dialog(self):
+        raw = fixture("perm-bash.ansi")
+        want = JAP.parse_screen(raw)
+        self.assertEqual(JAP.parse_screen(raw.replace("─" * 80, "─" * 70 + " jarvis ─")), want)
+        # over the whole row it cannot be told from a line of text: unreadable, never the conversation as the dialog
+        above = "─" * 80 + "\nText nad dialogem.\n"
+        for name in ("x" * 76 + "…", "přejmenovaná " * 6):
+            self.assertIsNone(JAP.parse_screen(above + raw.replace("─" * 80, f" {name} ─")), name)
+
+    def test_f6a_a_permission_of_claude_2_1_357(self):
+        p = JAP.parse_screen(perm_357([" touch /etc/zkouska && rm -rf build"]))
+        self.assertEqual((p["kind"], p["title"], p["question"], p["pointer"]),
+                         ("perm", "Bash command", "Do you want to proceed?", 1))
+        self.assertEqual(p["content"], "touch /etc/zkouska && rm -rf build")  # one row has no `│`: never left out
+        rows = [" │ " + "a" * 76, " │ " + "b" * 10, " │ cat"]
+        p = JAP.parse_screen(perm_357(rows, note=[" │ Dangerous rm operation", " │ on a variable path", " A file redirect"]))
+        self.assertEqual(p["content"], "a" * 76 + "b" * 10 + " cat Dangerous rm operation on a variable path A file redirect")
+        p = JAP.parse_screen(perm_357([" │ cat", " │ " + "a" * 76], note=[" A file redirect"]))
+        self.assertEqual(p["content"], "cat " + "a" * 76 + " A file redirect")  # the frame ends a full row
+        raw = perm_357([" x"]).replace("╌" * 80 + "\n", "")  # no frame at all: everything between the head and the question
+        self.assertEqual(JAP.parse_screen(raw)["content"], "Zkušební příkaz x")
+
+    def test_f6a_a_row_of_rules_inside_a_wrapped_command_is_no_frame(self):
+        p = JAP.parse_screen(perm_357([" rm -rf ./important-dir && echo", "  " + "─" * 40, "  && ls"]))
+        self.assertEqual((p["kind"], p["title"]), ("perm", "Bash command"))
+        self.assertEqual(p["content"], "rm -rf ./important-dir && echo " + "─" * 40 + " && ls")
+
+    def test_f6a_a_permission_without_a_readable_content_is_not_offered(self):
+        real = JAP.parse_screen
+        self.addCleanup(setattr, JAP, "parse_screen", real)
+        mail = type("M", (), {
+            "check_high_impact": lambda s, n: None, "resolve_target": lambda s, n: type("T", (), {"pane": "%1"})(),
+            "fresh_events": lambda s, n, f=None: {"open": {"ev": "perm", "ms": 1}, "last": {"ev": "perm", "ms": 1}},
+            "tmux": lambda s, a: (0, perm_357([" ls"]))})()
+        self.assertIsNotNone(JAP.read_dialog(mail, "claude-server-x")[0])
+        JAP.parse_screen = lambda raw: dict(real(raw), content="")
+        d, why = JAP.read_dialog(mail, "claude-server-x")
+        self.assertIsNone(d)
+        self.assertIn("schval to v aplikaci", why)
+
+    def test_f6a_a_question_of_claude_2_1_357(self):
+        p = JAP.parse_screen(ask_357())
+        self.assertEqual((p["kind"], p["title"], p["question"], p["pointer"], p["tabs"], p["multi"]),
+                         ("ask", "Databáze", "Kterou databázi použít?", 1, False, False))
+        self.assertEqual([JAP.answerable(o) for o in p["options"]], [True, True, False])
+        self.assertTrue(JAP.parse_screen(ask_357(head="Ask  Databáze   Fronta   Submit"))["tabs"])
+        self.assertTrue(JAP.parse_screen(ask_357(box="[ ] "))["multi"])
+        fps = {JAP.fingerprint("ask", 1, JAP.parse_screen(ask_357(n, foot=f))) for n, f in (
+            (1, "↑/↓ to navigate · enter to select · esc to cancel"), (2, "enter to select · esc to cancel"),
+            (3, "enter to submit · ctrl+g to edit in VS Code · esc to cancel"), (3, "esc to cancel"))}
+        self.assertEqual(len(fps), 1)  # the pointer and the hints a narrow pane leaves out change nothing
+
     def test_no_dialog_on_a_prompt_or_the_trust_dialog(self):
         self.assertIsNone(JAP.parse_screen(TM.screen()))
         import test_jarvisacct as TA
@@ -244,6 +315,27 @@ class FlowTest(Base):
         self.assertEqual(self.keys(), ["Enter"])
         self.assertEqual(recs[0]["state"], "done")
         self.assertTrue(recs[0]["message"].startswith("Schváleno: jarvis-test může Bash"))
+
+    def test_f6a_ano_to_a_permission_and_to_a_question_of_claude_2_1_357(self):
+        self.dt.screen = lambda p: perm_357([" ls /tmp/x"], p)
+        rc, out, err = self.run_cli("propose", TARGET)
+        self.assertEqual(rc, 0, err)
+        self.assertIn("Bash ls /tmp/x. Schválit?", out)
+        recs = self.approve_and_run()
+        self.assertEqual((self.keys(), self.dt.answered, recs[0]["state"]), (["Enter"], 1, "done"))
+        self.setUp()
+        self.ms += 1000
+        self.dialog("ask", ask_357, 3)
+        self.assertEqual(self.run_cli("propose", TARGET, "--option", "3")[0], 2)  # "Type something else"
+        rc, out, err = self.run_cli("propose", TARGET, "--option", "2")
+        self.assertEqual(rc, 0, err)
+        self.approve_and_run()
+        self.assertEqual((self.keys(), self.dt.answered), (["Down", "Enter"], 2))
+        for kw in (dict(head="Ask  Databáze   Fronta   Submit"), dict(box="[ ] ")):
+            self.setUp()
+            self.ms += 1000
+            self.dialog("ask", lambda p, kw=kw: ask_357(p, **kw), 3)
+            self.assertEqual((self.run_cli("propose", TARGET, "--option", "1")[0], self.keys()), (2, []), kw)
 
     def test_a_changed_dialog_is_never_answered(self):
         self.run_cli("propose", TARGET)

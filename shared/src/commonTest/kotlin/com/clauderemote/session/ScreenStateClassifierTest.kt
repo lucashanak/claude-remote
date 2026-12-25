@@ -38,6 +38,19 @@ class ScreenStateClassifierTest {
     }
 
     @Test
+    fun theNameOfTheSessionInTheRuleIsNoWork() {
+        val name = " ✻ ○ oprav všechny testy a potom sestav bal… ─"
+        val rule = "─".repeat(name.length)
+        for (top in listOf(name, "─────── ✻ ○ testy ─")) {
+            assertEquals(ClaudeState.IDLE, ScreenStateClassifier.classify(snapshotOf("● Hotovo.", "", top, "$prompt\u00a0", rule)), top)
+            assertEquals(ClaudeState.IDLE, ScreenStateClassifier.classify(snapshotWithRedRow(2, "● Hotovo.", "", top, "$prompt\u00a0", rule)), top)
+            // the line of work above it still counts, and so does a spinner right above a box without a rule
+            assertEquals(ClaudeState.WORKING, ScreenStateClassifier.classify(snapshotWithRedRow(1, "● Čtu.", "* Coalescing…", top, "$prompt\u00a0", rule)), top)
+        }
+        assertEquals(ClaudeState.WORKING, ScreenStateClassifier.classify(snapshotOf("● Čtu.", "✻ Coalescing…", "$prompt\u00a0")))
+    }
+
+    @Test
     fun permissionDialogNumberedSelector_isApproval() {
         val snapshot = snapshotOf(
             "Allow Bash to run this command?",

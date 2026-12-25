@@ -419,9 +419,9 @@ class SessionOpsIntegrationTest {
     fun factsReadTheInputBoxAndTheProcessesOfThePane() {
         val rule = "\\342\\224\\200\\342\\224\\200\\342\\224\\200"
         val prompt = "\\342\\235\\257\\302\\240"
-        fun pane(name: String, input: String) {
+        fun pane(name: String, input: String, top: String = rule, bottom: String = rule) {
             val script = File(fixture.root, "$name.sh")
-            script.writeText("printf 'history\\n$rule\\n$prompt$input\\n$rule\\n  status\\n'; exec sleep 3600\n")
+            script.writeText("printf 'history\\n$top\\n$prompt$input\\n$bottom\\n  status\\n'; exec sleep 3600\n")
             assertEquals(0, fixture.tmux("new-session", "-d", "-s", name, "bash ${script.absolutePath}").exit)
             waitUntil(5_000, "$name drawn") { fixture.tmux("capture-pane", "-p", "-t", "=$name:").out.contains("status") }
         }
@@ -431,6 +431,12 @@ class SessionOpsIntegrationTest {
         assertContains(cr("facts", "claude-server-typed").out, "FACT draft 1")
         assertContains(cr("facts", "claude-server-hint").out, "FACT draft 0")
         assertContains(cr("facts", "claude-server-empty").out, "FACT draft 0")
+        // F6a A1: the session's name over the whole upper rule. The app's own facts read that box; `cr-session` v5 says "-"
+        val grey = "\\033[38;5;244m"
+        for ((name, input, want) in listOf(Triple("claude-server-long", "hello", "1"), Triple("claude-server-long0", "", "0"))) {
+            pane(name, "\\033[39m$input", top = "$grey a \\342\\224\\200\\033[39m", bottom = "$grey$rule\\033[39m")
+            assertContains(viaStdin(CloseFactsCommands.closeFactsCommand(name, null)).out, "FACT draft $want")
+        }
         assertEquals("rozepsaný vstup", CloseFactsCommands.parse(cr("facts", "claude-server-typed").out).reasons.first { it.code.name == "DRAFT" }.text)
 
         // a stand-in claude: its sleep is claude's own child (an MCP-like helper), not a foreign process

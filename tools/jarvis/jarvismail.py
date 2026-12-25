@@ -300,12 +300,7 @@ def run_tmux(tmux_bin, args, timeout_s=2):
 
 # ---------------------------------------------------------------------------------------------------------- screen
 
-_SGR = re.compile(r"\x1b\[[0-9;:]*m")
-# Claude draws the placeholder ("Try …") dim and the cursor reversed; typed text has neither (spike, 2.1.319, and
-# CloseFacts on 2.1.316/2.1.318). What is left once those spans are cut is a draft.
-_DIM_SPAN = re.compile(r"\x1b\[(?:0;)?2m[^\x1b]*")
-_REV_SPAN = re.compile(r"\x1b\[7m[^\x1b]*")
-_OTHER_ESC = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
+_ESC = re.compile(r"\x1b\[([0-9;]*)m|\x1b\[[0-9;:?]*[A-Za-z]")
 PROMPT = "❯ "   # ❯ + NBSP: the input box row (the selector's pointer is ❯ + a plain space)
 RULE = "─"           # ─
 # A turn in progress: "✶ Coalescing… (4s · ↓ 82 tokens)". The finished-turn line "✻ Baked for 2s · done 7:19 AM"
@@ -318,45 +313,103 @@ _NUM_POINTER = re.compile(r"❯\s*\d+\.\s")
 _NUM_SIBLING = re.compile(r"^\s+\d+\.\s")
 
 
+class _Row:
+    """One row of the screen: `plain`; `typed` = without what Claude draws dim (the placeholder "Try …") and the cursor
+    on it (a reversed character before dim ones; one on typed text is typed too); the colour of its first and last character that is no blank ("" = the default one)."""
+    __slots__ = ("plain", "typed", "first", "last")
+
+    def __init__(self):
+        self.plain, self.typed, self.first, self.last = "", "", None, ""
+
+
+def _sgr(params, dim, rev, fg):
+    p = params.split(";")
+    i = 0
+    while i < len(p):
+        v = p[i]
+        if v in ("", "0"):
+            dim, rev, fg = False, False, ""
+        elif v in ("2", "22"):
+            dim = v == "2"
+        elif v in ("7", "27"):
+            rev = v == "7"
+        elif v == "39":
+            fg = ""
+        elif v in ("38", "48", "58"):
+            n = 2 if p[i + 1:i + 2] == ["5"] else 4
+            if v == "38":
+                fg = " ".join(p[i + 1:i + 1 + n])
+            i += n
+        elif len(v) == 2 and v[0] in "39" and v[1] in "01234567":
+            fg = v
+        i += 1
+    return dim, rev, fg
+
+
+def _rows(raw):
+    """The screen as rows. tmux writes only the changes of the attributes, so they carry over from row to row."""
+    dim, rev, fg = False, False, ""
+    out = []
+    for line in (raw or "").replace("\r", "").split("\n"):
+        row, at, cursor = _Row(), 0, ""
+        for m in [*_ESC.finditer(line), None]:
+            text = line[at:m.start() if m else len(line)]
+            if text:
+                row.plain += text
+                if rev and not dim:
+                    cursor += text
+                elif not dim:
+                    row.typed, cursor = row.typed + cursor + text, ""
+                if text.strip(" "):
+                    cursor = "" if dim else cursor
+                    row.first = fg if row.first is None else row.first
+                    row.last = fg
+            if m:
+                at = m.end()
+                if m.group(1) is not None:
+                    dim, rev, fg = _sgr(m.group(1), dim, rev, fg)
+        row.typed += cursor
+        out.append(row)
+    return out
+
+
+def _titled(top, bottom):
+    """F6a A1: the box's upper rule when the session's name covers all of it (Claude 2.1.357): ` <name>… ─`, no `─` at its
+    start. Several marks at once, else it is not taken for one: a blank before the name, ` ─` at the end, that `─` in the
+    colour of the lower rule (never the default one), the lower rule nothing but `─`, and the length: a character takes
+    two columns at most, so the row has at least half as many as the rule. The same reading in awk: InputBoxAwk.kt."""
+    t, b = top.plain.rstrip(" "), bottom.plain.rstrip(" ")
+    return t.startswith(" ") and t.endswith(" " + RULE) and not b.strip(RULE) \
+        and top.last == bottom.first and bool(top.last) and 2 * len(t) >= len(b)
+
+
 def screen_facts(raw):
     """Facts of a `capture-pane -p -e` screen: {box, text, norm, selector, working}.
 
-    box: the LAST row that starts with ❯+NBSP right below a rule, up to the next rule (a wrapped draft spans rows).
-    text/norm: what the box holds once the placeholder and the cursor are cut (norm: without whitespace).
+    box: the LAST row that starts with ❯+NBSP, when it stands right below a rule (plain, or with the session's name in it)
+    and a rule follows (a wrapped draft spans rows). Only that last row counts: when its frame is not one, an older box
+    above it (what a resize leaves behind) says nothing about now.
+    text/norm: what the box holds once the placeholder is cut (norm: without whitespace).
     """
-    lines = (raw or "").replace("\r", "").split("\n")
-    plain = [_OTHER_ESC.sub("", _SGR.sub("", l)) for l in lines]
-    top = None
-    for i in range(len(plain) - 1, 0, -1):
-        if plain[i].startswith(PROMPT) and plain[i - 1].startswith(RULE):
-            top = i
-            break
+    rows = _rows(raw)
+    plain = [r.plain for r in rows]
+    at = next((i for i in range(len(plain) - 1, 0, -1) if plain[i].startswith(PROMPT)), None)
+    end = None if at is None else next((j for j in range(at + 1, min(len(plain), at + 16))
+                                        if plain[j].startswith(RULE)), None)
+    framed = at is not None and (plain[at - 1].startswith(RULE) or (end is not None and _titled(rows[at - 1], rows[end])))
     f = {"box": False, "text": "", "norm": "", "selector": False, "working": False}
-    lo = (top - 7) if top is not None else 0
-    tail = plain[max(0, lo):]
+    # the rule above the box may hold the session's name: words, not a sign of work or of a dialog
+    tail = [p for i, p in enumerate(plain) if not framed or (i >= at - 7 and i != at - 1)]
     if any(_HINT.search(p) for p in tail):
         f["selector"] = True
     if any(_NUM_POINTER.search(p) for p in tail) and any(_NUM_SIBLING.search(p) for p in tail):
         f["selector"] = True
     if any(_WORKING.search(p) for p in tail):
         f["working"] = True
-    if top is None:
+    if not framed or end is None:
         return f
-    end = None
-    for j in range(top + 1, min(len(plain), top + 16)):
-        if plain[j].startswith(RULE):
-            end = j
-            break
-    if end is None:
-        return f
-    parts = []
-    for j in range(top, end):
-        r = lines[j]
-        if j == top:
-            k = r.find(PROMPT)
-            r = r[k + len(PROMPT):]
-        r = _REV_SPAN.sub("", _DIM_SPAN.sub("", r))
-        parts.append(_OTHER_ESC.sub("", _SGR.sub("", r)).replace(" ", " ").strip())
+    parts = [rows[at].typed.removeprefix(PROMPT)] + [r.typed for r in rows[at + 1:end]]
+    parts = [p.replace("\u00a0", " ").strip() for p in parts]
     f["box"] = True
     f["text"] = " ".join(p for p in parts if p)
     f["norm"] = norm_box(f["text"])

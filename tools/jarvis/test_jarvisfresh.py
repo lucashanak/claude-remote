@@ -33,6 +33,9 @@ class Tmux(TM.FakeTmux):
     clears = True   # Enter over "/clear" runs it
     event = True    # … and the SessionStart hook speaks
     stuck = False   # C-e C-u do nothing
+    renames = True  # Enter over "/rename jarvis" gives the name: no event, no turn, `name` in the registry (2.1.357)
+    named = None
+    collides = False  # another live conversation holds the name (2.1.358)
 
     def __call__(self, args):
         if args[0] == "send-keys":
@@ -48,6 +51,13 @@ class Tmux(TM.FakeTmux):
                     self.fx.registry(JARVIS, 11, "%1", sid=NEW, status_at=self.fx.clock.ms)
                     if self.event:
                         self.fx.append_events(ev_line("start", JARVIS, self.fx.clock.ms, 11, "source=clear exe=2.1.355"))
+                return 0, ""
+            if args[-1] == "Enter" and p.box == JF.RENAME:
+                self.calls.append(list(args))
+                if self.renames:
+                    p.box, self.named = "", "jarvis"
+                    self.fx.registry(JARVIS, 11, "%1", sid=NEW, status_at=self.fx.clock.ms, nameSource=(
+                        "collision" if self.collides else "user"), title="jarvis" + "-tichy-potok" * self.collides)
                 return 0, ""
         return super().__call__(args)
 
@@ -107,8 +117,133 @@ class ClearTest(Base):
         self.fx.clock.advance(24 * 3600)
         self.guard.s["okSince"] = self.fx.clock.ms
         self.fx.registry(JARVIS, 11, "%1", sid=NEW)
+        self.w.s["renameBy"] = 0
         self.tick()
         self.assertEqual(len(self.enters()), 2)
+
+    # ------------------------------------------------------------- F6a A2: the name after it
+
+    def cleared(self):
+        self.tick()
+        self.tick()
+        self.assertEqual(self.w.s["result"], "ok")
+        self.tm.calls.clear()
+
+    def test_f6a_the_fresh_conversation_gets_a_short_name(self):
+        self.cleared()
+        self.tick()
+        self.assertEqual([c[0] for c in self.tm.writes()], ["load-buffer", "paste-buffer", "send-keys"])
+        self.assertTrue(self.w.open())  # no wake into it
+        self.w = self.worker(json.loads(json.dumps(self.w.state)))
+        self.tick()
+        self.assertEqual((self.tm.named, self.w.s["renamed"], self.w.s["result"], self.w.open()),
+                         ("jarvis", "ok", "ok", False))
+        for _ in range(5):
+            self.tick(60)
+        self.assertEqual(len(self.enters()), 1)
+
+    def test_f6a_only_after_a_clear_of_its_own_and_only_without_the_name(self):
+        self.assertEqual(self.w.s["renameBy"], 0)
+        self.w.s["day"] = time.strftime("%Y-%m-%d", time.localtime(self.fx.clock.ms / 1000))
+        self.tick()
+        self.assertEqual(self.tm.writes(), [])
+        self.setUp()
+        self.cleared()
+        self.fx.registry(JARVIS, 11, "%1", sid=NEW, title="jarvis")
+        self.tick()
+        self.assertEqual((self.tm.writes(), self.w.s["renamed"]), ([], "ok"))
+
+    def test_f6a_the_name_waits_for_an_empty_box_an_idle_jarvis_and_his_wake(self):
+        for what in ("draft", "busy", "dialog", "client", "wake", "time", "off"):
+            self.setUp()
+            self.cleared()
+            if what == "draft":
+                self.pane().box = "rozepsané"
+            elif what == "busy":
+                self.fx.registry(JARVIS, 11, "%1", sid=NEW, status="busy")
+            elif what == "dialog":
+                self.pane().selector = True
+            elif what == "client":
+                self.pane().activity = [self.fx.clock.ms // 1000]
+            elif what == "wake":
+                self.alerts = {"wb": {"id": "w"}}
+            elif what == "time":
+                self.left = 20.0
+            else:
+                open(self.env.path(JF.FRESH_OFF), "w").close()
+            self.tick()
+            self.assertEqual((self.tm.writes(), self.w.open()), ([], False), what)
+            self.tick(601)
+            self.tick(5)
+            self.assertEqual((self.tm.writes(), self.w.s["renamed"]), ([], "late"), what)
+
+    def test_f6a_a_name_that_does_not_take_leaves_an_empty_box_and_nothing_else(self):
+        self.tm.renames = False
+        self.cleared()
+        self.tick()
+        self.tick(61)
+        self.assertEqual([c[3:] for c in self.tm.keys()], [["Enter"], ["C-e", "C-u"]])
+        self.assertEqual((self.pane().box, self.w.s["renamed"], self.w.s["result"], self.w.open()),
+                         ("", "cleaned", "ok", False))
+        for _ in range(5):
+            self.tick(60)
+        self.assertEqual(len(self.enters()), 1)
+
+    def test_f6a_the_name_that_claude_gives_when_another_session_holds_it_will_do(self):
+        self.tm.collides = True
+        self.cleared()
+        self.tick()
+        self.tick()
+        self.assertEqual((self.w.s["renamed"], self.w.open()), ("ok", False))
+        for title, source in (("jarvis-na-telefonu", "user"), ("jarvisek", "collision")):  # not given by our command
+            self.setUp()
+            self.cleared()
+            self.fx.registry(JARVIS, 11, "%1", sid=NEW, title=title, nameSource=source)
+            self.tick()
+            self.assertEqual(self.w.s["phase"], "rename", title)
+
+    def test_f6a_no_name_into_another_process(self):
+        for kw in (dict(pid=13), dict(proc_start="888")):
+            self.setUp()
+            self.cleared()
+            pid = kw.pop("pid", 11)
+            if pid != 11:
+                self.fx.procs.pop(11)
+                self.fx.ppids[pid] = 10
+            self.fx.registry(JARVIS, pid, "%1", sid=NEW, **kw)
+            self.tick()
+            self.assertEqual((self.tm.writes(), self.w.s["renamed"]), ([], "process-gone"), pid)
+
+    def test_f6a_a_name_whose_enter_did_not_go_is_cleaned_at_once(self):
+        self.cleared()
+        orig = self.m.tmux
+
+        def tmux(args):
+            rc = orig(args)
+            if args[0] == "paste-buffer":
+                self.pane().mode = "1"
+            return rc
+        self.m.tmux = tmux
+        self.tick()
+        self.assertEqual((self.tm.keys(), self.pane().box), ([], JF.RENAME))
+        self.pane().mode = "0"
+        self.tick()  # long before VERIFY_MS
+        self.assertEqual((self.pane().box, self.w.open()), ("", True))
+
+    def test_f6a_the_name_never_goes_out_over_other_words(self):
+        self.cleared()
+        orig = self.m.tmux
+
+        def tmux(args):
+            rc = orig(args)
+            if args[0] == "paste-buffer":
+                self.pane().box += " a ještě"
+            return rc
+        self.m.tmux = tmux
+        self.tick()
+        self.tick(61)
+        self.assertEqual((self.tm.keys(), self.pane().box, self.w.s["renamed"]),
+                         ([], "/rename jarvis a ještě", "failed"))
 
     def test_not_before_four_in_the_morning(self):
         lt = time.localtime(self.fx.clock.ms / 1000)
@@ -309,7 +444,8 @@ class DaemonTest(Base):
             d = self.daemon()
             d.tick()
             self.fx.clock.advance(60)
-        self.assertEqual(len(self.enters()), 1, d.errors)
+        self.assertEqual(len(self.enters()), 2, d.errors)  # the `/clear` and the name
+        self.assertEqual(self.tm.named, "jarvis")
         st = J.read_json(self.env.path("d-state.json"))["fresh"]
         self.assertEqual((st["result"], st["phase"]), ("ok", None))
         self.assertIs(d.alerts.fresh_open.__self__, d.fresh)

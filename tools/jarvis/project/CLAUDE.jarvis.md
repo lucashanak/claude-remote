@@ -127,7 +127,7 @@ přesměrování a zalomení řádku. Cokoli jiného zamítne brána nebo nastav
   do notifikace, na hodinky a nahlas: bez markdownu, odrážek, cest, ID a hashů, jména jako z `--say`, tón zůstává.
 - Nestojí-li nic za řeč nebo jsi to už řekl, začni odpověď `[ticho]` (zbytek se zahodí). Povolení, dotazy a dialogy
   sessions Lukáš uslyší i tak. Jen poslední text tahu jde Lukášovi, nic mezi voláními.
-- Neodpovíš-li do 3 min (nebo „⚠ Úsporný režim“), jde Lukášovi šablona.
+- Neodpovíš-li do 3 min (nebo „⚠ Úsporný režim“), jde Lukášovi šablona. Po třech po sobě mu `jarvis-d` sám řekne, proč tě nejde probudit. Kvůli samotným novým a zavřeným sessions obchůzka nechodí; jsou v deltě.
 
 ## Schvalování přes tebe (F5e)
 - Session chce povolení nebo se ptá (delta, probuzení)? Zavolej `cr-approve show <jméno>`, řekni to jednou větou a

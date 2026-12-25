@@ -79,7 +79,7 @@ class Fx:
         return d
 
     def registry(self, name, pid, pane, status="idle", account=None, alive=True, proc_start="777", sid=None,
-                 cwd="/home/u/proj", status_at=None, started_at=None, waiting_for=None, window="@1", **extra):
+                 cwd="/home/u/proj", status_at=None, started_at=None, waiting_for=None, window="@1", title=None, **extra):
         cfg = self.account_dir(account) if account else os.path.join(self.home, ".claude")
         d = {"pid": pid, "sessionId": sid or f"{pid:08x}-0000-4000-8000-000000000000", "cwd": cwd,
              "startedAt": started_at or T0 - 3600000, "procStart": proc_start, "version": "2.1.319",
@@ -87,6 +87,8 @@ class Fx:
              "status": status, "statusUpdatedAt": status_at or T0 - 60000, "updatedAt": status_at or T0 - 60000}
         if waiting_for:
             d["waitingFor"] = waiting_for
+        if title:
+            d["name"] = title  # the conversation's name (`/rename`)
         d.update(extra)
         with open(os.path.join(cfg, "sessions", f"{pid}.json"), "w") as f:
             json.dump(d, f)

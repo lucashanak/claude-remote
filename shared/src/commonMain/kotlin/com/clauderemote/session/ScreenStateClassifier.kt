@@ -74,6 +74,9 @@ object ScreenStateClassifier {
     /** A bordered-box row that carries actual content (not just the frame). */
     private val BOX_CONTENT_REGEX = Regex("""│\s*[^│\s]""")
 
+    /** The upper rule of the input box with the session's name in it: `──── name ─` or ` a long na… ─`. */
+    private val NAMED_RULE_REGEX = Regex("""^[ ─].* ─\s*$""")
+
     /** Rounded top/bottom border of Claude Code's dialog boxes. */
     private val BOX_BORDER_REGEX = Regex("""[╭╰]─""")
 
@@ -105,6 +108,9 @@ object ScreenStateClassifier {
                 val row = snapshot.rows[r]
                 val text = row.text
                 if (BOX_CONTENT_REGEX.containsMatchIn(text)) continue
+                // F6a: the rule right above the box may hold the session's name (all of it, when the name is long);
+                // its characters and its colour (/color red) say nothing about work.
+                if (r == boxRow - 1 && NAMED_RULE_REGEX.containsMatchIn(text)) continue
                 val reds = row.isRedFg
                 for (i in text.indices) {
                     val ch = text[i]

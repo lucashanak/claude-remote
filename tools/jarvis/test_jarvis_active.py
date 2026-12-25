@@ -505,10 +505,90 @@ class RelayTest(Base):
         self.quiet()
         self.approval()
         self.tick()
-        self.assertEqual((self.wb()["phase"], self.wb().get("why")), ("pending", "proposal"))
+        self.assertEqual(self.wb()["phase"], "pending")
         self.advance(10.1)
-        self.tick(time_left=5)  # cooled, but no time left in this run: the ledger still says why it waited
-        self.assertEqual([e["why"] for e in self.m.ledger() if e["ev"] == "wake-fallback"], ["hold:time/proposal"])
+        self.tick(time_left=5)  # cooled, but no time left in this run (F6a A4): the next one wakes him
+        self.assertEqual((self.fallbacks(), self.wb()["phase"]), ([], "pending"))
+        self.advance(0.5)
+        self.tick()
+        self.assertEqual(self.wb()["phase"], "pasted")
+
+    def fallbacks(self):
+        return [e["why"] for e in self.m.ledger() if e["ev"] == "wake-fallback"]
+
+    def test_f6a_the_end_of_a_run_never_hides_what_holds_a_wake(self):
+        """250 of 666 fallbacks said `hold:time`: the deadline fell into the second half of a minute."""
+        self.pane().raw = "● Hotovo\n\n$ "
+        self.perm()
+        self.tick(time_left=20)
+        self.advance(3.1)
+        self.tick(time_left=20)
+        self.assertEqual(self.fallbacks(), ["hold:screen-unknown"])
+
+    def test_f6a_a_reason_that_is_over_is_not_blamed(self):
+        self.pane().box = "rozepsané"
+        self.perm()
+        self.tick()
+        self.pane().box = ""
+        self.advance(3.1)
+        self.tick(time_left=20)
+        self.assertEqual((self.fallbacks(), self.wb()["phase"]), ([], "pending"))
+        self.advance(0.5)
+        self.tick()  # the next run
+        self.assertEqual((self.fallbacks(), self.wb()["phase"]), ([], "pasted"))
+
+    def test_f6a_no_wake_is_lost_to_the_end_of_a_run_but_it_does_not_wait_for_ever(self):
+        self.pane().box = "rozepsané"
+        self.perm()
+        self.tick()
+        self.pane().box = ""
+        self.advance(3.1)
+        self.tick(time_left=20)
+        self.assertEqual((self.fallbacks(), self.tm.writes()), ([], []))
+        self.advance(1.5)
+        self.tick(time_left=20)
+        self.assertEqual(self.fallbacks(), ["hold:time"])
+        self.assertEqual([a["kind"] for a in self.alerts()], ["block"])
+
+    def test_f6a_an_urgent_batch_does_not_wait_for_the_next_run(self):
+        self.perm()
+        self.tick(time_left=20)
+        self.wb()["urgent"] = True
+        self.tick(time_left=20)
+        self.assertEqual(self.fallbacks(), ["hold:time"])
+
+    def test_f6a_the_wait_for_the_next_run_is_counted_from_its_last_reason(self):
+        """Held by the run's end, then by something else, then by the run's end again: a new wait."""
+        self.perm()
+        self.tick(time_left=20)
+        self.advance(1)
+        self.pane().box = "rozepsané"
+        self.tick()
+        self.assertNotIn("lateAt", self.wb())
+        self.advance(1.9)
+        self.tick(time_left=20)
+        self.assertNotIn("lateAt", self.wb())  # the draft holds it, the end of the run does not
+        self.pane().box = ""
+        self.advance(0.2)
+        self.tick(time_left=20)
+        self.assertEqual((self.fallbacks(), self.wb()["phase"]), ([], "pending"))
+
+    def test_f6a_a_wake_goes_in_over_a_name_across_the_whole_rule(self):
+        """24. 12.: the title of Jarvis's conversation was longer than his window."""
+        g = "\x1b[38;5;244m"
+        orig = self.tm.__call__
+
+        def named(args):
+            rc, out = orig(args)
+            if args[0] == "capture-pane":
+                out = out.replace(g + "─" * 60, g + " [jarvis wake w-20261207T135531-d843] 1 událost · cr-digest w… ─", 1)
+                self.assertIn("cr-digest w… ─\x1b[39m\n", out)
+            return rc, out
+        self.m.tmux = named
+        self.perm()
+        self.tick()
+        self.assertEqual(self.wb()["phase"], "pasted")
+        self.assertEqual(self.wb()["paste"], "delivered")
 
     def test_f5g_a_blocking_batch_goes_out_over_the_hot_question(self):
         self.perm()
@@ -2496,6 +2576,54 @@ class LiveDebugTest(CliBase):
     def test_4_a_plain_finish_of_a_foreign_session_wakes_no_round(self):
         self.assertIsNone(self.round_with(state="idle", prevState="busy"))
         self.assertEqual(cr_digest.classify(self.sessions[TARGET]), "done")
+
+    def quiet_round(self, *, usage=(10, 10), closed=False, talk_h=7, state="idle", new=True, prev=None, **kw):
+        """F6a A5: a round of one change. `usage` = (5 h, 7 d) of its account."""
+        if usage:
+            self.fx.usage("nekrachni", *usage)
+        self.prompt(age_s=talk_h * 3600)
+        if closed:
+            import datetime
+            at = datetime.datetime.fromtimestamp(self.fx.clock.ms / 1000 + 30 * 60, datetime.timezone.utc)
+            self.fx.closed({"tmuxName": TARGET, "at": at.strftime("%Y-%m-%dT%H:%M:%SZ"), "durable": True, "by": "app:x"})
+        return self.round_with(state=state, prevState=prev, new=new, account="nekrachni", **kw)
+
+    def test_f6a_new_and_closed_sessions_alone_wake_no_round(self):
+        self.assertIsNone(self.quiet_round())
+        self.assertEqual(cr_digest.classify(self.sessions[TARGET]), "new")
+        self.assertEqual([e["n"] for e in self.m.ledger() if e["ev"] == "round-quiet"], [1])
+        self.setUp()
+        self.assertIsNone(self.quiet_round(state="gone", new=False, prev="idle", closed=True))
+
+    def test_f6a_what_may_matter_still_wakes_a_round(self):
+        for what, kw in (("nobody closed it", dict(state="gone", new=False, prev="idle")),
+                         ("a new one on a spent account", dict(usage=(10, 87))),
+                         ("its account is not known", dict(usage=None)),
+                         ("Lukáš spoke to him 4 hours ago and may wait for the end", dict(talk_h=3.5)),
+                         ("claude does not run in it", dict(state="dead", new=False, prev="idle")),
+                         ("it came back", dict(new=False, prev="gone"))):
+            self.setUp()
+            self.assertEqual((self.quiet_round(**kw) or {"entries": [{}]})["entries"][0].get("src"), "round", what)
+
+    def test_f6a_old_numbers_of_an_account_are_no_knowledge(self):
+        for age_h, wakes in ((7, True), (1, False)):
+            self.setUp()
+            self.quiet_round()
+            self.w.usage = {k: dict(v, ageS=age_h * 3600) for k, v in self.w.usage.items()}
+            self.assertEqual(self.w._no_news(self.sessions[TARGET], "new"), not wakes, age_h)
+
+    def test_f6a_one_thing_that_matters_brings_the_whole_round(self):
+        self.fx.usage("nekrachni", 10, 10)
+        self.sessions[OTHER] = sess(OTHER, state="gone", prevState="idle", changedAt=self.fx.clock.ms + 30 * MIN,
+                                    changedGen=3)
+        wb = self.quiet_round()
+        self.assertEqual(sorted(i["kind"] for i in wb["entries"][0]["items"]), ["gone", "new"])
+
+    def test_f6a_a_new_or_closed_session_of_a_task_wakes_him(self):
+        self.prompt()
+        self.task_mail(self.task())
+        self.advance(3)
+        self.assertEqual(self.quiet_round()["entries"][0]["items"][0]["kind"], "new")
 
     def test_4_a_finish_of_his_task_or_anything_else_does(self):
         self.prompt()

@@ -714,7 +714,7 @@ down). The pane is the one the restart typed into (`display-message -t '=name:'`
 dialog opens on "Exit Claude Code" and the copy asks a second time ("Copy this session to <login>?", opened on "Go
 Back", because the new login's organization may read the history; the app's own switch dialog says that). The script
 looks every 0.4 s until its own deadline (bash `$SECONDS`: 30 s, then ≤ 10 s after each Enter); NONE once Claude's
-input box stood 4 s with no dialog, never before 12 s. One look reads the whole capture, trims the rows and joins them
+input box stood 4 s with no dialog, never before 12 s (the box is read as in "Reading Claude's input box" below). One look reads the whole capture, trims the rows and joins them
 with one blank (Claude wraps long lines itself on a narrow pane). It moves the focus (Down / Up) and presses Enter once
 per dialog, a key only when the look changed since the last one, and only when, from the last dialog title down:
 - the dialog names the target: "Logged in as <e-mail>", then "Copy to <e-mail>"; the second one in its title;
@@ -728,6 +728,23 @@ a focus that does not move, another dialog, or a Claude Code that drops the "Log
 dialog stays for the user. The result (`CONFIRMED`, `SENT`, `MISMATCH`, `NONE`, `TIMEOUT`, `NOEMAIL`, `NOPANE`,
 `FAILED`, `UNKNOWN`) is logged as "Account dialog after the switch of …". A switch that did not restart claude asks
 nothing.
+
+### Reading Claude's input box
+
+Several places read the box from `tmux capture-pane -p -e` before a key goes in: `ReplyGuard` (a spoken prompt, the idle
+check before a switch), the close facts, `OwnerDialog`, and on the server `jarvismail.screen_facts` (mail, wakes, guard).
+They share one rule: `InputBoxAwk.kt` for the shells the app sends, `screen_facts` in Python, both tested on
+`tools/jarvis/fixtures/input-box.json`. The box is the last row that starts with `❯` + NBSP, between two rules. Since
+Claude Code 2.1.357 the session's name stands in the upper one (`──── name ─`) and covers all of it when it is long
+(` a long na… ─`, no `─` at its start). Such a row counts only with several marks at once: the blank before the name, ` ─` at
+the end in the colour of the lower rule, a lower rule of nothing but `─`, and its length. Dim text (a suggestion, with the
+cursor on it) was not typed; the character under the cursor in other text was. When in doubt there is no box, and
+nothing is typed. Not yet on this rule: `cr-session facts` (its text is bound to `SessionOpsScript.VERSION`, and a new
+version rewrites a script on live servers; there a draft under such a name is not seen: `FACT draft -`) and crd
+(`crd/internal/input/screen.go`: such a session is refused as one without a box).
+
+In the box C-u takes out one row of the screen, not the whole wrapped line (Claude 2.1.358). The guard, which takes out the
+line of a wake whose Enter got lost, repeats it and reads the box again before every key.
 
 ## Priority sessions (★ „Prioritní“)
 
