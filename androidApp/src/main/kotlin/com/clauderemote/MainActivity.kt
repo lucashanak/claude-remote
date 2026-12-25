@@ -11,9 +11,15 @@ import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
 import androidx.fragment.app.FragmentActivity
 import androidx.core.content.FileProvider
+import androidx.lifecycle.lifecycleScope
+import com.clauderemote.session.AppLock
 import com.clauderemote.session.NetworkCallbackHub
+import com.clauderemote.session.PickSource
+import com.clauderemote.session.PickedFiles
 import com.clauderemote.session.SessionOrchestrator
 import com.clauderemote.session.TabManager
+import com.clauderemote.session.readPicked
+import com.clauderemote.session.service.AlertAnswers
 import com.clauderemote.storage.AppSettings
 import com.clauderemote.storage.PlatformPreferences
 import com.clauderemote.storage.ServerStorage
@@ -36,6 +42,9 @@ import java.io.File
  * the previously-active tab, which is where it would have landed anyway.
  */
 private const val RESTORE_WAIT_MS = 30_000L
+
+/** Whether this process unlocked the app (AppLock): kept across a recreated activity, asked again by a new start. */
+@Volatile private var appUnlocked = false
 
 /** requestPermissions code for POST_NOTIFICATIONS. */
 private const val NOTIFICATION_PERMISSION_REQUEST = 1001
@@ -96,20 +105,20 @@ class MainActivity : FragmentActivity() {
     // a request from onCreate waits for the first composition instead of being dropped.
     private val quickAccessRequests =
         kotlinx.coroutines.flow.MutableStateFlow<com.clauderemote.session.QuickTarget?>(null)
+    // The session of a tapped notification, for App to open; waits for the first composition the same way.
+    private val openSessionRequests = kotlinx.coroutines.flow.MutableStateFlow<String?>(null)
     @Volatile private var pendingSaveBytes: ByteArray? = null
 
     private val keyFilePicker = registerForActivityResult(
         androidx.activity.result.contract.ActivityResultContracts.GetContent()
     ) { uri ->
-        if (uri != null) {
-            try {
-                val content = contentResolver.openInputStream(uri)?.bufferedReader()?.readText() ?: ""
-                keyFileCallback?.invoke(content)
-            } catch (e: Exception) {
-                FileLogger.error("MainActivity", "Failed to read key file", e)
-            }
-        }
+        val deliver = keyFileCallback
         keyFileCallback = null
+        if (uri != null && deliver != null) lifecycleScope.launch {
+            val read = withContext(Dispatchers.IO) { readPicked(listOf(pickSource(uri)), PickedFiles.KEY_MAX_BYTES) }
+            read.files.firstOrNull()?.let { (bytes, _) -> deliver(bytes.decodeToString()) }
+            read.problem?.let(::toast)
+        }
     }
 
     private val importFilePicker = registerForActivityResult(
@@ -133,17 +142,34 @@ class MainActivity : FragmentActivity() {
     private val attachFilePicker = registerForActivityResult(
         androidx.activity.result.contract.ActivityResultContracts.OpenMultipleDocuments()
     ) { uris ->
-        val files = uris.mapNotNull { uri ->
-            try {
-                val bytes = contentResolver.openInputStream(uri)?.readBytes() ?: return@mapNotNull null
-                bytes to attachmentName(uri)
-            } catch (e: Exception) {
-                FileLogger.error("MainActivity", "Failed to read attached file", e)
-                null
-            }
-        }
-        attachFileCallback?.invoke(files)
+        val deliver = attachFileCallback
         attachFileCallback = null
+        if (deliver != null) lifecycleScope.launch {
+            var read: PickedFiles? = null
+            try {
+                read = withContext(Dispatchers.IO) { readPicked(uris.map(::pickSource), PickedFiles.ATTACH_MAX_BYTES) }
+            } finally {
+                // Exactly once, also when the activity goes away meanwhile: the attach button waits for it.
+                deliver(read?.files.orEmpty())
+            }
+            read?.problem?.let(::toast)
+        }
+    }
+
+    private fun toast(text: String) =
+        android.widget.Toast.makeText(applicationContext, text, android.widget.Toast.LENGTH_LONG).show()
+
+    /** Asks the provider (possibly over the network) for the name and the size: not on the main thread. */
+    private fun pickSource(uri: android.net.Uri): PickSource {
+        val size = try {
+            contentResolver.query(uri, arrayOf(android.provider.OpenableColumns.SIZE), null, null, null)?.use { c ->
+                val idx = c.getColumnIndex(android.provider.OpenableColumns.SIZE)
+                if (idx >= 0 && c.moveToFirst() && !c.isNull(idx)) c.getLong(idx) else null
+            }
+        } catch (e: Exception) {
+            null
+        }
+        return PickSource(attachmentName(uri), size) { contentResolver.openInputStream(uri) }
     }
 
     /**
@@ -253,39 +279,73 @@ class MainActivity : FragmentActivity() {
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
-        enableEdgeToEdge()
+        // The app's surfaces are dark whatever the system theme: light icons in both bars (applyInvertLayer turns them).
+        val dark = androidx.activity.SystemBarStyle.dark(android.graphics.Color.TRANSPARENT)
+        enableEdgeToEdge(dark, dark)
         super.onCreate(savedInstanceState)
+        val lockEnabled = getSharedPreferences("claude_remote", MODE_PRIVATE).getBoolean("biometric_lock_enabled", false)
+        locked.value = AppLock.lockedAtStart(lockEnabled, recreated = savedInstanceState != null, unlockedBefore = appUnlocked)
+        appUnlocked = !locked.value
         initApp()
         // A recreated activity (savedInstanceState) still carries the intent it was first started with: replaying it
         // would pull the user back to Jarvis.
         if (savedInstanceState == null) handleQuickAccessIntent(intent)
         if (savedInstanceState == null) handleJarvisUndoIntent(intent)
 
-        val prefs = getSharedPreferences("claude_remote", MODE_PRIVATE)
-        if (prefs.getBoolean("biometric_lock_enabled", false)) {
-            val executor = androidx.core.content.ContextCompat.getMainExecutor(this)
-            val biometricPrompt = androidx.biometric.BiometricPrompt(this, executor,
+        if (locked.value) {
+            // Built in onCreate also for a recreation: that is how a prompt still on screen finds its new callback.
+            lockPrompt = androidx.biometric.BiometricPrompt(this, ContextCompat.getMainExecutor(this),
                 object : androidx.biometric.BiometricPrompt.AuthenticationCallback() {
-                    override fun onAuthenticationSucceeded(result: androidx.biometric.BiometricPrompt.AuthenticationResult) {}
-                    override fun onAuthenticationError(errorCode: Int, errString: CharSequence) {
-                        if (errorCode == androidx.biometric.BiometricPrompt.ERROR_USER_CANCELED ||
-                            errorCode == androidx.biometric.BiometricPrompt.ERROR_NEGATIVE_BUTTON) {
-                            finishAffinity()
-                        }
-                    }
+                    override fun onAuthenticationSucceeded(result: androidx.biometric.BiometricPrompt.AuthenticationResult) =
+                        onLockPromptEnd(null, null)
+                    override fun onAuthenticationError(errorCode: Int, errString: CharSequence) =
+                        onLockPromptEnd(errorCode, errString.toString())
                 })
-
-            val promptInfo = androidx.biometric.BiometricPrompt.PromptInfo.Builder()
-                .setTitle("Claude Remote")
-                .setSubtitle("Authenticate to access")
-                .setAllowedAuthenticators(
-                    androidx.biometric.BiometricManager.Authenticators.BIOMETRIC_STRONG or
-                    androidx.biometric.BiometricManager.Authenticators.DEVICE_CREDENTIAL
-                )
-                .build()
-
-            biometricPrompt.authenticate(promptInfo)
+            askUnlock()
         }
+    }
+
+    // The app lock: while it is on, setContent draws LockScreen instead of App. The orchestrator and the notifications
+    // run on; what an intent asked for (a session, Jarvis, "Vrátit") waits in its flow until App is drawn.
+    private val locked = androidx.compose.runtime.mutableStateOf(false)
+    private val lockProblem = androidx.compose.runtime.mutableStateOf<String?>(null)
+    private val noScreenLock = androidx.compose.runtime.mutableStateOf(false)
+    private var lockPrompt: androidx.biometric.BiometricPrompt? = null
+
+    private fun askUnlock() {
+        // BIOMETRIC_STRONG | DEVICE_CREDENTIAL is not supported on API 28-29
+        val biometric = if (Build.VERSION.SDK_INT in 28..29) androidx.biometric.BiometricManager.Authenticators.BIOMETRIC_WEAK
+            else androidx.biometric.BiometricManager.Authenticators.BIOMETRIC_STRONG
+        val allowed = biometric or androidx.biometric.BiometricManager.Authenticators.DEVICE_CREDENTIAL
+        val can = androidx.biometric.BiometricManager.from(this).canAuthenticate(allowed) ==
+            androidx.biometric.BiometricManager.BIOMETRIC_SUCCESS
+        val secure = (getSystemService(KEYGUARD_SERVICE) as android.app.KeyguardManager).isDeviceSecure
+        noScreenLock.value = AppLock.entry(can, secure) == AppLock.Entry.NO_SCREEN_LOCK
+        if (noScreenLock.value) return
+        lockProblem.value = null
+        lockPrompt?.authenticate(
+            androidx.biometric.BiometricPrompt.PromptInfo.Builder()
+                .setTitle("Claude Remote")
+                .setSubtitle("Odemkni aplikaci")
+                .setAllowedAuthenticators(allowed)
+                .build()
+        )
+    }
+
+    private fun onLockPromptEnd(errorCode: Int?, message: String?) {
+        when (AppLock.afterPrompt(errorCode)) {
+            AppLock.State.UNLOCKED -> unlock()
+            AppLock.State.CLOSE_APP -> finishAffinity()
+            AppLock.State.LOCKED -> {
+                FileLogger.log("MainActivity", "App lock: the prompt ended with error $errorCode, still locked")
+                lockProblem.value = message
+            }
+        }
+    }
+
+    private fun unlock() {
+        appUnlocked = true
+        locked.value = false
     }
 
     private fun initApp() {
@@ -410,6 +470,9 @@ class MainActivity : FragmentActivity() {
                 ?.let { com.clauderemote.voice.speakableFromMarkdown(it) }
                 ?.takeIf { it.isNotBlank() }
             val alertText = notifBody ?: hint
+            val answers = AlertAnswers.of(
+                prompt, sessionOrchestrator.hasHookEvents(sessionId), sessionOrchestrator.promptText(sessionId, prompt),
+            )
 
             // The watch is a DIFFERENT surface: hand it this turn's resolved
             // body and push immediately, outside the phone's own policy gate.
@@ -441,7 +504,7 @@ class MainActivity : FragmentActivity() {
             ) {
                 // Said after all if Jarvis' lease lapses before he says it (rev-f3-app MED1).
                 jarvisMuted.note(serverId, sessionId) {
-                    AlertNotifier.post(applicationContext, sessionId, title, alertText, alertText, prompt = prompt)
+                    AlertNotifier.post(applicationContext, sessionId, title, alertText, alertText, prompt, answers)
                     dialogAlerts.posted(sessionId, kind)
                 }
             }
@@ -464,7 +527,7 @@ class MainActivity : FragmentActivity() {
                 // 12 s read, and waiting for it used to mean no alert at all
                 // for that whole window.
                 val seq = nextAlertSeq(sessionId)
-                AlertNotifier.post(applicationContext, sessionId, title, alertText, alertText, prompt = prompt)
+                AlertNotifier.post(applicationContext, sessionId, title, alertText, alertText, prompt, answers)
                 dialogAlerts.posted(sessionId, kind)
                 // Only when a real body was resolved. With notifBody null the
                 // alert text is the generic hint ("Claude čeká na vstup"),
@@ -482,7 +545,7 @@ class MainActivity : FragmentActivity() {
                         runCatching {
                             val summary = WearSync.summaryFor(sessionId, alertText)
                             if (summary != null && alertSeq[sessionId] == seq) {
-                                AlertNotifier.post(applicationContext, sessionId, title, summary, alertText, prompt = prompt)
+                                AlertNotifier.post(applicationContext, sessionId, title, summary, alertText, prompt, answers)
                             }
                         }.onFailure {
                             FileLogger.log("Notify", "Summary post failed for $sessionId: ${it.message}")
@@ -594,6 +657,14 @@ class MainActivity : FragmentActivity() {
         } catch (_: Exception) { "1.0.0" }
 
         setContent {
+            if (locked.value) {
+                com.clauderemote.ui.LockScreen(
+                    appSettings.loadAppearance(), lockProblem.value, noScreenLock.value,
+                    onUnlock = ::askUnlock,
+                    onTurnOff = { appSettings.biometricLockEnabled = false; unlock() },
+                )
+                return@setContent
+            }
             // Compose-observable handle ref so the "Jump to latest" pill (rendered
             // in commonMain TerminalScreen) can react to the handle's scroll state.
             // The @Volatile terminalHandle field above is for non-Compose callers.
@@ -611,6 +682,11 @@ class MainActivity : FragmentActivity() {
                 hardwareKeyboard = hardwareKeyboard,
                 externalShortcuts = appShortcutEvents,
                 quickAccessRequests = quickAccessRequests,
+                openSessionRequests = openSessionRequests,
+                onSessionShown = { id ->
+                    nextAlertSeq(id) // a summary still being written must not bring the alert back
+                    AlertNotifier.clear(applicationContext, id)
+                },
                 onFocusTerminal = { terminalHandle?.view?.requestFocus() ?: false },
                 onKeyboardModeChange = { on ->
                     // Status bar and gesture strip only while keyboard mode is on;
@@ -646,6 +722,10 @@ class MainActivity : FragmentActivity() {
                         )
                     } catch (e: Exception) {
                         FileLogger.error("Login", "openUrl failed: ${e.message}", e)
+                        toast(
+                            if (e is android.content.ActivityNotFoundException) "Odkaz nejde otevřít: chybí prohlížeč"
+                            else "Odkaz nejde otevřít (${e.javaClass.simpleName})"
+                        )
                     }
                 },
                 onTestNotification = {
@@ -654,13 +734,17 @@ class MainActivity : FragmentActivity() {
                     // session id if any so Reply targets a real session.
                     val sid = tabManager.activeTabId.value ?: "test-session"
                     val title = tabManager.getTab(sid)?.tabTitle ?: "Test"
+                    val prompt = sessionOrchestrator.currentPrompt(sid)
+                    val answers = AlertAnswers.of(prompt, sessionOrchestrator.hasHookEvents(sid), sessionOrchestrator.promptText(sid, prompt))
                     AlertNotifier.post(
                         applicationContext, sid, title,
-                        "Toto je testovací notifikace. Zkus „Odpovědět“ a „Přehrát“.",
+                        "Toto je testovací notifikace. Zkus " +
+                            (if (answers.actions == AlertAnswers.Actions.REPLY) "„Odpovědět“ a " else "") + "„Přehrát“.",
                         // What the session shows now, so Reply goes through the same check as
                         // a real alert: text into an idle session, nothing into a dialog it
                         // did not name.
-                        prompt = sessionOrchestrator.currentPrompt(sid),
+                        prompt = prompt,
+                        answers = answers,
                     )
                 },
                 notificationsBlocked = { notificationsBlockedState.value },
@@ -779,7 +863,6 @@ class MainActivity : FragmentActivity() {
         window.decorView.post { applyInvertLayer(appSettings.invertColors) }
         KeepAliveService.onAppForeground()
         sessionOrchestrator.setBackgroundMode(false)
-        tabManager.activeTabId.value?.let { AlertNotifier.clear(applicationContext, it) }
         // Reconnect dead tabs on foreground. The network callback alone is not
         // enough: it only fires on an onAvailable EDGE, and after a long
         // background stint (HyperOS battery management kills sockets silently)
@@ -915,7 +998,6 @@ class MainActivity : FragmentActivity() {
         // whatever tab they had moved to since.
         intent.removeExtra("switch_to_session")
         setIntent(intent)
-        AlertNotifier.clear(applicationContext, sessionId)
         FileLogger.log(
             "MainActivity",
             "Notification tap -> $sessionId (tabs=${tabManager.tabs.value.size}, " +
@@ -933,9 +1015,10 @@ class MainActivity : FragmentActivity() {
                 // shade pulled down) is "Vrátit": the user wants that session, not a terminal the hidden-tab guard
                 // switches straight away from before the close kills it.
                 sessionOrchestrator.reclaimPendingClose(sessionId)
-                sessionOrchestrator.switchTab(sessionId)
+                openSessionRequests.value = sessionId
             } else {
                 FileLogger.log("MainActivity", "Notification switch to $sessionId gave up — tab never restored")
+                if (isAppInForeground) toast("Session už není otevřená")
             }
         }
     }
@@ -995,6 +1078,11 @@ class MainActivity : FragmentActivity() {
      * captures every pixel.
      */
     private fun applyInvertLayer(invert: Boolean) {
+        // The bars' icons are the system's, outside the layer: dark ones over the inverted, light surfaces.
+        androidx.core.view.WindowCompat.getInsetsController(window, window.decorView).apply {
+            isAppearanceLightStatusBars = invert
+            isAppearanceLightNavigationBars = invert
+        }
         val root = (findViewById<android.view.ViewGroup>(android.R.id.content))
             ?.getChildAt(0) ?: return
         if (invert) {

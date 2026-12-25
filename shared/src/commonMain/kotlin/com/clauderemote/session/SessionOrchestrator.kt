@@ -3605,6 +3605,10 @@ class SessionOrchestrator(
             statusService.promptTokens.current(sessionId)?.prompt, statusService.currentActivity(sessionId),
         )
 
+    /** What the dialog [prompt] of [sessionId] asks, as its hook put it; null when unknown or already another one. */
+    fun promptText(sessionId: String, prompt: com.clauderemote.session.service.PromptFingerprint?): String? =
+        prompt?.let { p -> statusService.promptTokens.current(sessionId)?.takeIf { it.names(p.key) }?.text }
+
     /**
      * Send a reply given outside the app (notification, watch) for [notified] — [text] and Enter
      * — but only while the session still shows that prompt: first against the app's state, then

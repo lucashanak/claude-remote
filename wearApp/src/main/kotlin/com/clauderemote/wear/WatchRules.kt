@@ -23,6 +23,18 @@ internal object WaitingRules {
         else -> null
     }
 
+    /** Labels of the two answers; the descriptions are what TalkBack reads on the card. */
+    data class AnswerLabels(val yes: String, val no: String, val yesDescription: String, val noDescription: String)
+
+    /**
+     * What `y` and `n` do to a dialog of [kind]: on a question `y` takes the option in focus, the first one, and `n`
+     * cancels it. The options' names cannot be read reliably from the text, so the label says only which one.
+     */
+    fun answerLabels(kind: DialogKind): AnswerLabels = when (kind) {
+        DialogKind.PERMISSION -> AnswerLabels("Ano", "Ne", "Schválit", "Zamítnout")
+        DialogKind.QUESTION -> AnswerLabels("1. volba", "Zrušit", "Vybrat první volbu", "Zrušit otázku")
+    }
+
     fun isApproval(s: WearSessionInfo): Boolean = s.activity == "APPROVAL_NEEDED"
 
     /**
@@ -94,6 +106,62 @@ internal object WaitingRules {
     /** "Poslat"/"Provést" is enabled: full text, scrolled through as it is now, not lapsed, no decision running. */
     fun canApprove(p: WearJarvisProposal, seenEnds: Collection<String>, expired: Boolean, busy: Boolean): Boolean =
         p.fullText && endKey(p) in seenEnds && !expired && !busy
+}
+
+/** What the wrist shows of an answer on its way: the MessageClient took it, the phone may still refuse it. */
+internal object WatchSending {
+    /** The one good result of WearMessaging's sends; every other one is an English code of a failure. */
+    const val SENT = "Sent"
+
+    /** "Sent" means only that MessageClient took it; the phone's refusal, if any, comes on its own. */
+    fun text(result: String): String = if (result == SENT) "Odesláno ✓" else "Neodesláno: ${failure(result)}"
+
+    fun failure(result: String): String =
+        if (result == "No phone connected") "telefon není na dosah" else "spojení s telefonem selhalo, zkus to znovu"
+
+    /** The draft to offer again after a send of [text] for [sentFor]; null = sent, or the card asks something else now. */
+    fun draftAfter(result: String, text: String, sentFor: String?, shown: String?): String? =
+        text.takeIf { result != SENT && sentFor == shown }
+
+    /** How long a card waits for the phone after handing an answer over: a lost message must not lock it for good. */
+    const val HANDED_OVER_MS = 15_000L
+
+    /** The last Ano/Ne of a card: for which dialog ([prompt]), the send's [result] (null = not back yet) and when it came. */
+    data class Answer(val prompt: String?, val result: String? = null, val atMs: Long = 0)
+
+    /** The phone's refusal of an answer, with the dialog the session showed when it came. */
+    data class Refusal(val prompt: String?, val message: String)
+
+    data class Card(val buttons: Boolean, val status: String?)
+
+    /** The card of the dialog [prompt] at [nowMs]: whether its buttons work and what it says under them. */
+    fun card(prompt: String?, answer: Answer?, refusal: Refusal?, nowMs: Long): Card {
+        val a = answer?.takeIf { it.prompt == prompt }
+        return when {
+            refusal != null && refusal.prompt == prompt -> Card(true, "⚠ ${refusal.message}")
+            a == null -> Card(true, null)
+            a.result == null -> Card(false, "Odesílám…")
+            a.result != SENT -> Card(true, text(a.result))
+            nowMs - a.atMs < HANDED_OVER_MS -> Card(false, "Předáno telefonu…")
+            else -> Card(true, "Telefon zatím nic nepotvrdil")
+        }
+    }
+}
+
+/** The phone's refusals by session, from the listener service to the open card (same process). */
+internal object ReplyRefusals {
+    private val _bySession = kotlinx.coroutines.flow.MutableStateFlow<Map<String, WatchSending.Refusal>>(emptyMap())
+    val bySession: kotlinx.coroutines.flow.StateFlow<Map<String, WatchSending.Refusal>> = _bySession
+
+    /** [shown]: the prompt each live session shows now; a session gone from it is dropped. */
+    fun note(sessionId: String, message: String, shown: Map<String, String?>) {
+        synchronized(this) {
+            _bySession.value = _bySession.value.filterKeys { it in shown } + (sessionId to WatchSending.Refusal(shown[sessionId], message))
+        }
+    }
+
+    /** A new answer goes out: the refusal of the previous one is over. */
+    fun clear(sessionId: String) { synchronized(this) { _bySession.value = _bySession.value - sessionId } }
 }
 
 internal object WatchNotifyDecision {

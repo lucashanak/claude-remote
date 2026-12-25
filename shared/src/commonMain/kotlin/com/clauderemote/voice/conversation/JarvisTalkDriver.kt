@@ -243,6 +243,14 @@ object JarvisTalk {
     /** [JarvisTalkHost.report] of the platform; false = no conversation runs (or none can on this platform). */
     fun report(text: String): Boolean = host?.report(text) == true
 
+    /** What [button] does in [phase], as its label; null = nothing (a send is out), so no button is drawn. */
+    fun actionLabel(phase: TalkPhase): String? = when (phase) {
+        TalkPhase.LISTENING -> "Odeslat"
+        TalkPhase.SPEAKING -> "Přerušit"
+        TalkPhase.THINKING -> "Mluvit"
+        TalkPhase.SENDING, TalkPhase.OFF -> null
+    }
+
     /** The UI line for [s]. */
     fun label(s: TalkState): String = when (s.phase) {
         TalkPhase.OFF -> when (s.ended) {

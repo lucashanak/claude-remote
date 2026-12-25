@@ -264,6 +264,13 @@ class ScreenGalleryTest {
         }
     }
 
+    @Test fun lock() {
+        @Composable fun lock(problem: String?, open: Boolean) = LockScreen(AppearanceState(), problem, open, {}, {})
+        shot("zamek", "chyba", listOf(phone, phoneBig)) { lock("Příliš mnoho pokusů. Zkus to později.", false) }
+        shot("zamek", "bez-zamku", listOf(phone, phoneBig)) { lock(null, true) }
+        shot("zamek", "vypnout", listOf(phone), act = { click("Vypnout zámek") }) { lock(null, true) }
+    }
+
     // ---- launcher, drawer, history ------------------------------------------------------------------------------
 
     @Composable

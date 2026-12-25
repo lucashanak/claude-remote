@@ -102,16 +102,20 @@ class PhoneWearService : WearableListenerService() {
      * answer must not be lost half way.
      */
     private fun answer(sessionId: String, rawPrompt: String?, reply: ReplyGuard.Reply, text: String, sourceNodeId: String) {
+        val typed = text.takeIf { reply == ReplyGuard.Reply.TEXT }
         val orchestrator = OrchestratorHolder.orchestrator
         if (orchestrator == null) {
-            FileLogger.log(TAG, "Wear $reply dropped — orchestrator not available")
+            // The process was started only for this message: nothing can be sent, and nothing is queued for later.
+            FileLogger.log(TAG, "Wear $reply refused — orchestrator not available")
+            tellWatch(sessionId, RefuseReason.APP_NOT_RUNNING, sourceNodeId)
+            AlertNotifier.postRefused(this, sessionId, "Claude", RefuseReason.APP_NOT_RUNNING, typed)
             return
         }
         ReplyGuard.watchRefusal(rawPrompt)?.let { why ->
             if (why == RefuseReason.WATCH_OUTDATED) {
                 // An old watch build would show "sent" for a reply nobody typed: say it on the phone.
                 FileLogger.log(TAG, "Wear $reply for $sessionId refused: watch app outdated (no prompt identity)")
-                AlertNotifier.postRefused(this, sessionId, orchestrator.tabTitle(sessionId) ?: "Claude", why.message)
+                AlertNotifier.postRefused(this, sessionId, orchestrator.tabTitle(sessionId) ?: "Claude", why, typed)
             } else {
                 FileLogger.log(TAG, "Wear $reply for $sessionId refused: unreadable prompt identity")
             }

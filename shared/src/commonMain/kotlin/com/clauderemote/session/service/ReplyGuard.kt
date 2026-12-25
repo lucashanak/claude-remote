@@ -61,6 +61,8 @@ enum class RefuseReason(val message: String) {
     TYPED_NOT_SENT("Text je napsaný, ale neodeslaný – dokonči v aplikaci"),
     /** Jarvis' conversation mode (F5a): his input box holds a draft (or could not be read), so nothing is typed. */
     DRAFT_IN_INPUT("Ve vstupu je rozepsaný text – dokonči ho v aplikaci"),
+    /** Android restarted the process only to deliver the answer: there is no connection, and nothing is sent later. */
+    APP_NOT_RUNNING("Aplikace neběží – otevři ji a odpověz"),
 }
 
 /**

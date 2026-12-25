@@ -6,6 +6,7 @@ import android.content.Context
 import android.content.Intent
 import com.clauderemote.session.SessionOrchestrator
 import com.clauderemote.session.service.PromptFingerprint
+import com.clauderemote.session.service.RefuseReason
 import com.clauderemote.session.service.ReplyGuard
 import com.clauderemote.util.FileLogger
 
@@ -48,13 +49,16 @@ class ReplyReceiver : BroadcastReceiver() {
         val text = answer ?: RemoteInput.getResultsFromIntent(intent)
             ?.getCharSequence(KEY_REPLY)?.toString()?.trim().orEmpty()
         if (text.isEmpty()) return
+        val typed = text.takeIf { answer == null }
+        val title = intent.getStringExtra(EXTRA_TITLE) ?: "Claude"
         val orchestrator = OrchestratorHolder.orchestrator
         if (orchestrator == null) {
-            FileLogger.log(TAG, "Reply dropped — orchestrator not available")
+            // The system killed the process and started it only for this answer. Never queued for later: say so.
+            FileLogger.log(TAG, "Reply refused — orchestrator not available")
+            AlertNotifier.postRefused(context, sessionId, title, RefuseReason.APP_NOT_RUNNING, typed)
             return
         }
         val prompt = PromptFingerprint.decode(intent.getStringExtra(EXTRA_PROMPT))
-        val title = intent.getStringExtra(EXTRA_TITLE) ?: "Claude"
         val reply = if (answer != null) ReplyGuard.Reply.APPROVE else ReplyGuard.Reply.TEXT
         // The server check is an exec round trip: keep the receiver alive until it answers
         // (the exec is capped well inside the broadcast budget).
@@ -67,7 +71,7 @@ class ReplyReceiver : BroadcastReceiver() {
                 // Cancelling also clears the RemoteInput progress indicator; a refusal replaces
                 // the alert with its reason and no actions.
                 if (why == null) AlertNotifier.clear(appContext, sessionId)
-                else AlertNotifier.postRefused(appContext, sessionId, title, why.message)
+                else AlertNotifier.postRefused(appContext, sessionId, title, why, typed)
             } finally {
                 pending.finish()
             }

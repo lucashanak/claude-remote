@@ -570,6 +570,17 @@ class TalkMachineTest {
         assertEquals(TalkPhase.LISTENING, s.phase)
     }
 
+    /** The label of the button (the bar, the call's notification) exists exactly where the button does something. */
+    @Test fun theButtonHasALabelWhereItDoesSomething() {
+        val labels = mapOf(TalkPhase.LISTENING to "Odeslat", TalkPhase.SPEAKING to "Přerušit", TalkPhase.THINKING to "Mluvit")
+        for (phase in TalkPhase.entries) {
+            assertEquals(labels[phase], JarvisTalk.actionLabel(phase), "$phase")
+            val before = TalkState(phase = phase)
+            val step = TalkMachine.reduce(before, TalkEvent.Button, now)
+            assertEquals(JarvisTalk.actionLabel(phase) == null, step.state == before && step.effects.isEmpty(), "$phase")
+        }
+    }
+
     @Test fun aBlankReportIsNothing() {
         listening()
         on(TalkEvent.Report("   "))

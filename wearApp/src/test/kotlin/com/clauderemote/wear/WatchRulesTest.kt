@@ -289,4 +289,48 @@ class WatchRulesTest {
         assertEquals("Načítám…", text(loaded = false))
         assertEquals("Načítám návrhy…", text(reading = true))
     }
+
+    // ── answering ───────────────────────────────────────────────────────────────────────────────────────────
+
+    @Test fun aQuestionIsNotAnsweredByYesAndNo() {
+        val p = WaitingRules.answerLabels(WaitingRules.DialogKind.PERMISSION)
+        assertEquals(listOf("Ano", "Ne"), listOf(p.yes, p.no))
+        val q = WaitingRules.answerLabels(WaitingRules.DialogKind.QUESTION)
+        assertEquals(WaitingRules.AnswerLabels("1. volba", "Zrušit", "Vybrat první volbu", "Zrušit otázku"), q)
+    }
+
+    @Test fun anUnsentTextIsOfferedAgainOnlyForTheSameDialog() {
+        val lost = "No phone connected"
+        assertNull(WatchSending.draftAfter("Sent", "ano, Postgres", "QUESTION:a", "QUESTION:a"))
+        assertEquals("ano, Postgres", WatchSending.draftAfter(lost, "ano, Postgres", "QUESTION:a", "QUESTION:a"))
+        assertNull(WatchSending.draftAfter(lost, "ano, Postgres", "QUESTION:a", "QUESTION:b"))
+    }
+
+    @Test fun aFailedSendIsSaidInCzech() {
+        assertEquals("Odesláno ✓", WatchSending.text("Sent"))
+        assertEquals("Neodesláno: telefon není na dosah", WatchSending.text("No phone connected"))
+        assertEquals("Neodesláno: spojení s telefonem selhalo, zkus to znovu", WatchSending.text("Send failed: x"))
+    }
+
+    @Test fun aCardWaitsForThePhoneAfterAnAnswer() {
+        val p = "PERMISSION:perm-1"
+        fun card(a: WatchSending.Answer?, r: WatchSending.Refusal? = null, now: Long = 1_000) = WatchSending.card(p, a, r, now)
+        assertEquals(WatchSending.Card(true, null), card(null))
+        assertEquals(WatchSending.Card(false, "Odesílám…"), card(WatchSending.Answer(p)))
+        val sent = WatchSending.Answer(p, "Sent", 1_000)
+        assertEquals(WatchSending.Card(false, "Předáno telefonu…"), card(sent))
+        assertEquals(WatchSending.Card(true, "Telefon zatím nic nepotvrdil"), card(sent, now = 16_000))
+        assertTrue(card(WatchSending.Answer(p, "No phone connected", 1_000)).buttons)
+        assertEquals(WatchSending.Card(true, "⚠ Už odpovězeno"), card(sent, WatchSending.Refusal(p, "Už odpovězeno")))
+        // the next dialog of the session starts clean
+        assertEquals(WatchSending.Card(true, null), WatchSending.card("PERMISSION:perm-2", sent, WatchSending.Refusal(p, "x"), 1_000))
+    }
+
+    @Test fun aRefusalBelongsToTheDialogShownWhenItCame() {
+        ReplyRefusals.note("gone", "x", mapOf("gone" to "PERMISSION:a"))
+        ReplyRefusals.note("s1", "Už odpovězeno", mapOf("s1" to "PERMISSION:a"))
+        assertEquals(mapOf("s1" to WatchSending.Refusal("PERMISSION:a", "Už odpovězeno")), ReplyRefusals.bySession.value)
+        ReplyRefusals.clear("s1")
+        assertTrue(ReplyRefusals.bySession.value.isEmpty())
+    }
 }

@@ -6,6 +6,8 @@ import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
+import com.clauderemote.session.service.AlertAnswers
+import com.clauderemote.session.service.RefuseReason
 import com.clauderemote.util.FileLogger
 
 /**
@@ -42,6 +44,8 @@ object AlertNotifier {
     // KB, but a tool dump is not, so the TTS text is capped — read-aloud of a
     // 4000-character answer is already minutes long.
     private const val TTS_EXTRA_MAX = 4000
+    /** Tag of a refused reply's alert that holds the typed text. */
+    private const val TYPED_TAG = "typed"
 
     private fun alertId(sessionId: String) = ALERT_ID_BASE or (sessionId.hashCode() and 0x3FFF_FFFF)
 
@@ -75,7 +79,7 @@ object AlertNotifier {
      *
      * [prompt] names the prompt this alert is for. The answer actions carry it back so
      * [ReplyReceiver] types nothing once the session shows a different prompt; null makes every
-     * reply to this alert fail closed. A permission gets Ano/Ne instead of the inline reply.
+     * reply to this alert fail closed. [answers]: which actions the alert gets and what it says beside the text.
      */
     fun post(
         context: Context,
@@ -84,6 +88,7 @@ object AlertNotifier {
         displayText: String,
         speakText: String = displayText,
         prompt: com.clauderemote.session.service.PromptFingerprint?,
+        answers: AlertAnswers,
     ) {
         // POST_NOTIFICATIONS denied (33+) does NOT throw from notify() — it is
         // a silent no-op, which used to make the log claim "Alert posted" while
@@ -120,31 +125,36 @@ object AlertNotifier {
                 },
                 (if (mutable) PendingIntent.FLAG_MUTABLE else PendingIntent.FLAG_IMMUTABLE) or PendingIntent.FLAG_UPDATE_CURRENT
             )
-            val answerActions = if (prompt?.kind == com.clauderemote.session.service.PromptKind.PERMISSION) {
+            val answerActions = when (answers.actions) {
                 // A permission is answered with Ano/Ne only: typed text + Enter would pick the
                 // selector's default, "Yes".
-                listOf("Ano" to "y", "Ne" to "n").map { (label, answer) ->
+                AlertAnswers.Actions.YES_NO -> listOf("Ano" to "y", "Ne" to "n").map { (label, answer) ->
                     Notification.Action.Builder(
                         android.graphics.drawable.Icon.createWithResource(context, android.R.drawable.ic_menu_send),
                         label,
                         answerIntent("answer_$answer", mutable = false) { putExtra(ReplyReceiver.EXTRA_ANSWER, answer) },
-                    ).build()
+                    ).apply {
+                        // an approval needs the phone unlocked (API 31+), as Jarvis' own Ano does
+                        if (answer == "y" && android.os.Build.VERSION.SDK_INT >= 31) setAuthenticationRequired(true)
+                    }.build()
                 }
-            } else {
-                // Inline reply (RemoteInput). Wear OS bridges this action to the
-                // watch automatically and offers its built-in voice input, so the
-                // user can answer Claude from the wrist without any watch app.
-                // FLAG_MUTABLE is required for RemoteInput on Android 12+.
-                val remoteInput = android.app.RemoteInput.Builder(ReplyReceiver.KEY_REPLY)
-                    .setLabel("Odpověď pro Claude…")
-                    .build()
-                listOf(
-                    Notification.Action.Builder(
-                        android.graphics.drawable.Icon.createWithResource(context, android.R.drawable.ic_menu_send),
-                        "Odpovědět",
-                        answerIntent("reply", mutable = true) {},
-                    ).addRemoteInput(remoteInput).build()
-                )
+                AlertAnswers.Actions.NONE -> emptyList()
+                AlertAnswers.Actions.REPLY -> {
+                    // Inline reply (RemoteInput). Wear OS bridges this action to the
+                    // watch automatically and offers its built-in voice input, so the
+                    // user can answer Claude from the wrist without any watch app.
+                    // FLAG_MUTABLE is required for RemoteInput on Android 12+.
+                    val remoteInput = android.app.RemoteInput.Builder(ReplyReceiver.KEY_REPLY)
+                        .setLabel("Odpověď pro Claude…")
+                        .build()
+                    listOf(
+                        Notification.Action.Builder(
+                            android.graphics.drawable.Icon.createWithResource(context, android.R.drawable.ic_menu_send),
+                            "Odpovědět",
+                            answerIntent("reply", mutable = true) {},
+                        ).addRemoteInput(remoteInput).build()
+                    )
+                }
             }
 
             // "Přehrát" — read the message aloud on demand via the chosen TTS
@@ -168,14 +178,16 @@ object AlertNotifier {
             // `displayText` is the summary, the last assistant message, or a
             // generic fallback. Show a one-line preview when collapsed and the
             // full text when expanded.
-            val collapsed = displayText.replace(Regex("\\s+"), " ").trim().take(140)
+            val body = answers.body(displayText)
+            val collapsed = body.replace(Regex("\\s+"), " ").trim().take(140)
             val notification = Notification.Builder(context, ALERT_CHANNEL_ID)
                 .setContentTitle(sessionTitle)
                 .setContentText(collapsed)
-                .setStyle(Notification.BigTextStyle().bigText(displayText))
+                .setStyle(Notification.BigTextStyle().bigText(body))
                 .setSmallIcon(android.R.drawable.ic_dialog_info)
                 .setContentIntent(openIntent)
-                .setAutoCancel(true)
+                // Not autoCancel: it goes once the session is on screen (App's onSessionShown), not when the tap fails.
+                .setAutoCancel(false)
                 .setCategory(Notification.CATEGORY_MESSAGE)
                 .apply { answerActions.forEach { addAction(it) } }
                 .addAction(playAction)
@@ -190,11 +202,11 @@ object AlertNotifier {
     }
 
     /**
-     * Replace the session's alert after a reply was refused, saying why ([message]: a
-     * RefuseReason text). No answer actions: whatever the session shows now has to be seen in
+     * Replace the session's alert after a reply was refused, saying [why] and showing what the user [typed], with
+     * "Kopírovat" unless it may have reached the session ([AlertAnswers.offersCopy]). No answer actions: whatever the session shows now has to be seen in
      * the app before it is answered. Re-posting the same id also ends the RemoteInput spinner.
      */
-    fun postRefused(context: Context, sessionId: String, sessionTitle: String, message: String) {
+    fun postRefused(context: Context, sessionId: String, sessionTitle: String, why: RefuseReason, typed: String?) {
         runCatching {
             ensureChannel(context)
             val openIntent = PendingIntent.getActivity(
@@ -205,20 +217,45 @@ object AlertNotifier {
                 },
                 PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
             )
+            val body = AlertAnswers.refusedBody(why, typed)
+            val keepsText = AlertAnswers.offersCopy(why, typed)
             val notification = Notification.Builder(context, ALERT_CHANNEL_ID)
                 .setContentTitle(sessionTitle)
-                .setContentText(message)
+                .setContentText(why.message)
+                .setStyle(Notification.BigTextStyle().bigText(body))
                 .setSmallIcon(android.R.drawable.ic_dialog_info)
                 .setContentIntent(openIntent)
-                .setAutoCancel(true)
+                .setAutoCancel(false) // as in [post]
                 .setOnlyAlertOnce(true)
                 .setCategory(Notification.CATEGORY_MESSAGE)
+                .apply {
+                    if (keepsText) {
+                        val copy = PendingIntent.getBroadcast(
+                            context, "$sessionId#copy".hashCode(),
+                            Intent(context, CopyReceiver::class.java)
+                                .putExtra(CopyReceiver.EXTRA_TEXT, typed).putExtra(CopyReceiver.EXTRA_SESSION_ID, sessionId),
+                            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+                        )
+                        addAction(Notification.Action.Builder(null, "Kopírovat", copy).build())
+                    }
+                }
                 .build()
-            (context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager)
-                .notify(alertId(sessionId), notification)
+            val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+            if (keepsText) {
+                // The only copy of what was typed: beside the alert, so opening the session does not take it down.
+                nm.cancel(alertId(sessionId))
+                nm.notify(TYPED_TAG, alertId(sessionId), notification)
+            } else {
+                nm.notify(alertId(sessionId), notification)
+            }
         }.onFailure {
             FileLogger.log(TAG, "Refusal post FAILED for $sessionId: ${it.message}")
         }
+    }
+
+    /** The typed text of a refused reply was copied: its notification goes. */
+    fun clearTyped(context: Context, sessionId: String) {
+        (context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager).cancel(TYPED_TAG, alertId(sessionId))
     }
 
     /** Whether the user has notifications for this app switched on at OS level. */

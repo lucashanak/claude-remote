@@ -47,6 +47,7 @@ import com.clauderemote.connection.TmuxManager
 import com.clauderemote.model.*
 import com.clauderemote.session.SessionOrchestrator
 import com.clauderemote.session.TabManager
+import com.clauderemote.session.takeEach
 import com.clauderemote.storage.AppSettings
 import com.clauderemote.storage.ServerStorage
 import com.clauderemote.ui.theme.AppearanceState
@@ -121,8 +122,10 @@ fun App(
      * made before the first composition (a cold start) waits here instead of being dropped.
      */
     quickAccessRequests: kotlinx.coroutines.flow.MutableStateFlow<com.clauderemote.session.QuickTarget?>? = null,
-    /** The session of a clicked notification: taken once, like [quickAccessRequests]. */
+    /** The session of a tapped or clicked notification, once its tab exists: taken once, like [quickAccessRequests]. */
     openSessionRequests: kotlinx.coroutines.flow.MutableStateFlow<String?>? = null,
+    /** This session's terminal is on screen with the app in front, so its alert has been seen. */
+    onSessionShown: ((String) -> Unit)? = null,
 ) {
     val scope = rememberCoroutineScope()
     // Which chat-mentioned paths the server confirmed are real files.
@@ -861,13 +864,22 @@ fun App(
             if (t != null && requests.compareAndSet(t, null)) openQuick(t)
         }
     }
+
+    // A tapped notification opens its session from any screen.
     LaunchedEffect(openSessionRequests) {
-        val requests = openSessionRequests ?: return@LaunchedEffect
-        requests.collect { id ->
-            if (id == null || !requests.compareAndSet(id, null) || tabManager.getTab(id) == null) return@collect
+        openSessionRequests?.takeEach { id ->
+            if (tabManager.getTab(id) == null) return@takeEach
             switchActiveSession(id)
             currentScreen = Screen.TERMINAL
+            onSessionShown?.invoke(id)
         }
+    }
+    // Collected, not keyed on the composed values: a stopped activity does not recompose, so its return would be missed.
+    LaunchedEffect(onSessionShown != null) {
+        val shown = onSessionShown ?: return@LaunchedEffect
+        com.clauderemote.session.sessionsShown(
+            snapshotFlow { currentScreen == Screen.TERMINAL }, tabManager.activeTabId, com.clauderemote.session.AppBackground.background,
+        ).collect { shown(it) }
     }
 
     // ── Nedávno zavřené, obnova a zaparkované taby (Jarvis F0b/F0c, §3.9, §15.4) ───────────────────────────

@@ -28,6 +28,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
@@ -335,16 +336,25 @@ private suspend fun readProposals(context: Context, periodic: Boolean) {
 private fun AskCard(item: WaitingRules.Item.Ask) {
     val context = LocalContext.current
     val s = item.session
-    var status by remember(s.prompt) { mutableStateOf("") }
-    var sending by remember(s.prompt) { mutableStateOf(false) }
+    var sent by remember { mutableStateOf<WatchSending.Answer?>(null) }
+    val refusals by ReplyRefusals.bySession.collectAsState()
+    var now by remember { mutableStateOf(SystemClock.elapsedRealtime()) }
+    LaunchedEffect(sent) {
+        now = SystemClock.elapsedRealtime()
+        if (sent?.result == WatchSending.SENT) {
+            delay(WatchSending.HANDED_OVER_MS)
+            now = SystemClock.elapsedRealtime()
+        }
+    }
+    val card = WatchSending.card(s.prompt, sent, refusals[s.id], now)
     fun approve(answer: String) {
-        if (sending) return
-        sending = true
-        status = "Odesílám…"
+        if (!card.buttons) return
+        val mine = WatchSending.Answer(s.prompt)
+        ReplyRefusals.clear(s.id)
+        sent = mine
         // The identity of the dialog shown on this card: the phone types nothing if the session shows another by now.
         sendApprove(context, s.id, answer, s.prompt) { r ->
-            sending = false
-            status = sentText(r)
+            if (sent === mine) sent = mine.copy(result = r, atMs = SystemClock.elapsedRealtime())
             if (r == "Sent") WearHaptics.success(context) else WearHaptics.error(context)
         }
     }
@@ -360,18 +370,21 @@ private fun AskCard(item: WaitingRules.Item.Ask) {
             Text(WaitingRules.UNNAMED_TEXT, fontSize = 12.sp, color = COLOR_WARN)
             return@Card
         }
+        val labels = WaitingRules.answerLabels(item.kind)
+        // The glyph only beside the short words: "1. volba" fills its half of the row.
+        val permission = item.kind == WaitingRules.DialogKind.PERMISSION
         Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.padding(top = 4.dp)) {
             // Side by side but each half the width: a wrong tap is expensive, so they are big and labelled.
             CompactButton(
                 onClick = { approve("y") },
-                enabled = !sending,
-                modifier = Modifier.weight(1f).semantics { contentDescription = "Schválit" },
-            ) { Text("✓ Ano") }
+                enabled = card.buttons,
+                modifier = Modifier.weight(1f).semantics { contentDescription = labels.yesDescription },
+            ) { Text(if (permission) "✓ ${labels.yes}" else labels.yes, maxLines = 1) }
             CompactButton(
                 onClick = { approve("n") },
-                enabled = !sending,
-                modifier = Modifier.weight(1f).semantics { contentDescription = "Zamítnout" },
-            ) { Text("✗ Ne") }
+                enabled = card.buttons,
+                modifier = Modifier.weight(1f).semantics { contentDescription = labels.noDescription },
+            ) { Text(if (permission) "✗ ${labels.no}" else labels.no, maxLines = 1) }
         }
         if (item.kind == WaitingRules.DialogKind.QUESTION) {
             ReplyControls(
@@ -379,9 +392,12 @@ private fun AskCard(item: WaitingRules.Item.Ask) {
                 enabled = true,
                 dictateLabel = "🎤 Diktovat odpověď",
                 typeLabel = "Odpovědět",
-            ) { text, prompt, done -> sendReply(context, s.id, text, prompt, done) }
+            ) { text, prompt, done ->
+                ReplyRefusals.clear(s.id)
+                sendReply(context, s.id, text, prompt, done)
+            }
         }
-        if (status.isNotBlank()) Text(status, fontSize = 12.sp)
+        card.status?.let { Text(it, fontSize = 12.sp) }
     }
 }
 
@@ -408,7 +424,7 @@ private fun ProposalActions(p: WearJarvisProposal, canApprove: Boolean, expired:
         sendJarvisDecide(context, p.id, approve, p.text.hashCode()) { r ->
             if (r != "Sent") {
                 JarvisWatchStore.deciding.value = JarvisWatchStore.deciding.value - p.id
-                JarvisWatchStore.notice.value = "${p.heading}: neodesláno ($r)"
+                JarvisWatchStore.notice.value = "${p.heading}: neodesláno (${WatchSending.failure(r)})"
                 WearHaptics.error(context)
             }
         }
@@ -485,7 +501,7 @@ private fun JarvisPage(isCurrent: Boolean) {
                     sendJarvisNewsRequest(context) { r ->
                         if (r != "Sent") {
                             JarvisWatchStore.newsLoading.value = false
-                            JarvisWatchStore.news.value = WearJarvisNews(false, "Neodesláno: $r")
+                            JarvisWatchStore.news.value = WearJarvisNews(false, WatchSending.text(r))
                             readOnArrival = false
                         }
                     }
@@ -561,6 +577,7 @@ private fun ReplyControls(
     var sending by remember { mutableStateOf(false) }
     var captured by remember { mutableStateOf<String?>(null) }
     var answering by remember { mutableStateOf(false) }
+    val shownIdentity by rememberUpdatedState(identity) // the send's callback comes back in a later composition
 
     // Bez rozsvíceného displeje OS přiškrtí mikrofon a Soniox dostane ticho.
     val view = LocalView.current
@@ -599,7 +616,13 @@ private fun ReplyControls(
         answering = false
         onSend(text, forIdentity) { r ->
             sending = false
-            status = sentText(r)
+            status = WatchSending.text(r)
+            // Not sent: what was dictated or typed is offered again, unless the card asks something else by now.
+            WatchSending.draftAfter(r, text, forIdentity, shownIdentity)?.let {
+                captured = forIdentity
+                answering = true
+                pendingDraft = it
+            }
             if (r == "Sent") WearHaptics.success(context) else WearHaptics.error(context)
         }
     }
@@ -699,9 +722,6 @@ private fun ReplyControls(
         if (status.isNotBlank()) Text(status, fontSize = 12.sp)
     }
 }
-
-/** "Sent" means only that MessageClient took it; the phone's refusal, if any, comes as a notification. */
-private fun sentText(result: String): String = if (result == "Sent") "Odesláno ✓" else "Chyba: $result"
 
 // ── Nastavení ────────────────────────────────────────────────────────────────────────────────────────────────────
 

@@ -61,6 +61,7 @@ class WearDataListenerService : WearableListenerService() {
             WEAR_JSON.decodeFromString<WearReplyRefused>(String(messageEvent.data, Charsets.UTF_8))
         }.getOrNull() ?: return
         WearLog.i(this, TAG, "reply for ${refused.sessionId} refused by the phone: ${refused.message}")
+        ReplyRefusals.note(refused.sessionId, refused.message, SessionRepository.sessions.value.associate { it.id to it.prompt })
         WearNotifier.notifySendFailure(this, refused.sessionId, null, refused.message, offerActions = false)
         WearNotifier.markRefusalShown(refused.sessionId)
         WearHaptics.error(this)

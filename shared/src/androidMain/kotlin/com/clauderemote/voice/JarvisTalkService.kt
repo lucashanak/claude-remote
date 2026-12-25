@@ -279,7 +279,9 @@ class JarvisTalkService : Service() {
             .setOngoing(true)
             .setOnlyAlertOnce(true)
             .setCategory(Notification.CATEGORY_SERVICE)
-            .addAction(Notification.Action.Builder(null, "Mluvit", action(ACTION_BUTTON, 1)).build())
+            .apply {
+                JarvisTalk.actionLabel(s.phase)?.let { addAction(Notification.Action.Builder(null, it, action(ACTION_BUTTON, 1)).build()) }
+            }
             .addAction(Notification.Action.Builder(null, "Ukončit", action(ACTION_STOP, 2)).build())
         open?.let { b.setContentIntent(it) }
         return b.build()

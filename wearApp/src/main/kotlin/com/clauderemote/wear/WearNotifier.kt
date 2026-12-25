@@ -176,7 +176,7 @@ object WearNotifier {
             val text = WaitingRules.UNNAMED_TEXT + if (body.isBlank()) "" else "\n$body"
             builder.setContentText(WaitingRules.UNNAMED_TEXT).setStyle(NotificationCompat.BigTextStyle().bigText(text))
         }
-        buildApproval(context, builder, session, actions = kind != null)
+        buildApproval(context, builder, session, kind)
         if (kind == WaitingRules.DialogKind.QUESTION) buildReply(context, builder, session)
 
         NotificationManagerCompat.from(context).notify(notifId, builder.build())
@@ -298,20 +298,22 @@ object WearNotifier {
     fun openAppIntent(context: Context): Intent =
         Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP)
 
-    private fun buildApproval(context: Context, builder: NotificationCompat.Builder, session: WearSessionInfo, actions: Boolean) {
+    private fun buildApproval(context: Context, builder: NotificationCompat.Builder, session: WearSessionInfo, kind: WaitingRules.DialogKind?) {
         builder.setPriority(NotificationCompat.PRIORITY_HIGH)
             .setCategory(NotificationCompat.CATEGORY_CALL)
-        if (actions) addApproveActions(context, builder, session)
+        if (kind != null) addApproveActions(context, builder, session, WaitingRules.answerLabels(kind))
         addFullScreenWake(context, builder, session)
     }
 
-    private fun addApproveActions(context: Context, builder: NotificationCompat.Builder, session: WearSessionInfo) {
+    private fun addApproveActions(
+        context: Context, builder: NotificationCompat.Builder, session: WearSessionInfo, labels: WaitingRules.AnswerLabels,
+    ) {
         // Text labels (not just ✓/✗) so TalkBack announces them meaningfully.
         builder.addAction(
-            NotificationCompat.Action.Builder(0, "Ano", approvePending(context, session.id, "y", session.prompt)).build()
+            NotificationCompat.Action.Builder(0, labels.yes, approvePending(context, session.id, "y", session.prompt)).build()
         )
         builder.addAction(
-            NotificationCompat.Action.Builder(0, "Ne", approvePending(context, session.id, "n", session.prompt)).build()
+            NotificationCompat.Action.Builder(0, labels.no, approvePending(context, session.id, "n", session.prompt)).build()
         )
     }
 

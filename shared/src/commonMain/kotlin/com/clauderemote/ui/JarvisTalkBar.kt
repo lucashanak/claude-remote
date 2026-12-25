@@ -63,12 +63,7 @@ fun JarvisTalkRow(modifier: Modifier = Modifier) {
             )
             if (on) {
                 // the same as the headset's button: finish the utterance / interrupt the reading / talk while he thinks
-                val action = when (s.phase) {
-                    TalkPhase.LISTENING -> "Odeslat"
-                    TalkPhase.SPEAKING -> "Přerušit"
-                    TalkPhase.THINKING -> "Mluvit"
-                    else -> null
-                }
+                val action = JarvisTalk.actionLabel(s.phase)
                 if (action != null) TextButton(onClick = { JarvisTalk.button() }) { Text(action, color = c.accent) }
                 TextButton(onClick = { JarvisTalk.stop() }) { Text("Ukončit", color = c.disconnected) }
             } else {

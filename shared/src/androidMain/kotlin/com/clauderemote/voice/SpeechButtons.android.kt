@@ -44,6 +44,12 @@ import java.util.concurrent.atomic.AtomicInteger
 // (`createCzechRecognizerSmart`) — single source of truth across the
 // dictation button and voice mode.
 
+private tailrec fun Context.activity(): android.app.Activity? = when (this) {
+    is android.app.Activity -> this
+    is android.content.ContextWrapper -> baseContext.activity()
+    else -> null
+}
+
 private fun appendDictated(base: String, addition: String): String {
     if (addition.isBlank()) return base
     if (base.isBlank()) return addition
@@ -404,10 +410,19 @@ actual fun MicButton(
         }
     }
 
+    // Whether the permission now being asked for is for a wake word, and whether its refusal was already said.
+    var askedByWakeWord by remember { mutableStateOf(false) }
+    var wakeRefusalSaid by remember { mutableStateOf(false) }
     val permissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission()
     ) { granted ->
         if (granted && pendingStart) startListening()
+        if (!granted) {
+            val canAskAgain = context.activity()?.shouldShowRequestPermissionRationale(Manifest.permission.RECORD_AUDIO)
+            MicPermission.refusedText(canAskAgain, askedByWakeWord, wakeRefusalSaid)
+                ?.let { Toast.makeText(context, it, Toast.LENGTH_LONG).show() }
+            if (askedByWakeWord) wakeRefusalSaid = true
+        }
         pendingStart = false
     }
 
@@ -428,6 +443,7 @@ actual fun MicButton(
             startListening()
         } else {
             pendingStart = true
+            askedByWakeWord = true
             permissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
         }
     }
@@ -453,6 +469,7 @@ actual fun MicButton(
                 startListening()
             } else {
                 pendingStart = true
+                askedByWakeWord = false
                 permissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
             }
         },
