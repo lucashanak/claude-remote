@@ -168,6 +168,53 @@ class NamesTest(unittest.TestCase):
         self.assertEqual(J.parse_name("claude-server-kontexta-3-yolo--pdf"), ("kontexta-3", "pdf", True))
 
 
+class IdTest(unittest.TestCase):
+    """F5m: two random bytes gave two proposals of one second the same id now and then (one file over the other)."""
+
+    def test_ids_of_one_second_differ_and_the_old_ones_still_count(self):
+        import jarvisacct as JC
+        import jarvisgoal as G
+        import jarviswatch as JW
+        ms = 1766620800000
+        for make, rx in ((JO.new_id, JO.ID_RE), (lambda t: M.now_id("m", t), M.ID_RE),
+                         (lambda t: M.now_id("t", t), M.TASK_RE), (lambda t: M.now_id("w", t), M.WAKE_RE),
+                         (lambda t: M.now_id("w", t), JW.WATCH_RE), (JC.new_request_id, JC.REQ_ID_RE),
+                         (lambda t: JA.new_id("a", t), JA.ALERT_RE), (lambda t: JA.new_id("n", t), JA.RULE_RE),
+                         (lambda t: JA.new_id("r", t), JA.REMIND_RE),
+                         (lambda t: M.now_id("g", t), G.ID_RE), (lambda t: M.now_id("n", t), G.NEED_RE)):
+            ids = {make(ms) for _ in range(2000)}
+            self.assertGreaterEqual(len(ids), 1999, rx.pattern)
+            new = ids.pop()
+            self.assertTrue(rx.fullmatch(new), new)
+            self.assertTrue(rx.fullmatch(new[:-4]), "an id from before: " + new[:-4])
+            self.assertFalse(rx.fullmatch(new[:-2]) or rx.fullmatch(new + "0"), new)
+
+    def test_the_delivered_lines_are_read_with_both(self):
+        import jarvisguard as JG
+        mail, wake = M.now_id("m", 1766620800000), M.now_id("w", 1766620800000)
+        for m, w in ((mail, wake), (mail[:-4], wake[:-4])):
+            self.assertEqual(J.mail_id({"message": {"content": f"[jarvis {m}] Pokračuj."}}), m)
+            self.assertEqual(JG.wake_in_box(M.norm_box(f"[jarvis wake {w}] 1 událost · cr-digest wake {w}")), w)
+
+    def test_an_order_with_an_old_id_never_means_a_new_one(self):
+        new = JO.new_id(1766620800000)
+        self.assertTrue(M.orders_id("schval " + new, new) and M.orders_id("schval " + new[:-4], new[:-4]))
+        self.assertFalse(M.orders_id("schval " + new, new[:-4]) or M.orders_id("schval " + new[:-4], new))
+
+    def test_the_alert_texts_drop_both(self):
+        new = JO.new_id(1766620800000)
+        for i in (new, new[:-4]):
+            self.assertEqual(JA._ID_WORD.sub("", f"návrh {i} čeká"), "návrh  čeká")
+
+    def test_a_switch_id_keeps_the_apps_shape_and_is_drawn_again_when_taken(self):
+        import jarvisswitch as JS
+        with mock.patch.object(JS.secrets, "token_hex", side_effect=["aaaa", "aaaa", "bbbb"]):
+            first = JS.new_id(1766620800000)
+            second = JS.new_id(1766620800000, {first: {"json"}})
+        self.assertEqual((first[-4:], second[-4:]), ("aaaa", "bbbb"))
+        self.assertRegex(second, r"^sw-\d{8}T\d{6}-[0-9a-f]{4}$")
+
+
 class PolicyTest(Base):
     def test_canonical_folder(self):
         h = "/home/u"

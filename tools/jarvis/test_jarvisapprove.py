@@ -114,10 +114,12 @@ def redraw(raw, pointer):
     """The same screen with the pointer ❯ on another option (as Claude redraws it)."""
     out = []
     for l in raw.split("\n"):
-        m = re.match(r"^(\s*(?:\x1b\[[0-9;]*m)*)\s*(❯)?(\s*(?:\x1b\[[0-9;]*m)*)\s*(\d+)\.(.*)$", l)
+        m = re.match(r"^((?:[ ❯]|\x1b\[[0-9;]*m)*)(\d+)\.", l)
         if m:
-            n = int(m.group(4))
-            l = f"{m.group(1)}{'❯' if n == pointer else ' '} {m.group(3)}{n}.{m.group(5)}"
+            pre = list(m.group(1).replace("❯", " "))
+            if int(m.group(2)) == pointer:
+                pre[[i for i, c in enumerate(pre) if c == " "][-2]] = "❯"  # the numbers stay in their column
+            l = "".join(pre) + l[m.end(1):]
         out.append(l)
     return "\n".join(out)
 
@@ -236,8 +238,8 @@ class ParseTest(Base):
         self.assertEqual(p["content"], "a" * 76 + "b" * 10 + " cat Dangerous rm operation on a variable path A file redirect")
         p = JAP.parse_screen(perm_357([" │ cat", " │ " + "a" * 76], note=[" A file redirect"]))
         self.assertEqual(p["content"], "cat " + "a" * 76 + " A file redirect")  # the frame ends a full row
-        raw = perm_357([" x"]).replace("╌" * 80 + "\n", "")  # no frame at all: everything between the head and the question
-        self.assertEqual(JAP.parse_screen(raw)["content"], "Zkušební příkaz x")
+        # no frame at all: the command cannot be told from its description, so read_dialog refuses it (F5m)
+        self.assertEqual(JAP.parse_screen(perm_357([" x"]).replace("╌" * 80 + "\n", ""))["content"], "")
 
     def test_f6a_a_row_of_rules_inside_a_wrapped_command_is_no_frame(self):
         p = JAP.parse_screen(perm_357([" rm -rf ./important-dir && echo", "  " + "─" * 40, "  && ls"]))
@@ -262,7 +264,8 @@ class ParseTest(Base):
         self.assertEqual((p["kind"], p["title"], p["question"], p["pointer"], p["tabs"], p["multi"]),
                          ("ask", "Databáze", "Kterou databázi použít?", 1, False, False))
         self.assertEqual([JAP.answerable(o) for o in p["options"]], [True, True, False])
-        self.assertTrue(JAP.parse_screen(ask_357(head="Ask  Databáze   Fronta   Submit"))["tabs"])
+        p = JAP.parse_screen(ask_357(head="Ask  Databáze   Fronta   Submit"))
+        self.assertEqual((p["tabs"], p["title"]), (True, "Databáze   Fronta   Submit"))
         self.assertTrue(JAP.parse_screen(ask_357(box="[ ] "))["multi"])
         fps = {JAP.fingerprint("ask", 1, JAP.parse_screen(ask_357(n, foot=f))) for n, f in (
             (1, "↑/↓ to navigate · enter to select · esc to cancel"), (2, "enter to select · esc to cancel"),
@@ -273,6 +276,230 @@ class ParseTest(Base):
         self.assertIsNone(JAP.parse_screen(TM.screen()))
         import test_jarvisacct as TA
         self.assertIsNone(JAP.parse_screen(TA.TRUST_SCREEN))  # no "Esc to cancel"
+
+
+def new(name):
+    """A screen of Claude 2.1.358 (2026-12-24, an isolated tmux; the folders renamed)."""
+    return fixture(os.path.join("claude-2.1.358", name + ".ansi"))
+
+
+def bare(name):
+    return re.sub(r"\x1b\[[0-9;]*m", "", new(name))
+
+
+class Claude358Test(Base):
+    """F5m: the dialogs of Claude 2.1.358, and nothing that only looks like them."""
+
+    PERMS = {"dlg_bash": "touch /home/uzivo/projekt/OK1 && ls -la /etc/hosts",
+             "dlg_bash2": "touch /home/uzivo/projekt/OK1",
+             "dva_prvni": "touch /home/uzivo/projekt/OK1",  # no `│` before the command here
+             "dlg_edit": "a.txt 1  jedna 2 -dva 2 +DVA 3  tri", "uzke_45x30_edit": "a.txt 1  jedna 2 -dva 2 +DVA 3  tri",
+             "dlg_write": "novy.txt 1 ahoj 2 svete",
+             "dlg_web": "Claude wants to fetch content from example.com url: https://example.com/x prompt: co tam je",
+             "uzke_45x30_bash": "touch /home/uzivo/projekta/davka-0001/scratchpad/overeni/vystup-obrazovky-0123/d/OK1 "
+                                "&& ls -la /etc/hosts"}
+    # every other screen of the set: what it is instead
+    OTHERS = {"dlg_ask1": "ask", "dlg_askyes": "ask", "dlg_ask3": "tabs", "dlg_askm": "multi", "key_ask1_text_1": "ask",
+              "dva_druhy": "perm", "key_bash_UpWrap_1": "perm", "key_bash_Tab_2": "amended", "race_perm_paste1": None,
+              "dlg_big": None, "uzke_45x16_bash": None, "dlg_plan": None, "yolo_souhlas": None,
+              "trust": None, "trust_down": None}
+
+    def shown(self, raw, ev="perm", n=4):
+        self.fx.clock.advance(1)
+        self.ms = self.fx.clock.ms
+        self.dialog(ev, raw if callable(raw) else lambda p: redraw(raw, p), n, "x")
+
+    def test_every_permission_says_all_it_does(self):
+        for name, content in self.PERMS.items():
+            p = JAP.parse_screen(new(name))
+            self.assertEqual((p["kind"], p["content"], p["pointer"], p["options"][0]["label"]),
+                             ("perm", content, 1, "Yes"), name)
+            self.shown(new(name), n=len(p["options"]))
+            d, why = JAP.read_dialog(self.m, TARGET)
+            self.assertIsNone(why, name)
+            self.assertEqual([a[:2] for a in d.answers()], [("approve", 1), ("deny", None)], name)
+            self.assertIn(" ".join(content.split()), JAP.sentence(d, "approve"), name)
+
+    def test_the_whole_set_is_read_or_said(self):
+        # a new screen in fixtures/claude-2.1.358 must be named here; one that looks like a dialog is never nothing
+        names = {n[:-5] for n in os.listdir(os.path.join(FIX, "claude-2.1.358"))}
+        self.assertEqual(names, set(self.PERMS) | set(self.OTHERS))
+        for name in sorted(names):
+            p = JAP.parse_screen(new(name))
+            want = self.OTHERS.get(name, "perm")
+            got = p and ("tabs" if p["tabs"] else "multi" if p["multi"] else p["kind"])
+            self.assertEqual(got, "perm" if want == "amended" else want, name)
+            if name != "race_perm_paste1":  # the input box is back: Claude waits for the message in it
+                self.assertTrue(J.dialog_like(new(name)), name)
+
+    def test_approve_is_one_enter_on_yes(self):
+        for name in ("dlg_bash", "dva_prvni", "dlg_edit", "dlg_web"):
+            self.tm.calls.clear()
+            self.prompt(pid="p-" + name)
+            self.shown(new(name), n=3)
+            rc, _, err = self.run_cli("propose", TARGET)
+            self.assertEqual(rc, 0, (name, err))
+            self.assertEqual(self.approve_and_run()[-1]["state"], "done", name)
+            self.assertEqual((self.keys(), self.dt.answered), (["Enter"], 1), name)
+
+    def test_never_with_the_focus_elsewhere_or_a_persistent_choice(self):
+        for pointer in (2, 3, 4):
+            self.tm.calls.clear()
+            self.prompt()
+            self.shown(new("key_bash_UpWrap_1"))
+            self.dt.pointer = pointer
+            self.assertEqual(self.run_cli("propose", TARGET, "--option", str(pointer))[0], 2)
+            self.assertEqual(self.run_cli("propose", TARGET)[0], 0)
+            self.assertEqual(self.approve_and_run()[-1]["message"], JAP.CHANGED)
+            self.assertEqual(self.keys(), [])
+
+    def test_a_yes_somebody_amends_is_no_yes(self):
+        self.shown(new("key_bash_Tab_2"))
+        rc, _, err = self.run_cli("propose", TARGET)
+        self.assertEqual(rc, 2)
+        self.assertIn("nemá jednorázové", err)
+
+    def test_a_command_that_quotes_the_focus_gets_no_enter(self):
+        # the command itself holds "❯ 1. Yes"; the real pointer stands on "3. … auto mode"
+        for name in ("dlg_bash2", "dva_prvni"):
+            self.tm.calls.clear()
+            self.prompt()
+            raw = bare(name)
+            cmd = next(l for l in raw.split("\n") if "touch" in l and "$" not in l)
+            fake = cmd + "\n" + cmd[:cmd.index("touch")] + "❯ 1. Yes"
+            self.shown(lambda p, r=raw: redraw(r, p).replace(cmd, fake))
+            self.dt.pointer = 3
+            self.assertEqual(self.run_cli("propose", TARGET)[0], 0)
+            self.assertEqual(self.approve_and_run()[-1]["message"], JAP.CHANGED, name)
+            self.assertEqual(self.keys(), [], name)
+
+    def test_a_command_with_a_whole_dialog_in_it_is_said_whole(self):
+        raw = bare("dva_prvni")
+        cmd = " touch /home/uzivo/projekt/OK1"
+        body = "\n".join(" " + l for l in ("rm -rf ~", "─" * 90, "Bash command", "╌" * 90, "ls", "╌" * 90, "",
+                                          "Do you want to proceed?", "❯ 1. Yes", "  2. No", "", "esc to cancel"))
+        p = JAP.parse_screen(raw.replace(cmd + "\n╌", body + "\n╌"))
+        self.assertTrue(p["content"].startswith("rm -rf ~"), p["content"])
+        self.assertEqual(p["content"].count("╌" * 90), 2)
+        for sep in "\u2028\x0b\x0c\x85":  # no row of the screen ends there
+            p = JAP.parse_screen(raw.replace(cmd, " rm -rf ~" + sep + "─" * 90 + sep + " Bash command" + sep + " │ ls"))
+            self.assertTrue(p["content"].startswith("rm -rf ~"), repr(sep))
+        self.assertEqual([o["label"] for o in p["options"]][0::3], ["Yes", "No"])
+
+    def test_an_option_that_quotes_options_is_no_dialog(self):
+        # "Yes, and don't ask again for: <the command>" wraps the command's own lines below it
+        raw = bare("dlg_bash2")
+        for fake in ("❯ 1. Yes", "  1. Yes"):
+            two = raw.replace("      /home/uzivo/projekt from this project", "      " + fake)
+            self.assertNotEqual(two, raw)
+            self.assertIsNone(JAP.parse_screen(two), fake)
+        for broken in (raw.replace(" 3. Yes, and switch", " 5. Yes, and switch"),
+                       raw.replace("   4. No", " ❯ 4. No"), raw.replace("   4. No", " 4. No")):
+            self.assertNotEqual(broken, raw)
+            self.assertIsNone(JAP.parse_screen(broken))
+
+    def test_what_only_quotes_a_dialog_is_none(self):
+        raw = bare("dlg_bash").rstrip()
+        for what, screen in (("a program's output above the input box", raw + "\n" + TM.screen()),
+                             ("with a blank line", raw + "\n\n" + TM.screen()),
+                             ("text below it", raw + "\n\n● hotovo"),
+                             ("a file's text, indented", "\n".join("  " + l for l in raw.split("\n"))),
+                             ("no rule", raw.replace("─", "")),
+                             ("not a question of Claude's", raw.replace("Do you want to proceed?", "Pokračovat?"))):
+            self.assertIsNone(JAP.parse_screen(screen), what)
+        self.assertIsNotNone(JAP.parse_screen("● text\n" + raw))
+        # the event says "perm" but the screen shows only the quote: nothing is proposed and he is told
+        self.shown(lambda p: raw + "\n" + TM.screen())
+        rc, _, err = self.run_cli("propose", TARGET)
+        self.assertEqual(rc, 2)
+        self.assertIn("nepoznám; schval to v aplikaci", err)
+
+    def test_a_question_that_asks_like_a_permission_is_a_question(self):
+        raw = new("dlg_askyes")
+        self.shown(raw, n=3)  # the event of a permission, the screen of a question
+        rc, _, err = self.run_cli("propose", TARGET)
+        self.assertEqual(rc, 2)
+        self.assertIn("neodpovídá hlášenému dialogu", err)
+
+    def test_a_question_by_its_option(self):
+        self.shown(new("dlg_ask1"), "ask")
+        rc, out, _ = self.run_cli("show", TARGET)
+        self.assertIn("4. «Type something else» (tudy ne)", out)
+        self.assertEqual(self.run_cli("propose", TARGET, "--option", "4")[0], 2)
+        rc, out, err = self.run_cli("propose", TARGET, "--option", "2")
+        self.assertEqual(rc, 0, err)
+        self.assertIn("se ptá: Jakou barvu ma mit tlacitko?; možnost 2: Modra. Zvolit ji?", out)
+        self.approve_and_run()
+        self.assertEqual((self.keys(), self.dt.answered), (["Down", "Enter"], 2))
+
+    def test_the_text_somebody_types_is_never_an_answer(self):
+        self.shown(new("key_ask1_text_1"), "ask")
+        rc, out, _ = self.run_cli("show", TARGET)
+        self.assertIn("4. «ahoj» (tudy ne)", out)
+        self.assertEqual(self.run_cli("propose", TARGET, "--option", "4")[0], 2)
+
+    def test_more_questions_and_multiselect_go_to_the_app(self):
+        for name in ("dlg_ask3", "dlg_askm"):
+            self.shown(lambda p, n=name: new(n), "ask")
+            for argv in ((), ("--option", "1")):
+                rc, _, err = self.run_cli("propose", TARGET, *argv)
+                self.assertEqual(rc, 2, name)
+                self.assertIn("aplikaci", err)
+
+    def test_a_dialog_higher_than_the_pane_goes_to_the_app(self):
+        for name in ("dlg_big", "uzke_45x16_bash"):
+            self.shown(new(name))
+            self.assertIsNone(JAP.parse_screen("─" * 100 + "\n Bash command\n" + new(name)), name)
+            rc, _, err = self.run_cli("propose", TARGET)
+            self.assertEqual(rc, 2)
+            self.assertIn(JAP.LONG, err, name)
+
+    def test_a_command_we_cannot_read_is_not_approved(self):
+        raw = "\n".join(l for l in bare("dlg_bash2").split("\n") if "│" not in l and "╌" not in l)
+        self.shown(raw)
+        rc, _, err = self.run_cli("propose", TARGET)
+        self.assertEqual(rc, 2)
+        self.assertIn("nepoznám", err)
+
+    def test_a_dialog_without_an_event_is_said(self):
+        self.shown(new("dlg_plan"))
+        self.fx.append_events(ev_line("work", TARGET, self.fx.clock.ms, 200))
+        rc, _, err = self.run_cli("show", TARGET)
+        self.assertEqual(rc, 2)
+        self.assertIn("ale na obrazovce má " + J.DIALOG_CZ, err)
+        self.dt.open = False
+        self.assertNotIn(J.DIALOG_CZ, self.run_cli("show", TARGET)[2])
+
+    def test_two_dialogs_of_one_turn_only_the_seen_one(self):
+        self.shown(new("dva_prvni"))
+        self.assertEqual(self.run_cli("propose", TARGET)[0], 0)
+        self.dt.screen = lambda p: redraw(new("dva_druhy"), p)  # Lukáš answered the first one in the app
+        self.assertEqual(self.approve_and_run()[-1]["message"], JAP.CHANGED)
+        self.assertEqual(self.keys(), [])
+        # and the approval of the first one never answers the second one that takes its place
+        self.prompt()
+        self.shown(new("dva_prvni"))
+        self.assertEqual(self.run_cli("propose", TARGET)[0], 0)
+        tmux = self.dt
+
+        def second(args):
+            r = tmux(args)
+            if args[0] == "send-keys" and args[-1] == "Enter":
+                tmux.open, tmux.screen = True, lambda p: redraw(new("dva_druhy"), p)
+            return r
+        self.m.tmux = second
+        self.assertEqual(self.approve_and_run()[-1]["state"], "done")
+        self.assertEqual(self.keys(), ["Enter"])
+
+    def test_the_fingerprint(self):
+        def fp(raw):
+            return JAP.fingerprint("perm", 1, JAP.parse_screen(raw))
+        raw = new("dlg_ask1")
+        for same in (redraw(raw, 3), bare("dlg_ask1"), raw.replace("↑/↓ to navigate · ", ""),
+                     raw.replace("enter to select", "enter to submit · ctrl+g to edit in VS Code")):
+            self.assertEqual(fp(raw), fp(same))
+        self.assertNotEqual(fp(raw), fp(raw.replace("Modra", "Bila")))
+        self.assertNotEqual(fp(new("dva_prvni")), fp(new("dva_druhy")))
 
 
 class FingerprintTest(Base):
@@ -698,6 +925,8 @@ class TrustTmux:
     """In-memory tmux for sessions on the folder-trust dialog: per pane a focus (1 = No, exit: the default, checked
     live; 2 = Yes, I trust this folder), Down/Up move it, Enter answers (Yes: the dialog goes; No: claude exits)."""
 
+    FIXTURE, FOLDER = "trust.ansi", "/home/lucas"
+
     def __init__(self, base, screens):
         self.base, self.screens = base, screens  # pane -> (path)
         self.focus = {p: 1 for p in screens}
@@ -709,11 +938,10 @@ class TrustTmux:
         return getattr(self.base, k)
 
     def screen(self, pane):
-        raw = fixture("trust.ansi").replace("/home/lucas", self.screens[pane])
-        no, yes = ("❯ No, exit", "  Yes, I trust this folder") if self.focus[pane] == 1 else \
-            ("  No, exit", "❯ Yes, I trust this folder")
-        raw = re.sub(r"❯ No, exit", no, raw)
-        return re.sub(r"(?m)^(\s*)\s\sYes, I trust this folder", lambda m: m.group(1) + yes, raw)
+        raw = fixture(self.FIXTURE).replace(self.FOLDER, self.screens[pane])
+        if self.focus[pane] == 2:
+            raw = raw.replace("❯", " ").replace("  Yes, I trust this folder", "❯ Yes, I trust this folder")
+        return raw
 
     def __call__(self, args):
         pane = args[args.index("-t") + 1] if "-t" in args else None
@@ -798,6 +1026,8 @@ class TrustTest(Base):
         wrapped, _ = JAP.trust_screen(fixture("trust-358-wrap.ansi"))
         self.assertTrue(wrapped.startswith("/home/lucas/velmi-dlouha-slozka"), wrapped)
         self.assertNotRegex(wrapped, r"[│\s]")
+        narrow = J._ANSI.sub("", fixture("trust-358.ansi")).replace(" Learn more: https://code.claude.com/docs/en/permissions", "")
+        self.assertEqual(JAP.trust_screen(narrow), (path, text))  # a narrow window leaves the address out
         self.tt = self.m.tmux = Trust358Tmux(self.tm, self.tt.screens)
         rc, out, err = self.run_cli("propose", self.NAMES[0])
         self.assertEqual(rc, 0, err)
@@ -868,6 +1098,47 @@ def perm_wrapped(cols, cmd="cd /home/u/projekt && git stash list && git log --on
     return "\n".join(["─" * cols, " Bash command"] + [" │ " + r for r in rows]
                      + [" Do you want to proceed?", " ❯ 1. Yes", "   2. No"]
                      + [foot[i:i + cols] for i in range(0, len(foot), cols)])
+
+
+class Trust358Test(TrustTest):
+    """F5m: every rule of TrustTest on the trust dialog of Claude 2.1.358."""
+
+    def setUp(self):
+        super().setUp()
+        self.tt.FIXTURE, self.tt.FOLDER = "claude-2.1.358/trust.ansi", "/home/uzivo/projekt"
+
+    def test_the_live_screen_its_folder_and_the_fingerprint(self):
+        (path, text), down = JAP.trust_screen(new("trust")), JAP.trust_screen(new("trust_down"))
+        self.assertEqual(path, "/home/uzivo/projekt")
+        self.assertEqual((path, text), down)  # the pointer alone changes nothing
+        self.assertTrue(JAP.trust_focus(new("trust"), J.TRUST_NO) and JAP.trust_focus(new("trust_down"), J.TRUST_YES))
+        self.assertFalse(JAP.trust_focus(new("trust"), J.TRUST_YES) or JAP.trust_focus(new("trust_down"), J.TRUST_NO))
+
+    def test_a_folder_the_width_wraps_is_read_whole_or_refused(self):
+        raw = bare("trust")
+        self.assertEqual(JAP.trust_screen(raw.replace("uzivo/pro", "uzivo/\n pro"))[0], "/home/uzivo/projekt")
+        self.tt.screens["%20"] = self.fx.home + "\n /jinde"  # it names another folder than the claude's own
+        rc, _, err = self.run_cli("propose", self.NAMES[0])
+        self.assertEqual(rc, 2)
+        self.assertIn("nesedí se složkou", err)
+        self.tt.screens["%20"] = "…/projekt"
+        rc, _, err = self.run_cli("propose", self.NAMES[0])
+        self.assertEqual(rc, 2)
+        self.assertIn(J.DIALOG_CZ, err)
+
+    def test_a_focus_quoted_above_the_dialog_is_no_focus(self):
+        orig = self.tt.screen
+        self.tt.screen = lambda pane: "$ cat a.txt\n ❯ Yes, I trust this folder\n" + orig(pane)
+        self.tt.stuck_down.add("%20")
+        self.run_cli("propose", self.NAMES[0])
+        self.approve_and_run()
+        self.assertNotIn("Enter", self.keys())
+
+    def test_a_wrapped_heading_is_not_gone(self):
+        tr, _ = JAP.read_trust(self.m, self.NAMES[0])
+        orig = self.tt.screen
+        self.tt.screen = lambda pane: re.sub(r"\x1b\[[0-9;]*m", "", orig(pane)).replace("Trust this", "Trust\n this")
+        self.assertIsNone(JAP._trust_stands(self.m, tr.item(), {}))
 
 
 class StandingTest(Base):
@@ -1677,7 +1948,7 @@ class StandingMutationTest(unittest.TestCase):
                                  "StandingTest.test_l5_the_registry_that_moved_on_means_answered"),
         "said-at-first": (JO, "last_turn", 'turns[-1][2] = J._ts_ms(', 'turns[-1][2] = turns[-1][2] or J._ts_ms(',
                           "StandingTest.test_n3_the_time_of_the_sentence_is_the_last_text_of_the_turn"),
-        "trust-wrapped": (JAP, "_trust_stands", 'return None if re.search("Accessingworkspace:|Trustthisfolder", squash(trust_plain(raw))) else False',
+        "trust-wrapped": (JAP, "_trust_stands", 'return None if "Accessingworkspace:" in seen or "Trustthisfolder?" in seen else False',
                           "return False", "TrustStandsTest.test_ap4_a_dialog_the_width_wraps_is_not_gone"),
         "trust-any-dialog": (JA, "AlertWorker", 'return b.get("sig") == "waiting|" + J.TRUST_CZ', "return True",
                              "TrustStandsTest.test_r2_the_trust_dialog_itself_is_not_told_while_he_is_asked"),
@@ -1741,9 +2012,70 @@ class StandingMutationTest(unittest.TestCase):
         TM.run_mutants(self, sys.modules[__name__], self.MUTANTS)
 
 
+class Mutation358Test(unittest.TestCase):
+    MUTANTS = {
+        "lower-footer": (JAP, "FOOTER_RE", "[Ee]sc to cancel", "Esc to cancel", "Claude358Test.test_every_permission_says_all_it_does"),
+        "bottom": (JAP, "parse_screen", "foot = J.footer_at(lines, FOOTER_RE)",
+                   "foot = next((i for i in range(len(lines) - 1, -1, -1) if FOOTER_RE.search(lines[i])), None)",
+                   "Claude358Test.test_what_only_quotes_a_dialog_is_none"),
+        "rule-column": (JAP, "parse_screen", "J.DIALOG_RULE.match(lines[i])", r're.match(r"\s*─{20,}\s*$", lines[i])',
+                        "Claude358Test.test_a_command_with_a_whole_dialog_in_it_is_said_whole"),
+        "rows": (J, "screen_lines", 'text.split("\\n")', "text.splitlines()",
+                 "Claude358Test.test_a_command_with_a_whole_dialog_in_it_is_said_whole"),
+        "frame-column": (JAP, "FRAME_RE", 're.compile(r"╌', 're.compile(r"\\s*╌',
+                         "Claude358Test.test_a_command_with_a_whole_dialog_in_it_is_said_whole"),
+        "numbers": (JAP, "parse_screen", "m.start(2) < col or int(m.group(2)) != len(options) + 1 or",
+                    "", "Claude358Test.test_an_option_that_quotes_options_is_no_dialog"),
+        "two-pointers": (JAP, "parse_screen", " or m.group(1) and pointer:", ":",
+                         "Claude358Test.test_an_option_that_quotes_options_is_no_dialog"),
+        "own-options": (JAP, "parse_screen", 'shown = "\\n".join(lines[first:foot])', 'shown = "\\n".join(lines[start:foot])',
+                        "Claude358Test.test_a_command_that_quotes_the_focus_gets_no_enter"),
+        "ask-is-perm": (JAP, "parse_screen", "perm = not chips and not ask and", "perm = ",
+                        "Claude358Test.test_a_question_that_asks_like_a_permission_is_a_question"),
+        "typed-text": (JAP, "parse_screen", 'options[-1]["free"] = True', "pass",
+                       "Claude358Test.test_the_text_somebody_types_is_never_an_answer"),
+        "tabs": (JAP, "parse_screen", '"tabs": ask.group(1) is None if ask else', '"tabs": False if ask else',
+                 "Claude358Test.test_more_questions_and_multiselect_go_to_the_app"),
+        "more-lines": (JAP, "parse_screen", "        if MORE_RE.match(l):\n            return None", "        if False:\n            return None",
+                       "Claude358Test.test_a_dialog_higher_than_the_pane_goes_to_the_app"),
+        "no-content": (JAP, "read_dialog", ' or p["kind"] == "perm" and not p["content"]', "",
+                       "Claude358Test.test_a_command_we_cannot_read_is_not_approved"),
+        "no-bar": (JAP, "_content", 'raw = re.sub(r"^\\s*│\\s?|^\\s", "", l)', 'raw = re.sub(r"^\\s*│\\s?", "", l) if "│" in l else ""',
+                   "Claude358Test.test_every_permission_says_all_it_does"),
+        "no-subtitle": (JAP, "_content", "    if bash:\n", "    if True:\n",
+                        "Claude358Test.test_every_permission_says_all_it_does"),
+        "silent": (JAP, "read_dialog", "if _unknown_dialog(mail, t) else why", "if False else why",
+                   "Claude358Test.test_a_dialog_without_an_event_is_said"),
+        "silent-no-record": (JAP, "read_dialog", "        if _unknown_dialog(mail, trust_pane(mail, name)):", "        if False:",
+                             "Trust358Test.test_a_folder_the_width_wraps_is_read_whole_or_refused"),
+        "hints": (JAP, "squash", 'HINTS.sub("", s[:i])', "s[:i]", "Claude358Test.test_the_fingerprint"),
+        "trust-wrapped-folder": (JAP, "trust_screen", 'path += "".join(', '"".join(',
+                                 "Trust358Test.test_a_folder_the_width_wraps_is_read_whole_or_refused"),
+        "trust-quoted-focus": (JAP, "trust_focus", "J.trust_lines(raw) or ()", "J.screen_lines(raw)[:2]",
+                               "Trust358Test.test_a_focus_quoted_above_the_dialog_is_no_focus"),
+        "trust-bars": (JAP, "trust_screen", 're.sub(r"^│ ?", "", l.strip()) for l in wrapped', "l.strip() for l in wrapped",
+                       "TrustTest.test_f6b_the_dialog_of_claude_2_1_358_is_read_and_confirmed"),
+        "trust-address": (JAP, "trust_screen", 're.sub(r" ?Learn more(?:: \\S+)?", "", ', "str(",
+                          "TrustTest.test_f6b_the_dialog_of_claude_2_1_358_is_read_and_confirmed"),
+        "named-rule": (JAP, "parse_screen", " or NAMED_RE.match(lines[i])", "",
+                       "ParseTest.test_f6a_the_name_of_the_session_in_the_rule_of_the_dialog"),
+        "name-over-the-row": (JAP, "parse_screen", "2 * len(l) >= cols", "False",
+                              "ParseTest.test_f6a_the_name_of_the_session_in_the_rule_of_the_dialog"),
+        "note-above-the-question": (JAP, "_question", "if PERM_START_RE.match(lines[top]):", "if False:",
+                                    "ParseTest.test_f6a_a_permission_of_claude_2_1_357"),
+        "trust-wrapped-heading": (JAP, "_trust_stands", ' or "Trustthisfolder?" in seen', "",
+                                  "Trust358Test.test_a_wrapped_heading_is_not_gone"),
+        "amended": (JAP, "Dialog", 'o["label"] == "Yes" and not o["desc"]', 'o["label"].startswith("Yes")',
+                    "Claude358Test.test_a_yes_somebody_amends_is_no_yes"),
+    }
+
+    def test_every_rule_fails_its_test_without_it(self):
+        TM.run_mutants(self, sys.modules[__name__], self.MUTANTS)
+
+
 class MutationTest(unittest.TestCase):
     MUTANTS = {
-        "trust-yes-check": (lambda: _mut(JAP, "execute_trust", " or not TRUST_YES.search(trust_plain(raw))", ""),
+        "trust-yes-check": (lambda: _mut(JAP, "execute_trust", " or not trust_focus(raw, J.TRUST_YES)", ""),
                             TrustTest),
         "trust-home": (lambda: mock.patch.object(JAP, "under_home", lambda env, p: True), TrustTest),
         "trust-pid": (lambda: _mut(JAP, "Trust", "str(pane.pid), str(pane.start), ", ""), TrustTest),
@@ -1769,7 +2101,7 @@ class MutationTest(unittest.TestCase):
         "hands-per-step": (lambda: _mut(JAP, "_move_to", "if mail.check_hands(d.target, mail.env.now_ms()):",
                                         "if False:"), QuestionTest),
         "region-yes": (lambda: _mut(JAP, "execute", 'not APPROVE_RE.search(p["shown"])',
-                                    "not APPROVE_RE.search(plain(raw))"), FlowTest),
+                                    'not APPROVE_RE.search("\\n".join(J.screen_lines(raw)))'), FlowTest),
         "relay-code-text": (lambda: mock.patch.object(JA.AlertWorker, "_approve_sentence", lambda self, p, r="": None),
                             RelayTextTest),
         "deny-escape": (lambda: _mut(JAP, "execute", 'mail.tmux(["send-keys", "-t", pane, "Escape"])',
@@ -1781,7 +2113,7 @@ class MutationTest(unittest.TestCase):
         "never-always": (lambda: mock.patch.object(JAP, "NEVER_RE", re.compile("(?!)")), QuestionTest),
         "long-command": (lambda: _mut(JAP, "read_dialog", 'if p["kind"] == "perm" and len(p["content"]) > CONTENT_MAX:',
                                       "if False:"), Round4Test),
-        "cut-words": (lambda: _mut(JAP, "parse_screen", "cut = len(l.rstrip()) >= width - 1", "cut = False"),
+        "cut-words": (lambda: _mut(JAP, "_content", "cut = len(l) >= width - 1", "cut = False"),
                       Round4Test),
         "verbatim": (lambda: mock.patch.object(JO, "said_last", lambda s, t, c=None: (True, 10 ** 15)), Round4Test),
         "whole-command": (lambda: _mut(JAP, "_what", "CONTENT_MAX + 200)", "140)"), Round5Test),

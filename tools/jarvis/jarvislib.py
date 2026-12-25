@@ -179,34 +179,87 @@ def tmux_capture_pane(tmux_bin, pane):
         return None
 
 
-# F5d: Claude's folder-trust dialog (2.1.32x, live 2026-11-11 on 8 `claude-server-~-yolo*` sessions):
-#   Accessing workspace: / … Quick safety check: Is this a project you created or one you trust? …
-#   ❯ No, exit / Yes, I trust this folder / Enter to confirm · Esc to cancel
-# Claude writes no registry record before it is answered. Recognised only when ALL of these are on the screen; two
-# of them alone (a transcript quoting the option, a similar selector) are not the dialog.
+# F5d: Claude's folder-trust dialog. Claude writes no registry record before it is answered.
+#   2.1.32x (live 2026-11-11 on 8 `claude-server-~-yolo*` sessions):
+#     Accessing workspace: / <folder> / Quick safety check: … / ❯ No, exit / Yes, I trust this folder /
+#     Enter to confirm · Esc to cancel
+#   2.1.358 (F5m, live 2026-12-24):
+#     Trust this folder? / <folder> / Files here can run code without asking. … / ❯ No, exit /
+#     Yes, I trust this folder / enter to confirm · esc to cancel
+# Recognised only in its whole shape at the bottom of the screen: the rule, the heading, the two options right above
+# the footer, nothing below it. A transcript, a file or a program that quotes it has the input box below.
 _ANSI = re.compile(r"\x1b\[[0-9;:?]*[A-Za-z]")
-TRUST_MARKS = (re.compile(r"^\s*(?:❯\s*)?(?:\d\.\s*)?Yes, I trust this folder\s*$", re.M),
-               re.compile(r"^\s*(?:❯\s*)?(?:\d\.\s*)?No, exit\s*$", re.M),
-               re.compile(r"Accessing workspace:|Quick safety check: Is this a project you created or one you trust\?"),
-               re.compile(r"Enter to confirm"))
-# F6b: Claude 2.1.358 (a private tmux, 30–100 columns) draws it differently, and without its rule the old marks see nothing:
-#   ──── / Trust this folder? / <folder, wrapped rows start with │> / Files here can run code … /
-#   ❯ No, exit / Yes, I trust this folder / enter to confirm · esc to cancel
-# The whole dialog in this order, the two options next to each other under one pointer and nothing below it: a transcript
-# that quotes it has the input box below.
-TRUST_358 = re.compile(
-    r"^─{10,}[ \t]*\n[ \t]*Trust this folder\?[ \t]*\n(?:(?!─)[^\n]*\n){1,20}?"
-    r"(?:[ \t]*❯[ \t]*No, exit[ \t]*\n[ \t]+Yes, I trust this folder"
-    r"|[ \t]+No, exit[ \t]*\n[ \t]*❯[ \t]*Yes, I trust this folder)[ \t]*\n"
-    r"[ \t]*\n[ \t]*enter to confirm\b[^\n]*(?:\n[ \t]*[a-z][^\n]{0,20})?\s*\Z", re.M)
+_OSC = re.compile(r"\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)")
+# column 0: a dialog's own text is always indented, so a rule inside a command or a file is never the dialog's edge
+DIALOG_RULE = re.compile(r"─{20,}\s*$")
+TRUST_YES = re.compile(r"^\s*(?:❯\s*)?(?:\d\.\s*)?Yes, I trust this folder\s*$")
+TRUST_NO = re.compile(r"^\s*(?:❯\s*)?(?:\d\.\s*)?No, exit\s*$")
+TRUST_HEAD = re.compile(r"^\s*(?:Accessing workspace:|Trust this folder\?)\s*$")
+TRUST_FOOT = re.compile(r"[Ee]nter to confirm")
 TRUST_CZ = "důvěra ke složce"
+DIALOG_CZ = "dialog, který neznám; podívej se na něj v aplikaci"
+
+
+def screen_lines(screen):
+    """The rows of a captured screen without colours and links. Split at the newline only: tmux puts nothing else
+    between two rows, and another separator inside a command must not start a row at column 0."""
+    text = _ANSI.sub("", _OSC.sub("", screen or "")).replace("\u00a0", " ")
+    return [l.rstrip() for l in text.split("\n")]
+
+
+def footer_at(lines, rx):
+    """The index of the last line `rx` finds, when it is the footer of a dialog: below it only its own wrapped rest."""
+    i = next((k for k in range(len(lines) - 1, -1, -1) if rx.search(lines[k])), None)
+    if i is None:
+        return None
+    rest = "\n".join(lines[i + 1:]).rstrip().split("\n")
+    if rest == [""]:
+        return i
+    return None if any(not l.strip() or DIALOG_RULE.match(l) or l.lstrip().startswith("❯") for l in rest) else i
+
+
+def trust_lines(screen):
+    """The lines of the trust dialog on the screen, its heading first, its footer last; None when it is not there."""
+    if not isinstance(screen, str):
+        return None
+    lines = screen_lines(screen)
+    foot = footer_at(lines, TRUST_FOOT)
+    above = [k for k in range(foot or 0) if lines[k].strip()]
+    if len(above) < 4:
+        return None
+    a, b = lines[above[-2]], lines[above[-1]]
+    if not (TRUST_NO.match(a) and TRUST_YES.match(b) or TRUST_YES.match(a) and TRUST_NO.match(b)):
+        return None
+    if ("❯" in a) == ("❯" in b):
+        return None  # F6b: one pointer, on one of the two
+    head = next((n for n in range(len(above) - 3, 0, -1) if TRUST_HEAD.match(lines[above[n]])), None)
+    if head is None or not DIALOG_RULE.match(lines[above[head - 1]]):
+        return None
+    if any(l.startswith("─") for l in lines[above[head]:foot]):
+        return None  # F6b: another frame begins in between, the heading is not of these options
+    return "\n".join(lines[above[head]:]).rstrip().split("\n")
 
 
 def trust_dialog(screen):
-    if not isinstance(screen, str):
+    return trust_lines(screen) is not None
+
+
+_CHOICE = re.compile(r"^\s*❯\s+\S", re.M)
+_NUM_CHOICE = re.compile(r"^\s*❯\s*\d{1,2}\.\s", re.M)
+_NUM_OTHER = re.compile(r"^\s+\d{1,2}\.\s", re.M)
+_DIALOG_FOOT = re.compile(r"esc to cancel|enter to (?:confirm|select|submit)", re.IGNORECASE)
+
+
+def dialog_like(screen):
+    """F5m: does the screen look like SOME dialog of Claude's (no input box, a pointer ❯ on a numbered option or above
+    a dialog's footer)? Only for saying that a dialog waits which we do not know; never for answering one."""
+    import jarvismail as M
+    if not isinstance(screen, str) or M.screen_facts(screen)["box"]:
         return False
-    text = _ANSI.sub("", screen).replace("\u00a0", " ")
-    return all(p.search(text) for p in TRUST_MARKS) or bool(TRUST_358.search(text))
+    lines = screen_lines(screen)
+    text = "\n".join(lines)
+    return bool(_NUM_CHOICE.search(text) and _NUM_OTHER.search(text)
+                or _CHOICE.search(text) and footer_at(lines, _DIALOG_FOOT) is not None)
 
 
 def tmux_list_panes(tmux_bin):
@@ -884,7 +937,7 @@ AUTO_CONTINUE_GRACE_MS = 5 * 60 * 1000
 AUTO_CONTINUE_UNKNOWN_MS = 6 * 3600 * 1000
 # a line of Jarvis's mail delivered into the session (the auto "pokračuj" among them): a limit right after it is a NEW
 # episode, the relapse that must be told (rev-dbg2 MED); other prompts (teammates) never start one
-JARVIS_MAIL_RE = re.compile(r"\[jarvis m-\d{8}T\d{6}-[0-9a-f]{4}\]")
+JARVIS_MAIL_RE = re.compile(r"\[jarvis m-\d{8}T\d{6}-(?:[0-9a-f]{4}){1,2}\]")
 
 
 def _prompt_plain(d):
@@ -1105,7 +1158,7 @@ def ask_of(text):
 # a question; his other mail, a push among it, answers nothing.
 ANSWER_SUBJECT = "Lukášova odpověď přes Jarvise"
 _ANSWER_LINE = re.compile(r"\s*" + JARVIS_MAIL_RE.pattern + " " + ANSWER_SUBJECT)
-_MAIL_LINE = re.compile(r"\s*\[jarvis (m-\d{8}T\d{6}-[0-9a-f]{4})\] ")
+_MAIL_LINE = re.compile(r"\s*\[jarvis (m-\d{8}T\d{6}-(?:[0-9a-f]{4}){1,2})\] ")
 
 
 def is_lukas_word(d):
@@ -1616,8 +1669,10 @@ def build_sessions(env, regs, panes, manifest, fold, self_name=None, tr_cache=No
                     # sessions sat on the trust dialog for days while Jarvis called them idle)
                     seen = screen_state(env, main_pane.get(name), tr_cache, now_ms)
                     s["screen"], s["screenPane"] = seen, main_pane.get(name)
-                    if seen == "trust":
-                        s["state"], s["waitingFor"], s["stateInferred"] = "waiting", TRUST_CZ, True
+                    if seen in ("trust", "dialog"):
+                        # F5m: a dialog of a newer Claude we do not know is said too, never silently "unknown"
+                        s["state"], s["stateInferred"] = "waiting", True
+                        s["waitingFor"] = TRUST_CZ if seen == "trust" else DIALOG_CZ
                         # rev-f5d LOW: a stateSince from an event of the PREVIOUS life would make a fresh dialog
                         # look hours old (stale, never told): this life starts at the process start
                         if born and born > (s.get("stateSince") or 0):
@@ -1687,8 +1742,9 @@ SCREEN_TTL_MS = 30 * 1000
 
 
 def screen_state(env, pane, cache, now_ms):
-    """'trust' | 'idle' | None from one read-only capture of the pane, cached for 30 s in `cache` (jarvis-d's
-    transcript cache: the 8 sessions without a record must not cost a tmux call each every 5 s)."""
+    """'trust' | 'dialog' (one we do not know) | 'idle' | None from one read-only capture of the pane, cached for 30 s
+    in `cache` (jarvis-d's transcript cache: the 8 sessions without a record must not cost a tmux call each every 5 s).
+    """
     if not pane:
         return None
     key = ("screen", pane)
@@ -1699,6 +1755,8 @@ def screen_state(env, pane, cache, now_ms):
     res = None
     if trust_dialog(raw):
         res = "trust"
+    elif dialog_like(raw):
+        res = "dialog"
     elif raw:
         import jarvismail as M
         f = M.screen_facts(raw)

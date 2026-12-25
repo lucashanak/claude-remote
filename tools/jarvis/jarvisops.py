@@ -47,7 +47,7 @@ import unicodedata
 
 import jarvislib as J
 
-ID_RE = re.compile(r"x-\d{8}T\d{6}-[0-9a-f]{4}")
+ID_RE = re.compile(r"x-\d{8}T\d{6}-(?:[0-9a-f]{4}){1,2}")
 KINDS = ("open", "close", "restore", "approve", "switch", "goal")
 # F6b (H8): the sentences of a proposal Lukáš's bare "ano" may answer, by its kind; Jarvis's last turn must end with one.
 # A kind without its rule here is never proposed and never approved by voice (test_jarvisops)
@@ -366,7 +366,7 @@ def scrubbed_env(environ):
 
 def new_id(ms):
     t = datetime.datetime.fromtimestamp(ms / 1000, datetime.timezone.utc).strftime("%Y%m%dT%H%M%S")
-    return f"x-{t}-{secrets.token_hex(2)}"
+    return f"x-{t}-{secrets.token_hex(4)}"
 
 
 def plural_cz(n, one, few, many):
@@ -1779,7 +1779,7 @@ class Ops:
                     if self.switches_today(now) >= JS.PER_DAY:
                         bad.append((n, f"{short}: dnes už {JS.PER_DAY} přesunů, víc ne."))
                         continue
-                    rid = JS.new_id(now)
+                    rid = JS.new_id(now, JS.listing(self.env))
                     req = JS.build_request(rid, now, n, p["sid"], p["frm"], p["to"],
                                            a.get("reason") or p["pwhy"], rec["id"])
                     # the ledger line first: a request file without one is foreign (jarvis-d, the app's grep)

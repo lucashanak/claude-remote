@@ -1,0 +1,19 @@
+ [2m│[0m touch /home/uzivo/projekt/v50
+ [2m│[0m touch /home/uzivo/projekt/v51
+ [2m│[0m touch /home/uzivo/projekt/v52
+ [2m│[0m touch /home/uzivo/projekt/v53
+ [2m│[0m touch /home/uzivo/projekt/v54
+ [2m│[0m touch /home/uzivo/projekt/v55
+ [2m│[0m touch /home/uzivo/projekt/v56
+ [2m│[0m touch /home/uzivo/projekt/v57
+ [2m│[0m touch /home/uzivo/projekt/v58
+ [2m│[0m touch /home/uzivo/projekt/v59
+[38;5;239m╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
+
+[39m Do you want to proceed?
+ [38;5;153m❯[39m [38;5;248m1. [38;5;153mYes[39m
+   [38;5;248m2. [39mYes, and don’t ask again for: touch *
+   [38;5;248m3. [39mYes, and switch to auto mode[38;5;248m · auto mode handles these prompts for you[39m
+   [38;5;248m4. [39mNo
+[38;5;220m ↑ 34 more lines [39m
+ [38;5;248mtab to amend · esc to cancel[39m

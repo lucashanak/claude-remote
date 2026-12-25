@@ -1,0 +1,24 @@
+[39m     [38;5;248mad/overeni/OK1 [39m
+     [38;5;248m&& ls -la /etc/hosts[39m
+
+[38;5;153m─────────────────────────────────────────────
+[39m [1m[38;5;153mBash command[0m
+ [38;5;248mVytvor soubor[39m
+
+[38;5;239m╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
+[39m [2m│[0m touch /home/uzivo/projekta/davka-0001/scr
+ [2m│[0m atchpad/overeni/vystup-obrazovky-0123/d/O
+ [2m│[0m K1 && ls -la /etc/hosts
+[38;5;239m╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
+
+[39m Do you want to proceed?
+ [38;5;153m❯[39m [38;5;248m1. [38;5;153mYes[39m
+   [38;5;248m2. [39mYes, and allow access to [1m/etc[0m and
+      [1mtouch /home/uzivo/projekta/davka-0001/[0m
+      [1mscratchpad/overeni/vystup-obrazovky-01[0m
+      [1m04/d/OK1[0m commands
+   [38;5;248m3. [39mYes, and switch to auto mode[38;5;248m · auto [39m
+      [38;5;248mmode handles these prompts for you[39m
+   [38;5;248m4. [39mNo
+
+ [38;5;248mtab to amend · esc to cancel[39m

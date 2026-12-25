@@ -75,9 +75,9 @@ PREFIX = "claude-remote-jarvis"
 J_KINDS = ("jsay", "jblock", "jask", "jblockask")
 KINDS = ("block", "done", "info", "incident") + J_KINDS
 SEVERITY = {"incident": 3, "block": 2, "done": 1, "info": 0}
-ALERT_RE = re.compile(r"a-\d{8}T\d{6}-[0-9a-f]{4}")
-RULE_RE = re.compile(r"n-\d{8}T\d{6}-[0-9a-f]{4}")
-REMIND_RE = re.compile(r"r-\d{8}T\d{6}-[0-9a-f]{4}")
+ALERT_RE = re.compile(r"a-\d{8}T\d{6}-(?:[0-9a-f]{4}){1,2}")
+RULE_RE = re.compile(r"n-\d{8}T\d{6}-(?:[0-9a-f]{4}){1,2}")
+REMIND_RE = re.compile(r"r-\d{8}T\d{6}-(?:[0-9a-f]{4}){1,2}")
 
 ROTATE_BYTES = 2 * 1024 * 1024
 ROTATE_KEEP = 2000
@@ -165,7 +165,7 @@ SILENT_RE = re.compile(r"\s*\[ticho\]", re.IGNORECASE)
 REPLY_SETTLE_MS = 1500
 # rev-f5c L6: a wake line left in Jarvis's box by a lost Enter gets this many more Enters (only over exactly it)
 RECOVER_ENTERS = 2
-_ID_WORD = re.compile(r"\b[amnrtwx]-\d{8}T\d{6}-[0-9a-f]{4}\b")
+_ID_WORD = re.compile(r"\b[amnrtwx]-\d{8}T\d{6}-(?:[0-9a-f]{4}){1,2}\b")
 _MD = re.compile(r"[*`#>|]+|(?<!\w)_+|_+(?!\w)")  # markdown marks; an underscore inside a name stays
 
 MODES = ("normal", "blocking", "dnd")
@@ -201,7 +201,7 @@ def b64(s):
 
 def new_id(prefix, ms):
     t = datetime.datetime.fromtimestamp(ms / 1000, datetime.timezone.utc).strftime("%Y%m%dT%H%M%S")
-    return f"{prefix}-{t}-{secrets.token_hex(2)}"
+    return f"{prefix}-{t}-{secrets.token_hex(4)}"
 
 
 def hm(ms):

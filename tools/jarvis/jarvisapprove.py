@@ -11,6 +11,9 @@ never approves anything, and what gets approved is decided by the code from the 
   with the pointer, the colours and the layout (blanks, line breaks, frames: `squash`) taken out: a redraw, moving the
   pointer or another width of the pane never changes it, another dialog (another event, another text) always does.
 - F5g B1: `stands` says whether the dialog of a proposal still waits (True), is gone (False) or cannot be told (None).
+- F5m: the two shapes are Claude 2.1.32x ("☐ topic", "Esc to cancel") and 2.1.358 ("Ask · topic", "esc to cancel").
+  A dialog is read only at the bottom of the screen and only whole; a screen that looks like a dialog but is none we
+  know is SAID (jarvislib.dialog_like), never answered.
 - Keys (Claude 2.1.322, its own "Confirmation" bindings read from the binary: enter = confirm the FOCUSED option,
   escape = no, up / down = move; there is no binding for `y` or `n`):
     approve a permission  Enter, ONLY while a fresh capture shows `❯ 1. Yes` (no navigation; anything else is stale:
@@ -25,6 +28,7 @@ never approves anything, and what gets approved is decided by the code from the 
   any other system dialog (they have no `perm` / `ask` hook event, so they are never read as one).
 """
 import hashlib
+import itertools
 import json
 import os
 import re
@@ -32,16 +36,14 @@ import time
 
 import jarvislib as J
 
-ANSI = re.compile(r"\x1b\[[0-9;:?]*[A-Za-z]|\x1b\][^\x07]*\x07")
-# only from the first column: a wrapped command can hold an indented row of nothing but `─`, and taken for the frame it
-# left everything above it out of what Lukáš hears (V1)
-RULE_RE = re.compile(r"^─{20,}\s*$")
 NAMED_RE = re.compile(r"^─+ .* ─$")
 OPTION_RE = re.compile(r"^\s*(❯)?\s*(\d{1,2})\.\s+(.*?)\s*$")
-FOOTER_RE = re.compile(r"esc to cancel", re.IGNORECASE)  # 2.1.357 writes it with a small e
-FRAME_RE = re.compile(r"^\s*╌{10,}\s*$")
-# the head of a question, 2.1.357: `Ask · Databáze`; several questions: `Ask  Databáze   Fronta   Submit`
-ASK_RE = re.compile(r"^\s*Ask(\s+·)?\s+(\S.*?)\s*$")
+FOOTER_RE = re.compile(r"[Ee]sc to cancel")  # Claude 2.1.32x "Esc", 2.1.357 and later "esc"
+FRAME_RE = re.compile(r"╌{10,}\s*$")
+BAR_RE = re.compile(r"^\s*│\s?")
+MORE_RE = re.compile(r"^\s*[↑↓] \d+ more lines?\s*$")  # 2.1.358: the dialog is higher than the pane
+ASK_RE = re.compile(r"^\s*Ask(?: · (.*)|(\s.*))?$")
+PERM_START_RE = re.compile(r"^\s*Do you want to\b")
 PERM_QUESTION_RE = re.compile(r"^\s*Do you want to\b.*\?\s*$")
 CHIP_RE = re.compile(r"[☐☒✔]")
 NOT_AN_ANSWER = ("Type something", "Type something.", "Type something else", "Chat about this")
@@ -49,7 +51,7 @@ NOT_AN_ANSWER = ("Type something", "Type something.", "Type something else", "Ch
 # ran it, Escape denied it. "Ano" = Enter ONLY while the screen shows the focus on "1. Yes" (the app's regex), else
 # stale; "Ne" = Escape. Never an option with "always" or "auto mode" (a persistent approval).
 APPROVE_RE = re.compile(r"❯ *1\. Yes[ \t]*$", re.M)
-NEVER_RE = re.compile(r"always|auto mode|don't ask again", re.IGNORECASE)
+NEVER_RE = re.compile(r"always|auto mode|don['’]t ask again|allow access|accept edits|bypass permissions", re.IGNORECASE)
 CONTENT_MAX = 200
 MAX_STEPS = 12
 CONFIRM_S = 5.0
@@ -59,100 +61,119 @@ STEP_S = 0.15
 
 # what the width of the pane decides: blanks and line breaks, and the frames Claude draws around the text
 LAYOUT = re.compile(r"[\s│─╌]+")
-# the hints before "esc to cancel", squashed; a narrow pane gets fewer of them (2.1.357)
-HINTS_RE = re.compile(r"(?:(?:↑/↓tonavigate|←/→toswitch|enterto(?:select|confirm|submit)|spacetotoggle|tabtoamend|"
-                      r"ctrl\+gtoeditin\w{1,20})·)+$")
+# the hints before "esc to cancel": 2.1.358 changes them with the width and with the option the pointer is on
+HINTS = re.compile(r"(?:Enterto(?:select|confirm).{0,40}|(?:(?:tabtoamend|↑/↓tonavigate|←/→toswitch|spacetotoggle|"
+                   r"enterto(?:select|confirm|submit)|ctrl\+gtoeditin\w+)·)+)$")
 
 
 def squash(text):
     """The text without its layout, up to the footer (the last "Esc to cancel" with the hints before it, which wrap
     too). Only for a fingerprint that holds the event or the process as well: "a b" and "ab" are one here."""
-    s = LAYOUT.sub("", text)
-    i = max(s.rfind("Esctocancel"), s.rfind("esctocancel"))
-    return HINTS_RE.sub("", re.sub(r"Enterto(?:select|confirm).{0,40}$", "", s[:i])) if i >= 0 else s
-
-
-def plain(raw):
-    return ANSI.sub("", raw or "").replace(" ", " ")
+    s = LAYOUT.sub("", text).replace("esctocancel", "Esctocancel")
+    i = s.rfind("Esctocancel")
+    return HINTS.sub("", s[:i]) if i >= 0 else s
 
 
 def parse_screen(raw):
     """The dialog on a captured screen, or None. {kind: perm|ask, title, content, question, options: [{n, label,
-    desc, recommended}], pointer, tabs, multi, region}. `region` is the dialog's text without the pointer and the
-    layout, for the fingerprint."""
-    lines = [l.rstrip() for l in plain(raw).splitlines()]
-    foot = next((i for i in range(len(lines) - 1, -1, -1) if FOOTER_RE.search(lines[i])), None)
+    desc, recommended, free}], pointer, tabs, multi, region}. `region` is the dialog's text without the pointer and
+    the layout, for the fingerprint."""
+    lines = J.screen_lines(raw)
+    foot = J.footer_at(lines, FOOTER_RE)
     if foot is None:
         return None
-    first = None
-    for i in range(foot - 1, -1, -1):
-        m = OPTION_RE.match(lines[i])
-        if m and m.group(2) == "1":
-            first = i
-            break
+    first = next((i for i in range(foot - 1, -1, -1) if (OPTION_RE.match(lines[i]) or [""] * 3)[2] == "1"), None)
     if first is None:
         return None
     # F6a A1: Claude writes the session's name into its rules. `──── jarvis ─` is the frame like a plain rule; a name over
     # the whole row can only be guessed at here (no second rule to compare it with): then the dialog is not read at all,
     # because a frame passed over would take the conversation above it for the dialog's own words
-    start = next((i for i in range(first - 1, -1, -1) if RULE_RE.match(lines[i]) or NAMED_RE.match(lines[i])), None)
+    start = next((i for i in range(first - 1, -1, -1) if J.DIALOG_RULE.match(lines[i]) or NAMED_RE.match(lines[i])), None)
     cols = max(len(l) for l in lines)
     if start is None or any(l.startswith(" ") and l.endswith(" ─") and 2 * len(l) >= cols
                             for l in lines[start + 1:first]):
         return None
     options, pointer, cur = [], None, None
+    col = OPTION_RE.match(lines[first]).start(2)
     for i in range(first, foot):
         l = lines[i]
-        if RULE_RE.match(l) or not l.strip():
+        if J.DIALOG_RULE.match(l) or not l.strip():
             continue
+        if MORE_RE.match(l):
+            return None  # F5m: a part of the dialog is not on the screen
         m = OPTION_RE.match(l)
-        if m and int(m.group(2)) == len(options) + 1:
+        # F5m: the options stand in one column, numbered in a row. A deeper number belongs to a wrapped label or a
+        # description; anything else means that `first` is a quoted "1." inside one, not the dialog's own
+        if m and m.start(2) <= col:
+            if m.start(2) < col or int(m.group(2)) != len(options) + 1 or m.group(1) and pointer:
+                return None
             cur = {"n": int(m.group(2)), "label": m.group(3), "desc": "",
-                   "recommended": "(Recommended)" in m.group(3)}
+                   "recommended": "(Recommended)" in m.group(3), "free": False}
             options.append(cur)
             if m.group(1):
                 pointer = cur["n"]
-        elif cur is not None and not FOOTER_RE.search(l):
+        else:
             cur["desc"] = (cur["desc"] + " " + l.strip()).strip()
-    rows = [l for l in lines[start + 1:first] if l.strip() and not RULE_RE.match(l)]
-    head = [l for l in rows if not FRAME_RE.match(l)]
-    perm = bool(head) and bool(PERM_QUESTION_RE.match(head[-1]))
+    head = [l for l in lines[start + 1:first] if l.strip() and not FRAME_RE.match(l)]
     chips = head[0] if head and CHIP_RE.search(head[0]) else ""
-    asks = None if perm or chips or not head else ASK_RE.match(head[0])
+    ask = ASK_RE.match(head[0]) if head else None
+    asked, body = _question(lines[start + 1:first])
+    perm = not chips and not ask and bool(PERM_QUESTION_RE.match(asked))
     if perm:
-        question = head[-1].strip()
-        title = head[0].strip()
-        # the command / file and the warnings: all rows below the first `╌` frame. A `│` stands only before a text of
-        # several rows (2.1.357), so a row without one counts too: a command left out would be approved unheard. The
-        # subtitle above the frame ("Run shell command") is not content; without a frame the `│` rows are, else all
-        # A line Claude cut in the middle of a word fills the box to its last column: it joins the next WITHOUT a
-        # blank (the live `…36f14f6a035` + `2/scratchpad`), a line wrapped at a blank joins with one
-        width = len(lines[start].rstrip())
-        content, cut = "", False
-        framed = next((i for i, l in enumerate(rows) if FRAME_RE.match(l)), None)
-        body = rows[framed + 1:-1] if framed is not None else \
-            [l for l in head[1:-1] if re.match(r"^\s*│", l)] or head[1:-1]
-        for l in body:
-            if FRAME_RE.match(l):
-                cut = False
-                continue
-            piece = re.sub(r"^\s*│\s?", "", l).strip()
-            if piece:
-                content = content + piece if content and cut else (content + " " + piece).strip()
-            cut = len(l.rstrip()) >= width - 1
-    else:
-        title = re.sub(r"[☐☒✔←→]", "", chips).strip() if chips else asks[2] if asks else ""
-        question = " ".join(re.sub(r"^\s*│\s?", "", l).strip() for l in head[1 if title else 0:])
+        question, title = asked, head[0].strip()
+        content = _content(body, title.startswith("Bash"), len(lines[start]))
+    elif chips or ask:
+        # 2.1.358: "Ask · <topic>" is one question, "Ask  <topic>  <topic>  Submit" are more
+        title = (ask.group(1) or ask.group(2) or "").strip() if ask else re.sub(r"[☐☒✔←→]", "", chips).strip()
+        question = " ".join(re.sub(r"^\s*│\s?", "", l).strip() for l in head[1:])
         content = ""
-    region = squash("\n".join(lines[start + 1:foot + 1]).replace("❯", " "))
-    # rev-f5e LOW: the "❯ 1. Yes" check reads the dialog's own lines only (a "❯ 1. Yes" quoted above it is no focus)
-    shown = "\n".join(lines[start + 1:foot + 1])
+        if ask:
+            # its last option is the free text: "Type something else", or what somebody has typed there
+            options[-1]["free"] = True
+    else:
+        return None  # F5m: neither a permission nor a question (a plan, a menu)
+    region = squash("\n".join(lines[start + 1:]).replace("❯", " "))
+    # rev-f5e LOW: the "❯ 1. Yes" check reads the dialog's own options only (one quoted above them is no focus)
+    shown = "\n".join(lines[first:foot])
     return {"kind": "perm" if perm else "ask", "title": title, "content": content, "question": question,
             "options": options, "pointer": pointer,
-            "tabs": len(CHIP_RE.findall(chips)) > 1 or "Submit" in chips or bool(asks and not asks[1]),
+            "tabs": ask.group(1) is None if ask else len(CHIP_RE.findall(chips)) > 1 or "Submit" in chips,
             "multi": any(o["label"] == "Type something" or o["label"].startswith(("[ ]", "[✔]", "[x]", "☐", "☒"))
                          for o in options),
             "region": region, "shown": shown}
+
+
+def _question(lines):
+    """(the question right above the options, the lines above it). The width may wrap it, so it goes up to its own first
+    line, a blank line, a frame or a `│` line; a note of Claude's may stand right above it (F6a)."""
+    end = next((k for k in range(len(lines), 0, -1) if lines[k - 1].strip()), 0)
+    top = end
+    while top and lines[top - 1].strip() and not FRAME_RE.match(lines[top - 1]) and not BAR_RE.match(lines[top - 1]):
+        top -= 1
+        if PERM_START_RE.match(lines[top]):
+            break
+    return " ".join(l.strip() for l in lines[top:end]), lines[:top]
+
+
+def _content(lines, bash, width):
+    """What the tool would do: every line of the dialog between its title and its question, without the frames. Only
+    the subtitle of a Bash command (its description, words of the model) is left out: the command itself speaks."""
+    lines = [l for l in lines if l.strip()][1:]
+    if bash:
+        lines = lines[next((k for k, l in enumerate(lines) if FRAME_RE.match(l) or BAR_RE.match(l)), len(lines)):]
+    content, cut = "", False
+    for l in lines:
+        if FRAME_RE.match(l):
+            cut = False
+            continue
+        raw = re.sub(r"^\s*│\s?|^\s", "", l)
+        piece = raw.strip()
+        # A line Claude cut in the middle of a word fills the box to its last column: it joins the next WITHOUT a
+        # blank (the live `…36f14f6a035` + `2/scratchpad`), a line wrapped at a blank joins with one
+        if piece:
+            content = content + piece if content and cut and not raw.startswith(" ") else (content + " " + piece).strip()
+        cut = len(l) >= width - 1
+    return content
 
 
 def fingerprint(ev, ms, dialog):
@@ -170,7 +191,7 @@ class Dialog:
         """[(action, n, label)] the code may send for this dialog: approve / option N / deny."""
         out = [("deny", None, "Ne")]
         if self.p["kind"] == "perm":
-            yes = [o for o in self.p["options"] if o["label"] == "Yes"]
+            yes = [o for o in self.p["options"][:1] if o["label"] == "Yes" and not o["desc"]]
             if yes:
                 out.insert(0, ("approve", yes[0]["n"], "Yes"))
         elif not (self.p["tabs"] or self.p["multi"]):
@@ -182,7 +203,15 @@ def answerable(opt):
     """A real answer of a QUESTION (never "Type something" / "Chat about this"). A permission is answered only with
     its option labelled exactly "Yes" (Dialog.answers, _move_to): every persistent choice ("Yes, and don't ask again",
     "Yes, allow all edits during this session") has a longer label."""
-    return opt["label"] not in NOT_AN_ANSWER and not NEVER_RE.search(opt["label"])
+    return not opt["free"] and opt["label"] not in NOT_AN_ANSWER and not NEVER_RE.search(opt["label"])
+
+
+def _unknown_dialog(mail, t):
+    """F5m: a dialog on the screen of `t` that no hook event announced; only to say so."""
+    if isinstance(t, str):
+        return False
+    rc, raw = mail.tmux(["capture-pane", "-p", "-e", "-t", t.pane])
+    return rc == 0 and J.dialog_like(raw)
 
 
 def read_dialog(mail, name, fold=None, now=None):
@@ -191,21 +220,25 @@ def read_dialog(mail, name, fold=None, now=None):
         return None, "Tohle schval v aplikaci (PROD, DB-, deploy, Proxmox)."
     t = mail.resolve_target(name)
     if isinstance(t, str):
+        # a claude that asks before it starts has no registry record yet
+        if _unknown_dialog(mail, trust_pane(mail, name)):
+            return None, f"{J.short_name(name)} má na obrazovce {J.DIALOG_CZ}"
         return None, f"{J.short_name(name)} teď nemá živého claude ({t})"
     fs = mail.fresh_events(name, fold)
     op, last = fs.get("open"), fs.get("last") or {}
     if not op or op.get("ev") not in ("perm", "ask"):
-        return None, f"{J.short_name(name)} nečeká na povolení ani na odpověď na otázku"
+        why = f"{J.short_name(name)} nečeká na povolení ani na odpověď na otázku"
+        return None, why + f", ale na obrazovce má {J.DIALOG_CZ}" if _unknown_dialog(mail, t) else why
     if last.get("ev") != op["ev"] or last.get("ms") != op["ms"]:
         return None, f"{J.short_name(name)} se mezitím pohnula"
     rc, raw = mail.tmux(["capture-pane", "-p", "-e", "-t", t.pane])
     p = parse_screen(raw) if rc == 0 else None
-    if not p:
+    if not p and rc == 0 and any(MORE_RE.match(l) for l in J.screen_lines(raw)):
+        return None, LONG
+    if not p or p["kind"] == "perm" and not p["content"]:
         return None, f"dialog {J.short_name(name)} na obrazovce nepoznám; schval to v aplikaci"
     if p["kind"] != ("perm" if op["ev"] == "perm" else "ask"):
         return None, f"obrazovka {J.short_name(name)} neodpovídá hlášenému dialogu; schval to v aplikaci"
-    if p["kind"] == "perm" and not p["content"]:
-        return None, f"nepřečtu, co chce {J.short_name(name)} povolit; schval to v aplikaci"
     if p["kind"] == "perm" and len(p["content"]) > CONTENT_MAX:
         return None, LONG  # rev-f5e MED: what Lukáš would approve must fit the sentence he hears, whole
     return Dialog(name, t, op["ev"], op["ms"], op.get("extra") or "", p), None
@@ -434,16 +467,13 @@ def dump(d):
 # ---------------------------------------------------------------------------------------------------------- trust
 # Lukáš 2026-11-12: the folder-trust dialog ("Yes, I trust this folder") may be approved through Jarvis too, for a
 # folder under his $HOME (realpath, $HOME itself included), never for a PROD / DB- / deploy / Proxmox session or path.
-# There is no hook event for it: the screen is read (jarvislib.trust_dialog, its four marks), and the fingerprint is
+# There is no hook event for it: the screen is read (jarvislib.trust_lines, its whole shape), and the fingerprint is
 # the folder, the pane, the claude below the pane (pid + procStart) and the dialog's text. The focus starts on
-# "No, exit" (checked live by the lead): Down, then the focus must stand on "Yes, I trust this folder", then Enter;
-# before every key the fingerprint again and nobody's hands on the pane (I5).
+# "No, exit" (checked live by the lead, F5m again on 2.1.358): Down, then the focus must stand on "Yes, I trust this
+# folder", then Enter; before every key the fingerprint again and nobody's hands on the pane (I5).
 
-OSC = re.compile(r"\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)")
 TRUST_MAX = 10
 GONE_STATES = ("gone", "dead", "missing")
-TRUST_YES = re.compile(r"^\s*❯\s*(?:\d\.\s*)?Yes, I trust this folder\s*$", re.M)
-TRUST_NO = re.compile(r"^\s*❯\s*(?:\d\.\s*)?No, exit\s*$", re.M)
 
 
 class Pane:
@@ -465,42 +495,31 @@ class Trust:
         return {"name": self.name, "pane": t.pane, "pid": t.pid, "start": t.start, "path": self.path, "fp": self.fp}
 
 
-def trust_plain(raw):
-    return plain(OSC.sub("", raw or ""))
-
-
 def trust_screen(raw):
     """(folder, dialog text without the pointer) of a trust dialog on the screen, or None."""
-    if not J.trust_dialog(raw):
+    lines = J.trust_lines(raw)
+    if not lines:
         return None
-    lines = [l.rstrip() for l in trust_plain(raw).splitlines()]
-    i = next((k for k, l in enumerate(lines) if l.strip() == "Trust this folder?"), None)
-    if i is not None:
-        return _trust_screen_358(lines[i:])
-    i = next((k for k, l in enumerate(lines) if l.strip() == "Accessing workspace:"), None)
-    if i is None:
-        return None
-    nxt = next((l.strip() for l in lines[i + 1:] if l.strip()), "")
-    if not nxt.startswith("/"):
-        return None
-    end = next((k for k in range(i, len(lines)) if "Enter to confirm" in lines[k]), len(lines) - 1)
-    text = "\n".join(x for x in (re.sub(r"\s+", " ", l.replace("❯", " ")).strip() for l in lines[i:end + 1]) if x)
-    return nxt, text
-
-
-def _trust_screen_358(lines):
-    """trust_screen of Claude 2.1.358: the folder stands under the heading, one it had to wrap in rows that start with
-    "│". A blank lost at such a break makes another path, and read_trust then refuses it: it is not claude's folder."""
-    end = next((k for k in range(1, len(lines)) if lines[k].strip() and not lines[k - 1].strip() and k > 2), len(lines))
-    rows = [l.strip() for l in lines[1:end] if l.strip()]
-    path = "".join(re.sub(r"^│ ?", "", l) for l in rows) if all(l.startswith("│") for l in rows) else \
-        rows[0] if len(rows) == 1 else ""
+    i = next((k for k in range(1, len(lines)) if lines[k].strip()), 0)
+    path = re.sub(r"^│ ?", "", lines[i].strip())
     if not path.startswith("/"):
         return None
-    rest = [re.sub(r"\s+", " ", l.replace("❯", " ")).strip() for l in lines[end:]]
-    # the address after "Learn more" is there only when the window is wide enough: no part of what is approved
-    text = re.sub(r" ?Learn more(?:: \S+)?", "", " ".join(x for x in rest if x))
-    return path, f"Trust this folder? {path} {text}"
+    rest = lines[i + 1:]
+    if lines[0].strip() == "Trust this folder?":
+        # F5m: up to the blank line, so a folder the width wraps is read whole (read_trust compares it with the cwd).
+        # Its wrapped rows start with "│" (F6b); a blank lost at such a break makes another path, which is refused
+        wrapped = list(itertools.takewhile(str.strip, rest))
+        path += "".join(re.sub(r"^│ ?", "", l.strip()) for l in wrapped)
+        rest = rest[len(wrapped):]
+    # F6b: the address after "Learn more" is there only when the window is wide enough: no part of what is approved
+    text = re.sub(r" ?Learn more(?:: \S+)?", "", " ".join(" ".join(rest).replace("❯", " ").split()))
+    return path, f"{lines[0].strip()} {path} {text}"
+
+
+def trust_focus(raw, rx):
+    """Is the pointer of the trust dialog on the option `rx`, and on no other?"""
+    on = [l for l in J.trust_lines(raw) or () if l.lstrip().startswith("❯")]
+    return len(on) == 1 and bool(rx.match(on[0]))
 
 
 def trust_pane(mail, name):
@@ -576,7 +595,8 @@ def _trust_stands(mail, item, sessions):
     got = trust_screen(raw)
     if not got:
         # a mark of the dialog the width wraps is no other screen
-        return None if re.search("Accessingworkspace:|Trustthisfolder", squash(trust_plain(raw))) else False
+        seen = squash("\n".join(J.screen_lines(raw)))
+        return None if "Accessingworkspace:" in seen or "Trustthisfolder?" in seen else False
     return Trust(name, t, *got).fp == item.get("fp")
 
 
@@ -604,13 +624,12 @@ def execute_trust(mail, items, sleep=time.sleep):
             continue
         pane = tr.target.pane
         rc, raw = mail.tmux(["capture-pane", "-p", "-e", "-t", pane])
-        scr = trust_plain(raw) if rc == 0 else ""
-        if TRUST_NO.search(scr):
+        if rc == 0 and trust_focus(raw, J.TRUST_NO):
             mail.tmux(["send-keys", "-t", pane, "Down"])
             sleep(STEP_S)
         tr, why = _trust_check(mail, item)  # again right before Enter
         rc, raw = mail.tmux(["capture-pane", "-p", "-e", "-t", pane])
-        if not tr or rc != 0 or not TRUST_YES.search(trust_plain(raw)):
+        if not tr or rc != 0 or not trust_focus(raw, J.TRUST_YES):
             skipped.append(f"{short} ({why or 'fokus není na Yes, I trust this folder'})")
             continue
         mail.tmux(["send-keys", "-t", pane, "Enter"])

@@ -47,7 +47,7 @@ DOWN_GRACE_MS = 60 * 1000
 DOWN_TEXT = "Jarvis po přepnutí účtu neběží. Spusťte ho v aplikaci, pane."
 CONVERSATION_MS = 2 * 60 * 1000
 SLOT_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._@+-]{0,119}")
-REQ_ID_RE = re.compile(r"s-\d{8}T\d{6}-[0-9a-f]{4}")
+REQ_ID_RE = re.compile(r"s-\d{8}T\d{6}-(?:[0-9a-f]{4}){1,2}")
 REQUEST = "switch-request.json"
 RESULT = "switch-result.json"
 
@@ -146,7 +146,7 @@ def best_candidate(cands, current):
 
 def new_request_id(ms):
     t = datetime.datetime.fromtimestamp(ms / 1000, datetime.timezone.utc).strftime("%Y%m%dT%H%M%S")
-    return f"s-{t}-{secrets.token_hex(2)}"
+    return f"s-{t}-{secrets.token_hex(4)}"
 
 
 class AccountWorker:
