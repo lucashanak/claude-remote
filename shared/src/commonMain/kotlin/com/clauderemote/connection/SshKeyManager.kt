@@ -50,17 +50,14 @@ class SshKeyManager(private val prefs: KeyValueStore) {
     /**
      * Generate a new SSH key pair.
      * @param name Display name for the key
-     * @param type "rsa" or "ed25519"
-     * @param bits Key size (only for RSA, typically 4096)
+     * @param type only "rsa": this JSch cannot write an ED25519 private key (writePrivateKey throws). Stored keys of
+     *   other types are still read.
+     * @param bits Key size, typically 4096 (takes seconds: never on the UI thread)
+     * A failure stores nothing.
      */
-    fun generateKey(name: String, type: String = "ed25519", bits: Int = 4096): ManagedKey {
-        val jsch = JSch()
-        val keyType = when (type.lowercase()) {
-            "rsa" -> KeyPair.RSA
-            "ed25519" -> KeyPair.ED25519
-            else -> KeyPair.ED25519
-        }
-        val kpair = KeyPair.genKeyPair(jsch, keyType, bits)
+    fun generateKey(name: String, type: String = "rsa", bits: Int = 4096): Result<ManagedKey> = runCatching {
+        require(type.lowercase() == "rsa") { "Only RSA keys can be generated here, not ${type.uppercase()}." }
+        val kpair = KeyPair.genKeyPair(JSch(), KeyPair.RSA, bits)
 
         val privStream = java.io.ByteArrayOutputStream()
         kpair.writePrivateKey(privStream)
@@ -86,8 +83,8 @@ class SshKeyManager(private val prefs: KeyValueStore) {
         val keys = loadKeys() + key
         saveKeys(keys)
         FileLogger.log(TAG, "Generated $type key: $name ($fingerprint)")
-        return key
-    }
+        key
+    }.onFailure { FileLogger.error(TAG, "Key generation failed: ${it.message}", it) }
 
     fun importKey(name: String, privateKeyPem: String): ManagedKey? {
         return try {

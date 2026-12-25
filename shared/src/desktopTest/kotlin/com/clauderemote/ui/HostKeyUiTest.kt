@@ -17,6 +17,7 @@ import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import com.clauderemote.connection.HostKeyMismatchException
+import com.clauderemote.connection.HostKeyPins
 import com.clauderemote.connection.PinnedHostKey
 import com.clauderemote.ui.theme.AppearanceState
 import com.clauderemote.ui.theme.CRTheme
@@ -72,6 +73,61 @@ class HostKeyUiTest {
         }
     }
 
+    @Test
+    fun theBannerSaysWhatHappenedInTwoLinesAndOpensTheEditor() {
+        assertEquals("devbox: host key CHANGED, not connecting", hostKeyBannerText(changed))
+        assertEquals("devbox: saved host key is damaged, not connecting", hostKeyBannerText(damaged))
+        val long = HostKeyMismatchException("a", "a-very-long-name-of-a-server-in-the-basement", "h:22", saved, offered)
+        assertTrue("CHANGED" in hostKeyBannerText(long) && hostKeyBannerText(long).length < 60, hostKeyBannerText(long))
+        val opened = mutableListOf<String>()
+        formScene(320, 640, font = 1.6f, content = { HostKeyBannerLayout(listOf(long), { opened += it }, WindowInsets(0, 0, 0, 0)) {} }) {
+            assertTrue(bounds("CHANGED").height < 70f, "two lines at most: ${bounds("CHANGED")}")
+            click("CHANGED")
+        }
+        assertEquals(listOf("a"), opened)
+    }
+
+    /** A key a store reads back: unlike [offered], its blob really names its type. */
+    private val other = PinnedHostKey("ssh-ed25519", "AAAAC3NzaC1lZDI1NTE5AAAA")
+
+    /** The section with the pins of a real store, refused as a connect would. */
+    private fun refused(act: suspend FormStage.(decided: List<String>, pins: HostKeyPins) -> Unit) {
+        com.clauderemote.storage.ServerStorage(com.clauderemote.storage.FakeKeyValueStore())
+        val pins = HostKeyPins.current!!
+        HostKeyPins.clearBlocks()
+        try {
+            pins.accept("a", "devbox", "192.168.1.20:22", saved)
+            pins.accept("a", "devbox", "192.168.1.20:22", other)
+            val decided = mutableListOf<String>()
+            formScene(420, 700, content = { HostKeySection("a") { decided += it } }) { act(decided, pins) }
+        } finally {
+            HostKeyPins.clearBlocks()
+        }
+    }
+
+    @Test
+    fun aDoubleTapAnywhereOnTrustNeverAcceptsTheKey() {
+        for (at in listOf(0.05f, 0.5f, 0.95f)) refused { decided, pins ->
+            val b = bounds("Trust new key")
+            val x = b.left + b.width * at
+            repeat(2) { tap(x, b.center.y) }
+            assertEquals(emptyList(), decided)
+            assertEquals(saved, pins.saved("a"), "tapped twice at $at")
+        }
+    }
+
+    @Test
+    fun cancelTakesTheQuestionBackAndSaveThisKeyAcceptsOnce() = refused { decided, pins ->
+        click("Trust new key")
+        click("Cancel")
+        assertTrue(shows("Trust new key") && !shows("Save this key"))
+        click("Trust new key")
+        click("Save this key")
+        assertEquals(listOf("a"), decided)
+        assertEquals(other, pins.saved("a"))
+        assertTrue(shows("Key saved, reconnecting"))
+    }
+
     /** Pictures for the user (build/host-key-shots). */
     @Test
     fun pictures() {
@@ -83,10 +139,13 @@ class HostKeyUiTest {
             }
         }
         render(420, 560, "dialog-changed.png") {
-            Box(Modifier.fillMaxSize().background(CRTheme.colors.surface).padding(16.dp)) { HostKeyRefusalSection(changed, false, {}, {}) }
+            Box(Modifier.fillMaxSize().background(CRTheme.colors.surface).padding(16.dp)) { HostKeyRefusalSection(changed, false, {}, {}, {}) }
+        }
+        render(420, 620, "dialog-confirm.png") {
+            Box(Modifier.fillMaxSize().background(CRTheme.colors.surface).padding(16.dp)) { HostKeyRefusalSection(changed, true, {}, {}, {}) }
         }
         render(420, 460, "dialog-damaged.png") {
-            Box(Modifier.fillMaxSize().background(CRTheme.colors.surface).padding(16.dp)) { HostKeyRefusalSection(damaged, false, {}, {}) }
+            Box(Modifier.fillMaxSize().background(CRTheme.colors.surface).padding(16.dp)) { HostKeyRefusalSection(damaged, false, {}, {}, {}) }
         }
     }
 }

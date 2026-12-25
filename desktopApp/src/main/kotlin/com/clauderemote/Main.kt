@@ -1023,9 +1023,9 @@ private fun runApp() = application {
                 onImportServers = {
                     pickTextFile("Import Servers") { name, json ->
                         try {
-                            val count = serverStorage.importServers(json)
-                            FileLogger.log("Main", "Imported $count servers from $name")
-                            showDesktopMessage("Imported $count servers.")
+                            val result = serverStorage.importServers(json)
+                            FileLogger.log("Main", "${result.message} (from $name)")
+                            showDesktopMessage("${result.message}.")
                         } catch (e: Exception) {
                             FileLogger.error("Main", "Import failed: ${e.message}", e)
                             showDesktopMessage("Import failed: ${e.message}")

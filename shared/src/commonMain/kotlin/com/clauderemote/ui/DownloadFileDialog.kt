@@ -11,11 +11,14 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import com.clauderemote.ui.components.FloatingDialog
@@ -34,7 +37,7 @@ fun fileNameFromPath(path: String): String =
 
 /**
  * Prompt the user for a remote path to download (relative to session cwd or
- * absolute). [busy] disables the controls while the download runs.
+ * absolute). While the download runs ([busy]) only Cancel and Back end the dialog, not a tap beside it.
  */
 @Composable
 fun DownloadPathDialog(
@@ -45,12 +48,17 @@ fun DownloadPathDialog(
 ) {
     val c = CRTheme.colors
     var path by remember { mutableStateOf("") }
+    val confirm = { if (!busy && path.isNotBlank()) onConfirm(path.trim()) }
+    val focus = remember { FocusRequester() }
     FloatingDialog(
         visible = true,
         onDismiss = { if (!busy) onDismiss() },
         theme = CRThemeSnapshot.current(),
         title = { Text("Download file", color = c.text) },
         text = {
+            PlatformBackHandler(enabled = busy, onBack = onDismiss)
+            // the desktop dialog is a window of its own, whose first frame may not take the focus yet
+            LaunchedEffect(Unit) { runCatching { focus.requestFocus() } }
             Column {
                 Text(
                     "Path relative to the session folder, or an absolute path.",
@@ -65,8 +73,10 @@ fun DownloadPathDialog(
                     enabled = !busy,
                     placeholder = { Text("e.g. output.png", color = c.textDim) },
                     keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(imeAction = ImeAction.Done),
-                    modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
+                    keyboardActions = androidx.compose.foundation.text.KeyboardActions(onDone = { confirm() }),
+                    modifier = Modifier.fillMaxWidth().padding(top = 8.dp).focusRequester(focus),
                 )
+                if (busy) DownloadingLine(path)
                 if (errorMessage != null) {
                     Text(
                         errorMessage,
@@ -83,12 +93,12 @@ fun DownloadPathDialog(
             } else {
                 TextButton(
                     enabled = path.isNotBlank(),
-                    onClick = { onConfirm(path.trim()) },
+                    onClick = confirm,
                 ) { Text("Download", color = c.text) }
             }
         },
         dismissButton = {
-            TextButton(enabled = !busy, onClick = onDismiss) { Text("Cancel", color = c.textDim) }
+            TextButton(onClick = onDismiss) { Text("Cancel", color = c.textDim) }
         },
     )
 }
@@ -113,8 +123,10 @@ fun RemoteFileLinkDialog(
         theme = CRThemeSnapshot.current(),
         title = { Text(fileNameFromPath(path), color = c.text) },
         text = {
+            PlatformBackHandler(enabled = busy, onBack = onDismiss)
             Column {
                 Text(path, style = CRType.monoTiny, color = c.textDim)
+                if (busy) DownloadingLine(path)
                 if (errorMessage != null) {
                     Text(
                         errorMessage,
@@ -133,7 +145,15 @@ fun RemoteFileLinkDialog(
             }
         },
         dismissButton = {
-            TextButton(enabled = !busy, onClick = onDismiss) { Text("Cancel", color = c.textDim) }
+            TextButton(onClick = onDismiss) { Text("Cancel", color = c.textDim) }
         },
     )
 }
+
+@Composable
+private fun DownloadingLine(path: String) = Text(
+    "Downloading ${fileNameFromPath(path.trim())}…",
+    style = CRType.bodyDim,
+    color = CRTheme.colors.textDim,
+    modifier = Modifier.padding(top = 8.dp),
+)

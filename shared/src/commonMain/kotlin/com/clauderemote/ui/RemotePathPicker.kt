@@ -38,7 +38,6 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.clauderemote.model.PathCompletion
 import com.clauderemote.model.RemoteDirEntry
-import com.clauderemote.model.RemoteDirScan
 import com.clauderemote.model.RemoteDirTree
 import com.clauderemote.model.RemotePath
 import com.clauderemote.ui.theme.CRTheme
@@ -127,6 +126,11 @@ fun RemotePathPicker(
     // current listing, which is the only sane answer once it no longer exists.
     val selectedIndex = rows.indexOfFirst { it.path == selectedPath }.let { if (it < 0) 0 else it }
     val hiddenCount = remember(tree, cwd) { tree.children(cwd).count { it.isHidden } }
+    // Folders the filter would find if hidden ones were shown.
+    val hiddenMatches = remember(tree, cwd, filter, showHidden) {
+        !showHidden && filter.isNotBlank() &&
+            tree.children(cwd).any { it.isHidden && PathCompletion.fuzzyMatch(it.name, filter) != null }
+    }
     val truncated = tree.truncated
 
     val navigateInto: (RemoteDirEntry) -> Unit = { entry ->
@@ -365,8 +369,17 @@ fun RemotePathPicker(
                             actionLabel = "Retry",
                             onAction = { onRefresh(cwd) },
                         )
+                        rows.isEmpty() && hiddenMatches -> PickerNotice(
+                            "Only hidden folders match \"$filter\"",
+                            actionLabel = "Show hidden",
+                            onAction = { showHidden = true },
+                        )
                         rows.isEmpty() && filter.isNotBlank() -> PickerNotice("No folder matches \"$filter\"")
-                        rows.isEmpty() && hiddenCount > 0 -> PickerNotice("Only hidden folders here — Show hidden")
+                        rows.isEmpty() && hiddenCount > 0 -> PickerNotice(
+                            "Only hidden folders here",
+                            actionLabel = "Show hidden",
+                            onAction = { showHidden = true },
+                        )
                         rows.isEmpty() -> PickerNotice("No subfolders")
                         else -> LazyColumn(
                             modifier = Modifier.fillMaxWidth(),
@@ -395,9 +408,9 @@ fun RemotePathPicker(
                     }
                 }
 
-                if (truncated) {
+                if (truncated) { // also under an empty result: the folder may be one the scan left out
                     Text(
-                        "Showing the first ${RemoteDirScan.MAX_DIRS} folders — filter to narrow.",
+                        TRUNCATED_ADVICE,
                         style = CRType.bodyDim,
                         color = c.textDim,
                         modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
@@ -512,6 +525,9 @@ private fun FolderRow(
         )
     }
 }
+
+/** The filter searches only the folders the scan brought, so it cannot find one the scan left out. */
+private const val TRUNCATED_ADVICE = "The list is incomplete — open a subfolder or type the path in the field."
 
 @Composable
 private fun PickerNotice(

@@ -2,9 +2,9 @@ package com.clauderemote.ui
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.consumeWindowInsets
@@ -18,7 +18,9 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.clauderemote.connection.HostKeyMismatchException
 import com.clauderemote.connection.HostKeyPins
@@ -50,12 +52,17 @@ internal fun HostKeyBannerLayout(
         if (refusals.isNotEmpty()) {
             Column(Modifier.fillMaxWidth().background(CRTheme.colors.surface).windowInsetsPadding(topInsets)) {
                 refusals.distinctBy { it.serverId }.forEach { refusal ->
-                    Box(Modifier.fillMaxWidth().clickable { onEditServer(refusal.serverId) }) {
+                    Row(
+                        Modifier.fillMaxWidth().clickable { onEditServer(refusal.serverId) }.padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
                         Text(
-                            "${refusal.message}  Tap to open Edit server.",
+                            hostKeyBannerText(refusal),
                             style = CRType.bodyDim, color = CRTheme.colors.disconnected,
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                            maxLines = 2, overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f),
                         )
+                        Text("Review", style = CRType.pill, color = CRTheme.colors.accent, modifier = Modifier.padding(start = 12.dp))
                     }
                 }
             }
@@ -63,4 +70,11 @@ internal fun HostKeyBannerLayout(
         val below = if (refusals.isEmpty()) Modifier else Modifier.consumeWindowInsets(topInsets)
         Column(Modifier.weight(1f).fillMaxWidth().then(below)) { content() }
     }
+}
+
+/** Two lines at most over every screen: the explanation and both fingerprints are in the editor a tap opens. */
+internal fun hostKeyBannerText(refusal: HostKeyMismatchException): String {
+    val name = refusal.serverName.let { if (it.length > 24) it.take(23) + "…" else it } // what happened must stay visible
+    return if (refusal.saved == null) "$name: saved host key is damaged, not connecting"
+    else "$name: host key CHANGED, not connecting"
 }

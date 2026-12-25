@@ -121,8 +121,8 @@ class MainActivity : FragmentActivity() {
                 // Decoding lives in ServerStorage so both platforms import the
                 // same way (lenient about enum values a different app build
                 // wrote — see ServerStorage.importServers).
-                val count = serverStorage.importServers(json)
-                android.widget.Toast.makeText(this, "Imported $count servers", android.widget.Toast.LENGTH_SHORT).show()
+                val result = serverStorage.importServers(json)
+                android.widget.Toast.makeText(this, result.message, android.widget.Toast.LENGTH_SHORT).show()
             } catch (e: Exception) {
                 FileLogger.error("MainActivity", "Import failed", e)
                 android.widget.Toast.makeText(this, "Import failed: ${e.message}", android.widget.Toast.LENGTH_LONG).show()
@@ -636,14 +636,7 @@ class MainActivity : FragmentActivity() {
                 onGetCurrentApk = {
                     File(applicationInfo.sourceDir).readBytes()
                 },
-                onShareLog = { log ->
-                    val intent = Intent(Intent.ACTION_SEND).apply {
-                        type = "text/plain"
-                        putExtra(Intent.EXTRA_TEXT, log)
-                        putExtra(Intent.EXTRA_SUBJECT, "Claude Remote Debug Log")
-                    }
-                    startActivity(Intent.createChooser(intent, "Share Log"))
-                },
+                onShareLog = { log -> shareLogFile(this, log) },
                 onOpenUrl = { url ->
                     // Do NOT log `url` — it carries the login/OAuth seam.
                     try {

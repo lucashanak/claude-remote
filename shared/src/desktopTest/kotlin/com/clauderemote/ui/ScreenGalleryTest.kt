@@ -389,10 +389,12 @@ class ScreenGalleryTest {
 
     @Test fun connect() {
         val some = D.remotes.map { it.tmuxSession } + TmuxSession(D.sessions[0].tmuxSessionName, 1, true, "0")
-        shot("pripojit", "bezny", everything + phone.light() + phone.whole(3000)) { Connect(D.atlas, some) }
-        shot("pripojit", "plny", sizes + phone.whole(6000)) { Connect(D.longServer, D.manyRemotes.map { it.tmuxSession } + D.manySessions.map { TmuxSession(it.tmuxSessionName, 1, it.id == "m1", "0") }) }
+        shot("pripojit", "bezny", everything + phone.light() + phone.tall(1500)) { Connect(D.atlas, some) }
+        shot("pripojit", "plny", sizes + phone.tall(3000)) { Connect(D.longServer, D.manyRemotes.map { it.tmuxSession } + D.manySessions.map { TmuxSession(it.tmuxSessionName, 1, it.id == "m1", "0") }) }
         shot("pripojit", "prazdny", basic) { Connect(D.borealis, emptyList(), accounts = emptyList()) }
         shot("pripojit", "nacitani", basic) { Connect(D.atlas, emptyList(), listing = true, accounts = emptyList()) }
+        shot("pripojit", "bezici-session", basic + phoneBig, act = { click(tmuxRowLabel(some[0].name, D.atlas.name)) }) { Connect(D.atlas, some) }
+        shot("pripojit", "ukoncit", basic, act = { click("Kill") }) { Connect(D.atlas, some) }
         shot("pripojit", "chyba", basic + phoneBig) { Connect(D.atlas, emptyList(), failed = "server neodpověděl do 10 s", accounts = emptyList(), scan = { null }) }
     }
 
@@ -420,6 +422,7 @@ class ScreenGalleryTest {
         shot("server-dialog", "dlouhe", sizes) { ServerEditDialog(D.longServer, {}, {}, onPickKeyFile = {}, onDelete = {}, onManageAccounts = {}) }
         GalleryRig.flow<List<HostKeyMismatchException>>(HostKeyPins.refusals).value = listOf(refusal)
         shot("server-dialog", "zmeneny-klic", dialogs) { ServerEditDialog(D.atlas, {}, {}, onPickKeyFile = {}, onDelete = {}) }
+        shot("server-dialog", "ulozit-klic", listOf(phone), act = { click("Trust new key") }) { ServerEditDialog(D.atlas, {}, {}, onPickKeyFile = {}, onDelete = {}) }
         shot("host-key-banner", "nad-launcherem", dialogs) {
             HostKeyBannerColumn({}) { Box(Modifier.weight(1f)) { Launcher(D.servers, D.sessions, D.activities, D.remotes, health = healthy) } }
         }

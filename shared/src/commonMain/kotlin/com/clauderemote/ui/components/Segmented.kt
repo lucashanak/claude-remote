@@ -12,6 +12,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -27,11 +28,14 @@ fun <T> Segmented(
     onSelect: (T) -> Unit,
     modifier: Modifier = Modifier,
     label: (T) -> String = { it.toString() },
+    /** False = shown dimmed and not to be changed. */
+    enabled: Boolean = true,
 ) {
     val outer = RoundedCornerShape(10.dp)
     FlowRow(
         modifier
             .selectableGroup()
+            .alpha(if (enabled) 1f else 0.45f)
             .background(CRTheme.colors.surface2, outer)
             .border(1.dp, CRTheme.colors.border, outer)
             .padding(2.dp),
@@ -49,7 +53,7 @@ fun <T> Segmented(
                 softWrap = false,
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier
-                    .selectable(selected = active, role = Role.RadioButton) { onSelect(opt) }
+                    .selectable(selected = active, enabled = enabled, role = Role.RadioButton) { onSelect(opt) }
                     .background(if (active) CRTheme.colors.accent else androidx.compose.ui.graphics.Color.Transparent, inner)
                     .padding(horizontal = 10.dp, vertical = 6.dp),
             )

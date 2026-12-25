@@ -1471,7 +1471,10 @@ class SessionOrchestrator(
      * new UUID), and the next manifest push — incoming wins — wrote both guesses over the server's truth. No entry or
      * no answer = the name's guess, as before.
      */
-    suspend fun attachRemoteSession(remote: com.clauderemote.model.RemoteSession): ClaudeSession {
+    suspend fun attachRemoteSession(
+        remote: com.clauderemote.model.RemoteSession,
+        connectionType: ConnectionType = ConnectionType.SSH,
+    ): ClaudeSession {
         val server = remote.server
         val name = remote.tmuxSession.name
         val entry = manifestEntryFor(server, name)
@@ -1479,7 +1482,7 @@ class SessionOrchestrator(
             FileLogger.log(TAG, "attach of '$name' on ${server.name}: from the server's manifest (folder '${entry.folder}', account=${entry.accountSlug ?: "default"})")
             return launchSession(
                 server = server, folder = entry.folder, mode = entry.mode, model = entry.model,
-                connectionType = ConnectionType.SSH, tmuxSessionName = name, isNewTmuxSession = false,
+                connectionType = connectionType, tmuxSessionName = name, isNewTmuxSession = false,
                 resumeClaudeSessionId = entry.claudeSessionId, accountSlug = entry.accountSlug,
             )
         }
@@ -1488,7 +1491,7 @@ class SessionOrchestrator(
         return launchSession(
             server = server, folder = parsed.folder,
             mode = if (parsed.isYolo) ClaudeMode.YOLO else server.defaultClaudeMode, model = server.defaultClaudeModel,
-            connectionType = ConnectionType.SSH, tmuxSessionName = name, isNewTmuxSession = false,
+            connectionType = connectionType, tmuxSessionName = name, isNewTmuxSession = false,
         )
     }
 

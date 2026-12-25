@@ -18,15 +18,28 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.clauderemote.ui.theme.CRTheme
 import com.clauderemote.util.FileLogger
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun LogViewerScreen(
     onBack: () -> Unit,
-    onShare: ((String) -> Unit)? = null
+    onShare: ((String) -> Unit)? = null,
+    readLog: () -> String = FileLogger::readLog,
+    clearLog: () -> Unit = FileLogger::clearLog,
 ) {
-    var logContent by remember { mutableStateOf(FileLogger.readLog()) }
+    // Up to 512 KB: read off the UI thread, again on every [reload]; null until the first read answers.
+    var logContent by remember { mutableStateOf<String?>(null) }
+    var reload by remember { mutableStateOf(0) }
+    var shown by remember { mutableStateOf(0) }
+    LaunchedEffect(reload) {
+        logContent = withContext(Dispatchers.IO) { readLog() }
+        shown++
+    }
+    var confirmClear by remember { mutableStateOf(false) }
 
     Scaffold(
         topBar = {
@@ -39,17 +52,14 @@ fun LogViewerScreen(
                 },
                 actions = {
                     if (onShare != null) {
-                        IconButton(onClick = { onShare(logContent) }) {
+                        IconButton(onClick = { logContent?.let(onShare) }, enabled = logContent != null) {
                             Icon(Icons.Default.Share, "Share")
                         }
                     }
-                    IconButton(onClick = { logContent = FileLogger.readLog() }) {
+                    IconButton(onClick = { reload++ }) {
                         Icon(Icons.Default.Refresh, "Refresh")
                     }
-                    IconButton(onClick = {
-                        FileLogger.clearLog()
-                        logContent = FileLogger.readLog()
-                    }) {
+                    IconButton(onClick = { confirmClear = true }) {
                         Icon(Icons.Default.Delete, "Clear")
                     }
                 }
@@ -59,8 +69,10 @@ fun LogViewerScreen(
         val verticalScroll = rememberScrollState()
         val horizontalScroll = rememberScrollState()
 
-        LaunchedEffect(logContent) {
-            verticalScroll.animateScrollTo(verticalScroll.maxValue)
+        LaunchedEffect(shown) {
+            if (shown == 0) return@LaunchedEffect
+            repeat(2) { withFrameNanos { } } // maxValue is the new text's only once that text is laid out
+            verticalScroll.scrollTo(verticalScroll.maxValue)
         }
 
         Box(
@@ -71,7 +83,7 @@ fun LogViewerScreen(
         ) {
             SelectionContainer {
                 Text(
-                    text = logContent,
+                    text = logContent ?: "Loading…",
                     modifier = Modifier
                         .fillMaxSize()
                         .verticalScroll(verticalScroll)
@@ -84,5 +96,19 @@ fun LogViewerScreen(
                 )
             }
         }
+    }
+
+    if (confirmClear) {
+        val c = CRTheme.colors
+        AlertDialog(
+            onDismissRequest = { confirmClear = false },
+            containerColor = c.surface,
+            title = { Text("Clear the log?", color = c.text) },
+            text = { Text("The log on this device is deleted for good.", color = c.textDim) },
+            confirmButton = {
+                TextButton(onClick = { confirmClear = false; clearLog(); reload++ }) { Text("Clear", color = c.disconnected) }
+            },
+            dismissButton = { TextButton(onClick = { confirmClear = false }) { Text("Cancel", color = c.textDim) } },
+        )
     }
 }

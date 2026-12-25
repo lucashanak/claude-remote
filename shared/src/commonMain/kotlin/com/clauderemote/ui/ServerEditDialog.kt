@@ -3,7 +3,10 @@ package com.clauderemote.ui
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
@@ -13,21 +16,24 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import com.clauderemote.connection.HostKeyMismatchException
 import com.clauderemote.connection.HostKeyPins
+import com.clauderemote.connection.SshKeyManager
 import com.clauderemote.model.AuthMethod
-import com.clauderemote.model.PortForward
 import com.clauderemote.model.SshServer
 import com.clauderemote.ui.components.CRCard
 import com.clauderemote.ui.components.Segmented
 import com.clauderemote.ui.theme.CRTheme
 import com.clauderemote.ui.theme.CRType
-import kotlin.random.Random
+import kotlinx.coroutines.launch
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
 fun ServerEditDialog(
     server: SshServer? = null,
@@ -40,6 +46,8 @@ fun ServerEditDialog(
     onManageAccounts: (() -> Unit)? = null,
     /** The user lifted a host key refusal of this server: connect again now. */
     onHostKeyDecided: (String) -> Unit = {},
+    /** The keys of Settings → SSH Keys, offered for the private key field. */
+    managedKeys: List<SshKeyManager.ManagedKey> = emptyList(),
 ) {
     val c = CRTheme.colors
     val m = CRTheme.metrics
@@ -50,7 +58,6 @@ fun ServerEditDialog(
     var username by remember { mutableStateOf(server?.username ?: "") }
     var authMethod by remember { mutableStateOf(server?.authMethod ?: AuthMethod.PASSWORD) }
     var password by remember { mutableStateOf(server?.password ?: "") }
-    var passwordVisible by remember { mutableStateOf(false) }
     var privateKey by remember { mutableStateOf(server?.privateKey ?: "") }
     var preferMosh by remember { mutableStateOf(server?.preferMosh ?: false) }
     var preferEternal by remember { mutableStateOf(server?.preferEternal ?: false) }
@@ -75,10 +82,27 @@ fun ServerEditDialog(
     var showAdvanced by remember { mutableStateOf(false) }
 
     val isNew = server == null
-    val isValid = name.isNotBlank() && host.isNotBlank() && username.isNotBlank()
+    val form = ServerForm(
+        name = name, host = host, port = port, username = username, authMethod = authMethod, password = password, privateKey = privateKey,
+        preferMosh = preferMosh, preferEternal = preferEternal, defaultFolder = defaultFolder, startupCommand = startupCommand,
+        snippets = snippets, newSnippet = newSnippet, portForwards = portForwards, newForwardLocal = newPfLocal, newForwardRemote = newPfRemote,
+        useCloudflareProxy = useCloudflareProxy, cloudflareToken = cloudflareToken, tailscaleHost = tailscaleHost, transport = transport,
+    )
+    val untouched = remember { form }
+    var saveTried by remember { mutableStateOf(false) }
+    var forwardTried by remember { mutableStateOf(false) }
+    val errors = form.errors()
+    fun errorOf(field: ServerField): String? = errors[field].takeIf { saveTried || (field.advanced && forwardTried) }
+    val scope = rememberCoroutineScope()
+    val scroll = rememberScrollState()
+    val forwardInView = remember { BringIntoViewRequester() }
+
+    // Everything that closes the editor without saving goes through here: with something typed it asks first.
+    var closing by remember { mutableStateOf<(() -> Unit)?>(null) }
+    val requestClose: (() -> Unit) -> Unit = { close -> if (form == untouched) close() else closing = close }
 
     AlertDialog(
-        onDismissRequest = onDismiss,
+        onDismissRequest = { requestClose(onDismiss) },
         containerColor = c.surface,
         titleContentColor = c.text,
         textContentColor = c.text,
@@ -89,7 +113,7 @@ fun ServerEditDialog(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text(if (isNew) "Add Server" else "Edit Server", style = CRType.cardTitle)
-                IconButton(onClick = onDismiss) {
+                IconButton(onClick = { requestClose(onDismiss) }) {
                     Icon(Icons.Default.Close, "Close", tint = c.textDim)
                 }
             }
@@ -98,7 +122,7 @@ fun ServerEditDialog(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .verticalScroll(rememberScrollState()),
+                    .verticalScroll(scroll),
                 verticalArrangement = Arrangement.spacedBy(m.cardGap)
             ) {
                 server?.let { HostKeySection(it.id, onHostKeyDecided) }
@@ -111,6 +135,9 @@ fun ServerEditDialog(
                         label = { Text("Display name") },
                         modifier = Modifier.fillMaxWidth(),
                         singleLine = true,
+                        keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(imeAction = ImeAction.Next),
+                        isError = errorOf(ServerField.NAME) != null,
+                        supportingText = errorText(errorOf(ServerField.NAME)),
                         colors = crDialogTextFieldColors(),
                     )
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -120,6 +147,9 @@ fun ServerEditDialog(
                             label = { Text("Host") },
                             modifier = Modifier.weight(2f),
                             singleLine = true,
+                            keyboardOptions = plainKeyboard(KeyboardType.Uri, ImeAction.Next),
+                            isError = errorOf(ServerField.HOST) != null,
+                            supportingText = errorText(errorOf(ServerField.HOST)),
                             colors = crDialogTextFieldColors(),
                         )
                         OutlinedTextField(
@@ -128,6 +158,9 @@ fun ServerEditDialog(
                             label = { Text("Port") },
                             modifier = Modifier.weight(1f),
                             singleLine = true,
+                            keyboardOptions = plainKeyboard(KeyboardType.Number, ImeAction.Next),
+                            isError = errorOf(ServerField.PORT) != null,
+                            supportingText = errorText(errorOf(ServerField.PORT)),
                             colors = crDialogTextFieldColors(),
                         )
                     }
@@ -137,6 +170,9 @@ fun ServerEditDialog(
                         label = { Text("Username") },
                         modifier = Modifier.fillMaxWidth(),
                         singleLine = true,
+                        keyboardOptions = plainKeyboard(KeyboardType.Ascii, ImeAction.Next),
+                        isError = errorOf(ServerField.USERNAME) != null,
+                        supportingText = errorText(errorOf(ServerField.USERNAME)),
                         colors = crDialogTextFieldColors(),
                     )
                 }
@@ -152,27 +188,8 @@ fun ServerEditDialog(
                     )
                     when (authMethod) {
                         AuthMethod.PASSWORD -> {
-                            OutlinedTextField(
-                                value = password,
-                                onValueChange = { password = it },
-                                label = { Text("Password") },
-                                modifier = Modifier.fillMaxWidth(),
-                                singleLine = true,
-                                visualTransformation = if (passwordVisible)
-                                    VisualTransformation.None
-                                else
-                                    PasswordVisualTransformation(),
-                                trailingIcon = {
-                                    TextButton(onClick = { passwordVisible = !passwordVisible }) {
-                                        Text(
-                                            if (passwordVisible) "Hide" else "Show",
-                                            style = CRType.pill,
-                                            color = c.textDim
-                                        )
-                                    }
-                                },
-                                colors = crDialogTextFieldColors(),
-                            )
+                            SecretField(password, { password = it }, "Password", ImeAction.Next)
+                            MissingSecret(password.isBlank() && errors.isEmpty(), "No password: the server will probably refuse the connection.")
                         }
                         AuthMethod.KEY -> {
                             OutlinedTextField(
@@ -183,13 +200,37 @@ fun ServerEditDialog(
                                 minLines = 3,
                                 maxLines = 6,
                                 textStyle = CRType.mono,
+                                // a multi-line value: Enter stays a new line
+                                keyboardOptions = plainKeyboard(KeyboardType.Ascii, ImeAction.Default),
                                 colors = crDialogTextFieldColors(),
                             )
+                            MissingSecret(privateKey.isBlank() && errors.isEmpty(), "No key: the server will probably refuse the connection.")
                             if (onPickKeyFile != null) {
                                 TextButton(onClick = {
                                     onPickKeyFile { content -> privateKey = content }
                                 }) {
                                     Text("Import from file", style = CRType.pill, color = c.accent)
+                                }
+                            }
+                            if (managedKeys.isNotEmpty()) {
+                                var choosing by remember { mutableStateOf(false) }
+                                Box {
+                                    TextButton(onClick = { choosing = true }) {
+                                        Text("Use managed key…", style = CRType.pill, color = c.accent)
+                                    }
+                                    DropdownMenu(expanded = choosing, onDismissRequest = { choosing = false }) {
+                                        managedKeys.forEach { key ->
+                                            DropdownMenuItem(
+                                                text = {
+                                                    Column {
+                                                        Text(key.name, style = CRType.cardTitle)
+                                                        Text(key.fingerprint, style = CRType.monoTiny)
+                                                    }
+                                                },
+                                                onClick = { choosing = false; privateKey = key.privateKey },
+                                            )
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -209,6 +250,7 @@ fun ServerEditDialog(
                             onValueChange = { defaultFolder = it },
                             modifier = Modifier.weight(1f),
                             singleLine = true,
+                            keyboardOptions = plainKeyboard(KeyboardType.Uri, ImeAction.Next),
                             colors = crDialogTextFieldColors(),
                         )
                     }
@@ -224,6 +266,7 @@ fun ServerEditDialog(
                             placeholder = { Text("e.g. source ~/.profile") },
                             modifier = Modifier.weight(1f),
                             singleLine = true,
+                            keyboardOptions = plainKeyboard(KeyboardType.Ascii),
                             colors = crDialogTextFieldColors(),
                         )
                     }
@@ -242,72 +285,15 @@ fun ServerEditDialog(
                 }
                 if (showAdvanced) {
                     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        // Prefer Mosh
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Checkbox(
-                                checked = preferMosh,
-                                onCheckedChange = { preferMosh = it },
-                                colors = CheckboxDefaults.colors(
-                                    checkedColor = c.accent,
-                                    uncheckedColor = c.border,
-                                )
-                            )
-                            Column {
-                                Text("Prefer Mosh connection", style = CRType.cardTitle, color = c.text)
-                                Text("Uses Mosh instead of SSH when available", style = CRType.bodyDim, color = c.textDim)
-                            }
-                        }
-
-                        // Prefer Eternal Terminal (resumes over TCP — survives Starlink IP changes)
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Checkbox(
-                                checked = preferEternal,
-                                onCheckedChange = { preferEternal = it },
-                                colors = CheckboxDefaults.colors(
-                                    checkedColor = c.accent,
-                                    uncheckedColor = c.border,
-                                )
-                            )
-                            Column {
-                                Text("Prefer Eternal Terminal (beta)", style = CRType.cardTitle, color = c.text)
-                                Text("Resumes over TCP — seamless across Starlink drops. Requires etserver on the server.", style = CRType.bodyDim, color = c.textDim)
-                            }
-                        }
-
-                        // Cloudflare
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Checkbox(
-                                checked = useCloudflareProxy,
-                                onCheckedChange = { useCloudflareProxy = it },
-                                colors = CheckboxDefaults.colors(
-                                    checkedColor = c.accent,
-                                    uncheckedColor = c.border,
-                                )
-                            )
-                            Column {
-                                Text("Cloudflare Tunnel", style = CRType.cardTitle, color = c.text)
-                                Text("SSH over WebSocket via cloudflared", style = CRType.bodyDim, color = c.textDim)
-                            }
-                        }
+                        CheckRow(preferMosh, { preferMosh = it }, "Prefer Mosh connection", "Uses Mosh instead of SSH when available")
+                        // Resumes over TCP, so it survives Starlink's IP changes.
+                        CheckRow(
+                            preferEternal, { preferEternal = it }, "Prefer Eternal Terminal (beta)",
+                            "Resumes over TCP — seamless across Starlink drops. Requires etserver on the server.",
+                        )
+                        CheckRow(useCloudflareProxy, { useCloudflareProxy = it }, "Cloudflare Tunnel", "SSH over WebSocket via cloudflared")
                         if (useCloudflareProxy) {
-                            OutlinedTextField(
-                                value = cloudflareToken,
-                                onValueChange = { cloudflareToken = it },
-                                label = { Text("CF Access Token (optional)") },
-                                placeholder = { Text("JWT for Zero Trust") },
-                                modifier = Modifier.fillMaxWidth(),
-                                singleLine = true,
-                                colors = crDialogTextFieldColors(),
-                            )
+                            SecretField(cloudflareToken, { cloudflareToken = it }, "CF Access Token (optional)", ImeAction.Next, "JWT for Zero Trust")
                         }
 
                         // Tailscale — a second path to the SAME server, reached by
@@ -327,6 +313,7 @@ fun ServerEditDialog(
                             placeholder = { Text("100.x.y.z or magicdns-name") },
                             modifier = Modifier.fillMaxWidth(),
                             singleLine = true,
+                            keyboardOptions = plainKeyboard(KeyboardType.Uri, ImeAction.Next),
                             colors = crDialogTextFieldColors(),
                         )
                         if (tailscaleHost.isNotBlank()) {
@@ -381,6 +368,7 @@ fun ServerEditDialog(
                                 placeholder = { Text("e.g. git pull") },
                                 modifier = Modifier.weight(1f),
                                 singleLine = true,
+                                keyboardOptions = plainKeyboard(KeyboardType.Ascii),
                                 colors = crDialogTextFieldColors(),
                             )
                             TextButton(onClick = {
@@ -414,6 +402,7 @@ fun ServerEditDialog(
                             }
                         }
                         Row(
+                            modifier = Modifier.bringIntoViewRequester(forwardInView),
                             horizontalArrangement = Arrangement.spacedBy(6.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
@@ -423,6 +412,9 @@ fun ServerEditDialog(
                                 label = { Text("Local port") },
                                 modifier = Modifier.weight(1f),
                                 singleLine = true,
+                                keyboardOptions = plainKeyboard(KeyboardType.Number, ImeAction.Next),
+                                isError = errorOf(ServerField.FORWARD_LOCAL) != null,
+                                supportingText = errorText(errorOf(ServerField.FORWARD_LOCAL)),
                                 colors = crDialogTextFieldColors(),
                             )
                             Text("→", style = CRType.cardTitle, color = c.textDim)
@@ -432,13 +424,16 @@ fun ServerEditDialog(
                                 label = { Text("Remote port") },
                                 modifier = Modifier.weight(1f),
                                 singleLine = true,
+                                keyboardOptions = plainKeyboard(KeyboardType.Number),
+                                isError = errorOf(ServerField.FORWARD_REMOTE) != null,
+                                supportingText = errorText(errorOf(ServerField.FORWARD_REMOTE)),
                                 colors = crDialogTextFieldColors(),
                             )
                             TextButton(onClick = {
-                                val lp = newPfLocal.toIntOrNull()
-                                val rp = newPfRemote.toIntOrNull()
-                                if (lp != null && rp != null) {
-                                    portForwards = portForwards + PortForward(localPort = lp, remotePort = rp)
+                                val typed = form.typedForward()
+                                forwardTried = typed == null
+                                if (typed != null) {
+                                    portForwards = portForwards + typed
                                     newPfLocal = ""; newPfRemote = ""
                                 }
                             }) {
@@ -455,7 +450,7 @@ fun ServerEditDialog(
                 if (!isNew && onManageAccounts != null) {
                     HorizontalDivider(color = c.border)
                     OutlinedButton(
-                        onClick = onManageAccounts,
+                        onClick = { requestClose(onManageAccounts) },
                         modifier = Modifier.fillMaxWidth(),
                         shape = RoundedCornerShape(m.cardRadius),
                     ) {
@@ -479,32 +474,21 @@ fun ServerEditDialog(
         confirmButton = {
             Button(
                 onClick = {
-                    val saved = SshServer(
-                        id = server?.id ?: Random.nextBytes(16).joinToString("") { "%02x".format(it) },
-                        name = name.trim(),
-                        host = host.trim(),
-                        port = port.toIntOrNull() ?: 22,
-                        username = username.trim(),
-                        authMethod = authMethod,
-                        password = if (authMethod == AuthMethod.PASSWORD) password else null,
-                        privateKey = if (authMethod == AuthMethod.KEY) privateKey else null,
-                        preferMosh = preferMosh,
-                        preferEternal = preferEternal,
-                        defaultFolder = defaultFolder.ifBlank { "~" },
-                        recentFolders = server?.recentFolders ?: emptyList(),
-                        defaultClaudeMode = server?.defaultClaudeMode ?: com.clauderemote.model.ClaudeMode.NORMAL,
-                        defaultClaudeModel = server?.defaultClaudeModel ?: com.clauderemote.model.ClaudeModel.DEFAULT,
-                        portForwards = portForwards,
-                        startupCommand = startupCommand.trim(),
-                        snippets = snippets,
-                        useCloudflareProxy = useCloudflareProxy,
-                        cloudflareToken = cloudflareToken.trim(),
-                        tailscaleHost = tailscaleHost.trim(),
-                        transport = transport
-                    )
-                    onSave(saved)
+                    if (errors.isEmpty()) {
+                        onSave(form.toServer(server))
+                    } else {
+                        saveTried = true
+                        if (errors.keys.any { !it.advanced }) {
+                            scope.launch { scroll.animateScrollTo(0) }
+                        } else {
+                            showAdvanced = true
+                            scope.launch {
+                                repeat(2) { withFrameNanos { } } // the opened section is laid out by then
+                                forwardInView.bringIntoView()
+                            }
+                        }
+                    }
                 },
-                enabled = isValid,
                 colors = ButtonDefaults.buttonColors(
                     containerColor = c.accent,
                     contentColor = c.accentInk,
@@ -517,11 +501,26 @@ fun ServerEditDialog(
             }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) {
+            TextButton(onClick = { requestClose(onDismiss) }) {
                 Text("Cancel", style = CRType.cardTitle, color = c.textDim)
             }
         }
     )
+
+    closing?.let { close ->
+        AlertDialog(
+            onDismissRequest = { closing = null },
+            containerColor = c.surface,
+            title = { Text("Discard changes?", style = CRType.cardTitle, color = c.text) },
+            text = { Text("What you changed here is not saved.", style = CRType.bodyDim, color = c.textDim) },
+            confirmButton = {
+                TextButton(onClick = { closing = null; close() }) { Text("Discard", style = CRType.cardTitle, color = c.disconnected) }
+            },
+            dismissButton = {
+                TextButton(onClick = { closing = null }) { Text("Keep editing", style = CRType.cardTitle, color = c.accent) }
+            },
+        )
+    }
 }
 
 // ── Local helpers ──────────────────────────────────────────────────────────
@@ -533,6 +532,56 @@ private fun DialogSection(title: String, content: @Composable ColumnScope.() -> 
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Text(title.uppercase(), style = CRType.sectionH, color = c.textDim)
         CRCard(content = { Column(verticalArrangement = Arrangement.spacedBy(8.dp)) { content() } })
+    }
+}
+
+private fun errorText(message: String?): (@Composable () -> Unit)? = message?.let { { Text(it) } }
+
+/** A password or a token: hidden until Show, and the keyboard neither suggests nor learns it. */
+@Composable
+private fun SecretField(value: String, onValueChange: (String) -> Unit, label: String, ime: ImeAction, placeholder: String? = null) {
+    var visible by remember { mutableStateOf(false) }
+    OutlinedTextField(
+        value = value,
+        onValueChange = onValueChange,
+        label = { Text(label) },
+        placeholder = placeholder?.let { { Text(it) } },
+        modifier = Modifier.fillMaxWidth(),
+        singleLine = true,
+        visualTransformation = if (visible) VisualTransformation.None else PasswordVisualTransformation(),
+        keyboardOptions = plainKeyboard(KeyboardType.Password, ime),
+        trailingIcon = {
+            TextButton(onClick = { visible = !visible }) {
+                Text(if (visible) "Hide" else "Show", style = CRType.pill, color = CRTheme.colors.textDim)
+            }
+        },
+        colors = crDialogTextFieldColors(),
+    )
+}
+
+/** Only a warning: the server may let the user in some other way. */
+@Composable
+private fun MissingSecret(missing: Boolean, text: String) {
+    if (missing) Text(text, style = CRType.bodyDim, color = CRTheme.colors.approval)
+}
+
+@Composable
+private fun CheckRow(checked: Boolean, onChange: (Boolean) -> Unit, title: String, note: String) {
+    val c = CRTheme.colors
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+        modifier = Modifier.fillMaxWidth().toggleable(checked, role = Role.Checkbox, onValueChange = onChange).padding(vertical = 8.dp),
+    ) {
+        Checkbox(
+            checked = checked,
+            onCheckedChange = null,
+            colors = CheckboxDefaults.colors(checkedColor = c.accent, uncheckedColor = c.border),
+        )
+        Column {
+            Text(title, style = CRType.cardTitle, color = c.text)
+            Text(note, style = CRType.bodyDim, color = c.textDim)
+        }
     }
 }
 
@@ -556,10 +605,11 @@ private const val HOST_KEY_HOW_TO_COMPARE =
 
 /** The saved host key of a server and, after a refused connect, the only place where another one can be accepted. */
 @Composable
-private fun HostKeySection(serverId: String, onDecided: (String) -> Unit) {
+internal fun HostKeySection(serverId: String, onDecided: (String) -> Unit) {
     val c = CRTheme.colors
     val pins = HostKeyPins.current ?: return
     var confirming by remember { mutableStateOf(false) }
+    var trusted by remember { mutableStateOf(false) }
     var mismatch by remember { mutableStateOf(pins.mismatch(serverId)) }
     val refusal = mismatch
     if (refusal != null) {
@@ -571,11 +621,13 @@ private fun HostKeySection(serverId: String, onDecided: (String) -> Unit) {
                 if (!confirming) {
                     confirming = true
                 } else {
-                    pins.trust(refusal); mismatch = null; onDecided(serverId)
+                    pins.trust(refusal); mismatch = null; trusted = true; onDecided(serverId)
                 }
             },
+            onCancelConfirm = { confirming = false },
         )
     } else {
+        if (trusted) Text("Key saved, reconnecting…", style = CRType.bodyDim, color = c.ready)
         pins.saved(serverId)?.let {
             SelectionContainer { Text("Host key: ${it.type} ${it.fingerprint}", style = CRType.bodyDim, color = c.textDim) }
             Text(HOST_KEY_HOW_TO_COMPARE, style = CRType.bodyDim, color = c.textDim)
@@ -583,13 +635,17 @@ private fun HostKeySection(serverId: String, onDecided: (String) -> Unit) {
     }
 }
 
-/** A refused connect in the server editor: a damaged saved record and a changed key read differently. */
+/**
+ * A refused connect in the server editor: a damaged saved record and a changed key read differently. The first [onTrust]
+ * only asks; then Cancel stands where that button was, so a double tap cannot accept a key nobody has read.
+ */
 @Composable
 internal fun HostKeyRefusalSection(
     refusal: HostKeyMismatchException,
     confirming: Boolean,
     onRetry: () -> Unit,
     onTrust: () -> Unit,
+    onCancelConfirm: () -> Unit,
 ) {
     val c = CRTheme.colors
     val saved = refusal.saved
@@ -617,12 +673,14 @@ internal fun HostKeyRefusalSection(
         if (saved != null) {
             TextButton(onClick = onRetry) { Text("Keep saved key and retry", style = CRType.pill, color = c.accent) }
         }
-        TextButton(onClick = onTrust) {
-            val label = if (saved == null) "Save this key" else "Trust new key"
-            Text(
-                if (confirming) "Confirm: save ${refusal.offered.fingerprint}" else label,
-                style = CRType.pill, color = c.disconnected,
-            )
+        if (!confirming) {
+            TextButton(onClick = onTrust) {
+                Text(if (saved == null) "Save this key" else "Trust new key", style = CRType.pill, color = c.disconnected)
+            }
+        } else {
+            TextButton(onClick = onCancelConfirm) { Text("Cancel", style = CRType.pill, color = c.accent) }
+            Text("Save ${refusal.offered.fingerprint} as the key of this server?", style = CRType.bodyDim, color = c.text)
+            TextButton(onClick = onTrust) { Text("Save this key", style = CRType.pill, color = c.disconnected) }
         }
     }
 }

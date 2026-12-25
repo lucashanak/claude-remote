@@ -84,6 +84,13 @@ class AttachFromManifestTest {
         assertEquals(1, exec.reads.size)
     }
 
+    @Test fun theConnectScreensChoiceOfMoshIsKept() {
+        val exec = Server { "---\n$manifest\n" }
+        val tab = runBlocking { withTimeout(30_000) { orchestrator(exec).attachRemoteSession(remote(), com.clauderemote.model.ConnectionType.MOSH) } }
+        assertEquals(com.clauderemote.model.ConnectionType.MOSH, tab.connectionType)
+        assertEquals("/home/lucas", tab.folder)
+    }
+
     @Test fun withoutAnEntryOrAnAnswerTheNameIsTheGuessAsBefore() {
         for (answer in listOf("---\n[]\n", null, "garbage without separator")) {
             tabs.tabs.value.forEach { tabs.removeTab(it.id) }

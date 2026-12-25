@@ -1,22 +1,20 @@
 package com.clauderemote.ui
 
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import com.clauderemote.model.ClaudeMode
 import com.clauderemote.model.ClaudeModel
-import com.clauderemote.model.ConnectionType
 import com.clauderemote.session.service.CommFlags
 import com.clauderemote.session.service.HookCommands
 import com.clauderemote.session.service.HookInstallControl
@@ -27,7 +25,7 @@ import com.clauderemote.session.service.crp.install.CrdUi
 import com.clauderemote.storage.AppSettings
 import com.clauderemote.voice.WakeWordSettingsCard
 import com.clauderemote.ui.components.CRCard
-import com.clauderemote.ui.components.Pill
+import com.clauderemote.ui.components.ChoicePill
 import com.clauderemote.ui.components.Segmented
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.ui.semantics.Role
@@ -87,11 +85,8 @@ fun SettingsScreen(
     var scrollback by remember { mutableStateOf(settings.terminalScrollback) }
     var defaultMode by remember { mutableStateOf(settings.defaultClaudeMode) }
     var defaultModel by remember { mutableStateOf(settings.defaultClaudeModel) }
-    var defaultConnection by remember { mutableStateOf(settings.defaultConnectionType) }
-    var autoReconnect by remember { mutableStateOf(settings.sshAutoReconnect) }
     var keepAlive by remember { mutableStateOf(settings.keepAliveEnabled) }
     var notifications by remember { mutableStateOf(settings.notificationsEnabled) }
-    var connectTimeout by remember { mutableStateOf(settings.sshConnectTimeout) }
     var themeMode by remember { mutableStateOf(settings.themeMode) }
     var startScreen by remember { mutableStateOf(settings.startScreen) }
 
@@ -142,11 +137,10 @@ fun SettingsScreen(
                         FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                             CRVariant.entries.forEach { v ->
                                 val selected = appearance.variant == v
-                                Pill(
+                                ChoicePill(
                                     text = v.name,
-                                    background = if (selected) c.tintAccent else c.surface2,
-                                    foreground = if (selected) c.accent else c.textDim,
-                                    modifier = Modifier.clickableNoRipple { onAppearanceChange(appearance.copy(variant = v)) },
+                                    selected = selected,
+                                    onClick = { onAppearanceChange(appearance.copy(variant = v)) },
                                 )
                             }
                         }
@@ -167,12 +161,13 @@ fun SettingsScreen(
                         FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                             CRAccent.entries.forEach { a ->
                                 val selected = appearance.accent == a
-                                Pill(
+                                ChoicePill(
                                     text = a.label,
+                                    selected = selected,
+                                    onClick = { onAppearanceChange(appearance.copy(accent = a)) },
                                     background = if (selected) a.color.copy(alpha = 0.10f) else c.surface2,
                                     foreground = if (selected) a.color else c.textDim,
                                     borderColor = a.color.takeIf { selected },
-                                    modifier = Modifier.clickableNoRipple { onAppearanceChange(appearance.copy(accent = a)) },
                                 )
                             }
                         }
@@ -270,11 +265,10 @@ fun SettingsScreen(
                         FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                             CRTerminalScheme.entries.forEach { ts ->
                                 val selected = appearance.terminalScheme == ts
-                                Pill(
+                                ChoicePill(
                                     text = ts.label,
-                                    background = if (selected) c.tintAccent else c.surface2,
-                                    foreground = if (selected) c.accent else c.textDim,
-                                    modifier = Modifier.clickableNoRipple { onAppearanceChange(appearance.copy(terminalScheme = ts)) },
+                                    selected = selected,
+                                    onClick = { onAppearanceChange(appearance.copy(terminalScheme = ts)) },
                                 )
                             }
                         }
@@ -333,11 +327,10 @@ fun SettingsScreen(
                         FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                             ClaudeModel.selectable.forEach { model ->
                                 val selected = defaultModel == model
-                                Pill(
+                                ChoicePill(
                                     text = model.displayName,
-                                    background = if (selected) c.tintAccent else c.surface2,
-                                    foreground = if (selected) c.accent else c.textDim,
-                                    modifier = Modifier.clickableNoRipple { defaultModel = model; settings.defaultClaudeModel = model },
+                                    selected = selected,
+                                    onClick = { defaultModel = model; settings.defaultClaudeModel = model },
                                 )
                             }
                         }
@@ -350,22 +343,8 @@ fun SettingsScreen(
             CRCard {
                 Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
 
-                    SettingsRow(label = "Type") {
-                        Segmented(
-                            options = ConnectionType.entries.toList(),
-                            selected = defaultConnection,
-                            onSelect = { defaultConnection = it; settings.defaultConnectionType = it },
-                            label = { it.displayName },
-                        )
-                    }
-
-                    SettingsSwitch(
-                        label = "Auto-reconnect",
-                        checked = autoReconnect,
-                        onCheckedChange = { autoReconnect = it; settings.sshAutoReconnect = it }
-                    )
-
-                    SettingsSwitch(
+                    // Only Android reads it (its foreground service).
+                    if (isMobile) SettingsSwitch(
                         label = "Keep alive (background)",
                         checked = keepAlive,
                         onCheckedChange = { keepAlive = it; settings.keepAliveEnabled = it }
@@ -378,91 +357,10 @@ fun SettingsScreen(
                         onCheckedChange = { autoOpenTerminalOnPrompt = it; settings.autoOpenTerminalOnPrompt = it }
                     )
 
-                    SettingsSlider(
-                        label = "Connect timeout (s)",
-                        value = connectTimeout,
-                        range = 5..60,
-                        onValueChange = { connectTimeout = it; settings.sshConnectTimeout = it }
-                    )
-
                     // SSH Keys
                     if (sshKeyManager != null) {
                         HorizontalDivider(color = c.border, modifier = Modifier.padding(vertical = 4.dp))
-                        Text("SSH Keys", style = CRType.sectionH, color = c.textDim)
-
-                        var keys by remember { mutableStateOf(sshKeyManager.loadKeys()) }
-                        var showGenDialog by remember { mutableStateOf(false) }
-                        var genName by remember { mutableStateOf("") }
-                        var genType by remember { mutableStateOf("ed25519") }
-
-                        if (keys.isEmpty()) {
-                            Text("No managed keys", style = CRType.bodyDim, color = c.textDim)
-                        } else {
-                            keys.forEach { key ->
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Text(key.name, style = CRType.cardTitle, color = c.text)
-                                        Text(
-                                            "${key.type.uppercase()} · ${key.fingerprint}",
-                                            style = CRType.monoTiny,
-                                            color = c.textDim,
-                                        )
-                                    }
-                                    IconButton(onClick = {
-                                        sshKeyManager.deleteKey(key.id)
-                                        keys = sshKeyManager.loadKeys()
-                                    }) {
-                                        Icon(Icons.Default.Delete, "Delete", tint = c.textDim)
-                                    }
-                                }
-                            }
-                        }
-
-                        TextButton(onClick = { showGenDialog = true }) {
-                            Text("Generate key", color = c.accent, style = CRType.bodyDim)
-                        }
-
-                        if (showGenDialog) {
-                            AlertDialog(
-                                onDismissRequest = { showGenDialog = false },
-                                containerColor = c.surface,
-                                title = { Text("Generate SSH Key", color = c.text) },
-                                text = {
-                                    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                                        OutlinedTextField(
-                                            value = genName,
-                                            onValueChange = { genName = it },
-                                            label = { Text("Key name") },
-                                            singleLine = true,
-                                            modifier = Modifier.fillMaxWidth()
-                                        )
-                                        Segmented(
-                                            options = listOf("ed25519", "rsa"),
-                                            selected = genType,
-                                            onSelect = { genType = it },
-                                            label = { it.uppercase() },
-                                        )
-                                    }
-                                },
-                                confirmButton = {
-                                    TextButton(onClick = {
-                                        if (genName.isNotBlank()) {
-                                            sshKeyManager.generateKey(genName, genType)
-                                            keys = sshKeyManager.loadKeys()
-                                            showGenDialog = false
-                                            genName = ""
-                                        }
-                                    }) { Text("Generate", color = c.accent) }
-                                },
-                                dismissButton = {
-                                    TextButton(onClick = { showGenDialog = false }) { Text("Cancel", color = c.textDim) }
-                                }
-                            )
-                        }
+                        SshKeysBlock(sshKeyManager)
                     }
                 }
             }
@@ -573,14 +471,16 @@ fun SettingsScreen(
             }
 
             // ── Security ────────────────────────────────────────────────────
-            SectionHeader("Security")
-            CRCard {
-                var biometricLock by remember { mutableStateOf(settings.biometricLockEnabled) }
-                SettingsSwitch(
-                    label = "Biometric lock",
-                    checked = biometricLock,
-                    onCheckedChange = { biometricLock = it; settings.biometricLockEnabled = it }
-                )
+            if (isMobile) { // only Android has the lock
+                SectionHeader("Security")
+                CRCard {
+                    var biometricLock by remember { mutableStateOf(settings.biometricLockEnabled) }
+                    SettingsSwitch(
+                        label = "Biometric lock",
+                        checked = biometricLock,
+                        onCheckedChange = { biometricLock = it; settings.biometricLockEnabled = it }
+                    )
+                }
             }
 
             // ── Voice ───────────────────────────────────────────────────────
@@ -611,18 +511,7 @@ fun SettingsScreen(
                     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         Text("Keyboard shortcuts", style = CRType.sectionH, color = c.textDim)
                         Spacer(Modifier.height(4.dp))
-                        listOf(
-                            "Ctrl+K" to "Command Palette",
-                            "Ctrl+Tab" to "Next Tab",
-                            "Ctrl+Shift+Tab" to "Prev Tab",
-                            "Ctrl+W" to "Close Tab",
-                            "Ctrl+N" to "New Session",
-                        ).forEach { (key, desc) ->
-                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                Text(key, style = CRType.mono, color = c.accent, modifier = Modifier.width(120.dp))
-                                Text(desc, style = CRType.bodyDim, color = c.textDim)
-                            }
-                        }
+                        ShortcutList()
                     }
 
                     if (onCheckUpdate != null || onExportServers != null || onImportServers != null || onViewLog != null) {
@@ -708,6 +597,7 @@ private fun DesktopVoiceCard(settings: AppSettings) {
                 onValueChange = { sonioxKey = it; settings.sonioxApiKey = it },
                 label = { Text("Soniox API key") },
                 singleLine = true,
+                keyboardOptions = plainKeyboard(androidx.compose.ui.text.input.KeyboardType.Password),
                 visualTransformation = PasswordVisualTransformation(),
                 modifier = Modifier.fillMaxWidth(),
             )
@@ -826,7 +716,7 @@ private fun SettingsSlider(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
-            Text(label, style = CRType.bodyDim, color = c.text)
+            Text(label, style = CRType.bodyDim, color = c.text, modifier = Modifier.weight(1f).padding(end = 12.dp))
             Text(value.toString(), style = CRType.mono, color = c.accent)
         }
         Slider(
@@ -846,17 +736,6 @@ private fun SettingsSlider(
     }
 }
 
-// ── Click helpers ──────────────────────────────────────────────────────────────
-
-@Composable
-private fun Modifier.clickableNoRipple(onClick: () -> Unit): Modifier =
-    this.clickable(
-        interactionSource = remember { MutableInteractionSource() },
-        indication = null,
-        onClick = onClick,
-    )
-
-
 /**
  * Per-server install / remove of the background-state hooks. Nothing is written to a
  * server's Claude settings unless the user taps Install here; the dialog says what that
@@ -864,6 +743,7 @@ private fun Modifier.clickableNoRipple(onClick: () -> Unit): Modifier =
  * [HookInstallControl.requestRemove]): when the connection layer does not listen for
  * them, the row says so instead of pretending.
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun HookServersBlock(servers: List<Pair<String, String>>) {
     val c = CRTheme.colors
@@ -886,7 +766,7 @@ private fun HookServersBlock(servers: List<Pair<String, String>>) {
             Text(name, style = CRType.monoTiny, color = c.text)
             Text(hookStatusText(st), style = CRType.monoTiny, color = c.textDim)
             if (blocked != null) Text("Install disabled: $blocked", style = CRType.monoTiny, color = c.textDim)
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedButton(enabled = !st.busy && blocked == null, onClick = { confirmInstall = id to name }) { Text("Install hooks on server") }
                 OutlinedButton(enabled = !st.busy, onClick = {
                     notice = if (HookInstallControl.shared.requestRemove(id)) null

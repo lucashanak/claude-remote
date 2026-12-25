@@ -104,7 +104,7 @@ class ConnectScreenListingTest {
         assertEquals("Connecting…", launchLabel(true, newSession = true, listing = false))
         for (l in listOf(false, true)) for (n in listOf(false, true)) for (busy in listOf(false, true)) {
             val off = !canLaunch(busy, n, l)
-            assertEquals(off, launchLabel(busy, n, l) != "▶  Launch Claude", "an off Launch names its reason: launching=$busy new=$n listing=$l")
+            assertEquals(off, launchLabel(busy, n, l) != (if (n) "▶  Launch Claude" else "Attach"), "an off Launch names its reason: launching=$busy new=$n listing=$l")
         }
     }
 

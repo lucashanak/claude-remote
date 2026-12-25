@@ -5,6 +5,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
@@ -25,6 +26,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import com.clauderemote.model.*
@@ -48,7 +50,10 @@ fun ConnectScreen(
     takenNames: Set<String>,
     appSettings: AppSettings,
     onBack: () -> Unit,
+    /** Called once the user confirmed it. */
     onKillTmux: ((String) -> Unit)? = null,
+    /** Sessions whose kill has not been answered yet: shown as "Killing…", neither pickable nor killable again. */
+    killing: Set<String> = emptySet(),
     // ONE scan returns a whole subtree (dirs + mtimes + project markers) rather
     // than the per-click listing this replaced — see RemoteDirScan for why.
     // Returns null when the attempt FAILED, which is not the same answer as
@@ -78,8 +83,15 @@ fun ConnectScreen(
 
     // ── Accounts (multi-account) ────────────────────────────────────────────
     var accounts by remember { mutableStateOf<List<ClaudeAccount>>(emptyList()) }
-    LaunchedEffect(server.id) {
-        accounts = try { onLoadAccounts?.invoke() ?: emptyList() } catch (_: Exception) { emptyList() }
+    var accountsLoading by remember(server.id) { mutableStateOf(onLoadAccounts != null) }
+    var accountsAttempt by remember(server.id) { mutableStateOf(0) }
+    LaunchedEffect(server.id, accountsAttempt) {
+        accounts = try {
+            onLoadAccounts?.invoke() ?: emptyList()
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (_: Exception) { emptyList() }
+        accountsLoading = false
     }
     val folderPolicy = remember(folder, server.id, accounts) {
         folderPolicyStorage?.get(server.id, folder, com.clauderemote.model.policyHomeFor(server.username))
@@ -89,13 +101,20 @@ fun ConnectScreen(
     // live-session switcher allowed them made the guard inconsistent, and it is
     // meant to prevent a mis-tap rather than lock the owner out of a folder.
     val offerableAccounts = accounts
-    var selectedAccountSlug by remember(server.id) { mutableStateOf<String?>(null) }
+    // Until the accounts answer (seconds on a slow link) the folder's rule decides alone: a Launch before that must not
+    // go to the default login in a folder that belongs to another one.
+    var selectedAccountSlug by remember(server.id) { mutableStateOf(initialAccountSlug(folderPolicy, emptyList())) }
+    var accountPicked by remember(server.id) { mutableStateOf(false) }
     // Re-pick the default whenever the folder (and thus its policy) changes —
     // e.g. typing a different path should re-offer that folder's own default,
     // not silently keep whatever the previous folder had selected.
-    LaunchedEffect(folderPolicy, accounts) {
-        selectedAccountSlug = defaultAccountFor(folderPolicy, accounts)
-            ?.let { if (it.isDefault) null else it.slug }
+    LaunchedEffect(folderPolicy) {
+        accountPicked = false
+        selectedAccountSlug = initialAccountSlug(folderPolicy, accounts)
+    }
+    // Accounts that answer late never undo what the user picked meanwhile.
+    LaunchedEffect(accounts) {
+        if (!accountPicked) selectedAccountSlug = initialAccountSlug(folderPolicy, accounts)
     }
     var selectedMode by remember { mutableStateOf(appSettings.defaultClaudeMode) }
     var selectedModel by remember { mutableStateOf(appSettings.defaultClaudeModel) }
@@ -215,6 +234,8 @@ fun ConnectScreen(
     val launchKeyboardOptions = KeyboardOptions(imeAction = ImeAction.Go)
     val launchKeyboardActions = KeyboardActions(onGo = { launch() })
 
+    var killTarget by remember { mutableStateOf<TmuxSession?>(null) }
+
     val willRunPreview = willRunPreview(!useExistingTmux, tmuxSessionName, folder, selectedMode, selectedModel, selectedAccountSlug)
 
     Box(modifier = Modifier.fillMaxSize()) {
@@ -242,7 +263,45 @@ fun ConnectScreen(
                     }
                 }
             )
-        }
+        },
+        // Pinned: under the list of every session on the server it took a long scroll past the Kill buttons to reach.
+        // No insets of its own, App pads the whole screen for the system bars and the keyboard.
+        bottomBar = {
+            Column(Modifier.fillMaxWidth().background(c.surface)) {
+                HorizontalDivider(color = c.border)
+                Column(
+                    Modifier.padding(horizontal = m.sectionPad, vertical = 8.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Text(tmuxSessionName, style = CRType.monoTiny, color = c.textDim, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    // said here, not above the form: a line added there would move the list under the finger that picked
+                    if (useExistingTmux) {
+                        Text("Folder, mode, model and account come from the running session.", style = CRType.bodyDim, color = c.textDim)
+                    }
+                    Button(
+                        onClick = launch,
+                        enabled = launchAllowed,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(m.rowHeight),
+                        // a disabled Launch stays visible and says why (N2): Material's default disabled colours all but hid it
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = c.accent,
+                            contentColor = c.accentInk,
+                            disabledContainerColor = c.surface2,
+                            disabledContentColor = c.textDim,
+                        ),
+                        border = if (launchAllowed) null else androidx.compose.foundation.BorderStroke(1.dp, c.border),
+                        shape = RoundedCornerShape(m.cardRadius),
+                    ) {
+                        Text(
+                            launchLabel(launching, newSession = !useExistingTmux, listing = tmuxListing),
+                            style = CRType.cardTitle,
+                        )
+                    }
+                }
+            }
+        },
     ) { padding ->
       Box(modifier = Modifier.fillMaxSize().padding(padding)) {
         Column(
@@ -305,6 +364,7 @@ fun ConnectScreen(
                         value = folder,
                         onValueChange = { folder = it },
                         label = { Text("Remote path") },
+                        enabled = !useExistingTmux,
                         modifier = Modifier
                             .fillMaxWidth()
                             .onFocusChanged { state ->
@@ -330,13 +390,14 @@ fun ConnectScreen(
                         // typeahead meant Enter could start a session on a
                         // half-typed path — and it contradicted Enter's meaning
                         // everywhere else in this feature, where it descends.
+                        // A folder that exists is not half-typed, though: it launches, whatever else is suggested.
                         keyboardActions = KeyboardActions(onGo = {
-                            val top = suggestions.firstOrNull()
-                            if (top != null) folder = top.path else launch()
+                            val take = goAction(folder, dirTree, suggestions)
+                            if (take != null) folder = take else launch()
                         }),
                         colors = crTextFieldColors(),
                         trailingIcon = if (onScanFolders != null) {{
-                            IconButton(onClick = {
+                            IconButton(enabled = !useExistingTmux, onClick = {
                                 pickerOpen = true
                                 // Force after a failure: otherwise the guard that
                                 // stops the retry loop also makes this button do
@@ -353,14 +414,14 @@ fun ConnectScreen(
                                     Icon(
                                         Icons.Filled.Folder,
                                         contentDescription = "Browse folders",
-                                        tint = c.textDim
+                                        tint = if (useExistingTmux) c.textDim.copy(alpha = 0.45f) else c.textDim
                                     )
                                 }
                             }
                         }} else null
                     )
 
-                    if (suggestions.isNotEmpty()) {
+                    if (suggestions.isNotEmpty() && !useExistingTmux) {
                         val suggestShape = RoundedCornerShape(m.cardRadius)
                         Column(
                             modifier = Modifier
@@ -413,9 +474,9 @@ fun ConnectScreen(
                         val parent = RemotePath.parent(folder)
                         parent != null && dirTree.hasListing(parent) && !dirTree.contains(folder)
                     }
-                    if (pathMissing) {
+                    if (pathMissing && !useExistingTmux) {
                         Text(
-                            "No such folder on ${server.name} — it will be created only if Claude does it.",
+                            missingFolderText(server.name),
                             style = CRType.bodyDim,
                             color = c.approval
                         )
@@ -433,7 +494,8 @@ fun ConnectScreen(
                             recents.forEach { recent ->
                                 FolderChip(
                                     label = recent.substringAfterLast('/').ifBlank { recent },
-                                    onClick = { folder = recent }
+                                    onClick = { folder = recent },
+                                    enabled = !useExistingTmux,
                                 )
                             }
                         }
@@ -451,7 +513,8 @@ fun ConnectScreen(
                             selected = selectedMode,
                             onSelect = { selectedMode = it },
                             modifier = Modifier.fillMaxWidth(),
-                            label = { it.displayName }
+                            label = { it.displayName },
+                            enabled = !useExistingTmux,
                         )
                     }
                     LabeledRow("Model") {
@@ -460,7 +523,8 @@ fun ConnectScreen(
                             selected = selectedModel,
                             onSelect = { selectedModel = it },
                             modifier = Modifier.fillMaxWidth(),
-                            label = { it.displayName }
+                            label = { it.displayName },
+                            enabled = !useExistingTmux,
                         )
                     }
                     LabeledRow("Connection") {
@@ -482,6 +546,7 @@ fun ConnectScreen(
                             value = sessionAlias,
                             onValueChange = { sessionAlias = it },
                             placeholder = { Text("e.g. bugfix, refactor…") },
+                            enabled = !useExistingTmux,
                             modifier = Modifier.fillMaxWidth(),
                             singleLine = true,
                             keyboardOptions = launchKeyboardOptions,
@@ -491,24 +556,43 @@ fun ConnectScreen(
                     }
                     // Compact account chip — only shown once there's an actual
                     // choice to make; a lone account needs no picker at all.
-                    if (offerableAccounts.size > 1) {
+                    if (accountsLoading) {
+                        Text(
+                            "Account: ${selectedAccountSlug ?: ClaudeAccount.DEFAULT_SLUG} · loading…",
+                            style = CRType.bodyDim, color = c.textDim,
+                        )
+                    } else if (accounts.isEmpty() && onLoadAccounts != null) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(
+                                "Accounts unavailable · ${selectedAccountSlug ?: ClaudeAccount.DEFAULT_SLUG} will be used",
+                                style = CRType.bodyDim, color = c.disconnected, modifier = Modifier.weight(1f),
+                            )
+                            TextButton(onClick = { accountsLoading = true; accountsAttempt++ }) {
+                                Text("Retry", style = CRType.pill, color = c.accent)
+                            }
+                        }
+                    } else if (offerableAccounts.size > 1) {
                         LabeledRow("Account") {
                             AccountPickerChip(
+                                enabled = !useExistingTmux,
                                 accounts = offerableAccounts,
                                 selectedSlug = selectedAccountSlug,
-                                onSelect = { acc -> selectedAccountSlug = if (acc.isDefault) null else acc.slug },
+                                onSelect = { acc ->
+                                    accountPicked = true
+                                    selectedAccountSlug = if (acc.isDefault) null else acc.slug
+                                },
                             )
                         }
-                        // Same reminder wording as the live-session switcher, so the
-                        // folder guard reads identically wherever an account is chosen.
-                        if (!isAccountPreferred(folderPolicy, selectedAccountSlug)) {
-                            Text(
-                                "This folder isn't set up for that account — launching anyway is fine.",
-                                style = CRType.bodyDim,
-                                color = c.disconnected,
-                                modifier = Modifier.padding(top = 2.dp),
-                            )
-                        }
+                    }
+                    // Same reminder wording as the live-session switcher, so the
+                    // folder guard reads identically wherever an account is chosen.
+                    if (!useExistingTmux && !isAccountPreferred(folderPolicy, selectedAccountSlug)) {
+                        Text(
+                            "This folder isn't set up for that account — launching anyway is fine.",
+                            style = CRType.bodyDim,
+                            color = c.disconnected,
+                            modifier = Modifier.padding(top = 2.dp),
+                        )
                     }
                 }
             }
@@ -545,24 +629,18 @@ fun ConnectScreen(
                         label = "New session",
                         onClick = { useExistingTmux = false }
                     )
-                    if (!useExistingTmux) {
-                        Text(
-                            tmuxSessionName,
-                            style = CRType.mono,
-                            color = c.textDim,
-                            modifier = Modifier.padding(start = 32.dp, bottom = 4.dp)
-                        )
-                    }
                     tmuxSessions.forEach { tmux ->
                         TmuxRadioRow(
                             selected = useExistingTmux && tmuxSessionName == tmux.name,
-                            label = "${tmux.name} (${tmux.windows}w)",
+                            label = tmuxRowLabel(tmux.name, server.name),
+                            fullName = "${tmux.windows}w · ${tmux.name}",
                             attached = tmux.attached,
+                            killing = tmux.name in killing,
                             onClick = {
                                 useExistingTmux = true
                                 tmuxSessionName = tmux.name
                             },
-                            onKill = if (onKillTmux != null) ({ onKillTmux(tmux.name) }) else null
+                            onKill = if (onKillTmux != null) ({ killTarget = tmux }) else null
                         )
                     }
                 }
@@ -578,29 +656,6 @@ fun ConnectScreen(
                     .padding(12.dp)
             ) {
                 Text(willRunPreview, style = CRType.mono, color = c.textDim)
-            }
-
-            // ── Launch ──────────────────────────────────────────────────────
-            Button(
-                onClick = launch,
-                enabled = launchAllowed,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(m.rowHeight),
-                // a disabled Launch stays visible and says why (N2): Material's default disabled colours all but hid it
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = c.accent,
-                    contentColor = c.accentInk,
-                    disabledContainerColor = c.surface2,
-                    disabledContentColor = c.textDim,
-                ),
-                border = if (launchAllowed) null else androidx.compose.foundation.BorderStroke(1.dp, c.border),
-                shape = RoundedCornerShape(m.cardRadius),
-            ) {
-                Text(
-                    launchLabel(launching, newSession = !useExistingTmux, listing = tmuxListing),
-                    style = CRType.cardTitle,
-                )
             }
 
             Spacer(Modifier.height(16.dp))
@@ -632,6 +687,28 @@ fun ConnectScreen(
             onDismiss = { pickerOpen = false },
         )
     }
+    killTarget?.let { target ->
+        AlertDialog(
+            onDismissRequest = { killTarget = null },
+            containerColor = c.surface,
+            title = { Text("Kill session ${tmuxRowLabel(target.name, server.name)}?", style = CRType.cardTitle, color = c.text) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(target.name, style = CRType.monoTiny, color = c.textDim)
+                    Text("The Claude running in it ends. This cannot be undone.", style = CRType.bodyDim, color = c.text)
+                    if (target.attached) Text("The session is open on some device right now.", style = CRType.bodyDim, color = c.approval)
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    killTarget = null
+                    if (useExistingTmux && tmuxSessionName == target.name) useExistingTmux = false
+                    onKillTmux?.invoke(target.name)
+                }) { Text("Kill session", color = c.disconnected) }
+            },
+            dismissButton = { TextButton(onClick = { killTarget = null }) { Text("Cancel", color = c.textDim) } },
+        )
+    }
     }
 }
 
@@ -661,6 +738,7 @@ private fun AccountPickerChip(
     accounts: List<ClaudeAccount>,
     selectedSlug: String?,
     onSelect: (ClaudeAccount) -> Unit,
+    enabled: Boolean = true,
 ) {
     val c = CRTheme.colors
     var open by remember { mutableStateOf(false) }
@@ -676,12 +754,13 @@ private fun AccountPickerChip(
         ) {
             TextButton(
                 onClick = { open = true },
+                enabled = enabled,
                 contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
             ) {
                 Text(
                     current?.label ?: "Account",
                     style = CRType.mono,
-                    color = c.text,
+                    color = if (enabled) c.text else c.textDim.copy(alpha = 0.45f),
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
@@ -706,7 +785,7 @@ private fun AccountPickerChip(
 }
 
 @Composable
-private fun FolderChip(label: String, onClick: () -> Unit) {
+private fun FolderChip(label: String, onClick: () -> Unit, enabled: Boolean = true) {
     val c = CRTheme.colors
     val shape = RoundedCornerShape(999.dp)
     Box(
@@ -715,8 +794,8 @@ private fun FolderChip(label: String, onClick: () -> Unit) {
             .border(1.dp, c.border, shape)
             .padding(horizontal = 10.dp, vertical = 5.dp)
     ) {
-        TextButton(onClick = onClick, contentPadding = PaddingValues(0.dp)) {
-            Text(label, style = CRType.mono, color = c.text)
+        TextButton(onClick = onClick, enabled = enabled, contentPadding = PaddingValues(0.dp)) {
+            Text(label, style = CRType.mono, color = if (enabled) c.text else c.textDim.copy(alpha = 0.45f))
         }
     }
 }
@@ -725,32 +804,45 @@ private fun FolderChip(label: String, onClick: () -> Unit) {
 private fun TmuxRadioRow(
     selected: Boolean,
     label: String,
+    fullName: String? = null,
     attached: Boolean = false,
+    killing: Boolean = false,
     onClick: () -> Unit,
     onKill: (() -> Unit)? = null,
 ) {
     val c = CRTheme.colors
     Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .height(40.dp),
+        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        RadioButton(
-            selected = selected,
-            onClick = onClick,
-            colors = RadioButtonDefaults.colors(
-                selectedColor = c.accent,
-                unselectedColor = c.textDim,
+        // The whole row picks the session; Kill is beside that area, not in it.
+        Row(
+            modifier = Modifier
+                .weight(1f)
+                .selectable(selected, enabled = !killing, role = Role.RadioButton, onClick = onClick)
+                .heightIn(min = 48.dp)
+                .padding(start = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            RadioButton(
+                selected = selected,
+                onClick = null,
+                enabled = !killing,
+                colors = RadioButtonDefaults.colors(
+                    selectedColor = c.accent,
+                    unselectedColor = c.textDim,
+                )
             )
-        )
-        Spacer(Modifier.width(6.dp))
-        Text(label, style = CRType.cardTitle, color = c.text, modifier = Modifier.weight(1f))
-        if (attached) {
-            Text("attached", style = CRType.pill, color = c.ready)
-            Spacer(Modifier.width(6.dp))
+            Column(Modifier.weight(1f)) {
+                Text(label, style = CRType.cardTitle, color = if (killing) c.textDim else c.text, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                if (fullName != null) Text(fullName, style = CRType.monoTiny, color = c.textDim, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+            if (attached) Text("attached", style = CRType.pill, color = c.ready)
         }
-        if (onKill != null) {
+        if (killing) {
+            Text("Killing…", style = CRType.pill, color = c.textDim, modifier = Modifier.padding(horizontal = 8.dp))
+        } else if (onKill != null) {
             TextButton(
                 onClick = onKill,
                 contentPadding = PaddingValues(horizontal = 8.dp)
@@ -759,6 +851,41 @@ private fun TmuxRadioRow(
             }
         }
     }
+}
+
+/** A session by what tells it from the others: its folder and alias (the name's end, which an ellipsis would cut off). */
+internal fun tmuxRowLabel(tmuxName: String, serverName: String): String =
+    TmuxNameParser.parse(tmuxName, serverName).let { if (it.alias.isBlank()) it.folder else "${it.folder} · ${it.alias}" }
+
+/** The launch command is `cd <folder> && claude …`: without the folder Claude never starts. */
+internal fun missingFolderText(serverName: String): String =
+    "No such folder on $serverName — Claude will not start there. Check the path or create the folder first."
+
+/**
+ * What Go does in the path field: the suggestion to take, or null = launch. A folder the scan saw launches as typed: the
+ * suggestions leave the exact match out, so taking the first one turned `~/ai` into `~/ai-experiments`.
+ */
+internal fun goAction(folder: String, tree: RemoteDirTree, suggestions: List<PathSuggestion>): String? =
+    if (folder.isNotBlank() && tree.contains(RemotePath.normalize(folder))) null else suggestions.firstOrNull()?.path
+
+/**
+ * The account a new session starts on (null = the default login) before the user picks one. With no [accounts] yet (they
+ * are loading, or could not be read) the folder's rule decides: its default, else the only account it allows.
+ */
+internal fun initialAccountSlug(policy: FolderPolicy?, accounts: List<ClaudeAccount>): String? {
+    val slug = if (accounts.isEmpty()) policy?.defaultAccountSlug ?: policy?.allowedAccountSlugs?.singleOrNull()
+    else defaultAccountFor(policy, accounts)?.let { if (it.isDefault) null else it.slug }
+    return slug?.takeIf { it != ClaudeAccount.DEFAULT_SLUG }
+}
+
+/**
+ * What to tell the user after a kill, or null when the session is gone. [killed] only says that the command went out
+ * (tmux's own answer is not read), so the listing made after it ([stillListed], null = no answer) decides.
+ */
+internal fun killOutcomeError(name: String, killed: Boolean, stillListed: Boolean?): String? = when {
+    stillListed == true -> "Session \"$name\" is still running: the kill did not work."
+    stillListed == null && !killed -> "Session \"$name\" was not killed: the server did not answer."
+    else -> null
 }
 
 @Composable
@@ -774,6 +901,11 @@ internal fun crTextFieldColors() = OutlinedTextFieldDefaults.colors(
     focusedPlaceholderColor = CRTheme.colors.textDim,
     unfocusedContainerColor = CRTheme.colors.surface,
     focusedContainerColor = CRTheme.colors.surface,
+    disabledBorderColor = CRTheme.colors.border,
+    disabledTextColor = CRTheme.colors.textDim,
+    disabledLabelColor = CRTheme.colors.textDim,
+    disabledPlaceholderColor = CRTheme.colors.textDim,
+    disabledContainerColor = CRTheme.colors.surface,
 )
 
 /**
@@ -805,6 +937,7 @@ internal fun canLaunch(launching: Boolean, newSession: Boolean, listing: Boolean
 internal fun launchLabel(launching: Boolean, newSession: Boolean, listing: Boolean): String = when {
     launching -> "Connecting…"
     newSession && listing -> "Listing sessions…"
+    !newSession -> "Attach"
     else -> "▶  Launch Claude"
 }
 

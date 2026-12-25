@@ -184,6 +184,7 @@ fun AccountLoginDialog(
                     onValueChange = { code = it },
                     label = { Text("Code") },
                     singleLine = true,
+                    keyboardOptions = plainKeyboard(androidx.compose.ui.text.input.KeyboardType.Ascii),
                     modifier = Modifier.fillMaxWidth(),
                 )
                 Text(

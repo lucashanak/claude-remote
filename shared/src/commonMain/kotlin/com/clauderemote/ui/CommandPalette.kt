@@ -128,13 +128,13 @@ fun buildPaletteActions(
             })
         }
     }
-    actions.add(PaletteAction("new_session", "New session", "Sessions", "Ctrl+N") {
+    actions.add(PaletteAction("new_session", "New session", "Sessions", AppShortcut.NEW_SESSION.keys) {
         onNewTab()
     })
     // The list with details (who closed it, title) and its own retry: a dialog of the app.
     actions.add(PaletteAction("restore_closed_list", "Obnovit zavřenou…", "Obnovit zavřenou") { onNavigate("recently-closed") })
     restoreClosed.forEachIndexed { i, (label, run) ->
-        actions.add(PaletteAction("restore_closed_$i", "Obnovit: $label", "Obnovit zavřenou", if (i == 0) "Ctrl+Shift+T" else "") { run() })
+        actions.add(PaletteAction("restore_closed_$i", "Obnovit: $label", "Obnovit zavřenou", if (i == 0) AppShortcut.REOPEN_CLOSED.keys else "") { run() })
     }
 
     // Terminal controls
@@ -150,8 +150,8 @@ fun buildPaletteActions(
     actions.add(PaletteAction("nav_dashboard", "Open Usage Dashboard", "Navigation") { onNavigate("dashboard") })
     actions.add(PaletteAction("nav_account_usage", "Open Usage by Account", "Navigation") { onNavigate("account-usage") })
     actions.add(PaletteAction("nav_logs", "Open Logs", "Navigation") { onNavigate("logs") })
-    actions.add(PaletteAction("nav_jarvis", "Jarvis", "Navigation", "Ctrl+Shift+J") { onNavigate("jarvis") })
-    actions.add(PaletteAction("nav_velin", "Open Velín", "Navigation", "Ctrl+Shift+D") { onNavigate("velin") })
+    actions.add(PaletteAction("nav_jarvis", "Jarvis", "Navigation", AppShortcut.JARVIS.keys) { onNavigate("jarvis") })
+    actions.add(PaletteAction("nav_velin", "Open Velín", "Navigation", AppShortcut.VELIN.keys) { onNavigate("velin") })
     actions.add(PaletteAction("nav_launcher", "Back to Launcher", "Navigation") { onNavigate("launcher") })
 
     if (onAttachRemote != null) {

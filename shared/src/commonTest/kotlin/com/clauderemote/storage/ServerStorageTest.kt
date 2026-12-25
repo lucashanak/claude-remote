@@ -327,4 +327,37 @@ class ServerStorageTest {
         assertEquals(0, store.syncWriteCount)
         assertTrue(store.map.containsKey(serversKey))
     }
+
+    // --- import ---
+
+    private fun json(vararg servers: SshServer) =
+        kotlinx.serialization.json.Json.encodeToString(kotlinx.serialization.builtins.ListSerializer(SshServer.serializer()), servers.toList())
+
+    @Test
+    fun importingTheSameFileAgainAddsNothingAndOverwritesNothing() {
+        val storage = ServerStorage(FakeKeyValueStore())
+        val file = json(server("a"), server("b"))
+        assertEquals("Imported 2 servers", storage.importServers(file).message)
+        storage.updateServer(server("a", name = "renamed here"))
+        assertEquals("Imported 0 servers, 2 already here", storage.importServers(file).message)
+        assertEquals(listOf("renamed here", "srv-b"), storage.loadServers().map { it.name })
+    }
+
+    @Test
+    fun importTakesAServerListedTwiceOnceAndGivesOneWithoutAnIdItsOwn() {
+        val storage = ServerStorage(FakeKeyValueStore())
+        val result = storage.importServers(json(server("a"), server("a"), server("", "x"), server("", "y")))
+        assertEquals(ServerStorage.ImportResult(added = 3, skipped = 1), result)
+        val ids = storage.loadServers().map { it.id }
+        assertEquals(3, ids.toSet().size)
+        assertTrue(ids.none { it.isBlank() })
+    }
+
+    @Test
+    fun aServerAnOlderImportStoredTwiceLoadsOnce() {
+        val storage = ServerStorage(FakeKeyValueStore(mapOf(serversKey to json(server("a", "first"), server("a", "second"), server("b")))))
+        assertEquals(listOf("first", "srv-b"), storage.loadServers().map { it.name })
+        storage.deleteServer("a")
+        assertEquals(listOf("b"), storage.loadServers().map { it.id })
+    }
 }

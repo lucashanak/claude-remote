@@ -1,10 +1,6 @@
 package com.clauderemote.ui
 
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.background
-import androidx.compose.foundation.border
-import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.ui.draw.clip
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
@@ -27,11 +23,9 @@ import com.clauderemote.model.accountSlugFromEmail
 import com.clauderemote.session.SessionOrchestrator
 import com.clauderemote.storage.FolderPolicyStorage
 import com.clauderemote.ui.components.CRCard
+import com.clauderemote.ui.components.ChoicePill
+import com.clauderemote.ui.components.ColorDots
 import com.clauderemote.ui.components.Pill
-import androidx.compose.foundation.selection.selectable
-import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.semantics
 import com.clauderemote.ui.theme.CRTheme
 import com.clauderemote.ui.theme.CRType
 import kotlinx.coroutines.ensureActive
@@ -206,12 +200,7 @@ internal fun AccountsScreen(
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         servers.forEach { srv ->
                             val selected = srv.id == selectedServerId
-                            Pill(
-                                text = srv.name,
-                                background = if (selected) c.tintAccent else c.surface2,
-                                foreground = if (selected) c.accent else c.textDim,
-                                modifier = Modifier.clickableNoRipple { if (busy == null) selectedServerId = srv.id },
-                            )
+                            ChoicePill(text = srv.name, selected = selected, onClick = { if (busy == null) selectedServerId = srv.id })
                         }
                     }
                 }
@@ -524,28 +513,10 @@ private fun AccountRow(
     }
     val actions: @Composable () -> Unit = {
         if (onPickColor != null) {
-            // Swatches inline on the row: the chip colour only makes sense next to
-            // the account it marks, and this is the only place both are visible.
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(4.dp),
-                // As high as the buttons beside it: FlowRow aligns a line to its top.
-                modifier = Modifier.padding(end = 6.dp).height(48.dp),
-            ) {
-                com.clauderemote.ui.theme.CRAccent.entries.forEach { accent ->
-                    val picked = accent == selectedColor
-                    Box(
-                        modifier = Modifier
-                            .size(if (picked) 20.dp else 16.dp)
-                            .clip(CircleShape)
-                            .background(accent.color)
-                            .then(
-                                if (picked) Modifier.border(2.dp, c.text, CircleShape) else Modifier
-                            )
-                            .selectable(selected = picked, role = Role.RadioButton) { onPickColor(accent) }
-                            .semantics { contentDescription = accent.label },
-                    )
-                }
+            // On the row of the account they mark, the only place where both are visible. As high as the buttons beside
+            // them: FlowRow aligns a line to its top.
+            Box(Modifier.padding(end = 6.dp).heightIn(min = 48.dp), contentAlignment = Alignment.Center) {
+                ColorDots(selectedColor, onPickColor)
             }
         }
         if (onRelogin != null) {
@@ -642,11 +613,11 @@ private fun FolderPolicyRow(
             FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 accounts.forEach { acc ->
                     val selected = acc.slug in policy.allowedAccountSlugs
-                    Pill(
+                    ChoicePill(
                         text = acc.label,
-                        background = if (selected) c.tintAccent else c.surface2,
-                        foreground = if (selected) c.accent else c.textDim,
-                        modifier = Modifier.clickableNoRipple {
+                        selected = selected,
+                        multi = true,
+                        onClick = {
                             val next = if (selected) policy.allowedAccountSlugs - acc.slug
                                 else policy.allowedAccountSlugs + acc.slug
                             onChange(policy.copy(allowedAccountSlugs = next))

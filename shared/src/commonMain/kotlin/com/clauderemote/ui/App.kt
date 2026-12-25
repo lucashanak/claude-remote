@@ -152,6 +152,8 @@ fun App(
     // The Connect screen's listing of the selected server: its sessions, whether it still runs, and the names a new
     // session must not take beyond the listed ones (see onConnectServer, ConnectListing)
     val connectListing = remember { ConnectListing() }
+    // Kills on the Connect screen under way, by (server id, tmux name).
+    var killingTmux by remember { mutableStateOf<Set<Pair<String, String>>>(emptySet()) }
     // The folder chip the Connect screen was opened from; null = the server's default folder.
     var connectInitialFolder by remember { mutableStateOf<String?>(null) }
     var appError by remember { mutableStateOf<AppError?>(null) }
@@ -454,11 +456,11 @@ fun App(
     // the listed ones: the launcher's last scan and this device's tabs always, the manifest when the listing ran. A
     // failed listing leaves those, never "nothing is taken" (M2). A retry ([allowFresh] false, H18) never pays a
     // handshake of its own: the exec transport or a transport the server already has, else it fails again at once.
-    fun loadConnectListing(server: SshServer, allowFresh: Boolean) {
+    fun loadConnectListing(server: SshServer, allowFresh: Boolean): kotlinx.coroutines.Job {
         val fallbackTaken = remoteSessions.filter { it.server.id == server.id }.map { it.tmuxSession.name }.toSet() +
             tabManager.tabs.value.filter { it.server.id == server.id }.map { it.tmuxSessionName }
         val opening = connectListing.open(fallbackTaken)
-        scope.launch {
+        return scope.launch {
             connectListing.load(opening, fallbackTaken) {
                 com.clauderemote.connection.SshSessionHelper.withSession(server, allowFresh = allowFresh) { sess -> TmuxManager.listForFreshName(sess) }
             }
@@ -1581,7 +1583,9 @@ fun App(
                                     null
                                 }
                             },
+                            killing = killingTmux.filter { it.first == server.id }.map { it.second }.toSet(),
                             onKillTmux = { sessionName ->
+                                killingTmux = killingTmux + (server.id to sessionName)
                                 scope.launch {
                                     val killed = try {
                                         com.clauderemote.connection.SshSessionHelper.withSession(server) { sess ->
@@ -1598,14 +1602,29 @@ fun App(
                                         val execUpNow = connectExecUp(sessionOrchestrator.execManager.state(server.id).value is com.clauderemote.session.service.LinkState.Up) {
                                             sessionOrchestrator.connectionRegistry.execActive(server.id)
                                         }
-                                        loadConnectListing(server, allowFresh = connectRetryAllowsFresh(execUpNow))
+                                        loadConnectListing(server, allowFresh = connectRetryAllowsFresh(execUpNow)).join()
                                     }
-                                }
+                                    // the new list tells whether it is really gone; another server's list tells nothing
+                                    val stillListed = (connectListing.state as? ListingState.Loaded)
+                                        ?.takeIf { reloadAfterKill(currentScreen == Screen.CONNECT, selectedServer?.id, server.id) }
+                                        ?.sessions?.any { it.name == sessionName }
+                                    killOutcomeError(sessionName, killed, stillListed)?.let { appError = AppError("Kill session", it) }
+                                }.invokeOnCompletion { killingTmux = killingTmux - (server.id to sessionName) }
                             },
-                            onLoadAccounts = { sessionOrchestrator.listClaudeAccounts(server.id) },
+                            // quick (no login check, <1 s) first; it needs python3 on the server, the full one does not
+                            onLoadAccounts = { sessionOrchestrator.listClaudeAccountsQuick(server.id).ifEmpty { sessionOrchestrator.listClaudeAccounts(server.id) } },
                             folderPolicyStorage = folderPolicyStorage,
                             onLaunch = { folder, mode, model, connType, tmuxName, isNewTmux, accountSlug ->
-                                scope.launch {
+                                if (!isNewTmux) {
+                                    // A running session: what the tab holds comes from the server's manifest, never
+                                    // from this form (the next push would write the form's values over it).
+                                    val tmux = connectListing.sessions.firstOrNull { it.name == tmuxName } ?: TmuxSession(tmuxName, 1, false, "0")
+                                    val remote = com.clauderemote.model.RemoteSession(server, tmux)
+                                    openWhenReady(remoteLabel(remote)) {
+                                        sessionOrchestrator.attachRemoteSession(remote, connType)
+                                        true
+                                    }
+                                } else scope.launch {
                                     try {
                                         // The account is bound at LAUNCH, not after: it is
                                         // carried by CLAUDE_CONFIG_DIR in the process env, so
@@ -1621,7 +1640,7 @@ fun App(
                                             model = model,
                                             connectionType = connType,
                                             tmuxSessionName = tmuxName,
-                                            isNewTmuxSession = isNewTmux,
+                                            isNewTmuxSession = true,
                                             accountSlug = accountSlug
                                         )
                                         currentScreen = Screen.TERMINAL
@@ -2242,7 +2261,7 @@ fun App(
                 onHostKeyDecided = { sessionOrchestrator.reconnectAfterHostKey(it) },
                 onSave = { server ->
                     if (editingServer != null) {
-                        serverStorage.updateServer(server)
+                        serverStorage.updateServer(server.withLiveFieldsOf(serverStorage.getServer(server.id)))
                     } else {
                         serverStorage.addServer(server)
                     }
@@ -2251,6 +2270,7 @@ fun App(
                     showServerDialog = false
                 },
                 onPickKeyFile = onPickKeyFile,
+                managedKeys = remember { sshKeyManager?.loadKeys().orEmpty() },
                 onDelete = { server ->
                     serverDeleteConfirm = server
                 }
