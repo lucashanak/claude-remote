@@ -61,7 +61,8 @@ internal fun ShortcutHelpDialog(
                 Spacer(Modifier.height(8.dp))
                 Text(
                     "Holé Ctrl patří terminálu — Ctrl+W maže slovo, Ctrl+K do konce řádku, " +
-                        "Ctrl+C přeruší. Na Macu dál fungují Cmd+K, Cmd+N, Cmd+W a Cmd+Shift+T.",
+                        "Ctrl+C přeruší. Na Macu dál fungují Cmd+K, Cmd+N, Cmd+W a Cmd+Shift+T." +
+                        if (isMobile) "" else " Hledání v terminálu: Ctrl+Alt+F, na Macu Cmd+F.",
                     style = CRType.bodyDim,
                     color = c.textDim,
                 )

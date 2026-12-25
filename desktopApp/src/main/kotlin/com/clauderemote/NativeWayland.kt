@@ -1,5 +1,7 @@
 package com.clauderemote
 
+import androidx.compose.ui.unit.DpSize
+import androidx.compose.ui.unit.dp
 import com.clauderemote.util.FileLogger
 import java.io.File
 
@@ -159,10 +161,17 @@ internal fun NativeWaylandWindow(
                     },
                 )
                 panel.setContent { currentContent.value(frame) }
+                // the size goes back to [state], for the next start; a maximized one is not the window's own
+                addComponentListener(object : java.awt.event.ComponentAdapter() {
+                    override fun componentResized(e: java.awt.event.ComponentEvent) {
+                        if (extendedState and java.awt.Frame.MAXIMIZED_BOTH == 0) state.size = DpSize(width.dp, height.dp)
+                    }
+                })
                 val w = state.size.width.value.takeIf { it.isFinite() }?.toInt() ?: 1000
                 val h = state.size.height.value.takeIf { it.isFinite() }?.toInt() ?: 700
                 setSize(w, h)
                 setLocationRelativeTo(null)
+                if (state.placement == androidx.compose.ui.window.WindowPlacement.Maximized) extendedState = java.awt.Frame.MAXIMIZED_BOTH
             }
         },
         dispose = { it.dispose() },

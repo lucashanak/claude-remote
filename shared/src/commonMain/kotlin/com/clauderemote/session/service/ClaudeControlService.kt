@@ -439,6 +439,7 @@ internal class ClaudeControlService(
     }
 
     fun switchModel(sessionId: String, model: ClaudeModel) {
+        if (model.isLocal) return // no /model name for it: "/model default" would switch to another one
         scope.launch { sendSlashCommand(sessionId, ClaudeConfig.modelSwitchCommand(model)) }
     }
 

@@ -34,6 +34,9 @@ enum class ClaudeModel(val displayName: String, val cliValue: String?, val isLoc
     companion object {
         /** Entries offered in model pickers — excludes deprecated per-model local variants. */
         val selectable: List<ClaudeModel> = entries.filter { it != LOCAL_ORNITH && it != LOCAL_QWEN }
+
+        /** What a running session can switch to by /model: a local model is a launch of its own (claude-local). */
+        val switchable: List<ClaudeModel> = selectable.filter { !it.isLocal }
     }
 }
 

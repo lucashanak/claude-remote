@@ -122,35 +122,14 @@ internal fun SessionSidePanel(
     val m = CRTheme.metrics
     val dense = m.sessionCardOneLine
     var renamingItem by remember { mutableStateOf<SessionItem?>(null) }
-    var renameText by remember { mutableStateOf("") }
 
-    // Rename dialog. FloatingDialog (not a plain AlertDialog) so it renders
-    // above the SwingPanel-embedded terminal on desktop when the drawer is
-    // opened over Raw view — same reasoning as the terminal's "..." menu.
-    com.clauderemote.ui.components.FloatingDialog(
-        visible = renamingItem != null,
-        onDismiss = { renamingItem = null },
-        theme = com.clauderemote.ui.theme.CRThemeSnapshot.current(),
-        title = { Text("Rename session", color = c.text) },
-        text = {
-            OutlinedTextField(
-                value = renameText,
-                // kolo 5 W5: an alias carries at most ALIAS_MAX characters into the tmux name
-                onValueChange = { renameText = it.take(com.clauderemote.model.TmuxNameParser.ALIAS_MAX) },
-                label = { Text("Alias") },
-                singleLine = true
-            )
-        },
-        confirmButton = {
-            TextButton(onClick = {
-                renamingItem?.tab?.let { onRenameSession?.invoke(it.id, renameText.trim()) }
-                renamingItem = null
-            }) { Text("OK", color = c.accent) }
-        },
-        dismissButton = {
-            TextButton(onClick = { renamingItem = null }) { Text("Cancel", color = c.textDim) }
-        }
-    )
+    renamingItem?.tab?.let { tab ->
+        RenameSessionDialog(
+            initialAlias = tab.alias.ifBlank { tab.displayLabel }, // not the row's label: it ends with " ⚡"
+            onConfirm = { alias -> renamingItem = null; onRenameSession?.invoke(tab.id, alias) },
+            onDismiss = { renamingItem = null },
+        )
+    }
 
     // Re-group flat items by server id/name
     val allFlat: List<SessionItem> = remember(allSessions) { allSessions.values.flatten() }
@@ -203,7 +182,8 @@ internal fun SessionSidePanel(
         // hunting through fifty rows. Kept above the list so it is the first
         // thing under the title.
         var query by rememberSaveable { mutableStateOf("") }
-        SidePanelFilter(query = query, onQueryChange = { query = it })
+        var openFirst: () -> Boolean = { false }
+        SidePanelFilter(query = query, onQueryChange = { query = it }, onEnter = { openFirst() })
 
 
         // ── Session list ────────────────────────────────────────────────────
@@ -267,6 +247,16 @@ internal fun SessionSidePanel(
         // "db prod" matched the row and missed the gate.
         val rowsByServer = sortedServers.map { (_, serverItems) -> serverItems to buildRows(serverItems) }
         val nothingMatched = rowsByServer.all { (_, rows) -> rows.isEmpty() }
+        openFirst = {
+            val first = rowsByServer.firstNotNullOfOrNull { (items, rows) ->
+                rows.firstNotNullOfOrNull { row -> (row as? SessionGrouping.Row.Item)?.let { r -> items.firstOrNull { it.id == r.entry.id } } }
+            }
+            when {
+                first?.tab != null -> { onTabSwitch(first.tab.id); true }
+                first?.remote != null && onAttachRemote != null -> { onAttachRemote(first.remote); true }
+                else -> false
+            }
+        }
 
         LazyColumn(modifier = Modifier.fillMaxSize()) {
             rowsByServer.forEach { (serverItems, rows) ->
@@ -329,9 +319,8 @@ internal fun SessionSidePanel(
                                     onTabSwitch = onTabSwitch,
                                     onTabClose = onTabClose,
                                     onAttachRemote = onAttachRemote,
-                                    onRename = if (onRenameSession != null) { label ->
-                                        renameText = label
-                                        renamingItem = item
+                                    onRename = if (onRenameSession != null) {
+                                        { renamingItem = item }
                                     } else null,
                                     // Passed through unconditionally (still requires a tab):
                                     // SidePanelSessionRow itself decides mobile long-press
@@ -387,7 +376,12 @@ internal fun SessionSidePanel(
 // ── Filter, section + folder headers ─────────────────────────────────────────
 
 @Composable
-private fun SidePanelFilter(query: String, onQueryChange: (String) -> Unit) {
+private fun SidePanelFilter(
+    query: String,
+    onQueryChange: (String) -> Unit,
+    /** Opens the first match; false = there is none. */
+    onEnter: () -> Boolean,
+) {
     val c = CRTheme.colors
     val shape = RoundedCornerShape(8.dp)
     Row(
@@ -407,7 +401,17 @@ private fun SidePanelFilter(query: String, onQueryChange: (String) -> Unit) {
             singleLine = true,
             textStyle = CRType.bodyDim.copy(color = c.text),
             cursorBrush = androidx.compose.ui.graphics.SolidColor(c.accent),
-            modifier = Modifier.weight(1f),
+            modifier = Modifier.weight(1f).onPreviewKeyEvent { e ->
+                when {
+                    e.type != KeyEventType.KeyDown || query.isEmpty() -> false
+                    query.isNotBlank() && (e.key == Key.Enter || e.key == Key.NumPadEnter) -> {
+                        if (onEnter()) onQueryChange("")
+                        true
+                    }
+                    e.key == Key.Escape -> { onQueryChange(""); true }
+                    else -> false
+                }
+            },
             decorationBox = { inner ->
                 if (query.isEmpty()) Text("Filter", style = CRType.bodyDim, color = c.textDim)
                 inner()
@@ -534,7 +538,7 @@ private fun SidePanelSessionRow(
     onTabSwitch: (String) -> Unit,
     onTabClose: (String) -> Unit,
     onAttachRemote: ((com.clauderemote.model.RemoteSession) -> Unit)?,
-    onRename: ((String) -> Unit)?,
+    onRename: (() -> Unit)?,
     onLongPress: (() -> Unit)? = null,
 ) {
     val c = CRTheme.colors
@@ -660,7 +664,7 @@ private fun SidePanelSessionRow(
                 ) {
                     if (isActive && onRename != null && item.isConnected) {
                         IconButton(
-                            onClick = { onRename(item.label) },
+                            onClick = onRename,
                             modifier = Modifier.size(18.dp),
                         ) { Text("✎", style = CRType.monoTiny, color = c.textDim) }
                     }

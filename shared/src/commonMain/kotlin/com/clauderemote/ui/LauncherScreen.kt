@@ -141,7 +141,7 @@ fun LauncherScreen(
                                 )
                             }
                             DropdownMenu(expanded = showModelMenu, onDismissRequest = { showModelMenu = false }) {
-                                ClaudeModel.selectable.filter { it != ClaudeModel.DEFAULT }.forEach { model ->
+                                ClaudeModel.switchable.filter { it != ClaudeModel.DEFAULT }.forEach { model ->
                                     DropdownMenuItem(
                                         text = { Text("Switch all to ${model.displayName}") },
                                         onClick = {

@@ -120,6 +120,8 @@ fun App(
      * made before the first composition (a cold start) waits here instead of being dropped.
      */
     quickAccessRequests: kotlinx.coroutines.flow.MutableStateFlow<com.clauderemote.session.QuickTarget?>? = null,
+    /** The session of a clicked notification: taken once, like [quickAccessRequests]. */
+    openSessionRequests: kotlinx.coroutines.flow.MutableStateFlow<String?>? = null,
 ) {
     val scope = rememberCoroutineScope()
     // Which chat-mentioned paths the server confirmed are real files.
@@ -797,6 +799,14 @@ fun App(
         val requests = quickAccessRequests ?: return@LaunchedEffect
         requests.collect { t ->
             if (t != null && requests.compareAndSet(t, null)) openQuick(t)
+        }
+    }
+    LaunchedEffect(openSessionRequests) {
+        val requests = openSessionRequests ?: return@LaunchedEffect
+        requests.collect { id ->
+            if (id == null || !requests.compareAndSet(id, null) || tabManager.getTab(id) == null) return@collect
+            switchActiveSession(id)
+            currentScreen = Screen.TERMINAL
         }
     }
 
@@ -1671,6 +1681,7 @@ fun App(
                     TerminalScreen(
                         tabs = visibleTabs,
                         activeTabId = activeTabId,
+                        liveModelId = activeTabId?.let { activeModels[it] },
                         appSettings = appSettings,
                         onUsage = {
                             usageReturnScreen = Screen.TERMINAL

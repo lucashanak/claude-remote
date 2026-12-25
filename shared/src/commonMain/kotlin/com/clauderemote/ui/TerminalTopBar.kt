@@ -47,6 +47,13 @@ import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.focus.FocusRequester
@@ -160,17 +167,25 @@ internal fun CRTopBar(
      * a 28 dp target in it would be easy to hit by mistake; the toggle is in the "…" menu and the session's context menu.
      */
     priority: Boolean = false,
+    /** The side panel is hidden: brings it back; null = it is shown or there is none. */
+    onShowSidebar: (() -> Unit)? = null,
+    /** Model id of the session's newest answer, see [liveModel]. */
+    liveModelId: String? = null,
 ) {
     val c = CRTheme.colors
     val m = CRTheme.metrics
     val barHeight = if (slim) (m.rowHeight * 0.66f).coerceAtLeast(30.dp) else m.rowHeight
     val btn = if (slim) 28.dp else 36.dp
+    // three lines of a large font are higher than the bar
+    val metricsInRow = LocalDensity.current.fontScale >= 1.3f
 
     Surface(
         color = c.surface,
         tonalElevation = 0.dp,
         modifier = Modifier.fillMaxWidth().height(barHeight)
     ) {
+        BoxWithConstraints {
+        val barWidth = maxWidth
         Row(
             modifier = Modifier.fillMaxSize().padding(horizontal = 4.dp),
             verticalAlignment = Alignment.CenterVertically
@@ -179,15 +194,23 @@ internal fun CRTopBar(
                 IconButton(onClick = onMenuOpen, modifier = Modifier.size(btn)) {
                     Icon(Icons.Default.Menu, "Sessions", tint = c.textDim, modifier = Modifier.size(20.dp))
                 }
+            } else if (onShowSidebar != null) {
+                IconButton(onClick = onShowSidebar, modifier = Modifier.size(btn)) {
+                    Icon(Icons.Default.Menu, "Ukázat seznam sessions", tint = c.textDim, modifier = Modifier.size(20.dp))
+                }
             }
 
-            // Session title — tapping opens the slide-in SessionDrawer.
-            // The inner Row MUST fillMaxWidth() so it's hard-capped to this
-            // Box's weighted share: without it, a long title's natural Text
-            // width can make the Row report a size larger than what it was
-            // given, pushing the invert-colors/more-menu buttons off-screen
-            // to the right instead of being absorbed by ellipsis here.
-            Box(modifier = Modifier.weight(1f)) {
+            // Session title — tapping opens the slide-in SessionDrawer — and the
+            // informational chips (usage, latency, account, model, git branch).
+            // The buttons around them are measured first, so nothing here can push
+            // one off the screen; the title keeps its minimum and the chips get the
+            // rest, up to 210 dp, and scroll in it.
+            val titleText = activeSession?.tabTitle ?: ""
+            TitleAndChips(
+                title = titleText,
+                minTitle = if (barWidth < 360.dp) 72.dp else 96.dp,
+                modifier = Modifier.weight(1f),
+                titleRow = {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -204,123 +227,118 @@ internal fun CRTopBar(
                         Box(modifier = Modifier.size(8.dp).background(dotColor, CircleShape))
                     }
                     Text(
-                        activeSession?.tabTitle ?: "",
+                        titleText,
                         style = CRType.cardTitle,
                         color = c.text,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f, fill = false),
                     )
-                    if (priority) Text("★", style = CRType.bodyDim, color = c.working)
+                    if (priority) Text("★", style = CRType.bodyDim, color = c.working, maxLines = 1, softWrap = false)
                     if (hasMultiple && !wideMode) {
-                        Text("(${tabs.size})", style = CRType.monoTiny, color = c.textDim)
-                        Text("▾", style = CRType.bodyDim, color = c.textDim)
+                        // the crumb bar has the count too; here the title needs the width more
+                        if (barWidth >= 480.dp) Text("(${tabs.size})", style = CRType.monoTiny, color = c.textDim, maxLines = 1, softWrap = false)
+                        if (barWidth >= 360.dp) Text("▾", style = CRType.bodyDim, color = c.textDim, maxLines = 1, softWrap = false)
                     }
                 }
-            }
-
-            // Informational chips (git branch, model, latency, usage) are
-            // secondary — nice to see, safe to lose. A hard width CEILING +
-            // horizontalScroll (rather than a second weight(1f)) means this
-            // cluster still shrinks to its actual content in the common case
-            // — leaving the title as the sole weighted child, getting the
-            // full leftover, same as before — while never being able to grow
-            // past the ceiling and threaten the functional controls that
-            // follow (view toggle, compact/control-bar toggles, invert-
-            // colors, more-menu); scroll is the escape hatch if it's ever
-            // squeezed below its content's natural width.
-            Row(
-                modifier = Modifier
-                    .widthIn(max = 210.dp)
-                    .horizontalScroll(rememberScrollState()),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                // Usage mini bars FIRST — this is the metric the user most wants
-                // always visible. The cluster is width-capped + horizontally
-                // scrollable, so whatever comes last scrolls off when cramped;
-                // a long git branch used to push the usage off-screen entirely
-                // (visible on a `main` session, gone on `ci/supabase-auto-migrate`).
-                // Order = priority: usage, then latency, model, and git branch
-                // last (widest + most variable → it's the one that scrolls away).
-                if (contextPercent != null || sessionUsagePercent != null || weekUsagePercent != null) {
-                    // Stacked they need ~3 text lines of height, which the slim
-                    // bar doesn't have; side by side they cost width instead.
-                    if (slim) {
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(horizontal = 4.dp)) {
-                            if (contextPercent != null) MiniBar("Ctx", contextPercent)
-                            if (sessionUsagePercent != null) MiniBar("5h", sessionUsagePercent)
-                            if (weekUsagePercent != null) MiniBar("Wk", weekUsagePercent)
-                        }
-                    } else {
-                        Column(verticalArrangement = Arrangement.spacedBy(1.dp), modifier = Modifier.padding(horizontal = 4.dp)) {
-                            if (contextPercent != null) MiniBar("Ctx", contextPercent)
-                            if (sessionUsagePercent != null) MiniBar("5h", sessionUsagePercent)
-                            if (weekUsagePercent != null) MiniBar("Wk", weekUsagePercent)
+                },
+                chips = {
+                Row(
+                    modifier = Modifier.horizontalScroll(rememberScrollState()),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    // Usage mini bars FIRST — this is the metric the user most wants
+                    // always visible. The cluster is width-capped + horizontally
+                    // scrollable, so whatever comes last scrolls off when cramped;
+                    // a long git branch used to push the usage off-screen entirely
+                    // (visible on a `main` session, gone on `ci/supabase-auto-migrate`).
+                    // Order = priority: usage, then latency, model, and git branch
+                    // last (widest + most variable → it's the one that scrolls away).
+                    if (contextPercent != null || sessionUsagePercent != null || weekUsagePercent != null) {
+                        // Stacked they need ~3 text lines of height, which the slim
+                        // bar and a large font don't have; side by side they cost width instead.
+                        if (slim || metricsInRow) {
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(horizontal = 4.dp)) {
+                                if (contextPercent != null) MiniBar("Ctx", contextPercent)
+                                if (sessionUsagePercent != null) MiniBar("5h", sessionUsagePercent)
+                                if (weekUsagePercent != null) MiniBar("Wk", weekUsagePercent)
+                            }
+                        } else {
+                            Column(verticalArrangement = Arrangement.spacedBy(1.dp), modifier = Modifier.padding(horizontal = 4.dp)) {
+                                if (contextPercent != null) MiniBar("Ctx", contextPercent)
+                                if (sessionUsagePercent != null) MiniBar("5h", sessionUsagePercent)
+                                if (weekUsagePercent != null) MiniBar("Wk", weekUsagePercent)
+                            }
                         }
                     }
-                }
 
-                // Latency
-                if (latencyMs != null) {
-                    val latColor = when {
-                        latencyMs < 100 -> c.ready
-                        latencyMs < 300 -> c.working
-                        else -> c.disconnected
+                    // Latency
+                    if (latencyMs != null) {
+                        val latColor = when {
+                            latencyMs < 100 -> c.ready
+                            latencyMs < 300 -> c.working
+                            else -> c.disconnected
+                        }
+                        Text("${latencyMs}ms", style = CRType.monoTiny, color = latColor,
+                            modifier = Modifier.padding(horizontal = 4.dp))
                     }
-                    Text("${latencyMs}ms", style = CRType.monoTiny, color = latColor,
-                        modifier = Modifier.padding(horizontal = 4.dp))
-                }
 
-                // Account tag — which login this session runs Claude under, and
-                // the shortcut to change it. Matches ModelChip's pill so the two
-                // read as the same class of control.
-                if (!accountLabel.isNullOrBlank()) {
-                    // Filled with the account's own colour rather than tinted text:
-                    // at two glyphs a coloured outline reads as decoration, while a
-                    // solid chip is identifiable at a glance without being read.
-                    val fill = accountColor ?: c.surface2
-                    Text(
-                        accountLabel,
-                        style = CRType.pill,
-                        color = if (accountColor != null) inkOn(fill) else c.accent,
-                        maxLines = 1,
-                        modifier = Modifier
-                            .padding(horizontal = 4.dp)
-                            .clip(CircleShape)
-                            .background(fill)
-                            .then(
-                                if (onAccountClick != null) {
-                                    Modifier.clickable { onAccountClick() }
-                                } else {
-                                    Modifier
-                                }
-                            )
-                            .padding(horizontal = 6.dp, vertical = 2.dp),
-                    )
-                }
+                    // Account tag — which login this session runs Claude under, and
+                    // the shortcut to change it. Matches ModelChip's pill so the two
+                    // read as the same class of control.
+                    if (!accountLabel.isNullOrBlank()) {
+                        // Filled with the account's own colour rather than tinted text:
+                        // at two glyphs a coloured outline reads as decoration, while a
+                        // solid chip is identifiable at a glance without being read.
+                        val fill = accountColor ?: c.surface2
+                        Text(
+                            accountLabel,
+                            style = CRType.pill,
+                            color = if (accountColor != null) inkOn(fill) else c.accent,
+                            maxLines = 1,
+                            modifier = Modifier
+                                .padding(horizontal = 4.dp)
+                                .clip(CircleShape)
+                                .background(fill)
+                                .then(
+                                    if (onAccountClick != null) {
+                                        Modifier.clickable { onAccountClick() }
+                                    } else {
+                                        Modifier
+                                    }
+                                )
+                                .padding(horizontal = 6.dp, vertical = 2.dp),
+                        )
+                    }
 
-                // Active model chip
-                if (activeSession != null) {
-                    ModelChip(activeSession.model)
-                }
+                    // Active model chip
+                    if (activeSession != null) {
+                        ModelChip(modelLabel(activeSession, liveModelId))
+                    }
 
-                // Git status chip (branch + dirty/ahead/behind) — only for git
-                // repos. LAST: the branch name is the widest, most variable chip,
-                // so it's the one that scrolls off when the cluster is cramped.
-                if (gitStatus != null) {
-                    GitChip(gitStatus)
+                    // Git status chip (branch + dirty/ahead/behind) — only for git
+                    // repos. LAST: the branch name is the widest, most variable chip,
+                    // so it's the one that scrolls off when the cluster is cramped.
+                    if (gitStatus != null) {
+                        GitChip(gitStatus)
+                    }
                 }
-            }
+                },
+            )
 
             // Terminal view toggle (Raw / Transcript) — a single button showing
             // the CURRENT view; tapping flips it. Replaces the wider two-segment
             // Segmented switch to free horizontal space. Accent color reads as
             // active/tappable. Compact/control-bar toggles now live in the ⋮ menu.
             if (onTerminalViewChange != null) {
-                TextButton(onClick = {
-                    onTerminalViewChange(if (terminalView == CRTerminalView.Raw) CRTerminalView.Transcript else CRTerminalView.Raw)
-                }) {
-                    Text(if (terminalView == CRTerminalView.Raw) "Raw" else "Chat", color = c.accent, style = CRType.bodyDim)
+                TextButton(
+                    onClick = {
+                        onTerminalViewChange(if (terminalView == CRTerminalView.Raw) CRTerminalView.Transcript else CRTerminalView.Raw)
+                    },
+                    contentPadding = PaddingValues(horizontal = 6.dp),
+                    modifier = Modifier.defaultMinSize(minWidth = 1.dp),
+                ) {
+                    Text(if (terminalView == CRTerminalView.Raw) "Raw" else "Chat", color = c.accent, style = CRType.bodyDim, maxLines = 1, softWrap = false)
                 }
             }
 
@@ -344,6 +362,36 @@ internal fun CRTopBar(
                 Text("⋮", style = MaterialTheme.typography.titleMedium, color = c.textDim)
             }
         }
+        }
+    }
+}
+
+/**
+ * [titleRow] (the session's [title] with its marks) and [chips] side by side. A title that needs more than the space left
+ * by the chips still gets [minTitle] for its text; the chips take at most 210 dp of the rest.
+ */
+@Composable
+private fun TitleAndChips(
+    title: String,
+    minTitle: Dp,
+    modifier: Modifier,
+    titleRow: @Composable () -> Unit,
+    chips: @Composable () -> Unit,
+) {
+    val measurer = rememberTextMeasurer()
+    Layout(content = { Box { titleRow() }; Box { chips() } }, modifier = modifier) { (row, chipRow), constraints ->
+        val width = constraints.maxWidth
+        val text = measurer.measure(title, CRType.cardTitle, maxLines = 1, softWrap = false).size.width
+        // all of the row but the part of its text over the minimum
+        val reserved = row.maxIntrinsicWidth(constraints.maxHeight) - (text - minTitle.roundToPx()).coerceAtLeast(0)
+        val loose = constraints.copy(minWidth = 0, minHeight = 0)
+        val chipsAt = chipRow.measure(loose.copy(maxWidth = (width - reserved).coerceIn(0, minOf(width, 210.dp.roundToPx()))))
+        val titleAt = row.measure(loose.copy(minWidth = width - chipsAt.width, maxWidth = width - chipsAt.width))
+        val height = maxOf(titleAt.height, chipsAt.height)
+        layout(width, height) {
+            titleAt.placeRelative(0, (height - titleAt.height) / 2)
+            chipsAt.placeRelative(width - chipsAt.width, (height - chipsAt.height) / 2)
+        }
     }
 }
 
@@ -362,8 +410,13 @@ internal fun CrumbBar(
     onNext: () -> Unit,
     /** Shown as a mini badge — this row is where the old status row's pill went. */
     activity: SessionActivity? = null,
-) {
+    /** Fingers, not a mouse: the arrows are larger. */
+    touch: Boolean = isMobile,
+) = BoxWithConstraints(Modifier.fillMaxWidth()) {
     val c = CRTheme.colors
+    val narrow = maxWidth < 480.dp
+    // larger arrows only where the names still keep about 100 dp
+    val arrow = if (touch && maxWidth >= 360.dp && LocalDensity.current.fontScale <= 1.3f) DpSize(32.dp, 36.dp) else DpSize(24.dp, 24.dp)
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -385,25 +438,30 @@ internal fun CrumbBar(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(4.dp),
         ) {
-            Icon(Icons.Default.Menu, null, tint = c.textDim, modifier = Modifier.size(12.dp))
-            Text("Sessions", style = CRType.monoTiny, color = c.textDim)
+            Icon(Icons.Default.Menu, if (narrow) "Sessions" else null, tint = c.textDim, modifier = Modifier.size(if (narrow) 16.dp else 12.dp))
+            if (!narrow) Text("Sessions", style = CRType.monoTiny, color = c.textDim, maxLines = 1)
         }
 
-        // Server : folder · alias
+        // Server : folder · alias; a phone has no room for the server
         val folderName = session.folder.trimEnd('/').substringAfterLast('/').ifBlank { session.folder }
-        Row(
+        Text(
+            buildAnnotatedString {
+                fun part(text: String, color: Color) = withStyle(SpanStyle(color = color)) { append(text) }
+                if (!narrow) {
+                    part(session.server.name, c.textDim)
+                    part(":", c.border)
+                }
+                part(folderName, c.text)
+                if (session.alias.isNotBlank()) {
+                    part(" · ", c.border)
+                    part(session.alias, c.accent)
+                }
+            },
+            style = CRType.mono,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
             modifier = Modifier.weight(1f),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(2.dp),
-        ) {
-            Text(session.server.name, style = CRType.mono, color = c.textDim, maxLines = 1)
-            Text(":", style = CRType.mono, color = c.border)
-            Text(folderName, style = CRType.mono, color = c.text, maxLines = 1)
-            if (session.alias.isNotBlank()) {
-                Text("·", style = CRType.mono, color = c.border)
-                Text(session.alias, style = CRType.mono, color = c.accent, maxLines = 1)
-            }
-        }
+        )
 
         // Status, in the space this row already had free. It used to cost a whole
         // row of its own (StatusRow) to show one pill. Idle shows nothing — it is
@@ -415,16 +473,16 @@ internal fun CrumbBar(
         IconButton(
             onClick = onPrev,
             enabled = index > 0,
-            modifier = Modifier.size(24.dp)
+            modifier = Modifier.size(arrow)
         ) {
             Icon(Icons.Default.KeyboardArrowLeft, null, tint = if (index > 0) c.textDim else c.border,
                 modifier = Modifier.size(14.dp))
         }
-        Text("${index + 1}/$total", style = CRType.monoTiny, color = c.textDim)
+        Text("${index + 1}/$total", style = CRType.monoTiny, color = c.textDim, maxLines = 1, softWrap = false)
         IconButton(
             onClick = onNext,
             enabled = index < total - 1,
-            modifier = Modifier.size(24.dp)
+            modifier = Modifier.size(arrow)
         ) {
             Icon(Icons.Default.KeyboardArrowRight, null, tint = if (index < total - 1) c.textDim else c.border,
                 modifier = Modifier.size(14.dp))
@@ -447,7 +505,7 @@ private fun MiniStatusBadge(status: CRStatus) {
         horizontalArrangement = Arrangement.spacedBy(4.dp),
     ) {
         Box(Modifier.size(6.dp).background(tint, CircleShape))
-        Text(status.label(), style = CRType.monoTiny, color = tint)
+        Text(status.label(), style = CRType.monoTiny, color = tint, maxLines = 1, softWrap = false)
     }
 }
 

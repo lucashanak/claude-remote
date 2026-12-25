@@ -685,6 +685,7 @@ class ScreenGalleryTest {
         shot("terminal", "menu-prejmenovat", basic, act = { click("⋮"); click("Rename session") }, content = terminal(single, D.activities, 0))
         shot("terminal", "menu-restart", basic, act = { click("⋮"); click("Restart Claude Code") }, content = terminal(single, D.activities, 0))
         val keys = MutableSharedFlow<AppShortcut>(extraBufferCapacity = 4)
+        shot("terminal", "skryty-panel", listOf(desktop), act = { keys.emit(AppShortcut.TOGGLE_SIDEBAR); frames(12) }, content = terminal(D.sessions, D.activities, 1, keys))
         shot("terminal", "napoveda", basic, act = { keys.emit(AppShortcut.HELP); frames(20) }, content = terminal(single, D.activities, 0, keys))
     }
 

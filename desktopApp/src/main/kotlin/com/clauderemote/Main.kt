@@ -8,7 +8,6 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Window
 import androidx.compose.ui.window.application
-import androidx.compose.ui.window.rememberWindowState
 import com.clauderemote.session.RowSnapshot
 import com.clauderemote.session.ScreenStateSnapshot
 import com.clauderemote.session.SessionOrchestrator
@@ -22,7 +21,6 @@ import com.clauderemote.util.FileLogger
 import com.jediterm.terminal.TerminalColor
 import com.jediterm.terminal.TtyConnector
 import com.jediterm.terminal.ui.JediTermWidget
-import com.jediterm.terminal.ui.settings.DefaultSettingsProvider
 import java.awt.BorderLayout
 import java.awt.Dimension
 import java.io.File
@@ -554,7 +552,11 @@ private fun runApp() = application {
 
     // Named (rather than inline in the Window(...) call below) so the
     // notification-suppression rule can read windowState.isMinimized.
-    val windowState = rememberWindowState(width = 1000.dp, height = 700.dp)
+    val windowMemory = remember { com.clauderemote.desktop.WindowMemory(prefs, places = !NativeWayland.active) }
+    val windowState = remember { windowMemory.startState() }
+    LaunchedEffect(Unit) { windowMemory.follow(windowState) }
+    // The session of a clicked notification, for App to open.
+    val openSessionRequests = remember { kotlinx.coroutines.flow.MutableStateFlow<String?>(null) }
     // Whether the app window is focused, mirroring Android's isAppInForeground.
     // Wired up from inside the Window content below (a WindowFocusListener on
     // the real AWT window — WindowState itself carries no focus flag). Read
@@ -574,6 +576,13 @@ private fun runApp() = application {
     // values when it fires, not the values at wiring time.
     LaunchedEffect(Unit) {
         DesktopPresence.install()
+        fun openFromNotification(sessionId: String) = javax.swing.SwingUtilities.invokeLater {
+            if (tabManager.getTab(sessionId) == null) return@invokeLater
+            windowState.isMinimized = false
+            appDialogParent()?.toFront()
+            sessionOrchestrator.reclaimPendingClose(sessionId)
+            openSessionRequests.value = sessionId
+        }
         // Completions muted because Jarvis carried them, said after all if his lease lapses first (MED1).
         val jarvisMuted = com.clauderemote.session.service.JarvisMutedCompletions<() -> Unit>()
         sessionOrchestrator.onClaudeNeedsInput = { sessionId, kind, hint, isActiveTab, body, _ ->
@@ -599,7 +608,7 @@ private fun runApp() = application {
                     appSettings.notificationsEnabled, appSettings.notifyOnTaskComplete, viaJarvis,
                 )
             ) {
-                jarvisMuted.note(serverId, sessionId) { sendDesktopNotification(title, notificationBody(body, hint)) }
+                jarvisMuted.note(serverId, sessionId) { sendDesktopNotification(title, notificationBody(body, hint)) { openFromNotification(sessionId) } }
             }
             if (NotificationPolicy.shouldNotify(
                     kind, appForeground, isActiveTab,
@@ -607,7 +616,7 @@ private fun runApp() = application {
                     viaJarvis = viaJarvis,
                 )
             ) {
-                sendDesktopNotification(title, notificationBody(body, hint))
+                sendDesktopNotification(title, notificationBody(body, hint)) { openFromNotification(sessionId) }
             }
         }
         // Jarvis F3: a desktop notification only for what may interrupt (block, done, incident; spaced 60 s); the rest
@@ -711,17 +720,28 @@ private fun runApp() = application {
     // goes away first, so waiting for that (EXIT_WAIT_MS at most, and only when a close is pending) never looks like
     // a frozen window.
     var exiting by remember { mutableStateOf(false) }
+    val exitFlush = remember {
+        com.clauderemote.desktop.ExitFlush(com.clauderemote.session.PendingCloses.EXIT_WAIT_MS) { sessionOrchestrator.pendingCloses.flush() }
+    }
     val exitAfterPendingCloses: () -> Unit = {
         if (!exiting) {
             exiting = true
-            val flush = sessionOrchestrator.pendingCloses.flush()
-            Thread({
-                kotlinx.coroutines.runBlocking { kotlinx.coroutines.withTimeoutOrNull(com.clauderemote.session.PendingCloses.EXIT_WAIT_MS) { flush.join() } }
+            exitFlush.then {
                 javax.swing.SwingUtilities.invokeLater {
                     sshConnector?.close()
                     exitApplication()
                 }
-            }, "exit-pending-closes").start()
+            }
+        }
+    }
+    // Cmd+Q and the Dock's Quit do not go through the window. Never cancelQuit(): it would also stop a log-out.
+    LaunchedEffect(Unit) {
+        if (!java.awt.Desktop.isDesktopSupported()) return@LaunchedEffect
+        val desktop = java.awt.Desktop.getDesktop()
+        if (!desktop.isSupported(java.awt.Desktop.Action.APP_QUIT_HANDLER)) return@LaunchedEffect
+        desktop.setQuitHandler { _, response ->
+            exiting = true
+            exitFlush.then { javax.swing.SwingUtilities.invokeLater { response.performQuit() } }
         }
     }
 
@@ -804,13 +824,16 @@ private fun runApp() = application {
         val quickAccessRequests = androidx.compose.runtime.remember {
             kotlinx.coroutines.flow.MutableStateFlow<com.clauderemote.session.QuickTarget?>(null)
         }
+        // The other shortcuts, only for the terminal: everywhere else Compose has them.
+        val shortcuts = androidx.compose.runtime.remember { com.clauderemote.desktop.DesktopShortcuts() }
         DisposableEffect(window) {
             val chord = QuickAccessChord()
             val dispatcher = java.awt.KeyEventDispatcher { e ->
                 if (e.component?.let { javax.swing.SwingUtilities.getWindowAncestor(it) } !== window &&
                     e.component !== window) return@KeyEventDispatcher false
                 chord.consume(e)?.let { quickAccessRequests.value = it }
-                chord.swallowed
+                val inTerminal = termWidget?.let { javax.swing.SwingUtilities.isDescendingFrom(e.component, it) } == true
+                chord.swallowed || inTerminal && shortcuts.consume(e)
             }
             val kfm = java.awt.KeyboardFocusManager.getCurrentKeyboardFocusManager()
             kfm.addKeyEventDispatcher(dispatcher)
@@ -873,6 +896,9 @@ private fun runApp() = application {
         ) {
             App(
                 quickAccessRequests = quickAccessRequests,
+                openSessionRequests = openSessionRequests,
+                externalShortcuts = shortcuts.requests,
+                onFocusTerminal = { termWidget?.terminalPanel?.let { it.isShowing && it.requestFocusInWindow() } == true },
                 serverStorage = serverStorage,
                 appSettings = appSettings,
                 folderPolicyStorage = folderPolicyStorage,
@@ -911,29 +937,26 @@ private fun runApp() = application {
                                 val appBundle = File(mountPoint).listFiles()
                                     ?.firstOrNull { it.name.endsWith(".app") }
                                     ?: throw Exception("No .app found in DMG at $mountPoint")
-                                val appDest = File("/Applications/${appBundle.name}")
-
-                                // Copy to /Applications (overwrites existing)
-                                ProcessBuilder("ditto", appBundle.absolutePath, appDest.absolutePath)
-                                    .start().waitFor()
-
-                                // Remove quarantine
-                                ProcessBuilder("xattr", "-cr", appDest.absolutePath)
-                                    .start().waitFor()
+                                val installed = com.clauderemote.desktop.installMacBundle(appBundle)
 
                                 // Launch relaunch script that waits for this process to exit, then opens the new app
                                 val pid = ProcessHandle.current().pid()
                                 val script = File(tmpDir, "relaunch.sh")
-                                script.writeText("#!/bin/bash\nwhile kill -0 $pid 2>/dev/null; do sleep 0.5; done\nopen '${appDest.absolutePath}'\n")
+                                script.writeText(com.clauderemote.desktop.relaunchScript(pid, installed))
                                 script.setExecutable(true)
                                 ProcessBuilder("/bin/bash", script.absolutePath).start()
 
-                                FileLogger.log("Desktop", "macOS update installed: ${appDest.absolutePath}")
+                                FileLogger.log("Desktop", "macOS update installed: ${installed.app.absolutePath}")
                             } finally {
                                 ProcessBuilder("hdiutil", "detach", mountPoint, "-quiet").start()
                             }
 
-                            kotlin.system.exitProcess(0)
+                            // relaunch.sh waits for the end of this process, so it has to come in any case
+                            Thread({
+                                Thread.sleep(com.clauderemote.session.PendingCloses.EXIT_WAIT_MS + 2_000)
+                                kotlin.system.exitProcess(0)
+                            }, "exit-after-update").apply { isDaemon = true }.start()
+                            javax.swing.SwingUtilities.invokeLater { exitAfterPendingCloses() }
                         } else {
                             val apkFile = File(tmpDir, "ClaudeRemote-${info.version}.apk")
                             apkFile.writeBytes(bytes)
@@ -989,35 +1012,7 @@ private fun runApp() = application {
                     pickFilesForAttach(callback = callback)
                 },
                 onSaveFile = { bytes, suggestedName ->
-                    // Show the native save dialog on the EDT, then write bytes on a
-                    // background thread so the EDT is never blocked by I/O.
-                    javax.swing.SwingUtilities.invokeLater {
-                        try {
-                            val parent = appDialogParent()
-                            val dialog = java.awt.FileDialog(parent, "Save File", java.awt.FileDialog.SAVE)
-                            dialog.file = suggestedName
-                            dialog.isVisible = true
-                            val dir = dialog.directory
-                            val name = dialog.file
-                            if (dir != null && name != null) {
-                                val target = java.io.File(dir, name)
-                                Thread {
-                                    try {
-                                        target.writeBytes(bytes)
-                                        com.clauderemote.util.FileLogger.log("Main", "Saved file: ${target.absolutePath}")
-                                    } catch (e: Exception) {
-                                        com.clauderemote.util.FileLogger.error(
-                                            "Main", "Failed to write saved file: ${e.message}", e
-                                        )
-                                    }
-                                }.start()
-                            }
-                        } catch (e: Throwable) {
-                            com.clauderemote.util.FileLogger.error(
-                                "Main", "Save FileDialog failed: ${e.message}", e
-                            )
-                        }
-                    }
+                    com.clauderemote.desktop.saveFile(bytes, suggestedName, IS_LINUX, ::appDialogParent, ::runPortal, ::showDesktopMessage)
                 },
                 onTestNotification = {
                     // Same call the real "Claude is waiting" alert makes, so the
@@ -1395,31 +1390,10 @@ private val notifyBodyMarkupSupported: Boolean by lazy {
  * acceptably. Both the real "Claude is waiting" alerts and the Settings test
  * button go through here, so the test exercises the same chain as the real thing.
  */
-private fun sendDesktopNotification(title: String, body: String) {
-    if (IS_LINUX) sendLinuxNotification(title, body) else sendTrayNotification(title, body)
-}
-
-/**
- * Fire a native Linux notification via `notify-send` (freedesktop D-Bus). The
- * `-i claude-remote` icon and desktop-entry hint make KDE/GNOME attribute it to
- * the app. If notify-send is missing we skip rather than fall back to the AWT
- * balloon — the user would rather have no notification than the ugly one.
- */
-private fun sendLinuxNotification(title: String, body: String) {
-    try {
-        ProcessBuilder(
-            "notify-send",
-            "-a", "Claude Remote",
-            "-i", "claude-remote",
-            "-h", "string:desktop-entry:claude-remote",
-            // `--` so a summary or body that happens to start with `-` is read
-            // as a positional argument and not as an option.
-            "--",
-            title, if (notifyBodyMarkupSupported) escapeNotifyMarkup(body) else body
-        ).start()
-    } catch (e: Exception) {
-        FileLogger.log("Desktop", "notify-send unavailable, notification skipped: ${e.message}")
-    }
+private fun sendDesktopNotification(title: String, body: String, onClick: (() -> Unit)? = null) {
+    if (IS_LINUX) {
+        com.clauderemote.desktop.LinuxNotification.send(title, if (notifyBodyMarkupSupported) escapeNotifyMarkup(body) else body, onClick)
+    } else sendTrayNotification(title, body)
 }
 
 /**
@@ -1702,7 +1676,7 @@ private fun DesktopTerminalView(
                     // Inverted defaults (precomputed, since fg/bg are constant).
                     val invFg = com.jediterm.terminal.TerminalColor(invertCoreColor(darkFgColor))
                     val invBg = com.jediterm.terminal.TerminalColor(invertCoreColor(darkBgColor))
-                    val settings = object : DefaultSettingsProvider() {
+                    val settings = object : com.clauderemote.desktop.TerminalSettings() {
                         // Palette that 255-inverts every color the default XTerm palette
                         // produces (16 ANSI colors + 256-index lookups), so reverse-video
                         // and colored text invert correctly. macOS-only via terminalInvertColors.

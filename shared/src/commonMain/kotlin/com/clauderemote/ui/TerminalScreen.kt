@@ -64,6 +64,7 @@ import com.clauderemote.ui.components.CRCard
 import com.clauderemote.ui.components.CRStatus
 import com.clauderemote.ui.components.Pill
 import com.clauderemote.ui.components.ServerGlyph
+import com.clauderemote.ui.components.overlaysHideBehindTerminal
 import com.clauderemote.ui.components.StatusIndicator
 import com.clauderemote.ui.components.color
 import com.clauderemote.ui.theme.CRTerminalView
@@ -282,6 +283,8 @@ fun TerminalScreen(
     onOpenJarvis: (() -> Unit)? = null,
     onOpenJarvisTalk: (() -> Unit)? = null,
     onOpenVelin: (() -> Unit)? = null,
+    /** Model id of the active session's newest answer, see [liveModel]. */
+    liveModelId: String? = null,
 ) {
     val c = CRTheme.colors
     val m = CRTheme.metrics
@@ -302,6 +305,8 @@ fun TerminalScreen(
         terminalView == CRTerminalView.Transcript && !userDismissedPrompt
     // Render-only view: the persisted `terminalView` is never mutated here.
     val effectiveTerminalView = if (promptAutoSwitch) CRTerminalView.Raw else terminalView
+    // The raw terminal on the screen covers every overlay drawn in the window: use a window for it.
+    val terminalCovers = effectiveTerminalView == CRTerminalView.Raw && overlaysHideBehindTerminal
 
     // State — preserved from original
     var showControlBar by remember { mutableStateOf(true) }
@@ -311,7 +316,6 @@ fun TerminalScreen(
     // along when the Settings slider changes it.
     var currentFontSize by remember(terminalFontSize) { mutableStateOf(terminalFontSize) }
     var showRenameDialog by remember { mutableStateOf(false) }
-    var renameText by remember { mutableStateOf("") }
     var moreMenu by remember { mutableStateOf(false) }
     var showRestartConfirm by remember { mutableStateOf(false) }
     var showSwitchAccountDialog by remember { mutableStateOf(false) }
@@ -513,15 +517,10 @@ fun TerminalScreen(
     }
 
     fun dispatchShortcut(shortcut: AppShortcut) {
-        // Desktop Raw view: the palette is an in-window overlay and would open
-        // BEHIND the SwingPanel terminal, invisible but holding focus. The menu
-        // entry is disabled for the same reason; the shortcuts must not route
-        // around that.
-        val paletteHidden = !composeTerminalUnderTranscript && terminalView == CRTerminalView.Raw
         // Exhaustive on purpose: adding an AppShortcut does not compile until
         // it does something here, and the help dialog lists it automatically.
         when (shortcut) {
-            AppShortcut.PALETTE -> if (!paletteHidden) openPalette("")
+            AppShortcut.PALETTE -> openPalette("")
             AppShortcut.NEW_SESSION -> onNewTab()
             AppShortcut.CLOSE_SESSION -> activeTabId?.let { onTabClose(it) }
             AppShortcut.REOPEN_CLOSED -> onReopenClosed?.invoke()
@@ -533,8 +532,8 @@ fun TerminalScreen(
             AppShortcut.TOGGLE_VIEW -> onTerminalViewChange?.invoke(
                 if (terminalView == CRTerminalView.Raw) CRTerminalView.Transcript else CRTerminalView.Raw
             )
-            AppShortcut.MODEL -> if (!paletteHidden) openPalette("model")
-            AppShortcut.EFFORT -> if (!paletteHidden) openPalette("effort")
+            AppShortcut.MODEL -> openPalette("model")
+            AppShortcut.EFFORT -> openPalette("effort")
             // App catches these first on every screen; here only the ones the platform caught (Android's terminal view)
             AppShortcut.JARVIS -> onOpenJarvis?.invoke()
             AppShortcut.VELIN -> onOpenVelin?.invoke()
@@ -576,6 +575,10 @@ fun TerminalScreen(
         // go and the terminal gets the height (~20 → ~39 rows on a phone).
         val keyboardMode = hardwareKeyboard && (keyboardModeOverride ?: (maxWidth > maxHeight))
         SideEffect { keyboardModeShown = keyboardMode }
+        fun openSessions() = when (sessionsSurface(terminalCovers, wideMode, sidebarHidden)) {
+            SessionsSurface.SIDE_PANEL -> sidebarHidden = false
+            SessionsSurface.DRAWER, SessionsSurface.SHEET -> showSessionDrawer = true
+        }
         val sidebarShown = wideMode && !sidebarHidden
         // onDispose matters: leaving the terminal for Settings must bring the
         // status bar back even though the keyboard is still attached.
@@ -694,7 +697,9 @@ fun TerminalScreen(
                     // where a plain in-window dialog would render behind the
                     // SwingPanel-embedded terminal.
                     onMoreMenu = { moreMenu = true },
-                    onOpenDrawer = { showSessionDrawer = true },
+                    onOpenDrawer = { openSessions() },
+                    onShowSidebar = if (wideMode && sidebarHidden) ({ sidebarHidden = false }) else null,
+                    liveModelId = liveModelId,
                     priority = activeSession != null &&
                         activeSession.tmuxSessionName in priorities[activeSession.server.id].orEmpty(),
                     slim = keyboardMode,
@@ -715,7 +720,7 @@ fun TerminalScreen(
                         allSessions = allFlat,
                         index = idx,
                         total = total,
-                        onOpenDrawer = { showSessionDrawer = true },
+                        onOpenDrawer = { openSessions() },
                         onPrev = {
                             if (idx > 0) {
                                 val prev = allFlat[idx - 1]
@@ -745,7 +750,6 @@ fun TerminalScreen(
                                 if (activeSession != null) {
                                     TextButton(onClick = {
                                         moreMenu = false
-                                        renameText = activeSession.alias.ifBlank { activeSession.displayLabel }
                                         showRenameDialog = true
                                     }, modifier = Modifier.fillMaxWidth()) { Text("Rename session", color = c.text) }
                                     if (onSwitchAccount != null && accounts.size > 1) {
@@ -793,31 +797,13 @@ fun TerminalScreen(
                                     }
                                     HorizontalDivider(color = c.border, modifier = Modifier.padding(vertical = 4.dp))
                                 }
-                                // CommandPaletteDialog is a custom in-window Box overlay (not
-                                // a FloatingDialog) — see its own doc comment for why: a past
-                                // Compose Desktop / macOS bug where system Dialog content never
-                                // rendered. That means it's still subject to the SAME
-                                // SwingPanel-always-on-top problem this whole commit otherwise
-                                // fixes: on desktop, in Raw view, it would open invisibly behind
-                                // the terminal. Disable the entry there rather than expose a
-                                // menu item that silently does nothing — composeTerminalUnderTranscript
-                                // is true only on Android, which has no heavyweight surface to
-                                // hide behind.
-                                val paletteBlockedByRawView =
-                                    !composeTerminalUnderTranscript && terminalView == CRTerminalView.Raw
                                 TextButton(
                                     onClick = {
                                         moreMenu = false
                                         openPalette("")
                                     },
-                                    enabled = !paletteBlockedByRawView,
                                     modifier = Modifier.fillMaxWidth(),
-                                ) {
-                                    Text(
-                                        if (paletteBlockedByRawView) "Command Palette (switch to Chat first)" else "Command Palette",
-                                        color = if (paletteBlockedByRawView) c.textDim else c.text,
-                                    )
-                                }
+                                ) { Text("Command Palette", color = c.text) }
                                 if (activeSession != null && onTogglePriority != null) {
                                     val isPriority = activeSession.tmuxSessionName in priorities[activeSession.server.id].orEmpty()
                                     TextButton(
@@ -864,8 +850,11 @@ fun TerminalScreen(
                                         Text("Usage podle účtů", color = c.text)
                                     }
                                 }
-                                TextButton(onClick = { moreMenu = false; onSendCommand("c") },
-                                    modifier = Modifier.fillMaxWidth()) { Text("Reset terminal", color = c.text) }
+                                // Draws it again from the buffer; sends nothing, so no text in the prompt is lost.
+                                if (effectiveTerminalView == CRTerminalView.Raw && onTerminalContentVisible != null) {
+                                    TextButton(onClick = { moreMenu = false; onTerminalContentVisible() },
+                                        modifier = Modifier.fillMaxWidth()) { Text("Redraw terminal", color = c.text) }
+                                }
                                 if (onDownloadFile != null) {
                                     TextButton(onClick = {
                                         moreMenu = false
@@ -921,50 +910,13 @@ fun TerminalScreen(
                                 // control that did something sat in the transcript
                                 // status bar's "▾" menu.
                                 val chatFontActive = effectiveTerminalView == CRTerminalView.Transcript
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
-                                ) {
-                                    val stepChatFont = { delta: Float ->
-                                        onTranscriptFontScaleChange?.invoke(
-                                            (transcriptFontScale + delta).coerceIn(0.7f, 1.6f)
-                                        )
-                                    }
-                                    Text(
-                                        if (chatFontActive) "Font (chat): " else "Font (terminal): ",
-                                        style = CRType.bodyDim,
-                                        color = c.textDim,
-                                    )
-                                    FilledTonalButton(
-                                        onClick = {
-                                            if (chatFontActive) stepChatFont(-0.1f)
-                                            else {
-                                                currentFontSize = (currentFontSize - 1).coerceIn(8, 32)
-                                                onFontSizeChange?.invoke(currentFontSize)
-                                            }
-                                        },
-                                        modifier = Modifier.size(32.dp), contentPadding = PaddingValues(0.dp)
-                                    ) { Text("A-") }
-                                    Spacer(Modifier.width(12.dp))
-                                    Text(
-                                        if (chatFontActive)
-                                            "${kotlin.math.round(transcriptFontScale * 100.0).toInt()}%"
-                                        else "$currentFontSize",
-                                        style = CRType.cardTitle,
-                                        color = c.text,
-                                    )
-                                    Spacer(Modifier.width(12.dp))
-                                    FilledTonalButton(
-                                        onClick = {
-                                            if (chatFontActive) stepChatFont(0.1f)
-                                            else {
-                                                currentFontSize = (currentFontSize + 1).coerceIn(8, 32)
-                                                onFontSizeChange?.invoke(currentFontSize)
-                                            }
-                                        },
-                                        modifier = Modifier.size(32.dp), contentPadding = PaddingValues(0.dp)
-                                    ) { Text("A+") }
-                                }
+                                FontStepRow(
+                                    chat = chatFontActive,
+                                    chatScale = transcriptFontScale,
+                                    terminalSize = currentFontSize,
+                                    onChatScale = { onTranscriptFontScaleChange?.invoke(it) },
+                                    onTerminalSize = { currentFontSize = it; onFontSizeChange?.invoke(it) },
+                                )
                                 // Top-bar density toggles — moved here out of the
                                 // always-visible bar to free horizontal space.
                                 HorizontalDivider(color = c.border, modifier = Modifier.padding(vertical = 4.dp))
@@ -1080,23 +1032,7 @@ fun TerminalScreen(
                 // progress we show its live status ("Reconnecting… (N/3)" /
                 // "Retrying in Ns") so the user knows recovery is already
                 // underway — the manual "Reconnect" button stays as an override.
-                if (activeSession?.status == SessionStatus.DISCONNECTED || activeSession?.status == SessionStatus.ERROR) {
-                    val reconnectLabel = rememberReconnectLabel(activeSession?.let { reconnectStatus[it.id] })
-                    Surface(color = c.tintRed) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Text(reconnectLabel ?: "Disconnected", style = CRType.bodyDim, color = c.disconnected)
-                            if (onReconnect != null && activeSession != null) {
-                                TextButton(onClick = { onReconnect(activeSession.id) }) {
-                                    Text("Reconnect", color = c.accent)
-                                }
-                            }
-                        }
-                    }
-                }
+                ConnectionBanner(tabs, activeSession, activeSession?.let { reconnectStatus[it.id] }, onReconnect)
 
                 // Renewal warning. Claude prints "Your login expires in N days ·
                 // run /login to renew" into the session banner, which is raw
@@ -1187,31 +1123,11 @@ fun TerminalScreen(
                 }
 
                 // Rename dialog
-                if (activeSession != null) {
-                    com.clauderemote.ui.components.FloatingDialog(
-                        visible = showRenameDialog,
+                if (activeSession != null && showRenameDialog) {
+                    RenameSessionDialog(
+                        initialAlias = activeSession.alias.ifBlank { activeSession.displayLabel },
+                        onConfirm = { alias -> showRenameDialog = false; onRenameSession?.invoke(activeSession.id, alias) },
                         onDismiss = { showRenameDialog = false },
-                        theme = crThemeSnapshot,
-                        title = { Text("Rename session", color = c.text) },
-                        text = {
-                            OutlinedTextField(
-                                value = renameText,
-                                // kolo 5 W5: an alias carries at most ALIAS_MAX characters into the tmux name
-                                onValueChange = { renameText = it.take(com.clauderemote.model.TmuxNameParser.ALIAS_MAX) },
-                                label = { Text("Alias") },
-                                singleLine = true,
-                                modifier = Modifier.fillMaxWidth()
-                            )
-                        },
-                        confirmButton = {
-                            TextButton(onClick = {
-                                showRenameDialog = false
-                                onRenameSession?.invoke(activeSession.id, renameText.trim())
-                            }) { Text("Save", color = c.accent) }
-                        },
-                        dismissButton = {
-                            TextButton(onClick = { showRenameDialog = false }) { Text("Cancel", color = c.textDim) }
-                        }
                     )
                 }
 
@@ -1238,8 +1154,15 @@ fun TerminalScreen(
                     }
                     CommandPaletteDialog(
                         actions = paletteActions,
-                        onDismiss = { showPalette = false },
+                        onDismiss = {
+                            showPalette = false
+                            if (terminalCovers) scope.launch {
+                                kotlinx.coroutines.delay(100) // the palette's window has to be gone first
+                                onFocusTerminal?.invoke()
+                            }
+                        },
                         initialFilter = paletteFilter,
+                        asWindow = terminalCovers,
                     )
                 }
 
@@ -1307,17 +1230,13 @@ fun TerminalScreen(
                                     contentAlignment = Alignment.Center
                                 ) {
                                     Text("Tap to choose session", style = CRType.bodyDim, color = c.textDim)
-                                    DropdownMenu(expanded = pick, onDismissRequest = { pick = false }) {
-                                        tabs.forEach { t ->
-                                            DropdownMenuItem(
-                                                text = { Text(t.tabTitle.ifBlank { t.displayLabel }, color = c.text) },
-                                                onClick = {
-                                                    pick = false
-                                                    onAssignPane?.invoke(i, t.id)
-                                                }
-                                            )
-                                        }
-                                    }
+                                    PaneSessionPicker(
+                                        expanded = pick,
+                                        asSheet = terminalCovers,
+                                        tabs = tabs,
+                                        onPick = { id -> pick = false; onAssignPane?.invoke(i, id) },
+                                        onDismiss = { pick = false },
+                                    )
                                 }
                             } else {
                                 val tab = tabs.firstOrNull { it.id == sid }
@@ -1355,20 +1274,13 @@ fun TerminalScreen(
                                                     indication = null,
                                                 ) { reassignPick = true }
                                             )
-                                            DropdownMenu(
+                                            PaneSessionPicker(
                                                 expanded = reassignPick,
-                                                onDismissRequest = { reassignPick = false }
-                                            ) {
-                                                tabs.forEach { t ->
-                                                    DropdownMenuItem(
-                                                        text = { Text(t.tabTitle.ifBlank { t.displayLabel }, color = c.text) },
-                                                        onClick = {
-                                                            reassignPick = false
-                                                            onAssignPane?.invoke(i, t.id)
-                                                        }
-                                                    )
-                                                }
-                                            }
+                                                asSheet = terminalCovers,
+                                                tabs = tabs,
+                                                onPick = { id -> reassignPick = false; onAssignPane?.invoke(i, id) },
+                                                onDismiss = { reassignPick = false },
+                                            )
                                         }
                                         // FIX B: badge on non-focused pane that is awaiting a choice.
                                         // Focused pane uses the full auto-switch; badge is for background panes.
@@ -1623,6 +1535,7 @@ fun TerminalScreen(
                             onPageDown = onPageDown,
                             onSwitchModel = onSwitchModel,
                             onSwitchEffort = onSwitchEffort,
+                            liveModelId = liveModelId,
                             // "/cmd" used to open a narrower slash-command-only
                             // picker (CommandPicker) — a strict subset of the
                             // fuzzy CommandPaletteDialog the "/" special key
@@ -1639,7 +1552,7 @@ fun TerminalScreen(
 
         // ── SessionDrawer overlay ──────────────────────────────────────────
         SessionDrawer(
-            open = showSessionDrawer,
+            open = showSessionDrawer && !terminalCovers,
             sessions = tabs,
             activities = sessionActivities,
             activeId = activeTabId ?: "",
@@ -1685,6 +1598,17 @@ fun TerminalScreen(
             onRefresh = onRefreshRemote,
             refreshing = remoteSessionsLoading,
         )
+
+        if (showSessionDrawer && terminalCovers) {
+            SessionPickSheet(
+                tabs = tabs,
+                activities = sessionActivities,
+                activeId = activeTabId,
+                onNew = { showSessionDrawer = false; onNewTab() },
+                onPick = { id -> showSessionDrawer = false; onTabSwitch(id) },
+                onDismiss = { showSessionDrawer = false },
+            )
+        }
 
         // ── ExpandedInput overlay ──────────────────────────────────────────
         if (showExpanded) {

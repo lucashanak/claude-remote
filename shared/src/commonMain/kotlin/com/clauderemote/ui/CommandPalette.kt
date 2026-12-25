@@ -31,7 +31,9 @@ import com.clauderemote.model.ClaudeSession
 import com.clauderemote.model.RemoteSession
 import com.clauderemote.model.TmuxNameParser
 import com.clauderemote.session.SlashCommand
+import com.clauderemote.ui.components.FloatingSheet
 import com.clauderemote.ui.theme.CRTheme
+import com.clauderemote.ui.theme.CRThemeSnapshot
 import com.clauderemote.ui.theme.CRType
 
 /** Claude has no key for a mode of choice, only the step to the next one. */
@@ -93,7 +95,7 @@ fun buildPaletteActions(
     })
 
     // Model switching
-    ClaudeModel.selectable.filter { it != ClaudeModel.DEFAULT }.forEach { model ->
+    ClaudeModel.switchable.filter { it != ClaudeModel.DEFAULT }.forEach { model ->
         actions.add(PaletteAction("model_${model.name}", "Switch to ${model.displayName}", "Model") {
             onSwitchModel(model)
         })
@@ -175,7 +177,8 @@ internal fun filterPalette(actions: List<PaletteAction>, filter: String): List<P
  *
  * Rendered as an in-window Box overlay (not a system Dialog) to avoid
  * Compose Desktop / skiko window-layering issues where Dialog content
- * never renders on macOS.
+ * never renders on macOS. Over the raw terminal of the desktop, which would
+ * cover the overlay, it is a [FloatingSheet] ([asWindow]).
  */
 @Composable
 fun CommandPaletteDialog(
@@ -187,6 +190,42 @@ fun CommandPaletteDialog(
      * edit or clear it like anything they typed.
      */
     initialFilter: String = "",
+    asWindow: Boolean = false,
+) {
+    if (!asWindow) {
+        // An in-window overlay, over the desktop terminal (see TerminalOverlays).
+        TerminalOverlays.Covering()
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(Color.Black.copy(alpha = 0.6f))
+                .pointerInput(Unit) { detectTapGestures(onTap = { onDismiss() }) },
+            contentAlignment = Alignment.TopCenter
+        ) {
+            PalettePanel(
+                actions, onRun = { it(); onDismiss() }, onDismiss, initialFilter,
+                Modifier.padding(top = 64.dp, start = 20.dp, end = 20.dp).widthIn(min = 360.dp, max = 680.dp).heightIn(max = 520.dp),
+            )
+        }
+        return
+    }
+    // An action may open another window: run it only once this one is gone. Disposed last, for it is remembered first.
+    val chosen = remember { arrayOfNulls<() -> Unit>(1) }
+    DisposableEffect(Unit) { onDispose { chosen[0]?.invoke() } }
+    FloatingSheet(onDismiss = onDismiss, theme = CRThemeSnapshot.current(), maxWidth = 680.dp, widthFraction = 0.9f) { card ->
+        // a fixed height: the window is packed once, and the list changes with the filter
+        PalettePanel(actions, onRun = { chosen[0] = it; onDismiss() }, onDismiss, initialFilter, card.height(520.dp))
+    }
+}
+
+/** The search field and the results; [onRun] gets the action the user picked. */
+@Composable
+private fun PalettePanel(
+    actions: List<PaletteAction>,
+    onRun: (() -> Unit) -> Unit,
+    onDismiss: () -> Unit,
+    initialFilter: String,
+    modifier: Modifier,
 ) {
     val c = CRTheme.colors
     val m = CRTheme.metrics
@@ -204,26 +243,13 @@ fun CommandPaletteDialog(
     // the hardware Key.Enter path and the soft-keyboard IME action below.
     fun runSelected() {
         if (filtered.isNotEmpty() && selectedIndex in filtered.indices) {
-            filtered[selectedIndex].onExecute()
-            onDismiss()
+            onRun(filtered[selectedIndex].onExecute)
         }
     }
 
-    // An in-window overlay, over the desktop terminal (see TerminalOverlays).
-    TerminalOverlays.Covering()
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(Color.Black.copy(alpha = 0.6f))
-            .pointerInput(Unit) { detectTapGestures(onTap = { onDismiss() }) },
-        contentAlignment = Alignment.TopCenter
-    ) {
         val panelShape = RoundedCornerShape(m.cardRadius * 2)
         Box(
-            modifier = Modifier
-                .padding(top = 64.dp, start = 20.dp, end = 20.dp)
-                .widthIn(min = 360.dp, max = 680.dp)
-                .heightIn(max = 520.dp)
+            modifier = modifier
                 .background(c.surface, panelShape)
                 .border(1.dp, c.border, panelShape)
                 .pointerInput(Unit) { detectTapGestures { /* swallow taps inside panel */ } }
@@ -341,8 +367,7 @@ fun CommandPaletteDialog(
                                         interactionSource = remember { MutableInteractionSource() },
                                         indication = null,
                                     ) {
-                                        action.onExecute()
-                                        onDismiss()
+                                        onRun(action.onExecute)
                                     }
                                     .padding(horizontal = 16.dp, vertical = 9.dp),
                                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -376,5 +401,4 @@ fun CommandPaletteDialog(
                 }
             }
         }
-    }
 }

@@ -131,10 +131,13 @@ internal fun GitChip(status: com.clauderemote.model.GitStatus) {
 
 /** Compact chip showing the session's active Claude model. */
 @Composable
-internal fun ModelChip(model: com.clauderemote.model.ClaudeModel) {
+internal fun ModelChip(model: com.clauderemote.model.ClaudeModel) = ModelChip(model.displayName)
+
+@Composable
+internal fun ModelChip(label: String) {
     val c = CRTheme.colors
     Text(
-        model.displayName,
+        label,
         style = CRType.pill,
         color = c.accent,
         maxLines = 1,

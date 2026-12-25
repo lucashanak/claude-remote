@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -72,6 +73,8 @@ fun PendingCloseSnackbar(
     onHover: (Boolean) -> Unit,
     /** ✕ on the pending closes: only puts the lines away, the countdown goes on ([withoutHidden]). Null = no ✕. */
     onHide: (() -> Unit)? = null,
+    /** Fingers, not a mouse: every button at least 48 dp. */
+    touch: Boolean = isMobile,
 ) {
     val c = CRTheme.colors
     // Redraw the countdown a few times a second; the deadlines themselves live in PendingCloses. The snackbar is
@@ -114,15 +117,16 @@ fun PendingCloseSnackbar(
                 actionColor = c.disconnected,
                 onAction = { onForceClose(b.sessionId) },
                 onDismiss = { onDismissBlocked(b.sessionId) },
+                touch = touch,
             )
         }
         val pending = state.pending
         if (pending.isNotEmpty()) {
             if (pending.size == 1) {
                 val p = pending.single()
-                SnackLine("Zavřeno: ${p.label}", c.text, "Vrátit", c.accent, onAction = { onUndo(p.sessionId) }, onDismiss = onHide)
+                SnackLine("Zavřeno: ${p.label}", c.text, "Vrátit", c.accent, onAction = { onUndo(p.sessionId) }, onDismiss = onHide, touch = touch)
             } else {
-                SnackLine("Zavřeno ${pending.size}", c.text, "Vrátit vše", c.accent, onAction = onUndoAll, onDismiss = onHide)
+                SnackLine("Zavřeno ${pending.size}", c.text, "Vrátit vše", c.accent, onAction = onUndoAll, onDismiss = onHide, touch = touch)
             }
             val warned = pending.filter { it.warning != null }
             for (p in warned.take(3)) {
@@ -153,7 +157,9 @@ private fun SnackLine(
     onDismiss: (() -> Unit)? = null,
     /** Why, on its own line: a long name must not push it out. */
     detail: String? = null,
+    touch: Boolean,
 ) {
+    val target = if (touch) Modifier.minimumInteractiveComponentSize() else Modifier
     val c = CRTheme.colors
     Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
         Column(Modifier.weight(1f)) {
@@ -165,7 +171,7 @@ private fun SnackLine(
             action.uppercase(),
             style = CRType.pill,
             color = actionColor,
-            modifier = Modifier
+            modifier = target
                 .clip(RoundedCornerShape(6.dp))
                 .clickable(onClick = onAction)
                 .padding(horizontal = 8.dp, vertical = 6.dp),
@@ -175,7 +181,7 @@ private fun SnackLine(
                 "✕",
                 style = CRType.pill,
                 color = c.textDim,
-                modifier = Modifier
+                modifier = target
                     .clip(RoundedCornerShape(6.dp))
                     .clickable(onClick = onDismiss)
                     .semantics { contentDescription = "Skrýt" }
