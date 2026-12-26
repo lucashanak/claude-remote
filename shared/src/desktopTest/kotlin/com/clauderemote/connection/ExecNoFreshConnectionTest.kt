@@ -17,6 +17,7 @@ import kotlinx.coroutines.runBlocking
 import java.net.ServerSocket
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.test.AfterTest
+import kotlin.test.BeforeTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
@@ -35,6 +36,9 @@ class ExecNoFreshConnectionTest {
         try { while (true) { listener.accept().also { accepted.incrementAndGet(); it.close() } } } catch (_: Exception) {}
     }.also { it.isDaemon = true; it.start() }
     private val server = SshServer(id = "s1", name = "n", host = "127.0.0.1", port = listener.localPort, username = "u")
+
+    /** Unbound pins let nothing connect; without this the controls pass only after a class that happened to bind them. */
+    @BeforeTest fun bindPins() = HostKeyPins.bind(com.clauderemote.storage.FakeKeyValueStore())
 
     @AfterTest fun close() {
         com.clauderemote.session.service.CommFlags.resetForTest()

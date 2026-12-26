@@ -49,7 +49,11 @@ class LegacyPollerBudgetTest {
         override fun skipped(source: String) { skipped += source }
     }
 
-    @BeforeTest fun setUp() = CommFlags.resetForTest()
+    /** Unbound pins let nothing connect; without this the controls pass only after a class that happened to bind them. */
+    @BeforeTest fun setUp() {
+        CommFlags.resetForTest()
+        HostKeyPins.bind(com.clauderemote.storage.FakeKeyValueStore())
+    }
 
     @AfterTest fun tearDown() {
         CommFlags.resetForTest()
