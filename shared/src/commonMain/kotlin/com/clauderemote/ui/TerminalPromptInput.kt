@@ -57,6 +57,7 @@ import com.clauderemote.model.ClaudeMode
 import com.clauderemote.model.ClaudeSession
 import com.clauderemote.model.SessionActivity
 import com.clauderemote.model.SessionStatus
+import com.clauderemote.session.AttachKind
 import com.clauderemote.session.CommandFetcher
 import com.clauderemote.session.SlashCommand
 import com.clauderemote.session.status.RemoteSessionStatus
@@ -95,6 +96,8 @@ internal fun PromptInputBar(
     onSend: (String) -> Unit,
     onSendCommand: (String) -> Unit,
     onAttachFile: (suspend () -> List<String>?)? = null,
+    /** The phone's camera, gallery and files instead of [onAttachFile]; bound to the session of [draft] by the caller. */
+    onAttach: ((AttachKind) -> Unit)? = null,
     inputFocusRequester: FocusRequester? = null,
     onExpand: (() -> Unit)? = null,
     onSendChatCommand: (String) -> Unit = { onSendCommand(it + "\r") },
@@ -276,15 +279,7 @@ internal fun PromptInputBar(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                        if (onAttachFile != null) {
-                            IconButton(
-                                onClick = { draft.attach(onAttachFile) },
-                                modifier = Modifier.size(36.dp), enabled = !draft.uploading
-                            ) {
-                                if (draft.uploading) CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = c.accent)
-                                else Icon(Icons.Default.Add, "Attach", tint = c.textDim, modifier = Modifier.size(20.dp))
-                            }
-                        }
+                        AttachButton(draft, onAttachFile, onAttach, size = 36.dp, iconSize = 20.dp)
                         if (draft.text.text.isNotBlank()) {
                             IconButton(onClick = { draft.setInput("") }, modifier = Modifier.size(36.dp)) {
                                 Icon(Icons.Default.Close, "Clear", tint = c.textDim, modifier = Modifier.size(16.dp))
@@ -325,15 +320,7 @@ internal fun PromptInputBar(
                 modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                if (onAttachFile != null) {
-                    IconButton(
-                        onClick = { draft.attach(onAttachFile) },
-                        modifier = Modifier.size(32.dp), enabled = !draft.uploading
-                    ) {
-                        if (draft.uploading) CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp, color = c.accent)
-                        else Icon(Icons.Default.Add, "Attach", tint = c.textDim, modifier = Modifier.size(18.dp))
-                    }
-                }
+                AttachButton(draft, onAttachFile, onAttach, size = 32.dp, iconSize = 18.dp)
 
                 // One field per draft: undo and the IME composition never cross sessions.
                 key(draft) {
@@ -486,17 +473,27 @@ private fun DraftAttachments(draft: PromptDraft) {
     }
     if (draft.uploading) DraftNotice("Nahrává se příloha", c.textDim, "Zrušit") { draft.cancelUpload() }
     if (draft.failed.isNotEmpty()) {
-        DraftNotice("Nepodařilo se nahrát: ${draft.failed.joinToString(", ")}", c.disconnected, "Zavřít") { draft.failed = emptyList() }
+        DraftNotice(
+            "Nepodařilo se nahrát: ${draft.failed.joinToString(", ")}", c.disconnected, "Zavřít",
+            onRetry = if (draft.canRetry) draft::retryFailed else null,
+        ) { draft.closeFailed() }
     }
 }
 
 @Composable
-private fun DraftNotice(text: String, color: Color, action: String, onAction: () -> Unit) {
-    Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-        Text(text, style = CRType.pill, color = color, maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
-        Text(
-            action, style = CRType.pill, color = CRTheme.colors.accent,
-            modifier = Modifier.clip(RoundedCornerShape(6.dp)).clickable(onClick = onAction).padding(horizontal = 8.dp, vertical = 8.dp),
-        )
+private fun DraftNotice(text: String, color: Color, action: String, onRetry: (() -> Unit)? = null, onAction: () -> Unit) {
+    val message: @Composable (Modifier) -> Unit = {
+        Text(text, style = CRType.pill, color = color, maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = it)
+    }
+    Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp)) {
+        // two actions would leave the names no room on a phone
+        if (onRetry != null) message(Modifier.fillMaxWidth().padding(top = 4.dp))
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            if (onRetry != null) Spacer(Modifier.weight(1f)) else message(Modifier.weight(1f))
+            for ((label, onClick) in listOfNotNull(onRetry?.let { "Zkusit znovu" to it }, action to onAction)) Text(
+                label, style = CRType.pill, color = CRTheme.colors.accent, maxLines = 1,
+                modifier = Modifier.clip(RoundedCornerShape(6.dp)).clickable(onClick = onClick).padding(horizontal = 8.dp, vertical = 8.dp),
+            )
+        }
     }
 }

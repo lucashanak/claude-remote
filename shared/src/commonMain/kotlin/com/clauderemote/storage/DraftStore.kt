@@ -6,7 +6,14 @@ import com.clauderemote.util.writeAtomically
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.decodeFromJsonElement
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
 import java.io.File
+import java.io.IOException
+
+/** The file with the drafts is there and cannot be read. */
+internal class DraftsUnreadable(cause: IOException) : IOException("drafts not readable: ${cause::class.simpleName}", cause)
 
 /** What was written for the tab [tab] and not sent. */
 @Serializable
@@ -25,34 +32,67 @@ data class SavedDraft(
 /**
  * The drafts on this device, in a file of their own: the settings are rewritten as a whole and Android backs them up.
  * The content is private, so nothing of it is logged. Two desktop processes over one home may lose each other's change when
- * they write in the same moment (the lock is the JVM's).
+ * they write in the same moment (the lock is the JVM's). What cannot be understood is copied to [aside] before it is replaced.
  */
-class DraftStore(private val file: File) {
+class DraftStore(private val file: File, private val now: () -> Long = System::currentTimeMillis) {
     @Serializable
     private data class Content(val drafts: List<SavedDraft> = emptyList())
 
     private val json = Json { ignoreUnknownKeys = true }
 
-    /** A damaged file reads as no drafts. */
-    fun load(): List<SavedDraft> = synchronized(LOCK) { sweepTempFiles(file); read() }
+    /** The last file that was damaged, whole or in some of its drafts; only one is kept, and for [ASIDE_MS]: it holds what was written. */
+    private val aside = File(file.path + ".bad")
 
-    /** Tab id to its new draft, null = none any more. The drafts of other tabs stay as they are in the file now. */
-    fun apply(changes: Map<String, SavedDraft?>) = synchronized(LOCK) {
-        val before = read()
-        val after = before.filter { it.tab !in changes } + changes.values.filterNotNull()
-        if (after != before) writeAtomically(file, json.encodeToString(Content(after)).encodeToByteArray())
-    }
+    private class Read(val drafts: List<SavedDraft>, val whole: Boolean)
 
-    private fun read(): List<SavedDraft> {
-        if (!file.isFile) return emptyList()
-        return try {
-            json.decodeFromString<Content>(file.readText()).drafts
-        } catch (e: Exception) {
-            // the exception's message quotes the file
-            FileLogger.log("DraftStore", "drafts not readable (${e::class.simpleName}, ${file.length()} bytes), starting without them")
+    /** Without the drafts that cannot be read. */
+    fun load(): List<SavedDraft> = synchronized(LOCK) {
+        sweepTempFiles(file)
+        if (aside.isFile && now() - aside.lastModified() > ASIDE_MS) aside.delete()
+        try {
+            read().drafts
+        } catch (e: IOException) {
+            FileLogger.log("DraftStore", "drafts not read (${e::class.simpleName}), starting without them")
             emptyList()
         }
     }
 
-    private companion object { val LOCK = Any() }
+    /**
+     * Tab id to its new draft, null = none any more. The drafts of other tabs stay as they are in the file now.
+     * @throws DraftsUnreadable when the file cannot be read; it stays as it was.
+     * @throws IOException when it cannot be replaced; it stays too.
+     */
+    fun apply(changes: Map<String, SavedDraft?>) = synchronized(LOCK) {
+        val before = try { read() } catch (e: IOException) { throw DraftsUnreadable(e) }
+        val after = before.drafts.filter { it.tab !in changes } + changes.values.filterNotNull()
+        if (after == before.drafts) return@synchronized
+        if (!before.whole) writeAtomically(aside, file.readBytes())
+        writeAtomically(file, json.encodeToString(Content(after)).encodeToByteArray())
+    }
+
+    private fun read(): Read {
+        if (!file.isFile) return Read(emptyList(), true)
+        val text = file.readText()
+        // an exception's message quotes the file, so only its class is logged
+        val all = try {
+            json.parseToJsonElement(text).jsonObject["drafts"]?.jsonArray.orEmpty()
+        } catch (e: IllegalArgumentException) {
+            FileLogger.log("DraftStore", "drafts not readable (${e::class.simpleName}, ${text.length} characters)")
+            return Read(emptyList(), false)
+        }
+        val drafts = all.mapNotNull {
+            try {
+                json.decodeFromJsonElement<SavedDraft>(it)
+            } catch (e: IllegalArgumentException) {
+                FileLogger.log("DraftStore", "a draft not readable (${e::class.simpleName})")
+                null
+            }
+        }
+        return Read(drafts, drafts.size == all.size)
+    }
+
+    internal companion object {
+        private val LOCK = Any()
+        const val ASIDE_MS = 7 * 24 * 3_600_000L
+    }
 }

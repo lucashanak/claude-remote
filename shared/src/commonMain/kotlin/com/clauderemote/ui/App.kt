@@ -91,6 +91,8 @@ fun App(
     onPickKeyFile: ((callback: (String) -> Unit) -> Unit)? = null,
     onImportServers: (() -> Unit)? = null,
     onPickFile: ((callback: (List<Pair<ByteArray, String>>) -> Unit) -> Unit)? = null,
+    /** The phone's camera, gallery and files, for a session; the platform puts what comes back into its draft. */
+    onAttach: ((sessionId: String, com.clauderemote.session.AttachKind) -> Unit)? = null,
     onSaveFile: ((bytes: ByteArray, suggestedName: String) -> Unit)? = null,
     onOpenUrl: ((String) -> Unit)? = null,
     onApplyFontSize: ((Int) -> Unit)? = null,
@@ -710,6 +712,10 @@ fun App(
     // ── Rychlý přístup: Jarvis a Velín odkudkoli (tlačítko v liště, Ctrl+Shift+J/D, paleta, zkratky, dlaždice) ──
     // "Jarvis neběží" (or no server answered): a short notice in the snackbar slot, then the Velín.
     var quickNotice by remember { mutableStateOf<String?>(null) }
+    val draftsNotice = PromptDrafts.shared.notice
+    LaunchedEffect(draftsNotice) {
+        if (draftsNotice != null) { quickNotice = draftsNotice; PromptDrafts.shared.notice = null }
+    }
     LaunchedEffect(quickNotice) {
         if (quickNotice != null) {
             kotlinx.coroutines.delay(QUICK_NOTICE_MS)
@@ -1754,6 +1760,7 @@ fun App(
                                 }
                             }
                         } else null,
+                        onAttach = onAttach,
                         onLoadSessionFile = { id, path ->
                             val folder = tabManager.getTab(id)?.folder ?: "~"
                             // Capped on the SERVER side, before any transfer:

@@ -144,6 +144,8 @@ fun TerminalScreen(
     onRestartClaude: ((String) -> Unit)? = null,
     onRenameSession: ((sessionId: String, newAlias: String) -> Unit)? = null,
     onAttachFile: (suspend () -> List<String>?)? = null,
+    /** The phone's camera, gallery and files, for the session whose field it was tapped in; replaces [onAttachFile]. */
+    onAttach: ((sessionId: String, com.clauderemote.session.AttachKind) -> Unit)? = null,
     /**
      * These three take the session whose answer names the path: in the pane grid
      * it is not always the active one, and its folder and server decide.
@@ -1669,6 +1671,7 @@ fun TerminalScreen(
                             // an empty field sends nothing from the chat: its Enter could answer a dialog the user does not see
                             emptySendsEnter = effectiveTerminalView == CRTerminalView.Raw,
                             onAttachFile = onAttachFile,
+                            onAttach = onAttach?.let { attach -> { kind -> attach(activeSession.id, kind) } },
                             inputFocusRequester = inputFocusRequester,
                           )
                         }

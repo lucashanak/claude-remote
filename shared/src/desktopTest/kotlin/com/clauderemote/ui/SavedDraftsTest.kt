@@ -8,13 +8,18 @@ import com.clauderemote.model.ConnectionType
 import com.clauderemote.model.SshServer
 import com.clauderemote.storage.DraftStore
 import com.clauderemote.testsupport.safeDeleteTree
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.Runnable
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import java.io.File
+import kotlin.coroutines.CoroutineContext
 import java.nio.file.Files
 import java.nio.file.attribute.BasicFileAttributes
 import kotlin.test.AfterTest
@@ -218,10 +223,150 @@ class SavedDraftsTest {
         assertEquals(setOf("a", "b"), onDisk().keys)
     }
 
+    /** Sent on a full disk, and nothing more is written: the text must not be back after the end of the app. */
+    @Test fun aFailedWriteIsTriedAgainByItself() = runTest {
+        val d = app(tab("a")); d.of("a").setInput("odeslane"); settle()
+        assertTrue(dir.setWritable(false))
+        try { d.of("a").sent("odeslane"); advanceTimeBy(60_000); runCurrent() } finally { dir.setWritable(true) }
+        assertEquals(setOf("a"), onDisk().keys, "the disk was full")
+        advanceTimeBy(PromptDrafts.RETRY_MS + 1_000); runCurrent()
+        assertEquals(emptySet(), onDisk().keys)
+        val n = writes {}; assertEquals(0, n, "and no more")
+    }
+
+    /** The times of the tries to read, by the lines of the log; the file is there and cannot be read. */
+    private fun TestScope.triesWhileUnreadable(block: (tries: List<Long>) -> Unit) {
+        val tries = ArrayList<Long>(); val before = com.clauderemote.util.FileLogger.platformLog
+        com.clauderemote.util.FileLogger.platformLog = { _, _, m, _ -> if ("drafts not written" in m) synchronized(tries) { tries += testScheduler.currentTime / 1000 } }
+        assertTrue(file.setReadable(false))
+        try { block(tries) } finally { file.setReadable(true); com.clauderemote.util.FileLogger.platformLog = before }
+    }
+
+    @Test fun aFileUnreadableForGoodIsSaidOnceAndTriedLessAndLess() = runTest {
+        file.writeText("""{"drafts":[{"tab":"z","text":"Z"}]}""")
+        val d = app(tab("a")); val said = ArrayList<String>()
+        fun step(ms: Long) { advanceTimeBy(ms); runCurrent(); d.notice?.let { said += it; d.notice = null } }
+        triesWhileUnreadable { tries ->
+            d.of("a").setInput("A"); step(40_000); assertEquals(emptyList(), said, "it may be a moment only")
+            step(10_000); assertEquals(listOf(PromptDrafts.UNREADABLE), said)
+            repeat(360) { step(10_000) }
+            val gaps = tries.zipWithNext { a, b -> b - a }
+            assertEquals(listOf(15L, 30L, 60L, 120L, 240L, 300L, 300L), gaps.take(7)); assertTrue(gaps.drop(7).all { it == 300L }, "$gaps")
+            // writing, and a photo waiting for its draft on the disk, do not try more often
+            val n = tries.size
+            repeat(20) { d.of("a").setInput("A$it"); step(1_000) }
+            backgroundScope.launch { repeat(5) { d.stored("a", "/u/1"); delay(1_000) } }; step(6_000)
+            assertTrue(tries.size <= n + 1, "$tries")
+            assertEquals(1, said.size)
+            // the end of the app does
+            val m = tries.size; d.flush(); runCurrent(); assertEquals(m + 1, tries.size)
+        }
+        assertEquals("""{"drafts":[{"tab":"z","text":"Z"}]}""", file.readText(), "neither replaced nor deleted")
+        assertEquals(listOf("drafts.json"), dir.list()!!.toList())
+        step(301_000); assertEquals(setOf("a", "z"), onDisk().keys); assertEquals("A19", onDisk()["a"]?.text)
+    }
+
+    /** Readable again and then not once more: a new trouble begins with the short wait, and is said again. */
+    @Test fun afterTheFileIsReadableAgainAllIsAsBefore() = runTest {
+        val d = app(tab("a")); d.of("a").setInput("A"); settle()
+        repeat(2) { round ->
+            triesWhileUnreadable { tries ->
+                d.of("a").setInput("B$round"); advanceTimeBy(50_000); runCurrent()
+                assertEquals(PromptDrafts.UNREADABLE, d.notice); d.notice = null; assertEquals(3, tries.size)
+            }
+            d.flush(); runCurrent(); assertEquals("B$round", onDisk()["a"]?.text)
+        }
+    }
+
+    /** The file is readable again between two writes in the queue: what the first one held is not forgotten with its retry. */
+    @Test fun whatAFailedWriteHeldGoesAfterTheNextGoodOne() = runTest {
+        val test = StandardTestDispatcher(testScheduler); var runs = 0
+        val io = object : CoroutineDispatcher() {
+            override fun dispatch(context: CoroutineContext, block: Runnable) = test.dispatch(context) { if (++runs == 2) file.setReadable(true); block.run() }
+        }
+        file.writeText("{}")
+        val d = PromptDrafts(backgroundScope, io) { clock }.apply { install(DraftStore(file)); sync(listOf(tab("a"), tab("b")), HashSet()) }
+        triesWhileUnreadable { tries ->
+            d.of("a").setInput("A"); d.flush(); d.of("b").setInput("B"); d.flush(); runCurrent()
+            assertEquals(1, tries.size); assertEquals(setOf("b"), onDisk().keys)
+            settle(); assertEquals(setOf("a", "b"), onDisk().keys)
+        }
+    }
+
+    /** A single failure is not said, and writing goes on trying at once. */
+    @Test fun aFileUnreadableForAMomentIsMadeUpForWithTheNextChange() = runTest {
+        val d = app(tab("a")); d.of("a").setInput("A"); settle()
+        triesWhileUnreadable { d.of("a").setInput("B"); settle() }
+        d.of("a").setInput("C"); settle()
+        assertEquals("C", onDisk()["a"]?.text); assertNull(d.notice)
+    }
+
+    /** A look at the source: the notice goes to the card at the bottom that phone and desktop share. */
+    @Test fun theNoticeIsShown() {
+        val root = generateSequence(File("").absoluteFile) { it.parentFile }.first { File(it, "settings.gradle.kts").isFile }
+        val app = File(root, "shared/src/commonMain/kotlin/com/clauderemote/ui/App.kt").readText()
+        assertTrue("val draftsNotice = PromptDrafts.shared.notice" in app && "quickNotice = draftsNotice; PromptDrafts.shared.notice = null" in app)
+    }
+
+    @Test fun aNewTabKeepsTheFilesItAlreadyHas() = runTest {
+        app(tab("a")).of("a").apply { files = listOf("/u/1") }; settle()
+        val seen = HashSet<String>(); val d = app(tab("n", conversation = null), seen = seen); d.of("n").files = listOf("/u/2")
+        d.sync(listOf(tab("n", conversation = "c-a")), seen); settle()
+        assertEquals(listOf("/u/1", "/u/2"), d.of("n").files)
+    }
+
+    /** After a restart the conversation of a tab may not be known at once; the record keeps the one it had. */
+    @Test fun aConversationNotKnownForAWhileStaysInTheRecord() = runTest {
+        app(tab("a")).of("a").setInput("A"); settle()
+        app(tab("a", conversation = null)).of("a").setInput("AB"); settle()
+        val d = app(tab("n", conversation = "c-a")); settle()
+        assertEquals("AB", d.of("n").text.text)
+    }
+
+    @Test fun anAddressWithAShortAnchorIsNoSecret() = runTest {
+        val text = "viz https://a.cz/aaaaaaaaaaaaaaaaaaaaaaaaa#x1"
+        app(tab("a")).of("a").setInput(text); settle()
+        assertEquals(text, onDisk().getValue("a").text)
+    }
+
+    /** An attachment has no secret in it, and its copy in the phone waits for this. */
+    @Test fun duringALoginTheFilesAreWrittenWithTheOldText() = runTest {
+        val seen = HashSet<String>(); val tabs = listOf(tab("a"), tab("b"))
+        val d = app(*tabs.toTypedArray(), seen = seen); d.of("a").setInput("pred"); settle()
+        d.sync(tabs, seen, loginTab = "a"); val a = d.of("a")
+        a.setInput("kratkykod"); a.files = listOf("/u/1"); assertTrue(d.stored("a", "/u/1"))
+        assertEquals("pred" to listOf("/u/1"), onDisk().getValue("a").let { it.text to it.files })
+        clock += 1_000 // a write would leave another time in the file
+        assertEquals(0, writes { a.setInput("kratkykod2") }, "a letter writes nothing")
+        a.files = emptyList(); settle(); assertEquals("pred" to emptyList(), onDisk().getValue("a").let { it.text to it.files })
+        d.of("b").files = listOf("/u/2"); settle(); d.sync(tabs, seen, loginTab = "b"); d.of("b").setInput("kod"); d.of("b").files = emptyList(); settle()
+        assertNull(onDisk()["b"])
+        d.sync(tabs, seen); settle(); assertEquals(setOf("kratkykod2", "kod"), onDisk().values.map { it.text }.toSet())
+    }
+
+    /** The disk was full during the login too. */
+    @Test fun duringALoginAFailedWriteOfTheFilesIsTriedAgain() = runTest {
+        val seen = HashSet<String>(); val d = app(tab("a"), seen = seen); d.sync(listOf(tab("a")), seen, loginTab = "a")
+        assertTrue(dir.setWritable(false))
+        try { d.of("a").files = listOf("/u/1"); settle(); assertFalse(d.stored("a", "/u/1")) } finally { dir.setWritable(true) }
+        advanceTimeBy(60_000); runCurrent()
+        assertEquals(listOf("/u/1"), onDisk().getValue("a").files); assertTrue(d.stored("a", "/u/1"))
+    }
+
+    @Test fun whatIsStoredIsKnownAlsoFromAnEarlierRun() = runTest {
+        app(tab("a")).of("a").files = listOf("/u/1"); settle()
+        val d = app(tab("a")); assertEquals(listOf("/u/1"), d.of("a").files); assertTrue(d.stored("a", "/u/1"))
+        assertTrue(dir.setWritable(false))
+        try { d.of("a").files = listOf("/u/1", "/u/2"); assertFalse(d.stored("a", "/u/2")); assertTrue(d.stored("a", "/u/3"), "not in the draft: sent or removed") } finally { dir.setWritable(true) }
+    }
+
     @Test fun aTextTooLongIsNotWritten() = runTest {
         val a = app(tab("a")).of("a")
         a.setInput("x".repeat(PromptDrafts.MAX_TEXT)); settle(); assertEquals(PromptDrafts.MAX_TEXT, onDisk().getValue("a").text.length)
-        a.setInput("x".repeat(PromptDrafts.MAX_TEXT + 1)); settle(); assertNull(onDisk()["a"])
+        a.setInput("y".repeat(PromptDrafts.MAX_TEXT + 1)); settle()
+        assertEquals("x".repeat(PromptDrafts.MAX_TEXT), onDisk().getValue("a").text, "the last that fitted stays")
+        a.sent("y"); settle(); assertNull(onDisk()["a"])
+        a.setInput("y".repeat(PromptDrafts.MAX_TEXT + 1)); settle(); assertNull(onDisk()["a"], "there was none")
     }
 
     /** The rows of the session list read it: a new set with every letter would draw them all again. */

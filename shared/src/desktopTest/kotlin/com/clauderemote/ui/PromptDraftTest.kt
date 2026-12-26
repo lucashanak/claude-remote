@@ -304,7 +304,7 @@ class PromptDraftTest {
     @Test fun theBarSaysWhatDidNotUpload() = Bar(attach = { AttachedFiles(listOf("/u/a.txt"), listOf("b.png")) }).run { bar ->
         click(24f, 24f)
         val withNotice = bar.height
-        drafts.of("a").failed = emptyList(); settle()
+        drafts.of("a").closeFailed(); settle()
         assertTrue(withNotice > bar.height + 20, "$withNotice vs ${bar.height}")
     }
 

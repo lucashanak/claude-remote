@@ -88,7 +88,7 @@ class MainActivity : FragmentActivity() {
     private val appShortcutEvents =
         kotlinx.coroutines.flow.MutableSharedFlow<com.clauderemote.ui.AppShortcut>(extraBufferCapacity = 8)
     private var keyFileCallback: ((String) -> Unit)? = null
-    private var attachFileCallback: ((List<Pair<ByteArray, String>>) -> Unit)? = null
+    private lateinit var attach: PhoneAttach
     // In-flight "enter this session" request from a notification tap, waiting
     // for restore to produce the tab. Replaced (not stacked) when a second
     // notification is tapped before the first one resolves.
@@ -129,61 +129,6 @@ class MainActivity : FragmentActivity() {
                 android.widget.Toast.makeText(this, "Import failed: ${e.message}", android.widget.Toast.LENGTH_LONG).show()
             }
         }
-    }
-
-    private val attachFilePicker = registerForActivityResult(
-        androidx.activity.result.contract.ActivityResultContracts.OpenMultipleDocuments()
-    ) { uris ->
-        val files = uris.mapNotNull { uri ->
-            try {
-                val bytes = contentResolver.openInputStream(uri)?.readBytes() ?: return@mapNotNull null
-                bytes to attachmentName(uri)
-            } catch (e: Exception) {
-                FileLogger.error("MainActivity", "Failed to read attached file", e)
-                null
-            }
-        }
-        attachFileCallback?.invoke(files)
-        attachFileCallback = null
-    }
-
-    /**
-     * Human-readable filename for a picked document.
-     *
-     * The URI's last path segment is a provider-internal row id
-     * ("content://…/document/286496"), so using it produced uploads named
-     * "286496.vnd.openxmlformats-officedocument.wordprocessingml.document" —
-     * an id with the raw MIME subtype glued on. SAF exposes the real name in
-     * OpenableColumns.DISPLAY_NAME; the segment is only a last resort, and
-     * then the extension comes from MimeTypeMap ("docx", not the subtype).
-     */
-    private fun attachmentName(uri: android.net.Uri): String {
-        val displayName = try {
-            contentResolver.query(uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null)
-                ?.use { c ->
-                    val idx = c.getColumnIndex(android.provider.OpenableColumns.DISPLAY_NAME)
-                    if (idx >= 0 && c.moveToFirst()) c.getString(idx) else null
-                }
-        } catch (e: Exception) {
-            FileLogger.error("MainActivity", "DISPLAY_NAME query failed for $uri", e)
-            null
-        }
-        val raw = displayName?.takeIf { it.isNotBlank() }
-            ?: uri.lastPathSegment
-                ?.substringAfterLast('/')
-                ?.substringAfterLast(':')
-            ?: "file_${System.currentTimeMillis()}"
-        // Slashes (and a bare "..") would let a document name escape the
-        // remote upload dir.
-        val cleaned = raw.replace('/', '_').replace('\\', '_').trim()
-        val name = if (cleaned.isEmpty() || cleaned.all { it == '.' }) {
-            "file_${System.currentTimeMillis()}"
-        } else cleaned
-        if (name.substringAfterLast('.', "").isNotEmpty()) return name
-        val ext = contentResolver.getType(uri)
-            ?.let { android.webkit.MimeTypeMap.getSingleton().getExtensionFromMimeType(it) }
-            ?: return name
-        return "$name.$ext"
     }
 
     private val saveFilePicker = registerForActivityResult(
@@ -257,6 +202,7 @@ class MainActivity : FragmentActivity() {
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
         initApp()
+        attach.onCreated(restored = savedInstanceState != null)
         // A recreated activity (savedInstanceState) still carries the intent it was first started with: replaying it
         // would pull the user back to Jarvis.
         if (savedInstanceState == null) handleQuickAccessIntent(intent)
@@ -595,6 +541,7 @@ class MainActivity : FragmentActivity() {
         handleSessionIntent(intent)
         registerNetworkCallback()
 
+        attach = PhoneAttach(this, tabManager)
         // Not backed up and not moved to another phone: what is not sent stays on this device
         PromptDrafts.shared.install(com.clauderemote.storage.DraftStore(File(noBackupFilesDir, "drafts.json")))
 
@@ -696,10 +643,7 @@ class MainActivity : FragmentActivity() {
                 onImportServers = {
                     importFilePicker.launch("application/json")
                 },
-                onPickFile = { callback ->
-                    attachFileCallback = callback
-                    attachFilePicker.launch(arrayOf("*/*"))
-                },
+                onAttach = attach::launch,
                 onSaveFile = { bytes, suggestedName ->
                     pendingSaveBytes = bytes
                     saveFilePicker.launch(suggestedName)

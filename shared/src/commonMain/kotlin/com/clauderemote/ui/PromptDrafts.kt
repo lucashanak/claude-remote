@@ -11,6 +11,7 @@ import androidx.compose.ui.text.input.TextFieldValue
 import com.clauderemote.model.ClaudeSession
 import com.clauderemote.session.service.ChatOutbound
 import com.clauderemote.storage.DraftStore
+import com.clauderemote.storage.DraftsUnreadable
 import com.clauderemote.storage.SavedDraft
 import com.clauderemote.util.FileLogger
 import kotlinx.coroutines.CoroutineDispatcher
@@ -68,6 +69,9 @@ internal suspend fun uploadPicked(picked: List<Pair<ByteArray, String>>, upload:
     return AttachedFiles(paths, failed)
 }
 
+/** Files that did not make it into the draft; with [again] the phone still has them, until [drop]. */
+internal class FailedFiles(val names: List<String>, val again: (() -> Unit)? = null, val drop: () -> Unit = {})
+
 /** What is written for one session and not sent yet: the state behind [PromptInputBar]. Only for the UI thread, [scope] included. */
 @Stable
 class PromptDraft internal constructor(
@@ -99,17 +103,19 @@ class PromptDraft internal constructor(
             if (changed) onChange()
         }
 
-    /** The files of the last attach that were not uploaded. */
-    var failed by mutableStateOf<List<String>>(emptyList())
-        internal set
+    private var failures by mutableStateOf<List<FailedFiles>>(emptyList())
+    /** The files that were not uploaded, until the next attach. */
+    val failed: List<String> get() = failures.flatMap { it.names }
+    /** Some of them can be uploaded again. */
+    val canRetry: Boolean get() = failures.any { it.again != null }
 
     /** The messages sent from here, the newest first. */
     var history by mutableStateOf<List<String>>(emptyList())
         private set
 
     private class Upload { var job: Job? = null }
-    private var upload by mutableStateOf<Upload?>(null)
-    val uploading: Boolean get() = upload != null
+    private var uploads by mutableStateOf<List<Upload>>(emptyList())
+    val uploading: Boolean get() = uploads.isNotEmpty()
 
     /** Something would be lost, or go elsewhere, if the field were taken away now. */
     val isEmpty: Boolean get() = text.text.isBlank() && files.isEmpty() && !uploading
@@ -131,7 +137,7 @@ class PromptDraft internal constructor(
         history = (listOf(m) + history.filter { it != m }).take(50)
         setInput("")
         files = emptyList()
-        failed = emptyList()
+        failures = failures.filter { it.again != null }
     }
 
     /**
@@ -140,32 +146,60 @@ class PromptDraft internal constructor(
      */
     internal fun attach(pick: suspend () -> List<String>?) {
         if (uploading) return
-        failed = emptyList()
-        val mine = Upload()
-        upload = mine
-        mine.job = scope.launch(start = CoroutineStart.UNDISPATCHED) {
-            try {
-                val got = pick()
-                if (upload === mine && got != null) {
-                    files = files + got
-                    failed = (got as? AttachedFiles)?.failed.orEmpty()
-                }
-            } catch (e: kotlinx.coroutines.CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                FileLogger.error("PromptDraft", "attach failed", e)
-                if (upload === mine) failed = listOf("příloha")
-            } finally {
-                if (upload === mine) upload = null
+        closeFailed()
+        start { current ->
+            val got = pick()
+            if (current() && got != null) {
+                files = files + got
+                (got as? AttachedFiles)?.failed?.takeIf { it.isNotEmpty() }?.let { failures = failures + FailedFiles(it) }
             }
         }
     }
 
-    internal fun cancelUpload() {
-        val job = upload?.job
-        upload = null
-        job?.cancel()
+    /** Files that are in the phone already: [work] puts each into [files] itself and gives back what failed. More at once are fine. */
+    internal fun deliver(work: suspend () -> List<FailedFiles>) = start { current ->
+        val failed = work()
+        if (current()) failures = failures + failed
     }
+
+    private fun start(work: suspend (current: () -> Boolean) -> Unit) {
+        val mine = Upload()
+        uploads = uploads + mine
+        val current = { mine in uploads }
+        mine.job = scope.launch(start = CoroutineStart.UNDISPATCHED) {
+            try {
+                work(current)
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                FileLogger.error("PromptDraft", "attach failed", e)
+                if (current()) failures = failures + FailedFiles(listOf("příloha"))
+            } finally {
+                uploads = uploads - mine
+            }
+        }
+    }
+
+    internal fun retryFailed() {
+        val (again, rest) = failures.partition { it.again != null }
+        failures = rest
+        again.forEach { it.again?.invoke() }
+    }
+
+    internal fun closeFailed() {
+        val all = failures
+        failures = emptyList()
+        all.forEach { it.drop() }
+    }
+
+    internal fun cancelUpload() {
+        val all = uploads
+        uploads = emptyList()
+        all.forEach { it.job?.cancel() }
+    }
+
+    /** The session is gone. */
+    internal fun discard() { cancelUpload(); closeFailed() }
 
     internal companion object {
         /** For a bar without a [PromptDrafts] behind it: everything but an upload. */
@@ -203,6 +237,8 @@ class PromptDrafts(
     private var store: DraftStore? = null
     /** What the store holds once the write under way is done. */
     private val saved = HashMap<String, SavedDraft>()
+    /** The files of the drafts in the store as they are there now. */
+    private val stored = HashMap<String, List<String>>()
     /** The tabs whose draft differs from [saved]. */
     private val unsaved = LinkedHashSet<String>()
     private var tabs: Map<String, ClaudeSession> = emptyMap()
@@ -211,6 +247,12 @@ class PromptDrafts(
     private var quiet: Job? = null
     private var latest: Job? = null
     private var writing: Job? = null
+    private var retry: Job? = null
+    /** Tries in a row, each after a longer wait, that found the file unreadable. */
+    private var unreadable = 0
+
+    /** To be told to the user; who shows it sets it to null. */
+    var notice by mutableStateOf<String?>(null)
 
     /** The sessions with something written. It changes only when a draft begins or ends, not with every letter. */
     var written by mutableStateOf<Set<String>>(emptySet())
@@ -224,6 +266,7 @@ class PromptDrafts(
         if (store != null) return
         store = from
         from.load().associateByTo(saved) { it.tab }
+        saved.values.associateTo(stored) { it.tab to it.files }
         written = saved.keys.toSet()
     }
 
@@ -236,7 +279,7 @@ class PromptDrafts(
         val gone = seen - open.keys
         seen.clear(); seen += open.keys
         gone.forEach { id ->
-            drafts.remove(id)?.cancelUpload()
+            drafts.remove(id)?.discard()
             if (id in saved || id in unsaved) unsaved += id
             saved -= id
             written = written - id
@@ -261,7 +304,7 @@ class PromptDrafts(
     private fun adopt(tab: ClaudeSession) {
         val conversation = tab.claudeSessionId ?: return
         val old = saved.values.firstOrNull { it.tab !in tabs && it.server == tab.server.id && it.conversation == conversation } ?: return
-        saved -= old.tab; drafts.remove(old.tab)?.cancelUpload()
+        saved -= old.tab; drafts.remove(old.tab)?.discard()
         unsaved += old.tab
         written = written - old.tab
         val draft = of(tab.id)
@@ -270,7 +313,14 @@ class PromptDrafts(
     }
 
     /** Write what is not written yet; the job ends when the file has it. */
-    fun flush(): Job? { write(); return writing }
+    fun flush(): Job? { write(force = true); return writing }
+
+    /** Writes now. True when the store has the file [path] of [id], or when the draft holds it no more: sent, removed or closed. */
+    internal suspend fun stored(id: String, path: String): Boolean {
+        write()
+        writing?.join()
+        return path !in drafts[id]?.files.orEmpty() || path in stored[id].orEmpty()
+    }
 
     private fun changed(id: String) {
         val draft = drafts[id] ?: return
@@ -288,16 +338,20 @@ class PromptDrafts(
         if (latest?.isActive != true) latest = scope.launch { delay(LATEST_MS); write() }
     }
 
-    private fun write() {
+    /** While the file stays unreadable, only [retry] and [force] try. */
+    private fun write(force: Boolean = false) {
         val store = store ?: return
         quiet?.cancel(); latest?.cancel()
+        if (!force && unreadable >= UNREADABLE_SAID && retry?.isActive == true) return
         val changes = LinkedHashMap<String, SavedDraft?>()
         for (id in unsaved.toList()) {
-            val draft = record(id)
-            // during a login the file keeps what it has; an empty field may still take it away
-            if (draft != null && id == loginTab) continue
+            var draft = record(id)
+            // during a login the file keeps the text it has, and the rest waits; an empty field may still take it away
+            if (draft != null && id == loginTab) {
+                draft = draft.copy(text = saved[id]?.text.orEmpty()).takeIf { it.text.isNotEmpty() || it.files.isNotEmpty() }
+                if (draft?.files.orEmpty() == stored[id].orEmpty()) continue
+            } else unsaved -= id
             changes[id] = draft
-            unsaved -= id
             if (draft != null) saved[id] = draft else saved -= id
         }
         if (changes.isEmpty()) return
@@ -305,20 +359,40 @@ class PromptDrafts(
         writing = scope.launch(start = CoroutineStart.UNDISPATCHED) {
             try {
                 withContext(io) { store.apply(changes) }
+                for ((id, draft) in changes) if (draft != null) stored[id] = draft.files else stored -= id
+                if (unreadable > 0) {
+                    unreadable = 0
+                    retry?.cancel() // it may be minutes away
+                    if (unsaved.isNotEmpty()) later()
+                }
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
             } catch (e: Exception) {
-                FileLogger.error("PromptDrafts", "${changes.size} drafts not written, with the next change again", e)
+                FileLogger.error("PromptDrafts", "${changes.size} drafts not written, once more in a while", e)
                 unsaved += changes.keys
+                if (retry?.isActive != true) retryLater(e is DraftsUnreadable)
             }
         }
+    }
+
+    /** A full disk may have room any moment; a file that cannot be read mostly stays so, and the user should know. */
+    private fun retryLater(cannotRead: Boolean) {
+        unreadable = if (cannotRead) unreadable + 1 else 0
+        if (unreadable == UNREADABLE_SAID) notice = UNREADABLE
+        val wait = if (cannotRead) (RETRY_MS shl (unreadable - 1).coerceAtMost(5)).coerceAtMost(RETRY_MAX_MS) else RETRY_MS
+        retry = scope.launch { delay(wait); write(force = true) }
     }
 
     /** What of the draft of [id] belongs on the disk; null = nothing. */
     private fun record(id: String): SavedDraft? {
         val live = drafts[id]
         val old = saved[id]
-        val text = (live?.text?.text ?: old?.text).orEmpty().takeIf { it.isNotBlank() && it.length <= MAX_TEXT && !SECRET.containsMatchIn(it) }.orEmpty()
+        val whole = (live?.text?.text ?: old?.text).orEmpty()
+        val text = when {
+            whole.length > MAX_TEXT -> old?.text.orEmpty() // the last that fitted
+            whole.isBlank() || SECRET.containsMatchIn(whole) -> ""
+            else -> whole
+        }
         val files = live?.files ?: old?.files.orEmpty()
         if (text.isEmpty() && files.isEmpty()) return null
         val tab = tabs[id]
@@ -331,6 +405,10 @@ class PromptDrafts(
 
         internal const val QUIET_MS = 800L
         internal const val LATEST_MS = 3_000L
+        internal const val RETRY_MS = 15_000L
+        internal const val RETRY_MAX_MS = 5 * 60_000L
+        private const val UNREADABLE_SAID = 3
+        internal const val UNREADABLE = "Rozepsané zprávy se neukládají, jejich soubor nejde přečíst"
         internal const val MAX_TEXT = 200_000
         private const val DAY_MS = 24 * 3_600_000L
         /** How long a draft waits for a tab that is not there. */
