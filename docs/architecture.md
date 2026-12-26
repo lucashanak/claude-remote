@@ -779,7 +779,7 @@ Claude Code 2.1.357 the session's name stands in the upper one (`──── na
 (` a long na… ─`, no `─` at its start). Such a row counts only with several marks at once: the blank before the name, ` ─` at
 the end in the colour of the lower rule, a lower rule of nothing but `─`, and its length. Dim text (a suggestion, with the
 cursor on it) was not typed; the character under the cursor in other text was. When in doubt there is no box, and
-nothing is typed. `cr-session` reads it so since v6. Not yet on this rule: crd
+nothing is typed. `cr-session` reads it so since v6, `zavri-session.sh` of the `poctiva` skill through `cr-session facts`. Not yet on this rule: crd
 (`crd/internal/input/screen.go`: such a session is refused as one without a box).
 
 In the box C-u takes out one row of the screen, not the whole wrapped line (Claude 2.1.358). The guard, which takes out the
