@@ -233,8 +233,11 @@ object CommFlags {
      * Settings UI). A pure event: nothing is stored, so a request made while nobody
      * listens is gone and can never turn into a later, unintended install.
      */
-    private val _hookInstallRequests = MutableSharedFlow<String>(extraBufferCapacity = 16, onBufferOverflow = BufferOverflow.DROP_OLDEST)
-    val hookInstallRequests: SharedFlow<String> = _hookInstallRequests.asSharedFlow()
+    @Volatile private var _hookInstallRequests = newHookInstallRequests()
+    val hookInstallRequests: SharedFlow<String> get() = _hookInstallRequests.asSharedFlow()
+
+    private fun newHookInstallRequests() =
+        MutableSharedFlow<String>(extraBufferCapacity = 16, onBufferOverflow = BufferOverflow.DROP_OLDEST)
 
     /**
      * Ask for hooks to be installed on [serverId] now. Returns false, and drops the
@@ -243,7 +246,7 @@ object CommFlags {
      * linger and fire later.
      */
     fun requestHooksInstall(serverId: String): Boolean =
-        _hookInstallRequests.subscriptionCount.value > 0 && _hookInstallRequests.tryEmit(serverId)
+        _hookInstallRequests.let { it.subscriptionCount.value > 0 && it.tryEmit(serverId) }
 
     /** Called by MainActivity / desktop Main at start and by Settings on every change. */
     fun set(newRaw: Raw): Unit = synchronized(lock) {
@@ -297,6 +300,8 @@ object CommFlags {
         loggedServerNotes.clear()
         loggedServerFlags.clear()
         _deviceDefaults.value = resolve(Raw())
+        // the bootstrap of an orchestrator an earlier test left running keeps listening to the old one
+        _hookInstallRequests = newHookInstallRequests()
     }
 
     /** Callers hold [lock]. */

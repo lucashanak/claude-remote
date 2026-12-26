@@ -320,7 +320,8 @@ class TxSinkTest {
         val route = TxRoute(TxVia.STREAMD, owner.beginStreamdRun()!!)
         assertTrue(delta(sink, route, "a", 100, userLine("g1") + "\n"))
         assertTrue(waitFor(3_000) { a.entries.value.size == 1 })
-        sink.flushStats()
+        // the worker counts a delta only after the stream shows it; a flush before that writes nothing
+        assertTrue(waitFor(3_000) { sink.flushStats(); logs.any { it.startsWith("tx stats") } })
         val line = logs.single { it.startsWith("tx stats") }
         assertTrue(line.endsWith("lag_p50=1234 lag_p95=1234"), line)
     }

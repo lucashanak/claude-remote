@@ -476,9 +476,14 @@ class ServerBootstrapTest {
         assertEquals(4, exec.calls.size, "check, then the install again")
     }
 
-    @Test fun requestsWithoutAListenerAreDroppedAndReportFalse() {
+    @Test fun requestsWithoutAListenerAreDroppedAndReportFalse() = runTest {
         val c = HookInstallControl()
         assertFalse(c.requestRemove("a"), "nobody listens: the request is gone, not queued")
+        CommFlags.resetForTest() // the control's request below must reach nobody but this test
+        // what an earlier test may leave behind in this JVM: a bootstrap that still listens
+        backgroundScope.launch { CommFlags.hookInstallRequests.collect { } }
+        runCurrent()
+        assertTrue(CommFlags.requestHooksInstall("a"), "control: somebody listens")
         CommFlags.resetForTest()
         assertFalse(CommFlags.requestHooksInstall("a"), "install requests too")
     }
