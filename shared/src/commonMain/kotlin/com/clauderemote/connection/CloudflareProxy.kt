@@ -39,6 +39,8 @@ class CloudflareProxy(
     private var keepAliveInput: KeepAliveInput? = null
     /** C1 round 2: the keepalive over this tunnel (and the handshake's limit before it), see [TunnelKeepAlive]. */
     @Volatile private var keepAlive: TunnelKeepAlive? = null
+    /** What the tunnel carries ([SshManager]'s write watchdog). */
+    internal val pulse = LinkPulse()
     private var wsOutputStream: WebSocketOutputStream? = null
 
     @Volatile
@@ -92,7 +94,7 @@ class CloudflareProxy(
         pipedInput = PipedInputStream(pipedOutput!!, 65536)
         keepAliveInput = KeepAliveInput(pipedInput!!)
 
-        wsOutputStream = WebSocketOutputStream()
+        wsOutputStream = WebSocketOutputStream(pulse)
 
         tunnelForTest?.let { open ->
             // the seam (tests): the WebSocket leg replaced by [open]; everything else is this proxy's own code
@@ -161,6 +163,7 @@ class CloudflareProxy(
             pipedOutput?.write(bytes)
             pipedOutput?.flush()
             keepAliveInput?.dataArrived()
+            pulse.inbound()
         } catch (e: IOException) {
             if (!closed) FileLogger.error(TAG, "Pipe write failed", e)
         }
@@ -238,7 +241,7 @@ class CloudflareProxy(
     /**
      * OutputStream that sends every write() as a binary WebSocket frame.
      */
-    private class WebSocketOutputStream : OutputStream() {
+    private class WebSocketOutputStream(private val pulse: LinkPulse) : OutputStream() {
         /** Sends one binary frame; false = queue full or closed. */
         @Volatile
         var send: ((ByteArray) -> Boolean)? = null
@@ -253,6 +256,7 @@ class CloudflareProxy(
             if (!ws(data)) {
                 throw IOException("WebSocket send failed (queue full or closed)")
             }
+            pulse.wrote(len)
         }
 
         override fun flush() {

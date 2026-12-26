@@ -407,14 +407,23 @@ suspend fun launchSession(
   message). Keys, text, emulator replies and the app's own commands share it; the window-change does not.
   - The queue dies with the connection (disconnect, read EOF, write failure): the rest is dropped and never goes into
     another connection.
-  - An input goes out in pieces of 32 KiB under one hold of the write lock (nothing gets between them), and each piece has
-    its own 5 s watchdog, so a slow link is no stuck one. A piece not written in time (a program that does not read, or a
-    dead link) loses this connection: its own channel is closed. The pooled transport is reported dead only if the server
-    does not answer a `direct-tcpip` open within the last 2 s of those 5 (no `MaxSessions` slot; a refusal is an answer),
-    so a stuck pane does not take the sibling tabs with it as long as the server answers within those 2 s (behind a
-    congested uplink it may not, and then they go too); a dead link is still noticed after 5 s. The probe opens through
-    `ChannelMeter.connect`, on purpose not `ChannelOpen`: a refusal is an answer here and must not mark the transport
-    `full`.
+  - An input goes out in pieces of 32 KiB under one hold of the write lock (nothing gets between them), each piece watched
+    on its own. A piece not written within 5 s drops nothing yet: it may wait behind the input's own bytes on a slow or
+    lossy uplink. The server is asked (a `direct-tcpip` open, sent from 3 s on; no `MaxSessions` slot; a refusal is an
+    answer) and then:
+    - no answer and silence of 5 s + (bytes written in the last 30-60 s) / 20 kB/s, at most 30 s (any incoming byte
+      starts it anew; `LinkPulse`: the socket streams of `TransportWriteGuard`, the pipe of `CloudflareProxy`): the
+      transport is dead. Only this verdict reports the pooled transport dead, and closes its socket (else the pool's disconnect
+      waits behind the write stuck in it). A key into a dead link: about 5 s; but the
+      bytes counted include delivered ones, so within a minute of an upload or a paste over ~500 kB (also in the middle
+      of one) it takes up to 30 s;
+    - answered, and the piece still does not move 5 s later: the program does not read. Only this tab's channel is closed
+      (after about 10 s), the sibling tabs keep the transport;
+    - heard but never answered (a neighbour keeps printing over a clogged uplink): asked again every 30 s, one probe out
+      at a time, and after 60 s the tab's channel is closed, the transport not reported.
+    Time the process was frozen counts for none of these (a jump of over 2 s between two looks of the watchdog).
+    The probe opens through `ChannelMeter.connect`, on purpose not `ChannelOpen`: a refusal is an answer here and must
+    not mark the transport `full`. The 20 kB/s and the 60 s are choices, not measurements.
   - The loss is reported once per connection, whoever notices it first (reader, writer, full queue).
   - Limit 4 MiB of queued or unfinished input, where one send counts for at most 2 MiB: a huge paste and the Enter behind
     it still go, but two huge pastes not yet written leave no room for anything more. Over the limit the whole connection

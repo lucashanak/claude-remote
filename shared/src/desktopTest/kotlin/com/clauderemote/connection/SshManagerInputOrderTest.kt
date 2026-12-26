@@ -61,6 +61,99 @@ class SshManagerInputOrderTest {
         SshManager::class.java.getDeclaredField("session").also { it.isAccessible = true }.set(it, FakeSession { RefusedTcpChannel(gate) })
     }
 
+    /** A manager over a fake pooled-less session whose probes run [gate]; [inbound] keeps the server heard. */
+    private class Watched(timeoutMs: Long, pieceCapMs: Long = 60_000, inbound: Boolean = false, nanos: () -> Long = System::nanoTime, gate: () -> Boolean) {
+        val manager = SshManager(ServerStorage(FakeKeyValueStore()), writeTimeoutMs = timeoutMs, pieceCapMs = pieceCapMs, nanos = nanos)
+        val lost = AtomicInteger()
+        val out = Gated()
+        @Volatile var done = false
+
+        init {
+            val session = FakeSession { RefusedTcpChannel(gate) }
+            val pulse = LinkPulse()
+            LinkPulse.register(session, pulse)
+            SshManager::class.java.getDeclaredField("session").also { it.isAccessible = true }.set(manager, session)
+            manager.onLostForTest { lost.incrementAndGet() }
+            manager.openInputForTest(out)
+            if (inbound) Thread { while (!done) { pulse.inbound(); Thread.sleep(20) } }.apply { isDaemon = true; start() }
+        }
+
+        fun close() { done = true; out.open.countDown() }
+    }
+
+    /** A neighbour keeps the transport heard and the probe is never answered: asked again, and the piece has a cap. */
+    @Test fun anUnansweredProbeIsAskedAgainAndAStuckPieceEndsAtItsCap() {
+        val w = Watched(timeoutMs = 200, pieceCapMs = 900, inbound = true) { false }
+        val start = System.currentTimeMillis()
+        w.manager.sendInput("a")
+        waitFor { w.lost.get() > 0 }
+        val took = System.currentTimeMillis() - start
+        w.close()
+        assertEquals(1, w.lost.get())
+        assertTrue(took >= 850, "given up after ${took}ms, before the cap")
+        assertTrue(w.manager.probesSent.get() >= 3, "probes ${w.manager.probesSent.get()}")
+    }
+
+    @Test fun noSecondProbeWhileOneIsOut() {
+        val release = CountDownLatch(1)
+        val w = Watched(timeoutMs = 200, inbound = true) { release.await(); false }
+        w.manager.sendInput("a")
+        Thread.sleep(800)
+        val sent = w.manager.probesSent.get()
+        release.countDown()
+        w.close()
+        assertEquals(1, sent)
+    }
+
+    @Test fun anAnsweredPieceThatMovesInItsTimeIsKept() {
+        val w = Watched(timeoutMs = 1_000) { true }
+        w.manager.sendInput("a")
+        Thread.sleep(1_200)   // answered at 0.5 s: the piece has until 1.5 s
+        w.out.open.countDown()
+        Thread.sleep(800)
+        w.close()
+        assertEquals(0, w.lost.get())
+        assertEquals("a", w.out.text())
+    }
+
+    @Test fun timeTheProcessWasFrozenIsNoSilence() {
+        val frozen = java.util.concurrent.atomic.AtomicLong()
+        val w = Watched(timeoutMs = 1_500, nanos = { System.nanoTime() + frozen.get() }) { false }
+        w.manager.sendInput("a")
+        Thread.sleep(300)
+        frozen.addAndGet(100_000_000_000)
+        Thread.sleep(500)
+        val afterThaw = w.lost.get()
+        waitFor { w.lost.get() > 0 }
+        w.close()
+        assertEquals(0, afterThaw, "a thawed write was taken for dead")
+        assertEquals(1, w.lost.get(), "and it is still watched")
+    }
+
+    @Test fun theTunnelCountsWhatComesInAndWhatGoesOut() {
+        var deliver: ((ByteArray) -> Unit)? = null
+        CloudflareProxy.tunnelForTest = { onBytes, _ ->
+            deliver = onBytes
+            object : CloudflareProxy.TestTunnel {
+                override fun send(data: ByteArray) = true
+                override fun close() {}
+            }
+        }
+        val proxy = CloudflareProxy("host.example", "")
+        try {
+            proxy.connect(null, "host.example", 22, 5_000)
+            val before = proxy.pulse.lastInboundNanos
+            proxy.getOutputStream().write(ByteArray(100))
+            assertEquals(100L, proxy.pulse.recentOut())
+            Thread.sleep(2)
+            deliver!!(ByteArray(3))
+            assertTrue(proxy.pulse.lastInboundNanos - before > 0, "inbound bytes not counted")
+        } finally {
+            CloudflareProxy.tunnelForTest = null
+            proxy.close()
+        }
+    }
+
     private fun waitFor(done: () -> Boolean) {
         val end = System.currentTimeMillis() + 3_000
         while (!done() && System.currentTimeMillis() < end) Thread.sleep(5)
@@ -138,7 +231,7 @@ class SshManagerInputOrderTest {
         assertEquals(1, reported, "lost while the write still hangs")
         assertEquals(1, lost.get())
         assertEquals("a", out.text())
-        assertEquals(0, m.probesSent.get(), "a transport of its own has no pool to tell")
+        assertEquals(1, m.probesSent.get(), "asked before it is given up, also on a connection of its own")
     }
 
     @Test fun anOverflowDropsTheWholeConnectionSoNoEnterFollowsAHole() {
@@ -374,5 +467,27 @@ class SshManagerInputOrderTest {
             out.open.countDown()
         }
         assertEquals(0, more, "rounds of 300 with more or less than one report")
+    }
+
+    @Test fun theSilenceAllowedGrowsWithWhatIsOnItsWayUpToACap() {
+        assertEquals(5_000L, SshManager.silenceBudgetMs(5_000, 0))
+        assertEquals(10_000L, SshManager.silenceBudgetMs(5_000, 100_000))
+        assertEquals(30_000L, SshManager.silenceBudgetMs(5_000, 10_000_000))
+    }
+
+    @Test fun whatWentOutCountsForHalfAMinuteToAMinute() {
+        var now = 0L
+        val pulse = LinkPulse { now }
+        fun at(seconds: Long) { now = seconds * 1_000_000_000 }
+        pulse.wrote(100)
+        at(29); pulse.wrote(10)
+        at(31); pulse.wrote(1)
+        assertEquals(111L, pulse.recentOut())
+        at(61)
+        assertEquals(1L, pulse.recentOut())
+        at(200)
+        assertEquals(0L, pulse.recentOut())
+        pulse.inbound()
+        assertEquals(now, pulse.lastInboundNanos)
     }
 }

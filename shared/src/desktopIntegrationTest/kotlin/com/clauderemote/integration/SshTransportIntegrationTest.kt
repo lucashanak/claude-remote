@@ -9,6 +9,7 @@ import java.net.ServerSocket
 import java.net.InetAddress
 import com.clauderemote.connection.ServerTransportPool
 import com.clauderemote.connection.SshManager
+import com.clauderemote.connection.TransportWriteGuard
 import com.clauderemote.storage.ServerStorage
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeoutOrNull
@@ -139,18 +140,136 @@ class SshTransportIntegrationTest {
                 val old = first.manager.getSession()
                 link.freeze()
                 val frozenAt = System.currentTimeMillis()
-                first.manager.sendInput("z".repeat(3_000_000))
-                waitUntil(20_000, "the dead link to be noticed") { first.lost.get() > 0 }
+                // random letters: what goes out is what counts, and a repeated one would be compressed to nothing
+                first.manager.sendInput(java.util.Random(3).let { r -> CharArray(3_000_000) { 'a' + r.nextInt(26) }.concatToString() })
+                waitUntil(45_000, "the dead link to be noticed") { first.lost.get() > 0 }
                 val took = System.currentTimeMillis() - frozenAt
                 println("dead link noticed after ${took}ms")
                 link.thawNew()
                 second.open(link.port)
                 assertNotSame(old, second.manager.getSession(), "the dead transport was leased again")
-                assertTrue(took < 7_000, "noticed after ${took}ms")
+                // 3 MB on their way: the silence allowed is the capped one, not the 5 s of a key
+                assertTrue(took in 15_000..35_000, "noticed after ${took}ms")
                 assertEquals(1, first.lost.get())
             } finally {
                 first.manager.shutdownForTest()
                 second.manager.shutdownForTest()
+            }
+        }
+    }
+
+    /** A key into a dead link (the socket takes nothing any more) is noticed as fast as a piece's time. */
+    @Test
+    fun aDeadLinkUnderTypingIsNoticedInTheTimeOfOneWrite() = runBlocking {
+        val dead = java.util.concurrent.CountDownLatch(1)
+        val block = java.util.concurrent.atomic.AtomicBoolean(false)
+        TransportWriteGuard.outputForTest = { raw ->
+            object : java.io.FilterOutputStream(raw) {
+                override fun write(b: ByteArray, off: Int, len: Int) {
+                    if (block.get()) dead.await()
+                    out.write(b, off, len)
+                }
+
+                // a socket closed under a blocked write ends it
+                override fun close() { dead.countDown(); super.close() }
+            }
+        }
+        Relay(fixture.port).use { link ->
+            val pool = ServerTransportPool(ServerStorage(InMemoryKeyValueStore()))
+            val tab = Tab(SshManager(ServerStorage(InMemoryKeyValueStore()), transportPool = pool))
+            val sibling = Tab(SshManager(ServerStorage(InMemoryKeyValueStore()), transportPool = pool))
+            val next = Tab(SshManager(ServerStorage(InMemoryKeyValueStore()), transportPool = pool))
+            try {
+                sibling.open(link.port)
+                tab.open(link.port)
+                val old = tab.manager.getSession()
+                assertSame(old, sibling.manager.getSession(), "one shared transport")
+                tab.manager.sendInput("echo RE''ADY\n")
+                tab.await("READY")
+                Thread.sleep(1_000)
+                link.freeze()
+                block.set(true)
+                val at = System.currentTimeMillis()
+                tab.manager.sendInput("x")
+                waitUntil(20_000, "the dead link to be noticed") { tab.lost.get() > 0 }
+                val took = System.currentTimeMillis() - at
+                println("dead link under typing noticed after ${took}ms")
+                assertTrue(took < 8_000, "noticed after ${took}ms")
+                assertFalse(pool.isUsable(old!!), "the pool was not told of the dead transport")
+                TransportWriteGuard.outputForTest = null
+                link.thawNew()
+                next.open(link.port)
+                assertNotSame(old, next.manager.getSession(), "the pool was not told of the dead transport")
+            } finally {
+                TransportWriteGuard.outputForTest = null
+                dead.countDown()
+                next.manager.shutdownForTest()
+                sibling.manager.shutdownForTest()
+                tab.manager.shutdownForTest()
+            }
+        }
+    }
+
+    /**
+     * The uplink stands still for longer than a piece's time while the server is still heard: the probe cannot be
+     * answered, and the connection holds.
+     */
+    @Test
+    fun aStalledUplinkThatStillHearsTheServerIsKept() = runBlocking {
+        Relay(fixture.port).use { link ->
+            val pool = ServerTransportPool(ServerStorage(InMemoryKeyValueStore()))
+            val tab = Tab(SshManager(ServerStorage(InMemoryKeyValueStore()), transportPool = pool))
+            val file = File.createTempFile("paste", ".txt")
+            try {
+                tab.open(link.port)
+                tab.manager.sendInput("(for i in \$(seq 40); do sleep 1; echo tick; done) & stty raw -echo; echo RE''ADY; head -c 3500000 > '${file.path}'; stty sane; echo DO''NE\n")
+                tab.await("READY")
+                link.upStalled = true
+                // a repeated letter compresses to almost nothing: what is on its way allows no long silence, only what is heard does
+                val paste = "y".repeat(3_500_000)
+                tab.manager.sendInput(paste)
+                Thread.sleep(12_000)
+                assertEquals(0, tab.lost.get(), "a connection the server was heard on was dropped")
+                assertTrue(file.length() < paste.length, "the uplink did not stall")
+                link.upStalled = false
+                waitUntil(30_000, "the paste to arrive (${file.length()} bytes)") { tab.lost.get() > 0 || file.length() == paste.length.toLong() }
+                assertEquals(0, tab.lost.get())
+                assertEquals(paste, file.readText())
+            } finally {
+                tab.manager.shutdownForTest()
+                file.delete()
+            }
+        }
+    }
+
+    /**
+     * The uplink stands, a neighbour keeps printing: no probe is answered and the server is always heard. The stuck tab
+     * is given up all the same, and only it: the transport stays.
+     */
+    @Test
+    fun aPieceNeverAnsweredIsGivenUpThoughTheServerIsHeard() = runBlocking {
+        Relay(fixture.port).use { link ->
+            val pool = ServerTransportPool(ServerStorage(InMemoryKeyValueStore()))
+            val stuck = Tab(SshManager(ServerStorage(InMemoryKeyValueStore()), transportPool = pool))
+            val talking = Tab(SshManager(ServerStorage(InMemoryKeyValueStore()), transportPool = pool))
+            val later = Tab(SshManager(ServerStorage(InMemoryKeyValueStore()), transportPool = pool))
+            try {
+                stuck.open(link.port); talking.open(link.port)
+                stuck.manager.sendInput("stty raw -echo; echo RE''ADY; sleep 120\n")
+                stuck.await("READY")
+                talking.manager.sendInput("echo TALK''ING; for i in \$(seq 600); do sleep 0.2; echo tick; done\n")
+                talking.await("TALKING")
+                link.upStalled = true
+                stuck.manager.sendInput("y".repeat(3_500_000))
+                waitUntil(80_000, "the stuck tab to be given up") { stuck.lost.get() > 0 }
+                assertTrue(stuck.manager.probesSent.get() >= 2, "asked ${stuck.manager.probesSent.get()} times")
+                link.upStalled = false
+                later.open(link.port)
+                assertSame(talking.manager.getSession(), later.manager.getSession(), "a heard transport was reported dead")
+                assertEquals(0, talking.lost.get())
+                assertEquals(1, stuck.lost.get())
+            } finally {
+                listOf(stuck, talking, later).forEach { it.manager.shutdownForTest() }
             }
         }
     }
@@ -218,14 +337,14 @@ class SshTransportIntegrationTest {
                         val server = Socket("127.0.0.1", target)
                         sockets += client; sockets += server
                         val mine = generation.incrementAndGet()
-                        pipe(client, server, mine, bytesPerSecond)
+                        pipe(client, server, mine, bytesPerSecond, up = true)
                         pipe(server, client, mine, 0)
                     }
                 }
             }
         }
 
-        private fun pipe(from: Socket, to: Socket, mine: Int, rate: Int) = thread(isDaemon = true) {
+        private fun pipe(from: Socket, to: Socket, mine: Int, rate: Int, up: Boolean = false) = thread(isDaemon = true) {
             val late = if (latencyMs > 0) java.util.concurrent.LinkedBlockingQueue<Pair<Long, ByteArray>>() else null
             if (rate > 0 && late != null) deliverLate(late, to, rate)
             runCatching {
@@ -233,7 +352,7 @@ class SshTransportIntegrationTest {
                 while (true) {
                     val n = from.getInputStream().read(buffer)
                     if (n < 0) break
-                    while (mine <= frozenBelow) Thread.sleep(50)
+                    while (mine <= frozenBelow || (up && upStalled)) Thread.sleep(50)
                     if (rate > 0 && late != null) { late.put(System.nanoTime() to buffer.copyOf(n)); continue }
                     to.getOutputStream().write(buffer, 0, n)
                     if (rate > 0) Thread.sleep(n * 1000L / rate)
@@ -257,6 +376,8 @@ class SshTransportIntegrationTest {
             runCatching { to.close() }
         }
 
+        /** Client to server stands still; the way back goes on. */
+        @Volatile var upStalled = false
         /** Connections made so far carry nothing any more, without being closed: a dead TCP path. */
         fun freeze() { frozenBelow = Int.MAX_VALUE }
         /** Connections made from now on work again. */

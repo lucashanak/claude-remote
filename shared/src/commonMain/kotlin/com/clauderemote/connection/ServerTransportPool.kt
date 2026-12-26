@@ -803,7 +803,8 @@ class ServerTransportPool(
                 CloudflareProxy(server.host, server.cloudflareToken).also { sess.setProxy(it) }
             } else null
             // C5: a direct socket's failed write closes the transport (never a cipher state a packet ahead of sshd's)
-            TransportWriteGuard.forServer(server.useCloudflareProxy, connectTimeout)?.let { sess.setSocketFactory(it) }
+            TransportWriteGuard.forServer(server.useCloudflareProxy, connectTimeout)?.let { sess.setSocketFactory(it); LinkPulse.register(sess, it.pulse) }
+            cf?.let { LinkPulse.register(sess, it.pulse) }
             sess.connectVerified(server.id, server.name, connectTimeout, serverStorage.hostKeys)
             // C1 (K-2): only now does the keepalive run over the tunnel (no socket to time out)
             cf?.armKeepAlive(sess)
