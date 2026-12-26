@@ -80,7 +80,7 @@ class SshTerminalHandle internal constructor(
                 System.arraycopy(CLEAR_PRELUDE, 0, it, 0, CLEAR_PRELUDE.size)
                 System.arraycopy(bufferedOutput, 0, it, CLEAR_PRELUDE.size, bufferedOutput.size)
             }
-        session.appendDirect(combined)
+        session.replay(combined)
         // Reset to live bottom deterministically on tab switch, clearing any
         // held scroll position and pending-output latch from the previous view.
         view.scrollToBottom()

@@ -434,6 +434,10 @@ suspend fun launchSession(
   `sendTerminalReply`: whenever the transport is up, never "not sent". The platforms hand them in apart from the keys:
   Termux (`SshTerminalSession`) — what the emulator writes while it processes received bytes (a paste or a mouse
   report, written outside that, stays user input); JediTerm — `TerminalStarter.sendBytes(…, userInput = false)`.
+  Stored output shown again (a tab switch, the terminal view coming back, a new activity) gets no answers: tmux takes such an
+  answer only to its own open question and passes a late DA or CPR to the pane as keys. What decides is the piece the emulator works
+  in, not the time: on the desktop the queue marks it (`SshTtyConnector.replaying`), on Android the replay runs in one call
+  (`SshTerminalSession.replay`). A query cut by the end of the stored output and finished by the live one is answered.
 - **One message, one tab (kolo 6, adv M2).** The input bar's send (a slash command key by key, other text as body +
   Enter) runs in `ClaudeControlService.sendMessage` for the tab read once at the send; a part that is not sent prints
   one "not sent" and stops the rest — never an Enter alone (also for the app's own slash commands and the login code).
