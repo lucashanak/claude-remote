@@ -564,7 +564,7 @@ class ReconnectLivenessTest {
         assertTrue("onSendMessage = { text -> activeTabId?.let { sessionOrchestrator.sendMessage(it, text) } }," in app, "read once, passed as an id")
         val screen = java.io.File("src/commonMain/kotlin/com/clauderemote/ui/TerminalScreen.kt").readText()
         assertTrue(Regex("""onSendCommand\((ch\.toString\(\)|text)\)""").find(screen) == null, "no part-by-part send that re-reads the tab")
-        assertEquals(2, Regex("""onSendMessage\(text\)""").findAll(screen).count(), "both input surfaces send one message")
+        assertEquals(1, Regex("""onSendMessage\(text\)""").findAll(screen).count(), "one input surface, one message")
     }
 
     // ---- kolo 7 -----------------------------------------------------------------------------------------------------

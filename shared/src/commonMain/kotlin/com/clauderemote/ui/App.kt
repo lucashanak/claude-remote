@@ -279,6 +279,9 @@ fun App(
         try { sessionOrchestrator.resolveSessionAccount(id) } catch (_: Exception) {}
     }
 
+    // What is written and not sent yet, per session; it goes with the session.
+    LaunchedEffect(tabs) { PromptDrafts.shared.retain(tabs.mapTo(HashSet()) { it.id }) }
+
     // ── Pane grid (Phase 1, low-risk) ──────────────────────────────────────
     var gridLayout by remember { mutableStateOf(GridLayout.ONE) }
     var paneSessions by remember { mutableStateOf(listOf<String?>(null, null, null, null)) }
@@ -1728,18 +1731,9 @@ fun App(
                                     emptyList()
                                 }
                                 if (files.isEmpty()) return@attachFile null
-                                val paths = files.mapNotNull { (bytes, name) ->
-                                    if (bytes.isEmpty() || name.isEmpty()) return@mapNotNull null
-                                    try {
-                                        withContext(Dispatchers.IO) {
-                                            sessionOrchestrator.uploadFile(id, bytes, name)
-                                        }
-                                    } catch (e: Exception) {
-                                        FileLogger.error("App", "File upload failed: $name", e)
-                                        null
-                                    }
+                                uploadPicked(files) { bytes, name ->
+                                    withContext(Dispatchers.IO) { sessionOrchestrator.uploadFile(id, bytes, name) }
                                 }
-                                paths.ifEmpty { null }
                             }
                         } else null,
                         onLoadSessionFile = { id, path ->

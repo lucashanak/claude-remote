@@ -283,6 +283,8 @@ fun TerminalScreen(
     onOpenJarvis: (() -> Unit)? = null,
     onOpenJarvisTalk: (() -> Unit)? = null,
     onOpenVelin: (() -> Unit)? = null,
+    /** What is written for each session and not sent yet. */
+    drafts: PromptDrafts = PromptDrafts.shared,
 ) {
     val c = CRTheme.colors
     val m = CRTheme.metrics
@@ -298,9 +300,14 @@ fun TerminalScreen(
     // FIX C: key dismiss state on activeTabId so switching to a different tab
     // that is also awaiting re-arms the auto-switch (no stale dismiss leak).
     var userDismissedPrompt by remember(activeTabId) { mutableStateOf(false) }
-    LaunchedEffect(awaitingChoice) { if (!awaitingChoice) userDismissedPrompt = false }
-    val promptAutoSwitch = autoOpenTerminalOnPrompt && awaitingChoice &&
-        terminalView == CRTerminalView.Transcript && !userDismissedPrompt
+    // The user asked for the terminal from the banner.
+    var userOpenedPrompt by remember(activeTabId) { mutableStateOf(false) }
+    LaunchedEffect(awaitingChoice) { if (!awaitingChoice) { userDismissedPrompt = false; userOpenedPrompt = false } }
+    // Decided once, when the prompt opens: with a message being written the view stays, for the keys on their way would
+    // answer the dialog (keyboard mode takes the field away and focuses the terminal).
+    val writing = remember(activeTabId, awaitingChoice) { awaitingChoice && activeTabId != null && !drafts.of(activeTabId).isEmpty }
+    val promptAutoSwitch = awaitingChoice && terminalView == CRTerminalView.Transcript &&
+        (userOpenedPrompt || autoOpenTerminalOnPrompt && !userDismissedPrompt && !writing)
     // Render-only view: the persisted `terminalView` is never mutated here.
     val effectiveTerminalView = if (promptAutoSwitch) CRTerminalView.Raw else terminalView
     // the terminal off the display may take no keys (crd), and the chat has to say so
@@ -401,7 +408,9 @@ fun TerminalScreen(
     val tmuxActivityByName = remember(remoteSessions) {
         remoteSessions.associate { it.tmuxSession.name to it.tmuxSession.lastActivity }
     }
-    var showExpanded by remember { mutableStateOf(false) }
+    // Own messages sent per session: the chat goes to its end with each of them.
+    var ownSends by remember { mutableStateOf(emptyMap<String, Int>()) }
+    fun countOwnSend() { activeTabId?.let { ownSends = ownSends + (it to (ownSends[it] ?: 0) + 1) } }
 
     // Tapping a path in a Claude answer opens the confirm dialog. Null when the
     // screen has no download capability, which also hides the links themselves.
@@ -1227,7 +1236,8 @@ fun TerminalScreen(
 
                 // Command palette
                 if (showPalette) {
-                    val paletteActions = remember(tabs, activeTabId, commands, closedPaletteEntries) {
+                    val dialogOpen = activeTabId?.let { sessionActivities[it] } == SessionActivity.APPROVAL_NEEDED
+                    val paletteActions = remember(tabs, activeTabId, commands, closedPaletteEntries, dialogOpen) {
                         buildPaletteActions(
                             tabs = tabs,
                             activeTabId = activeTabId,
@@ -1242,6 +1252,8 @@ fun TerminalScreen(
                             onNavigate = { target -> onNavigate?.invoke(target) },
                             onSwitchEffort = onSwitchEffort,
                             restoreClosed = closedPaletteEntries,
+                            dialogOpen = dialogOpen,
+                            onSendChatCommand = { countOwnSend(); onSendChatCommand(it) },
                         )
                     }
                     CommandPaletteDialog(
@@ -1260,8 +1272,8 @@ fun TerminalScreen(
                 // CLAUDE.md editor dialog
                 claudeMd?.let { ClaudeMdDialog(it, scope, crThemeSnapshot, onClose = { claudeMd = null }) }
 
-                // #70: thin banner shown only while the auto-switch is active.
-                if (promptAutoSwitch) {
+                // #70: thin banner while Claude asks: on the terminal it leads back to the chat, in the chat to the terminal.
+                if (awaitingChoice && terminalView == CRTerminalView.Transcript) {
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -1271,12 +1283,12 @@ fun TerminalScreen(
                         horizontalArrangement = Arrangement.SpaceBetween,
                     ) {
                         Text(
-                            "Claude is asking — answer here",
+                            if (promptAutoSwitch) "Claude is asking — answer here" else "Claude is asking",
                             style = CRType.bodyDim,
                             color = c.approval,
                         )
-                        TextButton(onClick = { userDismissedPrompt = true }) {
-                            Text("Back to chat", style = CRType.bodyDim, color = c.accent)
+                        TextButton(onClick = { userDismissedPrompt = promptAutoSwitch; userOpenedPrompt = !promptAutoSwitch }) {
+                            Text(if (promptAutoSwitch) "Back to chat" else "Open terminal", style = CRType.bodyDim, color = c.accent)
                         }
                     }
                 }
@@ -1422,6 +1434,7 @@ fun TerminalScreen(
                                                 },
                                                 onOpenImage = openImagePreview,
                                                 imageScope = sid,
+                                                ownSendTick = ownSends[sid] ?: 0,
                                                 accountLabel = accounts.firstOrNull { a ->
                                                     a.slug == (tab?.accountSlug ?: com.clauderemote.model.ClaudeAccount.DEFAULT_SLUG)
                                                 }?.initials,
@@ -1513,6 +1526,7 @@ fun TerminalScreen(
                                     },
                                     onOpenImage = openImagePreview,
                                     imageScope = activeTabId ?: "",
+                                    ownSendTick = ownSends[activeTabId] ?: 0,
                                     accountLabel = activeAccountLabel,
                                     fontScale = transcriptFontScale,
                                     onFontScaleChange = onTranscriptFontScaleChange,
@@ -1542,7 +1556,7 @@ fun TerminalScreen(
                         ) {
                             snippets.forEach { snip ->
                                 AssistChip(
-                                    onClick = { onSendChatCommand(snip) },
+                                    onClick = { countOwnSend(); onSendChatCommand(snip) },
                                     label = {
                                         Text(
                                             if (snip.length > 20) snip.take(18) + ".." else snip,
@@ -1564,9 +1578,10 @@ fun TerminalScreen(
                         var restored by remember { mutableStateOf<String?>(null) }
                         OutgoingStrip(outgoing, onRestore = { restored = it.text; onDropOutgoing(it.id) }, onDrop = { onDropOutgoing(it.id) })
                         PromptInputBar(
+                            draft = drafts.of(activeSession.id),
                             restored = restored,
                             onRestored = { restored = null },
-                            onSendChatCommand = onSendChatCommand,
+                            onSendChatCommand = { countOwnSend(); onSendChatCommand(it) },
                             commands = commands,
                             onSend = { text ->
                                 // Two send strategies depending on whether
@@ -1598,6 +1613,7 @@ fun TerminalScreen(
                                 //    rendered '[200~' literally.
                                 // kolo 6 (adv M2, F5): both strategies run in ClaudeControlService.sendMessage, for
                                 // the tab fixed at this send; a part that is not sent stops the rest (no Enter alone)
+                                countOwnSend()
                                 onSendMessage(text)
                             },
                             onSendCommand = onSendCommand,
@@ -1605,7 +1621,6 @@ fun TerminalScreen(
                             emptySendsEnter = effectiveTerminalView == CRTerminalView.Raw,
                             onAttachFile = onAttachFile,
                             inputFocusRequester = inputFocusRequester,
-                            onExpand = { showExpanded = true },
                         )
                     }
 
@@ -1698,22 +1713,6 @@ fun TerminalScreen(
             fableSessionIds = fableSessionIds,
         )
 
-        // ── ExpandedInput overlay ──────────────────────────────────────────
-        if (showExpanded) {
-            ExpandedInput(
-                onSend = { text ->
-                    // Match the PromptInputBar send strategy: char-by-char
-                    // for slash commands, body + delayed \r otherwise.
-                    // Bracketed-paste markers ([200~ … [201~) used to
-                    // wrap the payload here but claude in the tmux PTY
-                    // never negotiates \e[?2004h, so the markers ended
-                    // up in the prompt verbatim.
-                    onSendMessage(text)   // kolo 6: see PromptInputBar's onSend
-                    showExpanded = false
-                },
-                onDismiss = { showExpanded = false },
-            )
-        }
         // Foreground-only wake word lives with the prompt input now (it starts
         // dictation into that field), so it's wired up inside PromptInputBar.
     } // end BoxWithConstraints

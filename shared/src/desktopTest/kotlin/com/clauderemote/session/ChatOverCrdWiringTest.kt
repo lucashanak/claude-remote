@@ -214,7 +214,7 @@ class ChatOverCrdWiringTest {
     @Test fun onlyTheChatsOwnControlsAreWiredToIt() {
         val ui = File("src/commonMain/kotlin/com/clauderemote/ui")
         val screen = File(ui, "TerminalScreen.kt").readText()
-        assertTrue("onClick = { onSendChatCommand(snip) }" in screen)
+        assertTrue("onClick = { countOwnSend(); onSendChatCommand(snip) }" in screen)
         assertTrue("onEsc = if (effectiveTerminalView == CRTerminalView.Transcript) onSendChatEscape else onSendEscape," in screen)
         assertTrue("onClick = { onSendChatCommand(cmd.command); draft.setInput(\"\") }" in File(ui, "TerminalPromptInput.kt").readText())
         // H1: what is picked under the chat goes the way that says so there; an empty field sends no Enter
