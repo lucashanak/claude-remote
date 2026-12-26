@@ -424,9 +424,9 @@ private fun isoToEpochSeconds(iso: String?): Long? {
 
 /**
  * Tool calls that render as standalone prominent cards — never folded into a
- * collapsed tool group: questions, todo checklists, subagent launches, plans.
+ * collapsed tool group: questions, subagent launches, plans.
  */
-private val standaloneTools = setOf("AskUserQuestion", "TodoWrite", "Task", "Agent", "ExitPlanMode")
+private val standaloneTools = setOf("AskUserQuestion", "Task", "Agent", "ExitPlanMode")
 
 /**
  * Walk the entries and fuse any run of two-or-more consecutive ToolCall

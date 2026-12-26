@@ -31,6 +31,7 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.unit.dp
 import com.clauderemote.session.SessionOrchestrator
+import com.clauderemote.session.service.ToolImageFetch
 import com.clauderemote.ui.theme.CRTheme
 import com.clauderemote.ui.theme.CRType
 import kotlinx.coroutines.Dispatchers
@@ -151,7 +152,7 @@ internal object InlineImageCache {
     }
 }
 
-/** Why an inline image is not showing, and whether a download can still help. */
+/** Why an inline image is not showing. [offerDownload]: the picture itself is at fault, so only a download can still help. */
 internal data class Failure(val reason: String, val offerDownload: Boolean)
 
 private sealed interface LoadState {
@@ -174,9 +175,16 @@ internal fun InlineImage(
     load: ServerImageLoader,
     onOpen: OpenImagePreview?,
     onFileLink: ((String) -> Unit)?,
+    /**
+     * The picture is a part of the conversation and [path] only names it ([ToolImageThumb]): never a turntable sheet, whose
+     * detail sheets are files, never a download of whatever the file holds today, and no retry when the picture is at fault.
+     */
+    fromTranscript: Boolean = false,
+    /** Its load stands behind another transfer. */
+    waiting: Boolean = false,
 ) {
     val c = CRTheme.colors
-    val turntable = remember(path) { TurntableSheet.parse(path) }
+    val turntable = remember(path, fromTranscript) { if (fromTranscript) null else TurntableSheet.parse(path) }
     val turntableState = turntable?.let { rememberTurntableState(it) }
     // Fallback when no transcript hosts the full-screen view above the list.
     var fullScreen by remember { mutableStateOf(false) }
@@ -195,8 +203,11 @@ internal fun InlineImage(
         if (state is LoadState.Failed && attempt == 0) return@LaunchedEffect
         state = LoadState.Loading
         val outcome: LoadState = try {
-            val bytes = fetchPermits.withPermit { load(path) }
+            // A picture of the transcript waits for its turn in ToolImageFetch, not on the permits of the files.
+            val bytes = if (fromTranscript) load(path) else fetchPermits.withPermit { load(path) }
             when {
+                bytes === ToolImageFetch.NOT_IN_TRANSCRIPT ->
+                    LoadState.Failed(Failure("is not in the transcript", offerDownload = true))
                 bytes === SessionOrchestrator.DOWNLOAD_TOO_LARGE ->
                     LoadState.Failed(Failure("is too large to show here", offerDownload = true))
                 bytes == null -> LoadState.Failed(Failure("could not be loaded", offerDownload = false))
@@ -208,7 +219,7 @@ internal fun InlineImage(
                     val bitmap = withContext(Dispatchers.Default) {
                         com.clauderemote.util.decodeImageBitmapScaled(bytes, maxDim)
                     }
-                    if (bitmap == null) LoadState.Failed(Failure("is not a readable image", offerDownload = true))
+                    if (bitmap == null) LoadState.Failed(Failure("cannot be shown here", offerDownload = true))
                     else LoadState.Ready(InlineImageCache.Entry(bytes, bitmap))
                 }
             }
@@ -265,19 +276,24 @@ internal fun InlineImage(
                     .background(c.surface2),
                 contentAlignment = Alignment.Center,
             ) {
-                Text("Loading $name…", style = CRType.monoTiny, color = c.textDim)
+                Text(if (waiting) "Waiting for another transfer…" else "Loading $name…", style = CRType.monoTiny, color = c.textDim)
             }
             is LoadState.Failed -> {
-                val download = s.failure.offerDownload && onFileLink != null
+                val download = s.failure.offerDownload && onFileLink != null && !fromTranscript
+                val final = s.failure.offerDownload && fromTranscript
                 Text(
-                    "Image $name ${s.failure.reason} — " + if (download) "tap to download" else "tap to retry",
+                    "Image $name ${s.failure.reason}" + when {
+                        final -> ""
+                        download -> " — tap to download"
+                        else -> " — tap to retry"
+                    },
                     style = CRType.monoTiny,
                     color = c.textDim,
                     modifier = Modifier
                         .fillMaxWidth()
                         .clip(shape)
                         .background(c.surface2)
-                        .clickable(role = Role.Button) {
+                        .clickable(enabled = !final, role = Role.Button) {
                             if (download) {
                                 onFileLink?.invoke(path)
                             } else {

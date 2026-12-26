@@ -241,7 +241,11 @@ object TranscriptParser {
      */
     private fun parseAttachment(obj: JsonObject, state: ParseState) {
         val attachment = obj["attachment"]?.jsonObject ?: return
-        if (attachment["type"]?.jsonPrimitive?.contentOrNull != "queued_command") return
+        when (attachment["type"]?.jsonPrimitive?.contentOrNull) {
+            "queued_command" -> Unit
+            TASK_REMINDER_SUBTYPE -> return parseTaskReminder(obj, attachment, state)
+            else -> return
+        }
         // Only a human origin is a prompt; `peer` and `task-notification`
         // queue entries are agent plumbing and stay dropped.
         val origin = attachment["origin"]?.jsonObject?.get("kind")?.jsonPrimitive?.contentOrNull
@@ -255,6 +259,25 @@ object TranscriptParser {
             ?: attachment["timestamp"]?.jsonPrimitive?.contentOrNull
         state.emitUserPrompt(uuid, ts, text, fromQueue = true)
     }
+
+    /** Claude's task list as it is reminded of it; an empty one is sent in every session that has no tasks, and dropped. */
+    private fun parseTaskReminder(obj: JsonObject, attachment: JsonObject, state: ParseState) {
+        val uuid = obj["uuid"]?.jsonPrimitive?.contentOrNull ?: return
+        val tasks = (attachment["content"] as? JsonArray)?.filterIsInstance<JsonObject>().orEmpty()
+        if (tasks.isEmpty()) return
+        // Without the descriptions: nothing shows them.
+        val kept = JsonArray(tasks.map { task -> JsonObject(task.filterKeys { it in taskKeys }) })
+        state.emit(
+            TranscriptEntry.SystemNote(
+                id = uuid,
+                timestamp = obj["timestamp"]?.jsonPrimitive?.contentOrNull,
+                subtype = TASK_REMINDER_SUBTYPE,
+                text = kept.toString(),
+            )
+        )
+    }
+
+    private val taskKeys = setOf("id", "subject", "status", "activeForm", "owner")
 
     private fun parseUser(obj: JsonObject, state: ParseState) {
         val uuid = obj["uuid"]?.jsonPrimitive?.contentOrNull ?: return
@@ -314,14 +337,16 @@ object TranscriptParser {
                             // rendered as a permanent orphan.
                             val toolUseId = b["tool_use_id"]?.jsonPrimitive?.contentOrNull
                             val isError = b["is_error"]?.jsonPrimitive?.booleanOrNull ?: false
-                            val text = extractToolResultText(b["content"])
+                            val images = ArrayList<ToolImage>()
+                            val text = extractToolResultText(b["content"], images)
                             state.emit(
                                 TranscriptEntry.ToolResult(
                                     id = "$uuid#$idx",
                                     timestamp = ts,
                                     toolUseId = toolUseId,
                                     text = text,
-                                    isError = isError
+                                    isError = isError,
+                                    images = images
                                 )
                             )
                         }
@@ -361,25 +386,35 @@ object TranscriptParser {
         else -> ""
     }
 
-    private fun extractToolResultText(content: JsonElement?): String {
-        if (content == null) return ""
-        return when (content) {
-            is JsonPrimitive -> content.contentOrNull ?: ""
-            // mapNotNull (not joinToString-with-"") so non-text blocks don't
-            // emit blank lines, and an image-only result isn't rendered as an
-            // empty body the user reads as "nothing happened".
-            is JsonArray -> content.jsonArray.mapNotNull { item ->
-                val o = item as? JsonObject ?: return@mapNotNull null
-                when (o["type"]?.jsonPrimitive?.contentOrNull) {
+    /** The result as text; the pictures that can be fetched are added to [images]. */
+    private fun extractToolResultText(content: JsonElement?, images: MutableList<ToolImage>): String = when (content) {
+        is JsonPrimitive -> content.contentOrNull ?: ""
+        // Blocks with nothing to say are skipped (they would leave blank
+        // lines), and an image-only result isn't rendered as an
+        // empty body the user reads as "nothing happened".
+        is JsonArray -> buildString {
+            var first = true
+            for (item in content) {
+                val o = item as? JsonObject ?: continue
+                val type = o["type"]?.jsonPrimitive?.contentOrNull
+                val source = if (type == "image") o["source"] as? JsonObject else null
+                val sourceType = (source?.get("type") as? JsonPrimitive)?.contentOrNull
+                val part = when (type) {
                     "text" -> o["text"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotEmpty() }
-                    "image" -> "[image]"
+                    "image" -> if (sourceType == null || sourceType == "base64") "[image]" else "[image: $sourceType]"
                     "tool_reference" ->
                         o["tool_name"]?.jsonPrimitive?.contentOrNull?.let { "[tool: $it]" } ?: "[tool_reference]"
                     else -> null
+                } ?: continue
+                if (!first) append('\n')
+                first = false
+                if (sourceType == "base64") {
+                    images += ToolImage((source?.get("media_type") as? JsonPrimitive)?.contentOrNull.orEmpty(), length)
                 }
-            }.joinToString("\n")
-            else -> ""
+                append(part)
+            }
         }
+        else -> ""
     }
 
     private fun parseAssistant(
@@ -524,6 +559,13 @@ object TranscriptParser {
             "Glob" -> input["pattern"]?.jsonPrimitive?.contentOrNull.orEmpty()
             "Agent", "Task" -> input["description"]?.jsonPrimitive?.contentOrNull.orEmpty()
             "WebFetch" -> input["url"]?.jsonPrimitive?.contentOrNull.orEmpty()
+            "TaskCreate" -> input["subject"]?.jsonPrimitive?.contentOrNull.orEmpty()
+            "TaskUpdate" -> listOfNotNull(
+                input["taskId"]?.jsonPrimitive?.contentOrNull?.let { "#$it" },
+                input["status"]?.jsonPrimitive?.contentOrNull?.let { "→ $it" },
+                input["subject"]?.jsonPrimitive?.contentOrNull,
+            ).joinToString(" ")
+            "TodoWrite" -> "${(input["todos"] as? JsonArray)?.size ?: 0} todos"
             "WebSearch" -> input["query"]?.jsonPrimitive?.contentOrNull.orEmpty()
             "AskUserQuestion" -> {
                 // Summary = the first question's text so the collapsed/chat row

@@ -5586,6 +5586,12 @@ class SessionOrchestrator(
     suspend fun downloadFileCapped(sessionId: String, remotePath: String, maxBytes: Long, timeoutMs: Long): ByteArray? =
         remoteOps.downloadFile(sessionId, remotePath, maxBytes, timeoutMs)
 
+    /** Picture [index] of the result of [toolUseId] in the transcript [uuid] of [sessionId]; see [com.clauderemote.session.service.ToolImageFetch]. */
+    suspend fun toolImage(sessionId: String, uuid: String, toolUseId: String, index: Int, timeoutMs: Long, onWait: (Boolean) -> Unit): ByteArray? {
+        val serverId = connectionRegistry.serverIdOf(sessionId) ?: return null
+        return com.clauderemote.session.service.ToolImageFetch.fetch(connectionRegistry, serverId, uuid, toolUseId, index, timeoutMs, onWait)
+    }
+
     /**
      * Which of [remotePaths] are regular files. Used to confirm the paths Claude
      * mentions in chat before rendering them as download links.

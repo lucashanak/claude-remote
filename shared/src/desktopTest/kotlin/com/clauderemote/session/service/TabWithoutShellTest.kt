@@ -200,7 +200,8 @@ class TabWithoutShellTest {
     @Test fun upload() = runBlocking {
         var got: ByteArray? = null
         answer = { _, stdin -> got = stdin; ExecResult("", 0) }
-        assertEquals("/tmp/claude-uploads/a.txt", RemoteOpsService(scope, registry, tabs).uploadFile("t1", byteArrayOf(1, 2), "a.txt"))
+        val path = RemoteOpsService(scope, registry, tabs).uploadFile("t1", byteArrayOf(1, 2), "a.txt")
+        assertTrue(Regex("/tmp/claude-uploads/[0-9]+-[0-9a-f]{4}/a\\.txt").matches(path), path)
         assertEquals(listOf<Byte>(1, 2), got?.toList())
     }
 

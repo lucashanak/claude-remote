@@ -63,7 +63,7 @@ import org.jetbrains.skia.Surface
 @OptIn(InternalComposeUiApi::class)
 class TranscriptCardsDrawTest {
 
-    private class Drawn(val width: Int, val height: Int, density: Density, content: @Composable () -> Unit) : AutoCloseable {
+    internal class Drawn(val width: Int, val height: Int, density: Density, content: @Composable () -> Unit) : AutoCloseable {
         private val owners = mutableListOf<SemanticsOwner>()
         private val platform = object : PlatformContext by PlatformContext.Empty {
             override val semanticsOwnerListener = object : PlatformContext.SemanticsOwnerListener {
@@ -120,11 +120,18 @@ class TranscriptCardsDrawTest {
             return Color(Bitmap.makeFromImage(image).getColor(x.toInt(), y.toInt())).also { check(it.alpha == 1f) { "nothing drawn at $x, $y" } }
         }
 
+        fun png(): ByteArray = surface.makeImageSnapshot().encodeToData()!!.bytes
+
         fun click(at: Offset) {
             scene.sendPointerEvent(PointerEventType.Move, at)
             scene.sendPointerEvent(PointerEventType.Press, at, buttons = PointerButtons(isPrimaryPressed = true), button = PointerButton.Primary)
             settle()
             scene.sendPointerEvent(PointerEventType.Release, at, buttons = PointerButtons(), button = PointerButton.Primary)
+            settle()
+        }
+
+        fun wheel(dy: Float) {
+            scene.sendPointerEvent(PointerEventType.Scroll, Offset(width / 2f, height - 60f), scrollDelta = Offset(0f, dy))
             settle()
         }
 

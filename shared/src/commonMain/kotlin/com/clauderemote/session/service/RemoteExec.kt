@@ -440,7 +440,8 @@ internal class PooledRemoteExec(
  *
  * Permits per server: SHORT 6 (SFTP shares them), LONG 2 (notify watcher, streamd),
  * 8 channels in total. A periodic poller ([ExecKind.POLL]) takes a SHORT permit only while more than
- * [Limits.interactiveReserve] are free and never waits for one (no permit = the tick is skipped by its caller);
+ * [Limits.interactiveReserve] are free and never waits for one (no permit = the tick is skipped by its caller); a heavy
+ * transfer ([KeepsReserve]) is held to the same reserve, but waits;
  * an open the caller gave up on keeps its slot until it resolves ([com.clauderemote.connection.ChannelOpen]). Permits belong to a transport GENERATION
  * ([ExecTransportManager.generation]): when the transport dies every permit of the
  * old generation is void and waiters re-evaluate against the new one — a leaked
@@ -486,7 +487,10 @@ internal class GatedExecChannels(
         val short: Int = 6,
         val long: Int = 2,
         val fallbackLong: Int = 2,
-        /** SHORT permits a [ExecKind.POLL] never takes: attach, listing, launch, a reply, `pollNow` of the Stop path. */
+        /**
+         * SHORT permits a [ExecKind.POLL] and a heavy transfer ([KeepsReserve]) never take: attach, listing, launch, a reply,
+         * `pollNow` of the Stop path.
+         */
         val interactiveReserve: Int = 2,
         /** B2a E2: a server with crd on gives one SHORT permit to its CRP channel — SHORT [crdShort] + LONG + CRP [crp]. */
         val crdShort: Int = 5,
@@ -648,6 +652,8 @@ internal class GatedExecChannels(
 
     private suspend fun acquire(serverId: String, kind: ExecKind, acquireTimeoutMs: Long): Permit {
         val poll = kind == ExecKind.POLL
+        // a poll and a heavy transfer leave the last permits to what a user waits on
+        val keepsReserve = poll || kotlinx.coroutines.currentCoroutineContext()[KeepsReserve.Key] != null
         val crp = kind == ExecKind.CRP
         if (crp && !crdOn(serverId)) throw ExecUnavailable(ExecUnavailableReason.NOT_UP, "exec unavailable: crd is off for this server")
         // a poller never waits: no permit now = its tick is skipped (C1, priority class)
@@ -677,7 +683,7 @@ internal class GatedExecChannels(
                 session = fb ?: throw ExecUnavailable(ExecUnavailableReason.NOT_UP)
                 where = Where.FALLBACK
             }
-            val permit = waitForPermit(serverId, gate, where, isLong, poll, gen, session, deadline, crp)
+            val permit = waitForPermit(serverId, gate, where, isLong, poll, keepsReserve, gen, session, deadline, crp)
             // the transport may have died or been replaced while we waited
             if (permit != null && where == Where.FALLBACK) {
                 val counted = kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) { reserveFallback(serverId, session) }
@@ -703,6 +709,7 @@ internal class GatedExecChannels(
         where: Where,
         isLong: Boolean,
         poll: Boolean,
+        keepsReserve: Boolean,
         gen: Long,
         session: com.jcraft.jsch.Session,
         deadline: Long,
@@ -724,7 +731,7 @@ internal class GatedExecChannels(
                         crp -> if (gate.crp < caps.crp && inUse < caps.total) { gate.crp++; true } else false
                         isLong -> if (gate.long < caps.long && inUse < caps.total) { gate.long++; true } else false
                         else -> {
-                            val cap = if (poll) caps.short - limits.interactiveReserve else caps.short
+                            val cap = if (keepsReserve) caps.short - limits.interactiveReserve else caps.short
                             if (gate.short + gate.pending < cap && inUse < caps.total) { gate.short++; true } else false
                         }
                     }

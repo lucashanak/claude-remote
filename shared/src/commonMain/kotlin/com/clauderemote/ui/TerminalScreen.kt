@@ -1582,6 +1582,7 @@ fun TerminalScreen(
                     if (activeSession != null && !(keyboardMode && effectiveTerminalView == CRTerminalView.Raw)) {
                         var restored by remember { mutableStateOf<String?>(null) }
                         OutgoingStrip(outgoing, onRestore = { restored = it.text; onDropOutgoing(it.id) }, onDrop = { onDropOutgoing(it.id) })
+                        UploadWaitNotice(activeSession.id)
                         PromptInputBar(
                             draft = drafts.of(activeSession.id),
                             restored = restored,

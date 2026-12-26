@@ -1204,7 +1204,15 @@ fun App(
 
     CRTheme(appearance = appearance) {
     // No Material theme of its own in here: CRTheme sets the colours, a light one put black text on its dark surfaces.
-    androidx.compose.runtime.CompositionLocalProvider(LocalColorsInverted provides (invertColors && !isMobile)) {
+    val toolImages = remember(sessionOrchestrator) {
+        ToolImageLoader { id, uuid, toolUseId, index, onWait ->
+            sessionOrchestrator.toolImage(id, uuid, toolUseId, index, INLINE_TIMEOUT_MS, onWait)
+        }
+    }
+    androidx.compose.runtime.CompositionLocalProvider(
+        LocalColorsInverted provides (invertColors && !isMobile),
+        LocalToolImageLoader provides toolImages,
+    ) {
         val insets = if (currentScreen == Screen.TERMINAL) {
             WindowInsets.systemBars.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal)
                 .union(WindowInsets.ime)

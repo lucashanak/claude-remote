@@ -187,8 +187,9 @@ class ExecPortTableTest {
             ConnectionRegistry.kt#execRead stage-a
             ConnectionRegistry.kt#execRead#2 stage-a
             GitStatusService.kt#probeGitStatusOnce git.status
+            HeavyTransfers.kt#execHeavy stage-a
             RemoteOpsService.kt#tmuxScroll remote.scroll
-            RemoteOpsService.kt#uploadFile stage-a
+            RemoteOpsService.kt#upload stage-a
             RemoteOpsService.kt#readClaudeMd stage-a
             RemoteOpsService.kt#saveClaudeMd stage-a
             ServerBootstrap.kt#installSessionOps stage-a

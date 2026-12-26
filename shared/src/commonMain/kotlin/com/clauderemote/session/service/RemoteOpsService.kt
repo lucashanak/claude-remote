@@ -148,8 +148,16 @@ internal class RemoteOpsService(
      * flight on 7 shells, another transfer, or an exec transport that is briefly down. It fails at once with
      * "No free SSH channel" only when no room can come ([ConnectionRegistry.transferMayFindRoom]: the exec transport
      * switched off or closed and 8 shells on the tab transports).
+     *
+     * One of the server's heavy transfers ([withHeavyTransfer]): it may wait for another one first ([WaitingUploads] says
+     * so), and the deadline starts after that.
      */
     suspend fun uploadFile(sessionId: String, bytes: ByteArray, fileName: String): String {
+        val serverId = registry.serverIdOf(sessionId) ?: return upload(sessionId, bytes, fileName)
+        return withHeavyTransfer(serverId, onWait = { WaitingUploads.set(sessionId, it) }) { upload(sessionId, bytes, fileName) }
+    }
+
+    private suspend fun upload(sessionId: String, bytes: ByteArray, fileName: String): String {
         val deadline = System.currentTimeMillis() + TRANSFER_DEADLINE_MS
         // A directory for each upload: a second `image.png` must not replace the first one, which Claude may not have read yet.
         val remoteDir = "$UPLOAD_ROOT/${System.currentTimeMillis() / 1000}-${java.util.UUID.randomUUID().toString().take(4)}"
@@ -302,7 +310,7 @@ internal class RemoteOpsService(
         maxBytes: Long = DOWNLOAD_SIZE_LIMIT,
         /** Abort a transfer that runs longer than this (a FIFO, a dead link). */
         timeoutMs: Long = 0,
-    ): ByteArray? = withContext(Dispatchers.IO) {
+    ): ByteArray? = withContext(Dispatchers.IO + KeepsReserve) {
         // Without room the download looks again until this deadline, holding nothing meanwhile (R3-1), unless no room can
         // come ([ConnectionRegistry.transferMayFindRoom]); the transfer itself gets what is left of [timeoutMs].
         val deadline = System.currentTimeMillis() + if (timeoutMs > 0) timeoutMs else TRANSFER_DEADLINE_MS
@@ -321,8 +329,9 @@ internal class RemoteOpsService(
                             try { sftpDownload(sftp, remotePath, maxBytes, timeLeft()) } finally { sftp.disconnect() }
                         }
                     } catch (e: ExecUnavailable) {
-                        if (e.reason != ExecUnavailableReason.NOT_UP || !registry.transferMayFindRoom(serverId) ||
-                            System.currentTimeMillis() >= deadline) throw e
+                        // no permit now is no room now: the reserve stays free, so a few pictures at once take turns
+                        if ((e.reason != ExecUnavailableReason.NOT_UP && e.reason != ExecUnavailableReason.GATE_TIMEOUT) ||
+                            !registry.transferMayFindRoom(serverId) || System.currentTimeMillis() >= deadline) throw e
                     }
                 } else {
                     val conn = registry.ssh(sessionId) ?: return@withContext null

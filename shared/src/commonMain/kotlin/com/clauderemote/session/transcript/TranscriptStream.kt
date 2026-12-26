@@ -641,11 +641,15 @@ internal object TranscriptReadCommand {
      * Records [TranscriptParser] drops, left out before the lines are counted: they are most of a transcript (2000 raw
      * lines held a median of 450 records the parser reads, at worst none). A list of what to drop, not of what to keep — an
      * unknown record costs a line, a wrong guess would cost the conversation. Anchored at the record's own keys: a quoted
-     * `"attachment"` inside a text is escaped, and `[^{]*` stops at the first nested object. The one attachment the parser
-     * reads is `queued_command`, hence `[^q]`.
+     * `"attachment"` inside a text is escaped, and `[^{]*` stops at the first nested object. The attachments the parser
+     * reads are `queued_command` and a `task_reminder` that lists something; basic grep has no "all but these", hence the
+     * patterns letter by letter.
      */
-    private val DROPPED = listOf(
-        "^{[^{]*\"attachment\":{\"type\":\"[^q]",
+    internal val DROPPED = listOf(
+        "^{[^{]*\"attachment\":{\"type\":\"[^qt]",
+        "^{[^{]*\"attachment\":{\"type\":\"t[^a]",
+        "^{[^{]*\"attachment\":{\"type\":\"task_[^r]",
+        "^{[^{]*\"attachment\":{\"type\":\"task_reminder\",\"content\":\\[\\]",
         "^{\"type\":\"api-request",
         "^{\"type\":\"file-history-",
     ) + listOf(
@@ -654,11 +658,22 @@ internal object TranscriptReadCommand {
     ).map { "^{\"type\":\"$it\"" }
 
     /**
+     * A filter for the lines of a transcript: empties the base64 of pictures, which the chat fetches on demand
+     * ([com.clauderemote.session.service.ToolImageFetch]). A picture `Read` returned is in its record twice (the block and
+     * `toolUseResult.file.base64`), a median of 333 kB a line, and pictures pushed 5x more records out of the backlog than
+     * fit without them. The record stays, with the picture's type. 200 and not more: BSD sed knows no repetition over 255.
+     */
+    internal const val CUT_IMAGES =
+        "LC_ALL=C sed -e 's/\"data\":\"[A-Za-z0-9+\\/=]\\{200,\\}\"/\"data\":\"\"/g' " +
+            "-e 's/\"base64\":\"[A-Za-z0-9+\\/=]\\{200,\\}\"/\"base64\":\"\"/g'"
+
+    /**
      * Reads `$FILE`: from [offset] on, or — [offset] <= 0, or the file is shorter (rotation) — its last [maxLines] lines that
      * matter. Ends with `__OFFSET__<next offset> <where the read began>`.
      *
      * The size is taken first and the read ends there, whatever is appended meanwhile. The next offset is the end of the last
-     * COMPLETE line: a record caught half-written is read again whole, a poll from its middle would lose it.
+     * COMPLETE line: a record caught half-written is read again whole, a poll from its middle would lose it. Both offsets
+     * count the file's bytes, not what is left of them after [CUT_IMAGES].
      */
     fun body(offset: Long, maxLines: Int): String = buildString {
         append("SZ=\$(wc -c < \"\$FILE\" 2>/dev/null || echo 0); SZ=\$((SZ)); FROM=").append(offset.coerceAtLeast(0)).append("; ALL=; ")
@@ -669,8 +684,8 @@ internal object TranscriptReadCommand {
         append("END=\$((SZ-\$(part \$SZ | tail -n 1 | wc -c))); fi; ")
         append("if [ -n \"\$ALL\" ]; then part \$SZ | LC_ALL=C grep -av")
         DROPPED.forEach { append(" -e '").append(it).append("'") }
-        append(" | tail -n ").append(maxLines).append(" | tail -c ").append(BACKLOG_MAX_BYTES).append("; ")
-        append("elif [ \"\$END\" -gt \"\$FROM\" ]; then part \$END; fi; ")
+        append(" | tail -n ").append(maxLines).append(" | ").append(CUT_IMAGES).append(" | tail -c ").append(BACKLOG_MAX_BYTES).append("; ")
+        append("elif [ \"\$END\" -gt \"\$FROM\" ]; then part \$END | ").append(CUT_IMAGES).append("; fi; ")
         append("printf '\\n__OFFSET__%s %s\\n' \"\$END\" \"\$FROM\"")
     }
 }

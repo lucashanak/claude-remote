@@ -151,6 +151,83 @@ class TranscriptStreamPollTest {
         assertTrue(until { s.contextTokens.value == null }, "the compaction after the usage")
     }
 
+    private fun attachment(id: String, body: String) =
+        """{"parentUuid":"p","isSidechain":false,"attachment":{$body},"type":"attachment","uuid":"$id","timestamp":"2026-06-07T10:00:00.000Z"}""" + "\n"
+    private val task = """{"id":"3","subject":"Napsat testy","description":"dlouhy popis","status":"pending","blocks":[],"blockedBy":[]}"""
+
+    /** Of all attachments whose type starts like the two we read, only those two come over the wire. */
+    @Test fun onlyATaskReminderWithTasksPassesTheFilter() {
+        val dropped = listOf(
+            """"type":"task_reminder","content":[],"itemCount":0""", """"type":"total_tokens_reminder","used":1""",
+            """"type":"task_status","taskId":"b1"""", """"type":"thinking_drop","n":1""", """"type":"todo_reminder","content":[$task]""",
+            """"type":"hook_success","content":"x"""",
+        )
+        file(a).writeText(
+            user("1", "one") + dropped.mapIndexed { i, d -> attachment("d$i", d) }.joinToString("") +
+                attachment("t", """"type":"task_reminder","content":[$task],"itemCount":1""") + queued("q", "z fronty")
+        )
+        // The command itself: the parser would drop most of them too.
+        val out = shell(TranscriptReadCommand.body(0, 100)).lines().filter { it.startsWith("{") }
+        assertEquals(listOf("1", "t", "q"), out.map { Regex(""""uuid":"(\w+)"""").find(it)!!.groupValues[1] })
+        val s = stream(); s.start(a)
+        assertTrue(until { s.entries.value.size == 3 }, "${s.entries.value}")
+        val note = s.entries.value[1] as TranscriptEntry.SystemNote
+        assertEquals("task_reminder", note.subtype)
+    }
+
+    private fun shell(body: String): String =
+        ProcessBuilder("sh", "-c", "FILE='${file(a).path}'; $body").start().inputStream.readBytes().toString(Charsets.UTF_8)
+
+    /** A result of `Read` on a picture: the base64 is there twice, and mostly before its `media_type`. */
+    private fun picture(id: String, size: Int, typeFirst: Boolean = false): String {
+        val data = "iVBORw0KGgo+/".repeat(size / 13 + 1).take(size - 2) + "=="
+        val source = if (typeFirst) """"type":"base64","media_type":"image/png","data":"$data"""" else """"type":"base64","data":"$data","media_type":"image/png""""
+        return """{"parentUuid":"p","isSidechain":false,"type":"user","message":{"role":"user","content":[{"tool_use_id":"t$id","type":"tool_result",""" +
+            """"content":[{"type":"image","source":{$source}}]}]},"uuid":"$id","timestamp":"2026-06-07T10:00:00.000Z",""" +
+            """"toolUseResult":{"type":"image","file":{"base64":"$data","type":"image/png","originalSize":$size}}}""" + "\n"
+    }
+
+    /** 12 MB of pictures behind a prompt: without their base64 the prompt is still within the 6 MB, and the records stay. */
+    @Test fun picturesDoNotPushTheConversationOut() {
+        file(a).writeText(user("1", "zacatek") + (1..20).joinToString("") { picture("i$it", 300_000, typeFirst = it % 2 == 0) } + user("2", "konec"))
+        val out = shell(TranscriptReadCommand.body(0, 2_001))
+        assertTrue(out.length < 20_000, "${out.length} characters came")
+        val s = stream(); s.start(a)
+        assertTrue(until { s.texts().isNotEmpty() })
+        assertEquals(listOf("zacatek", "konec"), s.texts())
+        assertFalse(s.historyTruncated.value)
+        val results = s.entries.value.filterIsInstance<TranscriptEntry.ToolResult>()
+        assertEquals(20, results.size)
+        assertTrue(results.all { it.text == "[image]" && it.images == listOf(ToolImage("image/png", 0)) }, "$results")
+        assertEquals(file(a).length(), s.offsetFor(a), "the offset counts the file, not what came")
+        // An increment too, and the one after it goes on from the right byte.
+        file(a).appendText(picture("j", 300_000) + user("3", "dalsi"))
+        assertTrue(until { "dalsi" in s.texts() })
+        assertEquals(file(a).length(), s.offsetFor(a))
+        file(a).appendText(user("4", "posledni"))
+        assertTrue(until { "posledni" in s.texts() })
+        assertEquals(25, s.entries.value.size)
+    }
+
+    @Test fun anIncrementComesWithoutThePictures() {
+        val head = user("1", "one")
+        file(a).writeText(head + picture("i", 300_000))
+        val out = shell(TranscriptReadCommand.body(head.length.toLong(), 2_001))
+        assertTrue(out.length < 1_000, "${out.length}")
+        assertTrue(out.trimEnd().endsWith("__OFFSET__${file(a).length()} ${head.length}"))
+    }
+
+    /** What only looks like a picture stays: a quoted record, a short value, a text of base64 letters. */
+    @Test fun onlyPicturesAreCut() {
+        val long = "A".repeat(400)
+        val lines = listOf(
+            user("1", """vidim \"data\":\"$long\" a dal"""), user("2", long),
+            """{"type":"assistant","uuid":"3","message":{"content":[{"type":"tool_use","id":"x","name":"Up","input":{"data":"QUJD","base64":"QUJD"}}]}}""" + "\n",
+        )
+        file(a).writeText(lines.joinToString(""))
+        assertEquals(lines.joinToString(""), shell(TranscriptReadCommand.body(0, 100)).substringBefore("\n__OFFSET__"))
+    }
+
     /** One NUL in a record and grep without `-a` calls the whole file binary: an empty chat. */
     @Test fun aNulByteDoesNotHideTheBacklog() {
         file(a).writeBytes(user("1", "one").toByteArray() + byteArrayOf(0, 10) + user("2", "two").toByteArray())

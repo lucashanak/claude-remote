@@ -58,6 +58,7 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.lazy.LazyListScope
 import com.clauderemote.model.SessionActivity
 import com.clauderemote.session.status.RemoteSessionStatus
+import com.clauderemote.session.transcript.TASK_REMINDER_SUBTYPE
 import com.clauderemote.session.transcript.TranscriptEntry
 import com.clauderemote.voice.SpeakerButton
 import com.clauderemote.ui.components.CRCard
@@ -121,7 +122,8 @@ internal fun shouldShowEntry(
     showThinking: Boolean,
     pairedResultIds: Set<String>,
 ): Boolean = when (entry) {
-    is TranscriptEntry.SystemNote -> showSystem || entry.subtype in alwaysShownSystemNotes
+    // Read by [taskBoard]; as a row it would be a piece of JSON.
+    is TranscriptEntry.SystemNote -> entry.subtype != TASK_REMINDER_SUBTYPE && (showSystem || entry.subtype in alwaysShownSystemNotes)
     is TranscriptEntry.AssistantThinking -> showThinking
     // Paired results are rendered inside their tool-call card.
     is TranscriptEntry.ToolResult -> entry.id !in pairedResultIds
@@ -221,8 +223,10 @@ fun TranscriptView(
     val filtered = remember(entries, showSystem, showThinking, pairedResultIds) {
         entries.filter { shouldShowEntry(it, showSystem, showThinking, pairedResultIds) }
     }
-    // Find the most recent TodoWrite tool_use to derive an open-todo count.
-    val todoPending = remember(entries) { countOpenTodos(entries) }
+    val allTasks = remember(entries) { taskBoard(entries) }
+    // What the user opened or closed wins over "open while Claude works".
+    var tasksExpanded by remember(sessionKey) { mutableStateOf<Boolean?>(null) }
+    var toTasksTick by remember(sessionKey) { mutableStateOf(0) }
 
     // Decay a stuck WORKING state. The prompt detector that drives `activity`
     // runs off the terminal's rendered screen — when the user is in the
@@ -287,6 +291,9 @@ fun TranscriptView(
 
     val skeletonShowing = effectiveActivity == SessionActivity.WORKING
     val awaitingShowing = effectiveActivity == SessionActivity.APPROVAL_NEEDED
+    val turnRuns = skeletonShowing || awaitingShowing
+    // All done and the turn is over: nothing left to follow.
+    val tasks = allTasks.takeIf { it.open > 0 || (turnRuns && it.items.isNotEmpty()) }
 
     Column(modifier = modifier) {
         StatusBar(
@@ -297,7 +304,8 @@ fun TranscriptView(
             sessionResetMin = sessionResetMin,
             weekResetMin = weekResetMin,
             latencyMs = latencyMs,
-            todoPending = todoPending,
+            tasks = tasks,
+            onTasks = { toTasksTick++ },
             activeSkill = remoteStatus?.activeSkill,
             activeSubagents = remoteStatus?.activeSubagents ?: 0,
             activity = effectiveActivity,
@@ -581,6 +589,7 @@ fun TranscriptView(
                 jumpToBottom()
             }
         }
+        LaunchedEffect(toTasksTick) { if (toTasksTick > 0) jumpToBottom() }
         fun gotoMatch(pos: Int) {
             if (searchMatches.isEmpty()) return
             val p = ((pos % searchMatches.size) + searchMatches.size) % searchMatches.size
@@ -671,9 +680,14 @@ fun TranscriptView(
             // Full-screen turntables live here, above the list, so one opened
             // from an answer survives that item scrolling out (see TurntableHost).
             val turntableHost = remember { TurntableHost() }
+            val toolImageLoader = LocalToolImageLoader.current
+            val toolImages = remember(toolImageLoader, imageScope, claudeSessionId, onOpenImage) {
+                if (toolImageLoader == null || claudeSessionId.isNullOrBlank()) null
+                else ToolImageSource(imageScope, claudeSessionId, toolImageLoader, onOpenImage)
+            }
             Box(Modifier.fillMaxSize()) {
                 turntableHost.Content()
-                CompositionLocalProvider(LocalTurntableHost provides turntableHost) {
+                CompositionLocalProvider(LocalTurntableHost provides turntableHost, LocalToolImages provides toolImages) {
                 SelectionContainer {
                     LazyColumn(
                         state = listState,
@@ -730,8 +744,6 @@ fun TranscriptView(
                                         is TranscriptEntry.ToolCall -> when (e.name) {
                                             "AskUserQuestion" ->
                                                 AskUserQuestionCard(e, resultsByToolId[e.toolUseId])
-                                            "TodoWrite" ->
-                                                TodoChecklistCard(e, resultsByToolId[e.toolUseId])
                                             "Task", "Agent" ->
                                                 AgentCard(e, resultsByToolId[e.toolUseId])
                                             "ExitPlanMode" ->
@@ -754,6 +766,10 @@ fun TranscriptView(
                                     is RenderItem.TimeGap -> TimeGapRow(item.label)
                                 }
                             }
+                        }
+                        if (tasks != null) item(key = TASKS_KEY) {
+                            val open = tasksExpanded ?: turnRuns
+                            TaskListCard(tasks, open) { tasksExpanded = !open }
                         }
                         if (effectiveActivity == SessionActivity.WORKING) {
                             item(key = "__working_skeleton__") { WorkingSkeletonCard() }
@@ -926,15 +942,4 @@ private fun TranscriptSearchBar(
             Text("✕", style = CRType.mono, color = c.textDim)
         }
     }
-}
-
-private val openTodoRegex = Regex("\"status\"\\s*:\\s*\"(pending|in_progress)\"")
-
-private fun countOpenTodos(entries: List<TranscriptEntry>): Int {
-    val last = entries.asReversed().firstOrNull {
-        it is TranscriptEntry.ToolCall && it.name == "TodoWrite"
-    } as? TranscriptEntry.ToolCall ?: return 0
-    val json = last.fullInput
-    if (json.isBlank()) return 0
-    return openTodoRegex.findAll(json).count()
 }
