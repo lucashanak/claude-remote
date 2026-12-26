@@ -777,24 +777,24 @@ if c is None:
 else:
     if "if" in c: errs.append("crd job has an if")
     if "needs" in c: errs.append("crd job has needs")
-    if c.get("timeout-minutes") != 20: errs.append("crd timeout-minutes")
+    if c.get("timeout-minutes") != 40: errs.append("crd timeout-minutes")
     env = c.get("env") or {}
     if env.get("GOTOOLCHAIN") != "local" or env.get("CRD_REQUIRE_TMUX") != "1": errs.append("crd env pins")
     text = "\n".join(st.get("run", "") for st in c.get("steps", []))
     for need in ("go vet ./...", "bash ../scripts/ci/crd-go-test.sh rest nocgo", "python3 -I gen.py --check",
                  "go run ./tools/crdlint .", "bash scripts/ci/test-tests-gate.sh", "statically linked",
-                 "go list -deps ./cmd/crd", "/internal/testenv$"):
+                 "go list -deps ./cmd/crd", "/internal/testenv$", "bash ../scripts/ci/install-tmux.sh"):
         if need not in text: errs.append("crd step missing: " + need)
     if any("if" in st for st in c.get("steps", [])): errs.append("a crd step has an if")
     if "secrets." in yaml.safe_dump(c): errs.append("crd job uses secrets")
 # The rest of the Go tests: -race, and internal/installtest (both ways) in three parts. As strict as the crd job.
-for name, cmd, parts in (("crd-race", "bash scripts/ci/crd-go-test.sh rest race", None),
-                         ("crd-install", "bash scripts/ci/crd-go-test.sh install ${{ matrix.shard }}/3", [1, 2, 3])):
+for name, cmd, parts, limit in (("crd-race", "bash scripts/ci/crd-go-test.sh rest race", None, 40),
+                         ("crd-install", "bash scripts/ci/crd-go-test.sh install ${{ matrix.shard }}/3", [1, 2, 3], 20)):
     c = jobs.get(name)
     if c is None: errs.append("no %s job" % name); continue
     for k in ("if", "needs", "defaults"):
         if k in c: errs.append("%s job has %s" % (name, k))
-    if c.get("timeout-minutes") != 20: errs.append(name + " timeout-minutes")
+    if c.get("timeout-minutes") != limit: errs.append(name + " timeout-minutes")
     env = c.get("env") or {}
     if env.get("GOTOOLCHAIN") != "local" or env.get("CRD_REQUIRE_TMUX") != "1": errs.append(name + " env pins")
     want = None if parts is None else {"fail-fast": False, "matrix": {"shard": parts}}
@@ -810,8 +810,8 @@ bad=0; [ "$tw" = OK ] || bad=1; out="$tw"; check tests_yml_crd_job_invariants "$
 CGT="$HERE/crd-go-test.sh"; bad=0; msg=""
 while IFS= read -r l; do [ "$(grep -cxF -- "$l" "$CGT")" = 1 ] || { bad=1; msg="$msg missing: $l"; }; done <<'LINES'
 set -euo pipefail
-    race) CGO_ENABLED=1 go test -race -count=1 -timeout 10m "$@" ;;
-    nocgo) CGO_ENABLED=0 go test -count=1 -timeout 10m "$@" ;;
+    race) CGO_ENABLED=1 go test -race -count=1 -timeout 25m "$@" ;;
+    nocgo) CGO_ENABLED=0 go test -count=1 -timeout 25m "$@" ;;
     all=$(go list ./...)
     mapfile -t pkgs < <(grep -v "$INSTALL\$" <<<"$all")
     gotest "${2:?race or nocgo}" "${pkgs[@]}" ;;
@@ -1068,7 +1068,7 @@ val (index, count) = m.destructured.let { (i, n) -> i.toInt() to n.toInt() }
 if (index > count) throw GradleException("-PtestShard=$shard: part $index of $count")
 tasks.withType<Test>().configureEach { exclude(TestShard(index, count, testSeconds)) }
 }""".split("\n")
-BLOCK = ['val crdHeavy = listOf("*CrdEvIntegrationTest", "*InputCrdIntegrationTest", "*TxCrdIntegrationTest", "*TxHandoverIntegrationTest")',
+BLOCK = ['val crdHeavy = listOf("*CrdEvIntegrationTest", "*InputCrdIntegrationTest", "*TermCrdIntegrationTest", "*TxCrdIntegrationTest", "*TxHandoverIntegrationTest")',
          'if (providers.gradleProperty("crBurst").orNull != "true") filter.excludeTestsMatching("*TxBurstMeasureTest")',
          'when (val heavy = providers.gradleProperty("crItHeavy").orNull) {',
          'null, "true" -> {}',
@@ -1163,11 +1163,11 @@ case "$r" in OK) n=crd_heavy_classes ;; PENDING) n="crd_heavy_classes pending (k
 out="$r"; check "$n" "$bad" "$r"
 # The two checks above against fixtures (the real tree is pending until round 2): file sets and mutated filters.
 fx() { rm -rf "${TMP:?}/fx"; mkdir -p "$TMP/fx/a/b"; local f; for f in "$@"; do : > "$TMP/fx/$f"; done; }
-H="CrdEvIntegrationTest.kt a/InputCrdIntegrationTest.kt a/TxCrdIntegrationTest.kt a/b/TxHandoverIntegrationTest.kt"
+H="CrdEvIntegrationTest.kt a/InputCrdIntegrationTest.kt a/TermCrdIntegrationTest.kt a/TxCrdIntegrationTest.kt a/b/TxHandoverIntegrationTest.kt"
 for c in "PENDING|" "PENDING|CrdIntegrationTest.kt a/CrdFixture.kt" "OK|$H" "OK|$H CrdIntegrationTest.kt" \
-    "FAIL|CrdEvIntegrationTest.kt" "FAIL|CrdEvIntegrationTest.kt InputCrdIntegrationTest.kt TxCrdIntegrationTest.kt TxHandoverIntegrationTests.kt" \
+    "FAIL|CrdEvIntegrationTest.kt" "FAIL|CrdEvIntegrationTest.kt InputCrdIntegrationTest.kt TermCrdIntegrationTest.kt TxCrdIntegrationTest.kt TxHandoverIntegrationTests.kt" \
     "FAIL|$H FooTxCrdIntegrationTest.kt" "FAIL|$H a/CrdEvIntegrationTest.kt" "FAIL|TxHandoverIntegrationTestX.kt FooCrdEvIntegrationTest.kt" \
-    "FAIL|CrdEvIntegrationTest.kt InputCrdIntegrationTest.kt TxCrdIntegrationTest.kt FooTxHandoverIntegrationTest.kt"; do
+    "FAIL|CrdEvIntegrationTest.kt InputCrdIntegrationTest.kt TermCrdIntegrationTest.kt TxCrdIntegrationTest.kt FooTxHandoverIntegrationTest.kt"; do
   want=${c%%|*}; fx ${c#*|}
   r=$(crd_heavy_classes "$SHARED_BUILD" "$TMP/fx"); bad=0
   case "$want" in FAIL) case "$r" in OK|PENDING) bad=1 ;; esac ;; *) [ "$r" = "$want" ] || bad=1 ;; esac

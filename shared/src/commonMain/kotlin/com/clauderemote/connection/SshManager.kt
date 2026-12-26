@@ -47,6 +47,7 @@ class SshManager(
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
     private val writeTimeoutMs: Long = WRITE_TIMEOUT,
     private val maxQueuedBytes: Long = MAX_QUEUED_BYTES,
+    private val landMs: Long = LAND_MS,
 ) {
     private var session: Session? = null
     private var channel: ChannelShell? = null
@@ -287,6 +288,11 @@ class SshManager(
         val items = Channel<ByteArray>(Channel.UNLIMITED)
         /** Charged for what is queued or in flight, see [charge]. */
         val bytes = java.util.concurrent.atomic.AtomicLong()
+
+        /** Bytes of input taken so far (no [sendReply]), and how many of them [inputLanded] knows to be in the shell. Together with [bytes] under this queue's lock. */
+        var taken = 0L
+        var landed = 0L
+        var asking = false
     }
 
     private fun openInput(out: OutputStream): InputQueue {
@@ -312,18 +318,66 @@ class SshManager(
     /** Test seam: what [connect] would report a lost connection to. */
     internal fun onLostForTest(block: () -> Unit) { onConnectionLost = block }
 
-    /** Never blocks and never writes: safe on any thread, Android's main thread included. */
-    fun sendInput(data: String) = enqueue(data.toByteArray(Charsets.UTF_8))
+    /** False: not taken (no connection, or this input overflowed the queue). Never blocks and never writes: safe on any thread, Android's main thread included. */
+    fun sendInput(data: String): Boolean = enqueue(data.toByteArray(Charsets.UTF_8))
 
-    fun sendBytes(data: ByteArray) = enqueue(data.copyOf())
+    fun sendBytes(data: ByteArray): Boolean = enqueue(data.copyOf())
+
+    /**
+     * An answer of the emulator, in order with the input. It is written like any input before [endInput], but [inputLanded] does not
+     * wait for it: only this shell's own tmux client asks (tmux answers the panes itself), and that goes with the shell. A client that
+     * asks again and again would never let the shell close.
+     */
+    fun sendReply(data: ByteArray): Boolean = enqueue(data.copyOf(), reply = true)
+
+    /**
+     * All input it took is in the shell. Written is not enough: a shell closed right after the last write loses what sshd and
+     * its pty still hold (100 kB closed within 50 ms lost its end, the Enter too). So once all is written the server is
+     * asked on the same transport, where its answer comes behind the input. sshd then still has to pass it to the pty
+     * (measured 2 MB in 0.9-1.8 s, 4 s on a loaded box), so it counts as landed [landMs] and a time by its size later.
+     * Input taken meanwhile starts that anew. False also starts the asking: call again. No answer = never true. Never blocks.
+     */
+    fun inputLanded(): Boolean {
+        val queue = input ?: return true
+        synchronized(queue) {
+            if (queue.bytes.get() > 0) return false
+            if (queue.landed == queue.taken) return true
+            if (queue.asking) return false
+            queue.asking = true
+            val upTo = queue.taken
+            val pause = landMs + (upTo - queue.landed) / LAND_BYTES_PER_MS
+            ioScope.launch {
+                try {
+                    if (withTimeoutOrNull(LAND_ASK_MS) { probe(LAND_ASK_MS, session)?.await() } == true) {
+                        delay(pause)
+                        synchronized(queue) { queue.landed = upTo }
+                    }
+                } finally {
+                    synchronized(queue) { queue.asking = false }
+                }
+            }
+        }
+        return false
+    }
+
+    /** Takes no input any more, in one step with the check that all it took has landed ([inputLanded]). False = some has not, and nothing changes. */
+    fun endInput(): Boolean {
+        val queue = input ?: return true
+        synchronized(queue) { return inputLanded() && queue.bytes.compareAndSet(0, INPUT_ENDED) }
+    }
 
     /** One send counts for at most half the limit: a huge paste (and the Enter behind it) is no overflow by itself. */
     private fun charge(data: ByteArray): Long = minOf(data.size.toLong(), maxQueuedBytes / 2)
 
-    private fun enqueue(data: ByteArray) {
-        val queue = input ?: return
-        if (disconnected) return
-        if (queue.bytes.addAndGet(charge(data)) > maxQueuedBytes) {
+    private fun enqueue(data: ByteArray, reply: Boolean = false): Boolean {
+        val queue = input ?: return false
+        if (disconnected) return false
+        val queued = synchronized(queue) {
+            if (queue.bytes.get() < 0) return false   // [endInput]
+            if (!reply) queue.taken += data.size
+            queue.bytes.addAndGet(charge(data))
+        }
+        if (queued > maxQueuedBytes) {
             // Dropping only this one would let a later Enter submit a message with a hole in it: the whole connection
             // goes, with everything queued. Not reported to the pool: a slow link is no dead transport.
             queue.items.cancel()
@@ -331,9 +385,9 @@ class SshManager(
                 FileLogger.log(TAG, "SSH input queue over $maxQueuedBytes bytes — dropping the connection")
                 ioScope.launch { onConnectionLost?.invoke() }
             }
-            return
+            return false
         }
-        queue.items.trySend(data)
+        return queue.items.trySend(data).isSuccess
     }
 
     private suspend fun drain(queue: InputQueue) = coroutineScope {
@@ -359,7 +413,7 @@ class SshManager(
             } catch (e: Exception) {
                 // a stall already reported ends its write here through the closed channel: no second probe
                 if (queue === input && !disconnected) {
-                    val answer = probe(PROBE_MS)
+                    val answer = probe(PROBE_MS, leasedSession())
                     writeFailed(queue, e, transportDead = answer != null && withTimeoutOrNull(PROBE_MS) { answer.await() } != true)
                 }
             } finally {
@@ -377,7 +431,7 @@ class SshManager(
     private fun CoroutineScope.watch(queue: InputQueue): Job = launch {
         val probeMs = minOf(PROBE_MS, writeTimeoutMs / 2)
         delay(writeTimeoutMs - probeMs)
-        val answer = probe(probeMs)
+        val answer = probe(probeMs, leasedSession())
         delay(probeMs)
         val dead = answer != null && !(answer.isCompleted && answer.await())
         writeFailed(queue, java.io.IOException("write not done after ${writeTimeoutMs}ms"), dead)
@@ -386,13 +440,16 @@ class SshManager(
     /** Probes sent so far (test seam: one stall, one probe). */
     internal val probesSent = java.util.concurrent.atomic.AtomicInteger()
 
+    /** A connection of its own has nobody to report a dead transport to: no probe. */
+    private fun leasedSession(): Session? = session?.takeIf { leased }
+
     /**
-     * Asks the server of a pooled transport for any answer; null for a connection of its own (nothing to report there).
+     * Asks the server of [s] for any answer; null without one.
      * A `direct-tcpip` open: sshd's MaxSessions does not count it, and a refusal answers as well as a confirmation.
      * Detached from the caller: on a dead socket the open itself may hang.
      */
-    private fun probe(budgetMs: Long): Deferred<Boolean>? {
-        val s = session?.takeIf { leased } ?: return null
+    private fun probe(budgetMs: Long, s: Session?): Deferred<Boolean>? {
+        if (s == null) return null
         probesSent.incrementAndGet()
         return CoroutineScope(ioDispatcher).async {
             var status = -1
@@ -575,7 +632,11 @@ class SshManager(
         private const val WRITE_TIMEOUT = 5000L
         private const val WRITE_CHUNK = 32 * 1024
         private const val PROBE_MS = 2_000L
+        private const val LAND_ASK_MS = 10_000L
+        private const val LAND_MS = 1_000L
+        private const val LAND_BYTES_PER_MS = 200L
         private const val MAX_QUEUED_BYTES = 4L * 1024 * 1024
+        private const val INPUT_ENDED = Long.MIN_VALUE / 2
     }
 }
 

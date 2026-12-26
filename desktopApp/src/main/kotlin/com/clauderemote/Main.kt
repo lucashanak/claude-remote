@@ -147,6 +147,13 @@ private class FontReinitTermWidget(
     ): com.jediterm.terminal.ui.TerminalPanel =
         FontReinitTerminalPanel(settingsProvider, textBuffer, styleState)
 
+    override fun createTerminal(
+        display: com.jediterm.terminal.TerminalDisplay,
+        textBuffer: com.jediterm.terminal.model.TerminalTextBuffer,
+        styleState: com.jediterm.terminal.model.StyleState,
+    ): com.jediterm.terminal.model.JediTerminal =
+        com.clauderemote.ui.terminal.ShiftEnterTerminal(display, textBuffer, styleState)
+
     override fun createTerminalStarter(
         terminal: com.jediterm.terminal.model.JediTerminal,
         connector: TtyConnector,
@@ -288,6 +295,10 @@ private fun runApp() = application {
         // Latch "new output while scrolled up" for the Jump-to-latest pill.
         TerminalScroll.onOutput()
     }
+    sessionOrchestrator.onTerminalPiece = { _, data, processed ->
+        connector.feedOutput(data, processed)
+        TerminalScroll.onOutput()
+    }
     sessionOrchestrator.onTabSwitched = tabSwitched@{ sessionId, bufferedOutput ->
         val widget = termWidget ?: return@tabSwitched
         javax.swing.SwingUtilities.invokeLater {
@@ -335,11 +346,11 @@ private fun runApp() = application {
     // vs. the old regex detector: no background-tab notifications in this
     // iteration). Shadow emulators per session would lift this — left for later.
     sessionOrchestrator.screenReader = { sessionId ->
-        if (tabManager.activeTabId.value != sessionId) null
+        if (tabManager.activeTabId.value != sessionId || sessionOrchestrator.terminalIsStale(sessionId)) null
         else readJediTermSnapshot(termWidget, rowCount = 16)
     }
     sessionOrchestrator.fullScreenReader = { sessionId ->
-        if (tabManager.activeTabId.value != sessionId) null
+        if (tabManager.activeTabId.value != sessionId || sessionOrchestrator.terminalIsStale(sessionId)) null
         else readJediTermFullText(termWidget)
     }
 
@@ -750,9 +761,10 @@ private fun runApp() = application {
                             if (c > 0 && r > 0) com.jediterm.core.util.TermSize(c, r) else null
                         }
                         connector.reapplySize(fallback)
-                        if (widget != null && buffer.isNotEmpty()) {
+                        val overCrd = sessionOrchestrator.terminalOverCrd(activeId)
+                        if (widget != null && (buffer.isNotEmpty() || overCrd)) {
                             widget.terminalPanel.clearBuffer()
-                            connector.replay(buffer)
+                            connector.replay(if (overCrd) "" else buffer)
                             // Same rationale as onTabSwitched: explicit repaint
                             // ensures the replayed content is rendered promptly
                             // even when the panel regains focus asynchronously.
@@ -864,7 +876,10 @@ private fun runApp() = application {
                     }
                 },
                 terminalContent = { modifier ->
+                    com.clauderemote.ui.TerminalOnDisplay(visible = !windowState.isMinimized) { sessionOrchestrator.setTerminalShown(it) }
                     DesktopTerminalView(
+                        orchestrator = sessionOrchestrator,
+                        activeTab = tabManager.activeTabId.collectAsState().value,
                         modifier = modifier,
                         connector = connector,
                         appSettings = appSettings,
@@ -1437,6 +1452,8 @@ private fun invertCoreColor(c: com.jediterm.core.Color): com.jediterm.core.Color
 
 @Composable
 private fun DesktopTerminalView(
+    orchestrator: SessionOrchestrator,
+    activeTab: String?,
     modifier: Modifier,
     connector: SshTtyConnector,
     appSettings: AppSettings,
@@ -1450,10 +1467,11 @@ private fun DesktopTerminalView(
     androidx.compose.runtime.LaunchedEffect(invertColors) {
         termWidget?.let { it.terminalPanel.repaint(); it.repaint() }
     }
+    val bar = orchestrator.terminalBars.collectAsState().value[activeTab]
     SwingPanel(
         modifier = modifier,
         factory = {
-            JPanel(BorderLayout()).also { panel ->
+            com.clauderemote.ui.terminal.TerminalPane(orchestrator::terminalUnsureKeys, orchestrator::terminalProceed, orchestrator::terminalTakeOver).also { panel ->
                 panel.background = java.awt.Color(0x1E, 0x1E, 0x1E)
                 // Live invert flag read by the settings provider on every paint.
                 // Updated from the SwingPanel `update` lambda on recomposition.
@@ -1610,6 +1628,7 @@ private fun DesktopTerminalView(
             }
         },
         update = { panel ->
+            panel.show(activeTab, bar)
             // Called on recomposition — panel now has correct size from Compose layout
             val widget = termWidget ?: return@SwingPanel
             // Live "invert colors" toggle (all desktop platforms). The settings

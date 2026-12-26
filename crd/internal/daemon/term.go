@@ -34,7 +34,8 @@ type TermHandler interface {
 	// Gone: the connection is closed. A write that runs is finished, everything else dropped.
 	Gone(conn string)
 	// Refuse ends every gen with TSTATE refused code (E_OFF, E_SHUTDOWN), refuses new ones and returns at once. Stop does
-	// the same and returns when the running writes ended; their TINACKs are queued by then. Resume undoes both.
+	// the same and returns when the running writes ended and the tmux clients are closed; the TINACKs are queued by then.
+	// Resume undoes both.
 	Refuse(code string)
 	Stop(code string)
 	Resume()
@@ -163,10 +164,12 @@ type TermGen struct {
 	imgBind        int // the pane of the image that started last; 0 before the first
 	imgRenew       bool
 	imgOpen        bool
+	imgVoid        bool       // the size changed since the image started: its ACK opens nothing, another one is asked for
 	last           int64      // n
 	paste          bool       // a paste is open
 	owed           []termOwed // at most crp.MaxTermOwed
 	cols, rows     int        // last accepted
+	ptyC, ptyR     int        // last taken: an image that starts is of this size
 	resize         bool
 	redraw         bool
 	later          bool // a TSIZE renew waits until the inputs up to laterN have their result
@@ -175,7 +178,8 @@ type TermGen struct {
 }
 
 func newTermGen(conn, sid string, gen int64, cols, rows int, send func(crp.Frame)) *TermGen {
-	return &TermGen{Conn: conn, Sid: sid, Gen: gen, Cols: cols, Rows: rows, cols: cols, rows: rows, send: send, bind: 1,
+	return &TermGen{Conn: conn, Sid: sid, Gen: gen, Cols: cols, Rows: rows, cols: cols, rows: rows,
+		ptyC: cols, ptyR: rows, send: send, bind: 1,
 		termView: termView{p: termLocked}}
 }
 
@@ -198,8 +202,9 @@ func (g *TermGen) Attached() {
 }
 
 // Out sends output of 1 B to 16 KiB. start: it begins a whole image, end: it ends exactly with the last byte of one (the
-// daemon holds that byte back until it knows). The first output of a gen always begins its first image. False: the gen
-// is not attached or has ended, nothing was sent.
+// daemon holds that byte back until it knows). The first output of a gen always begins its first image. An image that is
+// not of the last accepted size is never painted, the lock waits for the next one. False: the gen is not attached or has
+// ended, nothing was sent.
 func (g *TermGen) Out(blob []byte, start, end bool) bool {
 	g.mu.Lock()
 	defer g.mu.Unlock()
@@ -207,8 +212,9 @@ func (g *TermGen) Out(blob []byte, start, end bool) bool {
 		return false
 	}
 	h := crp.Obj{"sid": g.Sid, "gen": g.Gen}
+	first := g.imgBind == 0
 	switch {
-	case g.imgBind == 0: // the first image carries no flag and meets no request
+	case first: // the first image carries no flag and meets no request
 		g.imgBind, g.imgOpen = g.bind, true
 	case start:
 		g.p, g.redraw = termLocked, false
@@ -217,6 +223,12 @@ func (g *TermGen) Out(blob []byte, start, end bool) bool {
 		h["redraw"] = true
 		if g.imgRenew {
 			h["renew"] = true
+		}
+	}
+	if first || start {
+		g.imgVoid = false
+		if g.ptyC != g.cols || g.ptyR != g.rows {
+			g.imgOpen, g.redraw = false, true
 		}
 	}
 	g.sent += int64(len(blob))
@@ -247,7 +259,9 @@ func (g *TermGen) ack(o int64) error {
 		return errTermAck
 	}
 	g.acked = max(g.acked, o)
-	if g.p > 0 && g.acked >= g.p {
+	if g.p > 0 && g.acked >= g.p && g.imgVoid {
+		g.p = termLocked
+	} else if g.p > 0 && g.acked >= g.p {
 		g.p, g.confirmed, g.ever = 0, g.imgBind, true
 		if g.imgRenew && g.stop == termAsked {
 			g.stop = termRuns
@@ -422,6 +436,9 @@ func (g *TermGen) applySize(cols, rows int, renew bool) {
 	g.cols, g.rows = cols, rows
 	if !same {
 		g.resize = true
+		if g.imgBind != 0 && g.p != 0 {
+			g.imgVoid, g.redraw = true, true
+		}
 	} else if !renew {
 		g.redraw = true
 	}
@@ -436,13 +453,14 @@ type TermTake struct {
 	Resize, Redraw bool
 }
 
-// Take hands over what TSIZE asked for since the last Take. Called only while the gen is live, between its images:
-// until then the requests wait here, the last size wins. A TSIZE renew may become due by a Done or a Begin.
+// Take hands over what TSIZE asked for since the last Take. Called only between the images of a gen, when the one before
+// has started here: until then the requests wait here, the last size wins. A TSIZE renew may become due by a Done or a Begin.
 func (g *TermGen) Take() TermTake {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	t := TermTake{g.cols, g.rows, g.resize, g.redraw}
 	g.resize, g.redraw = false, false
+	g.ptyC, g.ptyR = g.cols, g.rows
 	return t
 }
 
@@ -685,7 +703,15 @@ func (t *TermTable) Close() {
 	t.h.Gone(t.conn)
 }
 
-// Trace is the image lock and the stop of the input as the vectors write them; live = the gen has not ended.
+// Redrawn: a new image has begun since in came, whether the client has it by now or not.
+func (g *TermGen) Redrawn(in *TermIn) bool {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return in.rx.redraws != g.redraws
+}
+
+// Trace is the image lock (0 = open) and the stop of the input ("no" = it runs), in the words of the vectors; live = the gen
+// has not ended. A handler may ask it before the work of a write; what decides is Begin.
 func (g *TermGen) Trace() (p int64, stop string, live bool) {
 	g.mu.Lock()
 	defer g.mu.Unlock()

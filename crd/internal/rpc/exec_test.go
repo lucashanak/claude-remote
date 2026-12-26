@@ -146,7 +146,7 @@ func TestExecRunsLoginShellAndDropsStderr(t *testing.T) {
 	if string(r.out) != g.p.Home+"/claude-remote\n" {
 		t.Fatalf("stdout %q", r.out)
 	}
-	if err := g.h.Exec(c, rpcFrame(2, "logship", "cat", 5000, []byte("from-stdin"))); err != nil {
+	if err := g.h.Exec(c, rpcFrame(2, "health", "cat", 5000, []byte("from-stdin"))); err != nil {
 		t.Fatal(err)
 	}
 	if r := await(t, c, 2, 5*time.Second); string(r.out) != "from-stdin" || okRC(t, r) != 0 {
@@ -375,7 +375,8 @@ func TestPrechecksAndDuplicateID(t *testing.T) {
 	}{
 		{crp.NewFrame(crp.RPC, crp.Obj{"id": int64(1), "m": "spawn", "tag": "health", "cmd": "echo", "ms": int64(1000)}, nil), "m:spawn"},
 		{rpcFrame(2, "health", "echo "+strings.Repeat("a", 33<<10), 1000, nil), "size"},
-		{rpcFrame(3, "logship", "cat", 1000, make([]byte, 257<<10)), "size"},
+		{rpcFrame(3, "health", "cat", 1000, make([]byte, 257<<10)), "size"},
+		{rpcFrame(6, "logship", "cat", 1000, []byte("x")), "tag:logship"},
 		{rpcFrame(4, "health", "echo a\x00b", 1000, nil), "nul"},
 		{rpcFrame(5, "health", "tmux kill-server", 1000, nil), "text:kill-server"},
 	}

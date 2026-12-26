@@ -15,6 +15,10 @@ func init() {
 
 // runServe refuses before any file-system write (dodatek R5): the refusal goes to stderr only.
 func runServe(_ []string, _, stderr io.Writer) int {
+	if err := daemon.NoCore(); err != nil {
+		fmt.Fprintln(stderr, "crd: core limit:", err)
+		return 1
+	}
 	p, err := daemon.ResolveServe(os.Getenv)
 	if err != nil {
 		fmt.Fprintln(stderr, err)

@@ -13,6 +13,9 @@ import com.clauderemote.session.service.CommFlags
 import com.clauderemote.session.service.ExecKind
 import com.clauderemote.session.service.ExecResult
 import com.clauderemote.session.service.Pace
+import com.clauderemote.session.service.PromptFingerprint
+import com.clauderemote.session.service.PromptKind
+import com.clauderemote.session.service.RefuseReason
 import com.clauderemote.session.service.RemoteExec
 import com.clauderemote.session.service.SessionSwitchRequest
 import com.clauderemote.session.service.crp.input.CrpInput
@@ -157,14 +160,34 @@ class ChatOverCrdWiringTest {
             }
         }
         val typed = StringBuffer()
-        o.claudeControlForTest.routeOverride = { com.clauderemote.session.service.ClaudeControlService.InputRoute({ typed.append(it) }, {}) }
+        o.claudeControlForTest.routeOverride = { com.clauderemote.session.service.ClaudeControlService.InputRoute({ typed.append(it); true }, { true }) }
         val t = tab("t1", SessionStatus.ACTIVE)
         o.sendMessage("t1", "ahoj")
         eventually("the message through crd") { sent.toList() == listOf("claude-box-t1 ahoj\r") }
-        field<com.clauderemote.session.service.StatusService>(o, "statusService").updateActivity("t1", SessionActivity.WAITING_FOR_INPUT)
+        val status = field<com.clauderemote.session.service.StatusService>(o, "statusService")
+        eventually("the message told applied") { status.currentActivity("t1") == SessionActivity.WORKING } // else it comes after the line below
+        status.updateActivity("t1", SessionActivity.WAITING_FOR_INPUT)
         assertEquals(null, o.typeLimitReset(t, null))
         eventually("/limit-reset into the terminal") { typed.toString() == "/limit-reset\r" }
         assertEquals(1, sent.size)
+    }
+
+    /** The answer is to the prompt of the press, not to the one shown when the key's turn came. */
+    @Test fun theCheckedEnterAnswersThePromptOfThePress() {
+        val o = orchestrator()
+        tab("t1", SessionStatus.ACTIVE)
+        val sent = CopyOnWriteArrayList<String>()
+        o.claudeControlForTest.routeOverride = { com.clauderemote.session.service.ClaudeControlService.InputRoute({ true }, { true }) }
+        o.claudeControlForTest.replyExecOverride = { _, cmd -> sent += cmd; "CR_REPLY SENT" }
+        val status = field<com.clauderemote.session.service.StatusService>(o, "statusService")
+        val at = System.currentTimeMillis()
+        val (pressed, next) = listOf(at - 5_000, at).map {
+            PromptFingerprint(com.clauderemote.session.service.NotifyKeys.hook("perm", "claude-box-t1", it), PromptKind.PERMISSION)
+        }
+        status.updateActivity("t1", SessionActivity.APPROVAL_NEEDED); status.promptTokens.note("t1", next)
+        assertEquals(RefuseReason.PROMPT_CHANGED, runBlocking { o.claudeControlForTest.answerDialog("t1", pressed) })
+        assertEquals(0, sent.size, "the dialog on the screen is another one")
+        assertEquals(null, runBlocking { o.claudeControlForTest.answerDialog("t1", next) }); assertEquals(1, sent.size)
     }
 
     /** The UI's side of R8: which buttons take the chat's way. */
@@ -174,12 +197,23 @@ class ChatOverCrdWiringTest {
         assertTrue("onClick = { onSendChatCommand(snip) }" in screen)
         assertTrue("onEsc = if (effectiveTerminalView == CRTerminalView.Transcript) onSendChatEscape else onSendEscape," in screen)
         assertTrue("onClick = { onSendChatCommand(cmd.command); draft.setInput(\"\") }" in File(ui, "TerminalPromptInput.kt").readText())
+        // H1: what is picked under the chat goes the way that says so there; an empty field sends no Enter
+        assertTrue("val sendKey = if (effectiveTerminalView == CRTerminalView.Transcript) onSendChatKey else onSendCommand" in screen)
+        assertEquals(2, Regex("onSendCommand = sendKey,|sendKey\\(String\\(key").findAll(screen).count(), "the bar and the special keys")
+        assertTrue("sendKey(\"\\u001bc\") }," in screen && Regex("Reset terminal").findAll(screen).count() == 1, "Reset terminal of the menu")
+        assertFalse(Regex("[^=] onSendCommand\\(").containsMatchIn(screen.substringAfter("val sendKey =")), "nothing past the choice above")
+        assertTrue("onSendCommand = onSendChatKey," in screen, "the palette")
+        assertTrue("emptySendsEnter = effectiveTerminalView == CRTerminalView.Raw," in screen, "an empty field of the chat sends no Enter")
+        assertTrue("val canSubmit = loginCode.isNotBlank() && !loginSending" in screen && "loginError = onSubmitLoginCode(loginCode)" in screen)
+        assertFalse("loginCode = \"\"" in screen, "the code stays until the card goes")
+        assertTrue("submitLoginCode(it, clean).also { why -> if (why == null) sessionOrchestrator.clearLoginFlow(it) }" in File(ui, "App.kt").readText())
         val bar = File(ui, "TerminalControlBar.kt").readText()
         assertTrue("CtrlButton(\"Esc\") { onEsc() }" in bar)
         assertTrue("CtrlButton(\"n\", emphasized = awaiting) { onSendEscape() }" in bar, "n answers a dialog")
         assertTrue("CtrlButton(\"y\", emphasized = awaiting) { onSendCommand(\"\\r\") }" in bar)
         val app = File(ui, "App.kt").readText()
         assertEquals(1, Regex("sendChatEscape\\(").findAll(app).count()); assertEquals(1, Regex("sendChatCommand\\(").findAll(app).count())
-        assertEquals(2, Regex("\\.sendEscape\\(").findAll(app).count(), "the palette/n and the login cancel stay")
+        assertEquals(1, Regex("\\.sendEscape\\(").findAll(app).count(), "the terminal view's own")
+        assertEquals(2, Regex("sendChatKey\\(").findAll(app).count(), "the palette, the bars under the chat and the login cancel")
     }
 }

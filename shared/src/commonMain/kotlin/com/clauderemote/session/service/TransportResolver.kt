@@ -45,9 +45,14 @@ internal class TransportResolver(
         original: com.clauderemote.model.SshServer,
         proto: String,
     ) {
-        val transport = when {
-            effective.useCloudflareProxy -> "Cloudflare"
-            original.hasTailscale && effective.host == original.tailscaleHost -> "Tailscale"
+        setConnectionLabel(sessionId, ExecTransportPolicy.viaOf(original, effective), proto)
+    }
+
+    /** [via]: `ExecTransportPolicy.VIA_*`. */
+    fun setConnectionLabel(sessionId: String, via: String, proto: String) {
+        val transport = when (via) {
+            ExecTransportPolicy.VIA_CF -> "Cloudflare"
+            ExecTransportPolicy.VIA_TS -> "Tailscale"
             else -> "Direct"
         }
         _connectionLabels.update { it + (sessionId to "$transport · $proto") }

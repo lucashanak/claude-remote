@@ -10,7 +10,8 @@ import (
 // for the rpc children and the B3 attach clients that live in the same cgroup. The Go runtime gets a soft limit
 // above everything crd holds by design and below that rest:
 //
-//	host queue budget (64 MiB) + rpc stdout buffers (32 MiB) + baseline (32 MiB) < GoMemLimit (160 MiB)
+//	host queue budget (64 MiB) + rpc stdout buffers (32 MiB) + terminal (24 MiB) + baseline (32 MiB)
+//	  < GoMemLimit (160 MiB)
 //	GoMemLimit ≤ MemoryMax (256 MiB) − reserve (64 MiB) = 192 MiB
 //
 // The baseline is the heap of an idle daemon with its rings and indexes (rss_kb ≈ 14 MB in the B1a measurements)
@@ -23,6 +24,7 @@ const (
 	RPCBufferBudget = 32 << 20 // rpc.maxHostBuffer
 	MemoryBaseline  = 32 << 20
 	GoMemLimit      = 160 << 20
+	TermBudget      = 24 << 20 // images and pastes of all terminals (package term)
 )
 
 // memoryLimit is the soft limit Serve gives the runtime: GoMemLimit in production, none (0) in test mode, where many

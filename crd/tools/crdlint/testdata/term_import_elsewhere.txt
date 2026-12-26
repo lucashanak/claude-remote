@@ -1,0 +1,14 @@
+// path: internal/term/pty.go
+// want: exec exec-import signal
+package term
+
+import (
+	"os/exec"
+	"syscall"
+)
+
+type Attached struct{ cmd *exec.Cmd }
+
+func Attach(bin string) *Attached { c := exec.Command(bin); _ = c.Start(); return &Attached{c} }
+
+func (a *Attached) Winch() error { return a.cmd.Process.Signal(syscall.SIGWINCH) }

@@ -10,6 +10,7 @@ import (
 	"github.com/lucashanak/claude-remote/crd/internal/crp"
 	"github.com/lucashanak/claude-remote/crd/internal/input"
 	"github.com/lucashanak/claude-remote/crd/internal/input/inputtest"
+	"github.com/lucashanak/claude-remote/crd/internal/lane"
 	"github.com/lucashanak/claude-remote/crd/internal/testenv"
 	"github.com/lucashanak/claude-remote/crd/internal/tmuxgate"
 )
@@ -413,6 +414,52 @@ func TestSidsRunBesideEachOther(t *testing.T) {
 	h.In(c, inputtest.IN("t", 2, exp(f, 10*time.Second), "b\r"))
 	if fr := c.Ack(t); fr.Header["sid"] != "t" || inputtest.Result(fr) != "applied" {
 		t.Fatal(fr.Header)
+	}
+}
+
+// One writer a session (12 4.6): a plan waits for the terminal that types there, keeps the session behind an Escape, and
+// types nothing when the name went to another session meanwhile.
+func TestSessionIsSharedWithTheTerminal(t *testing.T) {
+	key := tmuxgate.SessionKey{ID: "$s"}
+	start := func(f *inputtest.Fake) (*lane.Lanes, *input.Handler, *inputtest.Conn) {
+		turns, h := &lane.Lanes{}, f.Handler()
+		h.Share(turns, &lane.Buffers{})
+		return turns, h, inputtest.NewConn("A")
+	}
+	f := inputtest.New()
+	turns, h, c := start(f)
+	free, _ := turns.Acquire(key, 0)
+	h.In(c, inputtest.IN("s", 1, exp(f, 200*time.Millisecond), "a\r"))
+	if got := inputtest.Result(c.Ack(t)); got != "refused:E_BUSY" || len(f.Keys()) != 0 {
+		t.Fatal(got, f.Keys())
+	}
+	h.In(c, inputtest.IN("s", 2, exp(f, 10*time.Second), "a\r"))
+	time.Sleep(100 * time.Millisecond)
+	f.Lock()
+	f.Moved = "x"
+	f.Unlock()
+	free()
+	if got := inputtest.Result(c.Ack(t)); got != "refused:E_NO_SESSION" || len(f.Keys()) != 0 {
+		t.Fatal(got, f.Keys())
+	}
+
+	f = inputtest.New()
+	turns, h, c = start(f)
+	held := make(chan bool, 1)
+	f.On = func(call string) {
+		if call == "esc" || call == "paste" {
+			_, ok := turns.Acquire(key, 0)
+			held <- !ok
+		}
+	}
+	h.In(c, inputtest.IN("s", 1, exp(f, 10*time.Second), "a\r"))
+	if got := inputtest.Result(c.Ack(t)); got != "applied" || !<-held {
+		t.Fatal(got, "or the session was free during the paste")
+	}
+	if free, ok := turns.Acquire(key, 5*time.Second); !ok {
+		t.Fatal("the session is never given back")
+	} else {
+		free()
 	}
 }
 

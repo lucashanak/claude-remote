@@ -369,7 +369,7 @@ class ReconnectLivenessTest {
         val w = Wire()
         val control: com.clauderemote.session.service.ClaudeControlService = field(o, "claudeControl")
         control.routeOverride = {
-            if (w.up.get()) com.clauderemote.session.service.ClaudeControlService.InputRoute({ w.delivered += it }, { w.delivered += String(it) }) else null
+            if (w.up.get()) com.clauderemote.session.service.ClaudeControlService.InputRoute({ w.delivered += it; true }, { w.delivered += String(it); true }) else null
         }
         o.connectSeam = { _, _, _, _ -> w.up.set(true); true }
         return w
@@ -460,7 +460,7 @@ class ReconnectLivenessTest {
         terminalIO(o).initBuffer("t1")
         val delivered = CopyOnWriteArrayList<String>()
         val control: com.clauderemote.session.service.ClaudeControlService = field(o, "claudeControl")
-        control.routeOverride = { com.clauderemote.session.service.ClaudeControlService.InputRoute({ delivered += it }, { delivered += String(it) }) }
+        control.routeOverride = { com.clauderemote.session.service.ClaudeControlService.InputRoute({ delivered += it; true }, { delivered += String(it); true }) }
         o.tmuxCommandSeam = { _, _, _ ->
             Thread {
                 Thread.sleep(30)
@@ -622,7 +622,7 @@ class ReconnectLivenessTest {
         terminalIO(o).initBuffer("t1")
         val sent = CopyOnWriteArrayList<Pair<String, String>>()
         val control: com.clauderemote.session.service.ClaudeControlService = field(o, "claudeControl")
-        control.routeOverride = { id -> com.clauderemote.session.service.ClaudeControlService.InputRoute({ sent += id to it }, {}) }
+        control.routeOverride = { id -> com.clauderemote.session.service.ClaudeControlService.InputRoute({ sent += id to it; true }, { true }) }
         tabs.switchTab("t2")                                     // the user is on another tab meanwhile
         o.sendMessage("t1", "fix it")
         eventually("the message went") { sent.size == 2 }
@@ -635,7 +635,7 @@ class ReconnectLivenessTest {
         tab("t1", SessionStatus.DISCONNECTED)
         val w = wire(o)
         w.up.set(true)
-        o.submitLoginCode("t1", "abc123")
+        kotlin.concurrent.thread(isDaemon = true) { runBlocking { o.submitLoginCode("t1", "abc123") } }
         val end = System.currentTimeMillis() + 5_000
         while ("Not connected" !in buffer(o) && System.currentTimeMillis() < end) Thread.sleep(1)
         tabs.updateTabStatus("t1", SessionStatus.ACTIVE)          // back before the Enter's 120 ms

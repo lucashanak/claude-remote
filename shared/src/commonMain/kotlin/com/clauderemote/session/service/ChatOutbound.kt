@@ -12,8 +12,8 @@ import kotlinx.coroutines.launch
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicLong
 
-/** One message of the chat field (or an Escape: [text] null) that is on its way, or did not certainly arrive. */
-class OutgoingMessage internal constructor(val id: Long, val text: String?, val state: State, val reason: String? = null) {
+/** One message of the chat field (or a key, [key] its name: [text] null) that is on its way, or did not certainly arrive. */
+class OutgoingMessage internal constructor(val id: Long, val text: String?, val state: State, val reason: String? = null, val key: String = "Esc") {
     enum class State {
         /** No answer yet (shown only after [ChatOutbound.SHOW_AFTER_MS]). */
         SENDING,
@@ -50,7 +50,7 @@ class ChatOutbound internal constructor(private val scope: CoroutineScope) {
     internal fun fieldWasEmpty(sessionId: String) { unclear.remove(sessionId) }
 
     /** One message from its hand-over to its result; end it with exactly one of the three calls. */
-    internal inner class Ticket(private val sessionId: String, private val text: String?, private val crd: Boolean) {
+    internal inner class Ticket(private val sessionId: String, private val text: String?, private val crd: Boolean, private val key: String) {
         private val id = ids.incrementAndGet()
         private val showing: Job = scope.launch {
             delay(SHOW_AFTER_MS)
@@ -63,7 +63,7 @@ class ChatOutbound internal constructor(private val scope: CoroutineScope) {
             if (state != OutgoingMessage.State.SENDING) { ended = true; showing.cancel() }
             // an Escape (no text) leaves nothing in the field
             if (crd && text != null && state == OutgoingMessage.State.MAYBE) unclear.compute(sessionId) { _, ids -> ids.orEmpty() + id }
-            val m = OutgoingMessage(id, text, state, reason)
+            val m = OutgoingMessage(id, text, state, reason, key)
             _state.update { all -> all + (sessionId to (all[sessionId].orEmpty().filter { it.id != id } + m)) }
         }
 
@@ -75,10 +75,28 @@ class ChatOutbound internal constructor(private val scope: CoroutineScope) {
         fun notSent(reason: String) = put(OutgoingMessage.State.NOT_SENT, reason)
 
         fun maybe() = put(OutgoingMessage.State.MAYBE, null)
+
+        /** Nothing is lost with it, so its note goes by itself. */
+        fun empty() {
+            notSent(EMPTY)
+            scope.launch { delay(EMPTY_MS); drop(sessionId, id) }
+        }
+
+        /** Its text is in Claude's field without the Enter, for a dialog opened meanwhile: nothing may be typed behind it blind. */
+        fun stayed() {
+            if (text != null) unclear.compute(sessionId) { _, ids -> ids.orEmpty() + id }
+            put(OutgoingMessage.State.NOT_SENT, STAYED)
+        }
     }
 
     /** [crd] = the message is in crd's queue ([ClaudeControlService]), whatever way it takes in the end. */
-    internal fun begin(sessionId: String, text: String?, crd: Boolean = false): Ticket = Ticket(sessionId, text, crd)
+    internal fun begin(sessionId: String, text: String?, crd: Boolean = false, key: String = "Esc"): Ticket = Ticket(sessionId, text, crd, key)
+
+    /** An empty message; one note at a time, or they would push the others out of the strip. */
+    internal fun refuseEmpty(sessionId: String) {
+        _state.value[sessionId].orEmpty().filter { it.reason == EMPTY }.forEach { drop(sessionId, it.id) }
+        begin(sessionId, null, key = "").empty()
+    }
 
     /** The user took the message back or threw it away. */
     fun drop(sessionId: String, id: Long) {
@@ -98,7 +116,23 @@ class ChatOutbound internal constructor(private val scope: CoroutineScope) {
     companion object {
         const val SHOW_AFTER_MS = 500L
 
+        const val EMPTY = "zpráva je prázdná"
+        const val EMPTY_MS = 5_000L
+
         const val NOT_CONNECTED = "session není připojená"
+
+        /** The tab's terminal goes through crd and only the terminal view holds it. */
+        const val TERMINAL_HIDDEN = "z chatu to teď poslat nejde, otevři terminál"
+
+        /** The tab's terminal over crd refused the keys; the line above it says why. */
+        const val TERMINAL_REFUSED = "terminál klávesy zrovna nebere"
+
+        const val STAYED = "Claude se mezitím zeptal, text zůstal v jeho vstupu neodeslaný"
+
+        /** A command for all sessions was not typed into some of them. */
+        internal fun skippedTabs(hidden: Int, asking: List<String>): String = listOfNotNull(
+            "$hidden× není terminál zobrazený".takeIf { hidden > 0 }, asking.joinToString(", ", prefix = "čeká dialog: ").takeIf { asking.isNotEmpty() },
+        ).joinToString(", ", prefix = "vynechané záložky: ")
 
         const val EARLIER_UNCLEAR = "předchozí zpráva možná došla, nejdřív ji vyřiď (Vrátit do pole nebo Zahodit)"
 

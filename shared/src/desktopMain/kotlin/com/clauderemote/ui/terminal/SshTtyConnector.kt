@@ -2,6 +2,7 @@ package com.clauderemote.ui.terminal
 
 import com.clauderemote.session.SessionOrchestrator
 import com.clauderemote.session.TabManager
+import com.clauderemote.session.service.term.EmulatorQueue
 import com.clauderemote.util.FileLogger
 import com.jediterm.core.typeahead.TerminalTypeAheadManager
 import com.jediterm.terminal.TerminalExecutorServiceManager
@@ -21,18 +22,7 @@ class SshTtyConnector(
     private val tabManager: TabManager
 ) : TtyConnector {
     // Thread-safe queue: SSH output chunks → JediTerm reader (no PipedStream thread-death issues)
-    private val queue = java.util.concurrent.LinkedBlockingQueue<Piece>()
-    private var pending: Piece? = null
-    private var pendingOffset = 0
-
-    /** [stored]: output of before, shown again ([replaying]). */
-    private class Piece(val text: CharArray, val stored: Boolean = false)
-
-    /**
-     * The reader is at stored output shown again: nobody waits for what the emulator answers to it. Exact on the reader's thread,
-     * where JediTerm answers: it asks for more only when it has worked in what it has, and gets no two pieces at once.
-     */
-    @Volatile private var replaying = false
+    private val queue = EmulatorQueue()
     @Volatile private var connected = true
     // Last known terminal size — reapplied after SSH reconnect (fixes wrong size from previous device)
     @Volatile var lastTermSize: com.jediterm.core.util.TermSize? = null
@@ -44,16 +34,15 @@ class SshTtyConnector(
     /** Called by SessionOrchestrator.onTerminalOutput — receives already-decoded SSH string chunks */
     fun feedOutput(data: String) {
         if (data.isEmpty()) return
-        offer(data, stored = false)
-    }
-
-    private fun offer(data: String, stored: Boolean) {
         val filtered = interceptOsc52(data)
-        if (filtered.isNotEmpty()) queue.offer(Piece(filtered.toCharArray(), stored))
+        queue.offer(filtered)
     }
 
     /** Clears the emulator and shows the [stored] output of a tab again; the queries in it get no answer ([writeReply]). */
-    fun replay(stored: String) = offer(CLEAR + stored, stored = true)
+    fun replay(stored: String) = queue.offer(interceptOsc52(CLEAR + stored), stored = true)
+
+    /** [feedOutput] that says once whether JediTerm has worked [data] in; false when it was thrown away. */
+    fun feedOutput(data: String, processed: (Boolean) -> Unit) = queue.offer(interceptOsc52(data), processed = processed)
 
     /**
      * JediTerm 3.64 ignores OSC 52 (clipboard) escapes, so we parse them here
@@ -116,32 +105,7 @@ class SshTtyConnector(
     }
 
     override fun read(buf: CharArray, offset: Int, length: Int): Int {
-        replaying = false
-        var src = pending
-        var srcOff = pendingOffset
-        if (src == null || srcOff >= src.text.size) {
-            // Poll with timeout so close() can interrupt via connected flag
-            src = null
-            while (connected) {
-                src = queue.poll(500, java.util.concurrent.TimeUnit.MILLISECONDS)
-                if (src != null) break
-            }
-            if (src == null) return -1 // disconnected with no pending data
-            srcOff = 0
-        }
-        if (src!!.text.isEmpty()) return -1 // poison pill from close()
-        val available = src.text.size - srcOff
-        val count = minOf(available, length)
-        System.arraycopy(src.text, srcOff, buf, offset, count)
-        if (srcOff + count < src.text.size) {
-            pending = src
-            pendingOffset = srcOff + count
-        } else {
-            pending = null
-            pendingOffset = 0
-        }
-        replaying = src.stored
-        return count
+        return queue.read(buf, offset, length)
     }
 
     override fun write(bytes: ByteArray) {
@@ -158,7 +122,7 @@ class SshTtyConnector(
 
     /** Kolo 6: JediTerm's own answers to the program (`sendBytes(…, userInput = false)`): no user input. On its reader thread. */
     fun writeReply(bytes: ByteArray) {
-        if (replaying) return // tmux took its answer long ago, or gave up: the program in the pane would get it as keys
+        if (queue.replaying) return // tmux took its answer long ago, or gave up: the program in the pane would get it as keys
         tabManager.activeTabId.value?.let { id -> sessionOrchestrator.sendTerminalReply(id, bytes) }
     }
 
@@ -169,13 +133,13 @@ class SshTtyConnector(
         return 0
     }
 
-    override fun ready(): Boolean = pending != null || queue.isNotEmpty()
+    override fun ready(): Boolean = queue.ready()
 
     override fun getName(): String = "SSH"
 
     override fun close() {
         connected = false
-        queue.offer(Piece(CharArray(0))) // unblock any queue.poll() waiting in read()
+        queue.close()
     }
 
     // Debounce for re-pinning tmux's `window-size manual` window after a live

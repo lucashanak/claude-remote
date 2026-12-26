@@ -314,6 +314,22 @@ class OrchestratorReleaseTest {
         assertTrue(state is LinkState.Closed, "state after close is not Closed: $state")
     }
 
+    /** An activity recreated right behind a big paste: its end may still be on its way. */
+    @Test fun shutdownWaitsForInputThatHasNotLanded() {
+        val answer = java.util.concurrent.CountDownLatch(1)
+        val o = orchestrator()
+        connectedTab(o, "t1")
+        val shell = BudgetFixture.connectedManager(storage, FakeSession { com.jcraft.jsch.RefusedTcpChannel { answer.await(20, java.util.concurrent.TimeUnit.SECONDS) } })
+        shell.openInputForTest(java.io.ByteArrayOutputStream())
+        o.connectionRegistry.putSsh("t1", shell)
+        assertTrue(shell.sendInput("a paste"))
+        o.shutdown()
+        Thread.sleep(500)
+        assertTrue(shell.isConnected)
+        answer.countDown()
+        eventually("it closes once the input landed") { !shell.isConnected }
+    }
+
     // ---- review round 1 (low): shutdown() also ends the native mosh / ET clients of the replaced orchestrator ----
 
     private fun setProcess(target: Any, p: Process) =

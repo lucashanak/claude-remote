@@ -134,6 +134,25 @@ class SshTerminalSession(
         }
     }
 
+    /** [receiveSshBytes] that says once whether the emulator has worked [data] in (true) or it was thrown away (false). */
+    fun receive(data: ByteArray, processed: (Boolean) -> Unit) {
+        val posted = mMainThreadHandler.post {
+            var done = false
+            try {
+                if (mEmulator != null) {
+                    if (data.isNotEmpty()) {
+                        appendToEmulator(data)
+                        notifyScreenUpdate()
+                    }
+                    done = true
+                }
+            } finally {
+                processed(done)
+            }
+        }
+        if (!posted) processed(false)
+    }
+
     /**
      * Read the bottom [rowCount] rows of the rendered screen as a snapshot with
      * per-cell foreground colors. MUST be called on the Android main thread —

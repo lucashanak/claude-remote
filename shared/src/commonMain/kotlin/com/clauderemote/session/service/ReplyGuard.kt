@@ -402,6 +402,18 @@ object ReplyGuard {
     /** Prints `0` for an empty input box, `1` for a draft, `-` when no box is on the screen ([InputBoxAwk]). */
     private val DRAFT_AWK = InputBoxAwk.command()
 
+    /**
+     * Reads the screen and sends no key: is Claude's input box on it? While a dialog waits, the box is gone. A dialog refused
+     * or answered on another terminal leaves no hook event, so a pending approval has to be asked about here.
+     */
+    fun inputBoxCommand(tmux: String): String =
+        "P=\$($TMUX_CAPPED list-panes -s -t ${sq("=$tmux:")} -F '#{pane_id}' 2>/dev/null | head -n 1); " +
+            "D=; [ -n \"\$P\" ] && D=\$($TMUX_CAPPED capture-pane -p -e -t \"\$P\" 2>/dev/null | $DRAFT_AWK); " +
+            "case \"\$D\" in 0|1) echo '$SERVER_TOKEN BOX';; *) echo '$SERVER_TOKEN NOBOX';; esac"
+
+    /** [inputBoxCommand]'s output; anything unreadable = no box. */
+    fun inputBoxShown(output: String?): Boolean = output?.lineSequence()?.any { it.trim() == "$SERVER_TOKEN BOX" } == true
+
     /** The server's ms of `CR_REPLY SENT <ms>` (emptyInput), null when it did not say (or not in ms). */
     fun sentAtServerMs(output: String?): Long? =
         output?.lineSequence()?.map { it.trim() }?.lastOrNull { it.startsWith("$SERVER_TOKEN SENT") }
@@ -461,7 +473,7 @@ internal class PromptTokens(private val clock: () -> Long = { System.currentTime
             NotifyKeys.hookEvent(prompt.key) ?: aliases.firstNotNullOfOrNull { NotifyKeys.hookEvent(it) }
     }
 
-    private class Entry(val current: Current, val atMs: Long, val replaced: Entry?)
+    internal class Entry(val current: Current, val atMs: Long, val replaced: Entry?)
 
     private val lock = Any()
     private val tokens = HashMap<String, Entry>()
@@ -517,6 +529,14 @@ internal class PromptTokens(private val clock: () -> Long = { System.currentTime
             else -> return@synchronized
         }
         tokens[sessionId] = Entry(merged, e.atMs, e.replaced)
+        publish()
+    }
+
+    /** All that is known of the session's prompt, for [putBack]. */
+    internal fun entry(sessionId: String): Entry? = synchronized(lock) { tokens[sessionId] }
+
+    internal fun putBack(sessionId: String, entry: Entry?) = synchronized(lock) {
+        if (entry == null) tokens.remove(sessionId) else tokens[sessionId] = entry
         publish()
     }
 

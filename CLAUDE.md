@@ -90,6 +90,8 @@ Details live in `docs/`; this file only points at the places of truth and at the
   `crd/install/crd-install.sh` (keeps `crd.prev`; `CRD_MODE=rollback`). The streams are off by default in the app; a server switches them on for
   every client in `~/.claude-remote/client-flags.json` (`{"on":["crd-ev","crd-tx"]}`, read at bootstrap and every 10 min in the
   foreground; `crd-tx` never on a crd older than 0.2.2). Way back: remove the key, or `~/.claude-remote/crd.off` for all of crd.
+  Terminals (B7, crd 0.4.0): `crd-term` or `crd-term-desktop` in the same file, off by default, only over tmux 3.5a; off at once through
+  `~/.claude-remote/crd-term.off`. Such a tab is ACTIVE with no `SshManager` (`docs/connection.md` "Terminals over crd").
   Clients log `ev stats`/`tx stats … route=crp|watcher|streamd`; the daemon logs to `~/.claude-remote/crd/crd.log`. Go 1.27.3 in
   `~/.local/go`; CI job `crd` runs `go test -race` and `CGO_ENABLED=0`, crdlint and the static-binary check.
 

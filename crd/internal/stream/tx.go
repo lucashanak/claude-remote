@@ -115,7 +115,8 @@ func (win *txWindow) unreserve(seq uint64) {
 type txProvider struct {
 	p       daemon.Paths
 	log     *daemon.Logger
-	cap     int64 // the connection's bulk cap
+	cap     int64                  // the connection's bulk cap
+	term    func(daemon.Conn) bool // it has a terminal attached: at most one piece in flight
 	mu      sync.Mutex
 	watches map[string]map[string]*txWatch // conn -> wid -> watch
 	retired map[string][]retiredWin        // conn -> windows still in flight that no watch holds, seq ascending (RTG-2)
@@ -155,7 +156,7 @@ const oddKeep = time.Minute
 func (t *txProvider) current(w *txWatch) bool { return t.watches[w.c.ID()][w.wid] == w }
 
 func newTx(env *daemon.Env) (daemon.Stream, error) {
-	t := &txProvider{p: env.Paths, log: env.Log, cap: txConnCap, watches: map[string]map[string]*txWatch{}, kick: make(chan struct{}, 1),
+	t := &txProvider{p: env.Paths, log: env.Log, cap: txConnCap, term: env.TermActive, watches: map[string]map[string]*txWatch{}, kick: make(chan struct{}, 1),
 		odd: map[string]time.Time{}, retired: map[string][]retiredWin{}}
 	if env.BulkCap > 0 {
 		t.cap = env.BulkCap
@@ -509,6 +510,14 @@ func (t *txProvider) flush(w *txWatch) {
 	}
 }
 
+// capOf is the bulk cap of c now: a key waits behind the bulk on the way.
+func (t *txProvider) capOf(c daemon.Conn) int64 {
+	if t.term != nil && t.term(c) {
+		return min(t.cap, crp.Piece)
+	}
+	return t.cap
+}
+
 // reserve cuts the next piece of w's pending delta when its window and the connection's cap allow it (t.mu held).
 // The cap holds back only a watch that has something in flight (RAG-2): one with an empty window gets its piece.
 func (t *txProvider) reserve(w *txWatch) (TxPiece, *txWindow, uint64, bool) {
@@ -522,7 +531,7 @@ func (t *txProvider) reserve(w *txWatch) (TxPiece, *txWindow, uint64, bool) {
 	if win.sentB != 0 && win.sentB+n > daemon.MaxUnackedTxBytes {
 		return TxPiece{}, nil, 0, false
 	}
-	if cur, all := t.connSentB(w.c); cur != 0 && all+n > t.cap {
+	if cur, all := t.connSentB(w.c); cur != 0 && all+n > t.capOf(w.c) {
 		return TxPiece{}, nil, 0, false // the connection's own cap; an ACK sends this one on (also one that proves retired windows written)
 	}
 	p := TxPiece{F: r.F, O: o, Reset: r.Reset, More: o < r.O}

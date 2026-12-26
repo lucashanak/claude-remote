@@ -10,8 +10,8 @@ INSTALL='/internal/installtest'
 gotest() { # race|nocgo args...
   local mode="$1"; shift
   case "$mode" in
-    race) CGO_ENABLED=1 go test -race -count=1 -timeout 10m "$@" ;;
-    nocgo) CGO_ENABLED=0 go test -count=1 -timeout 10m "$@" ;;
+    race) CGO_ENABLED=1 go test -race -count=1 -timeout 25m "$@" ;;
+    nocgo) CGO_ENABLED=0 go test -count=1 -timeout 25m "$@" ;;
     *) echo "mode $mode: want race or nocgo" >&2; exit 2 ;;
   esac
 }

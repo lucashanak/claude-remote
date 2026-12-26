@@ -217,7 +217,7 @@ jobs:
         if: '!cancelled()'
         run: python3 -m unittest discover -s tools/jarvis -v
 
-  # B2 C0i-5: the heavy crd integration classes (CrdEvIntegrationTest, InputCrdIntegrationTest, TxCrdIntegrationTest, TxHandoverIntegrationTest;
+  # B2 C0i-5: the heavy crd integration classes (CrdEvIntegrationTest, InputCrdIntegrationTest, TermCrdIntegrationTest, TxCrdIntegrationTest, TxHandoverIntegrationTest;
   # list in shared/build.gradle.kts, -PcrItHeavy=only) against the crd binary built from this commit, as the
   # job `integration` does. Invariants checked by scripts/ci/test-tests-gate.sh: no `needs`, no `if`, no
   # `continue-on-error`, a timeout below the release gate's 55 min, CRD_BIN set to the binary built here, and the job
@@ -252,6 +252,9 @@ jobs:
           sudo apt-get update -qq
           sudo apt-get install -y -qq shellcheck openssh-server tmux jq mosh
           tmux -V && jq --version
+
+      - name: tmux 3.5a (the only version crd carries a terminal over)
+        run: bash scripts/ci/install-tmux.sh
 
       - name: Set up Go for the crd integration binary (pinned in crd/go.version)
         uses: actions/setup-go@v5
@@ -290,7 +293,7 @@ jobs:
   # tolerated Go failure would let a release through, a missing run would block every release.
   crd:
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 40
     env:
       GOTOOLCHAIN: local
       GOFLAGS: -mod=readonly
@@ -321,6 +324,9 @@ jobs:
           sudo apt-get install -y -qq tmux python3-yaml
           tmux -V
 
+      - name: tmux 3.5a (the only version crd carries a terminal over)
+        run: bash ../scripts/ci/install-tmux.sh
+
       - name: Workflow and release-gate invariants
         working-directory: .
         run: bash scripts/ci/test-tests-gate.sh
@@ -344,6 +350,10 @@ jobs:
       # -race and internal/installtest run in the jobs crd-race and crd-install below.
       - name: go test, CGO_ENABLED=0 (the shipped configuration), without the installer tests
         run: bash ../scripts/ci/crd-go-test.sh rest nocgo
+
+      # new inputs on top of the corpus the step above ran; a finding is a file of testdata/fuzz to commit
+      - name: Short fuzzing of what the terminal reads (keys, mouse, replies, tmux output)
+        run: for f in FuzzKeys FuzzMouse FuzzReply FuzzClean FuzzCut; do go test -run '^$' -fuzz "^$f\$" -fuzztime 20s ./internal/term; done
 
       - name: Static binary
         run: |
@@ -386,7 +396,7 @@ jobs:
 
   crd-race:
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 40
     env:
       GOTOOLCHAIN: local
       GOFLAGS: -mod=readonly
@@ -406,6 +416,9 @@ jobs:
           sudo apt-get update -qq
           sudo apt-get install -y -qq tmux python3-yaml
           tmux -V
+
+      - name: tmux 3.5a (the only version crd carries a terminal over)
+        run: bash scripts/ci/install-tmux.sh
 
       - name: go test -race, without the installer tests
         run: bash scripts/ci/crd-go-test.sh rest race

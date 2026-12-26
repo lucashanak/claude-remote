@@ -77,6 +77,20 @@ internal class StatusService(
         }
     }
 
+    /** What a send changes of a session at once: its activity, since when, and its prompt. */
+    internal data class State(val activity: SessionActivity?, val sinceMs: Long?, val prompt: PromptTokens.Entry?)
+
+    internal fun stateOf(id: String) = State(currentActivity(id), activitySince[id], promptTokens.entry(id))
+
+    /** The send that turned [before] into [after] did not arrive: [before] is back, unless something has changed the session since. */
+    internal fun giveBack(id: String, before: State, after: State) {
+        if (stateOf(id) != after) return
+        if (before.sinceMs == null) activitySince.remove(id) else activitySince[id] = before.sinceMs
+        if (before.activity == SessionActivity.APPROVAL_NEEDED) lastApprovalAt[id] = System.currentTimeMillis()
+        promptTokens.putBack(id, before.prompt)
+        _sessionActivities.update { if (before.activity == null) it - id else it + (id to before.activity) }
+    }
+
     /** Current activity for [id], or null if none tracked. */
     fun currentActivity(id: String): SessionActivity? = _sessionActivities.value[id]
 

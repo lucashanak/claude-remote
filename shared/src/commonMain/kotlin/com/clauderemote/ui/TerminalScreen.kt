@@ -133,6 +133,8 @@ fun TerminalScreen(
     onSendEscape: () -> Unit,
     /** The control bar's Esc while the chat is shown; every other Escape is [onSendEscape]. */
     onSendChatEscape: () -> Unit = onSendEscape,
+    /** A key or a command from the palette, or from the bars while the chat is shown: what does not go is told in the chat. */
+    onSendChatKey: (String) -> Unit = onSendCommand,
     onPageUp: () -> Unit = {},
     onPageDown: () -> Unit = {},
     onReconnect: ((String) -> Unit)? = null,
@@ -176,7 +178,8 @@ fun TerminalScreen(
     /** Claude's renewal banner for the ACTIVE session, when it is on screen. */
     loginExpiry: com.clauderemote.model.LoginExpiryWarning? = null,
     onOpenLoginUrl: (String) -> Unit = {},
-    onSubmitLoginCode: (String) -> Unit = {},
+    /** Null = sent, else why not (the card says it and keeps the code). */
+    onSubmitLoginCode: suspend (String) -> String? = { null },
     onCancelLogin: () -> Unit = {},
     onLogin: (() -> Unit)? = null,
     latencyMs: Long? = null,
@@ -300,6 +303,8 @@ fun TerminalScreen(
         terminalView == CRTerminalView.Transcript && !userDismissedPrompt
     // Render-only view: the persisted `terminalView` is never mutated here.
     val effectiveTerminalView = if (promptAutoSwitch) CRTerminalView.Raw else terminalView
+    // the terminal off the display may take no keys (crd), and the chat has to say so
+    val sendKey = if (effectiveTerminalView == CRTerminalView.Transcript) onSendChatKey else onSendCommand
 
     // State — preserved from original
     var showControlBar by remember { mutableStateOf(true) }
@@ -862,7 +867,7 @@ fun TerminalScreen(
                                         Text("Usage podle účtů", color = c.text)
                                     }
                                 }
-                                TextButton(onClick = { moreMenu = false; onSendCommand("c") },
+                                TextButton(onClick = { moreMenu = false; sendKey("\u001bc") },
                                     modifier = Modifier.fillMaxWidth()) { Text("Reset terminal", color = c.text) }
                                 if (onDownloadFile != null) {
                                     TextButton(onClick = {
@@ -1142,6 +1147,8 @@ fun TerminalScreen(
                 if (loginFlow != null && loginFlow.sessionId == activeSession?.id) {
                     val clipboard = LocalClipboardManager.current
                     var loginCode by remember(loginFlow.sessionId) { mutableStateOf("") }
+                    var loginSending by remember(loginFlow.sessionId) { mutableStateOf(false) }
+                    var loginError by remember(loginFlow.sessionId) { mutableStateOf<String?>(null) }
                     Surface(color = c.surface) {
                         Column(
                             modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
@@ -1167,14 +1174,19 @@ fun TerminalScreen(
                                 TextButton(onClick = {
                                     clipboard.getText()?.text?.let { loginCode = it }
                                 }) { Text("Vložit ze schránky", color = c.accent) }
-                                TextButton(onClick = {
-                                    onSubmitLoginCode(loginCode)
-                                    loginCode = ""
-                                }) { Text("Odeslat", color = c.accent) }
+                                // the code stays here until it is sent; then the card itself goes
+                                val canSubmit = loginCode.isNotBlank() && !loginSending
+                                TextButton(enabled = canSubmit, onClick = {
+                                    loginSending = true
+                                    scope.launch {
+                                        try { loginError = onSubmitLoginCode(loginCode) } finally { loginSending = false }
+                                    }
+                                }) { Text("Odeslat", color = if (canSubmit) c.accent else c.textDim) }
                                 TextButton(onClick = { onCancelLogin() }) {
                                     Text("Zrušit", color = c.textDim)
                                 }
                             }
+                            loginError?.let { Text(it, style = CRType.bodyDim, color = c.text) }
                             Text(
                                 "URL zkopíruj/otevři, přihlas se, kód vlož sem.",
                                 style = CRType.bodyDim,
@@ -1220,13 +1232,13 @@ fun TerminalScreen(
                             tabs = tabs,
                             activeTabId = activeTabId,
                             slashCommands = commands,
-                            onSendCommand = onSendCommand,
+                            onSendCommand = onSendChatKey,
                             onTabSwitch = onTabSwitch,
                             onTabClose = onTabClose,
                             onNewTab = onNewTab,
                             onReconnect = onReconnect,
                             onSwitchModel = onSwitchModel,
-                            onSendEscape = onSendEscape,
+                            onSendEscape = { onSendChatKey(com.clauderemote.session.ClaudeConfig.escapeSequence()) },
                             onNavigate = { target -> onNavigate?.invoke(target) },
                             onSwitchEffort = onSwitchEffort,
                             restoreClosed = closedPaletteEntries,
@@ -1453,7 +1465,9 @@ fun TerminalScreen(
                         // tree during Chat) because a Compose overlay cannot reliably occlude
                         // a heavyweight AWT component.
                         if (!isTranscript || composeTerminalUnderTranscript) {
-                            terminalContent(Modifier.fillMaxSize())
+                            CompositionLocalProvider(LocalTerminalOnDisplay provides !isTranscript) {
+                                terminalContent(Modifier.fillMaxSize())
+                            }
                         }
                         if (isTranscript) {
                             // Chat overlay — opaque so the hidden terminal doesn't bleed
@@ -1587,6 +1601,8 @@ fun TerminalScreen(
                                 onSendMessage(text)
                             },
                             onSendCommand = onSendCommand,
+                            // an empty field sends nothing from the chat: its Enter could answer a dialog the user does not see
+                            emptySendsEnter = effectiveTerminalView == CRTerminalView.Raw,
                             onAttachFile = onAttachFile,
                             inputFocusRequester = inputFocusRequester,
                             onExpand = { showExpanded = true },
@@ -1597,7 +1613,7 @@ fun TerminalScreen(
                     if (isMobile && activeSession != null && !keyboardMode) {
                         SpecialKeysRow(
                             onKey = { key ->
-                                onSendCommand(String(key.bytes.map { it.toInt().toChar() }.toCharArray()))
+                                sendKey(String(key.bytes.map { it.toInt().toChar() }.toCharArray()))
                             },
                             onMore = { openPalette("") },
                             bottomPadding = if (showControlBar) 0.dp else 6.dp,
@@ -1612,8 +1628,10 @@ fun TerminalScreen(
                         CRControlBar(
                             session = activeSession,
                             activity = sessionActivities[activeSession.id],
-                            onSendCommand = onSendCommand,
-                            onSendEscape = onSendEscape,
+                            onSendCommand = sendKey,
+                            onSendEscape = if (effectiveTerminalView == CRTerminalView.Transcript) {
+                                { onSendChatKey(com.clauderemote.session.ClaudeConfig.escapeSequence()) }
+                            } else onSendEscape,
                             onEsc = if (effectiveTerminalView == CRTerminalView.Transcript) onSendChatEscape else onSendEscape,
                             onPageUp = onPageUp,
                             onPageDown = onPageDown,
@@ -1705,3 +1723,74 @@ fun TerminalScreen(
 // JumpToLatestPill — overlay shown when scrolled up with new output pending.
 // ---------------------------------------------------------------------------
 
+
+/** False while the chat covers a terminal that stays composed under it. */
+private val LocalTerminalOnDisplay = compositionLocalOf { true }
+
+/** Tells [onChange] whether the terminal it is called from is on the display; for the platform's terminal content. */
+@Composable
+fun TerminalOnDisplay(visible: Boolean = true, onChange: (Boolean) -> Unit) {
+    val shown = visible && LocalTerminalOnDisplay.current
+    DisposableEffect(shown) {
+        onChange(shown)
+        onDispose { onChange(false) }
+    }
+}
+
+/**
+ * [terminal] with the notice of the active tab over its top rows: a line that took its rows would resize the tmux window
+ * with every notice.
+ */
+@Composable
+fun TerminalUnderNotice(
+    orchestrator: com.clauderemote.session.SessionOrchestrator,
+    tabs: com.clauderemote.session.TabManager,
+    modifier: Modifier,
+    terminal: @Composable (Modifier) -> Unit,
+) {
+    val id = tabs.activeTabId.collectAsState().value
+    val bars = orchestrator.terminalBars.collectAsState().value
+    Box(modifier) {
+        terminal(Modifier.fillMaxSize())
+        if (id != null) TerminalNotice(
+            tab = id,
+            bar = bars[id],
+            unsure = { orchestrator.terminalUnsureKeys(id) },
+            onProceed = { orchestrator.terminalProceed(id) },
+            onTakeOver = { orchestrator.terminalTakeOver(id) },
+        )
+    }
+}
+
+/** The buttons of [bar] of [tab] (another tab may have an equal bar); [unsure] is shown for [com.clauderemote.session.service.term.TerminalBar.REVEAL_MS] and forgotten. */
+@Composable
+internal fun TerminalNotice(
+    tab: String,
+    bar: com.clauderemote.session.service.term.TerminalBar?,
+    unsure: () -> String?,
+    onProceed: () -> Unit,
+    onTakeOver: () -> Unit,
+) {
+    if (bar == null) return
+    var keys by remember(tab, bar) { mutableStateOf<String?>(null) }
+    LaunchedEffect(keys) {
+        if (keys != null) {
+            kotlinx.coroutines.delay(com.clauderemote.session.service.term.TerminalBar.REVEAL_MS)
+            keys = null
+        }
+    }
+    val c = CRTheme.colors
+    Row(
+        modifier = Modifier.fillMaxWidth().background(c.surface).padding(horizontal = 12.dp, vertical = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(keys ?: bar.text, color = c.text, fontSize = 13.sp, modifier = Modifier.weight(1f))
+        for (action in bar.actions) TextButton(onClick = {
+            when (action) {
+                com.clauderemote.session.service.term.TerminalBar.Action.SHOW -> keys = unsure()
+                com.clauderemote.session.service.term.TerminalBar.Action.PROCEED -> onProceed()
+                com.clauderemote.session.service.term.TerminalBar.Action.TAKE_OVER -> onTakeOver()
+            }
+        }) { Text(action.label, color = c.accent) }
+    }
+}

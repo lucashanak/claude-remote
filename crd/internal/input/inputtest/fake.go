@@ -26,6 +26,7 @@ type Fake struct {
 	sync.Mutex
 	Pane      string
 	NoSession bool
+	Moved     string // changed: the name belongs to another session now
 	NotClaude bool
 	Inode     string
 	Box       string            // what the box holds
@@ -100,11 +101,11 @@ func (f *Fake) Guard() (string, error) {
 	return f.Inode, err
 }
 
-func (f *Fake) FirstPane(string) (tmuxgate.PaneRef, bool, error) {
+func (f *Fake) FirstPane(sid string) (tmuxgate.PaneRef, bool, error) {
 	f.Lock()
 	defer f.Unlock()
 	err := f.call("pane")
-	return tmuxgate.PaneRef{ID: f.Pane, Pid: 1}, !f.NoSession, err
+	return tmuxgate.PaneRef{ID: f.Pane, Pid: 1, Session: tmuxgate.SessionKey{ID: "$" + sid + f.Moved}}, !f.NoSession, err
 }
 
 const rule = "────────────────────"

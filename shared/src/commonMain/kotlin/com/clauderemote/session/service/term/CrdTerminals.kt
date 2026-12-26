@@ -1,13 +1,15 @@
 package com.clauderemote.session.service.term
 
 import com.clauderemote.session.service.crp.codec.CrpTermPty
-import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.StateFlow
 
 /** The terminals that go through crd (`term.pty`, batch B7). The tab asks [ready] first; false = today's SSH. */
 internal interface CrdTerminals {
     /** crd-term is on for [serverId], its connection is up and speaks `term.pty`. */
     fun ready(serverId: String): Boolean
+
+    /** Called with the server each time [ready] becomes true: the connection came up, or crd-term was switched on over it. */
+    var onReady: ((serverId: String) -> Unit)?
 
     /**
      * The terminal of the tmux session [sid] on an emulator that is empty. Returns at once. [marker] = `clientMarkerKey` of
@@ -16,41 +18,70 @@ internal interface CrdTerminals {
     fun attach(serverId: String, sid: String, marker: String, cols: Int, rows: Int, quiet: Boolean, sink: CrdTermSink): CrdTermLink
 }
 
-/** One terminal over crd. No call waits. What cannot be sent now is dropped and told in [notices], never kept for later. */
+/** One terminal over crd. No call waits. What cannot be sent now is dropped and told ([CrdTermSink.notice]), never kept for later. */
 internal interface CrdTermLink {
     val phase: StateFlow<TermPhase>
-    val notices: Flow<TermNotice>
 
-    /** What the user typed or pasted, as the emulator gives it. */
-    fun text(data: String)
-    fun bytes(data: ByteArray)
+    /**
+     * What the user typed or pasted, as the emulator gives it. True = every key of it was taken (one the link still waits for the rest of
+     * counts); false = one was refused at once and is told, or there was no key in it (the mouse, a report of the focus). [lost]: a key of
+     * a call that was taken did not go in after all ([TermNotice.NotSent]); called like the sink, maybe more than once, never for a key
+     * that may have arrived.
+     */
+    fun text(data: String, lost: () -> Unit = {}): Boolean
+    fun bytes(data: ByteArray, lost: () -> Unit = {}): Boolean
 
     /** One reply of the emulator to a query of the pane. */
     fun reply(data: ByteArray)
     fun resize(cols: Int, rows: Int)
 
-    /** Whether the terminal is on the display: active tab, terminal view, app not hidden. Only then it is ACKed and typed into. */
+    /**
+     * Whether the terminal is on the display: active tab, terminal view, app not hidden. Only then it is ACKed and typed into. The keys
+     * taken before it went away still go in; their gen ends when they are answered, soon in any case.
+     */
     fun shown(on: Boolean)
+
+    /** Off the display, but the gen is still there for such keys: shown again now, it goes on. */
+    val leaving: Boolean
+
+    /**
+     * What the [TermNotice.Uncertain]s told since the last call counted, control characters as `^C`; null = nothing. The link
+     * forgets it. For the display only: never logged, never sent again.
+     */
+    fun unsure(): String?
 
     /** The button behind a hole ([CrpTermPty.Resume.BUTTON]). */
     fun proceed()
     fun close()
 }
 
-/** The tab's side of a [CrdTermLink]. */
+/**
+ * The tab's side of a [CrdTermLink]: called in order, one call at a time, and without any lock the link's own methods take (the
+ * tab calls those under its lock).
+ */
 internal interface CrdTermSink {
     /**
      * Output for the emulator, in order. [processed] is called exactly once: true when the emulator has worked it in, false
-     * when it was thrown away (then it is not ACKed and a new gen follows).
+     * when it was thrown away (then it is not ACKed and a new gen follows). An image after the first one of a gen erases what is
+     * there by itself; the image of a gen the link began on its own does too.
+     *
+     * The FIRST output of a quiet link is its whole first image, and nothing of what follows it was ACKed: the moment for the
+     * tab to take this path, or to close the link.
      */
     fun output(data: ByteArray, processed: (Boolean) -> Unit)
 
-    /** The link is [TermPhase.DEAD]: the TSTATE that ended it, or nulls when the client gave up. */
+    /** What is known when the link ends comes before [ended]; the answer about a key it had sent may come later, also after [CrdTermLink.close]. */
+    fun notice(n: TermNotice)
+
+    /** The link is [TermPhase.DEAD]: the TSTATE that ended it, or nulls when the client gave up (then SSH). */
     fun ended(state: String?, reason: String?)
 }
 
 /** What the user is told above the terminal; counts and codes only, never what was typed. */
 internal sealed interface TermNotice {
+    /** Keys did not go in, or may not have: always told, also when the terminal is not on the display or has ended. */
+    val lostKeys: Boolean get() = this is NotSent || this is Uncertain || this is Pause
+
     /** The screen is being loaded, keys are not sent. */
     data object Loading : TermNotice
 
@@ -60,7 +91,7 @@ internal sealed interface TermNotice {
     /** Not sent: the connection is being renewed. */
     data object Healing : TermNotice
 
-    /** [count] keys did not go in, [code] of `CrpTermPty.REFUSED_CODES` says why; [button]: only [CrdTermLink.proceed] goes on. */
+    /** [count] keys did not go in, [code] of `CrpTermPty.REFUSED_CODES` (or the client's own, [CrdTabs.HEALING]) says why; [button]: only [CrdTermLink.proceed] goes on. */
     data class NotSent(val count: Int, val code: String, val button: Boolean) : TermNotice
 
     /** The last [count] keys may not have arrived. */
@@ -150,6 +181,12 @@ internal class CrdTermGen {
     private var painted: Long? = null // the offset whose ACK opens the lock
     private var renewed = false // the last image began with renew
     private var everAcked = false
+    private var cols = 0
+    private var rows = 0
+
+    /** The size changed since the image began: its ACK does not open the lock, the daemon sends another one. */
+    var stale = false
+        private set
     private var pasteOpen = false
 
     var attached = false
@@ -204,6 +241,7 @@ internal class CrdTermGen {
             locked = true
             this.painted = null
             renewed = renew
+            stale = false
         }
         if (painted) this.painted = o
         return Verdict.TAKE
@@ -239,6 +277,13 @@ internal class CrdTermGen {
     /** TSIZE renew only once every TIN is answered; until then only a new gen helps. */
     fun mayRenew(): Boolean = attached && !ended && owed.isEmpty()
 
+    /** SUB or TSIZE went out. */
+    fun sized(cols: Int, rows: Int) {
+        if ((cols != this.cols || rows != this.rows) && locked && o > 0) stale = true
+        this.cols = cols
+        this.rows = rows
+    }
+
     fun mayAck(o: Long): Boolean = !ended && o <= this.o
 
     /** The ACK of [o] went out: the emulator has worked in everything up to it and the terminal is on the display. */
@@ -246,6 +291,7 @@ internal class CrdTermGen {
         val p = painted ?: return
         if (o < p) return
         painted = null
+        if (stale) return
         locked = false
         everAcked = true
         if (renewed) {

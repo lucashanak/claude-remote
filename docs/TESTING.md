@@ -76,15 +76,19 @@ in the suite guards this wiring (a known limit, B2a): it was verified by hand
 with the configuration cache on (skipped without `CRD_BIN`, run with it, failed
 with `CI` and no `CRD_BIN`), so keep `providers.environmentVariable` for both
 when editing the `integrationTest` task in `shared/build.gradle.kts`.
-`CRD_OLD_BIN` (optional, local only) names a crd 0.2.x: `InputCrdIntegrationTest`
-then also checks the client against a real daemon without `in.once`; without it only
-against the current one behind a filter that hides the feature.
+`CRD_OLD_BIN` (optional, local only) names an older crd: with a 0.2.x `InputCrdIntegrationTest`
+also checks the client against a real daemon without `in.once` (without it only against the
+current one behind a filter that hides the feature), with 0.3.0 `TermCrdIntegrationTest`
+checks it against one without `term.pty`. Name one test class per run: the two want different versions.
+
+Terminals over crd (`TermCrdIntegrationTest`, `crd/internal/term`, `TestTerm*` in `crd/internal/itest`)
+need tmux 3.5a exactly; CI builds it (`scripts/ci/install-tmux.sh`).
 
 Two Gradle properties select the classes (B2 C0i-5; a class filter, so an excluded
 class never shows up as `skipped`). `TxBurstMeasureTest` (P5, ~20 min) runs only
 with `-PcrBurst=true`, e.g. `-PcrBurst=true --tests '*TxBurstMeasureTest'`.
 `-PcrItHeavy` splits the heavy crd classes (`crdHeavy` in the task:
-`CrdEvIntegrationTest`, `InputCrdIntegrationTest`, `TxCrdIntegrationTest`,
+`CrdEvIntegrationTest`, `InputCrdIntegrationTest`, `TermCrdIntegrationTest`, `TxCrdIntegrationTest`,
 `TxHandoverIntegrationTest`)
 from the rest: without it or with `true` everything but P5 runs (local runs,
 `full-run.sh`), `false` leaves the heavy classes out (CI job `integration`), `only` runs

@@ -11,13 +11,12 @@ import com.clauderemote.session.service.crp.codec.CrpInOnce
 import com.clauderemote.session.service.crp.input.CrpInput
 import com.clauderemote.session.service.crp.input.CrpInputText
 import com.clauderemote.session.service.crp.input.InOutcome
+import com.clauderemote.session.service.term.CrdTermLink
 import com.clauderemote.util.FileLogger
 import com.clauderemote.util.Stopwatch
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
-import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.async
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.withTimeoutOrNull
@@ -46,6 +45,21 @@ private val BRACKETED_PASTE = Regex("\u001b\\[200~[\\s\\S]*?(?:\u001b\\[201~|\\z
  */
 private const val REPLY_EXEC_MS = 8_000L
 
+/** The screen read of a pending approval, while a message waits for it. */
+private const val SCREEN_EXEC_MS = 3_000L
+
+private const val SHIFT_TAB = "\u001b[Z"
+
+/** What the chat calls a key of [ClaudeControlService.sendChatKey] that did not go. */
+private val KEY_NAMES = mapOf(
+    "\u001b" to "Esc", "\r" to "Enter", "\t" to "Tab", SHIFT_TAB to "Shift+Tab", "\u0003" to "Ctrl+C", "\u0004" to "Ctrl+D",
+    "\u001b[A" to "Šipka nahoru", "\u001b[B" to "Šipka dolů", "\u001b[C" to "Šipka doprava", "\u001b[D" to "Šipka doleva",
+    "\u001bc" to "Reset terminal",
+)
+
+/** The keys that can say yes to a dialog: Enter, Shift+Tab and whatever is typed as text (a digit, "y"). */
+private fun mayApprove(key: String) = key == "\r" || key == SHIFT_TAB || key.none { it < ' ' }
+
 internal class ClaudeControlService(
     private val scope: CoroutineScope,
     private val registry: ConnectionRegistry,
@@ -61,6 +75,8 @@ internal class ClaudeControlService(
      * "messages", order, a killed process). It is dropped and the terminal says so.
      */
     private fun warnNoConnection(sessionId: String) {
+        // B7: a line of ours would spoil the image tmux keeps; the bar above the terminal speaks for a crd tab
+        if (registry.crdTabs?.notSent(sessionId) == true) return
         val msg = "\r\n\u001B[31mNot connected — not sent. Try reconnecting.\u001B[0m\r\n"
         terminalIO.append(sessionId, msg)
         if (tabManager.activeTabId.value == sessionId) {
@@ -72,17 +88,41 @@ internal class ClaudeControlService(
         typeUser(sessionId, data)
     }
 
-    /** User input [data]; false (nothing sent, said so) without a route. */
+    /** User input [data]; false (nothing sent, said so) without a route, or when the terminal refused it. */
     private fun typeUser(sessionId: String, data: String): Boolean {
-        notifications.promptDetector.onUserInput(sessionId)
+        registry.crdTabs?.typed(sessionId)
         // Try ET, then mosh, then SSH.
         val route = route(sessionId)
         if (route == null) {
             warnNoConnection(sessionId)   // kolo 5: never queued, never sent later
             return false
         }
-        noteSent(sessionId, data)
-        route.text(data)
+        return hand(sessionId, data, route) { lost -> route.text(data, lost) }
+    }
+
+    /**
+     * Gives [data] to its terminal by [send]. Only a key it took changes the session ([noteSent], the latch of the prompt detector), and
+     * only after it was given: WORKING takes the terminal of an answered dialog off the display. Refused (false), the dialog, its terminal
+     * and the reason above it stay. Taken but lost later, the session gets its state back, unless something has changed it since.
+     */
+    private fun hand(sessionId: String, data: String, route: InputRoute, send: (lost: () -> Unit) -> Boolean): Boolean {
+        val lock = Any()
+        var lost = false // maybe before [send] returns
+        var undo = {}
+        if (!send { synchronized(lock) { lost = true; undo() } }) {
+            if (route.crd == null) warnNoConnection(sessionId) // a crd link says why above its terminal
+            return false
+        }
+        synchronized(lock) {
+            if (lost) return true
+            val detector = notifications.promptDetector
+            detector.onUserInput(sessionId)
+            val before = status.stateOf(sessionId)
+            val event = detector.hookEventAtMs(sessionId)
+            noteSent(sessionId, data)
+            val after = status.stateOf(sessionId)
+            undo = { if (detector.hookEventAtMs(sessionId) == event) status.giveBack(sessionId, before, after) }
+        }
         return true
     }
 
@@ -94,15 +134,16 @@ internal class ClaudeControlService(
      * (Termux: the emulator's own output; JediTerm: `sendBytes(…, userInput = false)`).
      */
     fun sendTerminalReply(sessionId: String, data: ByteArray) {
-        transportRoute(sessionId)?.bytes(data)
+        val over = routeOverride
+        if (over != null) { over(sessionId)?.bytes?.invoke(data); return }
+        registry.terminal(sessionId)?.reply(data)
     }
 
     fun sendBytes(sessionId: String, data: ByteArray) {
-        notifications.promptDetector.onUserInput(sessionId)
+        registry.crdTabs?.typed(sessionId)
         val route = route(sessionId)
         if (route == null) { warnNoConnection(sessionId); return }
-        noteSent(sessionId, String(data, Charsets.ISO_8859_1))
-        route.bytes(data)
+        hand(sessionId, String(data, Charsets.ISO_8859_1), route) { lost -> route.bytes(data, lost) }
     }
 
     /**
@@ -134,8 +175,11 @@ internal class ClaudeControlService(
         notifications.armSilenceWatch(sessionId)
     }
 
-    /** Where a send for one session goes: both write paths of one transport. */
-    internal class InputRoute(val text: (String) -> Unit, val bytes: (ByteArray) -> Unit)
+    /** Where a send for one session goes: both write paths of one transport, false = not taken (ET and mosh take all). */
+    internal class InputRoute(val text: (String) -> Boolean, val bytes: (ByteArray) -> Boolean, val crd: CrdTermLink? = null) {
+        fun text(data: String, lost: () -> Unit): Boolean = if (crd != null) crd.text(data, lost) else text(data)
+        fun bytes(data: ByteArray, lost: () -> Unit): Boolean = if (crd != null) crd.bytes(data, lost) else bytes(data)
+    }
 
     /** Test seam: replaces the transport lookup below (a unit test has no live ET/mosh/SSH). */
     internal var routeOverride: ((String) -> InputRoute?)? = null
@@ -150,22 +194,22 @@ internal class ClaudeControlService(
         // hand-off to autoReconnect is no terminal of the tab. (A session without a tab has no transport either.)
         val status = tabManager.getTab(sessionId)?.status
         if (status != null && status != com.clauderemote.model.SessionStatus.ACTIVE) return null
+        // B7: a crd tab off the display has no gen to type into
+        registry.crdTabs?.let { if (it.holds(sessionId) && !it.onDisplay(sessionId)) return null }
         return transportRoute(sessionId)
     }
 
     /** The transport a send would ride, whatever the tab's state (see [route] for what may type into it). */
     private fun transportRoute(sessionId: String): InputRoute? {
         routeOverride?.let { return it(sessionId) }
-        return registry.terminal(sessionId)?.let { InputRoute(it::text, it::bytes) }
+        return registry.terminal(sessionId)?.let { InputRoute(it::text, it::bytes, (it as? ConnectionRegistry.CrdLink)?.crd) }
     }
-
-    private fun activeInput(sessionId: String): ((String) -> Unit)? = route(sessionId)?.text
 
     /**
      * Whether the session's transport is up — the staleness input of `ReplyGuard` for a reply sent over exec, kept as it
      * was (kolo 5: the replies are unchanged; typing into the tab also needs it ACTIVE, see [route]).
      */
-    fun canDeliverNow(sessionId: String): Boolean = transportRoute(sessionId) != null || parkedDeliverable(sessionId)
+    fun canDeliverNow(sessionId: String): Boolean = registry.crdTabs?.holds(sessionId) == true || transportRoute(sessionId) != null || parkedDeliverable(sessionId)
 
     /**
      * A tab whose shell the background park let go is deliverable while its server's exec transport is up: the reply
@@ -205,7 +249,7 @@ internal class ClaudeControlService(
         val cmd = ReplyGuard.serverCommand(tab.tmuxSessionName, expect, text, approve, emptyInput)
         val exec = replyExecOverride
         val out = try {
-            inTurnOfChat(sessionId, tab.server.id) {
+            inTurnOfChat(sessionId) {
                 if (exec != null) exec(tab.server.id, cmd) else registry.execRead(tab.server.id, cmd, totalMs = REPLY_EXEC_MS)
             }
         } catch (e: kotlinx.coroutines.CancellationException) {
@@ -233,18 +277,15 @@ internal class ClaudeControlService(
     }
 
 
-    /** False (nothing sent, said so) without a route. */
+    /** False (nothing sent, said so) without a route, or when the terminal refused it. */
     fun sendClaudeCommand(sessionId: String, command: String): Boolean {
-        val send = activeInput(sessionId)
-        if (send == null) {
+        val route = route(sessionId)
+        if (route == null) {
             warnNoConnection(sessionId)   // kolo 5: never queued, never sent later
             return false
         }
         FileLogger.log(TAG, "sendClaudeCommand: ${command.length} bytes to $sessionId")
-        notifications.promptDetector.onUserInput(sessionId)
-        noteSent(sessionId, command)
-        send(command)
-        return true
+        return hand(sessionId, command, route) { lost -> route.text(command, lost) }
     }
 
     /**
@@ -254,48 +295,155 @@ internal class ClaudeControlService(
      * go, nothing after it goes — never an Enter alone.
      *
      * With crd-in on for the server the message goes as ONE frame through crd instead ([deliver], batch B6).
+     *
+     * An empty one is told unsent: its bare Enter could answer a dialog the app does not know of.
      */
-    fun sendMessage(sessionId: String, text: String) {
-        if (overCrd(sessionId)) return deliver(sessionId, text) { typeMessage(sessionId, text) }
-        scope.launch {
-            val typed = typing(sessionId) { typeMessage(sessionId, text) }
-            if (typed != Typed.ALL) showTyped(outbound.begin(sessionId, text), typed)
+    fun sendMessage(sessionId: String, text: String) =
+        if (text.isBlank()) outbound.refuseEmpty(sessionId) else deliver(sessionId, text) { typeMessage(sessionId, text) }
+
+    /** A slash-command chip or a snippet of the chat: like [sendMessage], but typed as one write with its Enter. */
+    fun sendChatCommand(sessionId: String, text: String) = deliver(sessionId, text) {
+        when {
+            dialogWaits(sessionId) -> Typed.DIALOG
+            sendClaudeCommand(sessionId, text + "\r") -> Typed.ALL
+            else -> Typed.NOTHING
         }
     }
 
-    /** A slash-command chip or a snippet of the chat: like [sendMessage], but typed as one write with its Enter. */
-    fun sendChatCommand(sessionId: String, text: String) {
-        val type = { if (sendClaudeCommand(sessionId, text + "\r")) Typed.ALL else Typed.NOTHING }
-        if (overCrd(sessionId)) return deliver(sessionId, text) { type() }
-        type().let { if (it != Typed.ALL) showTyped(outbound.begin(sessionId, text), it) }
+    /** The Escape of the chat view. Every other Escape (terminal keys, the palette, "n", a login cancel) is [sendChatKey] or [sendEscape]. */
+    fun sendChatEscape(sessionId: String) = deliver(sessionId, null) { typeKey(sessionId, ClaudeConfig.escapeSequence()) }
+
+    /**
+     * One key the user picked outside the terminal (special keys, control bar, palette): typed into the tab's terminal in its turn.
+     * A crd tab off the display has no terminal to type into: its Escape goes through crd, its Enter as a checked answer of the dialog,
+     * a command as a message; any other key is told unsent in the chat, like Shift+Tab at a dialog (it would approve an edit).
+     * It may wait for its turn: a key that can approve goes only while the tab shows the same dialog, or none, as at the press.
+     */
+    fun sendChatKey(sessionId: String, key: String) {
+        val escape = ClaudeConfig.escapeSequence()
+        when {
+            key.length > 1 && key.endsWith("\r") -> sendChatCommand(sessionId, key.dropLast(1))
+            key == escape && terminalHidden(sessionId) -> sendChatEscape(sessionId)
+            else -> {
+                val age = stopwatch.start()
+                val shown = outbound.begin(sessionId, null, key = KEY_NAMES[key] ?: "Klávesa")
+                val seen = seenNow(sessionId)
+                scope.launch(start = CoroutineStart.UNDISPATCHED) { keyInTurn(sessionId, key, seen, shown, age) }
+            }
+        }
     }
 
-    /** The Escape of the chat view. Every other Escape (terminal keys, the palette, "n", a login cancel) is [sendEscape]. */
-    fun sendChatEscape(sessionId: String) {
-        val type = { if (typeUser(sessionId, ClaudeConfig.escapeSequence())) Typed.ALL else Typed.NOTHING }
-        if (overCrd(sessionId)) return deliver(sessionId, null) { type() }
-        type().let { if (it != Typed.ALL) showTyped(outbound.begin(sessionId, null), it) }
+    /**
+     * What the tab showed when a key was pressed: [prompt] for the checked answer, [dialog] = one was open, since [sinceMs]. [token]
+     * tells one dialog from another: [prompt] is an instruction once the session waits for input, also while the token of a dialog
+     * that went away without a hook event is still there.
+     */
+    private class Seen(val prompt: PromptFingerprint?, val token: PromptFingerprint?, val dialog: Boolean, val sinceMs: Long?)
+
+    private fun seenNow(sessionId: String): Seen {
+        val activity = status.currentActivity(sessionId)
+        val token = status.promptTokens.current(sessionId)?.prompt
+        return Seen(ReplyGuard.promptShown(token, activity), token, dialogOpen(sessionId), status.activitySinceMs(sessionId))
     }
+
+    /** No dialog then and none now, or still the same one (its hook event may have joined the prompt the screen gave). */
+    private fun stillShown(sessionId: String, seen: Seen): Boolean {
+        val now = seenNow(sessionId)
+        if (!seen.dialog || !now.dialog) return seen.dialog == now.dialog
+        val same = if (seen.token == null) now.token == null else status.promptTokens.current(sessionId)?.names(seen.token.key) == true
+        return same && seen.sinceMs == now.sinceMs
+    }
+
+    private suspend fun keyInTurn(sessionId: String, key: String, seen: Seen, shown: ChatOutbound.Ticket, age: () -> Long) = try {
+        var answers = false
+        val (had, _) = inTurn(sessionId, CrpInOnce.ESCAPE_EXP_MS) {
+            yield() // off the caller's (UI) thread
+            answers = key == "\r" && terminalHidden(sessionId)
+            when {
+                age() >= CrpInOnce.ESCAPE_EXP_MS -> { answers = false; shown.notSent(ChatOutbound.reasonOf(CrpInOnce.EXPIRED)) }
+                mayApprove(key) && !stillShown(sessionId, seen) -> {
+                    answers = false
+                    if (dialogOpen(sessionId)) showTyped(sessionId, shown, Typed.DIALOG) else shown.notSent(RefuseReason.PROMPT_CHANGED.message)
+                }
+                answers -> Unit
+                key == SHIFT_TAB && dialogWaits(sessionId) -> showTyped(sessionId, shown, Typed.DIALOG)
+                else -> showTyped(sessionId, shown, typeKey(sessionId, key))
+            }
+        }
+        if (!had) shown.notSent(ChatOutbound.reasonOf(CrpInOnce.EXPIRED))
+        else if (answers) when (val why = answerDialog(sessionId, seen.prompt)) { // it takes the turn itself
+            null -> shown.arrived()
+            RefuseReason.MAYBE_SENT -> shown.maybe()
+            else -> shown.notSent(why.message)
+        } else Unit
+    } catch (e: kotlinx.coroutines.CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        FileLogger.log(TAG, "chat key to $sessionId: ${e::class.simpleName}")
+        shown.maybe()
+    }
+
+    /** The checked "yes" to the prompt the tab showed at the press ([ReplyGuard]); null = sent (wired by the orchestrator). */
+    internal var answerDialog: suspend (String, PromptFingerprint?) -> RefuseReason? = { _, _ -> RefuseReason.NOT_VERIFIABLE }
 
     /** `/limit-reset`: always typed into the terminal (R8), its caller has checked the tab's prompt just now. */
-    fun typeIntoTerminal(sessionId: String, text: String) {
-        scope.launch { typing(sessionId) { typeMessage(sessionId, text) } }
+    fun typeIntoTerminal(sessionId: String, text: String) = deliver(sessionId, text, crd = false) { typeMessage(sessionId, text) }
+
+    /** The tab's terminal goes through crd and is off the display: nothing can be typed into it ([route]). */
+    private fun terminalHidden(sessionId: String): Boolean =
+        registry.crdTabs?.let { it.holds(sessionId) && !it.onDisplay(sessionId) } == true
+
+    /** Claude waits in a dialog, as far as the app knows: whatever carries an Enter would answer it. */
+    private fun dialogOpen(sessionId: String): Boolean =
+        status.currentActivity(sessionId) == SessionActivity.APPROVAL_NEEDED ||
+            status.promptTokens.current(sessionId)?.prompt?.kind.let { it == PromptKind.PERMISSION || it == PromptKind.QUESTION }
+
+    /**
+     * [dialogOpen], checked on the screen: a dialog refused or answered on another terminal leaves no hook event, and the tab would
+     * take no message until the next one. A screen that cannot be read counts as the dialog.
+     */
+    private suspend fun dialogWaits(sessionId: String): Boolean {
+        if (!dialogOpen(sessionId)) return false
+        val tab = tabManager.getTab(sessionId) ?: return false
+        val cmd = ReplyGuard.inputBoxCommand(tab.tmuxSessionName)
+        val exec = replyExecOverride
+        val out = try {
+            if (exec != null) exec(tab.server.id, cmd) else registry.execRead(tab.server.id, cmd, totalMs = SCREEN_EXEC_MS)
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            FileLogger.log(TAG, "dialog check failed for $sessionId: ${e.message}")
+            null
+        }
+        return !ReplyGuard.inputBoxShown(out)
     }
 
-    /** What of a message went into the tab's terminal; PART = some of it, but not its Enter. */
-    private enum class Typed { ALL, PART, NOTHING }
+    /** What of a message went into the tab's terminal; PART = some of it, but not its Enter; DIALOG = nothing, DIALOG_PART = PART, for a dialog is open. */
+    private enum class Typed { ALL, PART, NOTHING, DIALOG, DIALOG_PART }
+
+    private fun typeKey(sessionId: String, key: String): Typed = if (typeUser(sessionId, key)) Typed.ALL else Typed.NOTHING
 
     private suspend fun typeMessage(sessionId: String, text: String): Typed {
         if (text.startsWith("/") && !text.contains('\n') && text.length < 64) return sendSlashCommand(sessionId, text)
+        if (dialogWaits(sessionId)) return Typed.DIALOG
         if (!sendClaudeCommand(sessionId, text)) return Typed.NOTHING
         kotlinx.coroutines.delay(40)
+        if (dialogWaits(sessionId)) return Typed.DIALOG_PART
         return if (sendClaudeCommand(sessionId, "\r")) Typed.ALL else Typed.PART
     }
 
-    private fun showTyped(shown: ChatOutbound.Ticket, typed: Typed) = when (typed) {
+    private fun whyNothing(sessionId: String): String = when {
+        terminalHidden(sessionId) -> ChatOutbound.TERMINAL_HIDDEN
+        route(sessionId)?.crd != null -> ChatOutbound.TERMINAL_REFUSED
+        else -> ChatOutbound.NOT_CONNECTED
+    }
+
+    private fun showTyped(sessionId: String, shown: ChatOutbound.Ticket, typed: Typed) = when (typed) {
         Typed.ALL -> shown.arrived()
         Typed.PART -> shown.maybe()
-        Typed.NOTHING -> shown.notSent(ChatOutbound.NOT_CONNECTED)
+        Typed.NOTHING -> shown.notSent(whyNothing(sessionId))
+        Typed.DIALOG -> shown.notSent(ChatOutbound.reasonOf("E_DIALOG"))
+        Typed.DIALOG_PART -> shown.stayed()
     }
 
     // ---- chat messages through crd (batch B6, R8–R10) ----
@@ -315,10 +463,10 @@ internal class ClaudeControlService(
     /** A tab that is not ACTIVE, yet its session is known to live and nothing is happening to it (R9; wired by the orchestrator). */
     @Volatile internal var reachableWhileDown: (ClaudeSession) -> Boolean = { false }
 
-    /** One tab's messages: [turn] = one at a time through crd, [typing] = messages being typed on today's path. */
+    /** One tab's messages, typed or through crd, one at a time ([turn]); [crd] = the last one queued was crd's. */
     private class Lane {
         val turn = Mutex()
-        val typing = MutableStateFlow(0)
+        @Volatile var crd = false
     }
 
     private val lanes = java.util.concurrent.ConcurrentHashMap<String, Lane>()
@@ -326,19 +474,12 @@ internal class ClaudeControlService(
     private fun laneOf(sessionId: String): Lane = lanes.getOrPut(sessionId) { Lane() }
 
     /**
-     * The message joins the tab's queue: crd is ready, or a message sent through it has not ended yet (the order holds), or one of them
-     * ended unclear (then nothing may be typed blind, see [typeToday]).
+     * The message is one of crd's queue: crd is ready, or a message sent through it has not ended yet, or one of them ended unclear
+     * (then nothing may be typed blind, see [typeToday]).
      */
-    private fun overCrd(sessionId: String): Boolean {
-        val serverId = tabManager.getTab(sessionId)?.server?.id ?: return false
-        return crdInput?.ready(serverId) == true || lanes[sessionId]?.turn?.isLocked == true ||
-            outbound.unclear(sessionId)
-    }
-
-    private suspend fun <T> typing(sessionId: String, block: suspend () -> T): T {
-        val n = laneOf(sessionId).typing
-        n.update { it + 1 }
-        try { return block() } finally { n.update { it - 1 } }
+    private fun overCrd(sessionId: String, lane: Lane): Boolean {
+        val serverId = tabManager.getTab(sessionId)?.server?.id
+        return (serverId != null && crdInput?.ready(serverId) == true) || (lane.turn.isLocked && lane.crd) || outbound.unclear(sessionId)
     }
 
     /** The tab is closed for good. */
@@ -351,14 +492,15 @@ internal class ClaudeControlService(
      * One message ([text]; null = Escape) in the tab's turn: through crd when it is ready, else (or when not one byte of it went in)
      * [stageA], today's typing, which itself refuses a tab that is not ACTIVE. Sent once: after an unclear end nothing follows but
      * the note in the chat. Its age counts from here, the user's press: one older than 10 s (an Escape 4 s) goes by no way any more,
-     * for it might answer a dialog that was not there.
+     * for it might answer a dialog that was not there. [crd] false = by the terminal only.
      */
-    private fun deliver(sessionId: String, text: String?, stageA: suspend () -> Typed) {
+    private fun deliver(sessionId: String, text: String?, crd: Boolean = true, stageA: suspend () -> Typed) {
         val age = stopwatch.start()
         val ttlMs = if (text == null) CrpInOnce.ESCAPE_EXP_MS else CrpInOnce.TEXT_EXP_MS
         val left = { ttlMs - age() }
-        val shown = outbound.begin(sessionId, text, crd = true)
         val lane = laneOf(sessionId)
+        lane.crd = overCrd(sessionId, lane)
+        val shown = outbound.begin(sessionId, text, crd = lane.crd)
         // UNDISPATCHED up to the lock: two messages sent one after the other queue in that order
         scope.launch(start = CoroutineStart.UNDISPATCHED) {
             if (!takeTurn(lane, ttlMs)) {
@@ -367,8 +509,7 @@ internal class ClaudeControlService(
             }
             try {
                 yield() // off the caller's (UI) thread
-                lane.typing.first { it == 0 }
-                deliverInTurn(sessionId, text, shown, left, stageA)
+                deliverInTurn(sessionId, text, shown, left, crd, stageA)
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -380,11 +521,11 @@ internal class ClaudeControlService(
         }
     }
 
-    private suspend fun deliverInTurn(sessionId: String, text: String?, shown: ChatOutbound.Ticket, left: () -> Long, stageA: suspend () -> Typed) {
+    private suspend fun deliverInTurn(sessionId: String, text: String?, shown: ChatOutbound.Ticket, left: () -> Long, crd: Boolean, stageA: suspend () -> Typed) {
         if (left() <= 0) return shown.notSent(ChatOutbound.reasonOf(CrpInOnce.EXPIRED)) // it waited (or the device slept) too long
         val tab = tabManager.getTab(sessionId) ?: return shown.arrived() // closed meanwhile: nothing to show it in
         val blob = if (text == null) CrpInputText.ESCAPE else CrpInputText.blobOf(text)
-        val input = crdInput
+        val input = crdInput.takeIf { crd }
         val outcome = if (blob == null || input == null || !mayUseCrd(tab) || !input.ready(tab.server.id)) InOutcome.NotHanded else {
             val hookBefore = notifications.promptDetector.hookEventAtMs(sessionId)
             notifications.promptDetector.onUserInput(sessionId)
@@ -413,7 +554,7 @@ internal class ClaudeControlService(
         left() <= 0 -> shown.notSent(ChatOutbound.reasonOf(CrpInOnce.EXPIRED))
         // an Escape has no Enter: it cannot send what waits in the field
         text != null && outbound.unclear(sessionId) -> shown.notSent(ChatOutbound.EARLIER_UNCLEAR)
-        else -> showTyped(shown, stageA())
+        else -> showTyped(sessionId, shown, stageA())
     }
 
     private fun mayUseCrd(tab: ClaudeSession): Boolean =
@@ -427,31 +568,53 @@ internal class ClaudeControlService(
         return had
     }
 
-    /**
-     * K12: a checked reply and a chat message of one tab never type at once. Without crd-in (and nothing left of it in the tab's
-     * queue) [block] runs at once, as ever; a turn not had in time = nothing was sent.
-     */
-    private suspend fun <T> inTurnOfChat(sessionId: String, serverId: String, block: suspend () -> T): T {
+    /** [block] in the tab's turn; false and null when the turn was not had within [maxMs]. */
+    private suspend fun <T> inTurn(sessionId: String, maxMs: Long, block: suspend () -> T): Pair<Boolean, T?> {
         val lane = laneOf(sessionId)
-        if (crdInput?.ready(serverId) != true && !lane.turn.isLocked) return block()
-        if (!takeTurn(lane, REPLY_EXEC_MS)) throw ExecUnavailable(ExecUnavailableReason.GATE_TIMEOUT)
-        try { return block() } finally { lane.turn.unlock() }
+        if (!takeTurn(lane, maxMs)) return false to null
+        try { return true to block() } finally { lane.turn.unlock() }
     }
 
-    fun switchModel(sessionId: String, model: ClaudeModel) {
-        scope.launch { sendSlashCommand(sessionId, ClaudeConfig.modelSwitchCommand(model)) }
+    /** K12: a checked reply and a chat message of one tab never type at once; a turn not had in time = nothing was sent. */
+    @Suppress("UNCHECKED_CAST")
+    private suspend fun <T> inTurnOfChat(sessionId: String, block: suspend () -> T): T {
+        val (had, result) = inTurn(sessionId, REPLY_EXEC_MS, block)
+        if (!had) throw ExecUnavailable(ExecUnavailableReason.GATE_TIMEOUT)
+        return result as T
     }
+
+    fun switchModel(sessionId: String, model: ClaudeModel) = sendCommand(sessionId, ClaudeConfig.modelSwitchCommand(model))
+
+    /** A command of the app's own controls: through crd like a message, else key by key. */
+    private fun sendCommand(sessionId: String, command: String) = deliver(sessionId, command) { sendSlashCommand(sessionId, command) }
 
     fun switchModelForAllSessions(model: ClaudeModel) {
-        tabManager.tabs.value.forEach { switchModel(it.id, model) }
+        toAll(ClaudeConfig.modelSwitchCommand(model)) { switchModel(it, model) }
     }
 
-    fun switchEffort(sessionId: String, effort: ClaudeEffort) {
-        scope.launch { sendSlashCommand(sessionId, ClaudeConfig.effortSwitchCommand(effort)) }
-    }
+    fun switchEffort(sessionId: String, effort: ClaudeEffort) = sendCommand(sessionId, ClaudeConfig.effortSwitchCommand(effort))
 
     fun switchEffortForAllSessions(effort: ClaudeEffort) {
-        tabManager.tabs.value.forEach { switchEffort(it.id, effort) }
+        toAll(ClaudeConfig.effortSwitchCommand(effort)) { switchEffort(it, effort) }
+    }
+
+    /**
+     * B7: a crd tab off the display is not attached for this. Where only typing is left and it cannot be done (such a tab, or a dialog is
+     * open), the tab is left out and the user is told: how many are hidden, which ones wait in a dialog.
+     */
+    private fun toAll(command: String, type: (String) -> Unit) {
+        val crd = registry.crdTabs
+        var hidden = 0
+        val asking = ArrayList<String>()
+        for (tab in tabManager.tabs.value) when {
+            crdInput?.ready(tab.server.id) == true -> type(tab.id)
+            terminalHidden(tab.id) -> hidden++
+            dialogOpen(tab.id) -> asking += tab.tabTitle
+            else -> type(tab.id)
+        }
+        val shownIn = tabManager.activeTabId.value ?: return
+        if (hidden > 0) crd?.skipped(shownIn, hidden)
+        if (hidden > 0 || asking.isNotEmpty()) outbound.begin(shownIn, null, key = command).notSent(ChatOutbound.skippedTabs(hidden, asking))
     }
 
     /**
@@ -464,30 +627,52 @@ internal class ClaudeControlService(
      * actually switches. switchModel/switchEffort used to do exactly that.
      */
     private suspend fun sendSlashCommand(sessionId: String, command: String): Typed {
-        command.forEachIndexed { i, ch ->
+        var i = 0
+        while (i < command.length) {
+            // a digit alone picks an option of a dialog
+            if (dialogWaits(sessionId)) return if (i == 0) Typed.DIALOG else Typed.DIALOG_PART
+            val next = command.offsetByCodePoints(i, 1) // half of a surrogate pair is no character
             // kolo 6 (F5): one "not sent", the rest and Enter stay
-            if (!typeUser(sessionId, ch.toString())) return if (i == 0) Typed.NOTHING else Typed.PART
+            if (!typeUser(sessionId, command.substring(i, next))) return if (i == 0) Typed.NOTHING else Typed.PART
+            i = next
             kotlinx.coroutines.delay(15)
         }
         kotlinx.coroutines.delay(60)
+        if (dialogWaits(sessionId)) return Typed.DIALOG_PART
         return if (typeUser(sessionId, "\r")) Typed.ALL else Typed.PART
     }
 
-    /** Submit a pasted /login auth code: send the code, then a separate Enter so
-     *  Claude's prompt doesn't treat code+CR as one paste (which won't submit). */
-    fun submitLoginCode(sessionId: String, code: String) {
-        scope.launch {
-            if (!typeUser(sessionId, code)) return@launch   // kolo 6: no Enter alone
-            kotlinx.coroutines.delay(120)
-            typeUser(sessionId, "\r")
-        }
+    /**
+     * Submit a pasted /login auth code: the code, then a separate Enter so Claude's prompt doesn't treat code+CR as one paste (which
+     * won't submit). Null = sent, else why not, for the login card: the code itself is shown nowhere else. Never through crd: its
+     * daemon types only into the empty input box, which the login screen does not have.
+     */
+    suspend fun submitLoginCode(sessionId: String, code: String): String? {
+        if (code.isBlank()) return "Nedošlo: kód je prázdný"
+        // not the caller's scope: a card that goes away must not cut the Enter off
+        return scope.async {
+            val (had, typed) = inTurn(sessionId, CrpInOnce.TEXT_EXP_MS) {
+                when {
+                    dialogWaits(sessionId) -> Typed.DIALOG
+                    !typeUser(sessionId, code) -> Typed.NOTHING // kolo 6: no Enter alone
+                    else -> {
+                        kotlinx.coroutines.delay(120)
+                        if (dialogWaits(sessionId)) Typed.DIALOG_PART else if (typeUser(sessionId, "\r")) Typed.ALL else Typed.PART
+                    }
+                }
+            }
+            when {
+                !had -> "Nedošlo: " + ChatOutbound.reasonOf(CrpInOnce.EXPIRED)
+                typed == Typed.ALL -> null
+                typed == Typed.DIALOG -> "Nedošlo: " + ChatOutbound.reasonOf("E_DIALOG")
+                typed == Typed.NOTHING -> "Nedošlo: " + whyNothing(sessionId)
+                else -> "Kód je možná napsaný, ale neodeslaný, dokonči ho v terminálu"
+            }
+        }.await()
     }
 
-    /** Trigger Claude's /login flow on [sessionId] (types it char-by-char like a
-     *  real slash command so the TUI doesn't treat it as a paste). */
-    fun sendLoginCommand(sessionId: String) {
-        scope.launch { sendSlashCommand(sessionId, "/login") }
-    }
+    /** Trigger Claude's /login flow on [sessionId]. */
+    fun sendLoginCommand(sessionId: String) = sendCommand(sessionId, "/login")
 
     fun sendEscape(sessionId: String) {
         sendInput(sessionId, ClaudeConfig.escapeSequence())

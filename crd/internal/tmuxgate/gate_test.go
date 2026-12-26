@@ -4,6 +4,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -22,6 +23,7 @@ func TestCheckAllowsOnlySpecShapes(t *testing.T) {
 	ok := [][]string{
 		argv("list-sessions", "-F", "#{session_name}"),
 		argv("list-panes", "-a", "-F", "#{pane_pid}"),
+		argv("list-panes", "-s", "-t", "=s:", "-F", "#{pane_pid}"),
 		argv("list-clients", "-t", "=s"),
 		argv("has-session", "-t", "=s"),
 		argv("display-message", "-p", "-t", "=s:", "#{pane_pid}"),
@@ -51,6 +53,11 @@ func TestCheckAllowsOnlySpecShapes(t *testing.T) {
 		"attach no -f":        argv("attach-session", "-t", "=s"),
 		"attach other -f":     argv("attach-session", "-t", "=s", "-f", "read-only"),
 		"target without =":    argv("has-session", "-t", "s"),
+		"list-panes no colon": argv("list-panes", "-t", "=s"),
+		"list-panes -s":       argv("list-panes", "-s", "-t", "=s", "-F", "#{pane_pid}"),
+		"no name":             argv("has-session", "-t", "=:"),
+		"display no colon":    argv("display-message", "-p", "-t", "=s", "x"),
+		"capture no colon":    argv("capture-pane", "-p", "-t", "=s"),
 		"display no -p":       argv("display-message", "-t", "=s:", "x"),
 		"display #(":          argv("display-message", "-p", "-t", "=s:", "#(id)"),
 		"format #(":           argv("list-sessions", "-F", "#(rm -rf /)"),
@@ -71,6 +78,44 @@ func TestCheckAllowsOnlySpecShapes(t *testing.T) {
 		if err := Check(S, a); err == nil {
 			t.Errorf("%s accepted: %v", name, a)
 		}
+	}
+}
+
+// What Check lets through never reaches a session whose name only starts like the target: tmux 3.5a looks "=x" up as a
+// window for list-panes and falls back to a session by prefix.
+func TestTargetsAreExact(t *testing.T) {
+	testenv.RequireTmux(t)
+	sock := testenv.NewRoot(t).GuardedSocket()
+	testenv.StartTmux(t, sock, "x--y")
+	g := &Gate{Sock: sock}
+	run := func(target string, a []string) string {
+		args := append([]string{}, a...)
+		args[slices.Index(args, "T")] = target
+		out, _ := g.Run(args...)
+		return strings.TrimSpace(string(out))
+	}
+	for _, a := range [][]string{
+		{"list-panes", "-t", "T", "-F", "#{session_name}"},
+		{"list-panes", "-s", "-t", "T", "-F", "#{session_name}"},
+		{"display-message", "-p", "-t", "T", "#{session_name}"},
+		{"show-environment", "-t", "T"},
+	} {
+		for _, target := range []string{"=x", "=x:", "=x-", "=x-:", "=:"} {
+			if out := run(target, a); out != "" {
+				t.Errorf("%q on %s: %q", a, target, out)
+			}
+		}
+	}
+	for _, a := range [][]string{ // these print nothing here also when they find one
+		{"has-session", "-t", "=x"}, {"has-session", "-t", "=:"}, {"list-clients", "-t", "=x"}, {"list-clients", "-t", "=:"},
+		{"capture-pane", "-p", "-t", "=x:"}, {"capture-pane", "-p", "-t", "=:"},
+	} {
+		if _, err := g.Run(a...); err == nil {
+			t.Errorf("%q found a session", a)
+		}
+	}
+	if out := run("=x--y:", []string{"list-panes", "-s", "-t", "T", "-F", "#{session_name}"}); out != "x--y" {
+		t.Errorf("the session itself: %q", out)
 	}
 }
 

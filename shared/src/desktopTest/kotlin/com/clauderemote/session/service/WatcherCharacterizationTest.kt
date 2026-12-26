@@ -97,6 +97,40 @@ class WatcherCharacterizationTest {
         h.waitUntil(5_000, "the permission alert") { h.needs.any { it.second == NotifyKind.PERMISSION } }
     }
 
+    /** B7: the chat covers the terminal of a crd tab, so no output comes and the old image is not read: the hook alone tells. */
+    @Test fun aDialogOfACrdTabUnderTheChatComesFromTheHook() {
+        val h = harness(); h.start(); val ch = h.channel()
+        val (id, name) = h.sessions.first()
+        val crd = com.clauderemote.session.service.term.FakeCrdTerminals()
+        val host = object : com.clauderemote.session.service.term.CrdTabsHost {
+            override fun activeTab() = id
+            override fun serverOf(sessionId: String) = "srv"
+            override fun tmuxNameOf(sessionId: String) = name
+            override fun markerOf(tmuxName: String) = tmuxName
+            override fun sizeOf(sessionId: String) = 80 to 24
+            override fun output(sessionId: String, text: String, processed: (Boolean) -> Unit) = kotlin.test.fail("output off the display")
+            override fun sshSettled(sessionId: String) = false
+            override fun endSshInput(sessionId: String) = true
+            override fun closeSsh(sessionId: String) {}
+            override fun toSsh(sessionId: String) = kotlin.test.fail("no terminal is wanted for a dialog")
+            override fun gone(sessionId: String) {}
+            override fun titleOf(sessionId: String) = ""
+            override fun lostKeys(shownIn: String, what: String, why: String?) {}
+        }
+        val scope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Default)
+        try {
+            val tabs = com.clauderemote.session.service.term.CrdTabs({ crd }, host, scope).also { h.registry.crdTabs = it }
+            assertTrue(tabs.attach(id))
+            crd.links.single().out("Do you want to proceed?")
+            ch.feed(h.clockLine(nowMs() / 1000) + "\n")
+            ch.feed(h.hookLine("perm", nowMs(), extra = "Bash") + "\n")
+            h.waitUntil(5_000, "the permission alert") { h.needs.any { it.second == NotifyKind.PERMISSION } }
+            assertEquals(0, crd.links.single().subs)
+        } finally {
+            scope.coroutineContext[kotlinx.coroutines.Job]?.cancel()
+        }
+    }
+
     @Test fun theClockErrorCountsTheTimeTheOpenTook() {
         // an open that took 2.2 s: the clock line was measured against a connect that long ago, so a `stop` 7.5 s old is
         // still "live" (window 5 s + 1 s + 2.2 s) and moves nothing

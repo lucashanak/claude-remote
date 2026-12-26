@@ -419,8 +419,10 @@ suspend fun launchSession(
   - Limit 4 MiB of queued or unfinished input, where one send counts for at most 2 MiB: a huge paste and the Enter behind
     it still go, but two huge pastes not yet written leave no room for anything more. Over the limit the whole connection
     is dropped as lost, with everything queued, never a single send: a later Enter would submit a message with a hole. The
-    transport is not reported dead. `sendInput` returns nothing for input dropped with the connection, so the chat may
-    show "delivered" for a moment.
+    transport is not reported dead.
+  - `sendInput` / `sendBytes` return whether the queue took the input. What it did not (no connection, over the limit) is told like
+    input without a route ("Not connected — not sent", in the chat "Nedošlo: …") and sets no WORKING. What it took and the connection
+    then lost is only the lost connection; it is not sent again, and the chat may show "delivered" for it.
   - ET and mosh write to their local client's pipe in the caller's thread, so their order was never at risk (unchanged).
 - **Input only into an ACTIVE tab (kolo 5, adv N3/N4).** `ClaudeControlService.route` gives a route only while the tab
   is ACTIVE: during a reconnect its new shell is a bare login shell until the attach (a message typed then ran as a
@@ -436,8 +438,10 @@ suspend fun launchSession(
   report, written outside that, stays user input); JediTerm — `TerminalStarter.sendBytes(…, userInput = false)`.
   Stored output shown again (a tab switch, the terminal view coming back, a new activity) gets no answers: tmux takes such an
   answer only to its own open question and passes a late DA or CPR to the pane as keys. What decides is the piece the emulator works
-  in, not the time: on the desktop the queue marks it (`SshTtyConnector.replaying`), on Android the replay runs in one call
+  in, not the time: on the desktop the queue marks it (`EmulatorQueue.replaying`), on Android the replay runs in one call
   (`SshTerminalSession.replay`). A query cut by the end of the stored output and finished by the live one is answered.
+  Known limits: a tab attached in the background may not know the terminal's colours on its first show (tmux's question is
+  only in the stored output), and every SSH attach of a shown tab still types one `ESC[?6c` into the pane.
 - **One message, one tab (kolo 6, adv M2).** The input bar's send (a slash command key by key, other text as body +
   Enter) runs in `ClaudeControlService.sendMessage` for the tab read once at the send; a part that is not sent prints
   one "not sent" and stops the rest — never an Enter alone (also for the app's own slash commands and the login code).
@@ -818,6 +822,26 @@ purpose (a registered but dead ET client is no live tab, a carrier's output stil
 says so, and `TerminalRouteOrderTest` pins every combination. The output side is `SessionOrchestrator.terminalEmitter`: one
 per SSH connect, kept across `autoReconnect`.
 
+### A tab without a shell (B7)
+
+A tab whose terminal goes over crd has no `SshManager`: `ConnectionRegistry.ssh(id)` is null for its whole life, and that is
+neither an error nor "not connected". What the app does for such a tab beside typing goes over the server's exec transport
+(crd implies `comm_exec`): git status, the slash commands, the status line, the transcript and its uuid probe, scroll, upload, download, file
+checks, CLAUDE.md. `ssh(id)` in those services is only the way of a server without exec routing. Two rules:
+
+- "Is this tab connected" is never `containsSsh(id)` alone; the server's latency also goes to a tab with a `terminal(id)`.
+- Early-death strikes and the `TS pre-attach RTT` (`TransportResolver.recordConnectSuccess`) are about a tab's own
+  transport. A crd terminal rides the exec transport, whose deaths and stable runs are reported by its manager
+  (`noteServerEarlyDeath`, `noteServerTransportStable`), so its attach reports none.
+
+A download on a server with `crd-term` keeps 4 SFTP reads (128 KB) under way instead of JSch's 16 (512 KB), because a key's
+answer waits behind them on the same transport. Measured with JSch 0.2.21 and a local sshd behind a rate-limited proxy, echo of
+one byte beside a download, reads 16 / 4 / 2: at 250 KB/s and 80 ms RTT p50 2.2 / 0.5 / 0.2 s at the same speed; at 1 MB/s and
+50 ms 507 / 114 / 66 ms, the download 925 / 924 / 730 KB/s; at 5 MB/s and 50 ms 147–280 / 58–67 / 53–57 ms, 1.6–2.3 / 1.5–1.6 /
+0.85–0.9 MB/s. Not measured over Cloudflare.
+
+`TabWithoutShellTest` runs each of these with no `SshManager`.
+
 ### Channel meter (B7)
 
 Every SSH session channel the server confirmed writes one line, tag `SshChannel`:
@@ -827,7 +851,8 @@ command never gets in: a `why` that is not a plain word is written as `?`. `late
 A refused or unanswered open writes nothing here (see `ChannelBudget`, `ChannelOpen`). The log shipper's own channels get no
 line, or each line would cause the next flush; they are counted into the next one (`(and N by logship)`). Not covered:
 channels inside a port forward and the ssh of the desktop's `mosh` client. A new channel site uses `ChannelMeter.connect`
-or `ChannelOpen.connect(ch, ms, ChannelUse("..."))`; `ChannelMeterSitesTest` fails otherwise.
+or `ChannelOpen.connect(ch, ms, ChannelUse("..."))`; `ChannelMeterSitesTest` fails otherwise, also on `ch?.connect` and on a
+`connect` inside `apply`/`run`/`also`/`let`/`with` of a channel.
 
 ### Channel budget
 
@@ -1093,7 +1118,7 @@ rewrite is the file `~/.claude-remote/hookev.off` on the server.
 
 **Log formats** (`CommLogFormat`): the `data/60s:` line gets
 ` | attached=<n> warm=<n> parked=<n> exec=<n>` appended at the END (prefix
-unchanged; parse `key=value` tolerantly; `warm` is 0 until lazy attach exists, `parked` counts the
+unchanged; parse `key=value` tolerantly; `attached` counts the connected SSH shells and the terminals attached over crd, B7; `warm` is 0 until lazy attach exists, `parked` counts the
 tabs of the background park; `exec` is the number of reconcile execs issued in the minute just ended, the
 load of the per-server reconcile, summed over ALL servers: with several servers expect about 6 per server,
 not 6 in all). The attach line is
@@ -1625,6 +1650,16 @@ is what it was before (`ChatThroughCrdTest.withCrdInOffEveryWriteIsTodays`).
   not look at the pane), and only in an ACTIVE tab — never after a code read from the screen (`E_DIALOG`, `E_NO_PROMPT`, which may
   be a dialog nobody recognised, `E_DRAFT`, `E_PANE_MODE`), `E_PANE_CMD`, `E_IN_EXPIRED`, an unclear answer or none. No
   answer = unknown: at once when the connection ends, after 25 s at the latest.
+- **One queue per tab, with or without crd** (`Lane.turn`): messages, chips, model, effort, `/login` and its code, `/limit-reset`, keys
+  of the bars and checked replies never type at once. Only the terminal's own keys go past it. Model, effort and `/login` take crd too.
+- **A dialog gets no Enter.** What the app types itself looks for a dialog (`APPROVAL_NEEDED`, or an announced permission or
+  question) before every write and again before the Enter, and says "Nedošlo: Claude čeká na odpověď v dialogu"; a text already in
+  the field holds the next ones back. Shift+Tab from the chat follows the same rule (it approves an edit). "Všem" leaves such
+  tabs out and says how many. A dialog denied on another terminal leaves no hook
+  event, so before the first write a pending one is looked up on the screen by an exec (`ReplyGuard.inputBoxCommand`; unreadable = it
+  still waits). Known limit: the app may learn of a dialog late; crd reads the screen itself. The user's own Enter ("y"), the terminal and `ReplyGuard` stay.
+- **A crd tab under the chat** (`sendChatKey`) has no terminal to type into: text and Escape go by `in.once`, Enter as a checked answer
+  (`sendReply`), any other key and the login code are told unsent in the chat. The login card stays until its code was sent.
 - **Nothing blind after "Možná došlo".** While such a message of a tab is not settled, its text may still wait in Claude's field and
   the next Enter would send both. So no text of that tab is typed into the terminal (crd checks the field itself and may go on)
   until the user takes the message back or throws it away, or crd delivers another text (`ChatOutbound.unclear`).
@@ -1644,6 +1679,71 @@ is what it was before (`ChatThroughCrdTest.withCrdInOffEveryWriteIsTodays`).
   daemon looks again before the Enter). The daemon recognises Claude's screen by its version; an unknown one is refused. The
   terminal's way is not changed by this: a short message plus Enter typed into an ACTIVE tab whose dialog has just opened still
   answers that dialog (finding N7, open).
+
+### Terminals over crd (`term.pty`, batch B7)
+
+Off by default. On for a server only while crd is on there and `client-flags.json` lists `crd-term` (every app) or
+`crd-term-desktop` (the desktop app alone); `off` wins. Off: `touch ~/.claude-remote/crd-term.off` on the server ends the
+terminals within a second and leaves the rest of crd; `crd.off` ends all. A server without tmux 3.5a refuses (`docs/crd.md` "term.pty").
+
+- **Who does what.** `CrpTermLink` (`crp/term`) is one tab's terminal on the wire: SUB, the image lock, one TIN after another, ACKs,
+  healing. `CrdTabs` (`service/term/TerminalPath.kt`) decides which path a tab has, under the tab's own lock: crd or SSH, never
+  both. `CrdTerminals.kt` is the contract between them. The sink is called in order and without the link's locks;
+  what is known of lost keys is told before `ended`.
+- **One terminal on the display.** Only the tab the user sees has a SUB. Under the chat, in the background and behind another tab it
+  ends, and the tab stays ACTIVE. A key for such a tab is dropped and said so above the terminal. Each way back brings
+  a whole new image, so no tail is replayed.
+- **Leaving the display under a key.** An answer to a dialog hides the terminal that showed itself (WORKING ends the switch), so a
+  key taken while LIVE keeps its gen: the UNSUB waits until the daemon has answered every such key, at most 1 s
+  (`CrpTermLink.LEAVE_MS`). Nothing new is taken, shown or ACKed meanwhile, and a new size waits for the way back. Shown again within
+  the second (chat, tab switch, kick), the same gen goes on: the keys, then a `renew` image, then new keys; behind a refusal that came
+  before the return a new gen starts. One that comes after it (`E_BUSY`, `E_TIMEOUT` …) does not hold the image back, for the emulator
+  is empty: the image comes by itself and the keys go on behind it, but after a key that may have arrived only with "Pokračovat". After the second, on a lost connection, when crd-term is switched off or the session is gone, what never went out is told as
+  "neodesláno" and what has no answer as "možná nedošlo". Nothing is ever sent again. Closing the tab ends the gen at once: there is
+  nobody left to tell.
+- **Only a key that was taken changes the tab.** `CrdTermLink.text`/`bytes` say whether the link took the keys. Refused at once (no image
+  yet, behind a lost key, halted, healing, a key the daemon has no name for), the send sets no WORKING and does not re-arm the prompt
+  detector: the dialog waits on, and its terminal stays with the reason above it. Taken, but told "neodesláno" later (`lost`), the state
+  from before the key comes back with its prompt, unless the activity, the prompt or a hook event has changed since; the hold of the
+  notification does not, so the dialog may alert again. After "možná nedošlo" WORKING stays.
+- **Typing at once.** After the terminal has shown itself, keys are refused until its first image is ACKed, and then until 1 s has passed
+  without a key (`QUIET_MS`): who types on without a pause gets nothing in.
+- **Where lost keys are told.** Above the terminal while it is on the display. Else where the user is: in the chat of the active tab
+  (`OutgoingStrip`), or above the terminal of the active tab, naming the other one. The line above their own terminal stays until
+  that is shown.
+- **Known limit (N2).** A dialog that ended elsewhere without a hook event, and the crd terminal is off the display: the button "y",
+  Shift+Tab and single keys from the chat do not go in and say so ("Nedošlo: …"); a message such as "1" does. Over SSH all of them
+  arrive. Opening the terminal is the way on.
+- **Keys.** Nothing goes in before the emulator has worked in the whole image, or behind an answer that is missing or bad; the bar
+  says so and "Pokračovat" goes on. A key whose fate is unknown is never sent again; "Zobrazit" shows such keys, from memory only.
+- **crd is lost.** The link tries to heal for 10 s of a usable network, then the shown tab goes on over SSH; a tab off the display is decided when it is
+  shown. For 30 s crd is not tried again.
+- **Back to crd.** By a quiet terminal that gets its whole first image behind the SSH one and only then takes its place and closes the
+  shell: at once on a switch to the tab, or while the user only looks (crd up for 30 s, no key for 10 s); at most once in 2 min.
+  After `E_TERM_TMUX` or `E_TERM_FAULT` the tab does not try until the server's next `onReady`, or for 30 min.
+  Not while input the shell took has not landed in it (`SshManager.inputLanded`), and the end of its input is one step with that
+  check (`endInput`), so the way back drops none. Written is not landed: a shell closed within 50 ms of the last write lost the end of
+  100 kB, the Enter too. Once all is written the server is asked on the same transport (a `direct-tcpip` open to port 1, no session
+  channel): its answer comes behind the input. sshd still has to pass that through the pty to tmux (measured 2 MB in 0.9-1.8 s, 4 s
+  on a loaded box, and a close cuts the last ~18 kB), so the input counts as landed 1 s and 5 ms per kB after the answer.
+  The emulator's answers (`SshManager.sendReply`) are written first but not waited for: only the shell's own tmux client asks, and it
+  goes with the shell; one that asks without end would keep the tab on SSH.
+  Input taken meanwhile starts that anew; no answer in 10 s = asked again at the next look, and the shell stays. It is asked only when
+  somebody wants to close the shell: when the tab leaves the display, and at a look for the way back. An attempt does not wait: the
+  tab stays on SSH and looks again every 5 s, over a slow link as long as the input takes. That ends either way: a piece not written
+  in 5 s, or a dead link, loses the shell as any lost connection. Closing the tab drops the queue.
+  The background park asks the same and lets such a shell go 5 s later; a replaced orchestrator (`shutdown`) waits for it up to 10 s,
+  then closes all the same. The other closes without the user's word (`autoReconnect`,
+  the sweeps, the ET carrier) only take a shell that is dead already or never was the terminal.
+- **The label** ("Tailscale · crd") names what the exec transport rides (`ConnectionRegistry.execVia`), set at the attach, on the way
+  back from SSH and at every `onReady` (the exec transport may have moved).
+- **Unknown keys** are refused here (`CrpTermKeys.KNOWN`, the daemon's table), for a refusal of the daemon would stop the input.
+- **The start of the app.** Tabs connect before crd is up, so they get SSH shells. When crd is ready (`CrdTerminals.onReady`: the
+  connection came up or the switch went on) they go over in the same two ways. A forced SSH shell, ET and mosh stay.
+- **Numbers.** `attached` in `data/60s` counts also the tab whose output comes over crd now.
+
+Tests: `CrpTermLinkTest`, `CrpTermHealingTest`, `CrdTabsTest`, `CrdTabWiringTest` against fakes, `TermCrdIntegrationTest` with the
+real daemon and tmux (`CRD_OLD_BIN` = a crd 0.3.0 for the daemon without `term.pty`; skipped without it).
 
 ### Reconcile
 

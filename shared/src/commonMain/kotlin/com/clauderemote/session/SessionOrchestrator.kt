@@ -171,6 +171,7 @@ class SessionOrchestrator(
                     connectionRegistry,
                     exec = dExec,
                     parked = bgParked.size,
+                    crd = tabManager.tabs.value.count { crdTabs.flowing(it.id) },
                 ))
                 pTerm = term; pTr = tr; pPoll = pl
             }
@@ -268,6 +269,103 @@ class SessionOrchestrator(
     // labels. Owns the AUTO probe, cooldown/failstreak arithmetic, and the
     // short-TTL resolved-transport cache. Declared after the deps it uses.
     private val transportResolver = com.clauderemote.session.service.TransportResolver(reconnectScope, connectionRegistry)
+
+    /** B7: the tabs whose terminal goes through crd; without [ConnectionRegistry.crdTerminals] there is none. */
+    internal val crdTabs = com.clauderemote.session.service.term.CrdTabs(
+        { connectionRegistry.crdTerminals }, CrdHost(), reconnectScope,
+    ).also { connectionRegistry.crdTabs = it }
+
+    /** The line above each tab's terminal, and its buttons. */
+    val terminalBars: StateFlow<Map<String, com.clauderemote.session.service.term.TerminalBar>> get() = crdTabs.bars
+    fun terminalProceed(sessionId: String) = crdTabs.proceed(sessionId)
+    fun terminalTakeOver(sessionId: String) = crdTabs.takeOver(sessionId)
+    /** The keys that may not have arrived: for the display only, never logged. */
+    fun terminalUnsureKeys(sessionId: String): String? = crdTabs.reveal(sessionId)
+
+    /** The platform's terminal is on the screen: not the chat over it, not another screen, not a minimized window. */
+    fun setTerminalShown(shown: Boolean) = crdTabs.setView(shown)
+
+    /** The whole image comes with the next [kickRedraw]: no old tail is replayed. */
+    fun terminalOverCrd(sessionId: String): Boolean = crdTabs.holds(sessionId)
+
+    /** What the emulator holds is an old image: a crd tab whose terminal is not shown gets no output (dialogs come from the hooks). */
+    fun terminalIsStale(sessionId: String): Boolean = crdTabs.holds(sessionId) && !crdTabs.flowing(sessionId)
+
+    private val crdEmitters = java.util.concurrent.ConcurrentHashMap<String, CrdEmitter>()
+
+    /** Also after the exec transport moved to another path: crd comes ready again on the new one. */
+    internal fun crdReady(serverId: String) {
+        crdTabs.came(serverId)
+        connectionRegistry.sessionIdsOnServer(serverId).filter(crdTabs::holds).forEach(::labelCrd)
+    }
+
+    private inner class CrdHost : com.clauderemote.session.service.term.CrdTabsHost {
+        override fun activeTab(): String? = tabManager.activeTabId.value
+        override fun serverOf(sessionId: String): String? = connectionRegistry.serverIdOf(sessionId)
+        override fun tmuxNameOf(sessionId: String): String? = tabManager.getTab(sessionId)?.tmuxSessionName
+        override fun markerOf(tmuxName: String): String = ownClientMarker(tmuxName)
+        override fun sizeOf(sessionId: String): Pair<Int, Int> = terminalIO.effectiveSize(sessionId)
+
+        override fun output(sessionId: String, text: String, processed: (Boolean) -> Unit) {
+            val tab = tabManager.getTab(sessionId) ?: return processed(false)
+            crdEmitters.getOrPut(sessionId) { CrdEmitter(tab) }.output(text, processed)
+        }
+
+        override fun sshSettled(sessionId: String): Boolean =
+            connectionRegistry.ssh(sessionId)?.let { it.isConnected && it.inputLanded() } == true && !connectionRegistry.isEtCarrier(sessionId) &&
+                connectionRegistry.et(sessionId) == null && connectionRegistry.mosh(sessionId) == null &&
+                tabManager.getTab(sessionId)?.status == SessionStatus.ACTIVE &&
+                synchronized(reconnectingSessionIds) { sessionId !in reconnectingSessionIds }
+
+        override fun endSshInput(sessionId: String): Boolean = connectionRegistry.ssh(sessionId)?.endInput() ?: true
+
+        override fun closeSsh(sessionId: String) {
+            labelCrd(sessionId)
+            val ssh = connectionRegistry.removeSsh(sessionId) ?: return
+            reconnectScope.launch { ssh.disconnect() }
+        }
+
+        override fun toSsh(sessionId: String) {
+            val tab = tabManager.getTab(sessionId) ?: return
+            if (released) return
+            FileLogger.log(TAG, "$sessionId goes on over SSH: its crd terminal is not available")
+            tabManager.updateTabStatus(sessionId, SessionStatus.DISCONNECTED)
+            statusService.updateActivity(sessionId, SessionActivity.DISCONNECTED) // as onShellLost: no "ready" on the way back
+            reconnectScope.launch { autoReconnect(tab, terminalEmitter(tab)) }
+        }
+
+        override fun gone(sessionId: String) {
+            if (released) return
+            launchGuarded("tmux session of $sessionId is gone") { reconnectSession(sessionId) }
+        }
+
+        override fun titleOf(sessionId: String): String = tabManager.getTab(sessionId)?.tabTitle.orEmpty()
+
+        override fun lostKeys(shownIn: String, what: String, why: String?) =
+            chatOutbound.begin(shownIn, null, key = what).run { if (why == null) maybe() else notSent(why) }
+    }
+
+    /** [terminalEmitter] of one tab with the callback of the piece going through it. Called under the tab's lock ([crdTabs]). */
+    private inner class CrdEmitter(session: ClaudeSession) {
+        private var pending: ((Boolean) -> Unit)? = null
+        private val id = session.id
+        private val emit = terminalEmitter(session, ::show)
+
+        fun output(text: String, processed: (Boolean) -> Unit) {
+            pending = processed
+            // no text: the piece ended inside a character, and keeps its place in the emulator's queue all the same
+            if (text.isEmpty()) { if (tabManager.activeTabId.value == id) show(text) } else emit(text)
+            pending?.let { pending = null; it(false) } // nobody took it
+        }
+
+        private fun show(text: String) {
+            val processed = pending ?: return
+            val piece = onTerminalPiece ?: return
+            pending = null
+            piece(id, text, processed)
+        }
+    }
+
     private val tmuxProbes = com.clauderemote.session.service.TmuxProbes(reconnectScope, connectionRegistry, tabManager, terminalIO)
 
     /**
@@ -346,6 +444,9 @@ class SessionOrchestrator(
 
     // Terminal output callback — set by the platform (Android native terminal, Desktop JediTerm)
     var onTerminalOutput: ((sessionId: String, data: String) -> Unit)? = null
+
+    /** B7: [onTerminalOutput] for a crd terminal; the callback is called once, true when the emulator has worked the text in. */
+    @Volatile var onTerminalPiece: ((sessionId: String, data: String, processed: (Boolean) -> Unit) -> Unit)? = null
 
     // Tab switch callback — platform clears terminal and replays buffer
     var onTabSwitched: ((sessionId: String, bufferedOutput: String) -> Unit)? = null
@@ -671,6 +772,7 @@ class SessionOrchestrator(
             bgHidden = hidden
             if (hidden) bgReturning.clear()   // a re-attach still running ends as an ordinary reconnect
         }
+        crdTabs.setHidden(hidden)   // at once: the grace below is for the SSH shells only
         if (hidden) scheduleBackgroundPark() else endBackgroundPark()
     }
 
@@ -697,6 +799,7 @@ class SessionOrchestrator(
      * is reconnecting right now is left to that reconnect ([endReconnect] parks it when it ends here).
      */
     private suspend fun parkShellsOf(serverId: String) {
+        var landing = false
         val shells = synchronized(bgParkLock) {
             if (!bgHidden || released) return
             bgParkDue.add(serverId)
@@ -709,10 +812,17 @@ class SessionOrchestrator(
                 // an ET or mosh terminal (a tab that fell back to SSH is not one) keeps its own resume path
                 if (connectionRegistry.et(tab.id) != null || connectionRegistry.mosh(tab.id) != null ||
                     connectionRegistry.isEtCarrier(tab.id)) return@mapNotNull null
+                if (crdTabs.holds(tab.id)) return@mapNotNull null   // no shell to let go
+                // the end of a big paste may still be on its way: this shell goes a little later
+                if (connectionRegistry.ssh(tab.id)?.endInput() == false) { landing = true; return@mapNotNull null }
                 bgParked.add(tab.id)
                 tabManager.updateTab(tab.id) { if (it.status == SessionStatus.ERROR) null else it.copy(status = SessionStatus.DISCONNECTED) }
                 connectionRegistry.removeSsh(tab.id)
             }
+        }
+        if (landing) reconnectScope.launch {
+            kotlinx.coroutines.delay(BG_PARK_LANDING_MS)
+            if (serverId in bgParkDue) parkShellsOf(serverId)
         }
         if (shells.isEmpty()) return
         FileLogger.log(TAG, "Background park: letting ${shells.size} tab shell(s) of $serverId go; they re-attach in the foreground")
@@ -820,6 +930,7 @@ class SessionOrchestrator(
     private fun hasLiveTransport(sessionId: String): Boolean {
         connectionRegistry.et(sessionId)?.let { return it.isConnected }
         if (connectionRegistry.isEtCarrier(sessionId)) return false
+        if (crdTabs.holds(sessionId)) return true   // also idle: nothing is lost, and nothing is to be rebuilt
         return connectionRegistry.terminal(sessionId) != null
     }
 
@@ -1197,6 +1308,14 @@ class SessionOrchestrator(
      */
     internal fun ownClientMarker(tmuxName: String): String =
         com.clauderemote.session.service.CloseFactsCommands.selfMarkerFor(tmuxName, deviceKey)
+
+    /**
+     * [ownClientMarker] for the question who else is watching. While the marker of a crd tab may hold an older tty
+     * ([com.clauderemote.session.service.term.CrdTabs.marked]) it is a name no file has: our own client is then unknown, and
+     * an unknown client is at most a "maybe", also when another device got that tty meanwhile.
+     */
+    internal fun closingMarker(tmuxName: String): String =
+        ownClientMarker(tmuxName).let { if (crdTabs.marked(tmuxName)) it else "$it.unknown" }
 
     /**
      * Start shipping FileLogger output to the server (one remote file per
@@ -2004,7 +2123,10 @@ class SessionOrchestrator(
         transcriptService.clearConfirmedUuid(id)
         val tail = terminalIO.bufferTail(id)
         notificationService.promptDetector.suppressFor(id, 2000)
-        onTabSwitched?.invoke(id, tail)
+        val fromCrd = crdTabs.holds(id)
+        crdTabs.switched(id)
+        // the image of a crd tab comes whole; the old tail would only flash before it
+        onTabSwitched?.invoke(id, if (fromCrd || crdTabs.holds(id)) "" else tail)
     }
 
     /**
@@ -2113,7 +2235,10 @@ class SessionOrchestrator(
      * Where the output of [session]'s terminal goes, whatever carries it: the tab's buffer, the shown emulator, the prompt
      * detector and the statusline readers. One per connect; it keeps the burst state, and [autoReconnect] goes on with it.
      */
-    internal fun terminalEmitter(session: ClaudeSession): (String) -> Unit {
+    internal fun terminalEmitter(
+        session: ClaudeSession,
+        show: (String) -> Unit = { onTerminalOutput?.invoke(session.id, it) },
+    ): (String) -> Unit {
         // Track last output time for burst detection
         var lastOutputTime = 0L
         var burstMode = true // Start in burst mode (tmux attach sends lots of data)
@@ -2127,7 +2252,7 @@ class SessionOrchestrator(
             }
             val isActive = tabManager.activeTabId.value == session.id
             if (isActive) {
-                onTerminalOutput?.invoke(session.id, text)
+                show(text)
             }
 
             // Feed output FIRST — detector handles buffering + schedules the
@@ -2222,6 +2347,21 @@ class SessionOrchestrator(
         return ::emit
     }
 
+    /** The label of a crd tab names what the exec transport rides, for its terminal goes there; it stays as it is while that is down. */
+    private fun labelCrd(sessionId: String) {
+        val via = connectionRegistry.serverIdOf(sessionId)?.let(connectionRegistry::execVia) ?: return
+        transportResolver.setConnectionLabel(sessionId, via, "crd")
+    }
+
+    /** The tab's terminal goes through crd, and no shell is built. False = SSH: crd is off, not ready, or the tab has just lost it. */
+    private fun attachOverCrd(session: ClaudeSession): Boolean {
+        crdEmitters.remove(session.id) // the row may have changed since (the account)
+        if (!crdTabs.attach(session.id)) return false
+        labelCrd(session.id)
+        FileLogger.log(TAG, "Terminal of ${session.id} goes through crd")
+        return true
+    }
+
     private suspend fun connectSsh(
         requested: ClaudeSession,
         isNewTmuxSession: Boolean,
@@ -2241,6 +2381,8 @@ class SessionOrchestrator(
         // Before the first shell of the server connects: the exec transport carries the port forwards and
         // decides the shell cap of every lease below.
         ensureExecTransport(session.server.id)
+        if (forceSsh || isNewTmuxSession) crdTabs.release(session.id)
+        else if (attachOverCrd(session)) return
         val trace = AttachTrace().also { attachTraces[session.id] = it }
         val sshManager = SshManager(serverStorage, transportPool = connectionRegistry.transportPool(session.server.id))
         connectionRegistry.putSsh(session.id, sshManager)
@@ -2254,7 +2396,7 @@ class SessionOrchestrator(
             connectionRegistry.connectGate(session.server.id).withPermit {
                 sshManager.connect(
                     sshEffective,
-                    onOutput = { data -> emit(data) },
+                    onOutput = { data -> crdTabs.fromSsh(session.id) { emit(data) } },
                     onConnectionLost = { onShellLost(session, emit) },
                     initialCols = terminalIO.effectiveSize(session.id).first,
                     initialRows = terminalIO.effectiveSize(session.id).second,
@@ -2827,6 +2969,15 @@ class SessionOrchestrator(
                     awaitExecForWave(session.server.id)
                     // V5: a rename of unknown outcome is settled before this attempt decides anything
                     session = settledForLaunch(session)
+                    if (attachOverCrd(session)) {
+                        tabManager.updateTabStatus(session.id, SessionStatus.ACTIVE)
+                        activityAfterReattach(session.id)
+                        onSessionActive?.invoke(session)
+                        attachSessionRuntime(session.id, session.tmuxSessionName)
+                        _reconnectStatus.update { it - session.id }
+                        succeeded = true
+                        return
+                    }
                     val trace = AttachTrace().also { attachTraces[session.id] = it }
                     val shellSeam = reconnectShellSeam
                     val sshManager = shellSeam?.invoke(session)
@@ -2843,7 +2994,7 @@ class SessionOrchestrator(
                         if (shellSeam == null) connectionRegistry.connectGate(session.server.id).withPermit {
                             sshManager.connect(
                                 reEffective,
-                                onOutput = { data -> emit(data) },
+                                onOutput = { data -> crdTabs.fromSsh(session.id) { emit(data) } },
                                 onConnectionLost = { onShellLost(session, emit) },
                                 initialCols = terminalIO.effectiveSize(session.id).first,
                                 initialRows = terminalIO.effectiveSize(session.id).second,
@@ -2962,6 +3113,7 @@ class SessionOrchestrator(
         // V5: mosh's startup line is its own `attach || relaunch` decision
         val session = settledForLaunch(requested)
         if (connectSeam?.invoke("mosh", session, isNewTmuxSession, false) == true) return
+        crdTabs.release(session.id)
         // Mosh needs DIRECT UDP. Over the Tailscale path (effective host=100.x,
         // no CF proxy) the UDP rides the WireGuard tunnel and mosh's roaming
         // survives Starlink egress-IP changes outright — the ideal path. Over
@@ -3069,6 +3221,7 @@ class SessionOrchestrator(
      */
     private suspend fun connectEt(session: ClaudeSession, isNewTmuxSession: Boolean, requireAliveAtEnd: Boolean = false) {
         if (connectSeam?.invoke("et", session, isNewTmuxSession, false) == true) return
+        crdTabs.release(session.id)
         val effective = transportResolver.resolveTransport(session.server)
         FileLogger.log(TAG, "Connecting via Eternal Terminal to ${session.server.name} (${effective.host})")
 
@@ -3689,11 +3842,15 @@ class SessionOrchestrator(
 
     fun switchEffortForAllSessions(effort: ClaudeEffort) = claudeControl.switchEffortForAllSessions(effort)
 
-    fun submitLoginCode(sessionId: String, code: String) = claudeControl.submitLoginCode(sessionId, code)
+    /** Null = sent, else what the login card says. */
+    suspend fun submitLoginCode(sessionId: String, code: String): String? = claudeControl.submitLoginCode(sessionId, code)
 
     fun sendLoginCommand(sessionId: String) = claudeControl.sendLoginCommand(sessionId)
 
     fun sendEscape(sessionId: String) = claudeControl.sendEscape(sessionId)
+
+    /** A key or a command picked outside the terminal ([com.clauderemote.session.service.ClaudeControlService.sendChatKey]). */
+    fun sendChatKey(sessionId: String, key: String) = claudeControl.sendChatKey(sessionId, key)
 
     /**
      * Scroll the tmux pane via copy-mode (NOT via stdin) so the agent's input
@@ -3904,7 +4061,7 @@ class SessionOrchestrator(
         // live tab of the server otherwise, null (= close) when neither is there.
         closeCheck = com.clauderemote.session.service.CloseFactsCheck(
             read = { serverId, cmd, stdin, totalMs -> connectionRegistry.execRead(serverId, cmd, totalMs, stdin = stdin) },
-            selfMarker = ::ownClientMarker,
+            selfMarker = ::closingMarker,
         )::check,
     )
 
@@ -3958,7 +4115,9 @@ class SessionOrchestrator(
             if (alias != null) persistence.applyAlias(sessionId, alias)
             return com.clauderemote.session.service.RenameOutcome.DONE
         }
-        return persistence.renameTmuxSession(sessionId, from, newName, alias) { serverId, set -> favorites.afterRename(serverId, from, newName, set) }
+        val outcome = persistence.renameTmuxSession(sessionId, from, newName, alias) { serverId, set -> favorites.afterRename(serverId, from, newName, set) }
+        if (tabManager.getTab(sessionId)?.tmuxSessionName != from) crdTabs.renamed(sessionId)
+        return outcome
     }
 
     /**
@@ -4523,6 +4682,7 @@ class SessionOrchestrator(
         etLocalPorts.remove(sessionId)
         reconnectedAt.remove(sessionId); earlyDeaths.remove(sessionId); lineSentAt.remove(sessionId)   // kolo 7, R1
         pendingAccountSwitches.remove(sessionId)
+        crdTabs.release(sessionId); crdEmitters.remove(sessionId)
         connectionRegistry.ssh(sessionId)?.disconnect()
         connectionRegistry.removeSsh(sessionId)
         connectionRegistry.mosh(sessionId)?.disconnect()
@@ -4560,6 +4720,7 @@ class SessionOrchestrator(
     }
 
     suspend fun disconnectAll() {
+        crdTabs.releaseAll()
         connectionRegistry.allSsh().forEach { it.disconnect() }
         connectionRegistry.clearSsh()
         releaseExecLayer()
@@ -4633,6 +4794,7 @@ class SessionOrchestrator(
     fun shutdown() {
         if (released) return
         released = true
+        crdTabs.releaseAll()
         val shells = connectionRegistry.allSsh().toList()
         // the native mosh / ET clients of its tabs too: each would stay attached to tmux as a stale client
         val natives = connectionRegistry.takeMoshAndEt()
@@ -4641,6 +4803,10 @@ class SessionOrchestrator(
         reconnectScope.coroutineContext[kotlinx.coroutines.Job]?.cancel()
         kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.IO).launch {
             for (n in natives) try { n() } catch (e: Exception) { FileLogger.log(TAG, "Stopping a replaced mosh/ET client failed: ${e.message}") }
+            // typed just before the activity was recreated: the end of a big paste may still be on its way
+            kotlinx.coroutines.withTimeoutOrNull(RELEASE_LANDING_MS) {
+                while (shells.count { it.isConnected && !it.inputLanded() } > 0) kotlinx.coroutines.delay(100)
+            }
             for (m in shells) try { m.disconnect() } catch (e: Exception) { FileLogger.log(TAG, "Detaching a replaced shell failed: ${e.message}") }
             connectionRegistry.clearSsh()
             connectionRegistry.teardownAllTransports()
@@ -4659,6 +4825,13 @@ class SessionOrchestrator(
 
     fun getConnection(sessionId: String): SshManager? = connectionRegistry.ssh(sessionId)
 
+    /** The slash commands of the server of [sessionId]: on the tab's own shell, and for a tab without one (crd) over the exec transport. */
+    suspend fun fetchCommands(sessionId: String): List<SlashCommand> {
+        getConnection(sessionId)?.let { return CommandFetcher.fetchCommands(it) }
+        val serverId = connectionRegistry.serverIdOf(sessionId)?.takeIf { crdTabs.holds(sessionId) } ?: return CommandFetcher.getCachedOrFallback()
+        return CommandFetcher.fetchCommands { script -> connectionRegistry.execRead(serverId, script, totalMs = 15_000) }
+    }
+
     /**
      * Restart the Claude Code process for [sessionId] while KEEPING the
      * conversation. Runs `tmux respawn-pane -k` + `send-keys 'claude --resume
@@ -4675,7 +4848,8 @@ class SessionOrchestrator(
             return false
         }
         val sshSession = connectionRegistry.ssh(sessionId)?.getSession()
-        if (sshSession == null) {
+        // a crd (or mosh) tab has no shell of its own: over the exec transport
+        if (sshSession == null && !connectionRegistry.execActive(tab.server.id)) {
             FileLogger.log(TAG, "restartClaude: no live connection for $sessionId")
             return false
         }
@@ -4699,8 +4873,10 @@ class SessionOrchestrator(
         // transcript stream keeps tailing the same file across the restart.
         notificationService.promptDetector.suppressFor(sessionId, 5000)
         return try {
-            whileRespawning(sessionId) { execReadWithWatchdog(sshSession, cmd, totalMs = 15_000) }
-            true
+            whileRespawning(sessionId) {
+                if (sshSession != null) { execReadWithWatchdog(sshSession, cmd, totalMs = 15_000); true }
+                else connectionRegistry.execRun(tab.server.id, cmd, totalMs = 15_000)?.exitStatus == 0
+            }
         } catch (e: Exception) {
             FileLogger.error(TAG, "restartClaude failed for $sessionId", e)
             false
@@ -5459,6 +5635,11 @@ class SessionOrchestrator(
         reg.crp = crpLayer
         // batch B6: chat messages through crd, only where the server opted in to crd-in
         claudeControl.crdInput = crpLayer
+        claudeControl.answerDialog = { id, seen ->
+            sendReply(id, seen, com.clauderemote.session.service.ReplyGuard.Reply.APPROVE, "y")
+        }
+        // batch B7: the terminal of a tab through crd, only where the server opted in to crd-term
+        reg.crdTerminals = crpLayer.terminals.also { it.onReady = ::crdReady }
         claudeControl.nameUncertain = { persistence.hasUncertainRename(it.id) }
         claudeControl.reachableWhileDown = ::reachableWhileDown
         launchGuarded("The record of tabs that were ACTIVE") {
@@ -5521,6 +5702,10 @@ class SessionOrchestrator(
         private const val TAG = "SessionOrchestrator"
         /** How long [SessionOrchestrator.pruneStaleTabs] keeps a missing tab that drift should start again (a full relaunch takes ~2 min). */
         const val SELF_HEAL_GRACE_MS = 10 * 60_000L
+        /** Background park: a shell whose input had not landed is looked at again after this. */
+        private const val BG_PARK_LANDING_MS = 5_000L
+        /** How long the shells of a replaced orchestrator stay for input that has not landed. */
+        private const val RELEASE_LANDING_MS = 10_000L
         /** How long [manifestEntryFor] reuses one read of a server's manifest ("connect all" opens many in a row). */
         internal const val MANIFEST_READ_TTL_MS = 10_000L
         /** F5d: how often a device holding Jarvis' tab looks for a switch request (it lives 10 min on the server). */

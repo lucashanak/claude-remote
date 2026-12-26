@@ -47,13 +47,14 @@ const (
 	ruleTestenvIn = "testenv-import" // only _test.go files import testenv (D-H22)
 	ruleExecImp   = "exec-import"    // os/exec imported outside the files that may start processes (review A-F14)
 	ruleRawSys    = "raw-syscall"    // syscall.Syscall*/RawSyscall* anywhere (a kill or unlink by number, A-F14)
+	ruleIoctl     = "ioctl"          // an ioctl beside the three of the terminal's PTY (batch B7)
 	ruleMust      = "must-encode"    // crp.MustEncode/MustCanon outside tests: the send path never panics (P1.1)
 )
 
 // execImporters may import os/exec; any other file that does is a violation, whatever it calls (review A-F14:
 // `run := exec.Command` or `&exec.Cmd{…}` start processes without a call named Command).
 var execImporters = map[string]bool{
-	"internal/tmuxgate/gate.go": true, "internal/client/probe.go": true, "internal/itest/main_test.go": true,
+	"internal/tmuxgate/gate.go": true, "internal/tmuxgate/term.go": true, "internal/client/probe.go": true, "internal/itest/main_test.go": true,
 	"internal/testenv/testenv.go": true, "internal/testenv/testenv_test.go": true,
 }
 
@@ -116,21 +117,27 @@ var allow = map[string][]string{
 	"internal/tmuxgate/gate.go:start":                                  {ruleExec},
 	"internal/tmuxgate/gate.go:checkVersion":                           {ruleExec},
 	// the gate's own tests put a fake binary named tmux first on PATH (timeout, version)
-	"internal/tmuxgate/gate_test.go:fakeTmux":   {ruleTmuxLit},
-	"internal/client/probe.go:startShim":        {ruleExec},
-	"internal/daemon/listen.go:listen":          {ruleFSLink},
-	"internal/cli/selftest.go:runSelftest":      {ruleFSLink},
-	"internal/stream/rotate.go:rotate":          {ruleFSLink},
-	"internal/stream/rotate.go:cleanRotTemps":   {ruleFSLink},
-	"internal/daemon/log.go:cut":                {ruleFSLink},
-	"internal/testenv/testenv.go:Command":       {ruleExec},
-	"internal/testenv/testenv.go:Tmux":          {ruleTmuxLit},
-	"internal/testenv/testenv.go:Signal":        {ruleSignal},
-	"internal/testenv/testenv.go:sweep":         {ruleSignal},
-	"internal/testenv/testenv.go:RequireTmux":   {ruleTmuxLit},
-	"internal/testenv/testenv.go:RecordingTmux": {ruleTmuxLit},
-	"internal/testenv/testenv.go:prepare":       {ruleTmuxLit},
-	"internal/testenv/testenv.go:findRepoRoot":  {ruleTmuxLit},
+	"internal/tmuxgate/gate_test.go:fakeTmux": {ruleTmuxLit},
+	// term.pty (B7): the start of an attach client, SIGWINCH to that child (winchOnly), and the one ioctl (ioctlOnly)
+	"internal/tmuxgate/term.go:Attach": {ruleExec},
+	"internal/tmuxgate/term.go:Winch":  {ruleSignal},
+	"internal/term/pty.go:ioctl":       {ruleRawSys},
+	// their tests: a refused control client and session ids typed as text
+	"internal/tmuxgate/term_test.go:TestTermCallsRefuseWithoutACall": {ruleTmuxVerb},
+	"internal/client/probe.go:startShim":                             {ruleExec},
+	"internal/daemon/listen.go:listen":                               {ruleFSLink},
+	"internal/cli/selftest.go:runSelftest":                           {ruleFSLink},
+	"internal/stream/rotate.go:rotate":                               {ruleFSLink},
+	"internal/stream/rotate.go:cleanRotTemps":                        {ruleFSLink},
+	"internal/daemon/log.go:cut":                                     {ruleFSLink},
+	"internal/testenv/testenv.go:Command":                            {ruleExec},
+	"internal/testenv/testenv.go:Tmux":                               {ruleTmuxLit},
+	"internal/testenv/testenv.go:Signal":                             {ruleSignal},
+	"internal/testenv/testenv.go:sweep":                              {ruleSignal},
+	"internal/testenv/testenv.go:RequireTmux":                        {ruleTmuxLit},
+	"internal/testenv/testenv.go:RecordingTmux":                      {ruleTmuxLit},
+	"internal/testenv/testenv.go:prepare":                            {ruleTmuxLit},
+	"internal/testenv/testenv.go:findRepoRoot":                       {ruleTmuxLit},
 	// the harness's own check that the shim refuses the live socket (exit 97, no connection)
 	"internal/testenv/testenv_test.go:TestTmuxIsTheShimAndRefusesTheLiveSocket": {ruleTmuxLit},
 	"internal/testenv/testenv.go:StartTmux":                                     {ruleTmuxVerb},
@@ -154,6 +161,8 @@ var allow = map[string][]string{
 	"internal/rpc/deny_diff_test.go:var:gTmux":   {ruleTmuxLit},
 	"internal/rpc/deny_diff_test.go:var:gArgs":   {ruleTmuxVerb},
 	"internal/rpc/deny_diff_test.go:var:gText":   {ruleTmuxVerb, ruleProcKill},
+	"internal/rpc/deny_diff_test.go:var:gGlobal": {ruleTmuxVerb},
+	"internal/installtest/build_test.go:git":     {ruleTmuxVerb}, // git's -C
 	// rpc exec (dodatek 1 A7): the one starter of package rpc and the one function that signals a child or orphan
 	"internal/rpc/exec.go:start":    {ruleExec},
 	"internal/rpc/signal.go:signal": {ruleSignal},
@@ -239,7 +248,7 @@ func Lint(files map[string][]byte) []Violation {
 			if s == "tmux" || strings.HasSuffix(s, "/tmux") {
 				report(scope, pos, ruleTmuxLit, "tmux binary literal outside the gate")
 			}
-			if s == "-A" || s == "-g" {
+			if s == "-A" || s == "-g" || s == "-C" { // -C, a control client: its start crashed tmux 3.5a and 3.3a
 				report(scope, pos, ruleTmuxVerb, "tmux flag "+s+" outside the deny list")
 			}
 			for _, w := range strings.FieldsFunc(s, func(r rune) bool { return r == ' ' || r == '\t' || r == '\n' || r == '"' || r == '\'' || r == ';' }) {
@@ -277,6 +286,9 @@ func Lint(files map[string][]byte) []Violation {
 						}
 					}
 				case *ast.SelectorExpr:
+					if id, ok := x.X.(*ast.Ident); ok && imports[id.Name] == "syscall" && strings.HasPrefix(x.Sel.Name, "TIOC") && !ptyIoctls[x.Sel.Name] {
+						report(scope, x.Pos(), ruleIoctl, "syscall."+x.Sel.Name+" is not one of the PTY's three")
+					}
 					if x.Sel.Name == "SIGUSR1" {
 						report(scope, x.Pos(), ruleSIGUSR1, "SIGUSR1 is never sent by crd")
 					}
@@ -329,6 +341,12 @@ func Lint(files map[string][]byte) []Violation {
 				if isTest && x.Name.Name == "TestMain" && x.Recv == nil && callsTestenvMain(x, imports, dir) {
 					pi.hasTestMain = true
 				}
+				if name == "internal/tmuxgate/term.go" && x.Name.Name == "Winch" && !winchOnly(x) {
+					out = append(out, Violation{name, fset.Position(x.Pos()).Line, ruleSignal, "Winch sends SIGWINCH once and nothing else"})
+				}
+				if name == "internal/term/pty.go" && x.Name.Name == "ioctl" && !ioctlOnly(x) {
+					out = append(out, Violation{name, fset.Position(x.Pos()).Line, ruleIoctl, "ioctl begins with the switch over the three requests and has one system call"})
+				}
 				visit(x.Name.Name, x)
 			case *ast.GenDecl:
 				for _, sp := range x.Specs {
@@ -356,6 +374,81 @@ func Lint(files map[string][]byte) []Violation {
 		}
 	}
 	return out
+}
+
+var ptyIoctls = map[string]bool{"TIOCSPTLCK": true, "TIOCGPTN": true, "TIOCSWINSZ": true}
+
+// isSys: e is syscall.<name>.
+func isSys(e ast.Expr, name string) bool {
+	sel, ok := e.(*ast.SelectorExpr)
+	if !ok || sel.Sel.Name != name {
+		return false
+	}
+	id, ok := sel.X.(*ast.Ident)
+	return ok && id.Name == "syscall"
+}
+
+// winchOnly: the function sends one signal, SIGWINCH.
+func winchOnly(fd *ast.FuncDecl) bool {
+	calls, good := 0, 0
+	ast.Inspect(fd, func(n ast.Node) bool {
+		if sel, ok := n.(*ast.SelectorExpr); ok && (sel.Sel.Name == "Signal" || sel.Sel.Name == "Kill") {
+			calls++
+		}
+		if c, ok := n.(*ast.CallExpr); ok && len(c.Args) == 1 && isSys(c.Args[0], "SIGWINCH") {
+			good++
+		}
+		return true
+	})
+	return calls == 1 && good == 1
+}
+
+// ioctlOnly: the function lets the three requests pass by a switch at its very start, returns for the others, and has
+// one raw system call, SYS_IOCTL with that request.
+func ioctlOnly(fd *ast.FuncDecl) bool {
+	if fd.Body == nil || len(fd.Body.List) == 0 {
+		return false
+	}
+	sw, ok := fd.Body.List[0].(*ast.SwitchStmt)
+	if !ok || len(sw.Body.List) != 2 {
+		return false
+	}
+	tag, ok := sw.Tag.(*ast.Ident)
+	pass, other := sw.Body.List[0].(*ast.CaseClause), sw.Body.List[1].(*ast.CaseClause)
+	if !ok || len(pass.List) != len(ptyIoctls) || len(pass.Body) != 0 || other.List != nil || len(other.Body) != 1 {
+		return false
+	}
+	seen := map[string]bool{}
+	for _, e := range pass.List {
+		sel, ok := e.(*ast.SelectorExpr)
+		if !ok || !ptyIoctls[sel.Sel.Name] || !isSys(e, sel.Sel.Name) {
+			return false
+		}
+		seen[sel.Sel.Name] = true
+	}
+	if _, ok := other.Body[0].(*ast.ReturnStmt); !ok || len(seen) != len(ptyIoctls) {
+		return false
+	}
+	raw, good := 0, 0
+	ast.Inspect(fd, func(n ast.Node) bool {
+		if sel, ok := n.(*ast.SelectorExpr); ok && pkgFuncs[[2]string{"syscall", sel.Sel.Name}].rule == ruleRawSys {
+			raw++
+		}
+		if as, ok := n.(*ast.AssignStmt); ok {
+			for _, l := range as.Lhs {
+				if id, ok := l.(*ast.Ident); ok && id.Name == tag.Name {
+					raw = 2 // the request may not change behind the switch
+				}
+			}
+		}
+		if c, ok := n.(*ast.CallExpr); ok && isSys(c.Fun, "Syscall") && len(c.Args) == 4 && isSys(c.Args[0], "SYS_IOCTL") {
+			if id, ok := c.Args[2].(*ast.Ident); ok && id.Name == tag.Name {
+				good++
+			}
+		}
+		return true
+	})
+	return raw == 1 && good == 1
 }
 
 func isProcessExpr(e ast.Expr) bool {

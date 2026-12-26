@@ -3,8 +3,8 @@
 `crd` is one Go daemon per host under `systemd --user`. The app talks to it through **one counted exec channel**
 running `crd --stdio` (the shim), which relays CRP/1 frames to the daemon's unix socket. It replaces the notify
 watcher (`tail -F`) and streamd with durable, resumable streams (B1a) and runs the app's tagged one-off commands
-(`rpc exec`, B1b) and, since 0.3.0, delivers whole chat messages and Escape (`in.once`, B6); the terminal and the durable
-input come with B3. The normative spec is B0 revision 2 (`.omc/research/relay-design/stage-b/B0-spec.md`, kept outside
+(`rpc exec`, B1b) and, since 0.3.0, delivers whole chat messages and Escape (`in.once`, B6). Since 0.4.0 it
+carries terminals (`term.pty`, B7); the durable input is a later stage. The normative spec is B0 revision 2 (`.omc/research/relay-design/stage-b/B0-spec.md`, kept outside
 the repo); the golden vectors in `protocol/crp/golden/` are the source of truth for the wire format since B1a.
 
 **On the dev box crd runs since 2026-12-10 (0.2.2 since 2026-12-16), installed under supervision;** the app's commands go through it,
@@ -24,6 +24,8 @@ gate).
 | `crd/internal/tmuxgate` | the only tmux caller (argv gate, `-N -S <guarded>`) and the socket guard |
 | `crd/internal/rpc` | `rpc exec`: checks and `deny_scan`, the child, the one signalling function, `state/children` and the reap |
 | `crd/internal/input` | `in.once`: the queues, the delivery plan, the reading of Claude's screen (recorded screens in `testdata/screens`) |
+| `crd/internal/term` | `term.pty`: the tmux client on a PTY, the image and its queue, the input (keys and mouse bindings in `testdata`) |
+| `crd/internal/lane` | what the writers into a session share: the turn, and the list of crd's paste buffers |
 | `crd/internal/client` | client side: shim prelude, handshake, client stream state machine, `crd probe` |
 | `crd/internal/cli` | the modes of the binary (`serve`, `--stdio`, `version`, `selftest`, `probe`) |
 | `crd/internal/testenv` | the Go test harness (imported only by `_test.go` files) |
@@ -99,7 +101,7 @@ runtime a memory limit (test mode has none, see Limits); outside it every `CRD_*
 | frame the daemon sends | negotiated `maxFrame`, header ≤ 65535 B | that connection only: `BYE E_FRAME` + log `frame-refused`; never a panic |
 | connections per host | 64 registered or in their handshake; at most 16 handshakes at once (a new one evicts the oldest only when it is ≥ 3 s old, log `hs-evicted`); 4 registered per `dev`, counted after a SUPERSEDED of the same `dev`+`link` | one more gets `BYE E_BUSY{retryMs}` "connection limit reached" before its handshake (log `conn-limit`); `retryMs` has a base of 2 s that doubles with the refusals of the last 10 s up to 50 s, then ±20 % jitter (1.6–60 s; at the cap 40–60 s); the client retries after `retryMs` without a strike. With `crd.off` the answer is `E_OFF` |
 | writer queue per connection | 32 MiB or 16384 frames (any type, PONG and SNAP included) | connection closed without BYE (`conn-overflow`); the client sees `hung`/EOF and resumes |
-| writer queues of the host together | 64 MiB (R-6: queues + 32 MiB rpc buffers + 32 MiB baseline < the runtime's soft limit of 160 MiB ≤ `MemoryMax` 256 MiB − 64 MiB reserve; `crd stats mem_limit_kb`) | the connection that has gone longest without write progress is closed without BYE (`conn-overflow … scope=host stalled_ms=…`), as many as needed, ties to the larger queue; then `debug.FreeOSMemory`. "Without progress" counts from its last written 64 KiB piece, or from the moment its queue filled while no write was in flight: a frame queued behind a write that hangs does not make the connection look fresh |
+| writer queues of the host together | 64 MiB (R-6: queues + 32 MiB rpc buffers + 24 MiB of the terminals + 32 MiB baseline < the runtime's soft limit of 160 MiB ≤ `MemoryMax` 256 MiB − 64 MiB reserve; `crd stats mem_limit_kb`) | the connection that has gone longest without write progress is closed without BYE (`conn-overflow … scope=host stalled_ms=…`), as many as needed, ties to the larger queue; then `debug.FreeOSMemory`. "Without progress" counts from its last written 64 KiB piece, or from the moment its queue filled while no write was in flight: a frame queued behind a write that hangs does not make the connection look fresh |
 | one socket write | 10 s (`WriteTimeout`) per 64 KiB piece of a frame | connection closed, log `cause=write-timeout`: a client that stops reading never pins a goroutine, fd or queue. A slow link gets a large frame through as long as every 64 KiB moves within 10 s |
 | `SUB` of `ev`/`sess` the connection already follows | — | ignored: no second SNAP or backlog, the flow-control window stays (a client that lost its place reconnects with `resume`) |
 | `UNSUB` of `ev` (crd 0.2.1) | — | `HELLO.resume[ev]` no longer counts for that connection (an `UNSUB` that comes after the connection ended leaves nothing behind): a later `SUB` without a position starts with a `SNAP`, it does not replay from the HELLO position (a `SUB` with its own `ep`/`seq` is used as sent). `sess` still falls back to HELLO.resume (not changed) |
@@ -121,6 +123,12 @@ runtime a memory limit (test mode has none, see Limits); outside it every `CRD_*
 | `tx` reads | pieces of 48 KiB, each cut from the watch's pending range and read when it is sent, within the 2 MiB window | a watch holds the range, never a list of its pieces: a resume into a sparse 128 GiB transcript costs no memory |
 | `in.once` blob | 32 768 B, the Enter included | `refused E_IN_SIZE` |
 | `in.once` queues | 8 waiting per connection, 32 per host; one runs per session, 8 per host | `refused E_BUSY`, the `iseq` is used up |
+| `term.pty` terminals | 8 per connection, 16 per host; fewer than 64 free PTYs on the host count as full | `TSTATE refused E_BUSY` |
+| `term.pty` starts of a tmux client | 10 a second and connection | the next one waits; only the last `gen` of a session starts |
+| `term.pty` output without an ACK | 48 KiB per terminal | it waits; more than 64 KiB behind the last whole image: dropped, and a new image is drawn |
+| `term.pty` one image | 64 KiB + 60 B a cell, 2 s | `TSTATE refused E_TERM_IMAGE` |
+| `term.pty` images and pastes of the host | 24 MiB | `E_BUSY` |
+| `term.pty` input that waits | 64 KiB of keys and mouse per terminal; a paste 1 MiB, 2 s between its pieces, 30 s in all | `E_BUSY`; `E_IN_SIZE`, `E_IN_EXPIRED` |
 | `BYE.msg` | 256 B | cut |
 
 A panic in a connection's goroutine (reader or writer) closes that connection and logs `CRITICAL`; the daemon goes on.
@@ -136,7 +144,8 @@ start of the daemon:
 - Without the line the daemon behaves as before. Anything else is refused (`ev=bulk-cap-refused`) and 144 KiB stand.
 - Back: remove the line and restart the unit (every connection gets `BYE E_SHUTDOWN` and comes back); the binary stays.
 - The price of 48: a catch-up moves at most 48 KiB per round trip of an ACK (160 kB/s at 300 ms).
-- The cap does not follow an active terminal by itself; that comes with `term.pty`.
+- While a terminal is attached on the connection (`term.pty`), its cap is one piece (48 KiB), whatever the switch says;
+  the next piece after the end of the terminal goes by the normal cap again.
 
 **The client's writer (`CrpWriter`, B7).** The other direction has classes too: HELLO, BYE, PING, PONG and STATE, then
 the short frames (SUB, UNSUB, ACK, IN, an RPC of at most 16 KiB), then an RPC over 16 KiB (a stdin). First come, first served
@@ -198,10 +207,13 @@ build; `crd version` from `crd/VERSION`.
 
 Does (B6, 0.3.0): `in.once` ("in.once" below).
 
-Does not (later stages): `term`, the durable `in` and the daemon-held attaches (B3); the Kotlin client, the release job and the
+Does (B7, 0.4.0): `term.pty` ("term.pty" below), offered in WELCOME; the app uses it only where `crd-term` is on
+(`docs/connection.md` "Terminals over crd"). `rpc exec` refuses the tag `logship`: the app never sends it and it has no template.
+
+Does not: the durable `in` and attaches the daemon holds without a client (B3); the Kotlin client, the release job and the
 Settings action that installs (B2). crd never offers `term` or `in`; a frame that needs them is `BYE E_PROTO`, and so
 is an `RPC` on a connection that did not negotiate `rpc.exec` (also when the rpc side failed to start, "rpc exec") and an
-`IN` on one that did not negotiate `in.once`.
+`IN` on one that did not negotiate `in.once`, or a `TIN` or `TSIZE` without `term.pty`.
 
 Known limits: a `SNAP` of `ev` carries the newest 25 lines of each source (what Stage A's `tail -n 25` reads), so a client
 that comes without a position the ring knows — a new `SUB`, a restarted daemon — does not get older lines, and with several
@@ -352,6 +364,14 @@ B1a:
 - §2.3/§4.3 (round 3): a durable `SUB` of a stream the connection already follows is ignored (the spec does not say);
   §2.6 "unacked TX bytes per watch" is per `wid`: a SUB of a known `wid` keeps what is unacknowledged.
 - Vector 01 (round 2): its login junk names `192.0.2.1` (RFC 5737) instead of a LAN address.
+
+B7 (`term.pty` in place of `term`):
+- §6.2: the tag `logship` is refused before the scan (`E_DENIED`, `tag:logship`).
+- §5: input is not durable and is not replayed after a reconnect; each `TIN` gets its own result, and one that is not applied stops the
+  next ones. Its position is `gen`/`n` and the output's is `gen`/`o`, not `tseq`. An attach ends with its connection.
+- §6.5: `attach-session` runs with `-T sync` and `-E`, a SIGWINCH goes to crd's own tmux client only, and input goes in by
+  `load-buffer`, `paste-buffer` and `send-keys` in typed calls, not through a control client: `-C` is refused in
+  the gate and by crdlint, because the start of one crashed the servers 3.5a and 3.3a.
 
 B1b:
 - §6.2 (KK-01): `deny_scan` decides the command position by the unquoted prefix (`lead`); a redirection operator and
@@ -561,6 +581,10 @@ pane too low to show the box; either way nothing is typed. With the box: options
 dialog put aside ("You can answer in a moment", "Send or clear your message to answer"). That line counts only whole, or cut
 with `…`, and at most 3 rows of notices above the box. An answer that starts with the same words is no dialog.
 
+**One writer a session.** A plan takes the session's turn before it looks at the pane and keeps it to its end, with the 300 ms
+behind an Escape; a terminal (`term.pty`) that types there takes the same turn. The turn belongs to the session, not to its
+name: a name that moved to another session meanwhile is `E_NO_SESSION`. No turn before `exp`: `E_BUSY`.
+
 **Escape** needs only steps 1 to 3 without the box: a dialog does not stop it. The session's queue then waits 300 ms, or
 the next byte would be read as Alt+key. A second Escape to the same session within 1 s of the last typed one, from any
 connection, is `applied` with no key (two Escapes open Claude's rewind), unless a text went in between.
@@ -578,7 +602,8 @@ the terminal.
 
 **The gate.** The writing calls are methods of `tmuxgate.Gate` that build their whole argv from a `%N`, a `crp-in-` name and
 one of two keys. `Run` refuses `send-keys`, `load-buffer`, `paste-buffer` and `delete-buffer`. The text is never in an
-argv, an error or the log. Buffers a killed crd left behind are deleted at the start.
+argv, an error or the log. A target of a window or a pane is `=<name>:`: tmux 3.5a takes `list-panes -t =x` also for a session whose
+name only starts with `x`, and `=:` for any session. Buffers a killed crd left behind are deleted at the start.
 
 **Stop.** SIGTERM and `crd.off` refuse what waits and what comes (`E_SHUTDOWN`, `E_OFF`), give the running plans 3 s, wait up
 to 500 ms until the `INACK`s are written, and only then send the `BYE`. A connection that ends takes its waiting inputs with
@@ -589,6 +614,67 @@ it; its running one ends normally.
 **After a Claude update** record its screens again and add them to `testdata/screens`: a changed box or dialog
 is refused (`E_NO_PROMPT`), a changed hint line of a dialog without a box too, but the line above the box while a dialog waits
 ("You can answer in a moment") is known only by its exact words. Record narrow panes too (24x10, 15x30, 10x40, 10x5).
+
+## term.pty
+
+A tab's terminal over crd (B7): `SUB{st:"term.pty"}` starts a tmux client on a PTY of the daemon, its output comes in `TOUT`,
+keys go up in `TIN` and every one gets its result in `TINACK`. The frames and the rules of the wire (the image lock, the
+stop behind a hole, the order of the results) are in `daemon/term.go`, in `gen.py` and in vectors 51 to 64. What follows is
+what the daemon does with tmux. Off without the rest of crd: `touch ~/.claude-remote/crd-term.off`.
+
+**The client.** `tmux -N -T sync -S <socket> attach-session -E -t $N` (the id the name had when it was looked up), typed in `tmuxgate/term.go`. It takes a server of
+version 3.5a with `detach-on-destroy on`, and a session whose panes have `allow-passthrough off`: with it on, a program could
+write the end of an image itself. The watch asks for all terminals once a second in one tmux process. A client that is on another
+session than at its start ends (`detached external`, `gone ended`, `gone server-changed`); no answer from tmux proves nothing.
+`~/.claude-remote/clients/<marker>` names the device's client, as over SSH: the next one of the device detaches it, if it is on
+the same session. The file is never read or written through a link.
+Before `TSTATE attached` tmux is asked twice (the session, the clients), each at most 2 s, so on a starved box it may take
+seconds (4.3 s was the most measured, load about 100); the first image then has 2 s, else `refused E_TERM_IMAGE`.
+
+**The image.** tmux marks where a whole image begins and ends; the marks are taken out. The first image is all from the start of
+the client to the first end behind a begin, and nothing of an image is ever dropped. Behind it at most 64 KiB wait: then the rest is
+dropped, the client gets what is in front of it, and when it has acknowledged all, SIGWINCH makes tmux draw anew. tmux swallows
+a SIGWINCH while its own output is behind; without a new image within 300 ms a new tmux client takes the place of the old one, once.
+Another active pane means a new image as well. Until a whole image is acknowledged, no key goes in: no time ever opens the lock.
+An image opens the lock only while its size is the last one the client sent: when the size changes after it began, its ACK opens
+nothing, and one that begins for an older size carries no `painted`; another image follows either way. Right before a SIGWINCH the
+last size goes to the PTY, and SIGWINCH waits (at most 300 ms) until tmux lists the client with it. Another size while the input
+is open asks for no image and locks nothing.
+
+**Keys** never go through the PTY, where tmux takes `C-b` for itself. One process a batch: the text through stdin into a buffer
+and out of it, then keys by their names, from a fixed table of 164 (`term/testdata/keys.tsv`). Right before it another process
+looks whether the client is on its session and the same pane is active, alive, without a mode, `synchronize-panes` or
+input switched off. The write itself asks the last of these again in the same command, so nothing goes into a copy-mode opened in
+between. In copy-mode the key ends copy-mode and is refused (`E_TERM_SCROLL`), as on SSH, where it would be lost. A write without
+an answer is `unknown`, never repeated.
+
+**Paste, mouse, replies.** A paste goes in whole, with the bracket marks inside it removed. Mouse events are written into the PTY
+(tmux has to find the pane), only the left button and the wheel, only over a pane, and only while the mouse bindings are the ones
+tmux 3.5a starts with (`term/testdata/mouse-3.5a.txt`): others could run anything. A reply of the emulator is let through once,
+for a question tmux asked within the last 2 s.
+
+**Whose size.** `quiet` (a client that only comes back) starts with `ignore-size` and touches neither the window nor the marker until
+its first key. A forced image does not take the window from another device: when the window has another size,
+`ignore-size` goes out before the SIGWINCH.
+
+**Faults.** A panic in a terminal ends that terminal (`refused E_TERM_FAULT`) and logs type and place, never the value. The
+second one in the same session within 10 min shuts the session out until the daemon starts again. SIGTERM, `crd.off`
+and `crd-term.off`: no new input, the running write gets its result, then the clients close one by one (waited for, 3 s at the most). A tmux client ends with its
+PTY, so also when crd is killed.
+
+In the test mode only, `CRD_TEST_TERM_PANIC=<reader|parser|writer|watcher>:<sid>` makes one.
+
+**Stats.** Sums only, never a time or a length of a single key: `term` (open now), `term_opened`, `term_drops`, `term_backups`,
+`term_halts`, `term_applied`, `term_refused`, `term_unknown`, `term_codes`. The daemon sets `RLIMIT_CORE` to 0 at its start.
+It does not use `PR_SET_DUMPABLE`: that hides `/proc/<pid>/exe`, which the installer reads.
+
+**Known limits.**
+- A key outside the table is refused `E_IN_UNSUPPORTED`, and the input behind it stops until the next image. The table has F1 to F12
+  alone, not with a modifier, and neither `ESC[27;5;99~` nor the arrows with Shift+Alt (`;4`) or all three (`;8`): the app must not send them.
+- tmux does not tell whether a menu, a popup or its prompt is open on a client. Keys then still go into the pane.
+- With `extended-keys on` in a program, Alt and a character may be coded otherwise than tmux itself would.
+- Core dumps piped to a program (`core_pattern` with `|`) are not stopped by the limit 0.
+- Other tmux versions are refused, not guessed: record `list-keys` and run the tests of `internal/term` against a new one first.
 
 ## Installer
 

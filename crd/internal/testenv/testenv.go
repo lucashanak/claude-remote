@@ -658,7 +658,8 @@ func walkLinks(root string) []string {
 
 // RecordingTmux writes a test-only `tmux` into dir that records every call (argv, and whether TMUX/TMUX_PANE
 // reached it) in dir/calls, fails while dir/fail exists, blocks list-panes on the FIFO dir/hold while it exists,
-// and otherwise execs the repo shim. It returns the PATH entry to put first (dodatek T4).
+// and otherwise execs the repo shim. It returns the PATH entry to put first (dodatek T4). A file dir/on-<word> is a
+// shell snippet run before that when <word> is anywhere in the arguments (HookTmux).
 func RecordingTmux(t testing.TB, dir string) string {
 	t.Helper()
 	if !Under(dir, pkgRoot) {
@@ -670,6 +671,7 @@ func RecordingTmux(t testing.TB, dir string) string {
 		"[ -n \"${TMUX+x}\" ] && echo TMUX-SET >> \"$d/calls\"\n" +
 		"[ -n \"${TMUX_PANE+x}\" ] && echo TMUX_PANE-SET >> \"$d/calls\"\n" +
 		"[ -e \"$d/fail\" ] && exit 1\n" +
+		"for h in \"$d\"/on-*; do case \"$*\" in *\"${h##*/on-}\"*) [ -f \"$h\" ] && . \"$h\" ;; esac; done\n" +
 		"case \"$*\" in *list-panes*) [ -p \"$d/hold\" ] && read x < \"$d/hold\" ;; esac\n" +
 		// the shim looks for the real binary on PATH: without the recorder's own dir, or it would find this script
 		"PATH=${PATH#\"$d\":}; export PATH\n" +
@@ -691,4 +693,85 @@ func TmuxCalls(dir string) []string {
 		return nil
 	}
 	return strings.Split(s, "\n")
+}
+
+// HookTmux makes the recorder in dir (RecordingTmux) run snippet in every call that has word in its arguments (also in a
+// command given to if-shell), before the real tmux: "sleep 3", "exit 1" or a changed "$@". $d is dir. An empty snippet takes the hook away.
+func HookTmux(t testing.TB, dir, word, snippet string) {
+	t.Helper()
+	p := filepath.Join(dir, "on-"+word)
+	if !Under(p, pkgRoot) {
+		t.Fatalf("testenv: hook %s outside the test root", p)
+	}
+	if snippet == "" {
+		if err := SafeRemoveAll(p); err != nil {
+			t.Fatal(err)
+		}
+		return
+	}
+	if err := os.WriteFile(p+".new", []byte(snippet+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(p+".new", p); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// TmuxConf runs configuration lines ("set -g mouse on") on the private server of sock.
+func TmuxConf(t testing.TB, sock string, lines ...string) {
+	t.Helper()
+	f, err := os.CreateTemp(filepath.Dir(sock), "conf-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, werr := f.WriteString(strings.Join(lines, "\n") + "\n")
+	if cerr := f.Close(); werr != nil || cerr != nil {
+		t.Fatal("conf file")
+	}
+	if out, err := Tmux(t, sock, "source-file", f.Name()); err != nil {
+		t.Fatalf("private tmux source-file %q: %v %s", lines, err, out)
+	}
+}
+
+// FreePTYs is how many PTYs the host has left: max= of the /dev/pts mount (the sysctl knows only the kernel's limit)
+// less the numbered entries there; ok=false when the mount names no limit.
+func FreePTYs() (free int, ok bool) {
+	b, _ := os.ReadFile("/proc/self/mountinfo")
+	limit := 0
+	for _, l := range strings.Split(string(b), "\n") {
+		f := strings.Fields(l)
+		if len(f) < 5 || f[4] != "/dev/pts" {
+			continue
+		}
+		for _, o := range strings.Split(f[len(f)-1], ",") {
+			if v, has := strings.CutPrefix(o, "max="); has {
+				limit, _ = strconv.Atoi(v)
+			}
+		}
+	}
+	ents, err := os.ReadDir("/dev/pts")
+	if limit == 0 || err != nil {
+		return 0, false
+	}
+	for _, e := range ents {
+		if _, err := strconv.Atoi(e.Name()); err == nil {
+			limit--
+		}
+	}
+	return limit, true
+}
+
+// MaxOwnPTYs is the most PTYs one test may hold on the shared box.
+const MaxOwnPTYs = 300
+
+// NeedPTYs fails the test when its n PTYs would leave the host under 200 free ones, or n is over MaxOwnPTYs: the
+// terminals of the live box come from the same pool (B7: a spike took all 1026).
+func NeedPTYs(t testing.TB, n int) {
+	t.Helper()
+	if n > MaxOwnPTYs {
+		t.Fatalf("testenv: %d PTYs wanted, a test may hold %d", n, MaxOwnPTYs)
+	}
+	if free, ok := FreePTYs(); ok && free-n < 200 {
+		t.Fatalf("málo PTY: %d free on the host, the test needs %d and leaves at least 200", free, n)
+	}
 }

@@ -128,28 +128,29 @@ func (g *Gate) Buffers() ([]string, error) {
 
 // PaneRef is a pane and the process tmux started in it.
 type PaneRef struct {
-	ID  string
-	Pid int64
+	ID      string
+	Pid     int64
+	Session SessionKey
 }
 
 // FirstPane is the first pane of the session named exactly sid, the one its claude runs in (a split, another window or
 // a teammate's pane comes later); ok=false when there is no such session. The listing is of all panes: a session that
 // is gone is then an answer, not an error, and the name is never parsed as a tmux target.
 func (g *Gate) FirstPane(sid string) (p PaneRef, ok bool, err error) {
-	out, err := g.start(nil, utf8Env, []string{"list-panes", "-a", "-F", "#{pane_id}:#{pane_pid}:#{session_name}"})
+	out, err := g.start(nil, utf8Env, []string{"list-panes", "-a", "-F", "#{pane_id}:#{pane_pid}:#{pid}:#{start_time}:#{session_id}:#{session_name}"})
 	if err != nil {
 		return PaneRef{}, false, err
 	}
 	for _, l := range strings.Split(string(out), "\n") {
-		f := strings.SplitN(l, ":", 3)
-		if len(f) != 3 || f[2] != sid {
+		f := strings.SplitN(l, ":", 6)
+		if len(f) != 6 || f[5] != sid {
 			continue
 		}
 		pid, err := strconv.ParseInt(f[1], 10, 64)
 		if err != nil || !paneRe.MatchString(f[0]) {
 			return PaneRef{}, false, errors.New("list-panes: unexpected record")
 		}
-		return PaneRef{ID: f[0], Pid: pid}, true, nil
+		return PaneRef{ID: f[0], Pid: pid, Session: SessionKey{int64(num(f[2])), f[3], f[4]}}, true, nil
 	}
 	return PaneRef{}, false, nil
 }

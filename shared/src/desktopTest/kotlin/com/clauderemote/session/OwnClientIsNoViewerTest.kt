@@ -134,4 +134,32 @@ class OwnClientIsNoViewerTest {
             safeDeleteTree(b.home)
         }
     }
+
+    /**
+     * B7: a crd tab whose gen nobody has typed into. The marker still holds the closed SSH shell's tty, so its own client is
+     * unknown: at most a "maybe", also when another client has got that tty since.
+     */
+    @Test fun theUnknownClientOfACrdTabNeverBlocks() {
+        val b = box()
+        val phone = SessionOrchestrator(ServerStorage(FakeKeyValueStore()), TabManager())
+        val crd = com.clauderemote.session.service.term.FakeCrdTerminals()
+        try {
+            attach(b, phone, "/dev/pts/7")
+            phone.connectionRegistry.crdTerminals = crd
+            tabsOf(phone).addTab(tab)
+            assertEquals(true, phone.crdTabs.attach(tab.id))
+            for (clients in listOf("/dev/pts/30 ${now()}\n", "/dev/pts/30 ${now()}\n/dev/pts/7 ${now()}\n")) {
+                File(b.home, "fake-clients").writeText(clients)
+                val check = CloseFactsCheck(read = { _, cmd, stdin, _ -> bash(b, cmd, stdin) }, selfMarker = phone::closingMarker)
+                val said = runBlocking { check.check(tab) }
+                assertContains((said as? CloseCheck.Warn)?.text ?: fail("got $said for $clients"), "možná")
+            }
+        } finally {
+            phone.shutdownForTest()
+            safeDeleteTree(b.home)
+        }
+    }
+
+    private fun tabsOf(o: SessionOrchestrator) =
+        SessionOrchestrator::class.java.getDeclaredField("tabManager").also { it.isAccessible = true }.get(o) as TabManager
 }
