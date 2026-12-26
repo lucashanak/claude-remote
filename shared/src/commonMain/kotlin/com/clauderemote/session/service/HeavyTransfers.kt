@@ -1,5 +1,9 @@
 package com.clauderemote.session.service
 
+import com.clauderemote.connection.ChannelUse
+import com.clauderemote.util.DataMeter
+import com.clauderemote.util.FileLogger
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.update
@@ -41,6 +45,32 @@ internal suspend fun <T> withHeavyTransfer(serverId: String, onWait: (Boolean) -
         slot.release()
     }
 }
+
+/**
+ * [cmd] on [serverId] as (a part of) a heavy transfer; to be called inside [withHeavyTransfer]. Tried again within [totalMs]
+ * while only a permit or room is missing. Null = not run in time or failed, [use] names it in the logs.
+ */
+internal suspend fun execHeavy(registry: ConnectionRegistry, serverId: String, cmd: String, totalMs: Long, use: String): ExecResult? {
+    val deadline = System.currentTimeMillis() + totalMs
+    while (true) {
+        val left = deadline - System.currentTimeMillis()
+        if (left <= 0) return null
+        try {
+            // Without a tag: it never goes over the CRP connection, whose frames the terminals wait behind.
+            val res = registry.execRun(serverId, cmd, totalMs = left, transfer = true, use = ChannelUse(use))
+            if (res != null) return res.also { DataMeter.addTranscript(it.stdout.length) }
+            if (!registry.transferMayFindRoom(serverId)) return null
+        } catch (e: ExecUnavailable) {
+            if (e.reason != ExecUnavailableReason.GATE_TIMEOUT) {
+                FileLogger.log("HeavyTransfers", "$use failed: ${e.message}")
+                return null
+            }
+        }
+        delay(HEAVY_RETRY_MS)
+    }
+}
+
+private const val HEAVY_RETRY_MS = 500L
 
 /** The sessions whose upload waits for its turn, one entry per upload. */
 internal object WaitingUploads {

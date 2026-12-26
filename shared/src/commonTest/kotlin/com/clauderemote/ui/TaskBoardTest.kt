@@ -27,6 +27,13 @@ class TaskBoardTest {
 
     private val done = """"status":"completed""""
 
+    @Test fun aShorterTodoListReplacesTheLonger() {
+        fun todo(id: String, n: Int) = listOf(
+            call(id, "TodoWrite", """{"todos":[${(1..n).joinToString(",") { """{"content":"x$it","status":"pending"}""" }}]}"""), result(id, "ok"),
+        )
+        assertEquals(listOf("1 x1 pending"), board(todo("a", 3), todo("b", 1)).short())
+    }
+
     @Test fun createdAndUpdatedTasksMakeOneList() {
         val b = board(create("1", "první"), create("2", "druhý"), update("1", done), update("2", """"status":"in_progress","owner":"bob""""))
         assertEquals(listOf("1 první completed", "2 druhý in_progress"), b.short())

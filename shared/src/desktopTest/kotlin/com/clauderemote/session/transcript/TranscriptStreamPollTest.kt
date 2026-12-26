@@ -90,7 +90,7 @@ class TranscriptStreamPollTest {
         val s = stream(); s.start(a)
         assertTrue(until { s.texts().isNotEmpty() }, "nothing shown, status ${s.status.value}")
         assertEquals((1..300).map { "m$it" } + "z fronty", s.texts())
-        assertFalse(s.historyTruncated.value, "the whole conversation is there")
+        assertFalse(s.history.value != null, "the whole conversation is there")
         assertEquals(file(a).length(), s.offsetFor(a), "the offset counts the file's bytes, not the filtered ones")
     }
 
@@ -108,10 +108,10 @@ class TranscriptStreamPollTest {
         val s = stream(); s.start(a)
         assertTrue(until { s.texts().size == 2_000 }, "${s.texts().size}")
         assertEquals("m2", s.texts().first())
-        assertTrue(s.historyTruncated.value)
+        assertTrue(s.history.value != null)
         s.start(b)
         assertTrue(until { s.texts() == (1..2_000).map { "m$it" } })
-        assertFalse(s.historyTruncated.value)
+        assertFalse(s.history.value != null)
     }
 
     /** 20 MB in 200 records of two-byte letters: the newest 6 MB come and the chat says that the rest is missing. */
@@ -124,7 +124,7 @@ class TranscriptStreamPollTest {
         assertEquals((201 - numbers.size..200).toList(), numbers, "the newest records, whole and in order")
         // GNU tail stops at 62; the one of Ubuntu 26.04 (uutils 0.10) sends a few per cent more than it was asked for.
         assertTrue(numbers.size in 55..64, "${numbers.size}")
-        assertTrue(s.historyTruncated.value)
+        assertTrue(s.history.value != null)
     }
 
     /** The seam between the server's filter and the parser: nothing the parser makes an entry of may be left out by the filter. */
@@ -195,7 +195,7 @@ class TranscriptStreamPollTest {
         val s = stream(); s.start(a)
         assertTrue(until { s.texts().isNotEmpty() })
         assertEquals(listOf("zacatek", "konec"), s.texts())
-        assertFalse(s.historyTruncated.value)
+        assertFalse(s.history.value != null)
         val results = s.entries.value.filterIsInstance<TranscriptEntry.ToolResult>()
         assertEquals(20, results.size)
         assertTrue(results.all { it.text == "[image]" && it.images == listOf(ToolImage("image/png", 0)) }, "$results")
@@ -246,7 +246,7 @@ class TranscriptStreamPollTest {
         val s = stream(); s.start(a)
         assertTrue(until(30_000) { s.texts().isNotEmpty() })
         assertEquals(listOf("konec"), s.texts())
-        assertTrue(s.historyTruncated.value)
+        assertTrue(s.history.value != null)
         assertEquals(file(a).length(), s.offsetFor(a))
     }
 
@@ -275,7 +275,7 @@ class TranscriptStreamPollTest {
         file(a).writeText(user("n1", "new"))
         assertTrue(until { "new" in s.texts() })
         assertEquals(file(a).length(), s.offsetFor(a))
-        assertFalse(s.historyTruncated.value)
+        assertFalse(s.history.value != null)
     }
 
     /** The queued record comes with the poll, its twin with a push. */

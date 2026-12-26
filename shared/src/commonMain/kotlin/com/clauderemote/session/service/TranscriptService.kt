@@ -11,6 +11,7 @@ import com.clauderemote.session.service.crp.layer.crpStreams
 import com.clauderemote.session.service.crp.tx.CrpTxCounted
 import com.clauderemote.session.service.crp.tx.CrpTxListener
 import com.clauderemote.session.service.crp.tx.CrpTxWatches
+import com.clauderemote.session.transcript.HistoryPhase
 import com.clauderemote.session.transcript.TranscriptEntry
 import com.clauderemote.session.transcript.TranscriptStream
 import com.clauderemote.storage.SessionStorage
@@ -57,6 +58,8 @@ internal class TranscriptService(
     private val streams: () -> CrpStreamHost? = { registry.crpStreams() },
     /** R1: how long a retrying tx route waits before streamd takes over again. A seam for tests. */
     private val txGraceMs: Long = TxOwner.GRACE_MS,
+    /** A seam for tests. */
+    historyMaxChars: Long = HistoryLoader.MAX_CHARS,
 ) {
     // Per-session transcript streams (JSONL tail readers).
     private val transcriptStreams = mutableMapOf<String, TranscriptStream>()
@@ -313,21 +316,31 @@ internal class TranscriptService(
         return stream.status
     }
 
+    private val historyLoader = HistoryLoader(registry, streams = { synchronized(transcriptLock) { transcriptStreams.toMap() } }, scope, historyMaxChars)
+
     /**
-     * True once [sessionId]'s transcript is known to be missing its beginning —
+     * Not null once [sessionId]'s transcript is known to be missing its beginning —
      * the backlog poll hit the `tail -n 2000` cap, or the in-memory list was
      * trimmed. The Chat view renders a marker from this so a conversation that
-     * starts mid-stream doesn't silently look complete.
+     * starts mid-stream doesn't silently look complete. For the UI only: who
+     * collects it has the chat on the screen.
      */
-    fun transcriptTruncatedFlow(sessionId: String): kotlinx.coroutines.flow.StateFlow<Boolean> {
+    fun transcriptHistoryFlow(sessionId: String): kotlinx.coroutines.flow.StateFlow<HistoryPhase?> {
         val tab = tabManager.getTab(sessionId)
-            ?: return kotlinx.coroutines.flow.MutableStateFlow(false)
+            ?: return kotlinx.coroutines.flow.MutableStateFlow(null)
+        historyLoader.shown(sessionId)
         val stream = synchronized(transcriptLock) {
             transcriptStreams.getOrPut(sessionId) {
                 TranscriptStream(tab.server, tab.folder, scope, liveSession = { registry.ssh(sessionId)?.getSession() }, isBackground = { isBackground() }, isActiveTab = { tabManager.activeTabId.value == sessionId }, daemonActive = { daemonActiveFor(tab.server.id, sessionId) }, viaExec = { registry.execActive(tab.server.id) }, tabChannels = registry.tabChannels(tab.server.id))
             }
         }
-        return stream.historyTruncated
+        return stream.history
+    }
+
+    /** The user wants the part of the conversation before the oldest message shown. */
+    fun loadEarlier(sessionId: String) {
+        val serverId = registry.serverIdOf(sessionId) ?: return
+        scope.launch { historyLoader.load(serverId, sessionId) }
     }
 
     /**
@@ -993,6 +1006,7 @@ internal class TranscriptService(
             // transcriptFlow.
             contextTokenCollectors.remove(sessionId)?.cancel()
         }
+        historyLoader.forget(sessionId)
         latestContextTokens.remove(sessionId)
         contextWindowTokens.remove(sessionId)
         sawWorkSinceAttach.remove(sessionId)

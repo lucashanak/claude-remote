@@ -59,7 +59,9 @@ sealed class TranscriptEntry {
         val toolUseId: String,
         val name: String,
         val inputSummary: String,
-        val fullInput: String
+        val fullInput: String,
+        /** The uuid of its record; [id] does not tell it, as that of the other entries does. */
+        val recordId: String? = null
     ) : TranscriptEntry()
 
     data class ToolResult(

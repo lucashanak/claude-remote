@@ -495,7 +495,8 @@ object TranscriptParser {
                         toolUseId = toolUseId,
                         name = name,
                         inputSummary = summary,
-                        fullInput = full
+                        fullInput = full,
+                        recordId = id.substringBefore('#')
                     )
                 )
             }
@@ -679,13 +680,15 @@ object TranscriptParser {
  * of queueing (680 of 680 measured), a twin cannot be older than that.
  */
 internal class PromptTwins {
-    private class Prompt(val text: String, val at: Long)
+    private class Prompt(val id: String, val text: String, val at: Long)
 
     /** Prompts without a twin yet, per kind. */
     private val queued = ArrayList<Prompt>()
     private val typed = ArrayList<Prompt>()
     /** What was said about each record: a re-read of the file (reconnect, /resume) must get the same answer and change nothing. */
     private val decided = LinkedHashMap<String, Boolean>()
+    /** Shown prompts whose twin was dropped: they cancel no other. Few, a twin is rare. */
+    private val paired = HashSet<String>()
 
     /** False when this record is the second one of a prompt that is already shown. */
     fun admit(id: String, text: String, timestamp: String?, fromQueue: Boolean): Boolean {
@@ -696,15 +699,14 @@ internal class PromptTwins {
         val key = text.trim()
         val others = if (fromQueue) typed else queued
         val twin = others.indexOfFirst {
-            val typedAfter = if (fromQueue) it.at - at else at - it.at
-            it.text == key && typedAfter in -CLOCK_SLACK_MS..TranscriptParser.DEDUP_WINDOW_MS
+            it.text == key && (if (fromQueue) inTime(at, it.at) else inTime(it.at, at))
         }
         if (twin >= 0) {
-            others.removeAt(twin)
+            paired += others.removeAt(twin).id
             return remember(id, false)
         }
         val own = if (fromQueue) queued else typed
-        own += Prompt(key, at)
+        own += Prompt(id, key, at)
         if (own.size > MAX_WAITING) own.removeAt(0)
         return remember(id, true)
     }
@@ -715,6 +717,49 @@ internal class PromptTwins {
         remember(id, true)
         queued.clear()
         typed.clear()
+    }
+
+    private fun inTime(queuedAt: Long, typedAt: Long) = typedAt - queuedAt in -CLOCK_SLACK_MS..TranscriptParser.DEDUP_WINDOW_MS
+
+    /** Record [id] was the second one of a prompt that is shown. */
+    fun dropped(id: String): Boolean = decided[id] == false
+
+    /** Takes over what [other] found in an older part of the same file. */
+    fun adopt(other: PromptTwins) {
+        other.decided.forEach { (id, shown) -> if (!shown) remember(id, false) }
+        paired += other.paired
+    }
+
+    /**
+     * Prompts at the end of [older] whose twin already stands at the beginning of [held], the part right after it: these are
+     * the ones to drop. The same rule as in [admit], turns that ended in between included.
+     */
+    fun acrossSeam(older: List<TranscriptEntry>, held: List<TranscriptEntry>): Set<String> {
+        val open = older.takeLastWhile { !endsTurn(it) }.filterIsInstance<TranscriptEntry.UserPrompt>()
+            .filter { it.id !in paired }.groupBy { it.text.trim() }
+        if (open.isEmpty()) return emptySet()
+        val out = HashSet<String>()
+        for (h in held) {
+            if (endsTurn(h)) break
+            if (h !is TranscriptEntry.UserPrompt || h.id in paired) continue
+            val alike = open[h.text.trim()] ?: continue
+            val at = h.timestamp?.let { isoToEpochMillis(it) } ?: continue
+            val twin = alike.firstOrNull { o ->
+                val oAt = o.timestamp?.let { isoToEpochMillis(it) }
+                o.id !in out && o.fromQueue != h.fromQueue && oAt != null &&
+                    (if (o.fromQueue) inTime(oAt, at) else inTime(at, oAt))
+            } ?: continue
+            out += twin.id
+            paired += h.id
+            remember(twin.id, false)
+        }
+        return out
+    }
+
+    private fun endsTurn(e: TranscriptEntry): Boolean = when (e) {
+        is TranscriptEntry.SystemNote -> e.subtype == "stop_hook_summary" || e.subtype == "interrupted"
+        is TranscriptEntry.AssistantText -> e.isError
+        else -> false
     }
 
     private fun remember(id: String, shown: Boolean): Boolean {

@@ -1,14 +1,13 @@
 package com.clauderemote.session.service
 
-import com.clauderemote.connection.ChannelUse
 import com.clauderemote.session.SessionOrchestrator
-import com.clauderemote.util.DataMeter
 import com.clauderemote.util.FileLogger
-import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import java.util.concurrent.ConcurrentHashMap
 
 /**
  * One picture of a tool's result, read out of the transcript on the server when the user opens the result. It is never taken
@@ -24,12 +23,15 @@ internal object ToolImageFetch {
     private const val TAG = "ToolImageFetch"
     private const val END = "__IMG_END__"
     private const val LARGE = "__IMG_LARGE__"
-    private const val RETRY_MS = 500L
     private val UUID = Regex("[0-9a-fA-F-]{36}")
     private val TOOL_USE_ID = Regex("[A-Za-z0-9_-]{1,128}")
 
-    /** A picture is held as text, bytes and bitmap at once: one at a time in the whole app. */
-    private val one = Mutex()
+    /** Two are read at once in the whole app, so a server that stopped answering does not hold up the pictures of the others. */
+    private val reads = Semaphore(2)
+    /** A picture is held as text and bytes at once: one at a time. */
+    private val decoding = Mutex()
+    /** One of each server at a time: the two [reads] are never of the same one, and those that wait leave its other transfers a turn. */
+    private val ofServer = ConcurrentHashMap<String, Mutex>()
 
     /**
      * Prints the base64 of picture [index] (among those with a base64 source) of the result of [toolUseId], then [END].
@@ -65,7 +67,7 @@ internal object ToolImageFetch {
 
     /**
      * [parse] of [command] run on [serverId], one of its heavy transfers. [onWait]: another transfer is in the way. Null =
-     * not read within [totalMs] of getting the turn, another try may help.
+     * not read within [totalMs] of getting the turn, another try may help. [decode] is [parse], but for the tests.
      */
     suspend fun fetch(
         registry: ConnectionRegistry,
@@ -74,45 +76,48 @@ internal object ToolImageFetch {
         toolUseId: String,
         index: Int,
         totalMs: Long,
+        decode: (String) -> ByteArray? = ::parse,
         onWait: (Boolean) -> Unit = {},
     ): ByteArray? {
         val cmd = command(uuid, toolUseId, index) ?: return NOT_IN_TRANSCRIPT
-        if (!one.tryLock()) {
-            onWait(true)
-            try { one.lock() } finally { onWait(false) }
-        }
-        try {
-            return withHeavyTransfer(serverId, onWait) { withContext(Dispatchers.IO) { read(registry, serverId, cmd, totalMs) } }
-        } finally {
-            one.unlock()
+        return ofServer.getOrPut(serverId) { Mutex() }.inTurn(onWait) {
+            withHeavyTransfer(serverId, onWait) {
+                // Only with the turn: a busy server would hold up the pictures of all the others.
+                reads.inTurn(onWait) { withContext(Dispatchers.IO) { read(registry, serverId, cmd, totalMs, decode) } }
+            }
         }
     }
 
-    private suspend fun read(registry: ConnectionRegistry, serverId: String, cmd: String, totalMs: Long): ByteArray? {
-        val deadline = System.currentTimeMillis() + totalMs
-        while (true) {
-            val left = deadline - System.currentTimeMillis()
-            if (left <= 0) return null
-            try {
-                // Without a tag: a picture never goes over the CRP connection, whose frames the terminals wait behind.
-                val res = registry.execRun(serverId, cmd, totalMs = left, transfer = true, use = ChannelUse("tool-image"))
-                if (res != null) {
-                    DataMeter.addTranscript(res.stdout.length)
-                    return parse(res.stdout).also { if (it == null) FileLogger.log(TAG, "cut answer: ${res.stdout.length} characters, exit ${res.exitStatus}") }
-                }
-                if (!registry.transferMayFindRoom(serverId)) return null
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: ExecUnavailable) {
-                if (e.reason != ExecUnavailableReason.GATE_TIMEOUT) {
-                    FileLogger.log(TAG, "picture not read: ${e.message}")
-                    return null
-                }
-            } catch (e: OutOfMemoryError) {
-                FileLogger.error(TAG, "picture not read: out of memory", RuntimeException(e))
-                return SessionOrchestrator.DOWNLOAD_TOO_LARGE
-            }
-            delay(RETRY_MS)
+    private suspend fun <T> Mutex.inTurn(onWait: (Boolean) -> Unit, block: suspend () -> T): T {
+        if (!tryLock()) {
+            onWait(true)
+            try { lock() } finally { onWait(false) }
         }
+        try {
+            return block()
+        } finally {
+            unlock()
+        }
+    }
+
+    private suspend fun <T> Semaphore.inTurn(onWait: (Boolean) -> Unit, block: suspend () -> T): T {
+        if (!tryAcquire()) {
+            onWait(true)
+            try { acquire() } finally { onWait(false) }
+        }
+        try {
+            return block()
+        } finally {
+            release()
+        }
+    }
+
+    private suspend fun read(registry: ConnectionRegistry, serverId: String, cmd: String, totalMs: Long, decode: (String) -> ByteArray?): ByteArray? = try {
+        execHeavy(registry, serverId, cmd, totalMs, "tool-image")?.let { res ->
+            decoding.withLock { decode(res.stdout) }.also { if (it == null) FileLogger.log(TAG, "cut answer: ${res.stdout.length} characters, exit ${res.exitStatus}") }
+        }
+    } catch (e: OutOfMemoryError) {
+        FileLogger.error(TAG, "picture not read: out of memory", RuntimeException(e))
+        SessionOrchestrator.DOWNLOAD_TOO_LARGE
     }
 }

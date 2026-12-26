@@ -152,6 +152,12 @@ class TranscriptTasksAndPicturesTest {
         }
     }
 
+    @Test fun aTaskNotStartedSaysItsSubject() = chat(
+        listOf(user("p", "x"), tasks(task(1, "Dopsat dokumentaci", "pending", ""","activeForm":"Dopisuji dokumentaci""""))), SessionActivity.WORKING,
+    ) {
+        find("Dopsat dokumentaci"); assertFalse(has("Dopisuji"))
+    }
+
     // ---- pictures ----
 
     private fun read(id: String, path: String) = TranscriptEntry.ToolCall(id, t0, id, "Read", path, """{"file_path":"$path"}""")

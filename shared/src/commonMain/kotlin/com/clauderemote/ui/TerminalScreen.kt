@@ -59,6 +59,7 @@ import com.clauderemote.model.SessionStatus
 import com.clauderemote.session.CommandFetcher
 import com.clauderemote.session.SlashCommand
 import com.clauderemote.session.status.RemoteSessionStatus
+import com.clauderemote.session.transcript.HistoryPhase
 import com.clauderemote.session.transcript.TranscriptEntry
 import com.clauderemote.ui.components.CRCard
 import com.clauderemote.ui.components.CRStatus
@@ -199,7 +200,7 @@ fun TerminalScreen(
     onJumpToLatest: (() -> Unit)? = null,
     transcriptEntries: List<TranscriptEntry> = emptyList(),
     /** Active session's chat is missing older history (see TranscriptStream). */
-    transcriptHistoryTruncated: Boolean = false,
+    transcriptHistory: HistoryPhase? = null,
     remoteStatus: RemoteSessionStatus? = null,
     onTerminalContentVisible: (() -> Unit)? = null,
     activeClaudeSessionId: String? = null,
@@ -211,8 +212,8 @@ fun TerminalScreen(
     gridLayout: com.clauderemote.model.GridLayout = com.clauderemote.model.GridLayout.ONE,
     paneSessions: List<String?> = listOf(null, null, null, null),
     paneTranscripts: List<List<TranscriptEntry>> = listOf(emptyList(), emptyList(), emptyList(), emptyList()),
-    /** Per-pane counterpart of [transcriptHistoryTruncated]; mirrors paneTranscripts. */
-    paneHistoryTruncated: List<Boolean> = listOf(false, false, false, false),
+    /** Per-pane counterpart of [transcriptHistory]; mirrors paneTranscripts. */
+    paneHistory: List<HistoryPhase?> = listOf(null, null, null, null),
     focusedPaneIndex: Int = 0,
     onSetLayout: ((com.clauderemote.model.GridLayout) -> Unit)? = null,
     // FIX 1: (paneIndex, sessionId?) — index-based focus guarantees exactly
@@ -1426,7 +1427,7 @@ fun TerminalScreen(
                                         } else {
                                             TranscriptView(
                                                 entries = paneTranscripts.getOrNull(i) ?: emptyList(),
-                                                historyTruncated = paneHistoryTruncated.getOrNull(i) == true,
+                                                history = paneHistory.getOrNull(i),
                                                 modifier = Modifier.fillMaxSize(),
                                                 activity = sessionActivities[sid],
                                                 hookActive = sid in hookActiveSessions,
@@ -1507,7 +1508,7 @@ fun TerminalScreen(
                             ) {
                                 TranscriptView(
                                     entries = transcriptEntries,
-                                    historyTruncated = transcriptHistoryTruncated,
+                                    history = transcriptHistory,
                                     modifier = Modifier.fillMaxSize(),
                                     contextPercent = contextPercent,
                                     sessionUsagePercent = sessionUsagePercent,

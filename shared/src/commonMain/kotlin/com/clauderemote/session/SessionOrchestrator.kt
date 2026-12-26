@@ -2204,13 +2204,16 @@ class SessionOrchestrator(
         transcriptService.transcriptStatusFlow(sessionId)
 
     /**
-     * True once the chat for [sessionId] is known to be missing older history —
+     * Not null once the chat for [sessionId] is known to be missing older history —
      * the first tail hit the line cap, or the in-memory cap trimmed the head.
      * The view draws a marker so a conversation that starts mid-stream doesn't
      * silently look complete.
      */
-    fun transcriptTruncatedFlow(sessionId: String): kotlinx.coroutines.flow.StateFlow<Boolean> =
-        transcriptService.transcriptTruncatedFlow(sessionId)
+    fun transcriptHistoryFlow(sessionId: String): kotlinx.coroutines.flow.StateFlow<com.clauderemote.session.transcript.HistoryPhase?> =
+        transcriptService.transcriptHistoryFlow(sessionId)
+
+    /** Loads the part of the conversation before the oldest message shown; the flow above says how it goes. */
+    fun loadEarlier(sessionId: String) = transcriptService.loadEarlier(sessionId)
 
     /**
      * Lazy poller for OMC remote state (active skill, in-flight subagents).
@@ -5589,7 +5592,7 @@ class SessionOrchestrator(
     /** Picture [index] of the result of [toolUseId] in the transcript [uuid] of [sessionId]; see [com.clauderemote.session.service.ToolImageFetch]. */
     suspend fun toolImage(sessionId: String, uuid: String, toolUseId: String, index: Int, timeoutMs: Long, onWait: (Boolean) -> Unit): ByteArray? {
         val serverId = connectionRegistry.serverIdOf(sessionId) ?: return null
-        return com.clauderemote.session.service.ToolImageFetch.fetch(connectionRegistry, serverId, uuid, toolUseId, index, timeoutMs, onWait)
+        return com.clauderemote.session.service.ToolImageFetch.fetch(connectionRegistry, serverId, uuid, toolUseId, index, timeoutMs, onWait = onWait)
     }
 
     /**

@@ -401,19 +401,19 @@ fun App(
     // Same four unconditional call sites for "this pane's history is cut", keyed
     // the same way, so a rotation re-subscribes the flag with the transcript.
     @Composable
-    fun rememberPaneTruncated(sid: String?): Boolean {
+    fun rememberPaneHistory(sid: String?): com.clauderemote.session.transcript.HistoryPhase? {
         val claudeUuid = sid?.let { id -> tabs.firstOrNull { it.id == id }?.claudeSessionId }
         val flow = remember(sid, claudeUuid) {
-            if (sid != null) sessionOrchestrator.transcriptTruncatedFlow(sid)
-            else kotlinx.coroutines.flow.MutableStateFlow(false)
+            if (sid != null) sessionOrchestrator.transcriptHistoryFlow(sid)
+            else kotlinx.coroutines.flow.MutableStateFlow(null)
         }
         return flow.collectAsState().value
     }
-    val paneHistoryTruncated = listOf(
-        rememberPaneTruncated(paneSessions[0]),
-        rememberPaneTruncated(paneSessions[1]),
-        rememberPaneTruncated(paneSessions[2]),
-        rememberPaneTruncated(paneSessions[3]),
+    val paneHistory = listOf(
+        rememberPaneHistory(paneSessions[0]),
+        rememberPaneHistory(paneSessions[1]),
+        rememberPaneHistory(paneSessions[2]),
+        rememberPaneHistory(paneSessions[3]),
     )
 
     // Remote tmux sessions discovered on servers
@@ -1209,9 +1209,11 @@ fun App(
             sessionOrchestrator.toolImage(id, uuid, toolUseId, index, INLINE_TIMEOUT_MS, onWait)
         }
     }
+    val loadEarlier: (String) -> Unit = remember(sessionOrchestrator) { { sessionOrchestrator.loadEarlier(it) } }
     androidx.compose.runtime.CompositionLocalProvider(
         LocalColorsInverted provides (invertColors && !isMobile),
         LocalToolImageLoader provides toolImages,
+        LocalLoadEarlier provides loadEarlier,
     ) {
         val insets = if (currentScreen == Screen.TERMINAL) {
             WindowInsets.systemBars.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal)
@@ -1616,13 +1618,13 @@ fun App(
                         val flow = remember(id, claudeUuid) { sessionOrchestrator.transcriptFlow(id) }
                         flow.collectAsState().value
                     } ?: emptyList()
-                    val activeHistoryTruncated: Boolean = activeTabId?.let { id ->
+                    val activeHistory: com.clauderemote.session.transcript.HistoryPhase? = activeTabId?.let { id ->
                         val claudeUuid = tabs.firstOrNull { it.id == id }?.claudeSessionId
                         val flow = remember(id, claudeUuid) {
-                            sessionOrchestrator.transcriptTruncatedFlow(id)
+                            sessionOrchestrator.transcriptHistoryFlow(id)
                         }
                         flow.collectAsState().value
-                    } ?: false
+                    }
                     // #70: Claude awaiting a choice on the ACTIVE session.
                     //  • AskUserQuestion (transcript tool) is the reliable trigger for
                     //    assistant-initiated questions.
@@ -1884,7 +1886,7 @@ fun App(
                         terminalPendingOutput = terminalPendingOutput,
                         onJumpToLatest = onJumpToLatest,
                         transcriptEntries = activeTranscript,
-                        transcriptHistoryTruncated = activeHistoryTruncated,
+                        transcriptHistory = activeHistory,
                         awaitingChoice = awaitingChoice,
                         autoOpenTerminalOnPrompt = appSettings.autoOpenTerminalOnPrompt,
                         remoteStatus = activeTabId?.let { id ->
@@ -1904,7 +1906,7 @@ fun App(
                         gridLayout = gridLayout,
                         paneSessions = paneSessions,
                         paneTranscripts = paneTranscripts,
-                        paneHistoryTruncated = paneHistoryTruncated,
+                        paneHistory = paneHistory,
                         panePendingAsk = panePendingAsk,
                         focusedPaneIndex = focusedPaneIndex,
                         onSetLayout = { layout ->

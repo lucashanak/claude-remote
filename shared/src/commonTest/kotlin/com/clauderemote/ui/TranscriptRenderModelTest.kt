@@ -336,7 +336,7 @@ class TranscriptRenderModelTest {
                 is RenderItem.Single -> listOf(it.entry.id)
                 is RenderItem.ToolGroup -> it.calls.map { c -> c.id }
                 is RenderItem.TurnSteps -> emptyList()
-                is RenderItem.TimeGap -> emptyList()
+                is RenderItem.TimeGap, is RenderItem.HistoryMarker -> emptyList()
             }
         }
         assertEquals(entries.map { it.id }, flattenedIds)

@@ -28,6 +28,7 @@ import androidx.compose.material.icons.filled.Search
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalClipboardManager
@@ -58,6 +59,8 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.lazy.LazyListScope
 import com.clauderemote.model.SessionActivity
 import com.clauderemote.session.status.RemoteSessionStatus
+import com.clauderemote.session.transcript.HistoryPhase
+import com.clauderemote.session.transcript.SKIPPED_RECORD_SUBTYPE
 import com.clauderemote.session.transcript.TASK_REMINDER_SUBTYPE
 import com.clauderemote.session.transcript.TranscriptEntry
 import com.clauderemote.voice.SpeakerButton
@@ -95,7 +98,7 @@ private const val STALE_WORKING_MS = 45_000L
  * conversation; the rest of the subtypes (turn_duration, stop_hook_summary, …)
  * really are plumbing and stay hidden.
  */
-private val alwaysShownSystemNotes = setOf("summary", "compact_summary", INTERRUPTED_SUBTYPE)
+private val alwaysShownSystemNotes = setOf("summary", "compact_summary", INTERRUPTED_SUBTYPE, SKIPPED_RECORD_SUBTYPE)
 
 /** How far from the end (dp) the view still counts as "at the bottom" and follows. */
 private val STICK_TOLERANCE = 48.dp
@@ -155,13 +158,14 @@ fun TranscriptView(
     /** Inline images in Claude's answers — see AssistantTextCard. */
     loadImage: ServerImageLoader? = null,
     onOpenImage: OpenImagePreview? = null,
+    /** The session's id. */
     imageScope: String = "",
     /**
-     * The loaded backlog is not the whole conversation — the first poll hit the
+     * Not null: what is shown is not the whole conversation — the first poll hit the
      * `tail -n` cap, or the entry cap trimmed the head. Draws a marker at the
-     * top; see TranscriptStream.historyTruncated.
+     * top, which loads the part before; see TranscriptStream.history.
      */
-    historyTruncated: Boolean = false,
+    history: HistoryPhase? = null,
     /** Chat text scale (1f = 100%). Ignored unless [onFontScaleChange] is wired. */
     fontScale: Float = 1f,
     /** Wire to persist the A−/A+ choice; when null the scale stays view-local. */
@@ -247,7 +251,8 @@ fun TranscriptView(
             is TranscriptEntry.ToolResult -> last.text.length
             else -> 0
         }
-        Triple(entries.size, last?.id, len)
+        // Not the size: older messages loaded at the head are no sign of work.
+        last?.id to len
     }
     LaunchedEffect(contentTick) { lastChangeAt = System.currentTimeMillis() }
     var now by remember { mutableStateOf(System.currentTimeMillis()) }
@@ -390,6 +395,28 @@ fun TranscriptView(
         val answerIds = remember(entries) { stopAnswerIds(entries) }
         val turnMeta = remember(entries, answerIds) { computeTurnMeta(entries, answerIds) }
         val expandedTurns = remember(sessionKey) { mutableStateMapOf<String, Boolean>() }
+        val turnKeyByEntryId = remember(filtered, answerIds) { mapEntryToTurn(filtered, answerIds) }
+        val drawn = remember(sessionKey) { DrawnChat() }
+        val headChanged = drawn.headChanged(entries)
+        // The rows on the screen, from before the change, without the marker: it goes with the head.
+        val rowsBefore = if (!headChanged) emptyList() else Snapshot.withoutReadObservation {
+            listState.layoutInfo.visibleItemsInfo.filter { it.key != HISTORY_MARKER_KEY }
+        }
+        if (headChanged) {
+            // Messages without their prompt are drawn in full. Once it is loaded they are the steps of its turn, which would
+            // fold up under the reader's eyes.
+            val folded = buildRenderList(filtered, turnMeta, transcriptWorking == false, history, answerIds) { expandedTurns[it] == true }
+                .flatMapTo(HashSet()) { item ->
+                    when (item) {
+                        is RenderItem.Single -> listOf(item.entry.id)
+                        is RenderItem.ToolGroup -> item.calls.map { it.id }
+                        else -> emptyList()
+                    }
+                }
+            for (row in rowsBefore) for (id in drawn.entriesOf(row.key)) {
+                if (id !in folded) turnKeyByEntryId[id]?.let { expandedTurns[it] = true }
+            }
+        }
         // Read the map in composition (snapshot-tracked) so toggling a turn
         // recomposes; the plain copy doubles as a stable remember key.
         val expandedSnapshot = expandedTurns.toMap()
@@ -397,8 +424,8 @@ fun TranscriptView(
         // turn is over (transcriptWorking == false); while working — or with
         // no marker info at all — leave it flat to avoid frame flicker.
         val liveTurnDone = transcriptWorking == false
-        val rendered = remember(filtered, turnMeta, answerIds, expandedSnapshot, liveTurnDone, historyTruncated) {
-            buildRenderList(filtered, turnMeta, liveTurnDone, historyTruncated, answerIds) { key ->
+        val rendered = remember(filtered, turnMeta, answerIds, expandedSnapshot, liveTurnDone, history) {
+            buildRenderList(filtered, turnMeta, liveTurnDone, history, answerIds) { key ->
                 expandedSnapshot[key] == true
             }
         }
@@ -422,10 +449,24 @@ fun TranscriptView(
                     }
                     is RenderItem.TurnSteps -> {}
                     is RenderItem.TimeGap -> {}
+                    is RenderItem.HistoryMarker -> {}
                 }
             }
         }
-        val turnKeyByEntryId = remember(filtered, answerIds) { mapEntryToTurn(filtered, answerIds) }
+        // The hit the user stands on keeps its place among those of the messages that came or went before it.
+        if (headChanged) drawn.hit(searchPos)?.let { id ->
+            searchMatches.indexOf(id).takeIf { it >= 0 && it != searchPos }?.let { searchPos = it }
+        }
+        // What was on the screen stays where it was. The list sees to it by itself when its first row is still near; asking
+        // it for a place ends a scroll that runs, and at the entry limit every new record cuts the head.
+        val holds = headChanged && Snapshot.withoutReadObservation {
+            val first = listState.layoutInfo.visibleItemsInfo.firstOrNull { it.index == listState.firstVisibleItemIndex }
+            first != null && first.key != HISTORY_MARKER_KEY && drawn.isNear(first.index, rendered.indexOfFirst { itemKey(it) == first.key })
+        }
+        val kept = if (!headChanged || holds) null else rowsBefore.firstNotNullOfOrNull { row ->
+            val key = drawn.entriesOf(row.key).firstNotNullOfOrNull { keyByEntryId[it] } ?: row.key
+            rendered.indexOfFirst { itemKey(it) == key }.takeIf { it >= 0 }?.let { KeptRow(it, row.offset) }
+        }
         val promptIndices = remember(rendered) {
             rendered.indices.filter {
                 val item = rendered[it]
@@ -448,6 +489,10 @@ fun TranscriptView(
         var programmaticDepth by remember(sessionKey) { mutableStateOf(0) }
         // The last tap something in the list reacted to, for [OWN_TAP_MS].
         var ownTap by remember(sessionKey) { mutableStateOf<OwnTap?>(null) }
+        SideEffect {
+            if (kept != null) listState.requestScrollToItem(kept.index, -kept.offset)
+            drawn.update(entries, rendered, searchMatches)
+        }
         val shownEntries by rememberUpdatedState(entries)
         val shownItems by rememberUpdatedState(rendered)
         LaunchedEffect(ownTap) {
@@ -680,6 +725,7 @@ fun TranscriptView(
             // Full-screen turntables live here, above the list, so one opened
             // from an answer survives that item scrolling out (see TurntableHost).
             val turntableHost = remember { TurntableHost() }
+            val loadEarlier = LocalLoadEarlier.current
             val toolImageLoader = LocalToolImageLoader.current
             val toolImages = remember(toolImageLoader, imageScope, claudeSessionId, onOpenImage) {
                 if (toolImageLoader == null || claudeSessionId.isNullOrBlank()) null
@@ -756,6 +802,7 @@ fun TranscriptView(
                                         is TranscriptEntry.ToolResult -> ToolResultCard(e)
                                         is TranscriptEntry.SystemNote ->
                                             if (e.subtype == INTERRUPTED_SUBTYPE) TimeGapRow("interrupted")
+                                            else if (e.subtype == SKIPPED_RECORD_SUBTYPE) TimeGapRow(e.text)
                                             else SystemNoteRow(e)
                                     }
                                     is RenderItem.ToolGroup -> ToolGroupBlock(item.calls, resultsByToolId)
@@ -764,6 +811,10 @@ fun TranscriptView(
                                             !(expandedTurns[item.turnKey] ?: false)
                                     }
                                     is RenderItem.TimeGap -> TimeGapRow(item.label)
+                                    is RenderItem.HistoryMarker -> HistoryMarkerRow(
+                                        item.phase,
+                                        loadEarlier?.takeIf { imageScope.isNotEmpty() }?.let { load -> { load(imageScope) } },
+                                    )
                                 }
                             }
                         }

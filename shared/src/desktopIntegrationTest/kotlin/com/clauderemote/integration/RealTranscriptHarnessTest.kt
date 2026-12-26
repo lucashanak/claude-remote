@@ -146,7 +146,7 @@ class RealTranscriptHarnessTest {
         for (item in items) when (item) {
             is RenderItem.Single -> out += item.entry.id
             is RenderItem.ToolGroup -> item.calls.forEach { out += it.id }
-            is RenderItem.TurnSteps, is RenderItem.TimeGap -> Unit
+            is RenderItem.TurnSteps, is RenderItem.TimeGap, is RenderItem.HistoryMarker -> Unit
         }
         return out
     }
@@ -333,7 +333,7 @@ class RealTranscriptHarnessTest {
                 shouldShowEntry(it, cfg.showSystem, cfg.showThinking, pairedResultIds)
             }
             val items = buildRenderList(
-                filtered, meta, cfg.liveTurnDone, cfg.historyTruncated, answerIds, cfg.isExpanded
+                filtered, meta, cfg.liveTurnDone, com.clauderemote.session.transcript.HistoryPhase.IDLE.takeIf { cfg.historyTruncated }, answerIds, cfg.isExpanded
             )
 
             val keys = HashSet<String>(items.size * 2)
