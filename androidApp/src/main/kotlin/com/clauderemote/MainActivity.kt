@@ -20,6 +20,7 @@ import com.clauderemote.storage.ServerStorage
 import com.clauderemote.terminal.SshTerminal
 import com.clauderemote.terminal.SshTerminalHandle
 import com.clauderemote.ui.App
+import com.clauderemote.ui.PromptDrafts
 import com.clauderemote.util.FileLogger
 import com.clauderemote.util.UpdateInfo
 import kotlinx.coroutines.Dispatchers
@@ -594,6 +595,9 @@ class MainActivity : FragmentActivity() {
         handleSessionIntent(intent)
         registerNetworkCallback()
 
+        // Not backed up and not moved to another phone: what is not sent stays on this device
+        PromptDrafts.shared.install(com.clauderemote.storage.DraftStore(File(noBackupFilesDir, "drafts.json")))
+
         // Resurrect persisted tabs from previous app run. Restore is
         // idempotent inside the orchestrator (configuration changes that
         // recreate the Activity won't double-connect).
@@ -826,6 +830,7 @@ class MainActivity : FragmentActivity() {
 
     override fun onStop() {
         super.onStop()
+        PromptDrafts.shared.flush()
         // Off screen: after a grace the tab shells of servers with live hooks go (battery); not on onPause, which a
         // split screen or a dialog over the still visible app also fires.
         if (!isChangingConfigurations && ::sessionOrchestrator.isInitialized) {

@@ -279,7 +279,8 @@ fun App(
     }
 
     // What is written and not sent yet, per session; it goes with the session.
-    LaunchedEffect(tabs) { PromptDrafts.shared.retain(tabs.mapTo(HashSet()) { it.id }) }
+    val draftTabsSeen = remember(tabManager) { HashSet<String>() }
+    LaunchedEffect(tabs, loginFlow?.sessionId) { PromptDrafts.shared.sync(tabs, draftTabsSeen, loginFlow?.sessionId) }
 
     // ── Pane grid (Phase 1, low-risk) ──────────────────────────────────────
     var gridLayout by remember { mutableStateOf(GridLayout.ONE) }

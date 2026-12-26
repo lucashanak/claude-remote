@@ -505,6 +505,11 @@ private fun runApp() = application {
     NativeWayland.log()
     MacMetal.log()
     MacMetal.pipeline()?.let { com.clauderemote.ui.DesktopRuntime.windowSystem = "Java2D $it" }
+    remember {
+        com.clauderemote.ui.PromptDrafts.shared.install(
+            com.clauderemote.storage.DraftStore(java.io.File(System.getProperty("user.home"), ".claude-remote/drafts.json"))
+        )
+    }
     sessionOrchestrator.restoreAndReconnect()
     FrameStats.startReporting {
         val rt = Runtime.getRuntime()
@@ -521,8 +526,11 @@ private fun runApp() = application {
         if (!exiting) {
             exiting = true
             val flush = sessionOrchestrator.pendingCloses.flush()
+            val drafts = com.clauderemote.ui.PromptDrafts.shared.flush()
             Thread({
-                kotlinx.coroutines.runBlocking { kotlinx.coroutines.withTimeoutOrNull(com.clauderemote.session.PendingCloses.EXIT_WAIT_MS) { flush.join() } }
+                kotlinx.coroutines.runBlocking {
+                    kotlinx.coroutines.withTimeoutOrNull(com.clauderemote.session.PendingCloses.EXIT_WAIT_MS) { drafts?.join(); flush.join() }
+                }
                 javax.swing.SwingUtilities.invokeLater {
                     sshConnector?.close()
                     exitApplication()

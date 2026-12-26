@@ -809,6 +809,11 @@ private fun DrawerItem(
             ) {
                 if (priority) Text("★", style = CRType.monoTiny, color = c.working)
                 if (session.mode != defaultMode) DrawerModePill(mode = session.mode)
+                // the word only where it leaves the name room: no other badge, no large font
+                if (!selected) DraftBadge(
+                    session.id,
+                    small = fable || accountTag != null || session.mode != defaultMode || androidx.compose.ui.platform.LocalDensity.current.fontScale > 1.3f,
+                )
                 if (fable) FableBadge()
                 if (accountTag != null) AccountTagChip(accountTag)
                 Text(

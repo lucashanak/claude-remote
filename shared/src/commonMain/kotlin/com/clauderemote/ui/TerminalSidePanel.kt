@@ -606,6 +606,7 @@ private fun SidePanelSessionRow(
                     modifier = Modifier.weight(1f),
                 )
                 PriorityStar(priority, onTogglePriority)
+                if (!isActive) DraftBadge(item.tab?.id, small = true)
                 if (fable) FableBadge()
                 if (accountTag != null) AccountTagChip(accountTag)
                 if (isActive && item.isConnected) {
@@ -649,6 +650,7 @@ private fun SidePanelSessionRow(
                         if (mode != null && mode != defaultMode) {
                             SidePanelModePill(mode = mode)
                         }
+                        if (!isActive) DraftBadge(item.tab?.id)
                         if (fable) FableBadge()
                         if (accountTag != null) AccountTagChip(accountTag)
                     }
