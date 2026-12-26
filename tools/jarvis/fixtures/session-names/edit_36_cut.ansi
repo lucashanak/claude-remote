@@ -1,0 +1,20 @@
+ [1m[38;5;153mEdit file[0m
+ [38;5;248ma.txt[39m
+[38;5;239m╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
+[2m[39m 1 [0m jedna
+[38;5;174m[48;5;52m 2 -[38;5;231mdva
+[38;5;114m[48;5;22m 2 +[38;5;231mDVA
+[2m[39m[49m 3 [0m tri
+[38;5;239m╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
+[39m Do you want to make this edit to
+ [1ma.txt[0m?
+ [38;5;153m❯[39m [38;5;248m1. [38;5;153mYes
+[39m   [38;5;248m2. [39mYes, and switch to [1maccept [0m
+      [1medits (auto-approve file [0m
+      [1medits and common file [0m
+      [1mcommands)[0m for this session
+      [1m(shift+tab)[0m
+   [38;5;248m3. [39mNo
+[38;5;220m ↑ 1 more line [39m
+ [38;5;248mtab to amend · esc to cancel[39m
+[38;5;244m─────────────────── ↑ 3 more lines ─

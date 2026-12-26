@@ -192,6 +192,8 @@ _ANSI = re.compile(r"\x1b\[[0-9;:?]*[A-Za-z]")
 _OSC = re.compile(r"\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)")
 # column 0: a dialog's own text is always indented, so a rule inside a command or a file is never the dialog's edge
 DIALOG_RULE = re.compile(r"─{20,}\s*$")
+FULL_ROW = re.compile(r"(?:─{20,}|╌{20,})$")
+NAME_ROW = re.compile(r"─* \S.* ─$")
 TRUST_YES = re.compile(r"^\s*(?:❯\s*)?(?:\d\.\s*)?Yes, I trust this folder\s*$")
 TRUST_NO = re.compile(r"^\s*(?:❯\s*)?(?:\d\.\s*)?No, exit\s*$")
 TRUST_HEAD = re.compile(r"^\s*(?:Accessing workspace:|Trust this folder\?)\s*$")
@@ -200,11 +202,38 @@ TRUST_CZ = "důvěra ke složce"
 DIALOG_CZ = "dialog, který neznám; podívej se na něj v aplikaci"
 
 
+def screen_rows(screen):
+    """The rows of a captured screen without colours and links, every character as tmux holds it (it drops the plain
+    blanks at the end of a row only). Split at the newline only: tmux puts nothing else between two rows, and another
+    separator inside a command must not start a row at column 0."""
+    return [l.rstrip(" ") for l in _ANSI.sub("", _OSC.sub("", screen or "")).split("\n")]
+
+
 def screen_lines(screen):
-    """The rows of a captured screen without colours and links. Split at the newline only: tmux puts nothing else
-    between two rows, and another separator inside a command must not start a row at column 0."""
-    text = _ANSI.sub("", _OSC.sub("", screen or "")).replace("\u00a0", " ")
-    return [l.rstrip() for l in text.split("\n")]
+    """`screen_rows` to read: a no-break space is a blank."""
+    return [l.replace("\u00a0", " ").rstrip() for l in screen_rows(screen)]
+
+
+def cells(text):
+    """The columns Claude gives `text`: a wide character or an emoji two, however many code points it is made of, a
+    combining mark none."""
+    text = re.sub("\u200d.|[\U0001f3fb-\U0001f3ff]", "", text)  # joined to the emoji before, or its skin tone
+    text = re.sub(".\ufe0f", "\u3000", text)  # "drawn as an emoji": two
+    return sum(0 if unicodedata.category(c) in ("Mn", "Me", "Cf") else 2 if unicodedata.east_asian_width(c) in "WF" else 1
+               for c in text)
+
+
+def dialog_lines(screen):
+    """`screen_lines` with the session's name taken out. Claude 2.1.358 writes it into the last row of the screen, below the
+    dialog: `──── name ─`, or ` name… ─` when it takes the whole row, often after one blank row. The name can be anything
+    ("esc to cancel", "❯ 1. Yes"), so nothing may read it as a part of the dialog. Only a row exactly as wide as a rule
+    or a frame above it is taken for one."""
+    lines = screen_lines(screen)
+    at = [i for i, l in enumerate(lines) if l]
+    if len(at) > 1 and at[-1] - at[-2] <= 2 and NAME_ROW.match(lines[at[-1]]) \
+            and cells(lines[at[-1]]) in {cells(l) for l in lines[:at[-1]] if FULL_ROW.match(l)}:
+        lines[at[-1]] = ""
+    return lines
 
 
 def footer_at(lines, rx):
@@ -222,7 +251,7 @@ def trust_lines(screen):
     """The lines of the trust dialog on the screen, its heading first, its footer last; None when it is not there."""
     if not isinstance(screen, str):
         return None
-    lines = screen_lines(screen)
+    lines = dialog_lines(screen)
     foot = footer_at(lines, TRUST_FOOT)
     above = [k for k in range(foot or 0) if lines[k].strip()]
     if len(above) < 4:
@@ -256,7 +285,7 @@ def dialog_like(screen):
     import jarvismail as M
     if not isinstance(screen, str) or M.screen_facts(screen)["box"]:
         return False
-    lines = screen_lines(screen)
+    lines = dialog_lines(screen)
     text = "\n".join(lines)
     return bool(_NUM_CHOICE.search(text) and _NUM_OTHER.search(text)
                 or _CHOICE.search(text) and footer_at(lines, _DIALOG_FOOT) is not None)

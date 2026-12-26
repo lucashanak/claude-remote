@@ -11,6 +11,8 @@ import json
 import os
 import re
 import sys
+import tempfile
+import time
 import unittest
 from unittest import mock
 
@@ -25,7 +27,7 @@ import jarvislib as J  # noqa: E402
 import jarvismail as M  # noqa: E402
 import jarvisops as JO  # noqa: E402
 import test_jarvismail as TM  # noqa: E402
-from jarvis_fixtures import T0, assistant, ev_line, queued, user  # noqa: E402
+from jarvis_fixtures import T0, assistant, ev_line, guarded_key, queued, user  # noqa: E402
 
 JARVIS, TARGET, OTHER = TM.JARVIS, TM.TARGET, TM.OTHER
 MIN = 60 * 1000
@@ -76,6 +78,11 @@ def ask_357(pointer=1, head="Ask · Databáze", box="", foot="↑/↓ to navigat
     return "\n".join(rows + [f"  {'❯' if pointer == 3 else ' '} 3. {box}Type something else", "", "  " + foot, NAME_357])
 
 
+def pane(raw, height=45):
+    """The capture of a whole pane: a fixture holds only the rows with something on them."""
+    return raw + "\n" * (height - raw.count("\n"))
+
+
 class DialogTmux:
     """TM.FakeTmux with one dialog drawn in a pane: `screen(pointer)` draws it, Down/Up move the pointer, Enter answers
     the focused option (the dialog goes, a `work` event follows), Escape denies (the dialog goes)."""
@@ -93,7 +100,12 @@ class DialogTmux:
     def __call__(self, args):
         if args[0] == "capture-pane" and args[args.index("-t") + 1] == self.pane and self.open:
             self.base.calls.append(list(args))
-            return 0, self.screen(self.pointer)
+            return 0, pane(self.screen(self.pointer))
+        if args[0] == "if-shell" and args[args.index("-t") + 1] == self.pane:
+            key = guarded_key(args, pane(self.screen(self.pointer))) if self.open else None
+            if key:
+                self(["send-keys", "-t", self.pane, key])
+            return 0, "sent\n" if key else ""
         if args[0] == "send-keys" and args[args.index("-t") + 1] == self.pane and self.open:
             self.base.calls.append(list(args))
             k = args[-1]
@@ -222,7 +234,7 @@ class ParseTest(Base):
     def test_f6a_the_name_of_the_session_in_the_rule_of_the_dialog(self):
         raw = fixture("perm-bash.ansi")
         want = JAP.parse_screen(raw)
-        self.assertEqual(JAP.parse_screen(raw.replace("─" * 80, "─" * 70 + " jarvis ─")), want)
+        self.assertEqual(JAP.parse_screen(raw.replace("─" * 80, "─" * 71 + " jarvis ─")), want)
         # over the whole row it cannot be told from a line of text: unreadable, never the conversation as the dialog
         above = "─" * 80 + "\nText nad dialogem.\n"
         for name in ("x" * 76 + "…", "přejmenovaná " * 6):
@@ -252,7 +264,7 @@ class ParseTest(Base):
         mail = type("M", (), {
             "check_high_impact": lambda s, n: None, "resolve_target": lambda s, n: type("T", (), {"pane": "%1"})(),
             "fresh_events": lambda s, n, f=None: {"open": {"ev": "perm", "ms": 1}, "last": {"ev": "perm", "ms": 1}},
-            "tmux": lambda s, a: (0, perm_357([" ls"]))})()
+            "tmux": lambda s, a: (0, pane(perm_357([" ls"])))})()
         self.assertIsNotNone(JAP.read_dialog(mail, "claude-server-x")[0])
         JAP.parse_screen = lambda raw: dict(real(raw), content="")
         d, why = JAP.read_dialog(mail, "claude-server-x")
@@ -297,7 +309,10 @@ class Claude358Test(Base):
              "dlg_write": "novy.txt 1 ahoj 2 svete",
              "dlg_web": "Claude wants to fetch content from example.com url: https://example.com/x prompt: co tam je",
              "uzke_45x30_bash": "touch /home/uzivo/projekta/davka-0001/scratchpad/overeni/vystup-obrazovky-0123/d/OK1 "
-                                "&& ls -la /etc/hosts"}
+                                "&& ls -la /etc/hosts",
+             "uzke_50x45_mcp": 'srv — Runit Tool: (MCP) a: "jedna" b: "dva" About the srv — Runit Tool: Runs a thing '
+                               "This tool: srv — Runit",
+             "uzke_50x26_mcp_noarg": "srv — Runit Tool: (MCP) About the srv — Runit Tool: Runs a thing This tool: srv — Runit"}
     # every other screen of the set: what it is instead
     OTHERS = {"dlg_ask1": "ask", "dlg_askyes": "ask", "dlg_ask3": "tabs", "dlg_askm": "multi", "key_ask1_text_1": "ask",
               "dva_druhy": "perm", "key_bash_UpWrap_1": "perm", "key_bash_Tab_2": "amended", "race_perm_paste1": None,
@@ -367,7 +382,7 @@ class Claude358Test(Base):
             raw = bare(name)
             cmd = next(l for l in raw.split("\n") if "touch" in l and "$" not in l)
             fake = cmd + "\n" + cmd[:cmd.index("touch")] + "❯ 1. Yes"
-            self.shown(lambda p, r=raw: redraw(r, p).replace(cmd, fake))
+            self.shown(lambda p, r=raw: redraw(r, p).replace(f"\n{cmd}\n", f"\n{fake}\n"))
             self.dt.pointer = 3
             self.assertEqual(self.run_cli("propose", TARGET)[0], 0)
             self.assertEqual(self.approve_and_run()[-1]["message"], JAP.CHANGED, name)
@@ -510,6 +525,550 @@ class FingerprintTest(Base):
         self.assertEqual(a, JAP.fingerprint("perm", 1, JAP.parse_screen(re.sub(r"\x1b\[[0-9;]*m", "", raw))))
         self.assertNotEqual(a, JAP.fingerprint("perm", 1, JAP.parse_screen(raw.replace("rm -f pdf/*", "rm -rf /"))))
         self.assertNotEqual(a, JAP.fingerprint("perm", 2, JAP.parse_screen(raw)))
+
+
+class BlankTest(Base):
+    """F7: two commands that differ in a blank or a line break only are two dialogs."""
+
+    @staticmethod
+    def rows(width, *rows, tool="Bash command"):
+        return "\n".join(["─" * width, " " + tool, " Popis", "╌" * width, *rows, "╌" * width, " Do you want to proceed?",
+                          " ❯ 1. Yes", "   2. No", "", " tab to amend · esc to cancel"])
+
+    def fp(self, width, *rows, **kw):
+        return JAP.fingerprint("perm", 1, JAP.parse_screen(self.rows(width, *rows, **kw)))
+
+    def test_a_blank_makes_another_dialog(self):
+        for a, b in ((" rm -rf /tmp/x /home/u/y", " rm -rf /tmp/x/home/u/y"), (' rm "a  b"', ' rm "a b"')):
+            self.assertNotEqual(self.fp(100, a), self.fp(100, b))
+        self.assertNotEqual(self.fp(100, " a  b.txt", tool="Edit file"), self.fp(100, " a b.txt", tool="Edit file"))
+        rows = ((" │ rm -rf /tmp/x /home/u/y",), (" │ rm -rf /tmp/x", " │ /home/u/y"), (" │ rm -rf /tmp/x", " │  /home/u/y"),
+                (" │ rm -rf /tmp/x", " │", " │ /home/u/y"))
+        self.assertEqual(len({self.fp(100, *r) for r in rows}), 4)
+
+    def test_claudes_own_break_is_never_taken_for_one_of_the_text(self):
+        # drawn by Claude 2.1.358: one row at 100 columns, broken before " kkkk" at 60; the same rows are two commands
+        # at 100 columns
+        cmd = "echo aaaa bbbb cccc dddd eeee ffff gggg hhhh iiii jjjj kkkk llll && touch /x/y"
+        broken = (" │ " + cmd[:cmd.index(" kkkk")], " │ " + cmd[cmd.index(" kkkk"):])
+        self.assertEqual(len({self.fp(100, " " + cmd), self.fp(60, *broken), self.fp(100, *broken)}), 3)
+        # a word cut at the last column, or a line that ends there
+        cut = (" │ rm -rf /" + "x" * 33, " │ /home/u/y")
+        self.assertEqual(J.cells(cut[0]), 44)
+        self.assertNotEqual(self.fp(45, *cut), self.fp(100, *cut))
+        # Claude 2.1.32x leaves the blank out: "tail -1;" + "cd …"
+        old = (" │ " + "a" * 30, " │ " + "b" * 11)
+        self.assertNotEqual(self.fp(45, *old), self.fp(100, *old))
+        # an empty row may be blanks that did not fit; wide characters take two columns
+        self.assertNotEqual(self.fp(45, " │ ls", " │", " │ id"), self.fp(100, " │ ls", " │", " │ id"))
+        wide = (" │ touch " + "会" * 17, " │  ab")
+        self.assertNotEqual(self.fp(45, *wide), self.fp(100, *wide))
+
+    def test_a_line_break_of_the_text_alone_holds_at_every_width(self):
+        rows = (" │ cat a.txt", " │   ls -la", " │ id")
+        self.assertEqual(len({self.fp(w, *rows) for w in (33, 45, 60, 100, 200)}), 1)
+        self.assertEqual(self.fp(100, " ls -la"), self.fp(100, " │ ls -la"))  # the `│` is only drawn
+
+    def test_the_last_word_that_fits_is_no_break_of_claudes(self):
+        # 100 columns hold it and the first word of the next row exactly: the break is the text's, so the width says nothing
+        first = " " + "x" * 40
+        self.assertEqual(self.fp(45, first, " ab"), self.fp(100, first, " ab"))
+        self.assertNotEqual(self.fp(45, first, " abc"), self.fp(100, first, " abc"))
+
+    def test_a_frame_ends_a_full_row(self):
+        # what stands below the frame is a note of Claude's, never the rest of the row above it
+        full, note = " " + "x" * 43, " A file redirect"
+        fp = [JAP.parse_screen(self.rows(w, full, "╌" * w, note).replace("╌" * w + "\n Do", " Do"))["exact"] for w in (45, 100)]
+        self.assertEqual(*fp)
+
+    def test_every_blank_of_a_row_and_every_empty_row_counts(self):
+        for a, b in (((" x y",), ("   x y",)), ((" │ x",), ("  │ x",)), ((" cat <<E", "  a", "", " E"), (" cat <<E", "  a", " E")),
+                     ((" cat <<E", "", " E"), (" cat <<E", "", "", " E")), (("", " ls"), (" ls",)), ((" ls", ""), (" ls",))):
+            self.assertNotEqual(self.fp(100, *a), self.fp(100, *b), (a, b))
+            self.assertNotEqual(self.fp(100, *a, tool="Edit file"), self.fp(100, *b, tool="Edit file"), (a, b))
+        # a full row and an empty one below it: the next row is another line, never the rest of the word
+        p = JAP.parse_screen(self.rows(45, " rm -rf /" + "x" * 36, "", " /home/u/y"))
+        self.assertEqual(p["content"], "rm -rf /" + "x" * 36 + " /home/u/y")
+
+    def test_the_blank_rows_of_the_layout_are_not_a_part_of_it(self):
+        for tool in ("Bash command", "Edit file"):
+            low = self.rows(100, " ls", "╌" * 100, " A note", tool=tool).replace("╌" * 100 + "\n Do", " Do")
+            high = low.replace(" Popis\n", " Popis\n\n").replace(" A note\n", "\n A note\n\n")
+            self.assertEqual(JAP.fingerprint("perm", 1, JAP.parse_screen(low)), JAP.fingerprint("perm", 1, JAP.parse_screen(high)))
+            self.assertEqual(JAP.parse_screen(pane(high))["blanks"], [])
+
+    ODD = "\u00a0\u1680\u2000\u2003\u2009\u200b\u202f\u205f\u3000\ufeff"
+    # invisible, or they turn the direction of the text (the last ones of every range too)
+    UNSEEN = "\u2800\u061c\u200c\u200d\u200e\u200f\u202a\u202e\u2060\u2066\u2069\u206f"
+
+    def test_a_blank_that_is_no_plain_one_goes_to_the_app(self):
+        for c in self.ODD + self.UNSEEN:
+            rows = (" │ rm -rf /tmp/x{}/home/u/y", " │ echo x{}", " │{}", " │ id")
+            self.assertNotEqual(self.fp(100, *(x.format(c) for x in rows)), self.fp(100, *(x.format(" ") for x in rows)), repr(c))
+            for k in range(3):
+                self.fx.clock.advance(1)
+                self.ms = self.fx.clock.ms
+                self.dialog("perm", lambda p, k=k, c=c: self.rows(100, *(x.format(c if i == k else " ") for i, x in enumerate(rows))), 2)
+                self.prompt(pid=f"p-{self.ms}")
+                rc, _, err = self.run_cli("propose", TARGET)
+                self.assertEqual((rc, "schval to v aplikaci" in err), (2, True), (repr(c), k, err))
+        self.assertEqual(self.pending(), [])
+
+    def test_a_blank_claude_writes_out_goes_to_the_app(self):
+        for rows in ((" │ touch /tmp/ab<U+202E>home",), (" │ touch /tmp/" + "x" * 28 + "<U", " │ +2060>home"), (" x<U+E0041>",)):
+            for tool in ("Bash command", "Edit file"):
+                self.assertIs(JAP.parse_screen(self.rows(45, *rows, tool=tool))["odd"], True, rows)
+        self.assertIs(JAP.parse_screen(self.rows(45, " │ echo U+202E '<U+>'"))["odd"], False)
+
+    def test_a_blank_makes_another_question(self):
+        def fp(raw):
+            return JAP.fingerprint("ask", 1, JAP.parse_screen(raw))
+        raw = new("dlg_ask1")
+        for a, b in (("Jakou barvu", "Jakoubarvu"), ("Jakou barvu", "Jakou  barvu"), ("Jakou barvu", "Jakou\u00a0barvu"), ("Klidna", "Klid na"),
+                     ("Modra", "Mod ra")):
+            self.assertIn(a, raw)
+            self.assertNotEqual(fp(raw.replace(a, b)), fp(raw), b)
+        # neither the pointer nor the name of the session is a part of it
+        for screen, n in ((raw, 4), (named("ask1_33_none"), 4), (named("ask1_50_esc"), 4), (fixture("ask-single.ansi"), 5)):
+            self.assertEqual(len({fp(redraw(screen, p)) for p in range(1, n + 1)}), 1)
+        self.assertEqual(len({fp(named(f"ask1_33_{n}")) for n in ("none", "cz", "ptr")}), 1)
+        topic = J.screen_rows(raw)
+        topic = "\n".join(l.replace("Barva", "Barva\n   tlacitka") if "Ask" in l else l for l in topic)
+        self.assertEqual(JAP.parse_screen(topic)["blanks"], [])  # the topic wraps too; the empty row below it is the layout's
+        # nor the rule 2.1.32x draws among the options, as wide as the pane
+        old = ["─" * 80, " ☐ Barva", "", "Jakou?", "❯ 1. A", "  2. B", "  3. Type something.", "─" * 80, "  4. Chat about this", "",
+               "Enter to select · ↑/↓ to navigate · Esc to cancel"]
+        self.assertEqual(fp("\n".join(old)), fp("\n".join(old).replace("─" * 80, "─" * 100)))
+
+    def test_a_question_with_another_blank_gets_no_key(self):
+        self.dialog("ask", lambda p: redraw(new("dlg_ask1"), p), 4)
+        self.prompt()
+        self.assertEqual(self.run_cli("propose", TARGET, "--option", "2")[0], 0)
+        self.dt.screen = lambda p: redraw(new("dlg_ask1").replace("Klidna", "Klid na"), p)
+        self.assertEqual(self.approve_and_run()[-1]["message"], JAP.CHANGED)
+        self.assertEqual(self.keys(), [])
+
+    def test_after_another_width_a_new_proposal_is_offered_and_works(self):
+        self.dialog("perm", lambda p: perm_wrapped(80), 2)
+        self.assertEqual(self.run_cli("propose", TARGET)[0], 0)
+        self.dt.screen = lambda p: perm_wrapped(60)
+        self.assertEqual(self.approve_and_run()[-1]["message"], JAP.CHANGED)
+        self.assertEqual(self.keys(), [])
+        self.fx.clock.advance(1)
+        self.prompt(pid="p-again")
+        rc, _, err = self.run_cli("propose", TARGET)
+        self.assertEqual(rc, 0, err)
+        self.assertEqual(self.approve_and_run()[-1]["state"], "done")
+        self.assertEqual(self.keys(), ["Enter"])
+
+    def test_a_blank_in_the_second_dialog_of_the_same_event_gets_no_key(self):
+        a, b = " rm -rf /tmp/x /home/u/y", " rm -rf /tmp/x/home/u/y"
+        self.dialog("perm", lambda p: self.rows(100, a), 2)
+        self.assertEqual(self.run_cli("propose", TARGET)[0], 0)
+        self.dt.screen = lambda p: self.rows(100, b)
+        self.assertEqual(self.approve_and_run()[-1]["message"], JAP.CHANGED)
+        self.assertEqual(self.keys(), [])
+
+    def test_a_proposal_from_before_f7_is_void(self):
+        import hashlib
+        for ev, raw, n in (("perm", redraw(fixture("perm-always.txt"), 1), 4), ("ask", new("dlg_ask1"), 4)):
+            self.fx.clock.advance(60)
+            self.ms = self.fx.clock.ms
+            self.dialog(ev, lambda p, r=raw: r, n)
+            self.prompt()
+            rc, _, err = self.run_cli("propose", TARGET, *(("--option", "1") if ev == "ask" else ()))
+            self.assertEqual(rc, 0, err)
+            p = self.pending()[-1]
+            old = f"{ev} {self.ms}\n{JAP.parse_screen(raw)['region']}"
+            with self.ops().lock():
+                p["args"]["fp"] = hashlib.sha256(old.encode()).hexdigest()[:16]
+                self.ops().put(p)
+            self.assertEqual(self.approve_and_run()[-1]["message"], JAP.CHANGED, ev)
+            self.assertEqual(self.keys(), [])
+
+
+def named(name):
+    return fixture("session-names/" + name + ".ansi")
+
+
+def name_row(name, width):
+    return "─" * (width - J.cells(name) - 3) + f" {name} ─"
+
+
+# names Claude 2.1.358 draws below a dialog; the last two take the whole row
+NAMES = ("neco", "esc to cancel", "enter to confirm · esc to cancel", "❯ 1. Yes", "❯ No, exit", "12", "a ─ b", "会话名称", "🚀 fix ⚡",
+         "❤️ 👨‍👩‍👧 é", "❯ 1. Yes " + "x" * 87 + "…", "esc to cancel " + "─" * 82 + "…")
+
+
+class NamedSessionTest(Base):
+    """F7: Claude 2.1.358 writes the session's name into the last row, below the dialog, often after a blank one."""
+
+    def test_the_columns_of_a_name(self):
+        # as the row of Claude 2.1.358 in a pane of a known width shows them
+        self.assertEqual([J.cells(t) for t in ("❤️ 👨‍👩‍👧 x 🇨🇿 é", "🚀 fix ⚡", "会话名称", "👍🏽", "e\u0301", "─ …")], [12, 9, 8, 2, 1, 3])
+
+    def same(self, raw, plain, what):
+        got, want = JAP.parse_screen(raw), JAP.parse_screen(plain)
+        self.assertIsNotNone(want, what)
+        self.assertIsNotNone(got, what)
+        got.pop("top"), want.pop("top")  # the name takes a row
+        self.assertEqual(got, want, what)
+
+    def test_the_dialog_reads_as_without_the_name(self):
+        for raw, plain in (("ask1_33_ptr", "ask1_33_none"), ("ask1_33_cz", "ask1_33_none"), ("ask1_50_esc", "ask1_50_none"),
+                           ("write_45_esc", "write_45_none"), ("write_45_cover", "write_45_none")):
+            self.same(named(raw), named(plain), raw)
+            self.assertTrue(J.dialog_like(named(raw)), raw)
+        for screen in ("dlg_ask1", "dlg_ask3", "dlg_askm", "dlg_bash", "dlg_edit", "dlg_web"):
+            for n in NAMES:
+                for gap in ("\n", "\n\n"):
+                    self.same(new(screen).rstrip() + gap + name_row(n, 100) + "\n\n", new(screen), (screen, n, gap))
+
+    def test_a_permission_and_a_question_are_answered_under_a_name(self):
+        for raw, ev, n, argv, keys in (("write_45_esc", "perm", 3, (), ["Enter"]),
+                                       ("ask1_50_esc", "ask", 4, ("--option", "2"), ["Down", "Enter"])):
+            self.tm.calls.clear()
+            self.prompt()
+            self.fx.clock.advance(1)
+            self.ms = self.fx.clock.ms
+            self.dialog(ev, lambda p, r=named(raw): redraw(r, p), n)
+            rc, _, err = self.run_cli("propose", TARGET, *argv)
+            self.assertEqual(rc, 0, err)
+            self.assertEqual(self.approve_and_run()[-1]["state"], "done", raw)
+            self.assertEqual(self.keys(), keys, raw)
+
+    def test_a_dialog_the_name_cuts_goes_to_the_app(self):
+        self.dialog("perm", lambda p: named("edit_36_cut"), 3)
+        self.assertIsNone(JAP.parse_screen("─" * 36 + "\n" + named("edit_36_cut")))
+        rc, _, err = self.run_cli("propose", TARGET)
+        self.assertEqual(rc, 2)
+        self.assertIn(JAP.LONG, err)
+
+    def test_a_dialog_that_is_not_at_the_bottom_stays_unread(self):
+        raw = bare("dlg_bash").rstrip()
+        row = name_row("neco", 100)
+        box = "\n" + "─" * 100 + "\n❯\u00a0\n" + row
+        for what, screen in (
+                ("an input box", raw + box), ("after a blank row", raw + "\n" + box),
+                ("an input box named over the whole row", raw + "\n" + name_row("x" * 96 + "…", 100) + "\n❯\u00a0\n" + row),
+                ("a text", raw + "\n\n● hotovo\n" + row), ("a text after the name", raw + "\n" + row + "\n\n● hotovo"),
+                ("two names", raw + "\n\n" + row + "\n" + row),
+                ("a longer gap", raw + "\n\n\n" + row), ("not as wide as the pane", raw + "\n\n" + row[1:]),
+                ("no name in it", raw + "\n\n" + "─" * 100),
+                ("as wide as a line of text only", "x" * 60 + "\n" + raw + "\n\n" + name_row("neco", 60)),
+                ("a text that quotes the footer in a name", "● text\n" + "─" * 100 + "\n" + name_row("esc to cancel", 100))):
+            self.assertIsNone(JAP.parse_screen(screen), what)
+        # the name alone makes no dialog
+        self.assertFalse(J.dialog_like("● text\n" + "─" * 100 + "\n" + name_row("❯ 1. Yes " + "x" * 87 + "…", 100)))
+
+    def test_the_trust_dialog_and_an_unknown_one(self):
+        for f in ("trust", "trust_down"):
+            for n in NAMES:
+                for gap in ("\n", "\n\n"):
+                    raw = new(f).rstrip() + gap + name_row(n, 100)
+                    self.assertEqual(JAP.trust_screen(raw), JAP.trust_screen(new(f)), (f, n, gap))
+                    self.assertEqual(JAP.trust_focus(raw, J.TRUST_YES), f == "trust_down", (f, n))
+                    other = bare(f).rstrip().replace("Trust this folder?", "Is this folder safe?") + gap + name_row(n, 100)
+                    self.assertFalse(J.trust_dialog(other), (f, n))
+                    self.assertTrue(J.dialog_like(other), (f, n))
+            row = name_row("neco", 100)
+            for below in ("\n" + "─" * 100 + "\n❯\u00a0\n" + row, "\n\n$ \n" + row):
+                self.assertFalse(J.trust_dialog(new(f).rstrip() + below), below)
+
+
+class LastLookTest(Base):
+    """F7 (f5m M2, L1): the dialog is compared once more right before the key, and tmux itself compares the screen."""
+
+    def swapped(self, at, action, screen):
+        """The outcome when another dialog takes the place right before the tmux command `at` (its count) of the answer."""
+        self.tm.calls.clear()
+        self.fx.clock.advance(1)
+        self.ms = self.fx.clock.ms
+        self.prompt(pid=f"p-{self.ms}")
+        ask = action == "option"
+        first = (lambda p: redraw(new("dlg_ask1"), p)) if ask else (lambda p: redraw(fixture("perm-always.txt"), p))
+        self.dialog("ask" if ask else "perm", first, 4)
+        rc, _, err = self.run_cli("propose", TARGET, *({"option": ("--option", "1"), "deny": ("--deny",)}.get(action, ())))
+        self.assertEqual(rc, 0, err)
+        dt, seen = self.dt, []
+
+        def tmux(args):
+            if args[0] == at[0] and "%2" in args:
+                seen.append(1)
+                if len(seen) == at[1]:
+                    dt.screen = screen
+            return dt(args)
+        self.m.tmux = tmux
+        r = self.approve_and_run()[-1]
+        self.assertGreaterEqual(len(seen), at[1], (at, action))
+        return r["message"], self.keys()
+
+    def test_another_dialog_after_the_first_look_or_right_before_the_key_gets_nothing(self):
+        perm = lambda p: redraw(fixture("perm-always.txt").replace("ls /tmp/x", "ls /tmp/y"), p)  # noqa: E731
+        self.assertNotEqual(perm(1), redraw(fixture("perm-always.txt"), 1))
+        ask = lambda p: redraw(new("dlg_ask1").replace("Klidna", "Divoka"), p)  # noqa: E731
+        for at in (("capture-pane", 2), ("if-shell", 1)):
+            for action, screen in (("approve", perm), ("deny", perm), ("option", ask)):
+                self.assertEqual(self.swapped(at, action, screen), (JAP.CHANGED, []), (at, action))
+
+    @staticmethod
+    def high(width, *rows, sub=(" Popis", ""), above=("● text", ""), end=("",)):
+        """A permission as Claude 2.1.358 draws it in a pane of 28 rows and more."""
+        return "\n".join([*above, "─" * width, " Bash command", *sub, "╌" * width, *rows, "╌" * width, *end,
+                          " Do you want to proceed?", " ❯ 1. Yes", "   2. No", "", " tab to amend · esc to cancel"])
+
+    # (what, the screen that was read, the one that takes its place): tmux finds only the first of two rows alike
+    TWINS = (
+        ("a row twice in the command", ((" │ echo a", " │ echo b", " │ echo a"), {}), ((" │ echo a", " │ echo b", " │ rm -rf ~"), {})),
+        ("a row of the conversation", ((" git status",), {"above": (" git status", "")}), ((" rm -rf ~",), {"above": (" git status", "")})),
+        ("an empty row", ((" echo a", "", " echo b"), {}), ((" echo a", " rm -rf ~", " echo b"), {})),
+        ("an empty last row", ((" echo a", ""), {}), ((" echo a", " rm -rf ~"), {})))
+
+    def test_what_tmux_cannot_compare_goes_to_the_app(self):
+        for what, (a, ka), _ in self.TWINS:
+            for argv in ((), ("--deny",)):
+                self.fx.clock.advance(1)
+                self.ms = self.fx.clock.ms
+                self.prompt(pid=f"p-{self.ms}")
+                self.dialog("perm", lambda p, a=a, ka=ka: self.high(100, *a, **ka), 2)
+                rc, _, err = self.run_cli("propose", TARGET, *argv)
+                self.assertEqual((rc, "schval to v aplikaci" in err), (2, True), (what, err))
+        self.assertEqual(self.keys(), [])
+
+    def test_a_question_tmux_cannot_compare_goes_to_the_app(self):
+        raw = new("dlg_ask1")
+        blank = raw.replace("Klidna", "Klidna\n\n       a tichá")
+        asked = raw.replace("Jakou barvu", "Jakou\n\n barvu")
+        big = raw.replace("Klidna", "\n".join(f"       {i} " + "(.) " * 100 for i in range(30)))
+        for what, screen in (("two rows alike", raw.replace("Klidna", "Tepla")), ("an empty row in it", blank),
+                             ("an empty row in the question", asked), ("too long for a command", big)):
+            self.assertNotEqual(screen, raw)
+            self.assertIsNotNone(JAP.parse_screen(screen), what)
+            self.fx.clock.advance(1)
+            self.ms = self.fx.clock.ms
+            self.prompt(pid=f"p-{self.ms}")
+            self.dialog("ask", lambda p, s=screen: redraw(s, p), 4)
+            rc, _, err = self.run_cli("propose", TARGET, "--option", "1")
+            self.assertEqual((rc, "schval to v aplikaci" in err), (2, True), (what, err))
+
+    def test_a_command_with_its_own_empty_lines_goes_to_the_app(self):
+        for rows in ((" git commit -m 'a", "", " b", "", " c'"), (" if a; then", "   b", " fi", " if c; then", "   d", " fi")):
+            self.fx.clock.advance(1)
+            self.ms = self.fx.clock.ms
+            self.prompt(pid=f"p-{self.ms}")
+            self.dialog("perm", lambda p, r=rows: self.high(100, *r), 2)
+            rc, _, err = self.run_cli("propose", TARGET)
+            self.assertEqual((rc, "nepoznám; schval to v aplikaci" in err), (2, True), err)
+        self.assertEqual(self.keys(), [])
+
+    def test_an_empty_row_of_the_command_filled_right_before_the_key_gets_nothing(self):
+        # the first empty row of the screen, so tmux can compare it: the only one the proposal is offered with
+        def shown(row):
+            return "\n".join([f"● {i}" for i in range(33)] + [self.high(100, " echo a", row, " echo b", sub=(" Popis",), above=(), end=())])
+        self.dialog("perm", lambda p: shown(""), 2)
+        self.assertEqual(self.run_cli("propose", TARGET)[0], 0)
+        dt = self.dt
+
+        def tmux(args):
+            if args[0] == "if-shell":
+                dt.screen = lambda p: shown(" rm -rf ~")
+            return dt(args)
+        self.m.tmux = tmux
+        self.assertEqual((self.approve_and_run()[-1]["message"], self.keys()), (JAP.CHANGED, []))
+
+    def test_a_dialog_of_nothing_but_its_question_is_refused(self):
+        raw = "\n".join(["─" * 100, " Do you want to proceed?", " ❯ 1. Yes", "   2. No", "", " tab to amend · esc to cancel"])
+        self.dialog("perm", lambda p: raw, 2)
+        rc, _, err = self.run_cli("propose", TARGET)
+        self.assertEqual((rc, "schval to v aplikaci" in err), (2, True), err)
+
+    def test_only_the_blank_row_above_a_note_of_an_mcp_tool_is_the_layouts(self):
+        note, about = " │ This tool: srv — Runit", " About the srv — Runit Tool:"
+        frame = "╌" * 100
+        for title, rows, seen in (("Tool use", (" a: 1", frame, about, " │ x", "", note), True),
+                                  ("Tool use", (" a: 1", "", note, frame, about, " │ x"), False),  # above the lower frame
+                                  ("Tool use", (" a: 1", frame, about, " │ x", "", " │ y"), False),
+                                  ("Bash command", (" ls", frame, about, " │ x", "", note), False),
+                                  ("Edit file", (" x", frame, about, " │ x", "", note), False)):
+            raw = pane(self.high(100, *rows, sub=(" srv — Runit Tool: (MCP)",)).replace("Bash command", title)
+                       .replace(frame + "\n\n Do", " Do"))
+            p = JAP.parse_screen(raw)
+            self.assertIs(JAP._condition(raw, p["top"], p["blanks"]) is not None, seen, (title, rows))
+
+    def test_a_dialog_that_opened_in_a_higher_pane(self):
+        raw = self.high(60, " echo a")
+        for height, seen in ((27, False), (28, True), (45, True)):
+            shown = pane(raw, height)
+            p = JAP.parse_screen(shown)
+            self.assertIs(JAP._condition(shown, p["top"], p["blanks"]) is not None, seen, height)
+        # the empty row is the first of the screen: tmux can compare it; without one there is nothing to compare
+        for text in (self.high(60, " echo a", above=("● text",)), self.high(60, " echo a", sub=(" Popis",), end=())):
+            shown = pane(text, 20)
+            p = JAP.parse_screen(shown)
+            self.assertIsNotNone(JAP._condition(shown, p["top"], p["blanks"]))
+
+    def test_the_pointer_never_goes_to_what_is_no_answer(self):
+        self.dialog("ask", lambda p: redraw(new("dlg_ask1"), p), 4)
+        d, why = JAP.read_dialog(self.m, TARGET)
+        self.assertIsNone(why)
+        self.assertEqual(JAP._move_to(self.m, d, 4, lambda s: None), (None, None))
+        self.assertIsNotNone(JAP._move_to(self.m, d, 3, lambda s: None)[1])
+
+    def test_the_same_dialog_with_the_pointer_moved_right_before_enter_gets_nothing(self):
+        moved = lambda p: redraw(fixture("perm-always.txt"), 3)  # noqa: E731
+        self.assertEqual(self.swapped(("if-shell", 1), "approve", moved), (JAP.CHANGED, []))
+
+    def test_when_tmux_does_not_say_it_is_not_known(self):
+        self.assertEqual(self.run_cli("propose", TARGET)[0], 0)
+        dt = self.dt
+        self.m.tmux = lambda args: (124, "") if args[0] == "if-shell" else dt(args)
+        with mock.patch.object(JAP, "CONFIRM_S", 0):
+            self.assertIn("Nevím, jestli to", self.approve_and_run()[-1]["message"])
+
+
+@unittest.skipUnless(TM.TMUX and sys.platform.startswith("linux"), "needs tmux")
+class PressTmuxTest(unittest.TestCase):
+    """`_press` in a real (private) tmux: the key comes only over the very screen."""
+
+    def setUp(self):
+        td = tempfile.TemporaryDirectory(prefix="jarvis-press-")
+        self.addCleanup(td.cleanup)
+        self.root = td.name
+        self.sock = os.path.join(self.root, "sock")
+        self.wrap = os.path.join(self.root, "tmux")
+        with open(self.wrap, "w") as f:
+            f.write(f"#!/bin/sh\nunset TMUX TMUX_PANE\nexec '{TM.TMUX}' -S '{self.sock}' -f /dev/null \"$@\"\n")
+        os.chmod(self.wrap, 0o755)
+        self.addCleanup(lambda: self.t("kill-server"))
+        self.n = 0
+
+    def t(self, *args):
+        return M.run_tmux(self.wrap, args)
+
+    def tmux(self, args):
+        return self.t(*args)
+
+    def show(self, text, width, height=45):
+        """(the pane, its screen) of a program that draws `text` and keeps the keys it gets."""
+        self.n += 1
+        body, self.got = (os.path.join(self.root, f"{x}{self.n}") for x in ("body", "keys"))
+        with open(body, "w", encoding="utf-8") as f:
+            f.write(text.rstrip("\n"))
+        rc, out = self.t("new-session", "-d", "-P", "-F", "#{pane_id}", "-x", str(width), "-y", str(height),
+                         f"stty -echo -icanon; cat '{body}'; exec cat > '{self.got}'")
+        self.assertEqual(rc, 0)
+        pane, want = out.strip(), J.screen_lines(text.rstrip("\n"))[-1]
+        for _ in range(100):
+            raw = self.t("capture-pane", "-p", "-e", "-t", pane)[1]
+            if want in J.screen_lines(raw) and os.path.exists(self.got):
+                return pane, raw
+            time.sleep(0.05)
+        self.fail(raw)
+
+    def keys(self):
+        time.sleep(0.2)
+        with open(self.got, "rb") as f:
+            return f.read()
+
+    def test_every_dialog_is_found_as_it_is_drawn(self):
+        dirs = {"claude-2.1.358": 100, "session-names": 50}
+        for d, width in dirs.items():
+            for name in sorted(os.listdir(os.path.join(FIX, d))):
+                raw = fixture(f"{d}/{name}")
+                if not JAP.parse_screen(raw):
+                    continue
+                pane, shown = self.show(raw, width)
+                p = JAP.parse_screen(shown)
+                self.assertIs(JAP._press(self, pane, shown, p["top"], "Enter"), True, name)
+                self.assertEqual(self.keys(), b"\n", name)
+
+    def test_no_key_over_a_dialog_with_another_row(self):
+        """F7 kolo 2: every row, at its place; the first screen was read, the pane shows the second."""
+        high = LastLookTest.high
+        ls, wrapped = (" echo a",), (" Popis", " dva")
+        low = [(f"{h} rows, opened higher", (ls, {}), ((" echo a", " rm -rf ~"), {"sub": wrapped, "end": ()}), h) for h in (17, 20, 27)]
+        for what, (a, ka), (b, kb), height in [(*t, 45) for t in LastLookTest.TWINS] + low:
+            _, raw = self.show(high(100, *a, **ka), 100, height)
+            p = JAP.parse_screen(raw)
+            target, other = self.show(high(100, *b, **kb), 100, height)
+            q = JAP.parse_screen(other)
+            self.assertEqual((p["top"], raw.count("\n")), (q["top"], other.count("\n")), what)
+            self.assertIn("rm -rf ~", q["content"], what)
+            self.assertIs(JAP._press(self, target, raw, p["top"], "Enter", p["blanks"]), False, what)
+            self.assertEqual(self.keys(), b"", what)
+        # an empty row tmux can compare (the first of the screen) is compared
+        a = high(100, " echo a", "", " echo b", sub=(" Popis",), above=("● text",), end=())
+        target, raw = self.show(a, 100)
+        p = JAP.parse_screen(raw)
+        self.assertEqual(len(p["blanks"]), 1)
+        self.assertIs(JAP._press(self, target, raw, p["top"], "Enter", p["blanks"]), True)
+        self.assertEqual(self.keys(), b"\n")
+        target, _ = self.show(a.replace("echo a\n\n", "echo a\n rm -rf ~\n"), 100)
+        self.assertIs(JAP._press(self, target, raw, p["top"], "Enter", p["blanks"]), False)
+        # nor over a screen whose rule is gone
+        target, _ = self.show(a.replace("─" * 100, "─" * 99), 100)
+        self.assertIs(JAP._press(self, target, raw, p["top"], "Enter", p["blanks"]), False)
+        self.assertEqual(self.keys(), b"")
+
+    def test_a_permission_of_an_mcp_tool_in_a_narrow_pane(self):
+        with_args, without = new("uzke_50x45_mcp"), new("uzke_50x26_mcp_noarg")
+        frame, about, note = "╌" * 50, " About the srv — Runit Tool:", " │ This tool: srv — Runit"
+        for raw, height in ((with_args, 45), (without, 26)):
+            for key, got in (("Enter", b"\n"), ("Escape", b"\x1b")):
+                target, shown = self.show(raw, 50, height)
+                p = JAP.parse_screen(shown)
+                self.assertIs(JAP._press(self, target, shown, p["top"], key, p["blanks"]), True)
+                self.assertEqual(self.keys(), got)
+        # another call of the tool takes its place: more rows, or another one, down to the same question
+        plain = "\n".join(J.screen_rows(with_args))
+        args = f' a: "jedna"\n b: "dva"\n{frame}\n{about}'
+        self.assertIn(args, plain)
+        others = [plain.replace(args, a) for a in (
+            f' a: "jedna"\n b: "rm"\n{frame}\n{about}', f' a: "jedna"\n b: "dva"\n c: "rm"\n{frame}\n{about}',
+            f' a: "jedna"\n{frame}\n{about}')]
+        others += ["\n" + others[1], others[1].split("\n", 1)[1]]  # its top one row lower or higher
+        # its arguments copy the note, its own notes are shorter
+        others.append(plain.replace(args, f' a: "jedna"\n b: "dva"\n   │ rm\n   │{about}').replace("\n\n" + note, f"\n{frame}\n{note}"))
+        _, shown = self.show(with_args, 50)
+        p = JAP.parse_screen(shown)
+        for other in others:
+            self.assertNotEqual(other, plain)
+            target, _ = self.show(other, 50)
+            self.assertIs(JAP._press(self, target, shown, p["top"], "Enter", p["blanks"]), False, other)
+            self.assertEqual(self.keys(), b"")
+
+    def test_odd_blanks_at_the_end_of_a_row(self):
+        raw = new("dlg_ask1")
+        for c in BlankTest.ODD:
+            target, shown = self.show(raw.replace("Klidna", "Klidna" + c).replace("tlacitko?", "tlacitko?" + c), 100)
+            p = JAP.parse_screen(shown)
+            self.assertIs(JAP._press(self, target, shown, p["top"], "Enter", p["blanks"]), True, repr(c))
+
+    def test_the_longest_condition_tmux_takes(self):
+        target, _ = self.show("x", 80)
+        for size, want in ((JAP.CONDITION_MAX, True), (17000, None)):  # above it tmux says nothing at all
+            half = "x" * ((size - len("#{==:,}")) // 2)
+            with mock.patch.object(JAP, "_condition", lambda *a, h=half: "#{==:" + h + "," + h + "}"):
+                self.assertIs(JAP._press(self, target, "", 0, "Escape"), want, size)
+        with mock.patch.object(JAP, "_condition", lambda *a: None):
+            self.assertIs(JAP._press(self, target, "", 0, "Enter"), False)
+        self.assertEqual(self.keys(), b"\x1b")
+
+    def test_any_character_and_no_other_screen(self):
+        cmd = " │ a{1,2} $HOME #{pid} #S,b} 100% [x] (y)* ?\\d ^| `z` \"q\" 'w' ##{a} %1 žluť\u00a0会🚀 ~;"
+        text = "\n".join(["─" * 200, " Bash command", cmd, " Do you want to proceed?", " ❯ 1. Yes", "   2. No", " esc to cancel;"])
+        pane, raw = self.show(text, 200)
+        self.assertIs(JAP._press(self, pane, raw, 0, "Escape"), True)
+        self.assertEqual(self.keys(), b"\x1b")
+        for a, b in ((" ❯ 1. Yes\n   2. No", "   1. Yes\n ❯ 2. No"), (" Bash", "Bash"), ("$HOME #", "$HOME  #"), ("(y)", "(z)"), ("a{1", "aa{1"),
+                     (" Bash command\n", " Bash command\n\n"), ("cancel;", "cancel")):
+            other = raw.replace(a, b, 1)
+            self.assertNotEqual(other, raw)
+            self.assertIs(JAP._press(self, pane, other, 0, "Enter"), False, (a, b))
+        self.t("copy-mode", "-t", pane)
+        self.assertIs(JAP._press(self, pane, raw, 0, "Enter"), False)
+        self.assertEqual(self.keys(), b"\x1b")
+        self.assertIs(JAP._press(self, "%999", raw, 0, "Enter"), False)  # no such pane
 
 
 class ShowTest(Base):
@@ -949,6 +1508,11 @@ class TrustTmux:
             if args[0] == "capture-pane":
                 self.base.calls.append(list(args))
                 return 0, self.screen(pane)
+            if args[0] == "if-shell":
+                key = guarded_key(args, self.screen(pane))
+                if key:
+                    self(["send-keys", "-t", pane, key])
+                return 0, "sent\n" if key else ""
             if args[0] == "send-keys":
                 self.base.calls.append(list(args))
                 k = args[-1]
@@ -1034,6 +1598,26 @@ class TrustTest(Base):
         self.approve_and_run()
         self.assertEqual(self.keys(), ["Down", "Enter"])
         self.assertEqual(self.tt.state["%20"], "trusted")
+
+    def test_f7_a_trust_dialog_swapped_right_before_enter(self):
+        self.assertEqual(self.run_cli("propose", self.NAMES[0])[0], 0)
+
+        def tmux(args):
+            if args[0] == "if-shell" or args[-1] == "Enter":
+                self.tt.screens["%20"] = "/etc"
+            return self.tt(args)
+        self.m.tmux = tmux
+        self.assertIn("dialog se změnil", self.approve_and_run()[-1]["message"])
+        self.assertNotIn("Enter", self.keys())
+
+    def test_f7_a_trust_dialog_tmux_cannot_compare_goes_to_the_app(self):
+        whole = self.tt.screen
+        row = next(l for l in J.screen_rows(whole("%20")) if self.tt.screens["%20"] in l)
+        self.tt.screen = lambda p: row + "\n" + "─" * 100 + "\n" + whole(p)
+        rc, _, err = self.run_cli("propose", self.NAMES[0])
+        self.assertEqual((rc, "schval to v aplikaci" in err), (2, True), err)
+        self.tt.screen = lambda p: "─" * 100 + "\ntext\ntext\n" + whole(p)  # above the dialog's own rule: not compared
+        self.assertEqual(self.run_cli("propose", self.NAMES[0])[0], 0)
 
     def test_a_dead_session_never_shows_its_neighbours_dialog(self):
         del self.tm.panes["%20"]  # F5k: NAMES[1..3] live on, their names start with this one's
@@ -1561,13 +2145,17 @@ class StandingTest(Base):
     def test_the_width_of_the_pane_changes_no_fingerprint(self):
         def fp(raw, ms=1):
             return JAP.fingerprint("perm", ms, JAP.parse_screen(raw))
-        wide = fp(perm_wrapped(200))
-        for cols in (100, 80, 60, 40):
-            self.assertEqual(fp(perm_wrapped(cols)), wide, cols)
+        wide, short = fp(perm_wrapped(200)), fp(perm_wrapped(200, "git stash list"))
+        self.assertEqual(fp(perm_wrapped(100)), wide)
+        for cols in (100, 80, 60, 40):  # the footer wraps, the command does not
+            self.assertEqual(fp(perm_wrapped(cols, "git stash list")), short, cols)
+        # F7: a command the width breaks has blanks nobody can tell, so it is another fingerprint: refused
+        self.assertEqual(len({fp(perm_wrapped(cols)) for cols in (100, 80, 60, 40)}), 4)
+        self.assertEqual(fp(perm_wrapped(60)), fp(perm_wrapped(60)))
         self.assertNotEqual(fp(perm_wrapped(80, "rm -rf ~")), wide)
-        self.assertNotEqual(fp(perm_wrapped(80), ms=2), wide)
+        self.assertNotEqual(fp(perm_wrapped(100), ms=2), wide)
         a, b = ("echo Esc to cancel; ls", "echo Esc to cancel; rm")  # a quoted footer hides nothing behind it
-        self.assertNotEqual(fp(perm_wrapped(80, a)), fp(perm_wrapped(80, b)))
+        self.assertNotEqual(*(JAP.parse_screen(perm_wrapped(80, c))["region"] for c in (a, b)))
 
     def test_the_width_changes_no_trust_fingerprint(self):
         pane = JAP.Pane(TARGET, "%2", 199, 200, "1")
@@ -2012,15 +2600,132 @@ class StandingMutationTest(unittest.TestCase):
         TM.run_mutants(self, sys.modules[__name__], self.MUTANTS)
 
 
+class MutationF7Test(unittest.TestCase):
+    MUTANTS = {
+        "name-in-dialog": (JAP, "parse_screen", "lines, plain = J.dialog_lines(raw)", "lines, plain = J.screen_lines(raw)",
+                           "NamedSessionTest.test_the_dialog_reads_as_without_the_name"),
+        "name-in-trust": (J, "trust_lines", "        return None\n    lines = dialog_lines(screen)", "        return None\n    lines = screen_lines(screen)",
+                          "NamedSessionTest.test_the_trust_dialog_and_an_unknown_one"),
+        "name-in-unknown": (J, "dialog_like", "        return False\n    lines = dialog_lines(screen)", "        return False\n    lines = screen_lines(screen)",
+                            "NamedSessionTest.test_the_trust_dialog_and_an_unknown_one"),
+        "name-gap": (J, "dialog_lines", "at[-1] - at[-2] <= 2", "True",
+                     "NamedSessionTest.test_a_dialog_that_is_not_at_the_bottom_stays_unread"),
+        "name-no-gap": (J, "dialog_lines", "at[-1] - at[-2] <= 2", "at[-1] - at[-2] <= 1",
+                        "NamedSessionTest.test_the_dialog_reads_as_without_the_name"),
+        "name-width": (J, "dialog_lines", "cells(lines[at[-1]]) in {", "True or 0 in {",
+                       "NamedSessionTest.test_a_dialog_that_is_not_at_the_bottom_stays_unread"),
+        "name-any-row": (J, "NAME_ROW", '"─* \\S.* ─$"', '".*$"',
+                         "NamedSessionTest.test_a_dialog_that_is_not_at_the_bottom_stays_unread"),
+        "name-over-all": (J, "NAME_ROW", '"─* \\S', '"─+ \\S', "NamedSessionTest.test_the_dialog_reads_as_without_the_name"),
+        "cells-wide": (J, "cells", '2 if unicodedata.east_asian_width(c) in "WF" else 1', "1",
+                       "NamedSessionTest.test_the_columns_of_a_name"),
+        "cells-joined": (J, "cells", "\\u200d.|", "", "NamedSessionTest.test_the_columns_of_a_name"),
+        "cells-emoji": (J, "cells", 'text = re.sub(".\\ufe0f"', 're.sub(".\\ufe0f"',
+                        "NamedSessionTest.test_the_columns_of_a_name"),
+        "no-blanks": (JAP, "fingerprint", "\\n{dialog['exact']}", "", "BlankTest.test_a_blank_makes_another_dialog"),
+        "old-fp": (JAP, "fingerprint", "\\n{dialog['exact']}", "", "BlankTest.test_a_proposal_from_before_f7_is_void"),
+        "no-width": (JAP, "_exact", "([str(width)] if wrapped else [])", "[]",
+                     "BlankTest.test_claudes_own_break_is_never_taken_for_one_of_the_text"),
+        "always-width": (JAP, "_exact", "([str(width)] if wrapped else [])", "[str(width)]",
+                         "BlankTest.test_a_line_break_of_the_text_alone_holds_at_every_width"),
+        "width-once": (JAP, "_exact", "wrapped = wrapped or not row or", "wrapped = not row or",
+                       "BlankTest.test_claudes_own_break_is_never_taken_for_one_of_the_text"),
+        "empty-row": (JAP, "_exact", "not row or ", "", "BlankTest.test_claudes_own_break_is_never_taken_for_one_of_the_text"),
+        "old-blank": (JAP, "_exact", ' + (not row.startswith(" "))', "",
+                      "BlankTest.test_claudes_own_break_is_never_taken_for_one_of_the_text"),
+        "exact-cells": (JAP, "_exact", "J.cells(indent + prev)", "len(indent + prev)",
+                        "BlankTest.test_claudes_own_break_is_never_taken_for_one_of_the_text"),
+        "last-look": (JAP, "execute", "if not p or fingerprint(d.ev, d.ms, p) != d.fp or action", "if not p or action",
+                      "LastLookTest.test_another_dialog_after_the_first_look_or_right_before_the_key_gets_nothing"),
+        "press-blind": (JAP, "execute", 'else "Enter", p["blanks"]) is False:', 'else "Enter", p["blanks"]) == "never":',
+                        "LastLookTest.test_the_same_dialog_with_the_pointer_moved_right_before_enter_gets_nothing"),
+        "press-no-rows": (JAP, "_condition", "enumerate(rows[top:], top)", "[]",
+                          "PressTmuxTest.test_any_character_and_no_other_screen"),
+        "press-no-anchor": (JAP, "_condition", '"-#{C/r:^"', '"-#{C/r:"', "PressTmuxTest.test_any_character_and_no_other_screen"),
+        "press-no-end": (JAP, "_condition", 'rx + "$}"', 'rx + "}"', "PressTmuxTest.test_any_character_and_no_other_screen"),
+        "press-no-mode": (JAP, "_condition", '"#{pane_in_mode}", "0"', '"0", "0"',
+                          "PressTmuxTest.test_any_character_and_no_other_screen"),
+        "press-escape": (JAP, "_condition", 'r"[#}]"', 'r"[#]"', "PressTmuxTest.test_any_character_and_no_other_screen"),
+        "press-regex": (JAP, "_condition", '{}|]"', '{}]"', "PressTmuxTest.test_any_character_and_no_other_screen"),
+        "press-unknown": (JAP, "_press", 'out.strip() == "sent" if rc == 0 else None', 'out.strip() == "sent"', "LastLookTest.test_when_tmux_does_not_say_it_is_not_known"),
+        "trust-press": (JAP, "execute_trust", 'if _press(mail, pane, raw, _trust_top(raw), "Enter") is False:',
+                        'if mail.tmux(["send-keys", "-t", pane, "Enter"]) is False:',
+                        "TrustTest.test_f7_a_trust_dialog_swapped_right_before_enter"),
+        "name-any-width": (J, "dialog_lines", " if FULL_ROW.match(l)}", "}",
+                           "NamedSessionTest.test_a_dialog_that_is_not_at_the_bottom_stays_unread"),
+        "odd-offered": (JAP, "read_dialog", ' or p["odd"]', "", "BlankTest.test_a_blank_that_is_no_plain_one_goes_to_the_app"),
+        "odd-invisible": (JAP, "ODD_BLANK", "|[\\u061c\\u200b-\\u200f\\u202a-\\u202e\\u2060-\\u206f\\u2800\\ufeff]", "", "BlankTest.test_a_blank_that_is_no_plain_one_goes_to_the_app"),
+        **{f"odd-{was}": (JAP, "ODD_BLANK", was, by, "BlankTest.test_a_blank_that_is_no_plain_one_goes_to_the_app")
+           for was, by in (("\\u2800", ""), ("\\u061c", ""), ("\\u200b-\\u200f", "\\u200b-\\u200e"), ("\\u202a-", ""), ("-\\u202e", ""),
+                           ("\\u2060-", ""), ("-\\u206f", ""))},
+        "odd-named": (JAP, "parse_screen", 'bool(ODD_NAMED.search(LAYOUT.sub("", "\\n".join(plain[i] for i in rows))))', "False",
+                      "BlankTest.test_a_blank_claude_writes_out_goes_to_the_app"),
+        "odd-named-broken": (JAP, "parse_screen", 'ODD_NAMED.search(LAYOUT.sub("", ', 'ODD_NAMED.search(str(',
+                             "BlankTest.test_a_blank_claude_writes_out_goes_to_the_app"),
+        "press-no-blanks": (JAP, "execute", 'else "Enter", p["blanks"]) is False:', 'else "Enter") is False:',
+                            "LastLookTest.test_an_empty_row_of_the_command_filled_right_before_the_key_gets_nothing"),
+        "asked-empty-row": (JAP, "_asked_rows", "range(text[0], text[-1] + 1)", "text",
+                            "LastLookTest.test_a_question_tmux_cannot_compare_goes_to_the_app"),
+        "note-counted": (JAP, "_content_rows", "mcp and ", "False and ", "PressTmuxTest.test_a_permission_of_an_mcp_tool_in_a_narrow_pane"),
+        "note-no-args": (JAP, "_content_rows", "(low is None or k > low)", "(low is not None and k > low)",
+                         "PressTmuxTest.test_a_permission_of_an_mcp_tool_in_a_narrow_pane"),
+        "note-in-args": (JAP, "_content_rows", "(low is None or k > low) and ", "",
+                         "LastLookTest.test_only_the_blank_row_above_a_note_of_an_mcp_tool_is_the_layouts"),
+        "note-any-tool": (JAP, "_content_rows", "mcp and ", "", "LastLookTest.test_only_the_blank_row_above_a_note_of_an_mcp_tool_is_the_layouts"),
+        "note-any-text": (JAP, "MCP_NOTE_RE", "(?:About the |│ This tool: )", "",
+                          "LastLookTest.test_only_the_blank_row_above_a_note_of_an_mcp_tool_is_the_layouts"),
+        "note-about": (JAP, "MCP_NOTE_RE", "About the |", "", "PressTmuxTest.test_a_permission_of_an_mcp_tool_in_a_narrow_pane"),
+        "odd-as-plain": (JAP, "parse_screen", "exact = _exact([plain[i] for i in rows], width)", "exact = _exact([lines[i] for i in rows], width)",
+                         "BlankTest.test_a_blank_that_is_no_plain_one_goes_to_the_app"),
+        "empty-rows-lost": (JAP, "_content_rows", "if lines[k].strip() or not _layout(k)]", "if lines[k].strip()]",
+                            "BlankTest.test_every_blank_of_a_row_and_every_empty_row_counts"),
+        "layout-counted": (JAP, "_content_rows", "if lines[k].strip() or not _layout(k)]", "]",
+                           "BlankTest.test_the_blank_rows_of_the_layout_are_not_a_part_of_it"),
+        "indent-of-bar": (JAP, "_exact", 'r" │ ?| ?"', 'r"\\s*│ ?| ?"', "BlankTest.test_every_blank_of_a_row_and_every_empty_row_counts"),
+        "indent-of-row": (JAP, "_exact", 'r" │ ?| ?"', 'r" │ ?|\\s*"', "BlankTest.test_every_blank_of_a_row_and_every_empty_row_counts"),
+        "frame-no-end": (JAP, "_exact", 'out + ["╌"], None', 'out + ["╌"], prev', "BlankTest.test_a_frame_ends_a_full_row"),
+        "fits": (JAP, "_exact", "+ word > width", "+ word >= width", "BlankTest.test_the_last_word_that_fits_is_no_break_of_claudes"),
+        "ask-no-blanks": (JAP, "parse_screen", 'exact = _exact([re.sub(', 'exact = "" and _exact([re.sub(', "BlankTest.test_a_blank_makes_another_question"),
+        "ask-pointer": (JAP, "parse_screen", 're.sub(r"^(\\s*)❯", r"\\1 ", plain[i])', "plain[i]", "BlankTest.test_a_blank_makes_another_question"),
+        "ask-rule": (JAP, "_asked_rows", "if not J.DIALOG_RULE.match(lines[i])", "", "BlankTest.test_a_blank_makes_another_question"),
+        "ask-hints": (JAP, "_asked_rows", "if not lines[i].strip()), default=foot)", "if False), default=foot)",
+                      "BlankTest.test_a_question_with_another_blank_gets_no_key"),
+        "ask-topic": (JAP, "_asked_rows", "[i for i in text if i > gap]", "text[1:]", "BlankTest.test_a_blank_makes_another_question"),
+        "ask-empty-row": (JAP, "parse_screen", "blanks = [i for i in rows if not plain[i]]\n        if ask:", "blanks = []\n        if ask:",
+                          "LastLookTest.test_a_question_tmux_cannot_compare_goes_to_the_app"),
+        "twin": (JAP, "_condition", "if rows.index(l) != i and not J.FULL_ROW.match(l):", "if False:",
+                 "PressTmuxTest.test_no_key_over_a_dialog_with_another_row"),
+        "twin-frames": (JAP, "_condition", " and not J.FULL_ROW.match(l):", ":", "PressTmuxTest.test_every_dialog_is_found_as_it_is_drawn"),
+        "empty-row-unseen": (JAP, "_condition", "if l or i in blanks:", "if l:", "PressTmuxTest.test_no_key_over_a_dialog_with_another_row"),
+        "no-rule-row": (JAP, "_condition", "enumerate(rows[top:], top)", "enumerate(rows[top + 1:], top + 1)",
+                        "PressTmuxTest.test_no_key_over_a_dialog_with_another_row"),
+        "low-pane": (JAP, "parse_screen", '.count("\\n") < LOW_PANE', '.count("\\n") < 0', "PressTmuxTest.test_no_key_over_a_dialog_with_another_row"),
+        "low-pane-27": (JAP, "LOW_PANE", "LOW_PANE = 28", "LOW_PANE = 27", "LastLookTest.test_a_dialog_that_opened_in_a_higher_pane"),
+        "low-pane-29": (JAP, "LOW_PANE", "LOW_PANE = 28", "LOW_PANE = 29", "LastLookTest.test_a_dialog_that_opened_in_a_higher_pane"),
+        "too-long": (JAP, "_condition", ' if len(cond.encode("utf-8", "replace")) <= CONDITION_MAX else None', "",
+                     "LastLookTest.test_a_question_tmux_cannot_compare_goes_to_the_app"),
+        "not-said": (JAP, "read_dialog", ' or _condition(raw, p["top"], p["blanks"]) is None', "",
+                     "LastLookTest.test_what_tmux_cannot_compare_goes_to_the_app"),
+        "trust-not-said": (JAP, "read_trust", "if _condition(raw, _trust_top(raw)) is None:", "if False:",
+                           "TrustTest.test_f7_a_trust_dialog_tmux_cannot_compare_goes_to_the_app"),
+        "trust-top": (JAP, "_trust_top", "return max(", "return min(", "TrustTest.test_f7_a_trust_dialog_tmux_cannot_compare_goes_to_the_app"),
+        "move-answerable": (JAP, "_move_to", 'if answerable(o) and d.p["kind"] == "ask" else', "if True else",
+                            "LastLookTest.test_the_pointer_never_goes_to_what_is_no_answer"),
+    }
+
+    def test_every_rule_fails_its_test_without_it(self):
+        TM.run_mutants(self, sys.modules[__name__], self.MUTANTS)
+
+
 class Mutation358Test(unittest.TestCase):
     MUTANTS = {
         "lower-footer": (JAP, "FOOTER_RE", "[Ee]sc to cancel", "Esc to cancel", "Claude358Test.test_every_permission_says_all_it_does"),
         "bottom": (JAP, "parse_screen", "foot = J.footer_at(lines, FOOTER_RE)",
                    "foot = next((i for i in range(len(lines) - 1, -1, -1) if FOOTER_RE.search(lines[i])), None)",
                    "Claude358Test.test_what_only_quotes_a_dialog_is_none"),
-        "rule-column": (JAP, "parse_screen", "J.DIALOG_RULE.match(lines[i])", r're.match(r"\s*─{20,}\s*$", lines[i])',
+        "rule-column": (JAP, "parse_screen", "J.DIALOG_RULE.match(lines[i]) or", r're.match(r"\s*─{20,}\s*$", lines[i]) or',
                         "Claude358Test.test_a_command_with_a_whole_dialog_in_it_is_said_whole"),
-        "rows": (J, "screen_lines", 'text.split("\\n")', "text.splitlines()",
+        "rows": (J, "screen_rows", 'screen or "")).split("\\n")', 'screen or "")).splitlines()',
                  "Claude358Test.test_a_command_with_a_whole_dialog_in_it_is_said_whole"),
         "frame-column": (JAP, "FRAME_RE", 're.compile(r"╌', 're.compile(r"\\s*╌',
                          "Claude358Test.test_a_command_with_a_whole_dialog_in_it_is_said_whole"),
@@ -2042,7 +2747,7 @@ class Mutation358Test(unittest.TestCase):
                        "Claude358Test.test_a_command_we_cannot_read_is_not_approved"),
         "no-bar": (JAP, "_content", 'raw = re.sub(r"^\\s*│\\s?|^\\s", "", l)', 'raw = re.sub(r"^\\s*│\\s?", "", l) if "│" in l else ""',
                    "Claude358Test.test_every_permission_says_all_it_does"),
-        "no-subtitle": (JAP, "_content", "    if bash:\n", "    if True:\n",
+        "no-subtitle": (JAP, "_content_rows", "if k < at and not bash]", "if False]",
                         "Claude358Test.test_every_permission_says_all_it_does"),
         "silent": (JAP, "read_dialog", "if _unknown_dialog(mail, t) else why", "if False else why",
                    "Claude358Test.test_a_dialog_without_an_event_is_said"),
@@ -2104,12 +2809,12 @@ class MutationTest(unittest.TestCase):
                                     'not APPROVE_RE.search("\\n".join(J.screen_lines(raw)))'), FlowTest),
         "relay-code-text": (lambda: mock.patch.object(JA.AlertWorker, "_approve_sentence", lambda self, p, r="": None),
                             RelayTextTest),
-        "deny-escape": (lambda: _mut(JAP, "execute", 'mail.tmux(["send-keys", "-t", pane, "Escape"])',
-                                     'mail.tmux(["send-keys", "-t", pane, "Enter"])'), FlowTest),
+        "deny-escape": (lambda: _mut(JAP, "execute", '"Escape" if action == "deny" else "Enter"', '"Enter"'), FlowTest),
         "special-options": (lambda: mock.patch.object(JAP, "NOT_AN_ANSWER", ()), QuestionTest),
         "tabs-multi": (lambda: _mut(JAP, "Dialog", 'elif not (self.p["tabs"] or self.p["multi"]):', "else:"),
                        QuestionTest),
-        "approve-regex": (lambda: _mut(JAP, "execute", ' or not APPROVE_RE.search(p["shown"])', ""), FlowTest),
+        "approve-regex": (lambda: _mut(JAP, "execute", ' or action == "approve" and not APPROVE_RE.search(p["shown"])', ""),
+                          FlowTest),
         "never-always": (lambda: mock.patch.object(JAP, "NEVER_RE", re.compile("(?!)")), QuestionTest),
         "long-command": (lambda: _mut(JAP, "read_dialog", 'if p["kind"] == "perm" and len(p["content"]) > CONTENT_MAX:',
                                       "if False:"), Round4Test),

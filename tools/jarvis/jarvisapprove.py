@@ -8,8 +8,10 @@ never approves anything, and what gets approved is decided by the code from the 
   pane I1 resolves. The screen is parsed into the question, the options (number, label, description, Recommended,
   where the pointer ❯ is), the title / tool and its content, and the shape (tabs of several questions, multiSelect).
 - The fingerprint: sha256 of the hook event (`<ev> <ms>`, the app's PromptFingerprint key) and of the dialog's text
-  with the pointer, the colours and the layout (blanks, line breaks, frames: `squash`) taken out: a redraw, moving the
-  pointer or another width of the pane never changes it, another dialog (another event, another text) always does.
+  with the pointer, the colours and the layout (blanks, line breaks, frames: `squash`) taken out, plus what a permission
+  would do, or the question and its options, with every blank of it (F7, `_exact`): a redraw or moving the
+  pointer never changes it, another dialog (another event, another text, another blank) always does. Another width of the
+  pane changes it only when the width breaks a row of it: then nobody can tell its blanks, and the proposal is refused.
 - F5g B1: `stands` says whether the dialog of a proposal still waits (True), is gone (False) or cannot be told (None).
 - F5m: the two shapes are Claude 2.1.32x ("☐ topic", "Esc to cancel") and 2.1.358 ("Ask · topic", "esc to cancel").
   A dialog is read only at the bottom of the screen and only whole; a screen that looks like a dialog but is none we
@@ -22,7 +24,8 @@ never approves anything, and what gets approved is decided by the code from the 
                           with single choice and a real option (never "Type something", never "Chat about this");
     deny                  Escape.
   Right before the first key: the same fingerprint, the same open event as the session's newest, nobody's hands on the
-  pane (I5: copy-mode, a client's input in the last 20 s, a hold), mail on, I1 (the same claude). After the key the
+  pane (I5: copy-mode, a client's input in the last 20 s, a hold), mail on, I1 (the same claude). Enter and Escape go
+  through `_press`: tmux itself compares the screen and sends the key, in one command (F7). After the key the
   dialog must be gone from the screen (or the session reported work) within a few seconds.
 - Never: I7 sessions (PROD / DB- / deploy / Proxmox: "Tohle schval v aplikaci."), the folder-trust dialog, /login or
   any other system dialog (they have no `perm` / `ask` hook event, so they are never read as one).
@@ -52,7 +55,18 @@ NOT_AN_ANSWER = ("Type something", "Type something.", "Type something else", "Ch
 # stale; "Ne" = Escape. Never an option with "always" or "auto mode" (a persistent approval).
 APPROVE_RE = re.compile(r"❯ *1\. Yes[ \t]*$", re.M)
 NEVER_RE = re.compile(r"always|auto mode|don['’]t ask again|allow access|accept edits|bypass permissions", re.IGNORECASE)
+# blanks that look like a plain one, or like nothing, and what turns the direction of the text around it
+ODD_BLANK = re.compile("[^\\S ]|[\u061c\u200b-\u200f\u202a-\u202e\u2060-\u206f\u2800\ufeff]")
+# Claude 2.1.358 writes most of those out in a command: "a<U+202E>b"
+ODD_NAMED = re.compile(r"<U\+[0-9A-F]{4,6}>")
+# Claude's own notes below what an MCP tool gets; 2.1.358 adds the second one in a narrow pane
+MCP_NOTE_RE = re.compile(r" (?:About the |│ This tool: )")
 CONTENT_MAX = 200
+# measured on 2.1.358: a permission that opens in a pane lower than this has no blank row before its first frame and its
+# question, at any size of the dialog; it keeps that layout when the pane is resized
+LOW_PANE = 28
+# tmux takes a command of 16 KB (3.5a: a condition of 16313 bytes); the rest of the command needs some of it
+CONDITION_MAX = 16000
 MAX_STEPS = 12
 CONFIRM_S = 5.0
 POLL_S = 0.25
@@ -68,7 +82,8 @@ HINTS = re.compile(r"(?:Enterto(?:select|confirm).{0,40}|(?:(?:tabtoamend|↑/�
 
 def squash(text):
     """The text without its layout, up to the footer (the last "Esc to cancel" with the hints before it, which wrap
-    too). Only for a fingerprint that holds the event or the process as well: "a b" and "ab" are one here."""
+    too). Only for a fingerprint that holds the event or the process as well: "a b" and "ab" are one here (`_exact`
+    tells them apart in what a permission would do)."""
     s = LAYOUT.sub("", text).replace("esctocancel", "Esctocancel")
     i = s.rfind("Esctocancel")
     return HINTS.sub("", s[:i]) if i >= 0 else s
@@ -76,9 +91,11 @@ def squash(text):
 
 def parse_screen(raw):
     """The dialog on a captured screen, or None. {kind: perm|ask, title, content, question, options: [{n, label,
-    desc, recommended, free}], pointer, tabs, multi, region}. `region` is the dialog's text without the pointer and
-    the layout, for the fingerprint."""
-    lines = J.screen_lines(raw)
+    desc, recommended, free}], pointer, tabs, multi, region, exact, top, blanks, odd, shown}. For the fingerprint:
+    `region` is the dialog's text without the pointer and the layout, `exact` what a permission would do, or the question
+    with its options, with every blank of it. `top` is the row of the dialog's rule, `blanks` the empty rows that another
+    dialog could fill with text (`_condition`), `odd`: a blank in what a permission would do is no plain one."""
+    lines, plain = J.dialog_lines(raw), J.screen_rows(raw)
     foot = J.footer_at(lines, FOOTER_RE)
     if foot is None:
         return None
@@ -119,14 +136,27 @@ def parse_screen(raw):
     ask = ASK_RE.match(head[0]) if head else None
     asked, body = _question(lines[start + 1:first])
     perm = not chips and not ask and bool(PERM_QUESTION_RE.match(asked))
+    odd, width = False, J.cells(lines[start]) - 1
     if perm:
         question, title = asked, head[0].strip()
-        content = _content(body, title.startswith("Bash"), len(lines[start]))
+        rows = [start + 1 + k for k in _content_rows(body, title.startswith("Bash"))]
+        content = _content([lines[i] for i in rows], len(lines[start]))
+        exact = _exact([plain[i] for i in rows], width)
+        # the width may break a written one, so it is looked for without the layout
+        odd = any(ODD_BLANK.search(plain[i]) for i in rows) or bool(ODD_NAMED.search(LAYOUT.sub("", "\n".join(plain[i] for i in rows))))
+        blanks = [i for i in rows if not plain[i]]
+        # opened in a higher pane: the next dialog would have the other layout, a row of its text on this blank and one
+        # more on the lower frame
+        if raw.count("\n") < LOW_PANE:
+            blanks += [i - 1 for i in rows if FRAME_RE.match(lines[i]) and not plain[i - 1]][:1]
     elif chips or ask:
         # 2.1.358: "Ask · <topic>" is one question, "Ask  <topic>  <topic>  Submit" are more
         title = (ask.group(1) or ask.group(2) or "").strip() if ask else re.sub(r"[☐☒✔←→]", "", chips).strip()
         question = " ".join(re.sub(r"^\s*│\s?", "", l).strip() for l in head[1:])
         content = ""
+        rows = _asked_rows(lines, start + 1, first, foot)
+        exact = _exact([re.sub(r"^(\s*)❯", r"\1 ", plain[i]) for i in rows], width)
+        blanks = [i for i in rows if not plain[i]]
         if ask:
             # its last option is the free text: "Type something else", or what somebody has typed there
             options[-1]["free"] = True
@@ -140,7 +170,7 @@ def parse_screen(raw):
             "tabs": ask.group(1) is None if ask else len(CHIP_RE.findall(chips)) > 1 or "Submit" in chips,
             "multi": any(o["label"] == "Type something" or o["label"].startswith(("[ ]", "[✔]", "[x]", "☐", "☒"))
                          for o in options),
-            "region": region, "shown": shown}
+            "region": region, "exact": exact, "top": start, "blanks": blanks, "odd": odd, "shown": shown}
 
 
 def _question(lines):
@@ -155,12 +185,60 @@ def _question(lines):
     return " ".join(l.strip() for l in lines[top:end]), lines[:top]
 
 
-def _content(lines, bash, width):
-    """What the tool would do: every line of the dialog between its title and its question, without the frames. Only
-    the subtitle of a Bash command (its description, words of the model) is left out: the command itself speaks."""
-    lines = [l for l in lines if l.strip()][1:]
-    if bash:
-        lines = lines[next((k for k, l in enumerate(lines) if FRAME_RE.match(l) or BAR_RE.match(l)), len(lines)):]
+def _content_rows(lines, bash):
+    """What the tool would do: the indexes of the lines of the dialog between its title and its question. Only the
+    subtitle of a Bash command (its description, words of the model) is left out: the command itself speaks. A blank line
+    is a part of it, but for those of the layout: around the title, before the first frame, below the lower one (a note
+    of Claude's follows), above a note about an MCP tool, before the question."""
+    filled = [k for k, l in enumerate(lines) if l.strip()]
+    text = filled[1:]
+    at = next((k for k in text if FRAME_RE.match(lines[k]) or bash and BAR_RE.match(lines[k])), None)
+    if at is None:
+        if bash or not text:
+            return []
+        at = text[0]
+    low = max((k for k in text if k > at and FRAME_RE.match(lines[k])), default=None)
+    mcp = lines[filled[0]].strip() == "Tool use"
+
+    def _layout(k):
+        return k - 1 == low or mcp and (low is None or k > low) and bool(MCP_NOTE_RE.match(lines[k + 1]))
+    return [k for k in text if k < at and not bash] + [k for k in range(at, text[-1] + 1) if lines[k].strip() or not _layout(k)]
+
+
+def _asked_rows(lines, top, first, foot):
+    """The indexes of a question and of its options, a blank line inside them too: without the topic, the blank lines
+    around them, the hints above the footer (they change with the pointer) and the rule 2.1.32x draws among the options."""
+    text = [i for i in range(top, first) if lines[i].strip()]
+    gap = next((i for i in range(text[0], first) if not lines[i].strip()), text[0])
+    text = [i for i in text if i > gap]
+    end = max((i for i in range(first, foot) if not lines[i].strip()), default=foot)
+    return [*(range(text[0], text[-1] + 1) if text else ()),
+            *(i for i in range(first, end) if not J.DIALOG_RULE.match(lines[i]))]
+
+
+def _exact(lines, width):
+    """F7: the content row by row with every blank, for the fingerprint. Claude breaks a long row at the width of the pane and
+    nothing on the screen tells its break from one of the text ("rm /a" + "/b" is "rm /a/b" or two commands), nor how many
+    blanks stood there. So where a break can be Claude's, the width is a part of the text: the same screen gives the same
+    fingerprint, another width another one, and the proposal is refused. Without such a break the width changes nothing."""
+    out, prev, wrapped = [], None, False
+    for l in lines:
+        if FRAME_RE.match(l):
+            out, prev = out + ["╌"], None
+            continue
+        indent = re.match(r" │ ?| ?", l).group()
+        row = l[len(indent):]
+        if prev is not None:
+            # its first word would not have fitted at the end of the row above (2.1.32x drops the blank before it, 2.1.358
+            # keeps it); an empty row may be nothing but blanks that did not fit
+            word = J.cells(re.match(r" *\S*", row).group()) + (not row.startswith(" "))
+            wrapped = wrapped or not row or J.cells(indent + prev) + word > width
+        out, prev = out + [row], row
+    return "\n".join(out + ([str(width)] if wrapped else []))
+
+
+def _content(lines, width):
+    """The content as Lukáš hears it: one line, without the frames."""
     content, cut = "", False
     for l in lines:
         if FRAME_RE.match(l):
@@ -177,7 +255,9 @@ def _content(lines, bash, width):
 
 
 def fingerprint(ev, ms, dialog):
-    return hashlib.sha256(f"{ev} {ms}\n{dialog['region']}".encode("utf-8", "replace")).hexdigest()[:16]
+    # `exact` is never empty in a dialog that is offered, so a proposal from before F7 (without it) matches none any more
+    text = f"{ev} {ms}\n{dialog['region']}\n{dialog['exact']}"
+    return hashlib.sha256(text.encode("utf-8", "replace")).hexdigest()[:16]
 
 
 class Dialog:
@@ -235,7 +315,8 @@ def read_dialog(mail, name, fold=None, now=None):
     p = parse_screen(raw) if rc == 0 else None
     if not p and rc == 0 and any(MORE_RE.match(l) for l in J.screen_lines(raw)):
         return None, LONG
-    if not p or p["kind"] == "perm" and not p["content"]:
+    # F7: nor one that has a blank nobody would hear in the sentence, or rows tmux cannot compare before the key
+    if not p or p["kind"] == "perm" and not p["content"] or p["odd"] or _condition(raw, p["top"], p["blanks"]) is None:
         return None, f"dialog {J.short_name(name)} na obrazovce nepoznám; schval to v aplikaci"
     if p["kind"] != ("perm" if op["ev"] == "perm" else "ask"):
         return None, f"obrazovka {J.short_name(name)} neodpovídá hlášenému dialogu; schval to v aplikaci"
@@ -349,42 +430,72 @@ def execute(mail, name, args, fold=None, sleep=time.sleep):
         return False, f"Do {J.short_name(name)} teď někdo píše ({why}), nic jsem neschválil."
     since = mail.env.now_ms()
     pane = d.target.pane
-    if action == "deny":
-        mail.tmux(["send-keys", "-t", pane, "Escape"])
-    elif action == "approve":
+    if action == "option":
+        raw, p = _move_to(mail, d, n, sleep)
+        if not p:
+            return False, CHANGED
+    else:
         # no navigation for a permission: Enter only over exactly "❯ 1. Yes" on a fresh capture (same fingerprint)
         rc, raw = mail.tmux(["capture-pane", "-p", "-e", "-t", pane])
         p = parse_screen(raw) if rc == 0 else None
-        if not p or fingerprint(d.ev, d.ms, p) != d.fp or not APPROVE_RE.search(p["shown"]):
+        if not p or fingerprint(d.ev, d.ms, p) != d.fp or action == "approve" and not APPROVE_RE.search(p["shown"]):
             return False, CHANGED
-        mail.tmux(["send-keys", "-t", pane, "Enter"])
-    else:
-        ok = _move_to(mail, d, n, sleep)
-        if not ok:
-            return False, CHANGED
-        mail.tmux(["send-keys", "-t", pane, "Enter"])
+    if _press(mail, pane, raw, p["top"], "Escape" if action == "deny" else "Enter", p["blanks"]) is False:
+        return False, CHANGED
     if _gone(mail, d, since, sleep):
         return True, done_sentence(d, action, n)
     return False, f"Nevím, jestli to v {J.short_name(name)} prošlo; zkontroluj to v aplikaci."
 
 
+def _condition(raw, top, blanks=()):
+    """The format that is true in tmux only while the pane shows the screen `raw` from its row `top` down, with the rows
+    `blanks` empty; None when tmux cannot tell. Its search finds only the FIRST row of the screen that looks so: a row
+    that stands higher too, in the dialog or in the conversation above, cannot be checked. Not checked and let pass are
+    only what Claude draws in the same place in every dialog of one layout: its full rows (they start at column 0, no
+    text of a dialog does) and the blank rows outside of `blanks`; were there text instead, a row below would have moved."""
+    rows = J.screen_rows(raw)
+    seen, want = "#{pane_in_mode}", "0"
+    for i, l in enumerate(rows[top:], top):
+        if l or i in blanks:
+            if rows.index(l) != i and not J.FULL_ROW.match(l):
+                return None
+            # `C/r` = the first row of the visible screen the pattern matches; then the format's own `#` and `}`
+            rx = re.sub(r"[#}]", r"#\g<0>", re.sub(r"[\\.^$*+?()\[\]{}|]", r"\\\g<0>", l))
+            seen, want = seen + "-#{C/r:^" + rx + "$}", f"{want}-{rows.index(l) + 1}"
+    cond = "#{==:" + seen + "," + want + "}"
+    return cond if len(cond.encode("utf-8", "replace")) <= CONDITION_MAX else None
+
+
+def _press(mail, pane, raw, top, key, blanks=()):
+    """F7: sends `key` only while the pane still shows the screen `raw` (`_condition`). One command of the tmux
+    server looks and sends, so no other screen gets in between; what is left is a dialog Claude has already changed but
+    not drawn yet. True = sent, False = the screen is another one (or in copy mode, or tmux could not compare it), None =
+    tmux did not say."""
+    cond = _condition(raw, top, blanks)
+    if cond is None:
+        return False
+    rc, out = mail.tmux(["if-shell", "-F", "-t", pane, cond, f"send-keys -t {pane} {key} ; display-message -p sent"])
+    return out.strip() == "sent" if rc == 0 else None
+
+
 def _move_to(mail, d, n, sleep):
-    """Moves the pointer onto option n with Up/Down, checking the screen (same fingerprint) after every step."""
+    """Moves the pointer onto option n with Up/Down, checking the screen (same fingerprint) after every step. (the last
+    screen, its dialog), or (None, None)."""
     for _ in range(MAX_STEPS):
         rc, raw = mail.tmux(["capture-pane", "-p", "-e", "-t", d.target.pane])
         p = parse_screen(raw) if rc == 0 else None
         if not p or fingerprint(d.ev, d.ms, p) != d.fp or p["pointer"] is None:
-            return False
+            return None, None
         if p["pointer"] == n:
             o = next(o for o in p["options"] if o["n"] == n)
-            return answerable(o) and d.p["kind"] == "ask"
+            return (raw, p) if answerable(o) and d.p["kind"] == "ask" else (None, None)
         # rev-f5e LOW: nobody's hands right before EVERY arrow (an arrow into a prompt that came back would pull the
         # previous prompt into its box)
         if mail.check_hands(d.target, mail.env.now_ms()):
-            return False
+            return None, None
         mail.tmux(["send-keys", "-t", d.target.pane, "Down" if p["pointer"] < n else "Up"])
         sleep(STEP_S)
-    return False
+    return None, None
 
 
 def _gone(mail, d, since, sleep):
@@ -516,6 +627,11 @@ def trust_screen(raw):
     return path, f"{lines[0].strip()} {path} {text}"
 
 
+def _trust_top(raw):
+    """The row of the trust dialog's rule."""
+    return max(i for i, l in enumerate(J.dialog_lines(raw)) if J.DIALOG_RULE.match(l))
+
+
 def trust_focus(raw, rx):
     """Is the pointer of the trust dialog on the option `rx`, and on no other?"""
     on = [l for l in J.trust_lines(raw) or () if l.lstrip().startswith("❯")]
@@ -560,6 +676,8 @@ def read_trust(mail, name):
     got = trust_screen(raw) if rc == 0 else None
     if not got:
         return None, NotTrust(f"{short} nečeká na důvěru ke složce")
+    if _condition(raw, _trust_top(raw)) is None:
+        return None, f"dialog {short} na obrazovce nepoznám; schval to v aplikaci"
     path, text = got
     if mail.check_high_impact(name) or mail.check_high_impact(path):
         return None, "Tohle schval v aplikaci (PROD, DB-, deploy, Proxmox)."
@@ -632,7 +750,9 @@ def execute_trust(mail, items, sleep=time.sleep):
         if not tr or rc != 0 or not trust_focus(raw, J.TRUST_YES):
             skipped.append(f"{short} ({why or 'fokus není na Yes, I trust this folder'})")
             continue
-        mail.tmux(["send-keys", "-t", pane, "Enter"])
+        if _press(mail, pane, raw, _trust_top(raw), "Enter") is False:
+            skipped.append(f"{short} (dialog se změnil)")
+            continue
         if _trust_gone(mail, pane, sleep):
             done.append(short)
         else:
