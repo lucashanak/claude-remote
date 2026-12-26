@@ -141,16 +141,14 @@ fun TerminalScreen(
     onRestartClaude: ((String) -> Unit)? = null,
     onRenameSession: ((sessionId: String, newAlias: String) -> Unit)? = null,
     onAttachFile: (suspend () -> List<String>?)? = null,
-    onDownloadFile: (suspend (path: String) -> ByteArray?)? = null,
     /**
-     * Like [onDownloadFile] but for a NAMED session. Inline images need it:
-     * onDownloadFile always reads from the active tab, so in the pane grid an
-     * image in another session's answer would be looked up in the wrong folder,
-     * or on the wrong server.
+     * These three take the session whose answer names the path: in the pane grid
+     * it is not always the active one, and its folder and server decide.
      */
+    onDownloadFile: (suspend (sessionId: String, path: String) -> ByteArray?)? = null,
     onLoadSessionFile: (suspend (sessionId: String, path: String) -> ByteArray?)? = null,
     /** Narrows chat file-path candidates to the ones that are really files on the server. */
-    onVerifyPaths: (suspend (List<String>) -> Set<String>)? = null,
+    onVerifyPaths: (suspend (sessionId: String, List<String>) -> Set<String>)? = null,
     onSaveFile: ((bytes: ByteArray, suggestedName: String) -> Unit)? = null,
     /** The active tab's CLAUDE.md; null = it could not be read. */
     onFetchClaudeMd: (suspend () -> com.clauderemote.session.ClaudeMdFile?)? = null,
@@ -327,8 +325,8 @@ fun TerminalScreen(
     var showSwitchAccountDialog by remember { mutableStateOf(false) }
     // File download / image preview state
     var showDownloadDialog by remember { mutableStateOf(false) }
-    // Path tapped in a Claude answer, awaiting confirmation.
-    var pendingFileLink by remember { mutableStateOf<String?>(null) }
+    // Session and the path tapped in its answer, awaiting confirmation.
+    var pendingFileLink by remember { mutableStateOf<Pair<String, String>?>(null) }
     var downloadBusy by remember { mutableStateOf(false) }
     var downloadError by remember { mutableStateOf<String?>(null) }
     var previewFileName by remember { mutableStateOf<String?>(null) }
@@ -415,23 +413,30 @@ fun TerminalScreen(
     // Tapping a path in a Claude answer opens the confirm dialog. Null when the
     // screen has no download capability, which also hides the links themselves.
     // Remembered so RichBody's UriHandler isn't rebuilt on every recomposition.
-    val openFileLink: ((String) -> Unit)? = remember(onDownloadFile) {
-        if (onDownloadFile == null) null else { path: String ->
+    @Composable
+    fun fileLinkOf(sessionId: String?): ((String) -> Unit)? = remember(onDownloadFile, sessionId) {
+        if (onDownloadFile == null || sessionId == null) null else { path: String ->
             downloadError = null
             downloadBusy = false
-            pendingFileLink = path
+            pendingFileLink = sessionId to path
         }
+    }
+
+    @Composable
+    fun verifyPathsOf(sessionId: String?): (suspend (List<String>) -> Set<String>)? = remember(onVerifyPaths, sessionId) {
+        val bound: suspend (List<String>) -> Set<String> = { paths -> onVerifyPaths!!(sessionId!!, paths) }
+        bound.takeIf { onVerifyPaths != null && sessionId != null }
     }
 
     // Shared by the manual "Download file…" dialog and by file links tapped in a
     // Claude answer. [stillOpen] reports whether the dialog that started the
     // download is still on screen — if the user dismissed it mid-flight we drop
     // the result rather than popping a save picker they no longer expect.
-    val runDownload: (String, () -> Boolean, () -> Unit) -> Unit = { path, stillOpen, close ->
+    val runDownload: (String, String, () -> Boolean, () -> Unit) -> Unit = { sessionId, path, stillOpen, close ->
         downloadBusy = true
         downloadError = null
         downloadJob = scope.launch {
-            val bytes = onDownloadFile?.invoke(path)
+            val bytes = onDownloadFile?.invoke(sessionId, path)
             if (!stillOpen()) return@launch
             downloadBusy = false
             when {
@@ -1043,16 +1048,16 @@ fun TerminalScreen(
                             showDownloadDialog = false
                         },
                         onConfirm = { path ->
-                            runDownload(path, { showDownloadDialog }, { showDownloadDialog = false })
+                            activeTabId?.let { id -> runDownload(id, path, { showDownloadDialog }, { showDownloadDialog = false }) }
                         },
                     )
                 }
 
                 // Confirmation for a file path tapped in a Claude answer.
-                val linkPath = pendingFileLink
-                if (linkPath != null && onDownloadFile != null) {
+                val link = pendingFileLink
+                if (link != null && onDownloadFile != null) {
                     RemoteFileLinkDialog(
-                        path = linkPath,
+                        path = link.second,
                         busy = downloadBusy,
                         errorMessage = downloadError,
                         onDismiss = {
@@ -1062,7 +1067,7 @@ fun TerminalScreen(
                             pendingFileLink = null
                         },
                         onConfirm = {
-                            runDownload(linkPath, { pendingFileLink != null }, { pendingFileLink = null })
+                            runDownload(link.first, link.second, { pendingFileLink != null }, { pendingFileLink = null })
                         },
                     )
                 }
@@ -1426,8 +1431,8 @@ fun TerminalScreen(
                                                 activity = sessionActivities[sid],
                                                 hookActive = sid in hookActiveSessions,
                                                 claudeSessionId = tab?.claudeSessionId,
-                                                onFileLink = openFileLink,
-                                                onVerifyPaths = onVerifyPaths,
+                                                onFileLink = fileLinkOf(sid),
+                                                onVerifyPaths = verifyPathsOf(sid),
                                                 loadImage = onLoadSessionFile?.let { load ->
                                                     val bound: ServerImageLoader = { path -> load(sid, path) }
                                                     bound
@@ -1516,8 +1521,8 @@ fun TerminalScreen(
                                     claudeSessionId = activeClaudeSessionId,
                                     streamStatus = transcriptStatus,
                                     connectionLabel = connectionLabel,
-                                    onFileLink = openFileLink,
-                                    onVerifyPaths = onVerifyPaths,
+                                    onFileLink = fileLinkOf(activeTabId),
+                                    onVerifyPaths = verifyPathsOf(activeTabId),
                                     loadImage = activeTabId?.let { id ->
                                         onLoadSessionFile?.let { load ->
                                             val bound: ServerImageLoader = { path -> load(id, path) }

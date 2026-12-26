@@ -50,7 +50,6 @@ import com.clauderemote.storage.AppSettings
 import com.clauderemote.storage.ServerStorage
 import com.clauderemote.ui.theme.AppearanceState
 import com.clauderemote.ui.theme.CRTheme
-import com.clauderemote.ui.theme.ClaudeRemoteTheme
 import com.clauderemote.util.FileLogger
 import com.clauderemote.util.UpdateChecker
 import com.clauderemote.util.UpdateInfo
@@ -1197,12 +1196,6 @@ fun App(
         }
     }
 
-    val darkTheme = when (appSettings.themeMode) {
-        "dark" -> true
-        "light" -> false
-        else -> androidx.compose.foundation.isSystemInDarkTheme()
-    }
-
     var appearance by remember { mutableStateOf(appSettings.loadAppearance()) }
     val updateAppearance: (AppearanceState) -> Unit = { next ->
         appearance = next
@@ -1210,7 +1203,8 @@ fun App(
     }
 
     CRTheme(appearance = appearance) {
-    ClaudeRemoteTheme(darkTheme = darkTheme) {
+    // No Material theme of its own in here: CRTheme sets the colours, a light one put black text on its dark surfaces.
+    androidx.compose.runtime.CompositionLocalProvider(LocalColorsInverted provides (invertColors && !isMobile)) {
         val insets = if (currentScreen == Screen.TERMINAL) {
             WindowInsets.systemBars.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal)
                 .union(WindowInsets.ime)
@@ -1745,32 +1739,22 @@ fun App(
                                 id, resolveSessionPath(path, folder), INLINE_MAX_BYTES, INLINE_TIMEOUT_MS,
                             )
                         },
-                        onDownloadFile = { path ->
-                            val id = activeTabId
-                            if (id == null) {
-                                null
-                            } else {
-                                val folder = tabManager.getTab(id)?.folder ?: "~"
-                                sessionOrchestrator.downloadFile(id, resolveSessionPath(path, folder))
-                            }
+                        onDownloadFile = { id, path ->
+                            val folder = tabManager.getTab(id)?.folder ?: "~"
+                            sessionOrchestrator.downloadFile(id, resolveSessionPath(path, folder))
                         },
-                        onVerifyPaths = { paths ->
-                            val id = activeTabId
-                            if (id == null) {
-                                emptySet()
-                            } else {
-                                val folder = tabManager.getTab(id)?.folder ?: "~"
-                                // Key on the RESOLVED path, scoped by session, so two
-                                // sessions in different folders can't answer for each other.
-                                val resolved = paths.associateWith { resolveSessionPath(it, folder) }
-                                val key = { p: String -> id + " " + resolved[p] }
-                                val ask = paths.filter { pathVerifyCache[key(it)] == null }
-                                if (ask.isNotEmpty()) {
-                                    val found = sessionOrchestrator.statFiles(id, ask.map { resolved[it]!! })
-                                    ask.forEach { pathVerifyCache[key(it)] = resolved[it] in found }
-                                }
-                                paths.filterTo(mutableSetOf()) { pathVerifyCache[key(it)] == true }
+                        onVerifyPaths = { id, paths ->
+                            val folder = tabManager.getTab(id)?.folder ?: "~"
+                            // Key on the RESOLVED path, scoped by session, so two
+                            // sessions in different folders can't answer for each other.
+                            val resolved = paths.associateWith { resolveSessionPath(it, folder) }
+                            val key = { p: String -> id + " " + resolved[p] }
+                            val ask = paths.filter { pathVerifyCache[key(it)] == null }
+                            if (ask.isNotEmpty()) {
+                                val found = sessionOrchestrator.statFiles(id, ask.map { resolved[it]!! })
+                                ask.forEach { pathVerifyCache[key(it)] = resolved[it] in found }
                             }
+                            paths.filterTo(mutableSetOf()) { pathVerifyCache[key(it)] == true }
                         },
                         onSaveFile = onSaveFile,
                         onSwitchModel = { model ->

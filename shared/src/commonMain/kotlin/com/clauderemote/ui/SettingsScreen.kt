@@ -90,7 +90,6 @@ fun SettingsScreen(
     var keepAlive by remember { mutableStateOf(settings.keepAliveEnabled) }
     var notifications by remember { mutableStateOf(settings.notificationsEnabled) }
     var connectTimeout by remember { mutableStateOf(settings.sshConnectTimeout) }
-    var themeMode by remember { mutableStateOf(settings.themeMode) }
     var startScreen by remember { mutableStateOf(settings.startScreen) }
 
     Scaffold(
@@ -124,16 +123,6 @@ fun SettingsScreen(
             SectionHeader("Appearance")
             CRCard {
                 Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
-
-                    // Theme mode
-                    SettingsRow(label = "Theme") {
-                        Segmented(
-                            options = listOf("system", "dark", "light"),
-                            selected = themeMode,
-                            onSelect = { themeMode = it; settings.themeMode = it },
-                            label = { it.replaceFirstChar { c -> c.uppercase() } },
-                        )
-                    }
 
                     // Variant pills
                     SettingsRow(label = "Variant") {
