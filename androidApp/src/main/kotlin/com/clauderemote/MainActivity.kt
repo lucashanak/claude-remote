@@ -419,6 +419,7 @@ class MainActivity : FragmentActivity() {
                 ?.let { com.clauderemote.voice.speakableFromMarkdown(it) }
                 ?.takeIf { it.isNotBlank() }
             val alertText = notifBody ?: hint
+            val offersYes = sessionOrchestrator.offersYes(sessionId, prompt)
 
             // The watch is a DIFFERENT surface: hand it this turn's resolved
             // body and push immediately, outside the phone's own policy gate.
@@ -450,7 +451,7 @@ class MainActivity : FragmentActivity() {
             ) {
                 // Said after all if Jarvis' lease lapses before he says it (rev-f3-app MED1).
                 jarvisMuted.note(serverId, sessionId) {
-                    AlertNotifier.post(applicationContext, sessionId, title, alertText, alertText, prompt = prompt)
+                    AlertNotifier.post(applicationContext, sessionId, title, alertText, alertText, prompt = prompt, offersYes = offersYes)
                     dialogAlerts.posted(sessionId, kind)
                 }
             }
@@ -473,7 +474,7 @@ class MainActivity : FragmentActivity() {
                 // 12 s read, and waiting for it used to mean no alert at all
                 // for that whole window.
                 val seq = nextAlertSeq(sessionId)
-                AlertNotifier.post(applicationContext, sessionId, title, alertText, alertText, prompt = prompt)
+                AlertNotifier.post(applicationContext, sessionId, title, alertText, alertText, prompt = prompt, offersYes = offersYes)
                 dialogAlerts.posted(sessionId, kind)
                 // Only when a real body was resolved. With notifBody null the
                 // alert text is the generic hint ("Claude čeká na vstup"),
@@ -491,7 +492,7 @@ class MainActivity : FragmentActivity() {
                         runCatching {
                             val summary = WearSync.summaryFor(sessionId, alertText)
                             if (summary != null && alertSeq[sessionId] == seq) {
-                                AlertNotifier.post(applicationContext, sessionId, title, summary, alertText, prompt = prompt)
+                                AlertNotifier.post(applicationContext, sessionId, title, summary, alertText, prompt = prompt, offersYes = offersYes)
                             }
                         }.onFailure {
                             FileLogger.log("Notify", "Summary post failed for $sessionId: ${it.message}")
@@ -677,6 +678,7 @@ class MainActivity : FragmentActivity() {
                         // a real alert: text into an idle session, nothing into a dialog it
                         // did not name.
                         prompt = sessionOrchestrator.currentPrompt(sid),
+                        offersYes = sessionOrchestrator.offersYes(sid, sessionOrchestrator.currentPrompt(sid)),
                     )
                 },
                 notificationsBlocked = { notificationsBlockedState.value },

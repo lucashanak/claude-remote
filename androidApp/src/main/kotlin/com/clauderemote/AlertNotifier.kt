@@ -75,7 +75,8 @@ object AlertNotifier {
      *
      * [prompt] names the prompt this alert is for. The answer actions carry it back so
      * [ReplyReceiver] types nothing once the session shows a different prompt; null makes every
-     * reply to this alert fail closed. A permission gets Ano/Ne instead of the inline reply.
+     * reply to this alert fail closed. A permission gets Ano/Ne instead of the inline reply, only Ne without
+     * [offersYes] (SessionOrchestrator.offersYes: the server could never check that Ano).
      */
     fun post(
         context: Context,
@@ -84,6 +85,7 @@ object AlertNotifier {
         displayText: String,
         speakText: String = displayText,
         prompt: com.clauderemote.session.service.PromptFingerprint?,
+        offersYes: Boolean,
     ) {
         // POST_NOTIFICATIONS denied (33+) does NOT throw from notify() — it is
         // a silent no-op, which used to make the log claim "Alert posted" while
@@ -123,7 +125,7 @@ object AlertNotifier {
             val answerActions = if (prompt?.kind == com.clauderemote.session.service.PromptKind.PERMISSION) {
                 // A permission is answered with Ano/Ne only: typed text + Enter would pick the
                 // selector's default, "Yes".
-                listOf("Ano" to "y", "Ne" to "n").map { (label, answer) ->
+                listOfNotNull(("Ano" to "y").takeIf { offersYes }, "Ne" to "n").map { (label, answer) ->
                     Notification.Action.Builder(
                         android.graphics.drawable.Icon.createWithResource(context, android.R.drawable.ic_menu_send),
                         label,

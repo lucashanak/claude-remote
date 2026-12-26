@@ -37,6 +37,8 @@ data class WearSessionInfo(
     // vrací s /reply a /approve a telefon nic nenapíše, pokud session mezitím
     // ukazuje jiný dotaz. Trailing default kvůli kompatibilitě.
     val prompt: String? = null,
+    // "Ano" pro tenhle dotaz by server nikdy neověřil: nabízí se jen "Ne". Starší telefon pole neposílá.
+    val noYes: Boolean = false,
 )
 
 @Serializable

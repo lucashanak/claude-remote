@@ -3776,6 +3776,10 @@ class SessionOrchestrator(
             statusService.promptTokens.current(sessionId)?.prompt, statusService.currentActivity(sessionId),
         )
 
+    /** Whether an alert of [prompt] offers "Ano" ([ReplyGuard.offersYes][com.clauderemote.session.service.ReplyGuard.offersYes]). */
+    fun offersYes(sessionId: String, prompt: com.clauderemote.session.service.PromptFingerprint?): Boolean = prompt == null ||
+        com.clauderemote.session.service.ReplyGuard.offersYes(prompt, statusService.promptTokens.current(sessionId)?.takeIf { it.names(prompt.key) }?.text)
+
     /**
      * Send a reply given outside the app (notification, watch) for [notified] — [text] and Enter
      * — but only while the session still shows that prompt: first against the app's state, then

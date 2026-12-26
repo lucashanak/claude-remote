@@ -248,8 +248,11 @@ class TmuxTargetSyntaxTest {
         "respawn-pane", "kill-pane", "pipe-pane", "set-window-option",
     )
 
-    /** A pane id a script read from tmux itself (`"$P"`, `"$TMUX_PANE"`), in the ways a Kotlin string spells it. */
-    private val paneId = Regex("""\\?"(\\?\$|\$\{'\$'}|§)(P|TMUX_PANE)\\?"""")
+    /**
+     * A pane id a script read from tmux itself (`"$P"`, `"$TMUX_PANE"`), in the ways a Kotlin string spells it. Without
+     * quotes of its own (`"send-keys -t §P C-m"`) it stands inside a command DialogScript hands to `if-shell`.
+     */
+    private val paneId = Regex("""(\\?")?(\\?\$|\$\{'\$'}|§)(P|TMUX_PANE)(\\?"[\s\S]*)?""")
 
     /** The word after `-t` at [from]: up to a blank outside quotes and `${…}`. */
     private fun targetWord(s: String, from: Int): String {

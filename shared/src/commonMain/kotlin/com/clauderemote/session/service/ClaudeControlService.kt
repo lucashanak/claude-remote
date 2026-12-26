@@ -226,14 +226,14 @@ internal class ClaudeControlService(
      */
     internal var parkedDeliverable: (String) -> Boolean = { false }
 
-    /** Test seam: replaces the exec of [sendCheckedReply] ((serverId, command) -> stdout, null = failed). */
+    /** Test seam: replaces the exec of [sendCheckedReply] ((serverId, command) -> stdout, null = failed); a dialog answer is the script on stdin. */
     internal var replyExecOverride: (suspend (String, String) -> String?)? = null
 
     /**
      * Type a reply into the session through one exec that first checks the server's hook event
      * log against [expect] ([ReplyGuard.serverCommand]). Not through the PTY: the check and the
      * keys must run in the same shell on the server. [approve]: a `y` / `n` dialog answer, sent
-     * with its Enter in one tmux call. Returns null when sent, else why not: an exec that never
+     * on stdin ([StdinScript]): the check of a "yes" outgrows an exec request. Returns null when sent, else why not: an exec that never
      * ran fails closed, one that broke off after it started may have sent the keys.
      */
     suspend fun sendCheckedReply(
@@ -259,7 +259,11 @@ internal class ClaudeControlService(
         val exec = replyExecOverride
         val out = try {
             inTurnOfChat(sessionId) {
-                if (exec != null) exec(tab.server.id, cmd) else registry.execRead(tab.server.id, cmd, totalMs = REPLY_EXEC_MS)
+                when {
+                    exec != null -> exec(tab.server.id, cmd)
+                    approve -> registry.execRun(tab.server.id, StdinScript.EXEC, stdin = StdinScript.stdin(cmd), totalMs = REPLY_EXEC_MS)?.stdout
+                    else -> registry.execRead(tab.server.id, cmd, totalMs = REPLY_EXEC_MS)
+                }
             }
         } catch (e: kotlinx.coroutines.CancellationException) {
             throw e
@@ -275,7 +279,7 @@ internal class ClaudeControlService(
             FileLogger.log(TAG, "checked reply exec failed for $sessionId: ${e.message}")
             return CheckedReply(RefuseReason.MAYBE_SENT)
         }
-        val why = ReplyGuard.serverResult(out)
+        val why = if (approve && out != null) ReplyGuard.stdinResult(out) else ReplyGuard.serverResult(out)
         if (why == null) {
             // What sendClaudeCommand does around a PTY send: the dot goes to WORKING, a dialog
             // hold ends, the detector re-arms.

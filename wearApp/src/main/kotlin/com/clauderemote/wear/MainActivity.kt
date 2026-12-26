@@ -366,7 +366,7 @@ private fun AskCard(item: WaitingRules.Item.Ask) {
         }
         Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.padding(top = 4.dp)) {
             // Side by side but each half the width: a wrong tap is expensive, so they are big and labelled.
-            CompactButton(
+            if (!s.noYes) CompactButton(
                 onClick = { approve("y") },
                 enabled = !sending,
                 modifier = Modifier.weight(1f).semantics { contentDescription = "Schválit" },

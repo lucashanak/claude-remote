@@ -154,7 +154,7 @@ class ChatThroughCrdTest {
 
     @Test fun withCrdInOffAMessageWaitsForACheckedReplyToo() = runTest {
         val r = Rig(this).also { it.crd.isReady = false }
-        r.control.replyExecOverride = { _, _ -> kotlinx.coroutines.delay(5_000); "CR_REPLY SENT" }
+        r.control.replyExecOverride = { _, _ -> kotlinx.coroutines.delay(5_000); "CR_REPLY SENT\n\n__CR_END__0" }
         val reply = async { r.control.sendCheckedReply(sid, ServerExpectation.Dialog("perm", 1), "y", approve = true) }
         runCurrent()
         r.control.sendMessage(sid, "a"); r.run(4_900)
@@ -656,7 +656,7 @@ class ChatThroughCrdTest {
     @Test fun aCheckedReplyWaitsForTheMessageAndNeverForLong() = runTest {
         val r = Rig(this)
         val execs = ArrayList<String>()
-        r.control.replyExecOverride = { _, cmd -> execs += cmd; "CR_REPLY SENT" }
+        r.control.replyExecOverride = { _, cmd -> execs += cmd; "CR_REPLY SENT\n\n__CR_END__0" }
         r.control.sendMessage(sid, "a"); runCurrent()
         val reply = async { r.control.sendCheckedReply(sid, ServerExpectation.Dialog("perm", 1), "y", approve = true) }
         r.run(1_000)
@@ -675,7 +675,7 @@ class ChatThroughCrdTest {
     @Test fun aReplyAndAChipWaitForTheMessageAlsoWhenCrdIsGone() = runTest {
         val r = Rig(this)
         val execs = ArrayList<String>()
-        r.control.replyExecOverride = { _, cmd -> execs += cmd; "CR_REPLY SENT" }
+        r.control.replyExecOverride = { _, cmd -> execs += cmd; "CR_REPLY SENT\n\n__CR_END__0" }
         r.control.sendMessage(sid, "a"); runCurrent()
         r.crd.isReady = false
         val reply = async { r.control.sendCheckedReply(sid, ServerExpectation.Dialog("perm", 1), "y", approve = true) }; runCurrent()
