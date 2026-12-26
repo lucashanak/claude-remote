@@ -1,0 +1,13 @@
+KIND review 1 2 tabs - 0 -
+[49m────────────────────────────────────────────────────────────────────────────────────────────────────
+  [1mAsk[0m  Barva ✔   Platformy ✔   Termin  [1;7m Submit [0m
+
+  [1mBarva:[0m      Modra
+  [1mPlatformy:[0m  Android
+  [1mTermin:[0m     [38;5;248mNot answered[39m
+
+  [38;5;153m❯[39m [38;5;248m1. [38;5;153mSubmit answers[39m
+    [38;5;248m2. [39mCancel
+
+  [38;5;248m↑/↓ to navigate · ←/→ to switch · enter to select · esc to cancel[39m
+

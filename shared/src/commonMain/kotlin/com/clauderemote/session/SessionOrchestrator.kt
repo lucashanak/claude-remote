@@ -3835,6 +3835,21 @@ class SessionOrchestrator(
         return why
     }
 
+    /** The dialogs of Claude the chat shows as cards, and the answers given on them. */
+    internal val dialogCards = com.clauderemote.session.service.DialogCards(
+        scope = reconnectScope,
+        read = { id, periodic -> claudeControl.readDialog(id, periodic) },
+        step = { id, token, act ->
+            claudeControl.dialogStep(id, token, act).also {
+                val reached = it.outcome == com.clauderemote.session.service.DialogOutcome.SENT || it.outcome == com.clauderemote.session.service.DialogOutcome.MAYBE
+                if (reached) reclaimPendingClose(id)
+            }
+        },
+        prompts = { id -> shownPrompts.map { it[id]?.current } },
+        isBackground = { isInBackground },
+        onGone = { claudeControl.dialogGone(it) },
+    )
+
     // One answer per prompt from outside the app (ReplyLedger).
     private val replyLedger = com.clauderemote.session.service.ReplyLedger()
 

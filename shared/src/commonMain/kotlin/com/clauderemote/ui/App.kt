@@ -1656,6 +1656,19 @@ fun App(
                             hasPendingAskUserQuestion(entries, rIds)
                         }
                     }
+                    // The dialogs the chat answers by itself: of the session on the display, in the grid of every cell.
+                    val waiting = buildSet {
+                        if (appearance.terminalView != com.clauderemote.ui.theme.CRTerminalView.Transcript) return@buildSet
+                        if (awaitingChoice) activeTabId?.let { add(it) }
+                        if (gridLayout != com.clauderemote.model.GridLayout.ONE) paneSessions.forEachIndexed { i, sid ->
+                            if (sid != null && (panePendingAsk[i] || sessionActivities[sid] == SessionActivity.APPROVAL_NEEDED)) add(sid)
+                        }
+                    }
+                    WatchDialogs(sessionOrchestrator.dialogCards, waiting)
+                    val dialogs = sessionOrchestrator.dialogCards.states.collectAsState().value.let { read ->
+                        // from the first frame on, so the terminal does not open before the chat knows whether it can answer
+                        waiting.associateWith { read[it] ?: com.clauderemote.session.service.DialogCardState.Reading }
+                    }
                     TerminalScreen(
                         tabs = visibleTabs,
                         activeTabId = activeTabId,
@@ -1888,6 +1901,8 @@ fun App(
                         transcriptEntries = activeTranscript,
                         transcriptHistory = activeHistory,
                         awaitingChoice = awaitingChoice,
+                        dialogs = dialogs,
+                        onDialogAct = { sid, shown, act -> sessionOrchestrator.dialogCards.answer(sid, shown, act) },
                         autoOpenTerminalOnPrompt = appSettings.autoOpenTerminalOnPrompt,
                         remoteStatus = activeTabId?.let { id ->
                             val flow = remember(id) { sessionOrchestrator.remoteStatusFlow(id) }

@@ -13,6 +13,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
@@ -172,6 +173,8 @@ fun TranscriptView(
     onFontScaleChange: ((Float) -> Unit)? = null,
     /** Grows with every message the user sends from here: the chat then goes to its end. */
     ownSendTick: Int = 0,
+    /** Claude's dialog with its buttons, instead of the plain "open the terminal" card. */
+    dialogCard: DialogCardSlot? = null,
 ) {
     // Key list+scroll state on the session uuid so switching tabs resets
     // scroll position and stickiness — otherwise the new session inherits
@@ -294,8 +297,8 @@ fun TranscriptView(
         else -> SessionActivity.WAITING_FOR_INPUT
     }
 
-    val skeletonShowing = effectiveActivity == SessionActivity.WORKING
-    val awaitingShowing = effectiveActivity == SessionActivity.APPROVAL_NEEDED
+    val awaitingShowing = effectiveActivity == SessionActivity.APPROVAL_NEEDED || dialogCard != null
+    val skeletonShowing = effectiveActivity == SessionActivity.WORKING && !awaitingShowing
     val turnRuns = skeletonShowing || awaitingShowing
     // All done and the turn is over: nothing left to follow.
     val tasks = allTasks.takeIf { it.open > 0 || (turnRuns && it.items.isNotEmpty()) }
@@ -352,7 +355,7 @@ fun TranscriptView(
 
         if (filtered.isEmpty()) {
             Box(
-                modifier = Modifier.fillMaxSize(),
+                modifier = Modifier.fillMaxWidth().weight(1f),
                 contentAlignment = Alignment.Center
             ) {
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
@@ -380,6 +383,15 @@ fun TranscriptView(
                             style = CRType.monoTiny,
                             color = CRTheme.colors.textDim,
                         )
+                    }
+                }
+            }
+            // A dialog waits whether its transcript is here or not.
+            if (awaitingShowing) {
+                val base = LocalDensity.current
+                CompositionLocalProvider(LocalDensity provides Density(base.density, base.fontScale * effectiveFontScale)) {
+                    Column(Modifier.fillMaxWidth().weight(4f, fill = false).verticalScroll(rememberScrollState()).padding(10.dp)) {
+                        dialogCard?.content?.invoke() ?: AwaitingAnswerCard()
                     }
                 }
             }
@@ -787,7 +799,8 @@ fun TranscriptView(
                                                 imageScope = imageScope,
                                             )
                                         is TranscriptEntry.AssistantThinking -> ThinkingCard(e)
-                                        is TranscriptEntry.ToolCall -> when (e.name) {
+                                        // the dialog card shows this very question or plan
+                                        is TranscriptEntry.ToolCall -> if (e.name != dialogCard?.hides || resultsByToolId[e.toolUseId] != null) when (e.name) {
                                             "AskUserQuestion" ->
                                                 AskUserQuestionCard(e, resultsByToolId[e.toolUseId])
                                             "Task", "Agent" ->
@@ -822,15 +835,12 @@ fun TranscriptView(
                             val open = tasksExpanded ?: turnRuns
                             TaskListCard(tasks, open) { tasksExpanded = !open }
                         }
-                        if (effectiveActivity == SessionActivity.WORKING) {
+                        if (skeletonShowing) {
                             item(key = "__working_skeleton__") { WorkingSkeletonCard() }
-                        } else if (effectiveActivity == SessionActivity.APPROVAL_NEEDED) {
-                            // Claude is showing a permission / AskUserQuestion selector
-                            // on the live screen. The tool_use isn't flushed to the
-                            // transcript until it's answered, so we can't render the
-                            // real question card yet — surface a banner instead of
-                            // leaving the chat looking idle (or stuck "working…").
-                            item(key = "__awaiting_answer__") { AwaitingAnswerCard() }
+                        } else if (awaitingShowing) {
+                            // Claude waits in a dialog on the live screen: the card answers it, and where it
+                            // could not be read the plain one says to open the terminal.
+                            item(key = "__awaiting_answer__") { dialogCard?.content?.invoke() ?: AwaitingAnswerCard() }
                         }
                     }
                 }
