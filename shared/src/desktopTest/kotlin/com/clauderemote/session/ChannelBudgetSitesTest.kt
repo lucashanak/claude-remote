@@ -259,7 +259,7 @@ class ChannelBudgetSitesTest {
         assertTrue(job.isActive, "the upload still waits while the exec transport is down")
         o.connectionRegistry.remoteExec = OkExec()
         val r = runBlocking { job.await() }
-        assertEquals("/tmp/claude-uploads/f.txt", r?.getOrNull(), "uploaded once the exec transport was back: $r")
+        assertTrue(r?.getOrNull()?.endsWith("/f.txt") == true, "uploaded once the exec transport was back: $r")
         assertNoChannel("routed upload")
     }
 

@@ -444,15 +444,15 @@ class ChannelBudgetIntegrationTest {
                     val tab = t[(w + j) % t.size]
                     val t0 = System.nanoTime()
                     if ((w + j) % 2 == 0) {
-                        val name = "r31a-${System.nanoTime()}-$w-$j.bin".also { names += it }
-                        runCatching { orchestrator.uploadFile(tab.id, upBytes, name); "up-ok" }.getOrElse { "up-fail: ${it.message}" }
+                        val name = "r31a-${System.nanoTime()}-$w-$j.bin"
+                        runCatching { names += orchestrator.uploadFile(tab.id, upBytes, name); "up-ok" }.getOrElse { "up-fail: ${it.message}" }
                     } else {
                         orchestrator.downloadFile(tab.id, "~/r31a.bin")?.let { if (it.contentEquals(bytes)) "down-ok" else "down-bad ${it.size}" } ?: "down-null"
                     }.also { took += (System.nanoTime() - t0) / 1_000_000 }
                 } } }.awaitAll().flatten()
             }
         } finally {
-            names.forEach { java.io.File("/tmp/claude-uploads", it).delete() }
+            names.forEach { java.io.File(it).run { delete(); parentFile.delete() } }
         }
         val polls = pollsSince(f, t, c0)
         val refused = f.refusedChannelOpens() - r0
@@ -483,6 +483,7 @@ class ChannelBudgetIntegrationTest {
         val r0 = f.refusedChannelOpens()
         val name = "r31b-${System.nanoTime()}.bin"
         val bytes = ByteArray(256 * 1024) { (it % 251).toByte() }
+        var uploaded: java.io.File? = null
         try {
             orchestrator.execManager.session(serverId)!!.disconnect()
             assertEquals(null, orchestrator.execManager.session(serverId), "control: the exec transport is down when the upload starts")
@@ -491,12 +492,13 @@ class ChannelBudgetIntegrationTest {
             val tookMs = (System.nanoTime() - t0) / 1_000_000
             val state = orchestrator.execManager.state(serverId).value
             println("MEASURED r31b upload=${up.getOrNull() ?: up.exceptionOrNull()?.message} took=${tookMs}ms execState=$state")
-            assertEquals("/tmp/claude-uploads/$name", up.getOrNull(), "uploaded once the exec transport was back: ${up.exceptionOrNull()?.message}")
+            uploaded = up.getOrNull()?.let { java.io.File(it) }
+            assertEquals(name, uploaded?.name, "uploaded once the exec transport was back: ${up.exceptionOrNull()?.message}")
             assertTrue(state is LinkState.Up, "through the exec transport that came back: $state")
-            assertEquals(bytes.size.toLong(), java.io.File("/tmp/claude-uploads", name).length(), "the whole file arrived")
+            assertEquals(bytes.size.toLong(), uploaded?.length(), "the whole file arrived")
             assertEquals(0, f.refusedChannelOpens() - r0, "sshd refused channels")
         } finally {
-            java.io.File("/tmp/claude-uploads", name).delete()
+            uploaded?.run { delete(); parentFile.delete() }
         }
     }
 

@@ -151,6 +151,8 @@ internal class RemoteOpsService(
      */
     suspend fun uploadFile(sessionId: String, bytes: ByteArray, fileName: String): String {
         val deadline = System.currentTimeMillis() + TRANSFER_DEADLINE_MS
+        // A directory for each upload: a second `image.png` must not replace the first one, which Claude may not have read yet.
+        val remoteDir = "$UPLOAD_ROOT/${System.currentTimeMillis() / 1000}-${java.util.UUID.randomUUID().toString().take(4)}"
         var lastException: Exception? = null
         // The last try found the tab's transport without room for a channel (not a broken SSH): said so at the end.
         var lastNoRoom = false
@@ -164,7 +166,6 @@ internal class RemoteOpsService(
             if (viaExec) {
                 // Exec transport: the upload needs no shell of this tab (a parked tab can upload).
                 try {
-                    val remoteDir = "/tmp/claude-uploads"
                     val remotePath = "$remoteDir/$fileName"
                     val res = registry.execRun(
                         serverId!!,
@@ -194,7 +195,6 @@ internal class RemoteOpsService(
                 }
             } else if (c != null && c.isConnected) {
                 try {
-                    val remoteDir = "/tmp/claude-uploads"
                     // The tab's own session: its channel counted where the shells are packed, off the reserve (a transfer);
                     // no room = look again, or fail at once with a readable error when none can come.
                     val sess = c.getSession()
@@ -533,6 +533,7 @@ internal class RemoteOpsService(
          * and the download is as fast as with 16; 2 made it slower there.
          */
         internal const val CRD_TERM_BULK_REQUESTS = 4
+        private const val UPLOAD_ROOT = "/tmp/claude-uploads"
         /** How long an upload (and a download without its own time limit) tries, waiting for room included. */
         private const val TRANSFER_DEADLINE_MS = 20_000L
         /** The step of a transfer's wait for room (R3-1), jittered between these. */

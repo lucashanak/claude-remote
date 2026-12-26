@@ -469,11 +469,21 @@ class ParkedTabOpsTest {
         val exec = FakeExec()
         val w = wire(exec)
         val remote = RemoteOpsService(w.scope, w.registry, w.tabs).uploadFile("t1", byteArrayOf(1, 2, 3), "shot.png")
-        assertEquals("/tmp/claude-uploads/shot.png", remote)
+        val dir = remote.removeSuffix("/shot.png")
+        assertTrue(Regex("/tmp/claude-uploads/[0-9]+-[0-9a-f]{4}").matches(dir), remote)
         val c = exec.calls.single()
-        assertEquals("mkdir -p '/tmp/claude-uploads' && cat > '/tmp/claude-uploads/shot.png'", c.cmd)
+        assertEquals("mkdir -p '$dir' && cat > '$dir/shot.png'", c.cmd)
         assertEquals(3, c.stdin!!.length)
         assertEquals(ExecKind.SHORT, c.kind, "an upload ends: it must not hold one of the two long-stream permits")
+    }
+
+    /** Two files of one name, from one tab or two: the second must not replace the first before Claude reads it. */
+    @Test fun twoUploadsOfOneNameAreTwoFiles() = runTest {
+        val w = wire(FakeExec())
+        val ops = RemoteOpsService(w.scope, w.registry, w.tabs)
+        val paths = List(3) { ops.uploadFile("t1", byteArrayOf(1), "image.png") }
+        assertEquals(3, paths.toSet().size, "$paths")
+        assertTrue(paths.all { it.endsWith("/image.png") })
     }
 
     /** F5i I2: the path goes to Claude as the file is named; quoting belongs to the command only, once. */
@@ -482,8 +492,9 @@ class ParkedTabOpsTest {
             val exec = FakeExec()
             val w = wire(exec)
             val remote = RemoteOpsService(w.scope, w.registry, w.tabs).uploadFile("t1", byteArrayOf(1), name)
-            assertEquals("/tmp/claude-uploads/$name", remote)
-            assertEquals("mkdir -p '/tmp/claude-uploads' && cat > '/tmp/claude-uploads/${name.replace("'", "'\\''")}'", exec.calls.single().cmd)
+            assertTrue(remote.endsWith("/$name"), remote)
+            val dir = remote.removeSuffix("/$name")
+            assertEquals("mkdir -p '$dir' && cat > '$dir/${name.replace("'", "'\\''")}'", exec.calls.single().cmd)
         }
     }
 
