@@ -4,6 +4,8 @@ import subprocess
 import tempfile
 import unittest
 
+import jarvis_netguard  # noqa: F401  no test here reaches a real server
+
 HERE = os.path.dirname(os.path.abspath(__file__))
 
 

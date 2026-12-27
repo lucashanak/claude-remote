@@ -748,7 +748,8 @@ nothing.
   One that only asked for a push which git finds on the origin, and a `need` after which Lukáš wrote to its lead, go to the end as
   probably settled; the morning line only names them, and says so when an approved goal still stands on such a `need`. A `need` is closed by its lead (`cr-goal met`). The delta, the brief, the
   briefings and the one morning line (first sign of Lukáš after 5 h of quiet between 5:00 and 9:00 Prague time, else 9:00) read
-  the same list. Texts of sessions are data: hidden when they look like an order, at most 3 items per session
+  the same list. `cr-digest briefing --summary` starts its summary with the counts (waiting things, open tasks), said by the code;
+  the local model only adds up to two sentences, waits at most 25 s, and a sentence of it with a number is dropped. Texts of sessions are data: hidden when they look like an order, at most 3 items per session
   (a `need` an approved goal stands on is never cut and does not count).
 - **A goal** (`cr-goal`, `jarvisgoal.py`) belongs to one lead session: title, acceptance criteria, folder, `need`s. No steps, no
   members. State is the fold of the events in `<state>/goals.jsonl` (append under `goals.lock`, 0600, size caps); an unreadable

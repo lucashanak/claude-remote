@@ -888,7 +888,10 @@ class LastLookTest(Base):
         for title, rows, seen in (("Tool use", (" a: 1", frame, about, " │ x", "", note), True),
                                   ("Tool use", (" a: 1", "", note, frame, about, " │ x"), False),  # above the lower frame
                                   ("Tool use", (" a: 1", frame, about, " │ x", "", " │ y"), False),
+                                  ("Tool use", (" a: 1", frame, about, " │ x", "", " │" + note), False),  # not at the start of the row
+                                  ("Tool use", (" a: 1", frame, about, " │ x", "", " y" + about), False),
                                   ("Bash command", (" ls", frame, about, " │ x", "", note), False),
+                                  ("Bash command", (" Tool use", frame, about, " │ x", "", note), False),  # its text, no title
                                   ("Edit file", (" x", frame, about, " │ x", "", note), False)):
             raw = pane(self.high(100, *rows, sub=(" srv — Runit Tool: (MCP)",)).replace("Bash command", title)
                        .replace(frame + "\n\n Do", " Do"))
@@ -2672,6 +2675,10 @@ class MutationF7Test(unittest.TestCase):
         "note-in-args": (JAP, "_content_rows", "(low is None or k > low) and ", "",
                          "LastLookTest.test_only_the_blank_row_above_a_note_of_an_mcp_tool_is_the_layouts"),
         "note-any-tool": (JAP, "_content_rows", "mcp and ", "", "LastLookTest.test_only_the_blank_row_above_a_note_of_an_mcp_tool_is_the_layouts"),
+        "note-title-anywhere": (JAP, "_content_rows", 'lines[filled[0]].strip() == "Tool use"', 'any(l.strip() == "Tool use" for l in lines)',
+                                "LastLookTest.test_only_the_blank_row_above_a_note_of_an_mcp_tool_is_the_layouts"),
+        "note-unanchored": (JAP, "_content_rows", "MCP_NOTE_RE.match(", "MCP_NOTE_RE.search(",
+                            "LastLookTest.test_only_the_blank_row_above_a_note_of_an_mcp_tool_is_the_layouts"),
         "note-any-text": (JAP, "MCP_NOTE_RE", "(?:About the |│ This tool: )", "",
                           "LastLookTest.test_only_the_blank_row_above_a_note_of_an_mcp_tool_is_the_layouts"),
         "note-about": (JAP, "MCP_NOTE_RE", "About the |", "", "PressTmuxTest.test_a_permission_of_an_mcp_tool_in_a_narrow_pane"),
