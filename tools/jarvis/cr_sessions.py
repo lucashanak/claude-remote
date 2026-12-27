@@ -6,7 +6,7 @@
     cr-sessions tail <name> [n] [--json]
 
 F4 (jarvisops.py holds the rules; the server path is cr-session, never tmux from here):
-    cr-sessions open <project> [--alias A] [--account SLUG|default] [--model M] [--task "<first task>"]
+    cr-sessions open <project> [--alias A] [--account SLUG|default] [--model M] [--task "<first task>"] [--new]
     cr-sessions check-close <name> [--json]            the facts (BLOK / VAROVÁNÍ / INFO) and the question to ask
     cr-sessions close <name>… [--reason "<why>"]       1-5 sessions; never --force
     cr-sessions closed [n] [--json]                    the last n closes (closed.jsonl), newest first
@@ -230,7 +230,7 @@ def cmd_open(env, a, out, err, ops=None):
     ops.precheck()
     lp, pid = _prompt(ops, by)
     ops.per_prompt(pid, now)
-    folder, why = JO.resolve_project(env, a.project)
+    folder, why = (JO.new_project if a.new else JO.resolve_project)(env, a.project)
     if why:
         raise JO.Refused(why)
     alias = " ".join((a.alias or "").split())
@@ -256,7 +256,7 @@ def cmd_open(env, a, out, err, ops=None):
     # the app names a session in $HOME `claude-server-~-yolo…` (its folder is `~`), never after the user's name
     name = JO.fresh_name("~" if base == "~" else folder, alias, taken)
     short = J.short_name(name)
-    if JO.high_impact(name) and task:
+    if (JO.high_impact(name) or JO.high_impact(base)) and task:  # a long alias cuts the folder part of the name
         raise JO.Refused(f"{short} bude PROD/DB-/deploy/Proxmox session a pošta tam nejde; otevři ji bez --task")
     pick = JO.pick_account(env, folder, now)
     accts = JO.accounts(env)
@@ -283,7 +283,15 @@ def cmd_open(env, a, out, err, ops=None):
         detail += f" · zadání: {task}"
     args = {"name": name, "folder": folder, "account": acct, "model": model, "task": task, "alias": alias or None}
     reasons = []
-    if by == "jarvis" and folder not in (lp.get("namedProjects") or []):
+    if a.new:
+        args["new"] = True
+        fresh = not os.path.isdir(folder)  # else the empty one an earlier open left
+        title = f"{'Založit' if fresh else 'Použít prázdnou'} složku ~/{base} a otevřít v ní {short} na účtu {_acct(acct)}."
+        detail = ("NOVÁ složka · " if fresh else "PRÁZDNÁ složka · ") + detail
+    if by == "jarvis" and a.new:
+        # always his yes: a name misheard by the voice input would leave a folder and a project nobody wanted
+        reasons.append("nová složka")
+    elif by == "jarvis" and folder not in (lp.get("namedProjects") or []):
         reasons.append("projekt Lukáš ve zprávě nejmenoval")
     elif by == "jarvis" and not lp.get("openIntent"):
         reasons.append("Lukáš o otevření neřekl")  # rev-f4 H1: a project named in a question is no instruction
@@ -302,7 +310,8 @@ def cmd_open(env, a, out, err, ops=None):
         rec, msg = ops.start_now("open", name, title, detail, args, pid, "named" if by == "jarvis" else "lukas",
                                  JO.OPEN_WAIT_S)
         return _result(out, rec, msg)
-    q = f"Otevřu {short} v {base} na účtu {_acct(acct)}"
+    q = (f"{'Založím novou' if fresh else 'Použiju prázdnou'} složku {base} a otevřu v ní {short} na účtu {_acct(acct)}" if a.new else
+         f"Otevřu {short} v {base} na účtu {_acct(acct)}")
     if acct != pick["account"] and pick["why"]:
         q = f"{base.capitalize()} má výchozí účet {_acct(pick['account'])}, ten {pick['why']}. " + q
     p = ops.propose("open", name, title, detail, args, pid, now, say=q + ". Ano?")
@@ -657,6 +666,8 @@ def main(argv=None, env=None, out=None, err=None, ops=None):
     p.add_argument("--account")
     p.add_argument("--model")
     p.add_argument("--task")
+    p.add_argument("--new", action="store_true", help="a new project: create the folder in $HOME first (Jarvis: "
+                   "always a proposal)")
     p = sub.add_parser("check-close")
     p.add_argument("name")
     p.add_argument("--json", action="store_true")

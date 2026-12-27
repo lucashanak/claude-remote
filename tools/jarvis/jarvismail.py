@@ -167,7 +167,8 @@ WAKE_PROPOSALS = 1
 
 # I7: until the voice readback (F5) exists these names get nothing. Case-insensitive on purpose: `*PROD*` typed by a
 # person as `prod-api` or `Prod` is the same risk; a false refusal costs a sentence, a false pass costs production.
-HIGH_IMPACT = re.compile(r"prod|db-|deploy|proxmox", re.IGNORECASE)
+# "prodej" and "produkt" (a sale, a product) are not production, "produktivní" and "Produktion" are: `predprodej` was refused as PROD (2026-12-27).
+HIGH_IMPACT = re.compile(r"prod(?!ej|ukt(?!i[ov]))|db-|deploy|proxmox", re.IGNORECASE)
 # F5g V2 `cr-mail answer`: the question's code (jarvislib.question_id) as Jarvis is shown it, how long the answer may
 # still go out, and what is never answered through him, in the question or in the answer (on yes_fold)
 QUESTION_RE = re.compile(r"(?:q-)?([0-9a-f]{16})")

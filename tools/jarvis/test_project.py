@@ -321,7 +321,7 @@ class GateTest(unittest.TestCase):
             self.assertAllowed(c)
 
     def test_f4_commands_pass(self):
-        for c in ("cr-sessions open kontexta", 'cr-sessions open kontexta --alias pdf-sloupce --task "Oprav sloupce v PDF exportu, hotovo až projdou testy."',
+        for c in ("cr-sessions open kontexta", 'cr-sessions open predprodej --new --task "Nejdřív otázky a návrh."', 'cr-sessions open kontexta --alias pdf-sloupce --task "Oprav sloupce v PDF exportu, hotovo až projdou testy."',
                   "cr-sessions open /home/lucas/kontexta --account lukashanak@kontexta.cz --model opus",
                   "cr-sessions check-close pdf-sloupce", "cr-sessions check-close pdf-sloupce --json",
                   "cr-sessions close pdf-sloupce", 'cr-sessions close a b c --reason "staré, týden nečinné"',

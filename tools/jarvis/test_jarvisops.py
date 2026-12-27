@@ -408,6 +408,77 @@ class OpenTest(Base):
         self.assertIn("jiný než výchozí účet", out)
         self.assertEqual(self.actions(), [])
 
+    def test_a_new_project_is_proposed_and_yes_makes_the_folder_and_opens_it(self):
+        path = os.path.join(os.path.realpath(self.fx.home), "predprodej")
+        self.named(projects=[])
+        rc, out, err = self.sessions_cli("open", "predprodej", "--new", "--task", "Navrhni předprodej vstupenek.")
+        self.assertEqual(rc, 0, err)
+        self.assertIn("„Založím novou složku predprodej a otevřu v ní predprodej na účtu", out)
+        self.assertIn("nová složka", out)
+        self.assertFalse(os.path.exists(path))  # nothing before his yes
+        self.assertEqual(self.actions(), [])
+        p = self.ops.proposals(self.fx.clock.ms)[0]
+        self.assertIn("NOVÁ složka", p["detail"])
+        old = os.umask(0o077)
+        try:
+            rec, msg = self.ops.decide(p["id"], True, "app:x")
+        finally:
+            os.umask(old)
+        self.assertEqual(rec["state"], "done", msg)
+        self.assertIn("Založil jsem složku ~/predprodej. Otevřel jsem predprodej", msg)
+        self.assertIsNone(self.m.check_high_impact(p["target"]))  # `predprodej` is no PROD session: it can get mail
+        self.assertEqual(os.stat(path).st_mode & 0o777, 0o755)
+        o = self.actions()[0]
+        self.assertEqual(o[o.index("--folder") + 1], path)
+
+    def test_a_new_project_from_lukas_shell_goes_at_once(self):
+        rc, out, err = self.sessions_cli("open", "~/koncert", "--new", env=self.app_env())
+        self.assertEqual(rc, 0, err)
+        self.assertTrue(os.path.isdir(os.path.join(self.fx.home, "koncert")))
+        self.assertEqual(len(self.actions()), 1)
+
+    def test_a_new_project_never_reaches_another_folder(self):
+        h = self.fx.home
+        os.makedirs(os.path.join(h, "plna", "x"))
+        os.makedirs(os.path.join(h, "prazdna"))
+        for q, want in (("kontexta", "už existuje, otevři ho bez --new"), ("Kontexta", "už existuje, otevři ho bez --new"),
+                        ("plna", "session v ní ještě nebyla"),
+                        ("Prazdna", "session v ní ještě nebyla"), ("jarvis", "je moje"), ("Jarvis", "je moje"),
+                        (".ssh", "nejde"), ("..", "nejde"), ("~", "nejde"), ("", "nejde"), ("a/b", "nejde"),
+                        ("/etc/x", "nejde"), ("~/kontexta/x", "nejde"), ("předprodej", "nejde"), ("a b", "nejde"),
+                        ("-x", "nejde"), ("a" * 41, "nejde"), ("x\n", None)):
+            path, why = JO.new_project(self.env, q)
+            if want is None:
+                self.assertEqual(path, os.path.join(os.path.realpath(h), "x"))  # blanks around a name are trimmed
+                continue
+            self.assertIsNone(path, q)
+            self.assertIn(want, why, q)
+        self.assertEqual(JO.new_project(self.env, "prazdna")[1], None)  # left by an open that failed: tried again
+        with mock.patch.object(JO.os.path, "islink", return_value=True):  # a link to an empty folder is not ours
+            self.assertIn("session v ní ještě nebyla", JO.new_project(self.env, "prazdna")[1])
+
+    def test_a_failed_open_tells_of_the_folder_and_the_retry_uses_it(self):
+        self.resp("open", "FAILED rc=1\n")
+        rc, out, _ = self.sessions_cli("open", "koncert", "--new", env=self.app_env())
+        self.assertEqual(rc, 1)
+        self.assertIn("Složka ~/koncert zůstala založená.", out)
+        rc, out, _ = self.sessions_cli("open", "koncert", "--new")
+        self.assertIn("„Použiju prázdnou složku koncert a otevřu v ní", out)
+
+    def test_a_production_folder_gets_no_task_even_when_the_alias_cuts_its_name(self):
+        rc, _, err = self.sessions_cli("open", "prod-api", "--new", "--alias", "a" * 40, "--task", "x")
+        self.assertEqual(rc, 2)
+        self.assertIn("PROD/DB-/deploy", err)
+
+    def test_a_folder_that_appeared_before_the_yes_is_left_alone(self):
+        self.sessions_cli("open", "koncert", "--new")
+        p = self.ops.proposals(self.fx.clock.ms)[0]
+        os.makedirs(os.path.join(self.fx.home, "koncert", "cizi"))
+        rec, msg = self.ops.decide(p["id"], True, "app:x")
+        self.assertEqual(rec["state"], "failed")
+        self.assertIn("už existuje", msg)
+        self.assertEqual(self.actions(), [])
+
     def test_refusals(self):
         self.named(projects=[self.proj["kontexta"], self.proj["kontexta-deploy"]])
         for argv, want in ((("open", "unknown"), "není známý projekt"), (("open", "/etc"), "není známý projekt"),

@@ -789,7 +789,7 @@ def resolve_project(env, q):
         rp = os.path.realpath(_expand(env, q))
         if rp in known:
             return rp, None
-        return None, f"„{J.safe_name(q, 80)}“ není známý projekt (otevírám jen složky, kde už nějaká session byla)"
+        return None, f"„{J.safe_name(q, 80)}“ není známý projekt (otevírám jen složky, kde už nějaká session byla; nový projekt založí --new)"
     if q == "~":
         rp = os.path.realpath(env.home)
         return (rp, None) if rp in known else (None, "domovská složka ~ není známý projekt (žádná session tam neběžela)")
@@ -801,7 +801,64 @@ def resolve_project(env, q):
         return None, f"„{J.safe_name(q)}“ je víc složek: " + ", ".join("~/" + os.path.relpath(h, os.path.realpath(env.home)) for h in hits) + "; řekni cestu"
     near = sorted({b for b in known.values() if want in b.lower()})[:8]
     return None, (f"„{J.safe_name(q)}“ není známý projekt" + (f" (myslíš: {', '.join(near)}?)" if near else "")
-                  + "; otevírám jen složky, kde už nějaká session byla")
+                  + "; otevírám jen složky, kde už nějaká session byla; nový projekt založí --new")
+
+
+NEW_PROJECT_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,39}")
+
+
+def new_project(env, q):
+    """(absolute folder, None) or (None, reason) for `open --new`: a folder directly in $HOME that is not there yet, or
+    is there and empty (an open that failed after the mkdir). Anything with files in it, a link, a path deeper or
+    elsewhere is refused: this way in never reaches a folder no session has been in (R5 = 5b). Creates nothing."""
+    q = normalize(q)
+    home = os.path.realpath(env.home)
+    for pre in ("~/", home + "/", env.home.rstrip("/") + "/"):
+        if q.startswith(pre):
+            q = q[len(pre):]
+            break
+    if not NEW_PROJECT_RE.fullmatch(q):
+        return None, (f"nová složka „{J.safe_name(q, 80)}“ nejde: zakládám ji jen přímo v domovské složce a jméno má "
+                      "písmena bez háčků, číslice, - a _, nejvýš 40 znaků")
+    try:
+        entries = os.listdir(home)
+    except OSError:
+        return None, "domovskou složku nejde přečíst"
+    # any case: ~/Rag next to ~/rag would be two projects one word names
+    same = next((e for e in entries if sanitize(e).lower() == q.lower()), None)
+    if q.lower() == "jarvis":
+        return None, "složka jarvis je moje, tam session neotevírám"
+    if same is None:
+        return os.path.join(home, q), None
+    path = os.path.join(home, same)
+    if path in known_projects(env):
+        return None, f"projekt {J.safe_name(same)} už existuje, otevři ho bez --new"
+    if same == q and _empty_dir(path):
+        return path, None
+    return None, f"~/{J.safe_name(same)} už existuje a session v ní ještě nebyla; první session v ní otevři v aplikaci"
+
+
+def _empty_dir(path):
+    try:
+        return not os.path.islink(path) and os.path.isdir(path) and not os.listdir(path)
+    except OSError:
+        return False
+
+
+def make_project(env, folder):
+    """Create the folder of an approved `open --new`; checked again, the yes may be minutes old.
+    True = made now, False = an empty one was there. Raises Refused."""
+    path, why = new_project(env, folder)
+    if why:
+        raise Refused(why)
+    try:
+        if os.path.isdir(path):
+            return False
+        os.mkdir(path)
+        os.chmod(path, 0o755)  # the CLI runs with umask 077, a project folder is an ordinary one
+        return True
+    except OSError as e:
+        raise Refused(f"složku ~/{os.path.basename(path)} se nepodařilo založit ({type(e).__name__})")
 
 
 def named_projects(env, prompt):
@@ -1514,6 +1571,7 @@ class Ops:
 
     def _do_open(self, rec, wait, approved):
         a = rec["args"]
+        made = make_project(self.env, a["folder"]) if a.get("new") else False
         args = ["open", "--name", a["name"], "--folder", a["folder"], "--account", a["account"], "--model",
                 a.get("model") or "DEFAULT", "--mode", "yolo", "--by", "jarvis", "--wait", str(wait)]
         rc, out = self.cr.call(*args, timeout=wait + 12)
@@ -1521,10 +1579,12 @@ class Ops:
         word = first.split(" ", 1)[0]
         short = J.short_name(a["name"])
         if word not in ("OPENED", "OPENED_NO_REGISTRY", "OPENED_LOGIN_REQUIRED"):
-            return False, open_failure(word, first, short), {"status": word or f"rc={rc}"}
+            left = f" Složka ~/{os.path.basename(a['folder'])} zůstala založená." if made else ""
+            return False, open_failure(word, first, short) + left, {"status": word or f"rc={rc}"}
         with self.lock():
             self.log("opened", id=rec["id"], name=a["name"], folder=a["folder"], account=a["account"], by="jarvis")
-        msg = f"Otevřel jsem {short} v {project_label(self.env, a['folder'])} na účtu {J.account_short(None if a['account'] == 'default' else a['account'])}."
+        msg = f"Založil jsem složku ~/{os.path.basename(a['folder'])}. " if made else ""
+        msg += f"Otevřel jsem {short} v {project_label(self.env, a['folder'])} na účtu {J.account_short(None if a['account'] == 'default' else a['account'])}."
         if word == "OPENED_LOGIN_REQUIRED":
             msg += " Účet chce přihlásit (v aplikaci, Účty)."
         elif word == "OPENED_NO_REGISTRY":

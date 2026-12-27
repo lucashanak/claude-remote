@@ -645,7 +645,7 @@ Jarvis moving himself) generalised to any session (`session/service/SessionSwitc
   removes it with the result or once it decided by the process); a `.running`
   without a result means the app started the respawn.
 - **Bars in the app** (the second layer; `cr-sessions` in Python is the first):
-  I7 names (`prod|db-|deploy|proxmox`, the rule of `jarvismail.HIGH_IMPACT`), a
+  I7 names (`prod(?!ej|ukt(?!i[ov]))|db-|deploy|proxmox`, the rule of `jarvismail.HIGH_IMPACT`), a
   local-model tab, a target outside the folder's allowed accounts — final
   `ok:false notallowed`. The policy fails closed: a file that is there but empty
   or unreadable, not a JSON object, with a value that is not an object, or a rule

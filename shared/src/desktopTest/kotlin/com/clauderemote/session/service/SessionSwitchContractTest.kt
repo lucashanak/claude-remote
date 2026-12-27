@@ -103,7 +103,7 @@ class SessionSwitchContractTest {
     }
 
     @Test fun i7IsTheSameRuleAsPython() {
-        // jarvismail.HIGH_IMPACT = re.compile(r"prod|db-|deploy|proxmox", re.IGNORECASE); the names live on 2026-12-07
+        // jarvismail.HIGH_IMPACT = re.compile(r"prod(?!ej|ukt(?!i[ov]))|db-|deploy|proxmox", re.IGNORECASE); the names live on 2026-12-07
         val lines = fixture("i7-names.txt").lines().filter { it.isNotBlank() && !it.startsWith("#") }
         assertTrue(lines.size >= 8)
         for (l in lines) assertEquals(l.startsWith("+"), SessionSwitch.highImpact(l.substring(1)), l)

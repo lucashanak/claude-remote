@@ -89,7 +89,7 @@ object SessionSwitch {
     private val JSON = Json { ignoreUnknownKeys = true; isLenient = true }
 
     /** I7, the same rule as `jarvismail.HIGH_IMPACT`: a PROD/DB-/deploy/Proxmox session is never moved. */
-    private val HIGH_IMPACT = Regex("prod|db-|deploy|proxmox", RegexOption.IGNORE_CASE)
+    private val HIGH_IMPACT = Regex("prod(?!ej|ukt(?!i[ov]))|db-|deploy|proxmox", RegexOption.IGNORE_CASE)
 
     fun highImpact(tmux: String): Boolean = HIGH_IMPACT.containsMatchIn(tmux)
 
