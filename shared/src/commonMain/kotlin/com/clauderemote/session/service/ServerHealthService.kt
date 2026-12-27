@@ -146,11 +146,12 @@ internal class ServerHealthService(
                             // DERP relay hop (tens-hundreds of ms) without
                             // needing tailscale CLI access on either end.
                             FileLogger.log(TAG, "Latency for server $serverId: ${latency}ms (avg ${avg}ms)")
-                            // Fan out only to sessions with a live connection —
+                            // Fan out only to sessions with a live connection (their own
+                            // SSH shell, or a terminal that needs none, B7) —
                             // a tab mid-teardown (entry already cleared by
                             // disconnectSession, tab not yet removed) must not
                             // be re-added as a permanent stale map entry.
-                            val ids = registry.sessionIdsOnServer(serverId).filter { registry.containsSsh(it) }
+                            val ids = registry.sessionIdsOnServer(serverId).filter { registry.containsSsh(it) || registry.terminal(it) != null }
                             _latencies.update { it + ids.associateWith { avg } }
                         } catch (_: Exception) {}
                     } else {

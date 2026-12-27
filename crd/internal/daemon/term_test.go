@@ -818,3 +818,66 @@ func TestTermOwedJoinsOnlyTheSameResult(t *testing.T) {
 		t.Fatal(got)
 	}
 }
+
+// The ACK of an image opens the lock only while its size is the last one the client asked for; else another image comes.
+func TestTermImageOfAnOlderSize(t *testing.T) {
+	size := func(r *termRig, cols, rows int64) {
+		if err := r.tab.Frame(crp.NewFrame(crp.TSIZE, crp.Obj{"sid": termSidT, "gen": int64(1), "cols": cols, "rows": rows}, nil)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, tc := range []struct {
+		name    string
+		do      func(r *termRig, g *TermGen)
+		open    bool
+		painted bool
+	}{
+		{"the same size", func(r *termRig, g *TermGen) {
+			g.Out([]byte("a"), true, false)
+			size(r, 80, 24)
+			g.Out([]byte("b"), false, true)
+		}, true, true},
+		{"during the image", func(r *termRig, g *TermGen) {
+			g.Out([]byte("a"), true, false)
+			size(r, 81, 24)
+			g.Out([]byte("b"), false, true)
+		}, false, true},
+		{"rows, before the ACK", func(r *termRig, g *TermGen) { g.Out([]byte("ab"), true, true); size(r, 80, 25) }, false, true},
+		{"there and back", func(r *termRig, g *TermGen) { g.Out([]byte("ab"), true, true); size(r, 80, 25); size(r, 80, 24) }, false, true},
+		{"before the image, not taken", func(r *termRig, g *TermGen) { size(r, 80, 25); g.Out([]byte("ab"), true, true) }, false, false},
+		{"columns only, not taken", func(r *termRig, g *TermGen) { size(r, 81, 24); g.Out([]byte("ab"), true, true) }, false, false},
+		{"before the image, taken", func(r *termRig, g *TermGen) { size(r, 80, 25); g.Take(); g.Out([]byte("ab"), true, true) }, true, true},
+	} {
+		for _, first := range []bool{true, false} {
+			t.Run(fmt.Sprint(tc.name, " first=", first), func(t *testing.T) {
+				r := newTermRig()
+				if first {
+					_ = r.tab.Frame(subFrame(1))
+					r.h.g.Attached()
+				} else {
+					r.open(t, 1)
+				}
+				g := r.h.g
+				tc.do(r, g)
+				if got := r.out[len(r.out)-1].Header["painted"] == true; got != tc.painted {
+					t.Error("painted", got)
+				}
+				ack := func() bool {
+					_ = r.tab.Ack(crp.Obj{termSidT: map[string]any{"gen": int64(1), "o": g.sent}})
+					p, _, _ := g.Trace()
+					return p == 0
+				}
+				if got := ack(); got != tc.open {
+					t.Fatal("open", got)
+				}
+				if k := g.Take(); !tc.open && !k.Redraw {
+					t.Fatal("no other image is asked for")
+				}
+				g.Out([]byte("ab"), true, true)
+				if !ack() {
+					t.Fatal("locked behind the image of the last size")
+				}
+			})
+		}
+	}
+}

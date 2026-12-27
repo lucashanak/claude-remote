@@ -355,13 +355,15 @@ internal class NotificationService(
      */
     internal var outputLink: (String) -> List<Any?> = { sid ->
         val ssh = registry.ssh(sid)
-        listOf(registry.et(sid), registry.mosh(sid), ssh, ssh?.getSession())
+        listOf(registry.et(sid), registry.mosh(sid), ssh, ssh?.getSession()) + listOfNotNull(registry.crdTabs?.genOf(sid))
     }
 
     /** Whether output of the session can reach this device at all: silence on a dead transport says nothing. */
     internal var outputLive: (String) -> Boolean = { sid ->
         // an ET carrier is no terminal but counts here, as it always did
-        registry.terminal(sid) != null || registry.ssh(sid)?.isConnected == true
+        // a crd tab off the display is live but gets no output
+        if (registry.crdTabs?.holds(sid) == true) registry.crdTabs?.flowing(sid) == true
+        else registry.terminal(sid) != null || registry.ssh(sid)?.isConnected == true
     }
 
     internal companion object {

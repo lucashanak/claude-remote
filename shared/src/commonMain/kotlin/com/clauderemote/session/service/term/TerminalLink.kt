@@ -6,7 +6,12 @@ package com.clauderemote.session.service.term
  * one place that knows the order of the sources; asked for anew at every use, never kept (a reconnect replaces the source).
  */
 internal interface TerminalLink {
-    fun text(data: String)
-    fun bytes(data: ByteArray)
+    /** Both: false = not taken. */
+    fun text(data: String): Boolean
+    fun bytes(data: ByteArray): Boolean
+    /** An answer of the emulator to a query in the output. */
+    fun reply(data: ByteArray) { bytes(data) }
+    /** The mouse moved with no button down (`CrpTermKeys.hovers`): it may be lost, but not cut. */
+    fun hover(data: String) { text(data) }
     fun resize(cols: Int, rows: Int)
 }

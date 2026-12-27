@@ -431,10 +431,19 @@ class MainActivity : FragmentActivity() {
         // stateful UTF-8 decoder handles partial chars, so valid UTF-8 round-trips
         // byte-accurately. Legacy X10/X11 mouse modes with coordinates > 0x7F are
         // the one known edge case where the REPLACE decoder corrupts bytes.
-        sessionOrchestrator.onTerminalOutput = { _, data ->
-            terminalHandle?.feedSshBytes(data.toByteArray(Charsets.UTF_8))
+        sessionOrchestrator.onTerminalOutput = { id, data ->
+            terminalHandle?.feedSshBytes(id, data.toByteArray(Charsets.UTF_8))
         }
 
+        sessionOrchestrator.onTerminalPiece = { id, data, processed ->
+            val handle = terminalHandle
+            if (handle == null) processed(false) else handle.feed(id, data.toByteArray(Charsets.UTF_8), processed)
+        }
+
+        sessionOrchestrator.terminalColors = {
+            val (bg, fg) = com.clauderemote.terminal.schemeColors(appSettings.terminalColorScheme)
+            fg to bg
+        }
         sessionOrchestrator.onTabSwitched = tabSwitch@ { sessionId, bufferedOutput ->
             FileLogger.log("MainActivity", "Tab switched to $sessionId, buffer: ${bufferedOutput.length} chars")
             val handle = terminalHandle ?: return@tabSwitch
@@ -644,13 +653,13 @@ class MainActivity : FragmentActivity() {
         // session would lift this restriction — left for a follow-up.
         sessionOrchestrator.screenReader = { sessionId ->
             withContext(Dispatchers.Main) {
-                if (tabManager.activeTabId.value != sessionId) null
+                if (tabManager.activeTabId.value != sessionId || sessionOrchestrator.terminalIsStale(sessionId)) null
                 else terminalHandle?.readScreenStateSnapshot()
             }
         }
         sessionOrchestrator.fullScreenReader = { sessionId ->
             withContext(Dispatchers.Main) {
-                if (tabManager.activeTabId.value != sessionId) null
+                if (tabManager.activeTabId.value != sessionId || sessionOrchestrator.terminalIsStale(sessionId)) null
                 else terminalHandle?.readFullScreenText()
             }
         }
@@ -780,7 +789,8 @@ class MainActivity : FragmentActivity() {
                 onTerminalScreenVisible = {
                     val activeId = tabManager.activeTabId.value ?: return@App
                     val buffer = sessionOrchestrator.getBuffer(activeId)
-                    if (buffer.isNotEmpty()) {
+                    if (sessionOrchestrator.terminalOverCrd(activeId)) terminalHandle?.replay(ByteArray(0))
+                    else if (buffer.isNotEmpty()) {
                         terminalHandle?.replay(buffer.toByteArray(Charsets.UTF_8))
                     }
                     // After the buffer is replayed, force tmux to fully repaint
@@ -801,6 +811,8 @@ class MainActivity : FragmentActivity() {
                 hideApp = ::hideApp,
                 onInvertColorsChanged = { invert -> applyInvertLayer(invert) },
                 terminalContent = { modifier ->
+                    com.clauderemote.ui.TerminalOnDisplay { sessionOrchestrator.setTerminalShown(it) }
+                    com.clauderemote.ui.TerminalUnderNotice(sessionOrchestrator, tabManager, modifier) { inner ->
                     SshTerminal(
                         fontSizeDp = appSettings.terminalFontSize,
                         colorScheme = appSettings.terminalColorScheme,
@@ -813,9 +825,7 @@ class MainActivity : FragmentActivity() {
                         },
                         // kolo 6: the emulator's answers to tmux (DA, CPR …) are no user input: they go while the
                         // transport is up, also during a reconnect's attach
-                        onEmulatorReply = { bytes ->
-                            tabManager.activeTabId.value?.let { id -> sessionOrchestrator.sendTerminalReply(id, bytes) }
-                        },
+                        onEmulatorReply = sessionOrchestrator::emulatorReplied,
                         onResize = { cols, rows ->
                             tabManager.activeTabId.value?.let { id ->
                                 sessionOrchestrator.resize(id, cols, rows)
@@ -846,11 +856,12 @@ class MainActivity : FragmentActivity() {
                             // Replay buffer for active tab if any
                             tabManager.activeTabId.value?.let { id ->
                                 val buf = sessionOrchestrator.getBuffer(id)
-                                if (buf.isNotEmpty()) handle.replay(buf.toByteArray(Charsets.UTF_8))
+                                if (buf.isNotEmpty() && !sessionOrchestrator.terminalOverCrd(id)) handle.replay(buf.toByteArray(Charsets.UTF_8))
                             }
                         },
-                        modifier = modifier,
+                        modifier = inner,
                     )
+                    }
                 },
                 // "Jump to latest" pill state — surfaced from the TerminalView
                 // scroll listener via the handle's Compose state. Reading .value

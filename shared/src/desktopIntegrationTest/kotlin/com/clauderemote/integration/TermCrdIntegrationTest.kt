@@ -1,0 +1,364 @@
+package com.clauderemote.integration
+
+import androidx.compose.foundation.layout.Box
+import androidx.compose.ui.ExperimentalComposeUiApi
+import androidx.compose.ui.ImageComposeScene
+import com.clauderemote.model.SessionActivity
+import com.clauderemote.model.SessionStatus
+import com.clauderemote.session.service.CommFlags
+import com.clauderemote.session.service.term.TermPhase
+import com.clauderemote.storage.AccountColorStorage
+import com.clauderemote.storage.AppSettings
+import com.clauderemote.storage.FolderPolicyStorage
+import com.clauderemote.storage.ServerStorage
+import com.clauderemote.ui.App
+import com.clauderemote.ui.DesktopRuntime
+import com.clauderemote.ui.TerminalOnDisplay
+import com.clauderemote.ui.theme.CRTerminalView
+import org.junit.Assume.assumeTrue
+import org.junit.ClassRule
+import org.junit.Rule
+import org.junit.Test
+import org.junit.rules.TestWatcher
+import org.junit.rules.Timeout
+import org.junit.runner.Description
+import java.io.File
+import java.util.concurrent.ConcurrentHashMap
+import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertNotNull
+import kotlin.test.assertNull
+import kotlin.test.assertTrue
+
+/**
+ * Batch B7 end to end ([InputCrdRig]): the real app side (orchestrator, tabs, CRP layer) and the REAL crd carry the terminal of
+ * a tab on a private tmux. The oracle for keys is what the pane read, for the display what the emulator was given, and for the
+ * way whether the tab has an SSH shell.
+ */
+class TermCrdIntegrationTest {
+    companion object {
+        @get:ClassRule @JvmStatic val classTimeout: Timeout = Timeout.seconds(900)
+        private val ON = arrayOf("crd-ev", "crd-tx", "crd-in", CommFlags.CRD_TERM)
+    }
+
+    private var rig: InputCrdRig? = null
+
+    @get:Rule val dumpOnFailure = object : TestWatcher() {
+        override fun failed(e: Throwable?, description: Description?) { rig?.let { println(it.dump()) } }
+        override fun finished(description: Description?) { rig?.close() }
+    }
+
+    private fun rig(vararg on: String = ON, binary: File? = null) = InputCrdRig(on.toList(), binary).also { rig = it }
+
+    /** The platform's side of the terminal: what the emulator of each tab got since it was cleared last, confirmed at once. */
+    private class Display(val app: InputCrdRig.App) {
+        private val text = ConcurrentHashMap<String, String>()
+
+        init {
+            app.orch.onTerminalOutput = { id, data -> text.merge(id, data, String::plus) }
+            app.orch.onTerminalPiece = { id, data, processed -> text.merge(id, data, String::plus); processed(true) }
+            app.orch.onTabSwitched = { id, tail -> text[id] = tail; app.orch.kickRedraw(id, 100, 30) }
+            app.orch.setTerminalShown(true)
+        }
+
+        fun of(id: String) = text[id].orEmpty()
+        fun clear(id: String) { text.remove(id) }
+        fun awaits(id: String, what: String) = waitUntil(30_000, "'$what' on the display of $id: ${of(id).takeLast(400)}") { what in of(id) }
+    }
+
+    private fun InputCrdRig.App.noShell(id: String) = orch.getConnection(id) == null
+    private fun InputCrdRig.App.live(id: String) = orch.crdTabs.linkOf(id)?.phase?.value == TermPhase.LIVE
+    private fun InputCrdRig.App.awaitTerm() {
+        awaitUp()
+        waitUntil(60_000, "crd carries terminals (${feats()})") { orch.connectionRegistry.crdTerminals?.ready(rig!!.serverId) == true }
+    }
+
+    /** crd is up through the tab [first], so every tab opened next has no shell. */
+    private fun InputCrdRig.App.open(d: Display, first: InputCrdRig.Tui, vararg tuis: InputCrdRig.Tui) {
+        open(first); awaitTerm()
+        for (t in tuis) {
+            open(t, t.name)
+            tabs.switchTab(first.name); orch.switchTab(t.name)
+            waitUntil(30_000, "${t.name} through crd") { orch.terminalOverCrd(t.name) && noShell(t.name) && !orch.terminalIsStale(t.name) }
+            d.awaits(t.name, "\u276f")
+        }
+    }
+
+    @Test fun aTabHasItsTerminalWithoutAShellAndEveryKeyArrivesOnce() {
+        val r = rig()
+        val first = r.Tui("claude-server-first"); val a = r.Tui("claude-server-My \u017e"); val b = r.Tui("claude-server-b")
+        val app = r.App(); val d = Display(app)
+        app.open(d, first, a, b)
+        app.orch.switchTab(a.name)
+        waitUntil(20_000, "a flows") { !app.orch.terminalIsStale(a.name) }
+        d.awaits(a.name, "\u276f")
+        val typed = "p\u0159\u00edli\u0161 #{pid};\u0002d"
+        for (c in typed) app.orch.sendInput(a.name, c.toString())
+        app.orch.sendInput(a.name, "\u001b[200~two\nlines\u001b[201~\r")
+        a.awaitSent(1)
+        assertEquals("$typed\u001b[200~two\nlines\u001b[201~\r", a.raw(), "each once, in order, C-b too")
+        assertEquals("", b.raw()); assertEquals("", first.raw())
+        app.orch.resize(a.name, 91, 27)
+        waitUntil(10_000, "the size of the window") { r.f.tmux("display-message", "-p", "-t", "=${a.name}:", "#{window_width}").out.trim() == "91" }
+        assertNull(app.orch.terminalBars.value[a.name])
+        // only the display has a terminal: under the chat nothing is attached, and back it has the whole image again
+        app.orch.setTerminalShown(false)
+        waitUntil(10_000, "no client") { r.f.tmux("list-clients", "-t", "=${a.name}").out.isBlank() }
+        d.clear(a.name)
+        app.orch.sendInput(a.name, "x")
+        app.orch.setTerminalShown(true)
+        d.awaits(a.name, "\u276f")
+        assertEquals("$typed\u001b[200~two\nlines\u001b[201~\r", a.raw(), "a key off the display is dropped, not kept")
+        assertTrue(app.noShell(a.name)); assertTrue(app.noShell(b.name))
+    }
+
+    /** What the app does at every start: the tab connects before crd is up, and goes over by itself. */
+    @Test fun aTabOpenedBeforeCrdIsUpGoesOverToIt() {
+        val r = rig()
+        val a = r.Tui("claude-server-a"); val b = r.Tui("claude-server-b")
+        val app = r.App(); val d = Display(app)
+        app.open(a)
+        assertNotNull(app.orch.getConnection(a.name), "crd was not up yet"); app.awaitTerm()
+        d.clear(a.name)
+        waitUntil(90_000, "a through crd, the user only looking") { app.noShell(a.name) && app.orch.terminalOverCrd(a.name) }
+        d.awaits(a.name, "\u276f")
+        app.orch.sendInput(a.name, "ok")
+        waitUntil(10_000, "the keys") { a.raw() == "ok" }
+        waitUntil(10_000, "one client") { r.f.tmux("list-clients", "-t", "=${a.name}").out.trim().lines().size == 1 }
+        app.open(b); app.orch.switchTab(b.name)
+        waitUntil(30_000, "b through crd") { app.noShell(b.name) && !app.orch.terminalIsStale(b.name) }
+    }
+
+    /** crd dies: the shown tab goes on over SSH, the idle one is not touched; crd back: a quiet terminal takes the screen. */
+    @Test fun aDeadDaemonCostsOnlyTheShownTabAndTheWayBackIsQuiet() {
+        val r = rig()
+        val first = r.Tui("claude-server-first"); val a = r.Tui("claude-server-a"); val b = r.Tui("claude-server-b")
+        val app = r.App(); val d = Display(app)
+        app.open(d, first, a, b)
+        r.fx.killOwnDaemon()
+        waitUntil(60_000, "b over SSH") { !app.noShell(b.name) && app.tabs.getTab(b.name)?.status == SessionStatus.ACTIVE }
+        assertTrue(app.noShell(a.name))
+        assertEquals(SessionStatus.ACTIVE, app.tabs.getTab(a.name)?.status)
+        waitUntil(20_000, "a tmux client") { r.f.tmux("list-clients", "-t", "=${b.name}").out.isNotBlank() }
+        app.orch.sendInput(b.name, "ssh")
+        waitUntil(20_000, "the keys over SSH") { b.raw() == "ssh" }
+        r.fx.restartDaemon()
+        app.awaitTerm()
+        waitUntil(180_000, "b through crd again") { app.noShell(b.name) && app.orch.terminalOverCrd(b.name) }
+        app.orch.sendInput(b.name, "+crd")
+        waitUntil(20_000, "the keys through crd: ${b.raw()}") { b.raw() == "ssh+crd" }
+    }
+
+    @Test fun crdTermOffStopsOnlyTheTerminals() {
+        val r = rig()
+        val first = r.Tui("claude-server-first"); val a = r.Tui("claude-server-a")
+        val app = r.App(); val d = Display(app)
+        app.open(d, first, a)
+        val feats = app.feats()!!
+        File(r.f.home, ".claude-remote/crd-term.off").writeText("")
+        waitUntil(30_000, "a over SSH") { !app.noShell(a.name) && app.tabs.getTab(a.name)?.status == SessionStatus.ACTIVE }
+        assertTrue(app.ready(), "messages still go through crd: $feats")
+        app.orch.sendMessage(a.name, "hi"); a.awaitSent(1)
+        assertEquals("paste", a.sent().single().via)
+    }
+
+    /** The whole [App] over the tab of [a], as on a device: the chat is open, and when Claude asks it shows the terminal by itself. */
+    @OptIn(ExperimentalComposeUiApi::class)
+    private inner class Screen(val r: InputCrdRig, val app: InputCrdRig.App, val d: Display, val a: InputCrdRig.Tui) : AutoCloseable {
+        private val scene = ImageComposeScene(1400, 1000)
+        private val events = File(r.f.home, ".cache/claude-remote/events").also { it.parentFile.mkdirs() }
+        private val pid = r.f.tmux("display-message", "-p", "-t", "=${a.name}:", "#{pane_pid}").out.trim()
+
+        /** Runs once, right after the terminal has shown itself. */
+        var onShown: (() -> Unit)? = null
+
+        init {
+            val prefs = InMemoryKeyValueStore()
+            val settings = AppSettings(prefs).apply { crTerminalView = CRTerminalView.Transcript; velinStartOffered = true; autoOpenTerminalOnPrompt = true }
+            DesktopRuntime.openTabOnStart = a.name
+            scene.setContent {
+                App(ServerStorage(prefs).also { it.addServer(r.f.server) }, settings, app.tabs, app.orch, FolderPolicyStorage(prefs), AccountColorStorage(prefs),
+                    composeTerminalUnderTranscript = true,
+                    terminalContent = { m ->
+                        TerminalOnDisplay { on -> app.orch.setTerminalShown(on); if (on) onShown?.also { onShown = null }?.invoke() }
+                        Box(m)
+                    })
+            }
+            frames("the chat covers the terminal") { !attached() }
+        }
+
+        fun frames(what: String, ms: Long = 30_000, done: () -> Boolean) = waitUntil(ms, what) { scene.render(System.nanoTime()).close(); done() }
+        fun attached() = r.f.tmux("list-clients", "-t", "=${a.name}").out.isNotBlank()
+        fun activity() = app.orch.sessionActivities.value[a.name]
+        fun bar() = app.orch.terminalBars.value[a.name]?.text
+
+        /** Claude asks, and the dialog is in the terminal on the display. */
+        fun ask() {
+            fun b64(t: String) = java.util.Base64.getEncoder().encodeToString(t.toByteArray())
+            a.file("approved").delete(); a.file("denied").delete(); d.clear(a.name)
+            a.openDialog()
+            events.appendText("claude-remote-ev perm ${b64(a.name)} ${System.currentTimeMillis()} $pid ${b64("Bash: touch x")}\n")
+            frames("the terminal shows itself") { activity() == SessionActivity.APPROVAL_NEEDED && "Do you want to proceed?" in d.of(a.name) }
+        }
+
+        fun over() {
+            a.file("dialog").delete()
+            frames("the box again") { "Do you want to proceed?" !in a.screen() }
+        }
+
+        override fun close() {
+            DesktopRuntime.openTabOnStart = null
+            scene.close()
+        }
+    }
+
+    private val rounds = System.getenv("CRD_ANSWER_ROUNDS")?.toInt() ?: 3
+
+    /**
+     * The chat is open, Claude asks, the app shows the terminal by itself, and the answer takes it away again: the whole [App] decides
+     * that, as on a device. Every answer is in the pane once. `CRD_ANSWER_ROUNDS` = how often each is given.
+     */
+    @Test fun anAnswerThatHidesTheTerminalArrivesOnce() {
+        val r = rig()
+        val first = r.Tui("claude-server-first"); val a = r.Tui("claude-server-a")
+        val app = r.App(); val d = Display(app)
+        app.open(d, first, a)
+        Screen(r, app, d, a).use { s ->
+            val lost = ArrayList<String>()
+            val answers = listOf<Triple<String, String, (String) -> Unit>>(
+                Triple("Enter", "\r") { app.orch.sendInput(a.name, it) }, Triple("1", "1") { app.orch.sendInput(a.name, it) },
+                Triple("y", "y") { app.orch.sendInput(a.name, it) }, Triple("Escape", "\u001b") { app.orch.sendInput(a.name, it) },
+                Triple("the button y", "\r") { app.orch.sendClaudeCommand(a.name, it) },
+            )
+            for ((name, key, press) in answers) repeat(rounds) { round ->
+                val before = a.raw()
+                s.ask()
+                s.frames("the image is whole") { app.live(a.name) }
+                press(key)
+                runCatching { s.frames("the answer", 4_000) { a.file(if (key == "\u001b") "denied" else "approved").exists() } }
+                runCatching { s.frames("the chat again", 4_000) { !s.attached() } }
+                val got = a.raw().removePrefix(before)
+                val chat = app.strip(a.name).map { it.toString() }
+                if (got != key || s.attached() || chat.isNotEmpty()) lost += "$name #$round: pane ${got.map { it.code }}, attached ${s.attached()}, chat $chat, ${s.bar()}"
+                s.over()
+            }
+            println("answers: ${answers.size * rounds - lost.size} of ${answers.size * rounds}")
+            assertTrue(lost.isEmpty(), "${lost.size} of ${answers.size * rounds}:\n" + lost.joinToString("\n"))
+        }
+    }
+
+    /**
+     * An answer typed the moment the terminal shows itself, before its image is whole, or right behind a key that did not go in: it is not
+     * sent, so the dialog waits on, its terminal stays with the reason above it, and the same answer a second later goes in once.
+     */
+    @Test fun anAnswerRefusedAtOnceLeavesTheDialogOnTheScreen() {
+        val r = rig()
+        val first = r.Tui("claude-server-first"); val a = r.Tui("claude-server-a")
+        val app = r.App(); val d = Display(app)
+        app.open(d, first, a)
+        val locked = ArrayList<Long>()
+        Screen(r, app, d, a).use { s ->
+            val wrong = ArrayList<String>()
+            for (behindAHole in listOf(false, true)) repeat(rounds) { round ->
+                val before = a.raw()
+                if (!behindAHole) s.onShown = {
+                    val shown = System.nanoTime()
+                    app.orch.sendInput(a.name, "\r")
+                    waitUntil(20_000, "the image is whole", stepMs = 1) { app.live(a.name) }
+                    locked += (System.nanoTime() - shown) / 1_000_000
+                }
+                s.ask()
+                if (behindAHole) {
+                    s.frames("the image is whole") { app.live(a.name) }
+                    app.orch.sendInput(a.name, "\u001b[99z"); app.orch.sendInput(a.name, "\r")
+                }
+                val told = s.bar()
+                runCatching { s.frames("", 3_000) { false } }
+                val now = "${s.activity()}, attached ${s.attached()}, pane ${a.raw().removePrefix(before).map { it.code }}, told $told, chat ${app.strip(a.name)}"
+                val right = "${SessionActivity.APPROVAL_NEEDED}, attached true, pane [], told ${if (behindAHole) "Neodesláno: klávesu neumím poslat." else "Neodesláno: načítám obrazovku."}, chat []"
+                if (now != right) wrong += "hole $behindAHole #$round: $now"
+                else {
+                    app.orch.sendInput(a.name, "\r")
+                    s.frames("the answer after a pause") { a.file("approved").exists() }
+                    s.frames("the chat again") { !s.attached() }
+                    assertEquals("\r", a.raw().removePrefix(before))
+                }
+                s.over()
+                runCatching { s.frames("the bar is gone", 8_000) { s.bar() == null } }
+            }
+            println("answers: keys refused for ${locked.sorted()} ms after the terminal showed itself")
+            assertTrue(wrong.isEmpty(), wrong.joinToString("\n"))
+        }
+    }
+
+    /** Away and back under a key: the daemon draws the whole image again in the same gen, and every key is in the pane once. */
+    @Test fun aKeyUnderAShortLeaveArrivesOnceAndTheImageComesAnew() {
+        val r = rig()
+        val first = r.Tui("claude-server-first"); val a = r.Tui("claude-server-a"); val b = r.Tui("claude-server-b")
+        val app = r.App(); val d = Display(app)
+        app.open(d, first, a, b)
+        app.orch.switchTab(a.name)
+        var typed = ""
+        for (i in 0 until 2 * rounds) {
+            waitUntil(20_000, "round $i: the image is whole (${app.orch.terminalBars.value[a.name]?.text})") { app.live(a.name) }
+            app.orch.sendInput(a.name, "-")
+            typed += "-"
+            waitUntil(10_000, "round $i: a new key (${a.raw()})") { a.raw() == typed }
+            app.orch.sendInput(a.name, "+")
+            if (i % 2 == 0) { app.orch.setTerminalShown(false); d.clear(a.name); app.orch.setTerminalShown(true) }
+            else { app.orch.switchTab(b.name); app.orch.switchTab(a.name) }
+            typed += "+"
+            waitUntil(10_000, "round $i: the key under the leave (${a.raw()})") { a.raw() == typed }
+            d.awaits(a.name, "\u276f")
+        }
+        assertEquals(typed, a.raw()); assertEquals("", b.raw())
+    }
+
+    /** The daemon does not answer within the second: the chat says so, and the key is not sent again. */
+    @Test fun aKeyWithoutAnAnswerIsToldInTheChat() {
+        val r = rig()
+        val first = r.Tui("claude-server-first"); val a = r.Tui("claude-server-a")
+        val app = r.App(); val d = Display(app)
+        app.open(d, first, a)
+        waitUntil(20_000, "the image is whole") { app.live(a.name) }
+        r.fx.signalOwnDaemon("STOP")
+        try {
+            app.orch.sendInput(a.name, "k")
+            app.orch.setTerminalShown(false)
+            waitUntil(5_000, "the chat tells (${app.strip(a.name)})") { app.strip(a.name).isNotEmpty() }
+        } finally {
+            r.fx.signalOwnDaemon("CONT")
+        }
+        assertEquals("Klávesy z terminálu: Možná došlo, zkontroluj v přepisu", com.clauderemote.ui.outgoingLine(app.strip(a.name).single()))
+        app.orch.setTerminalShown(true)
+        waitUntil(30_000, "the image is whole again") { app.live(a.name) }
+        assertTrue(a.raw() == "" || a.raw() == "k", a.raw())
+    }
+
+    private fun todaysWay(r: InputCrdRig, why: String) {
+        val a = r.Tui("claude-server-a"); val b = r.Tui("claude-server-b")
+        val app = r.App(); val d = Display(app)
+        app.open(a); app.awaitUp(); app.open(b)
+        app.orch.switchTab(b.name); app.orch.switchTab(a.name)
+        d.awaits(a.name, "\u276f")
+        app.orch.sendInput(a.name, "k")
+        waitUntil(10_000, "the key") { a.raw() == "k" }
+        for (t in listOf(a, b)) {
+            assertNotNull(app.orch.getConnection(t.name), why)
+            assertFalse(app.orch.terminalOverCrd(t.name), why)
+        }
+        assertTrue(r.logs.none { "goes through crd" in it }, why)
+        assertNotNull(app.feats(), "the connection stands: ${app.orch.connectionRegistry.crp?.status(r.serverId)}")
+    }
+
+    @Test fun withoutCrdTermNothingIsDifferent() = todaysWay(rig("crd-ev", "crd-tx", "crd-in"), "crd-term is off")
+
+    /** With `CRD_OLD_BIN` = a crd without `term.pty` (0.3.0). */
+    @Test fun aDaemonWithoutTerminalsMeansTodaysWay() {
+        val old = System.getenv("CRD_OLD_BIN")?.let(::File)
+        assumeTrue("CRD_OLD_BIN is not set: no real old crd in this run", old != null) // skipped, not passed
+        val r = rig(binary = old)
+        todaysWay(r, "crd offers no term.pty")
+        println("real old crd: ${r.f.run(old!!.absolutePath, "version").out.trim()}")
+    }
+}

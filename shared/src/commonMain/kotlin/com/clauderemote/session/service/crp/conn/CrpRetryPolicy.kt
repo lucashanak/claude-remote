@@ -19,6 +19,10 @@ import kotlin.random.Random
  * - `gap` (B2b V1 a): at once (a durable stream lost its place; the daemon is fine), but a 4th within [windowMs] — after
  *   [gapLimit] — takes the normal backoff, without a strike (the wait is the lease and the watcher's bounce, KBK-11);
  * - cap: at most [reconnectCap] attempts within [windowMs], else the next waits at least [capDelayMs].
+ * - with a terminal on the display (`terminal`, batch B7): `eof`, `timeout`, `no-channel`, `term-silent` are retried within
+ *   0–500 ms, then after 1, 2 and 4 s, then by the backoff; from the start again when the transport came back or a terminal was
+ *   shown ([terminalFresh]) or a connection held [termHealthyMs]. Such attempts have a cap of their own, [termCap] within
+ *   [windowMs], and never count towards [reconnectCap].
  *
  * B2a E4: one instance per server and PROCESS (`CrpProcessState`), shared by every connection object of that server —
  * a recreated activity builds a new orchestrator and new connections, but the strikes, supersedes and the cap go on;
@@ -38,9 +42,18 @@ internal class CrpRetryPolicy(
     private val shutdownRepeatMs: Long = 60_000,
     private val healthyUpMs: Long = 60_000,
     private val gapLimit: Int = 3,
+    private val termSteps: LongArray = longArrayOf(500, 1_000, 2_000, 4_000),
+    private val termCap: Int = 20,
+    private val termHealthyMs: Long = 10_000,
+    private val termSilentLimit: Int = 3,
 ) {
+    companion object {
+        /** The ends a waiting terminal is retried quickly after. */
+        val TERM_QUICK = setOf(CrpCause.EOF, CrpCause.TIMEOUT, CrpCause.NO_CHANNEL, CrpCause.TERM_SILENT)
+    }
+
     sealed interface Decision {
-        data class Retry(val delayMs: Long) : Decision
+        data class Retry(val delayMs: Long, /** Sooner than the backoff, for a terminal. */ val quick: Boolean = false) : Decision
         /** Wait for the next bootstrap or app start. */
         data object Park : Decision
         data class Off(val reason: String) : Decision
@@ -52,18 +65,41 @@ internal class CrpRetryPolicy(
     private val attempts = ArrayDeque<Long>()
     private val gaps = ArrayDeque<Long>()
     private var lastShutdownAt: Long? = null
+    private var termStep = 0
+    private val termAttempts = ArrayDeque<Long>()
+    private val termSilent = ArrayDeque<Long>()
 
     /** Strikes counted within the window at [now] (tests, diagnostics). */
     @Synchronized fun strikes(now: Long): Int { trim(strikes, now); return strikes.size }
 
     /** An attempt (a HELLO) starts at [now]. */
-    @Synchronized fun onAttempt(now: Long) { attempts.addLast(now); trim(attempts, now) }
+    @Synchronized fun onAttempt(now: Long, terminal: Boolean = false) {
+        val q = if (terminal) termAttempts else attempts
+        q.addLast(now)
+        trim(q, now)
+    }
+
+    /** The quick steps begin again. */
+    @Synchronized fun terminalFresh() { termStep = 0 }
+
+    /** The next quick wait; null = none is left, or the terminals' cap is reached. */
+    @Synchronized fun quick(now: Long): Long? {
+        trim(termAttempts, now)
+        if (termAttempts.size >= termCap || termStep >= termSteps.size) return null
+        val i = termStep++
+        return if (i == 0) random.nextLong(0, termSteps[0] + 1) else termSteps[i]
+    }
+
+    /** The terminals' 5 s ping found this connection silent [termSilentLimit] times within [windowMs]: the normal ping until those are old. */
+    @Synchronized fun termPingSlow(now: Long): Boolean = termSilent.isNotEmpty() && now - termSilent.last() < windowMs && termSilent.size >= termSilentLimit
 
     /** A connection reached Up and stayed for [upMs] before it ended. */
-    private fun onUpLasted(upMs: Long) { if (upMs >= healthyUpMs) step = 0 }
+    private fun onUpLasted(upMs: Long) { if (upMs >= healthyUpMs) step = 0; if (upMs >= termHealthyMs) termStep = 0 }
 
-    @Synchronized fun decide(cause: CrpCause, retryMs: Long?, now: Long, foreground: Boolean, upMs: Long = 0): Decision {
+    @Synchronized fun decide(cause: CrpCause, retryMs: Long?, now: Long, foreground: Boolean, upMs: Long = 0, terminal: Boolean = false): Decision {
         onUpLasted(upMs)
+        if (cause == CrpCause.TERM_SILENT) { trim(termSilent, now); termSilent.addLast(now) }
+        if (terminal && cause in TERM_QUICK) quick(now)?.let { return Decision.Retry(it, quick = true) }
         val base: Long = when (cause) {
             CrpCause.ABSENT, CrpCause.VERSION, CrpCause.OFF -> return Decision.Park
             CrpCause.HUNG, CrpCause.PROTO -> {
@@ -89,11 +125,13 @@ internal class CrpRetryPolicy(
             }
             // SHIM_HELD (dodatek B2a-4 R1) never ends an attempt — the connection waits it out before the next one
             CrpCause.STALE, CrpCause.EOF, CrpCause.TIMEOUT, CrpCause.DAEMON_DOWN, CrpCause.NO_CHANNEL, CrpCause.IDLE,
-            CrpCause.SHIM_HELD ->
+            CrpCause.SHIM_HELD, CrpCause.TERM_SILENT ->
                 backoff(foreground)
         }
         trim(attempts, now)
-        val capped = if (attempts.size >= reconnectCap) maxOf(base, capDelayMs) else base
+        trim(termAttempts, now)
+        val full = if (terminal) termAttempts.size >= termCap else attempts.size >= reconnectCap
+        val capped = if (full) maxOf(base, capDelayMs) else base
         return Decision.Retry(capped)
     }
 

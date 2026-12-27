@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"net"
 	"os"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -230,3 +231,46 @@ func mkdirPrivate(dir string) error {
 	}
 	return os.Chmod(dir, 0o700)
 }
+
+// FreePTYs is how many more terminals the host can open. The limit is max= of the mount of /dev/pts: in a container the
+// sysctl shows the host's.
+func FreePTYs() int {
+	mounts, _ := os.ReadFile("/proc/self/mountinfo")
+	limit := ptyLimit(string(mounts))
+	if limit == 0 {
+		b, _ := os.ReadFile("/proc/sys/kernel/pty/max")
+		limit, _ = strconv.Atoi(strings.TrimSpace(string(b)))
+	}
+	d, err := os.Open("/dev/pts")
+	if err != nil {
+		return 0
+	}
+	defer d.Close()
+	names, _ := d.Readdirnames(-1)
+	for _, n := range names {
+		if _, err := strconv.Atoi(n); err == nil {
+			limit--
+		}
+	}
+	return limit
+}
+
+// ptyLimit is max= of /dev/pts in a mountinfo, 0 = not there.
+func ptyLimit(mountinfo string) (limit int) {
+	for _, l := range strings.Split(mountinfo, "\n") {
+		f := strings.Fields(l)
+		if len(f) < 10 || f[4] != "/dev/pts" {
+			continue
+		}
+		for _, o := range strings.Split(f[len(f)-1], ",") {
+			if v, ok := strings.CutPrefix(o, "max="); ok {
+				limit, _ = strconv.Atoi(v)
+			}
+		}
+	}
+	return limit
+}
+
+// NoCore forbids core dumps: the memory holds what users type. Not PR_SET_DUMPABLE, which would hide /proc/<pid>/exe
+// from the installer.
+func NoCore() error { return syscall.Setrlimit(syscall.RLIMIT_CORE, &syscall.Rlimit{}) }

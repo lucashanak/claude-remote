@@ -24,7 +24,7 @@ import time
 
 import jarvislib as J
 
-WATCH_RE = re.compile(r"w-\d{8}T\d{6}-[0-9a-f]{4}")
+WATCH_RE = re.compile(r"w-\d{8}T\d{6}-(?:[0-9a-f]{4}){1,2}")
 KINDS = ("stop", "waiting", "ci", "usage")
 # A ref goes to git and gh as an ARGUMENT: it may never start with '-' (an option) and holds no shell or revision
 # syntax (`..`, `@{`, `^`, `~`, `:`), so it names a branch or a commit and nothing else.

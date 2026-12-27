@@ -74,7 +74,7 @@ BLOCKED = {
 }
 COUNTED = " třikrát po sobě"  # said only when it is true of all three
 # the line of a wake as the box shows it, without blanks (Mail.norm_box), or what C-u left of it
-WAKE_BOX_RE = re.compile(r"\[jarviswake(w-\d{8}T\d{6}-[0-9a-f]{4})\](\d{0,4})(.*)")
+WAKE_BOX_RE = re.compile(r"\[jarviswake(w-\d{8}T\d{6}-(?:[0-9a-f]{4}){1,2})\](\d{0,4})(.*)")
 UP_TEXT = "Jarvis zase běží, pane."
 UP_BLOCKED_TEXT = "Probuzení se k Jarvisovi už zase dostane, pane."
 

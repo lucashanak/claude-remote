@@ -42,18 +42,27 @@ internal class TransportWriteGuard(private val connectTimeoutMs: Int) : com.jcra
         }
     }
 
-    override fun getInputStream(socket: Socket) = socket.getInputStream()
+    /** What the socket of this factory carries ([SshManager]'s write watchdog). */
+    val pulse = LinkPulse()
+
+    override fun getInputStream(socket: Socket): java.io.InputStream =
+        object : java.io.FilterInputStream(socket.getInputStream()) {
+            override fun read(): Int = super.read().also { if (it >= 0) pulse.inbound() }
+            override fun read(b: ByteArray, off: Int, len: Int): Int = super.read(b, off, len).also { if (it > 0) pulse.inbound() }
+        }
 
     override fun getOutputStream(socket: Socket): OutputStream {
         val raw = socket.getOutputStream()
-        return Guarded(outputForTest?.invoke(raw) ?: raw, socket)
+        val out = outputForTest?.invoke(raw) ?: raw
+        pulse.abort = { runCatching { out.close() } }
+        return Guarded(out, socket, pulse)
     }
 
-    private class Guarded(private val out: OutputStream, private val socket: Socket) : OutputStream() {
+    private class Guarded(private val out: OutputStream, private val socket: Socket, private val pulse: LinkPulse) : OutputStream() {
         private val broken = AtomicBoolean(false)
 
-        override fun write(b: Int) = guard { out.write(b) }
-        override fun write(b: ByteArray, off: Int, len: Int) = guard { out.write(b, off, len) }
+        override fun write(b: Int) = guard { out.write(b); pulse.wrote(1) }
+        override fun write(b: ByteArray, off: Int, len: Int) = guard { out.write(b, off, len); pulse.wrote(len) }
         override fun flush() = guard { out.flush() }
         override fun close() = out.close()
 

@@ -96,9 +96,14 @@ WARN_BEFORE = "restart ukončí workflow a procesy, které v {short} běží"
 WARN_AFTER = "Restart ukončil workflow a procesy, které v {short} běžely."
 
 
-def new_id(ms):
+def new_id(ms, used=()):
+    """F5m: the app takes exactly 4 hex digits here (SessionSwitch.ID), so an id in use is drawn again, not made longer
+    as the other ids."""
     t = datetime.datetime.fromtimestamp(ms / 1000, datetime.timezone.utc).strftime("%Y%m%dT%H%M%S")
-    return f"sw-{t}-{secrets.token_hex(2)}"
+    while True:
+        rid = f"sw-{t}-{secrets.token_hex(2)}"
+        if rid not in used:
+            return rid
 
 
 def sdir(env):

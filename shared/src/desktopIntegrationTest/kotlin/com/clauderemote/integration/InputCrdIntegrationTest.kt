@@ -15,7 +15,7 @@ import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
 /**
- * Batch B6 end to end ([InputCrdRig]): the real app side (orchestrator, terminal shells, CRP layer) and the REAL crd 0.3.0
+ * Batch B6 end to end ([InputCrdRig]): the real app side (orchestrator, terminal shells, CRP layer) and the REAL crd
  * deliver chat messages into a stand-in claude on a private tmux. Every test looks at what the pane really got: which text,
  * how many times, and which way (`paste` = crd, `keys` = today's path, Stage A).
  */

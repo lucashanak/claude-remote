@@ -47,15 +47,18 @@ class SessionOrchestratorWiringTest {
     }
 
     @AfterTest fun tearDown() {
+        // one left behind wakes at the CommFlags of another test class, and its bootstrap listens to the install requests there
+        made.forEach { it.shutdownForTest() }
         FileLogger.platformLog = savedLog
         SshSessionHelper.execChannelsProvider = null
         SshSessionHelper.liveSessionProvider = null
         CommFlags.resetForTest()
     }
 
-    private fun orchestrator() = SessionOrchestrator(storage, tabs)
+    private val made = mutableListOf<SessionOrchestrator>()
+    private fun orchestrator() = SessionOrchestrator(storage, tabs).also { made += it }
 
-    /** For tests that make the orchestrator ask for a bootstrap: the real one subscribes to process-wide request flows for the rest of the JVM. */
+    /** For tests that make the orchestrator ask for a bootstrap: the real one subscribes to process-wide request flows. */
     private fun orchestratorWithFakeBootstrap() = orchestrator().also { it.connectionRegistry.bootstrap = FakeBootstrap() }
 
     private fun tab(id: String, tmux: String) = ClaudeSession(

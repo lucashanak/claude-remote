@@ -129,6 +129,8 @@ internal class CrpConnection(
      * The layer counts a flap only while crd and at least one stream lever are on at that moment (RA2b-1).
      */
     private val recordFlap: (nowMs: Long) -> Boolean = { false },
+    /** The terminals of this server (B7); null or nothing on the display = everything as without them. */
+    private val term: CrpTermPort? = null,
 ) {
     companion object {
         val PROTO: List<Int> = listOf(1)
@@ -137,6 +139,15 @@ internal class CrpConnection(
         const val PING_BG_MS = 120_000L
         const val DEAD_EXTRA_MS = 5_000L
         const val STOP_GRACE_MS = 1_000L
+
+        /** With a terminal on the display: 5 s, so dead after 15 s. The daemon is told [PING_FG_MS] all the same. */
+        const val PING_TERM_MS = 5_000L
+
+        /** A silence this long is told to the terminals ([CrpTermPort.onSilence]). */
+        const val TERM_CHECKING_MS = 7_000L
+
+        /** A connection a quick retry made that ends sooner is no flap. */
+        const val TERM_FLAP_MS = 10_000L
 
         /** E1d: the longest stretch a busy transport suspends the liveness verdict. */
         const val BUSY_MAX_MS = 300_000L
@@ -167,6 +178,10 @@ internal class CrpConnection(
     @Volatile private var stopped: String? = null
     private var job: Job? = null
     private val wake = Channel<Unit>(Channel.CONFLATED)
+    private val hurry = Channel<Unit>(Channel.CONFLATED)
+
+    /** The attempt under way was made by a quick retry (event loop). */
+    private var quickAttempt = false
     private val events = Channel<Ev>(Channel.UNLIMITED)
     private var attemptSeq = 0L
     private val errLimiter = CrpLogLimiter(clock)
@@ -223,7 +238,7 @@ internal class CrpConnection(
     @Synchronized
     fun start() {
         if (job != null || stopped != null) return
-        job = scope.launch(io) { loop() }
+        job = scope.launch(io) { try { loop() } finally { termDown(endKind(null, null)) } }
     }
 
     /**
@@ -257,6 +272,37 @@ internal class CrpConnection(
         events.trySend(FgChanged())
     }
 
+    /** A terminal came on the display or left it, or the transport came back while one is there. */
+    fun terminalChanged() {
+        events.trySend(FgChanged())
+        if (watched()) {
+            policy.terminalFresh()
+            hurry.trySend(Unit)
+        }
+    }
+
+    private fun watched(): Boolean = term?.watching == true
+
+    /** The 5 s ping holds now. */
+    private fun termPing(): Boolean = watched() && !policy.termPingSlow(clock())
+
+    /** The wait before the next attempt; a terminal that comes on the display, or the transport coming back under one, cuts it short. */
+    private suspend fun pause(ms: Long, cause: CrpCause) {
+        if (term == null || cause !in CrpRetryPolicy.TERM_QUICK) return delay(ms)
+        while (hurry.tryReceive().isSuccess) { /* what came before the end is in the decision already */ }
+        val until = clock() + ms
+        while (true) {
+            val left = until - clock()
+            if (left <= 0) return
+            withTimeoutOrNull(left) { hurry.receive() } ?: return
+            val quick = (if (watched()) policy.quick(clock()) else null) ?: continue
+            if (quick >= until - clock()) continue
+            quickAttempt = true
+            setState(CrpState.Down(cause, quick))
+            return delay(quick)
+        }
+    }
+
     private fun setState(s: CrpState) {
         synchronized(this) { if (stopped != null) return }
         _state.value = s
@@ -285,8 +331,10 @@ internal class CrpConnection(
                 // §1.4: `att` incremented and persisted, then backoff (the next HELLO increments once more)
                 try { store.nextAttempt(serverId) } catch (e: CancellationException) { throw e } catch (_: Exception) {}
             }
-            val decision = policy.decide(end.cause, end.retryMs, clock(), fg, end.upMs)
+            val decision = policy.decide(end.cause, end.retryMs, clock(), fg, end.upMs, watched())
             closeStreams(end, decision)
+            termDown(endKind(end, decision))
+            quickAttempt = (decision as? CrpRetryPolicy.Decision.Retry)?.quick == true
             when (val d = decision) {
                 is CrpRetryPolicy.Decision.Off -> {
                     synchronized(this) { if (stopped == null) stopped = d.reason }
@@ -302,7 +350,7 @@ internal class CrpConnection(
                 }
                 is CrpRetryPolicy.Decision.Retry -> {
                     setState(CrpState.Down(end.cause, d.delayMs))
-                    delay(d.delayMs)
+                    pause(d.delayMs, end.cause)
                 }
             }
         }
@@ -331,20 +379,28 @@ internal class CrpConnection(
         val su = streamUp ?: return
         streamUp = null
         su.link.end()
-        val reason = stopped
-        val kind = when {
-            released() || reason == "released" -> CrpStreamEnd.RELEASED
-            decision is CrpRetryPolicy.Decision.Off || reason == "jsch-window" -> CrpStreamEnd.CONN_OFF
-            reason != null || end == null || decision is CrpRetryPolicy.Decision.Park -> CrpStreamEnd.STOPPED
-            recordFlap(clock()) -> {
-                log("CRP $serverId streams off cause=flaps")
-                CrpStreamEnd.STREAMS_OFF
-            }
-            else -> CrpStreamEnd.RETRY
+        var kind = endKind(end, decision)
+        // B7: while a terminal is on the display its own switch-off counts the losses; the streams' flaps are not its matter
+        val flap = !watched() && !(quickAttempt && (end?.upMs ?: 0) < TERM_FLAP_MS)
+        if (kind == CrpStreamEnd.RETRY && flap && recordFlap(clock())) {
+            log("CRP $serverId streams off cause=flaps")
+            kind = CrpStreamEnd.STREAMS_OFF
         }
         val down = CrpStreamDown(su.att, end?.cause ?: CrpCause.IDLE, kind)
         for (h in streams) guarded("down", h.st) { h.onDown(down) }
     }
+
+    private fun endKind(end: End?, decision: CrpRetryPolicy.Decision?): CrpStreamEnd {
+        val reason = stopped
+        return when {
+            released() || reason == "released" -> CrpStreamEnd.RELEASED
+            decision is CrpRetryPolicy.Decision.Off || reason == "jsch-window" -> CrpStreamEnd.CONN_OFF
+            reason != null || end == null || decision is CrpRetryPolicy.Decision.Park -> CrpStreamEnd.STOPPED
+            else -> CrpStreamEnd.RETRY
+        }
+    }
+
+    private fun termDown(kind: CrpStreamEnd) { term?.let { t -> guarded("down", "term") { t.onDown(kind) } } }
 
     private fun logFallback(end: End) {
         if (end.cause == seriesCause) { seriesCount++; return }
@@ -379,7 +435,7 @@ internal class CrpConnection(
             return End(CrpCause.NO_CHANNEL)
         }
         val id = ++attemptSeq
-        policy.onAttempt(clock())
+        policy.onAttempt(clock(), watched())
         val decoder = CrpDecoder(CrpDir.S2C, skipJunk = true)
         val writer = CrpWriter(pipe, io, clock) { events.trySend(WriteFailed(id)) } // any failed write ends it (VA-4)
         // neither the reader nor the control writer is a child of the attempt: a read or a write blocked in the transport
@@ -502,6 +558,8 @@ internal class CrpConnection(
         var busyEndAt = Long.MIN_VALUE // E1d: when the last busy stretch ended: the dead limit and the stall count from it
         var frozen = false
         var sentFg = helloFg
+        var fast = termPing() // B7: the ping the ticker and the dead limit go by now; changed only by FgChanged below
+        var silenceTold = false
         var ticker: Job? = null
         fun upMs(): Long? = if (link != null) clock() - upAt else null
 
@@ -565,7 +623,7 @@ internal class CrpConnection(
 
         fun startTicker(): Job = launch {
             while (true) {
-                val p = tickMs()
+                val p = tickMs(fg, fast)
                 delay(p)
                 events.send(Tick(id, p))
             }
@@ -579,7 +637,13 @@ internal class CrpConnection(
         fun liveness(now: Long, periodMs: Long): End? {
             if (now - lastTick > 2 * periodMs) frozen = true // the timer did not tick on time: frozen process
             lastTick = now
-            val pingMs = pingMs()
+            if (termPing() != fast) events.trySend(FgChanged()) // the slow stretch began or ended
+            val pingMs = if (fast) PING_TERM_MS else pingMs()
+            val stallMs = 2 * pingMs() // a stalled write may close the whole transport: never sooner for a terminal
+            if (fast && !silenceTold && now - deadBase() >= TERM_CHECKING_MS) {
+                silenceTold = true
+                term?.let { t -> guarded("silence", "term") { t.onSilence() } }
+            }
             // P12: the first PING still waiting in the writer is no silence; the dead limit runs from when it went out
             // (P15: the wait of a PING behind one already out and unanswered is silence)
             // E1d: a transport busy with other channels' bytes gives no verdict (≤ BUSY_MAX_MS in one piece)
@@ -595,14 +659,15 @@ internal class CrpConnection(
             }
             val silent = now - deadBase() - held - (ping?.takeIf { !pingOut }?.let { waited(it, now) } ?: 0)
             val stalled = minOf(writer.stalledMs(now), if (busyEndAt == Long.MIN_VALUE) Long.MAX_VALUE else now - busyEndAt)
-            if (silent >= 2 * pingMs + DEAD_EXTRA_MS || stalled >= 2 * pingMs) {
+            if (silent >= 2 * pingMs + DEAD_EXTRA_MS || stalled >= stallMs) {
                 if (frozen) return End(CrpCause.EOF, upFor = upMs())
-                val stalledOut = stalled >= 2 * pingMs
+                val stalledOut = stalled >= stallMs
+                if (fast && !stalledOut) return End(CrpCause.TERM_SILENT, upFor = upMs())
                 // P6/Q2: a write waiting for the channel's window (the peer does not read) is this channel's trouble —
                 // closing the pipe ends it; only time spent in the transport's write with the window open, for the whole
                 // stall limit, needs the transport closed (E3). A long window wait and then a short write is window-stall
                 val inTransport = minOf(stalled, writer.stuckInTransportMs() ?: stalled)
-                val writeStall = stalledOut && inTransport >= 2 * pingMs
+                val writeStall = stalledOut && inTransport >= stallMs
                 onChannelTrouble(writeStall)
                 return End(CrpCause.HUNG, upFor = upMs(), code = if (writeStall) "write-stall" else if (stalledOut) "window-stall" else null)
             }
@@ -628,12 +693,15 @@ internal class CrpConnection(
                     byeBestEffort(ev.error.code)
                     return End(CrpCause.PROTO, upFor = upMs(), code = ev.error.code)
                 }
-                is FgChanged -> if (link != null && sentFg != fg) {
-                    val period = tickMs(sentFg) // the period the running ticker was due with
+                is FgChanged -> if (link != null && (sentFg != fg || fast != termPing())) {
+                    val period = tickMs(sentFg, fast) // the period the running ticker was due with
+                    val fgMoved = sentFg != fg
                     sentFg = fg
-                    send(CrpType.STATE, buildJsonObject { put("fg", sentFg); put("pingMs", pingMs()) })
+                    if (fgMoved) send(CrpType.STATE, buildJsonObject { put("fg", sentFg); put("pingMs", pingMs()) })
                     val now = clock()
-                    if (sentFg) { // back in the foreground (RK-01): ask at once, count the dead limit from now
+                    val faster = termPing() && !fast
+                    fast = termPing()
+                    if ((fgMoved && sentFg) || faster) { // back in the foreground (RK-01): ask at once, count the dead limit from now
                         if (fgGrace) { // ... once per silence (VA-3): a dead daemon is not kept up by switching
                             fgSince = now
                             rebase()
@@ -650,6 +718,7 @@ internal class CrpConnection(
                     lastRx = clock()
                     frozen = false
                     fgGrace = true
+                    silenceTold = false
                     rebase() // the base moved: what PINGs waited before it no longer matters, a PING out is covered
                     val type = f.type ?: continue // an extension frame (0x80-0xFF): skipped
                     if (type == CrpType.BYE) {
@@ -673,16 +742,22 @@ internal class CrpConnection(
                             sentFg = fg
                             send(CrpType.STATE, buildJsonObject { put("fg", sentFg); put("pingMs", pingMs()) })
                         }
+                        fast = termPing()
                         ticker = startTicker()
                         startStreams(id, att, l, f, wallAtWelcome, clock() - helloAt) { c, code -> events.trySend(StreamFail(id, streamCause(c), code)) }
+                        term?.let { t -> guarded("up", "term") { t.onUp(l) } }
                         continue
                     }
                     when (type) {
                         CrpType.PING -> f.int("t")?.let { t -> send(CrpType.PONG, buildJsonObject { put("t", t) }) }
-                        CrpType.PONG -> f.int("t")?.let { t -> streamUp?.takeIf { it.id == id }?.link?.pong(t) } // else only the liveness
+                        CrpType.PONG -> f.int("t")?.let { t ->
+                            term?.let { guarded("pong", "term") { it.onPong(t) } }
+                            streamUp?.takeIf { it.id == id }?.link?.pong(t)
+                        } // else only the liveness
                         CrpType.RPCPART, CrpType.RPCRES -> f.int("id")?.let { link.route(it, f) }
                         CrpType.INACK -> if (!link.onInputAck(f)) inAckDropped(f)
                         CrpType.ERR -> if (!onStreamRefusal(id, f)) onErr(link, f)
+                        CrpType.TOUT, CrpType.TSTATE, CrpType.TINACK -> term?.let { t -> guarded("frame", "term") { t.onFrame(f) } }
                         CrpType.EV, CrpType.SNAP, CrpType.TX -> onStreamFrame(id, type, f)
                         else -> Unit
                     }
@@ -693,8 +768,8 @@ internal class CrpConnection(
     }
 
     /** Liveness tick: a third of the ping interval, between 1 s and 40 s. */
-    private fun tickMs(foreground: Boolean = fg): Long =
-        ((if (foreground) PING_FG_MS else PING_BG_MS) / 3).coerceIn(1_000, 40_000)
+    private fun tickMs(foreground: Boolean, termPing: Boolean): Long =
+        ((if (termPing) PING_TERM_MS else if (foreground) PING_FG_MS else PING_BG_MS) / 3).coerceIn(1_000, 40_000)
 
     private fun welcome(id: Long, f: CrpFrame, writer: CrpWriter, handshakeMs: Long, att: Long): CrpLink? {
         val proto = f.int("proto")?.toInt()

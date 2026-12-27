@@ -32,8 +32,8 @@ import unicodedata
 
 import jarvislib as J
 
-ID_RE = re.compile(r"g-\d{8}T\d{6}-[0-9a-f]{4}")
-NEED_RE = re.compile(r"n-\d{8}T\d{6}-[0-9a-f]{4}")
+ID_RE = re.compile(r"g-\d{8}T\d{6}-(?:[0-9a-f]{4}){1,2}")
+NEED_RE = re.compile(r"n-\d{8}T\d{6}-(?:[0-9a-f]{4}){1,2}")
 KINDS = ("mandate", "unblocked")
 WAITS = ("none", "session", "ci")
 

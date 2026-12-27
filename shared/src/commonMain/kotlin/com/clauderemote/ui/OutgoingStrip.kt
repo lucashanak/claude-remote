@@ -18,7 +18,7 @@ import com.clauderemote.ui.theme.*
 
 /** What [OutgoingStrip] says about one message (batch B6, R10). */
 internal fun outgoingLine(m: OutgoingMessage): String {
-    val what = if (m.text == null) "Esc" else null
+    val what = m.key.takeIf { m.text == null && it.isNotEmpty() }
     val line = when (m.state) {
         OutgoingMessage.State.SENDING -> "Odesílá se"
         OutgoingMessage.State.NOT_SENT -> "Nedošlo: ${m.reason}"

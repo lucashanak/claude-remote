@@ -6,7 +6,7 @@ sweep) and `cr_digest.py` (the delta, the weekly "staré sessions"). Design: `20
 
 The server path is `~/.claude-remote/bin/cr-session` (F0, generated from the app's own builders, I9): this module never
 runs tmux or touches a manifest or a tombstone itself. It only decides WHETHER and WHEN, and calls cr-session:
-- the version must be the one this wrapper knows, else it refuses ("connect the app so it reinstalls cr-session");
+- the version must be at least `CR_SESSION_MIN`, else it refuses ("connect the app so it reinstalls cr-session");
 - close always with the token of `cr-session facts`, never `--force` (that is Lukáš's own, from his shell);
 - PROD/DB-/deploy/Proxmox names (I7) and Jarvis himself are never closed;
 - at most 5 closes on one confirmation and 20 a day (counted in the ops ledger, by Jarvis only).
@@ -47,7 +47,7 @@ import unicodedata
 
 import jarvislib as J
 
-ID_RE = re.compile(r"x-\d{8}T\d{6}-[0-9a-f]{4}")
+ID_RE = re.compile(r"x-\d{8}T\d{6}-(?:[0-9a-f]{4}){1,2}")
 KINDS = ("open", "close", "restore", "approve", "switch", "goal")
 # F6b (H8): the sentences of a proposal Lukáš's bare "ano" may answer, by its kind; Jarvis's last turn must end with one.
 # A kind without its rule here is never proposed and never approved by voice (test_jarvisops)
@@ -62,7 +62,9 @@ SENTENCES = {
 STATES = ("proposed", "approved", "running", "done", "failed", "dropped", "rejected", "expired")
 FINAL = ("done", "failed", "dropped", "rejected", "expired")
 
-CR_SESSION_VERSION = "cr-session v2"
+# the oldest cr-session these tools work with (v6 sees a draft under a long session name); a newer one is fine, the app
+# only adds to its options and output (SessionOpsScript.VERSION). An exact match shut Jarvis out from v3 on (2026-12-01).
+CR_SESSION_MIN = 6
 PROPOSAL_MS = 10 * 60 * 1000
 # F5g B1: an `approve` stands as long as its dialog does, at most this long; for HOT_MS after it was made (or until
 # Lukáš says something else) it is the question he is about to answer and holds the wakes and the account switch
@@ -366,7 +368,7 @@ def scrubbed_env(environ):
 
 def new_id(ms):
     t = datetime.datetime.fromtimestamp(ms / 1000, datetime.timezone.utc).strftime("%Y%m%dT%H%M%S")
-    return f"x-{t}-{secrets.token_hex(2)}"
+    return f"x-{t}-{secrets.token_hex(4)}"
 
 
 def plural_cz(n, one, few, many):
@@ -960,13 +962,14 @@ class CrSession:
         return p.returncode, p.stdout
 
     def check(self):
-        """None, or why cr-session cannot be used (missing, or a version this wrapper does not know)."""
+        """None, or why cr-session cannot be used (missing, or older than CR_SESSION_MIN)."""
         if self._run is None and not os.access(self.path, os.X_OK):
             return "chybí ~/.claude-remote/bin/cr-session: připoj aplikaci k serveru, ať ho doinstaluje"
         rc, out = self.call("version", timeout=5)
         v = (out or "").strip().splitlines()[0].strip() if (out or "").strip() else ""
-        if rc != 0 or v != CR_SESSION_VERSION:
-            return (f"cr-session má jinou verzi ({J.safe_name(v, 30) or 'neznámou'}), znám jen {CR_SESSION_VERSION}: "
+        m = re.fullmatch(r"cr-session v([0-9]{1,6})", v)
+        if rc != 0 or not m or int(m.group(1)) < CR_SESSION_MIN:
+            return (f"cr-session má jinou verzi ({J.safe_name(v, 30) or 'neznámou'}), potřebuji aspoň v{CR_SESSION_MIN}: "
                     f"aktualizuj aplikaci a připoj ji k serveru")
         return None
 
@@ -1779,7 +1782,7 @@ class Ops:
                     if self.switches_today(now) >= JS.PER_DAY:
                         bad.append((n, f"{short}: dnes už {JS.PER_DAY} přesunů, víc ne."))
                         continue
-                    rid = JS.new_id(now)
+                    rid = JS.new_id(now, JS.listing(self.env))
                     req = JS.build_request(rid, now, n, p["sid"], p["frm"], p["to"],
                                            a.get("reason") or p["pwhy"], rec["id"])
                     # the ledger line first: a request file without one is foreign (jarvis-d, the app's grep)

@@ -1,0 +1,20 @@
+[38;5;248m  ⎿  $ touch /home/uzivo/projekt/OK1 && ls -la [39m
+     [38;5;248m/etc/hosts[39m
+
+[38;5;153m────────────────────────────────────────────────────────────────────────────────────────────────────
+[39m [1m[38;5;153mBash command[0m
+ [38;5;248mVytvor soubor[39m
+
+[38;5;239m╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
+[39m [2m│[0m touch /home/uzivo/projekt/OK1 && ls -la
+ [2m│[0m  /etc/hosts
+[38;5;239m╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
+
+[39m Do you want to proceed?
+ [38;5;153m❯[39m [38;5;248m1. [38;5;153mYes[39m
+   [38;5;248m2. [39mYes, and allow access to [1m/etc[0m and [1mtouch [0m
+      [1m/home/uzivo/projekt/OK1[0m commands
+   [38;5;248m3. [39mYes, and switch to auto mode[38;5;248m · auto mode handles these prompts for you[39m
+   [38;5;248m4. [39mNo
+
+ [38;5;248mtab to amend · esc to cancel[39m

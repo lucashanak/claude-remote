@@ -77,6 +77,11 @@ internal class TmuxProbes(
      * the SSH round-trip runs on [scope].
      */
     fun kickRedraw(sessionId: String, cols: Int, rows: Int) {
+        // B7: a new SUB brings the whole screen; no refresh-client and no size toggle beside it
+        if (registry.crdTabs?.holds(sessionId) == true) {
+            if (cols > 1 && rows > 0) terminalIO.resize(sessionId, cols, rows)
+            if (registry.crdTabs?.kick(sessionId, cols, rows) == true) return
+        }
         val conn = registry.ssh(sessionId) ?: return
         if (cols <= 1 || rows <= 0) return
         FileLogger.log("TermGeom", "kickRedraw $sessionId requested ${cols}x${rows}")

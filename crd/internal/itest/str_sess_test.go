@@ -245,7 +245,7 @@ func TestStrSessOverTheFrameLimitRefusesTheSubOnly(t *testing.T) {
 	r := testenv.NewRoot(t)
 	dir := testenv.FakeTmuxListing(t, r, r.GuardedSocket())
 	writeFixture(t, r)
-	setWide(t, dir, 1, 99999001)
+	setWide(t, dir, 1, os.Getpid())
 	d := startDaemon(t, r, "CRD_TEST_SESS_MS=100")
 	h := hello("dev-wide", link1, 1, nil)
 	h["maxFrame"] = int64(crp.MinMaxFrame)
@@ -253,7 +253,7 @@ func TestStrSessOverTheFrameLimitRefusesTheSubOnly(t *testing.T) {
 	c.send(crp.SUB, crp.Obj{"st": "sess"}, nil)
 	snap := c.expect(crp.SNAP, 5*time.Second)
 	ep, _ := crp.Str(snap.Header, "ep")
-	setWide(t, dir, 150, 99999001)
+	setWide(t, dir, 150, os.Getpid())
 	puts := 0
 	for puts < 149 {
 		f := c.expect(crp.EV, 5*time.Second)
@@ -263,7 +263,7 @@ func TestStrSessOverTheFrameLimitRefusesTheSubOnly(t *testing.T) {
 		ops, _ := f.Header["ops"].([]any)
 		puts += len(ops)
 	}
-	setWide(t, dir, 200, 99999002)
+	setWide(t, dir, 200, d.pid()) // another server: its pid has to be of a living process
 	isRefusedSess(t, c.expect(crp.ERR, 5*time.Second))
 	c.send(crp.PING, crp.Obj{"t": int64(1)}, nil)
 	c.expect(crp.PONG, 3*time.Second)

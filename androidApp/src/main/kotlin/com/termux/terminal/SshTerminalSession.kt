@@ -24,9 +24,10 @@ class SshTerminalSession(
     private val onResize: (cols: Int, rows: Int) -> Unit,
     /**
      * Kolo 6: the emulator's OWN answers to the program (DA, CPR, XTVERSION … — tmux asks at every attach), written while
-     * it processes the bytes it receives. They are no user input (see `ClaudeControlService.sendTerminalReply`).
+     * it processes the bytes it receives. They are no user input (see `ClaudeControlService.sendTerminalReply`), and belong to the
+     * tab the bytes came from, which may have left the display while they waited for the main thread.
      */
-    private val onEmulatorReply: (ByteArray) -> Unit = onUserInput,
+    private val onEmulatorReply: (from: String, ByteArray) -> Unit,
 ) : TerminalSession(
     /* shellPath    = */ "/system/bin/sh",
     /* cwd          = */ "/",
@@ -44,6 +45,9 @@ class SshTerminalSession(
     /** Kolo 6: true while the emulator processes received bytes (main thread): what it writes then is its own answer. */
     private var appending = false
 
+    /** The tab these bytes came from; null = stored output shown again: nobody waits for the answers to it ([replay]). */
+    private var from: String? = null
+
     /**
      * Kolo 6: the emulator's output channel. A write while it processes received bytes is its answer to the program;
      * any other (a paste, a mouse report — the user's, through the emulator) is user input. Everything else forwards to
@@ -53,7 +57,7 @@ class SshTerminalSession(
         override fun write(data: ByteArray?, offset: Int, count: Int) {
             if (data == null || count <= 0) return
             val snapshot = data.copyOfRange(offset, offset + count)
-            if (appending) onEmulatorReply(snapshot) else onUserInput(snapshot)
+            if (!appending) onUserInput(snapshot) else from?.let { onEmulatorReply(it, snapshot) }
         }
         override fun titleChanged(oldTitle: String?, newTitle: String?) = this@SshTerminalSession.titleChanged(oldTitle, newTitle)
         override fun onCopyTextToClipboard(text: String?) = this@SshTerminalSession.onCopyTextToClipboard(text)
@@ -62,7 +66,8 @@ class SshTerminalSession(
         override fun onColorsChanged() = this@SshTerminalSession.onColorsChanged()
     }
 
-    private fun appendToEmulator(data: ByteArray) {
+    private fun appendToEmulator(from: String?, data: ByteArray) {
+        this.from = from
         appending = true
         try { mEmulator.append(data, data.size) } finally { appending = false }
     }
@@ -105,28 +110,48 @@ class SshTerminalSession(
     }
 
     /**
-     * Feed bytes directly into the emulator, bypassing the handler queue.
+     * Shows [data], output stored before, in the emulator at once, bypassing the handler queue. The queries in it are not answered:
+     * tmux took its answer long ago, or gave up, and the program in the pane would get another one as keys.
      * Must be called on the main thread.
      */
-    fun appendDirect(data: ByteArray) {
+    fun replay(data: ByteArray) {
         if (data.isEmpty() || mEmulator == null) return
-        appendToEmulator(data)
+        appendToEmulator(null, data)
         notifyScreenUpdate()
     }
 
     /**
-     * Feed SSH bytes into the emulator. Safe to call from any thread.
+     * Feed SSH bytes of the tab [from] into the emulator. Safe to call from any thread.
      * Posts to the main thread via Handler — the IO thread never blocks.
      */
-    fun receiveSshBytes(data: ByteArray) {
+    fun receiveSshBytes(from: String, data: ByteArray) {
         if (data.isEmpty()) return
         if (mEmulator == null) return
         mMainThreadHandler.post {
             if (mEmulator != null) {
-                appendToEmulator(data)
+                appendToEmulator(from, data)
                 notifyScreenUpdate()
             }
         }
+    }
+
+    /** [receiveSshBytes] that says once whether the emulator has worked [data] in (true) or it was thrown away (false). */
+    fun receive(from: String, data: ByteArray, processed: (Boolean) -> Unit) {
+        val posted = mMainThreadHandler.post {
+            var done = false
+            try {
+                if (mEmulator != null) {
+                    if (data.isNotEmpty()) {
+                        appendToEmulator(from, data)
+                        notifyScreenUpdate()
+                    }
+                    done = true
+                }
+            } finally {
+                processed(done)
+            }
+        }
+        if (!posted) processed(false)
     }
 
     /**

@@ -427,11 +427,11 @@
         "no"
       ],
       [
-        0,
+        -1,
         "no"
       ],
       [
-        0,
+        -1,
         "no"
       ],
       [
@@ -566,7 +566,7 @@
       },
       {
         "sends": true,
-        "phase": "LIVE"
+        "phase": "LOCKED"
       },
       {
         "on": "take",

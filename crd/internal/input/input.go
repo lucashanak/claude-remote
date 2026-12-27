@@ -8,6 +8,7 @@ import (
 
 	"github.com/lucashanak/claude-remote/crd/internal/crp"
 	"github.com/lucashanak/claude-remote/crd/internal/daemon"
+	"github.com/lucashanak/claude-remote/crd/internal/lane"
 	"github.com/lucashanak/claude-remote/crd/internal/tmuxgate"
 )
 
@@ -30,6 +31,7 @@ func newHandler(env *daemon.InputEnv) (daemon.InputHandler, error) {
 	sock := env.Paths.TmuxSock
 	h := New(gate{&tmuxgate.Gate{Sock: sock, Allowed: env.Paths.UnderRoot}}, ClaudeInFront, time.Now, time.Sleep,
 		func(kv ...any) { env.Log.Log("in", kv...) })
+	h.Share(lane.Shared, lane.Bufs)
 	return h, nil
 }
 
@@ -47,8 +49,8 @@ type job struct {
 	esc  bool
 }
 
-// lane is the queue of one sid; its worker runs while the lane is in Handler.lanes.
-type lane struct{ jobs []*job }
+// queue is the queue of one sid; its worker runs while the queue is in Handler.lanes.
+type queue struct{ jobs []*job }
 
 type connState struct {
 	last    int64 // the highest iseq seen, also of a refused IN
@@ -66,28 +68,29 @@ type Handler struct {
 
 	mu      sync.Mutex
 	conns   map[daemon.InputConn]*connState
-	lanes   map[string]*lane
+	lanes   map[string]*queue
 	waiting int
 	running int
 	idle    *sync.Cond // running went down
 	stopped string     // the refusal code while stopped, "" = serving
 	quit    chan struct{}
 	esc     map[string]time.Time // the last typed Escape of a sid
-	bufs    map[string]bool      // buffers of running plans
-	counts  map[string]int64     // results by st
-
-	cleanMu sync.Mutex
-	cleaned bool
+	bufs    *lane.Buffers
+	turns   *lane.Lanes      // of the sessions, shared with the terminal
+	counts  map[string]int64 // results by st
 }
 
 // New builds a handler on tm; the clock and the /proc check are parameters for the tests.
 func New(tm Tmux, claude func(int64) bool, now func() time.Time, sleep func(time.Duration), log func(kv ...any)) *Handler {
 	h := &Handler{tm: tm, claude: claude, now: now, sleep: sleep, log: log, slots: make(chan struct{}, MaxRunning),
-		conns: map[daemon.InputConn]*connState{}, lanes: map[string]*lane{}, quit: make(chan struct{}),
-		esc: map[string]time.Time{}, bufs: map[string]bool{}, counts: map[string]int64{}}
+		conns: map[daemon.InputConn]*connState{}, lanes: map[string]*queue{}, quit: make(chan struct{}),
+		esc: map[string]time.Time{}, bufs: &lane.Buffers{}, turns: &lane.Lanes{}, counts: map[string]int64{}}
 	h.idle = sync.NewCond(&h.mu)
 	return h
 }
+
+// Share makes h take its turns and name its buffers together with the terminal; called before the first job.
+func (h *Handler) Share(turns *lane.Lanes, bufs *lane.Buffers) { h.turns, h.bufs = turns, bufs }
 
 // Start runs once at the start of the daemon.
 func (h *Handler) Start() {
@@ -95,7 +98,7 @@ func (h *Handler) Start() {
 	off := h.stopped != ""
 	h.mu.Unlock()
 	if !off {
-		h.cleanBuffers()
+		h.bufs.Clean(h.tm)
 	}
 }
 
@@ -145,7 +148,7 @@ func (h *Handler) accept(j *job) (result, bool) {
 	h.waiting++
 	l := h.lanes[j.sid]
 	if l == nil {
-		l = &lane{}
+		l = &queue{}
 		h.lanes[j.sid] = l
 		go h.work(j.sid, l)
 	}
@@ -159,7 +162,7 @@ func validSid(sid string) bool {
 }
 
 // work runs the jobs of one sid one after another and ends with its lane.
-func (h *Handler) work(sid string, l *lane) {
+func (h *Handler) work(sid string, l *queue) {
 	for {
 		h.slots <- struct{}{}
 		h.mu.Lock()
@@ -173,10 +176,10 @@ func (h *Handler) work(sid string, l *lane) {
 		l.jobs = l.jobs[1:]
 		h.unwait(j)
 		h.running++
-		p := &plan{h: h, j: j, start: h.now(), quit: h.quit}
+		p := &plan{h: h, j: j, start: h.now(), quit: h.quit, release: func() {}}
 		h.mu.Unlock()
 
-		h.cleanBuffers()
+		h.bufs.Clean(h.tm)
 		r := p.run()
 		h.answer(j, r, h.now().Sub(p.start))
 
@@ -189,6 +192,7 @@ func (h *Handler) work(sid string, l *lane) {
 		if typedEsc {
 			h.sleep(escHold) // a key right behind an Escape is read as Alt+key: the first character would be lost
 		}
+		p.release()
 	}
 }
 
@@ -347,44 +351,4 @@ func (h *Handler) forgetEscape(sid string) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	delete(h.esc, sid)
-}
-
-func (h *Handler) newBuf() string {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	b := bufName()
-	h.bufs[b] = true
-	return b
-}
-
-func (h *Handler) dropBuf(b string) {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	delete(h.bufs, b)
-}
-
-// cleanBuffers deletes the crp-in-* buffers a crashed daemon left in the tmux server, once: at the start, or before
-// the first plan when tmux did not answer at the start.
-func (h *Handler) cleanBuffers() {
-	h.cleanMu.Lock()
-	defer h.cleanMu.Unlock()
-	if h.cleaned {
-		return
-	}
-	if _, err := h.tm.Guard(); err != nil {
-		return
-	}
-	bufs, err := h.tm.Buffers()
-	if err != nil {
-		return
-	}
-	h.cleaned = true
-	for _, b := range bufs {
-		h.mu.Lock()
-		own := h.bufs[b]
-		h.mu.Unlock()
-		if !own {
-			_ = h.tm.DeleteBuffer(b)
-		}
-	}
 }

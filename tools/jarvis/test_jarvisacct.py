@@ -7,6 +7,7 @@ credentials file or deletes outside its own TemporaryDirectory. MutationTest swi
 import io
 import json
 import os
+import re
 import sys
 import unittest
 from unittest import mock
@@ -40,6 +41,11 @@ TRUST_SCREEN = """────────────────────�
  \x1b[36m❯\x1b[39m No, exit
    Yes, I trust this folder
  Enter to confirm · Esc to cancel"""
+
+
+def fixture_358(name):
+    with open(os.path.join(HERE, "fixtures", "claude-2.1.358", name + ".ansi"), encoding="utf-8") as f:
+        return f.read()
 
 
 class Base(TM.Base):
@@ -310,7 +316,8 @@ class TrustTest(Base):
                           text.replace("Trust this folder?", "Trust that file?"),
                           text.replace("❯", " "), moved.replace("  No, exit", "❯ No, exit"),
                           text.replace("enter to confirm", "esc"), text.replace("─", " "),
-                          text.replace("No, exit\n", "No, exit\n   Maybe\n")):
+                          text.replace("No, exit\n", "No, exit\n   Maybe\n"),
+                          text.replace(" Files here", "─" * 80 + "\n Files here")):  # another frame in between
                 self.assertFalse(J.trust_dialog(other), other[-300:])
         s = self.noreg(raw)
         self.assertEqual((s["state"], s["waitingFor"]), ("waiting", J.TRUST_CZ))
@@ -321,9 +328,37 @@ class TrustTest(Base):
         for screen in (quoted, TRUST_SCREEN.replace("Enter to confirm", "Esc"),
                        TRUST_SCREEN.replace("Accessing workspace:", "").replace("Quick safety check", "Quick"),
                        TM.screen(selector=True)):
-            s = self.noreg(screen)
-            self.assertNotEqual(s["state"], "waiting", screen[-80:])
-        self.assertEqual(self.noreg(TM.screen(selector=True))["state"], "unknown")
+            self.assertNotEqual(self.noreg(screen)["waitingFor"], J.TRUST_CZ, screen[-80:])
+        self.assertNotEqual(self.noreg(quoted)["state"], "waiting")
+
+    def test_f5m_the_dialog_of_2_1_358(self):
+        for name in ("trust", "trust_down"):
+            s = self.noreg(fixture_358(name))
+            self.assertEqual((s["state"], s["waitingFor"]), ("waiting", J.TRUST_CZ), name)
+
+    def test_f5m_a_quoted_dialog_is_none(self):
+        real = fixture_358("trust")
+        body = real.rstrip()
+        for what, screen in (("above the input box", body + "\n" + TM.screen()),
+                             ("above a shell prompt", body + "\n\n$ "),
+                             ("no rule", real.replace("─", "")),
+                             ("an indented rule (a file's text)", "\n".join("  " + l for l in body.split("\n"))),
+                             ("something between the options and the footer",
+                              real.replace(" enter", " a další text\n enter").replace("\x1b[38;5;248menter",
+                                                                                      "a další text\n enter")),
+                             ("no options", real.replace("I trust this folder", "I do"))):
+            self.assertFalse(J.trust_dialog(screen), what)
+        self.assertTrue(J.trust_dialog("$ claude\n" + real))
+
+    def test_f5m_a_dialog_nobody_knows_is_told_never_silent(self):
+        for name in ("yolo_souhlas", "dlg_plan", "dlg_big"):
+            s = self.noreg(fixture_358(name))
+            self.assertEqual((s["state"], s["attention"]["kind"]), ("waiting", "waiting"), name)
+            self.assertEqual(s["attention"]["text"], J.DIALOG_CZ, name)
+        newer = re.sub(r"\x1b\[[0-9;]*m", "", fixture_358("trust")).replace("Trust this folder?", "Is this folder safe?")
+        self.assertEqual(self.noreg(newer)["waitingFor"], J.DIALOG_CZ)
+        for quiet in (TM.screen(), TM.screen(extra_rows=[" ❯ 1. Yes", "   2. No", " esc to cancel"]), "$ ls\na.txt"):
+            self.assertNotEqual(self.noreg(quiet)["state"], "waiting", quiet)
 
     def test_a_plain_prompt_is_idle_nothing_readable_is_unknown(self):
         self.assertEqual(self.noreg(TM.screen())["state"], "idle")
@@ -432,7 +467,7 @@ class Review2Test(FlowBase):
         for _ in range(5):
             got.append(J.screen_state(env, "%9", cache, self.fx.clock.ms))
             self.fx.clock.advance(31)
-        self.assertEqual(got, ["idle", "idle", "idle", "idle", None])
+        self.assertEqual(got, ["idle", "idle", "idle", "idle", "dialog"])
 
 
 class DownTest(FlowBase):
@@ -695,7 +730,18 @@ class MutationTest(unittest.TestCase):
         "LOW-hysteresis": (lambda: _mut(J, "screen_state", "    reported = res\n    if hit and hit[1] != res:",
                                         "    reported = res\n    if False:"), Review2Test),
         "expiry": (lambda: mock.patch.object(JC, "REQUEST_TTL_MS", 10 ** 12), SwitchFlowTest),
-        "trust-marks": (lambda: mock.patch.object(J, "TRUST_MARKS", J.TRUST_MARKS[:2]), TrustTest),
+        "trust-head": (lambda: mock.patch.object(J, "TRUST_HEAD", re.compile("")), TrustTest),
+        "trust-options": (lambda: mock.patch.object(J, "TRUST_YES", re.compile("")), TrustTest),
+        "trust-rule": (lambda: _mut(J, "trust_lines", "or not DIALOG_RULE.match(lines[above[head - 1]])", ""),
+                       TrustTest),
+        "trust-one-pointer": (lambda: _mut(J, "trust_lines", 'if ("❯" in a) == ("❯" in b):', "if False:"), TrustTest),
+        "trust-one-frame": (lambda: _mut(J, "trust_lines", 'if any(l.startswith("─") for l in lines[above[head]:foot]):',
+                                         "if False:"), TrustTest),
+        "trust-bottom": (lambda: mock.patch.object(J, "footer_at", lambda ls, rx: next(
+            (i for i in range(len(ls) - 1, -1, -1) if rx.search(ls[i])), None)), TrustTest),
+        "trust-lower": (lambda: mock.patch.object(J, "TRUST_FOOT", re.compile("Enter to confirm")), TrustTest),
+        "dialog-told": (lambda: mock.patch.object(J, "dialog_like", lambda s: False), TrustTest),
+        "dialog-box": (lambda: _mut(J, "dialog_like", ' or M.screen_facts(screen)["box"]', ""), TrustTest),
         "blind-idle": (lambda: _mut(J, "build_sessions", 'elif seen == "idle":', "else:"), TrustTest),
         "screen-ttl": (lambda: mock.patch.object(J, "SCREEN_TTL_MS", 0), TrustTest),
     }

@@ -440,6 +440,9 @@ and the oneshot drift unit waits until the server runs again. Not fixed (every c
 2. New tab's buffered output is replayed to the terminal via `onTabSwitched` callback
 3. Terminal WebView is cleared and repopulated
 
+A tab whose terminal goes over crd replays nothing: it gets a whole new image
+([connection.md](connection.md#terminals-over-crd-termpty-batch-b7)).
+
 ## Session Orchestrator
 
 `SessionOrchestrator` (`session/SessionOrchestrator.kt`) is the central coordinator:
@@ -784,8 +787,7 @@ Claude Code 2.1.357 the session's name stands in the upper one (`──── na
 (` a long na… ─`, no `─` at its start). Such a row counts only with several marks at once: the blank before the name, ` ─` at
 the end in the colour of the lower rule, a lower rule of nothing but `─`, and its length. Dim text (a suggestion, with the
 cursor on it) was not typed; the character under the cursor in other text was. When in doubt there is no box, and
-nothing is typed. Not yet on this rule: `cr-session facts` (its text is bound to `SessionOpsScript.VERSION`, and a new
-version rewrites a script on live servers; there a draft under such a name is not seen: `FACT draft -`) and crd
+nothing is typed. `cr-session` reads it so since v6, `zavri-session.sh` of the `poctiva` skill through `cr-session facts`. Not yet on this rule: crd
 (`crd/internal/input/screen.go`: such a session is refused as one without a box).
 
 In the box C-u takes out one row of the screen, not the whole wrapped line (Claude 2.1.358). The guard, which takes out the
@@ -903,6 +905,7 @@ as before and it delegates to the services.
 | `StatusService` | Per-session activity state (`updateActivity`) + OMC remote-status pollers. |
 | `NotificationService` | Input-prompt detection, needs-input notifications, the Stop-hook watcher (and, with `comm_hooks`, the hook-event and forget.log lines), login flow. (No offline input queue since kolo 5 of batch C: input without a route is never sent later.) |
 | `HookCommands` / `HookEventReducer` | Server-side text of the background hooks (`hook-ev.sh`, settings merge, remove, status) and the pure reducer of their events; see [connection.md](connection.md#per-server-bootstrap-and-background-hooks). |
+| `CrdTabs` | Which path a tab's terminal has, crd or SSH, and the line above it (B7, off by default). |
 | `TerminalIOService` | Per-session output ring buffer + pty size tracking. |
 | `ClaudeControlService` | User input send path (only into an ACTIVE tab; without a route: "Not connected — not sent", no queue) + Claude slash-control (model/effort/login/escape). |
 | `RemoteOpsService` | tmux copy-mode scroll + SFTP upload/download. |

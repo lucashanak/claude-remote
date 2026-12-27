@@ -1,0 +1,16 @@
+// path: internal/term/pty.go
+// want: ioctl
+package term
+
+import "syscall"
+
+func ioctl(fd, req, arg uintptr) error {
+	switch req {
+	case syscall.TIOCSPTLCK, syscall.TIOCGPTN, syscall.TIOCSWINSZ:
+	default:
+		return syscall.EINVAL
+	}
+	req = 0x5412
+	syscall.Syscall(syscall.SYS_IOCTL, fd, req, arg)
+	return nil
+}

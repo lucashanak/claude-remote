@@ -958,7 +958,8 @@ class PushCheckTest(Base):
         """Every dialog Claude Code draws: whatever the registry says, nothing goes in."""
         shots = [p for p in glob.glob(os.path.join(HERE, "fixtures", "*.ansi")) if not os.path.basename(p).startswith("idle")]
         dialogs = [p for p in shots if any(x in os.path.basename(p) for x in ("trust", "perm", "ask", "dialog"))]
-        self.assertGreater(len(dialogs), 3)
+        dialogs += glob.glob(os.path.join(HERE, "fixtures", "claude-2.1.358", "*.ansi"))
+        self.assertGreater(len(dialogs), 25)
         for p in dialogs:
             with open(p, encoding="utf-8") as f:
                 self.tp.raw = f.read()
@@ -1111,7 +1112,7 @@ class PushTest(Base):
     def test_push_has_no_free_text(self):
         for k in G.KINDS:
             t = G.push_text(k, "T" * G.TITLE_MAX)
-            self.assertLessEqual(len("[jarvis m-20261106T212000-abcd] " + t), M.LINE_MAX)
+            self.assertLessEqual(len("[jarvis m-20261106T212000-abcdabcd] " + t), M.LINE_MAX)
             self.assertTrue(t.startswith("Tohle není odpověď na žádnou tvou otázku ani souhlas."))
             for w in ("Nasazení", "vydání", "push", "merge", "mazání", "produkce", "výpadek služby", "útrata", "dialogy"):
                 self.assertIn(w, t)

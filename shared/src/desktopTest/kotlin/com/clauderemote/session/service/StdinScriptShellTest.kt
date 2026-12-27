@@ -85,7 +85,7 @@ class StdinScriptShellTest {
      * stdin, and the one cut that loses only its final newline — the end line has arrived whole then, `$(cat)` drops a
      * trailing newline anyway, and the whole body runs ([aStdinThatLostOnlyItsFinalNewlineIsWhole]).
      */
-    private fun cuts(size: Int): List<Int> = ((0 until size step 64) + ((size - 256).coerceAtLeast(0) until size - 1)).distinct().sorted()
+    private fun cuts(size: Int): List<Int> = ((0 until size - 1 step 64) + ((size - 256).coerceAtLeast(0) until size - 1)).distinct().sorted()
 
     @Test fun aStdinCutAnywhereRunsNothingInAnyLoginShell() {
         val counts = mutableListOf<String>()

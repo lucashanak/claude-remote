@@ -33,7 +33,7 @@ class SessionSwitchOrchestratorTest {
     private val savedExecChannels = SshSessionHelper.execChannelsProvider
     private val servers = ServerStorage(FakeKeyValueStore())
     private val server = SshServer(id = "srv-1", name = "server", host = "127.0.0.1", port = 1, username = "lucas", password = "p")
-    private var orchestrator: SessionOrchestrator? = null
+    private val made = mutableListOf<SessionOrchestrator>()
 
     private object NoExec : ExecChannels {
         override suspend fun <T> use(serverId: String, kind: ExecKind, acquireTimeoutMs: Long, block: suspend (com.jcraft.jsch.Channel) -> T): T =
@@ -49,7 +49,7 @@ class SessionSwitchOrchestratorTest {
     }
 
     @AfterTest fun tearDown() {
-        orchestrator?.shutdownForTest()
+        made.forEach { it.shutdownForTest() }
         SshSessionHelper.execChannelsProvider = savedExecChannels
         CommFlags.resetForTest()
     }
@@ -60,7 +60,7 @@ class SessionSwitchOrchestratorTest {
     private fun setUp(account: String?, tmux: String = TMUX, id: String = "tab-1"): Triple<SessionOrchestrator, TabManager, SessionStorage> {
         val tabs = TabManager()
         val storage = SessionStorage(FakeKeyValueStore())
-        val o = SessionOrchestrator(servers, tabs, storage).also { orchestrator = it }
+        val o = SessionOrchestrator(servers, tabs, storage).also { made += it }
         val t = ClaudeSession(
             id = id, server = server, folder = "claude-remote", mode = ClaudeMode.YOLO, model = ClaudeModel.OPUS,
             tmuxSessionName = tmux, connectionType = ConnectionType.SSH, claudeSessionId = SID, accountSlug = account,

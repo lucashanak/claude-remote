@@ -657,6 +657,25 @@ class SwitchCliTest(Base):
         self.assertEqual(len(seen), 1)
         self.assertEqual(len(seen[0]), 1)
 
+    def test_f5m_an_id_whose_file_is_there_is_drawn_again(self):
+        # the app reads exactly 4 hex digits, so two of one second can be the same: never one request over another
+        now = self.fx.clock.ms
+        with mock.patch.object(JS.secrets, "token_hex", return_value="aaaa"):
+            taken = JS.new_id(now)
+        JS.ensure(self.env)
+        with open(JS.path(self.env, taken, "taken"), "w") as f:
+            f.write("{}")
+        real, drawn = JS.secrets.token_hex, []
+
+        def token(n):
+            drawn.append(n)
+            return "aaaa" if n == 2 and drawn.count(2) == 1 else real(n)
+        with mock.patch.object(JS.secrets, "token_hex", token):
+            rc, _, err = self.switch(TARGET)
+        self.assertEqual(rc, 0, err)
+        self.assertEqual(drawn.count(2), 2)
+        self.assertNotIn(taken + ".json", os.listdir(JS.sdir(self.env)))
+
     def test_proposals_list_shows_the_kind(self):
         self.prompt_says(switch=False)
         self.switch(TARGET)

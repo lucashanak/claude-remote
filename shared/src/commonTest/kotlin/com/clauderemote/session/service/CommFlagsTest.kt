@@ -210,11 +210,13 @@ class CommFlagsTest {
         assertTrue(logged.any { it == "[srv] CommFlags: hooks forced off because server-side force-off" }, logged.toString())
         assertTrue(logged.any { it == "[srv] CommFlags: lazy forced off because hooks is off" }, logged.toString())
         val n = logged.size
+        fun notes() = logged.count { "flags:" !in it }
+        val m = notes()
         CommFlags.applyServerOff("srv", setOf("hooks")) // same again: nothing new to say
         assertEquals(n, logged.size, logged.toString())
         CommFlags.applyServerOff("srv", emptySet())
         CommFlags.applyServerOff("srv", setOf("hooks")) // forced off anew after being cleared: logged again
-        assertEquals(n + 2, logged.size, logged.toString())
+        assertEquals(m + 2, notes(), logged.toString())
 
         CommFlags.set(CommFlags.Raw(pool = true, exec = true, hooks = true, lazy = true, legacyServers = setOf("old")))
         assertTrue(logged.any { it == "[old] CommFlags: all groups forced off because server old is in the legacy set" }, logged.toString())
@@ -526,5 +528,54 @@ class CommFlagsTest {
         assertTrue(forced.crd && !forced.crdIn)
         assertEquals(listOf("CommFlags: crd-in forced off because server-side force-off"), forced.notes)
         assertFalse(CommFlags.resolve(allOn, "s1", setOf(CommFlags.CRD), setOf(CommFlags.CRD_IN)).crdIn, "crd forced off takes it along")
+    }
+
+    // ---- crd-term, crd-term-desktop (batch B7): the terminal over crd, only by the server's opt-in, never without hooks ----
+
+    private fun term(on: Set<String>, off: Set<String> = emptySet(), desktop: Boolean = true, raw: CommFlags.Raw = allOn, server: String = "s1") =
+        CommFlags.resolve(raw, server, off, on, desktop)
+
+    @Test fun crdTermIsOnOnlyWhereTheServerOptedInAndCrdAndHooksAreOn() {
+        assertEquals("crd-term", CommFlags.CRD_TERM)
+        assertEquals("crd-term-desktop", CommFlags.CRD_TERM_DESKTOP)
+        val both = setOf(CommFlags.CRD_TERM, CommFlags.CRD_TERM_DESKTOP)
+        assertTrue(CommFlags.ALL_GROUPS.containsAll(both) && CommFlags.OPT_IN_GROUPS.containsAll(both))
+        assertFalse(term(emptySet()).crdTerm, "off by default")
+        assertFalse(term(bothOn + CommFlags.CRD_IN).crdTerm, "the other levers do not bring it")
+        for (desktop in listOf(true, false)) {
+            val e = term(setOf(CommFlags.CRD_TERM), desktop = desktop)
+            assertTrue(e.crdTerm && e.isOn(CommFlags.CRD_TERM) && !e.crdIn && !e.crdEv && !e.crdTx, "$e")
+        }
+        assertFalse(term(setOf(CommFlags.CRD_TERM), server = "s2").crdTerm, "never without crd")
+        val noHooks = term(setOf(CommFlags.CRD_TERM), off = setOf(CommFlags.HOOKS))
+        assertTrue(noHooks.crd && !noHooks.crdTerm)
+        assertTrue("CommFlags: crd-term forced off because hooks is off" in noHooks.notes, "${noHooks.notes}")
+    }
+
+    @Test fun theDesktopNameOfCrdTermIsForTheDesktopAppAlone() {
+        assertTrue(term(setOf(CommFlags.CRD_TERM_DESKTOP)).crdTerm)
+        assertFalse(term(setOf(CommFlags.CRD_TERM_DESKTOP), desktop = false).crdTerm)
+    }
+
+    @Test fun theForceOffOfCrdTermWins() {
+        val both = setOf(CommFlags.CRD_TERM, CommFlags.CRD_TERM_DESKTOP)
+        for (desktop in listOf(true, false)) for (on in listOf(setOf(CommFlags.CRD_TERM), setOf(CommFlags.CRD_TERM_DESKTOP), both)) {
+            assertFalse(term(on, off = setOf(CommFlags.CRD_TERM), desktop = desktop).crdTerm, "$on $desktop")
+        }
+        assertFalse(term(both, off = setOf(CommFlags.CRD_TERM_DESKTOP)).crdTerm)
+        assertTrue(term(both, off = setOf(CommFlags.CRD_TERM_DESKTOP), desktop = false).crdTerm, "the phone keeps it")
+        assertEquals(listOf("CommFlags: crd-term forced off because server-side force-off"), term(both, off = setOf(CommFlags.CRD_TERM)).notes)
+    }
+
+    /** A refresh of the flags that worked said nothing, so nobody could tell when a client took crd-term over. */
+    @Test
+    fun aChangeOfAServersFlagsIsLoggedOnceWithOldAndNew() {
+        fun flags() = logged.filter { "[srv-log] flags:" in it }.map { it.substringAfter("flags: ") }
+        CommFlags.set(CommFlags.Raw(crdServers = setOf("srv-log")))
+        assertEquals(emptyList(), flags(), "nothing changed yet")
+        repeat(2) { CommFlags.applyServerOn("srv-log", setOf("crd-in", "crd-term")) }
+        assertEquals(listOf("pool,exec,hooks,crd -> pool,exec,hooks,crd,crd-in,crd-term"), flags())
+        repeat(2) { CommFlags.applyServerOn("srv-log", emptySet()) }
+        assertEquals("pool,exec,hooks,crd,crd-in,crd-term -> pool,exec,hooks,crd", flags().last()); assertEquals(2, flags().size)
     }
 }

@@ -28,6 +28,12 @@ import com.clauderemote.session.service.crp.tx.newCrpTxSource
 import com.clauderemote.session.service.crp.conn.CrpState
 import com.clauderemote.session.service.crp.conn.CrpTransport
 import com.clauderemote.session.service.crp.codec.CrpInOnce
+import com.clauderemote.session.service.crp.codec.CrpTermPty
+import com.clauderemote.session.service.crp.term.CrpTermEnv
+import com.clauderemote.session.service.crp.term.CrpTermServer
+import com.clauderemote.session.service.term.CrdTermLink
+import com.clauderemote.session.service.term.CrdTermSink
+import com.clauderemote.session.service.term.CrdTerminals
 import com.clauderemote.session.service.crp.conn.CrpLink
 import com.clauderemote.session.service.crp.input.CrpInput
 import com.clauderemote.session.service.crp.input.InOutcome
@@ -77,6 +83,25 @@ internal object CrpProcessState {
 
     /** Per-key strikes (a tx wid): this many within [FLAP_WINDOW_MS] switch the key off until restart. */
     const val KEY_STRIKE_LIMIT = 3
+
+    private val termLosses = ConcurrentHashMap<String, ArrayDeque<Long>>()
+    private val termOffUntil = ConcurrentHashMap<String, Long>()
+
+    /** B7 §5.3: this many connections lost under a terminal while the exec transport lived, within [FLAP_WINDOW_MS]... */
+    const val TERM_LOSS_LIMIT = 5
+
+    /** ...keep the server's terminals on Stage A this long. */
+    const val TERM_OFF_MS = 1_800_000L
+
+    /** One such loss; true = the terminals are off now. */
+    fun termLoss(serverId: String, nowMs: Long): Boolean {
+        if (strike(termLosses, serverId, nowMs) < TERM_LOSS_LIMIT) return false
+        termOffUntil[serverId] = nowMs + TERM_OFF_MS
+        termLosses.remove(serverId)
+        return true
+    }
+
+    fun termOff(serverId: String, nowMs: Long): Boolean = (termOffUntil[serverId] ?: Long.MIN_VALUE) > nowMs
 
     fun policy(serverId: String): CrpRetryPolicy = policies.getOrPut(serverId) { CrpRetryPolicy() }
 
@@ -134,6 +159,7 @@ internal object CrpProcessState {
     fun resetForTest() {
         policies.clear(); denied.clear(); off.clear(); parityOff.clear()
         flaps.clear(); streamsOffSet.clear(); keyStrikes.clear(); keysOff.clear()
+        termLosses.clear(); termOffUntil.clear()
     }
 }
 
@@ -317,6 +343,7 @@ internal class CrpLayer(
     fun setForeground(foreground: Boolean) {
         fg = foreground
         servers.values.forEach { it.conn.setForeground(foreground) }
+        terms.values.forEach { it.foreground(foreground) }
     }
 
     /** The next bootstrap or install ran: a connection parked on `absent`/`version`/`off` tries again. */
@@ -346,6 +373,40 @@ internal class CrpLayer(
         val result = link.input(sid, blob, ttlMs)
         log("CRP $serverId in sid=${CrpLog.word(sid)} len=$len result=${CrpLog.word(result.word)} ms=${clock() - t0}")
         return result
+    }
+
+    // ---- CrdTerminals (batch B7): the terminals, only over a connection that is already up ----
+
+    private val terms = ConcurrentHashMap<String, CrpTermServer>()
+
+    private fun termsOf(serverId: String): CrpTermServer = terms.computeIfAbsent(serverId) {
+        val clock = { (attached?.clock ?: { System.nanoTime() / 1_000_000 })() }
+        CrpTermServer(
+            serverId, scope,
+            CrpTermEnv(
+                clock = clock, log = log,
+                enabled = {
+                    !closed && crdOn(serverId) && crdFlow(serverId)?.value?.let { it.crd && it.crdTerm } == true &&
+                        !CrpProcessState.termOff(serverId, clock())
+                },
+                generation = { manager.generation(serverId) },
+                loss = { at -> CrpProcessState.termLoss(serverId, at) },
+                changed = { servers[serverId]?.conn?.terminalChanged() },
+                ready = { terminals.onReady?.invoke(serverId) },
+            ),
+            foreground = fg,
+        )
+    }
+
+    /** What the tab uses; a property, as [ready] of [CrpInput] is another question. */
+    val terminals: CrdTerminals = object : CrdTerminals {
+        @Volatile override var onReady: ((serverId: String) -> Unit)? = null
+
+        override fun ready(serverId: String): Boolean = terms[serverId]?.ready() == true
+
+        override fun attach(
+            serverId: String, sid: String, marker: String, cols: Int, rows: Int, quiet: Boolean, sink: CrdTermSink,
+        ): CrdTermLink = termsOf(serverId).attach(sid, marker, cols, rows, quiet, sink)
     }
 
     /** The status of [serverId] for Settings. */
@@ -459,8 +520,9 @@ internal class CrpLayer(
             foreground = fg,
             policy = CrpProcessState.policy(serverId),
             streams = sourcesOf(serverId)?.handlers.orEmpty(),
-            // always offered (R1): flipping crd-in never reconnects; it is used only while crd-in is on
-            extraFeats = listOf(CrpInOnce.FEAT),
+            // always offered (R1): flipping crd-in or crd-term never reconnects; each is used only while its switch is on
+            extraFeats = listOf(CrpInOnce.FEAT, CrpTermPty.FEAT),
+            term = termsOf(serverId).port(),
             wallClock = wallClock,
             streamsOff = { CrpProcessState.streamsOff(serverId) },
             released = { closed },
@@ -492,7 +554,9 @@ internal class CrpLayer(
         }
         crdFlow(serverId)?.let { flow ->
             srv.jobs += scope.launch { flow.first { !it.crd }; stopServer(serverId, "flag-off") }
+            srv.jobs += scope.launch { flow.collect { termsOf(serverId).switched(it.crdTerm) } }
         }
+        srv.jobs += scope.launch { manager.state(serverId).collect { termsOf(serverId).transport(it is LinkState.Up) } }
         srv.conn.start()
         return srv
     }

@@ -176,6 +176,8 @@ func (h *Handler) Exec(c daemon.RPCConn, f crp.Frame) error {
 		rule = "size"
 	case strings.IndexByte(cmd, 0) >= 0:
 		rule = "nul"
+	case tag == "logship":
+		rule = "tag:" + tag // in the table of the vectors, but nobody sends it: closed until its commands have a template (B7 batch 3)
 	default:
 		rule = DenyScan(tag, cmd)
 	}

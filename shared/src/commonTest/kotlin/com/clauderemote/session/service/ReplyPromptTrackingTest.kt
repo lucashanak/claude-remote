@@ -65,7 +65,7 @@ class ReplyPromptTrackingTest {
             )
             service.startNotifyWatcher(sid, tmux, server.id)
             service.setWatcherLiveForTest(server.id, true)
-            control.routeOverride = { if (connected) ClaudeControlService.InputRoute({}, {}) else null }
+            control.routeOverride = { if (connected) ClaudeControlService.InputRoute({ true }, { true }) else null }
             control.replyExecOverride = { _, cmd -> execs += cmd; serverSays }
         }
 

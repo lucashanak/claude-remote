@@ -26,6 +26,12 @@ internal enum class CrpCause(val wire: String, val strike: Boolean = false) {
     /** Liveness: nothing received for `2 × pingMs + 5 s` while the local timer ticked on time. Backoff; strike. */
     HUNG("hung", strike = true),
 
+    /**
+     * B7: with a terminal on the display the connection is asked every 5 s and dead after 15 s of silence. That short, a silence is
+     * mostly the network's, so no strike (three within 10 min = the normal ping for 10 min, [CrpRetryPolicy.termPingSlow]).
+     */
+    TERM_SILENT("term-silent"),
+
     /** `E_FRAME`/`E_PROTO` received or detected. Backoff; strike. */
     PROTO("proto", strike = true),
 

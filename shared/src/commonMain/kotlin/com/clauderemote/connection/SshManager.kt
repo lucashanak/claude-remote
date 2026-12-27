@@ -47,6 +47,10 @@ class SshManager(
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
     private val writeTimeoutMs: Long = WRITE_TIMEOUT,
     private val maxQueuedBytes: Long = MAX_QUEUED_BYTES,
+    private val landMs: Long = LAND_MS,
+    private val probeWaitMs: Long = SILENCE_CAP_MS,
+    private val pieceCapMs: Long = PIECE_CAP_MS,
+    private val nanos: () -> Long = System::nanoTime,
 ) {
     private var session: Session? = null
     private var channel: ChannelShell? = null
@@ -253,7 +257,8 @@ class SshManager(
             FileLogger.log(TAG, "Using Cloudflare tunnel proxy for ${server.host}")
             CloudflareProxy(server.host, server.cloudflareToken).also { own.setProxy(it) }
         } else null
-        TransportWriteGuard.forServer(server.useCloudflareProxy, connectTimeout)?.let { own.setSocketFactory(it) }   // C5
+        TransportWriteGuard.forServer(server.useCloudflareProxy, connectTimeout)?.let { own.setSocketFactory(it); LinkPulse.register(own, it.pulse) }   // C5
+        cf?.let { LinkPulse.register(own, it.pulse) }
         own.connectVerified(server.id, server.name, connectTimeout, serverStorage.hostKeys)
         cf?.armKeepAlive(own)
         return own
@@ -284,9 +289,22 @@ class SshManager(
      * what is still queued is dropped and never goes into another one (CLAUDE.md "Input delivery").
      */
     private class InputQueue(val out: OutputStream) {
-        val items = Channel<ByteArray>(Channel.UNLIMITED)
+        class Item(val data: ByteArray, val hover: Boolean)
+
+        val items = Channel<Item>(Channel.UNLIMITED)
+        /** The last probe of a stuck piece, see [watch]. */
+        @Volatile var probe: Deferred<Boolean>? = null
         /** Charged for what is queued or in flight, see [charge]. */
         val bytes = java.util.concurrent.atomic.AtomicLong()
+        /** The part of [bytes] that is [sendHover]'s. */
+        var hovering = 0L
+
+        /** Bytes of input taken so far (no [sendReply] or [sendHover]), and how many of them [inputLanded] knows to be in the shell. Together with [bytes] under this queue's lock. */
+        var taken = 0L
+        var landed = 0L
+        var asking = false
+        /** [inputLanded] was asked when the server could not be yet: a write or the question before it was still on its way. */
+        var askAgain = false
     }
 
     private fun openInput(out: OutputStream): InputQueue {
@@ -312,18 +330,85 @@ class SshManager(
     /** Test seam: what [connect] would report a lost connection to. */
     internal fun onLostForTest(block: () -> Unit) { onConnectionLost = block }
 
-    /** Never blocks and never writes: safe on any thread, Android's main thread included. */
-    fun sendInput(data: String) = enqueue(data.toByteArray(Charsets.UTF_8))
+    /** False: not taken (no connection, or this input overflowed the queue). Never blocks and never writes: safe on any thread, Android's main thread included. */
+    fun sendInput(data: String): Boolean = enqueue(data.toByteArray(Charsets.UTF_8))
 
-    fun sendBytes(data: ByteArray) = enqueue(data.copyOf())
+    fun sendBytes(data: ByteArray): Boolean = enqueue(data.copyOf())
+
+    /**
+     * An answer of the emulator, in order with the input. It is written like any input before [endInput], but [inputLanded] does not
+     * wait for it: only this shell's own tmux client asks (tmux answers the panes itself), and that goes with the shell. A client that
+     * asks again and again would never let the shell close.
+     */
+    fun sendReply(data: ByteArray): Boolean = enqueue(data.copyOf(), counts = false)
+
+    /**
+     * The mouse moved with no button down. In order with the input, but [inputLanded] knows nothing of it: a pointer over the terminal would
+     * keep the shell for good. Only [endInput] waits until it is written, so that the shell does not close in the middle of one.
+     */
+    fun sendHover(data: String): Boolean = enqueue(data.toByteArray(Charsets.UTF_8), counts = false, hover = true)
+
+    /**
+     * All input it took is in the shell. Written is not enough: a shell closed right after the last write loses what sshd and
+     * its pty still hold (100 kB closed within 50 ms lost its end, the Enter too). So once all is written the server is
+     * asked on the same transport, where its answer comes behind the input. sshd then still has to pass it to the pty
+     * (measured 2 MB in 0.9-1.8 s, 4 s on a loaded box), so it counts as landed [landMs] and a time by its size later.
+     * Input taken meanwhile starts that anew. False also starts the asking (at the latest when what is being written is out): one call is enough
+     * for a later one to know. No answer = never true. Never blocks.
+     */
+    fun inputLanded(): Boolean {
+        val queue = input ?: return true
+        synchronized(queue) {
+            if (queue.bytes.get() > queue.hovering) { queue.askAgain = true; return false }
+            if (queue.landed == queue.taken) return true
+            if (queue.asking) { queue.askAgain = true; return false }
+            queue.asking = true
+            val upTo = queue.taken
+            val pause = landMs + (upTo - queue.landed) / LAND_BYTES_PER_MS
+            ioScope.launch {
+                try {
+                    if (withTimeoutOrNull(LAND_ASK_MS) { probe(LAND_ASK_MS, session)?.await() } == true) {
+                        delay(pause)
+                        synchronized(queue) { queue.landed = upTo }
+                    }
+                } finally {
+                    synchronized(queue) { queue.asking = false }
+                    askAgain(queue)
+                }
+            }
+        }
+        return false
+    }
+
+    /** What [endInput] waits for: `input`, or only a `reply` of the emulator or a move of the `mouse` that is being written; null = nothing. Asks nobody. */
+    fun inputWaits(): String? {
+        val queue = input ?: return null
+        return synchronized(queue) { when { queue.landed != queue.taken -> "input"; queue.bytes.get() > queue.hovering -> "reply"; queue.hovering > 0 -> "mouse"; else -> null } }
+    }
+
+    private fun askAgain(queue: InputQueue) = synchronized(queue) {
+        if (queue === input && queue.askAgain) { queue.askAgain = false; inputLanded() }
+    }
+
+    /** Takes no input any more, in one step with the check that all it took has landed ([inputLanded]). False = some has not, and nothing changes. */
+    fun endInput(): Boolean {
+        val queue = input ?: return true
+        synchronized(queue) { return inputLanded() && queue.bytes.compareAndSet(0, INPUT_ENDED) }
+    }
 
     /** One send counts for at most half the limit: a huge paste (and the Enter behind it) is no overflow by itself. */
     private fun charge(data: ByteArray): Long = minOf(data.size.toLong(), maxQueuedBytes / 2)
 
-    private fun enqueue(data: ByteArray) {
-        val queue = input ?: return
-        if (disconnected) return
-        if (queue.bytes.addAndGet(charge(data)) > maxQueuedBytes) {
+    private fun enqueue(data: ByteArray, counts: Boolean = true, hover: Boolean = false): Boolean {
+        val queue = input ?: return false
+        if (disconnected) return false
+        val queued = synchronized(queue) {
+            if (queue.bytes.get() < 0) return false   // [endInput]
+            if (counts) queue.taken += data.size
+            if (hover) queue.hovering += charge(data)
+            queue.bytes.addAndGet(charge(data))
+        }
+        if (queued > maxQueuedBytes) {
             // Dropping only this one would let a later Enter submit a message with a hole in it: the whole connection
             // goes, with everything queued. Not reported to the pool: a slow link is no dead transport.
             queue.items.cancel()
@@ -331,14 +416,15 @@ class SshManager(
                 FileLogger.log(TAG, "SSH input queue over $maxQueuedBytes bytes — dropping the connection")
                 ioScope.launch { onConnectionLost?.invoke() }
             }
-            return
+            return false
         }
-        queue.items.trySend(data)
+        return queue.items.trySend(InputQueue.Item(data, hover)).isSuccess
     }
 
     private suspend fun drain(queue: InputQueue) = coroutineScope {
-        for (data in queue.items) {
+        for (item in queue.items) {
             if (queue !== input || disconnected) break
+            val data = item.data
             // Beside the write, not around it: a blocked write cannot be cancelled, and no later write comes to notice it.
             var watchdog = watch(queue)
             try {
@@ -359,40 +445,88 @@ class SshManager(
             } catch (e: Exception) {
                 // a stall already reported ends its write here through the closed channel: no second probe
                 if (queue === input && !disconnected) {
-                    val answer = probe(PROBE_MS)
+                    val answer = probe(PROBE_MS, session?.takeIf { leased })
                     writeFailed(queue, e, transportDead = answer != null && withTimeoutOrNull(PROBE_MS) { answer.await() } != true)
                 }
             } finally {
                 watchdog.cancel()
             }
-            queue.bytes.addAndGet(-charge(data))
+            synchronized(queue) {
+                queue.bytes.addAndGet(-charge(data))
+                if (item.hover) queue.hovering -= charge(data)
+            }
+            askAgain(queue)
         }
     }
 
     /**
-     * Gives one piece [writeTimeoutMs]. A write stuck that long is either a program that does not read (only this channel
-     * waits, the sibling tabs of a shared transport are fine) or a dead transport: the server is asked within the last
-     * part of that time, and only a transport that has not answered is reported to the pool.
+     * Watches one piece. A piece not written within [writeTimeoutMs] may wait behind the input's own bytes on a slow
+     * link, behind a program that does not read, or on a dead transport. The server is asked (the probe goes out behind
+     * what was written), one probe at a time, again while none is answered:
+     *  - answered: what was ahead has arrived. A piece that still does not move [writeTimeoutMs] later waits for the
+     *    program, and only this channel goes;
+     *  - silence of [silenceBudgetMs], which any incoming byte starts anew: the transport is dead;
+     *  - heard but never answered for [pieceCapMs] (a neighbour keeps printing): only this channel goes.
+     * Time the process was frozen (a jump between two looks) counts for none of these.
      */
     private fun CoroutineScope.watch(queue: InputQueue): Job = launch {
-        val probeMs = minOf(PROBE_MS, writeTimeoutMs / 2)
-        delay(writeTimeoutMs - probeMs)
-        val answer = probe(probeMs)
-        delay(probeMs)
-        val dead = answer != null && !(answer.isCompleted && answer.await())
-        writeFailed(queue, java.io.IOException("write not done after ${writeTimeoutMs}ms"), dead)
+        val s = session
+        val pulse = s?.let(LinkPulse::of)
+        val pollMs = minOf(WATCH_POLL_MS, writeTimeoutMs / 10).coerceAtLeast(1)
+        val probeAfterMs = writeTimeoutMs - minOf(PROBE_MS, writeTimeoutMs / 2)
+        var last = nanos()
+        var heardFloor = last
+        var awakeNanos = 0L
+        var answer: Deferred<Boolean>? = null
+        var askedAt = 0L
+        var answeredAt = -1L
+        while (true) {
+            delay(pollMs)
+            val now = nanos()
+            val step = now - last
+            last = now
+            if (step > (pollMs + FROZEN_MS) * 1_000_000) {
+                heardFloor = now
+                continue
+            }
+            awakeNanos += step
+            val awake = awakeNanos / 1_000_000
+            if (s != null && answeredAt < 0 && awake >= probeAfterMs) {
+                val asked = answer
+                if (asked != null && asked.isCompleted && asked.await()) {
+                    answeredAt = awake
+                } else if (queue.probe?.isCompleted != false && (asked == null || awake - askedAt >= writeTimeoutMs - probeAfterMs)) {
+                    // an earlier piece's probe still out: its answer would say nothing of this piece
+                    answer = probe(probeWaitMs, s).also { queue.probe = it }
+                    askedAt = awake
+                }
+            }
+            if (awake < writeTimeoutMs) continue
+            if (s == null) break
+            if (answeredAt >= 0) {
+                if (awake - answeredAt >= writeTimeoutMs) break else continue
+            }
+            val heard = pulse?.lastInboundNanos?.takeIf { it - heardFloor > 0 } ?: heardFloor
+            val budget = silenceBudgetMs(writeTimeoutMs, pulse?.recentOut() ?: 0)
+            if ((now - heard) / 1_000_000 >= budget) {
+                writeFailed(queue, java.io.IOException("write stuck, nothing heard for ${budget}ms"), transportDead = leased)
+                return@launch
+            }
+            if (awake >= maxOf(pieceCapMs, writeTimeoutMs)) break
+        }
+        writeFailed(queue, java.io.IOException("write not done after ${awakeNanos / 1_000_000}ms"), transportDead = false)
     }
 
     /** Probes sent so far (test seam: one stall, one probe). */
     internal val probesSent = java.util.concurrent.atomic.AtomicInteger()
 
     /**
-     * Asks the server of a pooled transport for any answer; null for a connection of its own (nothing to report there).
+     * Asks the server of [s] for any answer; null without one.
      * A `direct-tcpip` open: sshd's MaxSessions does not count it, and a refusal answers as well as a confirmation.
      * Detached from the caller: on a dead socket the open itself may hang.
      */
-    private fun probe(budgetMs: Long): Deferred<Boolean>? {
-        val s = session?.takeIf { leased } ?: return null
+    private fun probe(budgetMs: Long, s: Session?): Deferred<Boolean>? {
+        if (s == null) return null
         probesSent.incrementAndGet()
         return CoroutineScope(ioDispatcher).async {
             var status = -1
@@ -420,7 +554,11 @@ class SshManager(
             // A dead transport is the ZOMBIE: jsch still reports isConnected (keepalive needs ~20 s). Tell the pool so
             // reconnecting siblings don't get the corpse re-leased. (A read-EOF must NOT report — a channel-only EOF
             // would falsely kill the healthy shared transport.)
-            if (transportDead) session?.let { transportPool?.reportDead(it) }
+            if (transportDead) session?.let {
+                transportPool?.reportDead(it)
+                // or the pool's disconnect of it waits, under its lock, behind the write that is stuck in the socket
+                LinkPulse.of(it)?.abort?.invoke()
+            }
             // our own channel goes now, which also ends a write still blocked in it
             val own = channel
             CoroutineScope(ioDispatcher).launch { runCatching { own?.disconnect() } }
@@ -564,7 +702,8 @@ class SshManager(
         sess.setServerAliveInterval(keepAliveMs)
         sess.setServerAliveCountMax(2)
         val cf = if (server.useCloudflareProxy) CloudflareProxy(server.host, server.cloudflareToken).also { sess.setProxy(it) } else null
-        TransportWriteGuard.forServer(server.useCloudflareProxy, 10_000)?.let { sess.setSocketFactory(it) }   // C5
+        TransportWriteGuard.forServer(server.useCloudflareProxy, 10_000)?.let { sess.setSocketFactory(it); LinkPulse.register(sess, it.pulse) }   // C5
+        cf?.let { LinkPulse.register(sess, it.pulse) }
         sess.connectVerified(server.id, server.name, 10_000, serverStorage.hostKeys)
         cf?.armKeepAlive(sess)
         session = sess
@@ -575,7 +714,21 @@ class SshManager(
         private const val WRITE_TIMEOUT = 5000L
         private const val WRITE_CHUNK = 32 * 1024
         private const val PROBE_MS = 2_000L
+        private const val SILENCE_CAP_MS = 30_000L
+        private const val PIECE_CAP_MS = 60_000L
+        private const val WATCH_POLL_MS = 100L
+        private const val FROZEN_MS = 2_000L
+        /** The slowest uplink a stuck write still counts on: what went out lately gets this long to arrive. */
+        private const val SLOW_LINK_BYTES_PER_S = 20_000L
+
+        /** How long a stuck write may hear nothing before its transport counts as dead. */
+        internal fun silenceBudgetMs(writeTimeoutMs: Long, outstandingBytes: Long): Long =
+            minOf(writeTimeoutMs + outstandingBytes * 1_000 / SLOW_LINK_BYTES_PER_S, maxOf(SILENCE_CAP_MS, writeTimeoutMs))
+        private const val LAND_ASK_MS = 10_000L
+        private const val LAND_MS = 1_000L
+        private const val LAND_BYTES_PER_MS = 200L
         private const val MAX_QUEUED_BYTES = 4L * 1024 * 1024
+        private const val INPUT_ENDED = Long.MIN_VALUE / 2
     }
 }
 

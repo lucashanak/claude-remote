@@ -1,0 +1,5 @@
+// path: internal/term/x.go
+// want: tmux-verb
+package term
+
+var argv = []string{"-C", "attach-session"}

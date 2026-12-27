@@ -24,18 +24,27 @@ object CommandFetcher {
         cachedCommands?.let { return it }
 
         val session = sshManager.getSession() ?: return FALLBACK_COMMANDS
-        val commands = try {
+        return fetchCommands { script ->
             withContext(Dispatchers.IO) {
                 val channel = session.openChannel("exec") as ChannelExec
-                channel.setCommand(SCAN_SCRIPT)
+                channel.setCommand(script)
                 channel.inputStream = null
                 val input = channel.inputStream
                 com.clauderemote.connection.ChannelMeter.connect(channel, 5000, "commands")
                 val output = input.bufferedReader().readText()
                 channel.disconnect()
-
-                parseCommands(output)
+                output
             }
+        }
+    }
+
+    /** [run] gives the output of the script on the server; null = no way there now, nothing is cached. */
+    internal suspend fun fetchCommands(run: suspend (script: String) -> String?): List<SlashCommand> {
+        cachedCommands?.let { return it }
+        val commands = try {
+            parseCommands(run(SCAN_SCRIPT) ?: return FALLBACK_COMMANDS)
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
         } catch (e: Exception) {
             FileLogger.error("CommandFetcher", "Failed to fetch commands", e)
             null

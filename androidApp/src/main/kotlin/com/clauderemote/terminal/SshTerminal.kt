@@ -57,7 +57,11 @@ class SshTerminalHandle internal constructor(
         pendingOutput.value = !atBottom && view.hasNewOutputWhileScrolled()
     }
 
-    fun feedSshBytes(bytes: ByteArray) = session.receiveSshBytes(bytes)
+    /** Live output of the tab [from]. */
+    fun feedSshBytes(from: String, bytes: ByteArray) = session.receiveSshBytes(from, bytes)
+
+    /** Like [feedSshBytes]; [processed] is called once, false when the bytes were thrown away. */
+    fun feed(from: String, bytes: ByteArray, processed: (Boolean) -> Unit) = session.receive(from, bytes, processed)
 
     /** Current emulator dimensions, or null if not yet initialized. */
     fun currentSize(): Pair<Int, Int>? = session.emulator?.let { it.mColumns to it.mRows }
@@ -80,7 +84,7 @@ class SshTerminalHandle internal constructor(
                 System.arraycopy(CLEAR_PRELUDE, 0, it, 0, CLEAR_PRELUDE.size)
                 System.arraycopy(bufferedOutput, 0, it, CLEAR_PRELUDE.size, bufferedOutput.size)
             }
-        session.appendDirect(combined)
+        session.replay(combined)
         // Reset to live bottom deterministically on tab switch, clearing any
         // held scroll position and pending-output latch from the previous view.
         view.scrollToBottom()
@@ -123,8 +127,8 @@ fun SshTerminal(
     onUserInput: (ByteArray) -> Unit,
     onResize: (cols: Int, rows: Int) -> Unit,
     onSingleTap: () -> Unit,
-    /** Kolo 6: the emulator's own answers (DA, CPR …), apart from the user's keys; see SshTerminalSession. */
-    onEmulatorReply: (ByteArray) -> Unit = onUserInput,
+    /** Kolo 6: the emulator's own answers (DA, CPR …) and the tab whose output asked, apart from the user's keys; see SshTerminalSession. */
+    onEmulatorReply: (from: String, ByteArray) -> Unit,
     /** See ClauDeTerminalViewClient.onAppShortcutKey. */
     onAppShortcutKey: ((KeyEvent) -> Boolean)? = null,
     onReady: (SshTerminalHandle) -> Unit,
@@ -216,16 +220,19 @@ fun SshTerminal(
 private fun applyColorSchemeTo(session: SshTerminalSession, scheme: String) {
     val emu: TerminalEmulator = session.emulator ?: return
     val colors = emu.mColors.mCurrentColors
-    val (bg, fg, cursor) = when (scheme) {
-        "solarized-dark" -> Triple(0xFF002B36.toInt(), 0xFF839496.toInt(), 0xFF93A1A1.toInt())
-        "dracula"        -> Triple(0xFF282A36.toInt(), 0xFFF8F8F2.toInt(), 0xFFBD93F9.toInt())
-        "monokai"        -> Triple(0xFF272822.toInt(), 0xFFF8F8F2.toInt(), 0xFFA6E22E.toInt())
-        "linux"          -> Triple(0xFF000000.toInt(), 0xFFFFFFFF.toInt(), 0xFF00FF00.toInt())
-        else             -> Triple(0xFF1E1E1E.toInt(), 0xFFFFFFFF.toInt(), 0xFFFFFFFF.toInt())
-    }
+    val (bg, fg, cursor) = schemeColors(scheme)
     colors[TextStyle.COLOR_INDEX_BACKGROUND] = bg
     colors[TextStyle.COLOR_INDEX_FOREGROUND] = fg
     colors[TextStyle.COLOR_INDEX_CURSOR] = cursor
+}
+
+/** Background, foreground, cursor. */
+internal fun schemeColors(scheme: String): Triple<Int, Int, Int> = when (scheme) {
+    "solarized-dark" -> Triple(0xFF002B36.toInt(), 0xFF839496.toInt(), 0xFF93A1A1.toInt())
+    "dracula"        -> Triple(0xFF282A36.toInt(), 0xFFF8F8F2.toInt(), 0xFFBD93F9.toInt())
+    "monokai"        -> Triple(0xFF272822.toInt(), 0xFFF8F8F2.toInt(), 0xFFA6E22E.toInt())
+    "linux"          -> Triple(0xFF000000.toInt(), 0xFFFFFFFF.toInt(), 0xFF00FF00.toInt())
+    else             -> Triple(0xFF1E1E1E.toInt(), 0xFFFFFFFF.toInt(), 0xFFFFFFFF.toInt())
 }
 
 /**

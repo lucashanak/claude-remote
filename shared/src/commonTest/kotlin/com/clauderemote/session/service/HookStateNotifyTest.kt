@@ -75,7 +75,7 @@ class HookStateNotifyTest {
             // the bootstrap has not reported hookev.off.
             service.setWatcherLiveForTest(server.id, true)
             service.hookOffSwitch = { offSwitch }
-            control.routeOverride = { ClaudeControlService.InputRoute({ sent += it }, { sent += String(it, Charsets.ISO_8859_1) }) }
+            control.routeOverride = { ClaudeControlService.InputRoute({ sent += it; true }, { sent += String(it, Charsets.ISO_8859_1); true }) }
         }
 
         fun fakeClock(start: Long) { now = start; service.clock = { now }; service.promptDetector.outputClock = { now } }

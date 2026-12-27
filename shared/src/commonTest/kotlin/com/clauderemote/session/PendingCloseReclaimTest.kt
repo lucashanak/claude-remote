@@ -93,7 +93,7 @@ class PendingCloseReclaimTest {
         )) withOrchestrator { o, tabs ->
             val a = tab("a")
             tabs.addTab(a)
-            o.claudeControlForTest.routeOverride = { com.clauderemote.session.service.ClaudeControlService.InputRoute({}, {}) }
+            o.claudeControlForTest.routeOverride = { com.clauderemote.session.service.ClaudeControlService.InputRoute({ true }, { true }) }
             o.claudeControlForTest.replyExecOverride = { _, _ -> serverSays }
             o.statusService.updateActivity("a", com.clauderemote.model.SessionActivity.WAITING_FOR_INPUT)
             assertTrue(o.pendingCloses.close(a))

@@ -58,6 +58,9 @@ internal class CrpLink internal constructor(
 
     private val sends = HashSet<Send>()
 
+    /** The daemon's clock now, null when the WELCOME had none (`exp` of an input). */
+    internal fun daemonTime(): Long? = daemonNow?.invoke()
+
     fun nextId(): Long = ids.incrementAndGet()
 
     /** A channel for the frames of RPC [id]; null when the link has already ended. */
@@ -165,7 +168,7 @@ internal class CrpLink internal constructor(
 
     /**
      * Write one frame. Waiting for it is cancellable (a caller's deadline, dodatek 2 P2 c): cancelled while the frame
-     * still waits for the write lock, nothing is sent; once it is being written it is finished in the background or
+     * still waits for its turn at the [CrpWriter], nothing is sent; once it is being written it is finished in the background or
      * ends with the pipe (the liveness closes a pipe whose write side stalls). Throws [CrpNotSent] when not one byte of
      * the frame was handed to the pipe (the link ended first, or the connection's scope is gone — VK-04, VK-05), any
      * other exception when the write failed.
@@ -208,6 +211,28 @@ internal class CrpLink internal constructor(
             throw e
         }
     }
+}
+
+/**
+ * The terminals of a server as ONE [CrpConnection] sees them (`term.pty`, batch B7; `CrpTermServer`). No stream handler: the
+ * streams' flaps and their switch-off do not touch it. Called from the connection's event loop, except [watching] and [onDown].
+ */
+internal interface CrpTermPort {
+    /** A terminal is on the display (one whose connection is lost too): 5 s ping, quick reconnects, no flaps counted. */
+    val watching: Boolean
+
+    /** WELCOME; [link] serves until [onDown], with `term.pty` in its feats or not. */
+    fun onUp(link: CrpLink)
+
+    /** TOUT, TSTATE, TINACK. */
+    fun onFrame(f: CrpFrame)
+    fun onPong(t: Long)
+
+    /** Nothing was received for [CrpConnection.TERM_CHECKING_MS]; once per silence. */
+    fun onSilence()
+
+    /** After every attempt, whether it reached Up or not, and when the connection ends for good. Idempotent. */
+    fun onDown(end: CrpStreamEnd)
 }
 
 /**

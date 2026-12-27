@@ -212,6 +212,24 @@ class BackgroundParkTest {
         assertTrue(connects.isEmpty() && shells.isEmpty(), "nothing reconnects it in the background")
     }
 
+    /** The end of a big paste may still be on its way when the grace is over. */
+    @Test fun aShellWhoseInputHasNotLandedGoesALittleLater() {
+        val o = orchestrator(graceMs = 100)
+        val answer = CountDownLatch(1)
+        attached(o, "t1"); attached(o, "t2")
+        val shell = BudgetFixture.connectedManager(storage, FakeSession { com.jcraft.jsch.RefusedTcpChannel { answer.await(20, TimeUnit.SECONDS) } })
+        shell.openInputForTest(java.io.ByteArrayOutputStream())
+        o.connectionRegistry.putSsh("t1", shell)
+        assertTrue(shell.sendInput("a paste"))
+        o.setAppHidden(true)
+        eventually("the other shell goes") { o.connectionRegistry.ssh("t2") == null }
+        Thread.sleep(300)
+        assertTrue(shell.isConnected); assertEquals(SessionStatus.ACTIVE, status("t1"))
+        answer.countDown()
+        eventually("it goes once the input landed", 20_000) { o.connectionRegistry.ssh("t1") == null && !shell.isConnected }
+        assertTrue("t1" in o.bgParkedForTest)
+    }
+
     @Test fun pausedButStillOnScreenKeepsTheShells() {
         val o = orchestrator(graceMs = 100)
         attached(o, "t1")

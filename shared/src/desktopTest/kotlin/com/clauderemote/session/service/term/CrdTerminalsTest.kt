@@ -50,14 +50,17 @@ class CrdTerminalsTest {
                 val g = gens.getValue(key)
                 val want = expect[i].jsonObject
                 when (f.typeName) {
-                    "SUB" -> assertTrue(want.flag("sends"), at)
+                    "SUB" -> { assertTrue(want.flag("sends"), at); g.sized(h.num("cols").toInt(), h.num("rows").toInt()) }
                     "UNSUB" -> { assertEquals(want.flag("sends"), !g.ended, at); g.end() }
                     "ACK" -> {
                         val o = ack!!.num("o")
                         assertEquals(want.flag("sends"), g.mayAck(o), at)
                         if (g.mayAck(o)) g.acked(o)
                     }
-                    "TSIZE" -> assertEquals(want.flag("sends"), if (h.flag("renew")) g.mayRenew() else !g.ended, at)
+                    "TSIZE" -> {
+                        assertEquals(want.flag("sends"), if (h.flag("renew")) g.mayRenew() else !g.ended, at)
+                        g.sized(h.num("cols").toInt(), h.num("rows").toInt())
+                    }
                     "TIN" -> {
                         val kind = TermKind.entries.single { it.wire == h.text("k") }
                         assertEquals(want.flag("sends"), g.maySend(kind, f.blob!!) && h.num("n") == g.n + 1, at)
@@ -144,6 +147,19 @@ class CrdTerminalsTest {
     }
 
     /** The first code decides who renews; a halt whose cause was never seen is renewed by the client itself (contract O4). */
+    /** Only another size than the one sent before makes the image that is loading an old one. */
+    @Test
+    fun theSameSizeAgainLeavesTheImageValid() {
+        for ((cols, opens) in listOf(120 to true, 121 to false)) {
+            val g = CrdTermGen().apply { sized(120, 40); onState("attached", null) }
+            g.onOut(1, 1, redraw = false, painted = false, renew = false)
+            g.sized(cols, 40)
+            g.onOut(2, 1, redraw = false, painted = true, renew = false)
+            g.acked(2)
+            assertEquals(if (opens) TermPhase.LIVE else TermPhase.LOCKED, g.phase)
+        }
+    }
+
     @Test
     fun theFirstCauseDecidesHowTheInputRunsAgain() {
         fun after(vararg codes: String) = live().apply {

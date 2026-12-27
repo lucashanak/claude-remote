@@ -134,7 +134,7 @@ class CrpInOnceTest {
 
     @Test fun helloOffersInOnceAlwaysAndTheSwitchNeverReconnects() = runTest {
         val l = up(on = flags(crdIn = false))
-        assertEquals(listOf("rpc.exec", "in.once"), (l.hello["feats"] as JsonArray).map { (it as JsonPrimitive).content })
+        assertEquals(listOf("rpc.exec", "in.once", "term.pty"), (l.hello["feats"] as JsonArray).map { (it as JsonPrimitive).content })
         assertFalse(l.layer.ready(server), "crd-in off")
         assertEquals(InOutcome.NotHanded, l.layer.send(server, "claude-server-a", blob("ahoj"), 10_000))
         l.flag.value = flags(); runCurrent()

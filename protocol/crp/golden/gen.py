@@ -690,9 +690,10 @@ class TermGen:
         self.sent = self.acked = self.redraws = 0
         self.p, self.stop = TERM_LOCKED, "no"
         self.bind, self.confirmed, self.ever = 1, 0, False
-        self.img = None  # the image that started last: {"bind", "renew", "open"}
+        self.img = None  # the image that started last: {"bind", "renew", "open"}; "void" = the size changed since
         self.last, self.paste, self.owed = 0, False, []
         self.resize = self.redraw = False
+        self.pty = (cols, rows)  # last taken: an image that starts is of this size
         self.later = None  # a TSIZE with renew that waits for the inputs before it: [cols, rows, last n]
 
     # --- image ---
@@ -703,7 +704,8 @@ class TermGen:
     def out(self, blob, start=False, end=False):
         assert self.attached and not self.ended and 0 < len(blob) <= TERM_MAX_BLOB
         h = {"sid": self.sid, "gen": self.gen}
-        if self.img is None:  # the first image carries no flag and meets no request
+        first = self.img is None
+        if first:  # the first image carries no flag and meets no request
             self.img = {"bind": self.bind, "renew": False, "open": True}
         elif start:
             self.p, self.redraw = TERM_LOCKED, False
@@ -712,6 +714,8 @@ class TermGen:
             h["redraw"] = True
             if self.img["renew"]:
                 h["renew"] = True
+        if (first or start) and self.pty != (self.cols, self.rows):  # of an older size: never painted
+            self.img["open"], self.redraw = False, True
         self.sent += len(blob)
         h["o"] = self.sent
         if end and self.img["open"]:
@@ -728,7 +732,9 @@ class TermGen:
         if o < self.acked:
             return
         self.acked = o
-        if self.p > 0 and o >= self.p:
+        if self.p > 0 and o >= self.p and self.img.get("void"):
+            self.p = TERM_LOCKED
+        elif self.p > 0 and o >= self.p:
             self.p, self.confirmed, self.ever = 0, self.img["bind"], True
             if self.img["renew"] and self.stop == "asked":
                 self.stop = "no"
@@ -824,6 +830,8 @@ class TermGen:
         self.cols, self.rows = cols, rows
         if not same:
             self.resize = True
+            if self.img and self.p != 0:
+                self.img["void"] = self.redraw = True
         elif not renew:
             self.redraw = True
         if renew and self.stop != "asked":
@@ -833,6 +841,7 @@ class TermGen:
         """The daemon in LIVE takes what is asked for: first the size, then at most one forced image."""
         r = {"cols": self.cols, "rows": self.rows, "resize": self.resize, "redraw": self.redraw}
         self.resize = self.redraw = False
+        self.pty = (self.cols, self.rows)
         return r
 
     # --- end ---
@@ -913,6 +922,7 @@ class TermClient:
     def __init__(self):
         self.attached = self.ended = self.ever = self.halted = self.renew = self.paste = False
         self.locked, self.o, self.painted, self.n, self.owed, self.cause = True, 0, None, 0, [], None
+        self.dims, self.void = None, False  # the last size sent; void = it changed since the image began
 
     @property
     def phase(self):
@@ -933,7 +943,7 @@ class TermClient:
             return "broken"
         self.o = h["o"]
         if h.get("redraw"):
-            self.locked, self.painted, self.renew = True, None, h.get("renew", False)
+            self.locked, self.painted, self.renew, self.void = True, None, h.get("renew", False), False
         if h.get("painted"):
             self.painted = self.o
         return "take"
@@ -968,8 +978,15 @@ class TermClient:
     def may_renew(self):
         return self.attached and not self.ended and not self.owed
 
+    def sent_size(self, cols, rows):
+        if self.dims and self.dims != (cols, rows) and self.locked and self.o > 0:
+            self.void = True
+        self.dims = (cols, rows)
+
     def sent_ack(self, o):
-        if self.painted is not None and o >= self.painted:
+        if self.painted is not None and o >= self.painted and self.void:
+            self.painted = None
+        elif self.painted is not None and o >= self.painted:
             self.painted, self.locked, self.ever = None, False, True
             if self.renew:
                 self.halted, self.cause = False, None
@@ -1016,6 +1033,7 @@ class TermScript:
                 if g.sid == h["sid"] and (conn, g.gen) in self.clients:
                     self.clients[(conn, g.gen)].ended = True
             cl = self.clients[(conn, gen)] = TermClient()
+            cl.sent_size(h["cols"], h["rows"])
         elif name == "UNSUB":
             sends, cl.ended = not cl.ended, True
         elif name == "ACK":
@@ -1025,6 +1043,7 @@ class TermScript:
                 cl.sent_ack(o)
         elif name == "TSIZE":
             sends = cl.may_renew() if h.get("renew") else not cl.ended
+            cl.sent_size(h["cols"], h["rows"])
         elif name == "TIN":
             sends = cl.may_send(h["k"], blob) and h["n"] == cl.n + 1
             cl.sent_in(h["n"], h["k"], h.get("more", False))

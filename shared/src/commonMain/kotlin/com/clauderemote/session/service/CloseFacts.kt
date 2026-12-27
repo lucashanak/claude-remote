@@ -59,44 +59,22 @@ internal object CloseFactsCommands {
      *
      * Prints `FACT <name> <values…>` lines (see [parse]), then `TOKEN <epoch>.<sha256>`, then [END].
      *
-     * This text is a part of `cr-session` ([SessionOpsScript.VERSION] is bound to its hash), so it still reads the input
-     * box the old way ([CR_SESSION_DRAFT_AWK]); what the app sends itself is [closeFactsCommand].
+     * The input box is read by [InputBoxAwk]. This text is a part of `cr-session`: a change of it, or of [InputBoxAwk],
+     * needs a new [SessionOpsScript.VERSION].
      */
-    fun closeFactsBody(): String = facts(CR_SESSION_DRAFT_AWK)
-
-    private fun facts(draftAwk: String) = FACTS.replace("@@DRAFT@@", draftAwk).replace("@@JSON@@", ManifestCommands.JSON_SH)
+    fun closeFactsBody(): String = FACTS.replace("@@DRAFT@@", InputBoxAwk.command()).replace("@@JSON@@", ManifestCommands.JSON_SH)
 
     /**
-     * The facts of [tmuxName], the input box read by [InputBoxAwk]; [selfMarker] = [selfMarkerFor] of this device, or null
+     * The facts of [tmuxName]; [selfMarker] = [selfMarkerFor] of this device, or null
      * (no own client).
      */
     fun closeFactsCommand(tmuxName: String, selfMarker: String? = null): String =
-        "N=${ManifestCommands.sq(tmuxName)}; SELF=${ManifestCommands.sq(selfMarker.orEmpty())}\n" + facts(InputBoxAwk.command())
+        "N=${ManifestCommands.sq(tmuxName)}; SELF=${ManifestCommands.sq(selfMarker.orEmpty())}\n" + closeFactsBody()
 
     /** The marker file name `TmuxProbes.singleClientPreamble` writes for ([deviceKey], [tmuxName]). */
     fun selfMarkerFor(tmuxName: String, deviceKey: String): String = TmuxProbes.clientMarkerKey(tmuxName, deviceKey)
 
     private fun sh(s: String) = s.replace('§', '$')
-
-    /**
-     * The reading of the input box in the installed `cr-session` v5. It misses a box whose upper rule is all the session's
-     * name (`FACT draft -`: no claim, so `cr-session close` does not refuse over a draft there). To be replaced by
-     * [InputBoxAwk] with the next [SessionOpsScript.VERSION], which rewrites a script on live servers.
-     */
-    private val CR_SESSION_DRAFT_AWK = sh(
-        """
-        LC_ALL=C awk -v esc="§(printf '\033')" '
-            function plain(s) { gsub(esc "\\[[0-9;]*m", "", s); return s }
-            { p = plain(§0); if (rule && index(p, "\342\235\257\302\240") == 1) cand = §0; rule = (index(p, "\342\224\200") == 1) }
-            END {
-              if (cand == "") { print "-"; exit }
-              s = cand; sub(/^[^\342]*\342\235\257\302\240/, "", s)
-              gsub(esc "\\[(0;)?2m[^" esc "]*", "", s); gsub(esc "\\[7m[^" esc "]*", "", s)
-              s = plain(s); gsub(/\302\240/, "", s); gsub(/[ \t]/, "", s)
-              print (s == "" ? 0 : 1)
-            }'
-        """.trimIndent(),
-    )
 
     private val FACTS = sh(
         """
@@ -112,6 +90,8 @@ internal object CloseFactsCommands {
         fi
         cfg_of() { tr '\0' '\n' < "/proc/§1/environ" 2>/dev/null | sed -n 's|^CLAUDE_CONFIG_DIR=||p' | head -n 1; }
         if [ -n "§PP" ]; then
+          # "now" as a start time: this awk's own, in the ticks /proc/<pid>/stat gives every process (see old() below)
+          NT=§(awk '{ sub(/^.*\) /, ""); print §20 }' /proc/self/stat 2>/dev/null); HZ=§(getconf CLK_TCK 2>/dev/null)
           PS=§(ps -eo pid=,ppid=,etimes=,comm= 2>/dev/null)
           TREE=§(printf '%s\n' "§PS" | awk -v root="§PP" '{ k[§2]=k[§2]" "§1; c[§1]=§4 } END { h=0;t=0;q[t++]=root; while(h<t){p=q[h++];print p, c[p];m=split(k[p],a," ");for(i=1;i<=m;i++)if(a[i]!="")q[t++]=a[i]} }')
           for p in §(printf '%s\n' "§TREE" | cut -d' ' -f1); do
@@ -164,20 +144,30 @@ internal object CloseFactsCommands {
         echo "FACT clients §OTHERS §SELFON"
         # processes in the pane that are not claude, not its MCP servers and not a plain shell: what a shell (the
         # pane's own, or one claude spawned for a tool) runs — a dev server, a build, a background task
-        # (a process younger than @@YOUNG@@ s is not counted: claude's statusline, `sh -c node …`, and hooks come and go).
+        # (a process younger than @@YOUNG@@ s is not counted: claude's statusline, `sh -c node …`, and hooks come and go;
+        # under a shell of claude that is older itself it is counted: a loop that waits is a row of short sleeps).
         # A launcher is not foreign either: a `start-claude-<name>.sh` run as the pane command (its comm is the script's
         # name, "start-claude-se"), or any pane command that has claude in its tree — every such close was blocked
         # with "běží start-claude-se" (2026-12-01).
         PR=""
         if [ -n "§PP" ]; then
-          PR=§(printf '%s\n' "§PS" | awk -v root="§PP" -v cl="§{CP:-0}" -v young=@@YOUNG@@ '
-            { k[§2]=k[§2]" "§1; e[§1]=§3; c[§1]=§4 }
+          PR=§(printf '%s\n' "§PS" | awk -v root="§PP" -v cl="§{CP:-0}" -v young=@@YOUNG@@ -v nt="§{NT:-0}" -v hz="§{HZ:-100}" '
+            { k[§2]=k[§2]" "§1; up[§1]=§2; e[§1]=§3; c[§1]=§4 }
             function shell(n) { return n ~ /^-?(ba|da|z|k|fi|tc|c)?sh§/ || n == "login" || n ~ /^start-claude-/ }
+            # In a container ps takes the start since the boot of the host from the uptime of the container, and etimes
+            # came out as 4123166016 for every process. Two start times have one zero. No /proc: etimes. Gone: not old.
+            function old(p,   f, l, r, a) {
+              if (nt + 0 <= 0) return e[p] + 0 >= young
+              f = "/proc/" p "/stat"; r = (getline l < f); close(f)
+              if (r <= 0) return 0
+              if (!sub(/^.*\) /, "", l)) return 1
+              split(l, a, " "); return nt - a[20] >= young * hz
+            }
             END {
               h=0; t=0; q[t]=root; z[t]=0; t++
               while (h<t) { p=q[h]; zz=z[h]; h++
                 if (p == cl) zc = 1; else if (zz == 1) zc = (shell(c[p]) ? 3 : 2); else zc = zz
-                if (((zc == 0 && !shell(c[p]) && p != cl && !(p == root && cl != 0)) || (zz == 3)) && e[p] + 0 >= young) { n++; if (!(c[p] in seen)) { seen[c[p]]=1; names = names (names==""?"":",") c[p] } }
+                if (((zc == 0 && !shell(c[p]) && p != cl && !(p == root && cl != 0)) || (zz == 3)) && (old(p) || (zz == 3 && old(up[p])))) { n++; if (!(c[p] in seen)) { seen[c[p]]=1; names = names (names==""?"":",") c[p] } }
                 m=split(k[p],a," "); for(i=1;i<=m;i++) if (a[i]!="") { q[t]=a[i]; z[t]=zc; t++ } }
               print (n+0), (names==""?"-":names) }')
         fi

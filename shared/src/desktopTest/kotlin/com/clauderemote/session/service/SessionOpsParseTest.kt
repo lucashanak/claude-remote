@@ -361,6 +361,57 @@ class SessionOpsParseTest {
         }
     }
 
+    /**
+     * The `FACT procs` lines of a pane that runs [script], read until [want] came three times (or 20 s passed), with a
+     * `ps` that says [etimes] for every process.
+     */
+    private fun procsSeen(script: String, etimes: String, want: String): List<String> {
+        val h = home()
+        val realPs = bash("command -v ps", h).second.trim()
+        val bin = File(h, "agebin").apply { mkdirs() }
+        fun stub(name: String, body: String) = File(bin, name).apply { writeText("#!/usr/bin/env bash\n$body\n"); setExecutable(true) }
+        stub("ps", "$realPs \"\$@\" | awk -v e=$etimes '{ \$3 = e; print }'")
+        File(bin, "claude").apply { writeText("#!/bin/bash\n$script\n"); setExecutable(true) }
+        val pane = ProcessBuilder("bash", "-c", if (script.startsWith("#claude")) "'${File(bin, "claude")}'; :" else script).start()
+        stub("tmux", "case \"\$*\" in *has-session*) ;; *list-panes*) echo ${pane.pid()} ;; *) exit 1 ;; esac")
+        try {
+            val env = mapOf("PATH" to bin.absolutePath + ":" + System.getenv("PATH"))
+            val seen = ArrayList<String>()
+            val until = System.nanoTime() + TimeUnit.SECONDS.toNanos(20)
+            while (seen.count { it == want } < 3 && System.nanoTime() < until) {
+                val out = bashEnv(CloseFactsCommands.closeFactsCommand("claude-server-x"), h, env).second
+                seen += assertNotNull(out.lines().firstOrNull { it.startsWith("FACT procs ") }, out)
+                Thread.sleep(300)
+            }
+            return seen
+        } finally {
+            pane.descendants().forEach { it.destroyForcibly() }; pane.destroyForcibly()
+            safeDeleteTree(h)
+        }
+    }
+
+    /**
+     * The age of a pane's process comes from two start times and not from `ps -o etimes`: in a container that says
+     * 4123166016 for every process, so the job of a moment counted (v6) and moved the close token. Both wrong readings
+     * of ps are tried: everything ancient, everything new.
+     */
+    @Test fun theAgeOfAProcessDoesNotComeFromPs() {
+        for (etimes in listOf("4123166016", "0")) {
+            // one job that stays, and one of a second after another
+            val seen = procsSeen("sleep 301 & while :; do sleep 1; done", etimes, "FACT procs 1 sleep")
+            assertEquals("FACT procs 1 sleep", seen.last(), "the job that stays counts (etimes $etimes): $seen")
+            assertEquals(emptyList(), seen.filterNot { it == "FACT procs 1 sleep" || it == "FACT procs 0 -" }, "the short one does not")
+        }
+    }
+
+    /** What a shell of claude's runs in a loop is work, however short each step; a shell of a moment (statusline) is not. */
+    @Test fun aWaitingLoopOfClaudeCountsAndAShellOfAMomentDoesNot() {
+        val loop = procsSeen("#claude\nbash -c 'while :; do sleep 1; done' & wait", "4123166016", "FACT procs 1 sleep")
+        assertEquals("FACT procs 1 sleep", loop.last(), "$loop")
+        val line = procsSeen("#claude\nwhile :; do bash -c 'sleep 1; :'; done", "4123166016", "FACT procs 0 -")
+        assertEquals(setOf("FACT procs 0 -"), line.toSet())
+    }
+
     /** The marker name the facts read is exactly the one the attach preamble writes. */
     @Test fun selfMarkerIsTheAttachPreamblesFile() {
         val key = CloseFactsCommands.selfMarkerFor("claude-server-a b", "android-1234")

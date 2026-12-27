@@ -43,11 +43,12 @@ class InputBoxAwkTest {
 
     @Test fun anEmptyCaptureIsNoBox() = assertEquals("-", read(""))
 
-    /** `cr-session` keeps its text (its hash is bound to its version); only what the app sends itself reads the new way. */
-    @Test fun theAppsFactsReadTheNewWayAndTheScriptOfTheServerIsUntouched() {
+    /** One reading for the app's own facts and for the installed `cr-session` (v6). */
+    @Test fun theAppsFactsAndTheScriptOfTheServerReadTheSameWay() {
         val cmd = CloseFactsCommands.closeFactsCommand("claude-server-x")
-        assertTrue(InputBoxAwk.command() in cmd)
-        assertFalse(InputBoxAwk.command() in CloseFactsCommands.closeFactsBody())
-        assertFalse("@@" in cmd, "a placeholder left")
+        for (text in listOf(cmd, SessionOpsScript.SCRIPT)) {
+            assertTrue(InputBoxAwk.command() in text)
+            assertFalse("@@" in text, "a placeholder left")
+        }
     }
 }

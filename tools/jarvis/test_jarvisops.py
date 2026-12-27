@@ -37,7 +37,7 @@ printf '%s\\n' "$*" >> "$HOME/cr-calls.log"
 printf 'TMUX=%s PANE=%s CC=%s CFG=%s\\n' "${TMUX:-}" "${TMUX_PANE:-}" "${CLAUDECODE:-}" "${CLAUDE_CONFIG_DIR:-}" >> "$HOME/cr-env.log"
 R="$HOME/cr-resp"
 case "$1" in
-  version) if [ -f "$R/version" ]; then cat "$R/version"; else echo "cr-session v2"; fi ;;
+  version) if [ -f "$R/version" ]; then cat "$R/version"; else echo "cr-session v6"; fi ;;
   facts) if [ -f "$R/facts.$2" ]; then cat "$R/facts.$2"; else printf 'FACT alive 0\\nTOKEN 1.none\\n__CR_FACTS_END__\\n'; fi ;;
   close) if [ -f "$R/close.$2" ]; then cat "$R/close.$2"; else echo CLOSED; fi ;;
   open) if [ -f "$R/open" ]; then cat "$R/open"; else echo 'OPENED {"name":"x","pane":"%9","pid":900,"sessionId":"s"}'; fi ;;
@@ -166,6 +166,53 @@ class NamesTest(unittest.TestCase):
         self.assertEqual(JO.fresh_name("/h/kontexta", "", {"claude-server-kontexta-yolo"}),
                          "claude-server-kontexta-2-yolo")
         self.assertEqual(J.parse_name("claude-server-kontexta-3-yolo--pdf"), ("kontexta-3", "pdf", True))
+
+
+class IdTest(unittest.TestCase):
+    """F5m: two random bytes gave two proposals of one second the same id now and then (one file over the other)."""
+
+    def test_ids_of_one_second_differ_and_the_old_ones_still_count(self):
+        import jarvisacct as JC
+        import jarvisgoal as G
+        import jarviswatch as JW
+        ms = 1766620800000
+        for make, rx in ((JO.new_id, JO.ID_RE), (lambda t: M.now_id("m", t), M.ID_RE),
+                         (lambda t: M.now_id("t", t), M.TASK_RE), (lambda t: M.now_id("w", t), M.WAKE_RE),
+                         (lambda t: M.now_id("w", t), JW.WATCH_RE), (JC.new_request_id, JC.REQ_ID_RE),
+                         (lambda t: JA.new_id("a", t), JA.ALERT_RE), (lambda t: JA.new_id("n", t), JA.RULE_RE),
+                         (lambda t: JA.new_id("r", t), JA.REMIND_RE),
+                         (lambda t: M.now_id("g", t), G.ID_RE), (lambda t: M.now_id("n", t), G.NEED_RE)):
+            ids = {make(ms) for _ in range(2000)}
+            self.assertGreaterEqual(len(ids), 1999, rx.pattern)
+            new = ids.pop()
+            self.assertTrue(rx.fullmatch(new), new)
+            self.assertTrue(rx.fullmatch(new[:-4]), "an id from before: " + new[:-4])
+            self.assertFalse(rx.fullmatch(new[:-2]) or rx.fullmatch(new + "0"), new)
+
+    def test_the_delivered_lines_are_read_with_both(self):
+        import jarvisguard as JG
+        mail, wake = M.now_id("m", 1766620800000), M.now_id("w", 1766620800000)
+        for m, w in ((mail, wake), (mail[:-4], wake[:-4])):
+            self.assertEqual(J.mail_id({"message": {"content": f"[jarvis {m}] Pokračuj."}}), m)
+            self.assertEqual(JG.wake_in_box(M.norm_box(f"[jarvis wake {w}] 1 událost · cr-digest wake {w}")), w)
+
+    def test_an_order_with_an_old_id_never_means_a_new_one(self):
+        new = JO.new_id(1766620800000)
+        self.assertTrue(M.orders_id("schval " + new, new) and M.orders_id("schval " + new[:-4], new[:-4]))
+        self.assertFalse(M.orders_id("schval " + new, new[:-4]) or M.orders_id("schval " + new[:-4], new))
+
+    def test_the_alert_texts_drop_both(self):
+        new = JO.new_id(1766620800000)
+        for i in (new, new[:-4]):
+            self.assertEqual(JA._ID_WORD.sub("", f"návrh {i} čeká"), "návrh  čeká")
+
+    def test_a_switch_id_keeps_the_apps_shape_and_is_drawn_again_when_taken(self):
+        import jarvisswitch as JS
+        with mock.patch.object(JS.secrets, "token_hex", side_effect=["aaaa", "aaaa", "bbbb"]):
+            first = JS.new_id(1766620800000)
+            second = JS.new_id(1766620800000, {first: {"json"}})
+        self.assertEqual((first[-4:], second[-4:]), ("aaaa", "bbbb"))
+        self.assertRegex(second, r"^sw-\d{8}T\d{6}-[0-9a-f]{4}$")
 
 
 class PolicyTest(Base):
@@ -382,12 +429,29 @@ class OpenTest(Base):
         self.sessions_cli("open", "kontexta")
         self.assertEqual(self.actions()[0][2], "claude-server-kontexta-2-yolo")
 
+    def test_a_newer_cr_session_is_fine(self):
+        self.named(projects=[self.proj["kontexta"]])
+        self.resp("version", "cr-session v17\n")
+        rc, _, err = self.sessions_cli("open", "kontexta")
+        self.assertEqual(rc, 0, err)
+
+    def test_the_cr_session_of_this_repo_is_new_enough(self):
+        """The app installs the newest version of the golden list: these tools must take it (v3 to v5 were refused)."""
+        path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "shared", "src", "desktopTest",
+                            "resources", "golden", "cr-session-versions.txt")
+        if not os.path.exists(path):
+            self.skipTest("not in the repo")
+        with open(path, encoding="utf-8") as f:
+            newest = max(int(x.split()[0]) for x in f if x.strip() and not x.startswith("#"))
+        self.assertIsNone(JO.CrSession(self.fx.env(), run=lambda a: (0, f"cr-session v{newest}\n")).check())
+
     def test_wrong_or_missing_cr_session_refuses(self):
         self.named(projects=[self.proj["kontexta"]])
-        self.resp("version", "cr-session v3\n")
-        rc, _, err = self.sessions_cli("open", "kontexta")
-        self.assertEqual(rc, 2)
-        self.assertIn("jinou verzi", err)
+        for v in ("cr-session v5\n", "cr-session v\n", "cr-session v6x\n", "v6\n"):
+            self.resp("version", v)
+            rc, _, err = self.sessions_cli("open", "kontexta")
+            self.assertEqual(rc, 2, v)
+            self.assertIn("jinou verzi", err)
         os.unlink(os.path.join(self.fx.cr, "bin", "cr-session"))
         rc, _, err = self.sessions_cli("open", "kontexta")
         self.assertIn("připoj aplikaci k serveru", err)
@@ -1105,7 +1169,7 @@ class MutationTest(unittest.TestCase):
                              [("CloseTest", "test_limits_five_per_confirmation_twenty_a_day")]),
         "per day": (lambda: mock.patch.object(JO, "CLOSE_PER_DAY", 999),
                     [("CloseTest", "test_limits_five_per_confirmation_twenty_a_day")]),
-        "version": (lambda: mock.patch.object(JO, "CR_SESSION_VERSION", "cr-session v3"),
+        "version": (lambda: mock.patch.object(JO, "CR_SESSION_MIN", 7),
                     [("OpenTest", "test_named_project_on_the_default_account_opens_at_once")]),
         "usage limits": (lambda: mock.patch.object(JO, "SEVEN_DAY_MAX", 101),
                          [("OpenTest", "test_a_spent_default_account_proposes_the_other_allowed_one")]),
