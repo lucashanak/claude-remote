@@ -141,6 +141,7 @@ class VelinScreenTest {
     @Test fun waitingProposalsStandAboveTheSettings() {
         GalleryRig.flow<JarvisFeed>(rig.orch.jarvisAlerts.state).value = JarvisFeed(alive = true, serverId = D.atlas.id)
         velin(tab = VelinTab.JARVIS) {
+            awaitShown("Zahodit")
             frames(40)
             assertTrue(top("Zahodit") < top("Rušit"), "${top("Zahodit")} / ${top("Rušit")}")
             click("Zahodit")
@@ -164,6 +165,7 @@ class VelinScreenTest {
             SceneRig.run(w, h, content = {
                 VelinScreen(tabs, emptyList(), false, rig.orch, emptyMap(), {}, {}, {}, {}, {}, null, initialTab = VelinTab.JARVIS, replies = replies)
             }) {
+                awaitShown("Zahodit")
                 frames(40)
                 val upper = nodes().filter { it.config.contains(SemanticsProperties.VerticalScrollAxisRange) }.minBy { it.positionInRoot.y }
                 val room = h - 8 - upper.positionInRoot.y

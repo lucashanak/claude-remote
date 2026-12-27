@@ -583,7 +583,7 @@ class AttachFlowTest {
         val main = File(generateSequence(File("").absoluteFile) { it.parentFile }.first { File(it, "settings.gradle.kts").isFile }, "androidApp/src/main")
         assertFalse("permission.CAMERA" in File(main, "AndroidManifest.xml").readText())
         val paths = Regex("<(\\S+) name=\"(\\w+)\" path=\"(\\S+)\"").findAll(File(main, "res/xml/file_provider_paths.xml").readText()).map { it.groupValues.drop(1) }.toList()
-        assertEquals(listOf("updates", "exports", "capture").map { listOf("cache-path", it, "$it/") }, paths)
+        assertEquals(listOf("updates", "exports", "logs", "capture").map { listOf("cache-path", it, "$it/") }, paths)
         assertTrue("File(context.cacheDir, \"capture\")" in File(main, "kotlin/com/clauderemote/PhoneAttach.kt").readText())
     }
 }

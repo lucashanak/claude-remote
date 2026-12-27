@@ -46,6 +46,12 @@ internal class SceneRig private constructor(private val w: Int, private val h: I
         delay(3)
     }
 
+    /** Frames until [text] is on screen: what comes from a read on another thread takes as long as the machine lets it. */
+    suspend fun awaitShown(text: String, timeoutMs: Long = 10_000) {
+        val end = System.nanoTime() + timeoutMs * 1_000_000
+        while (!shows(text)) { check(System.nanoTime() < end) { "'$text' did not come" }; frames(1) }
+    }
+
     fun nodes(): List<SemanticsNode> = owners.toList().flatMap { it.getAllSemanticsNodes(mergingEnabled = true) }
 
     private fun SemanticsNode.words(): List<String> = config.getOrNull(SemanticsProperties.Text).orEmpty().map { it.text } +
