@@ -121,14 +121,12 @@ class ScreenGalleryTest {
     // ---- drawing ----------------------------------------------------------------------------------------------
 
     /** [trim] cuts the empty rows below the content: for a whole scrolled screen or a single component. */
-    private data class Size(val tag: String, val w: Int, val h: Int, val density: Float, val font: Float = 1f, val look: AppearanceState = AppearanceState(), val trim: Boolean = false, val dark: Boolean = true)
+    private data class Size(val tag: String, val w: Int, val h: Int, val density: Float, val font: Float = 1f, val look: AppearanceState = AppearanceState(), val trim: Boolean = false)
 
     private val phone = Size("telefon", 393, 852, 2f)
     private val phoneBig = phone.copy(tag = "telefon-pismo16", font = 1.6f)
     private val narrow = Size("uzky", 320, 640, 2f)
     private val desktop = Size("desktop", 1280, 800, 1f)
-    /** Settings → Theme → Light: it changes Material's own colors only, the app's stay dark. */
-    private fun Size.light() = copy(tag = "$tag-svetly", dark = false)
     private fun Size.glass() = copy(tag = "$tag-glass", look = look.copy(variant = CRVariant.Glass))
     private fun Size.dense() = copy(tag = "$tag-dense", look = look.copy(density = CRDensity.Dense))
     private fun Size.compact() = copy(tag = "$tag-compact", look = look.copy(density = CRDensity.Compact))
@@ -211,7 +209,7 @@ class ScreenGalleryTest {
         // One thread for the composition, its effects and the frames, as in the app's event loop.
         val loop = coroutineContext[ContinuationInterceptor]!!
         val scene = Scene((s.w * s.density).toInt(), (s.h * s.density).toInt(), Density(s.density, s.font), loop) {
-            CRTheme(s.look) { ClaudeRemoteTheme(darkTheme = s.dark) { Box(Modifier.fillMaxSize().background(CRTheme.colors.bg)) { content() } } } // nested as in App.kt
+            CRTheme(s.look) { Box(Modifier.fillMaxSize().background(CRTheme.colors.bg)) { content() } } // as in App.kt
         }
         try {
             var time = 0L
@@ -299,11 +297,11 @@ class ScreenGalleryTest {
         shot("launcher", "plny", listOf(phone, phoneBig, narrow, desktop, phone.dense(), desktop.dense(), phone.tall(5660), phone.dense().tall(3090))) {
             Launcher(D.manyServers, D.manySessions, D.manyActivities, D.manyRemotes, health = healthy, closed = RecentlyClosedUi(D.closedEntries, loaded = true), priorities = D.manyPriorities)
         }
-        shot("launcher", "nacitani", basic + phone.light()) { Launcher(D.servers, emptyList(), emptyMap(), emptyList(), loading = true, health = D.servers.associate { it.id to ServerHealth.CHECKING }) }
+        shot("launcher", "nacitani", basic) { Launcher(D.servers, emptyList(), emptyMap(), emptyList(), loading = true, health = D.servers.associate { it.id to ServerHealth.CHECKING }) }
         shot("launcher", "odpojeno", basic) {
             Launcher(D.servers, D.sessions.map { it.copy(status = SessionStatus.DISCONNECTED) }, D.sessions.associate { it.id to SessionActivity.DISCONNECTED }, emptyList(), health = D.servers.associate { it.id to ServerHealth.OFFLINE })
         }
-        shot("launcher", "menu-modelu", listOf(phone, phone.light()), act = { click("More"); click("Switch model") }, content = normal)
+        shot("launcher", "menu-modelu", listOf(phone), act = { click("More"); click("Switch model") }, content = normal)
         shot("launcher", "menu-effortu", listOf(phone), act = { click("More"); click("Switch effort") }, content = normal)
         shot("launcher", "menu-dalsi", sizes, act = { click("More") }, content = normal)
         shot("launcher", "prepnout-vse", dialogs, act = { click("More"); click("Switch model"); click("Switch all to") }, content = normal)
@@ -407,7 +405,7 @@ class ScreenGalleryTest {
 
     @Test fun connect() {
         val some = D.remotes.map { it.tmuxSession } + TmuxSession(D.sessions[0].tmuxSessionName, 1, true, "0")
-        shot("pripojit", "bezny", everything + phone.light() + phone.tall(1500)) { Connect(D.atlas, some) }
+        shot("pripojit", "bezny", everything + phone.tall(1500)) { Connect(D.atlas, some) }
         shot("pripojit", "plny", sizes + phone.tall(3000)) { Connect(D.longServer, D.manyRemotes.map { it.tmuxSession } + D.manySessions.map { TmuxSession(it.tmuxSessionName, 1, it.id == "m1", "0") }) }
         shot("pripojit", "prazdny", basic) { Connect(D.borealis, emptyList(), accounts = emptyList()) }
         shot("pripojit", "nacitani", basic) { Connect(D.atlas, emptyList(), listing = true, accounts = emptyList()) }
@@ -435,7 +433,7 @@ class ScreenGalleryTest {
     @Test fun serverEdit() {
         val advanced: suspend Stage.() -> Unit = { click("Advanced") }
         shot("server-dialog", "novy", sizes) { ServerEditDialog(null, {}, {}, onPickKeyFile = {}) }
-        shot("server-dialog", "upravit", sizes + phone.light() + phone.glass() + phone.tall(1500)) { ServerEditDialog(D.atlas, {}, {}, onPickKeyFile = {}, onDelete = {}, onManageAccounts = {}) }
+        shot("server-dialog", "upravit", sizes + phone.glass() + phone.tall(1500)) { ServerEditDialog(D.atlas, {}, {}, onPickKeyFile = {}, onDelete = {}, onManageAccounts = {}) }
         shot("server-dialog", "pokrocile", listOf(phone.tall(1500), desktop), act = advanced) { ServerEditDialog(D.atlas, {}, {}, onPickKeyFile = {}, onDelete = {}, onManageAccounts = {}) }
         shot("server-dialog", "dlouhe", sizes) { ServerEditDialog(D.longServer, {}, {}, onPickKeyFile = {}, onDelete = {}, onManageAccounts = {}) }
         GalleryRig.flow<List<HostKeyMismatchException>>(HostKeyPins.refusals).value = listOf(refusal)
@@ -464,10 +462,10 @@ class ScreenGalleryTest {
             )
         }
         shot("nastaveni", "bezny", everything) { screen(D.servers, keys) }
-        shot("nastaveni", "bezny", listOf(phone.whole(9000), phoneBig.whole(14000).copy(density = 1.5f), narrow.whole(9000), desktop.whole(7000), phone.glass().whole(9000), phone.light().whole(9000)), settle = 40) { screen(D.servers, keys) }
+        shot("nastaveni", "bezny", listOf(phone.whole(9000), phoneBig.whole(14000).copy(density = 1.5f), narrow.whole(9000), desktop.whole(7000), phone.glass().whole(9000).whole(9000)), settle = 40) { screen(D.servers, keys) }
         shot("nastaveni", "prazdny", listOf(phone.whole(9000)), settle = 40) { screen(emptyList(), SshKeyManager(FakeKeyValueStore())) }
-        shot("nastaveni", "novy-klic", listOf(phone, phone.light()), act = { click("Generate key") }) { screen(D.servers, keys) }
-        shot("nastaveni", "hooky-potvrzeni", listOf(phone, phone.light()), act = { click("Install hooks on server") }) { screen(D.servers, keys) }
+        shot("nastaveni", "novy-klic", listOf(phone), act = { click("Generate key") }) { screen(D.servers, keys) }
+        shot("nastaveni", "hooky-potvrzeni", listOf(phone), act = { click("Install hooks on server") }) { screen(D.servers, keys) }
     }
 
     @Test fun accountsScreen() {
@@ -479,7 +477,7 @@ class ScreenGalleryTest {
             AccountsScreen(colors, settings(), servers, null, rig.orch, storage, {}, {})
         }
         val ok = rig()
-        shot("ucty", "bezny", everything + phone.light() + phone.whole(3500), settle = 40, content = screen(ok, D.servers, policies()))
+        shot("ucty", "bezny", everything + phone.whole(3500), settle = 40, content = screen(ok, D.servers, policies()))
         shot("ucty", "pridat", dialogs, settle = 40, act = { click("+ Add account") }, content = screen(ok, D.servers, policies()))
         shot("ucty", "odebrat", basic, settle = 40, act = { click("Remove") }, content = screen(ok, D.servers, policies()))
         shot("ucty", "bez-serveru", listOf(phone), content = screen(ok, emptyList(), policies()))
@@ -567,7 +565,7 @@ class ScreenGalleryTest {
     }
 
     @Test fun velinInbox() {
-        shot("velin-ceka", "bezny", everything + phone.light(), content = velin(Answers.OK, D.sessions, D.activities, D.remotes, VelinTab.CEKA, feed))
+        shot("velin-ceka", "bezny", everything, content = velin(Answers.OK, D.sessions, D.activities, D.remotes, VelinTab.CEKA, feed))
         shot("velin-ceka", "plny", sizes, content = velin(Answers.OK, D.manySessions, D.manyActivities, emptyList(), VelinTab.CEKA, feed))
         shot("velin-ceka", "prazdny", basic, content = velin(Answers.OK, emptyList(), emptyMap(), emptyList(), VelinTab.CEKA, feed))
     }
@@ -722,7 +720,7 @@ class ScreenGalleryTest {
         shot("terminal", "odpojeno", basic, content = terminal(lost, D.activities, 0))
         shot("terminal", "obnovuje-spojeni", basic, content = terminal(lost, D.activities, 0, reconnect = mapOf("s6" to ReconnectInfo(2, 3, D.now + 3_600_000))))
         shot("terminal", "prihlaseni", basic, content = terminal(single, D.activities, 0, login = LoginFlowState("s1", "https://claude.example.com/oauth/authorize?state=abc")))
-        shot("terminal", "menu", dialogs + phone.light(), act = { click("⋮") }, content = terminal(single, D.activities, 0))
+        shot("terminal", "menu", dialogs, act = { click("⋮") }, content = terminal(single, D.activities, 0))
         shot("terminal", "menu-prejmenovat", basic, act = { click("⋮"); click("Rename session") }, content = terminal(single, D.activities, 0))
         shot("terminal", "menu-restart", basic, act = { click("⋮"); click("Restart Claude Code") }, content = terminal(single, D.activities, 0))
         val keys = MutableSharedFlow<AppShortcut>(extraBufferCapacity = 4)

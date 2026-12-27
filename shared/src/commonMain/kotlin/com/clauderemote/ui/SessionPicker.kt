@@ -91,7 +91,8 @@ internal fun SessionPickSheet(
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
                             Box(Modifier.size(8.dp).background(activityDotColor(activities[t.id], t.status), CircleShape))
-                            Text(t.tabTitle, style = CRType.bodyDim, color = c.text, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text(t.tabTitle, style = CRType.bodyDim, color = c.text, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
+                            if (t.id != activeId) DraftBadge(t.id, small = true)
                         }
                     }
                 }

@@ -26,7 +26,6 @@ import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.IntSize
 import com.clauderemote.ui.theme.AppearanceState
 import com.clauderemote.ui.theme.CRTheme
-import com.clauderemote.ui.theme.ClaudeRemoteTheme
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import org.jetbrains.skia.Surface
@@ -113,7 +112,7 @@ internal class UiScene private constructor(private val scene: androidx.compose.u
                 composeSceneContext = object : ComposeSceneContext { override val platformContext = platform },
             )
             try {
-                scene.setContent { CRTheme(AppearanceState()) { ClaudeRemoteTheme(darkTheme = true) { Box(Modifier.fillMaxSize()) { content() } } } }
+                scene.setContent { CRTheme(AppearanceState()) { Box(Modifier.fillMaxSize()) { content() } } }
                 UiScene(scene, surface, owners).apply { frames() }.act()
             } finally {
                 scene.close()
