@@ -308,7 +308,7 @@ val integrationTest by tasks.registering(Test::class) {
     //   A pattern `*Name` matches the class, not its nested classes (`Name$Inner` stays in the job `integration`). The list
     //   and this block are pinned word for word in scripts/ci/test-tests-gate.sh, which also checks that each pattern
     //   names exactly one file `<Name>.kt` under src/desktopIntegrationTest.
-    val crdHeavy = listOf("*CrdEvIntegrationTest", "*InputCrdIntegrationTest", "*TermCrdIntegrationTest", "*TxCrdIntegrationTest", "*TxHandoverIntegrationTest")
+    val crdHeavy = listOf("*CrdEvIntegrationTest", "*InputCrdIntegrationTest", "*StartCrdIntegrationTest", "*TermCrdIntegrationTest", "*TxCrdIntegrationTest", "*TxHandoverIntegrationTest")
     if (providers.gradleProperty("crBurst").orNull != "true") filter.excludeTestsMatching("*TxBurstMeasureTest")
     when (val heavy = providers.gradleProperty("crItHeavy").orNull) {
         null, "true" -> {}
