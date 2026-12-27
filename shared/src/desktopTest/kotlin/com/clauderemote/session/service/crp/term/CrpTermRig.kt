@@ -144,6 +144,8 @@ internal class CrpTermRig(val ts: TestScope, evFactory: (CrpStreamDeps) -> CrpEv
         }
         val notices = ArrayList<TermNotice>()
         override fun notice(n: TermNotice) { notices += n }
+        var arrivals = 0
+        override fun arrived() { arrivals++ }
         override fun ended(state: String?, reason: String?) { ended += state to reason; onEnded() }
     }
 

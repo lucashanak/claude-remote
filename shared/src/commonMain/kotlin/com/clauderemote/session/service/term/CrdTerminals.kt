@@ -73,6 +73,9 @@ internal interface CrdTermSink {
     /** What is known when the link ends comes before [ended]; the answer about a key it had sent may come later, also after [CrdTermLink.close]. */
     fun notice(n: TermNotice)
 
+    /** Keys went in, for certain. */
+    fun arrived() {}
+
     /** The link is [TermPhase.DEAD]: the TSTATE that ended it, or nulls when the client gave up (then SSH). */
     fun ended(state: String?, reason: String?)
 }

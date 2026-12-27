@@ -360,15 +360,19 @@ class MainActivity : FragmentActivity() {
         // stateful UTF-8 decoder handles partial chars, so valid UTF-8 round-trips
         // byte-accurately. Legacy X10/X11 mouse modes with coordinates > 0x7F are
         // the one known edge case where the REPLACE decoder corrupts bytes.
-        sessionOrchestrator.onTerminalOutput = { _, data ->
-            terminalHandle?.feedSshBytes(data.toByteArray(Charsets.UTF_8))
+        sessionOrchestrator.onTerminalOutput = { id, data ->
+            terminalHandle?.feedSshBytes(id, data.toByteArray(Charsets.UTF_8))
         }
 
-        sessionOrchestrator.onTerminalPiece = { _, data, processed ->
+        sessionOrchestrator.onTerminalPiece = { id, data, processed ->
             val handle = terminalHandle
-            if (handle == null) processed(false) else handle.feed(data.toByteArray(Charsets.UTF_8), processed)
+            if (handle == null) processed(false) else handle.feed(id, data.toByteArray(Charsets.UTF_8), processed)
         }
 
+        sessionOrchestrator.terminalColors = {
+            val (bg, fg) = com.clauderemote.terminal.schemeColors(appSettings.terminalColorScheme)
+            fg to bg
+        }
         sessionOrchestrator.onTabSwitched = tabSwitch@ { sessionId, bufferedOutput ->
             FileLogger.log("MainActivity", "Tab switched to $sessionId, buffer: ${bufferedOutput.length} chars")
             val handle = terminalHandle ?: return@tabSwitch
@@ -733,9 +737,7 @@ class MainActivity : FragmentActivity() {
                         },
                         // kolo 6: the emulator's answers to tmux (DA, CPR …) are no user input: they go while the
                         // transport is up, also during a reconnect's attach
-                        onEmulatorReply = { bytes ->
-                            tabManager.activeTabId.value?.let { id -> sessionOrchestrator.sendTerminalReply(id, bytes) }
-                        },
+                        onEmulatorReply = sessionOrchestrator::emulatorReplied,
                         onResize = { cols, rows ->
                             tabManager.activeTabId.value?.let { id ->
                                 sessionOrchestrator.resize(id, cols, rows)

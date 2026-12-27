@@ -485,6 +485,7 @@ class ChatThroughCrdTest {
             override fun sizeOf(sessionId: String) = 80 to 24
             override fun output(sessionId: String, text: String, processed: (Boolean) -> Unit) = processed(true)
             override fun sshSettled(sessionId: String) = true
+            override fun sshWaits(sessionId: String) = "input"
             override fun endSshInput(sessionId: String) = true
             override fun closeSsh(sessionId: String) {}
             override fun toSsh(sessionId: String) {}

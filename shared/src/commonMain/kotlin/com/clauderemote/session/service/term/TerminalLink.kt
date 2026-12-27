@@ -11,5 +11,7 @@ internal interface TerminalLink {
     fun bytes(data: ByteArray): Boolean
     /** An answer of the emulator to a query in the output. */
     fun reply(data: ByteArray) { bytes(data) }
+    /** The mouse moved with no button down (`CrpTermKeys.hovers`): it may be lost, but not cut. */
+    fun hover(data: String) { text(data) }
     fun resize(cols: Int, rows: Int)
 }

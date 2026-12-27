@@ -89,6 +89,13 @@ class CrpTermKeysTest {
         assertEquals(listOf("k:a", "m:^[<0;1;2M^[<0;1;2m", "k:b"), runs("a\u001b[<0;1;2M\u001b[<0;1;2mb").show())
     }
 
+    /** The daemon knows a press, a release, a drag and the wheel; a refusal of its is a line in its log for every move of the mouse. */
+    @Test fun theMouseThatOnlyMovesIsNotSent() {
+        for (b in listOf(35, 39, 43, 51, 63, 3, 7, 19)) assertEquals(listOf("k:ab"), runs("a\u001b[<$b;10;20Mb").show(), "$b")
+        for (b in listOf(0, 32, 64, 65)) assertEquals(listOf("k:a", "m:^[<$b;10;20M", "k:b"), runs("a\u001b[<$b;10;20Mb").show(), "$b")
+        assertEquals(listOf("m:^[<0;1;2M^[<32;1;3M^[<0;1;3m"), runs("\u001b[<0;1;2M\u001b[<35;9;9M\u001b[<3;9;8M\u001b[<32;1;3M\u001b[<0;1;3m").show())
+    }
+
     /** 2A K1: the daemon's refusal of one unknown key would stop the input; the client tells it and goes on. */
     @Test fun theClientSendsExactlyTheSequencesTheDaemonHasAKeyFor() {
         val table = java.io.File(System.getProperty("user.dir")).let { d -> listOf(d, d.parentFile).map { it.resolve("crd/internal/term/testdata/keys.tsv") }.first { it.isFile } }

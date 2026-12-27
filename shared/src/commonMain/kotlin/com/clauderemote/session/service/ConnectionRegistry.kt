@@ -160,6 +160,7 @@ internal class ConnectionRegistry(
         override fun text(data: String) = ssh.sendInput(data)
         override fun bytes(data: ByteArray) = ssh.sendBytes(data)
         override fun reply(data: ByteArray) { ssh.sendReply(data) }
+        override fun hover(data: String) { ssh.sendHover(data) }
         override fun resize(cols: Int, rows: Int) = ssh.resize(cols, rows)
     }
 

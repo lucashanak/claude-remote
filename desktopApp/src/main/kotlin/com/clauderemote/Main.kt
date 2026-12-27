@@ -290,14 +290,18 @@ private fun runApp() = application {
     val connector = SshTtyConnector(sessionOrchestrator, tabManager)
     sshConnector = connector
 
-    sessionOrchestrator.onTerminalOutput = { _, data ->
-        connector.feedOutput(data)
+    sessionOrchestrator.onTerminalOutput = { id, data ->
+        connector.feedOutput(id, data)
         // Latch "new output while scrolled up" for the Jump-to-latest pill.
         TerminalScroll.onOutput()
     }
-    sessionOrchestrator.onTerminalPiece = { _, data, processed ->
-        connector.feedOutput(data, processed)
+    sessionOrchestrator.onTerminalPiece = { id, data, processed ->
+        connector.feedOutput(id, data, processed)
         TerminalScroll.onOutput()
+    }
+    sessionOrchestrator.terminalColors = {
+        val flip = if (INVERT_TERMINAL_AT_SOURCE && appSettings.invertColors) 0xFFFFFF else 0
+        (TERMINAL_FG xor flip) to (TERMINAL_BG xor flip)
     }
     sessionOrchestrator.onTabSwitched = tabSwitched@{ sessionId, bufferedOutput ->
         val widget = termWidget ?: return@tabSwitched
@@ -1447,6 +1451,9 @@ private fun pickFilesViaAwt(title: String, callback: (List<Pair<ByteArray, Strin
 }
 
 /** 255-complement of a JediTerm core color (alpha preserved). */
+private const val TERMINAL_FG = 0xCCCCCC
+private const val TERMINAL_BG = 0x1E1E1E
+
 private fun invertCoreColor(c: com.jediterm.core.Color): com.jediterm.core.Color =
     com.jediterm.core.Color(255 - c.red, 255 - c.green, 255 - c.blue, c.alpha)
 
@@ -1503,8 +1510,8 @@ private fun DesktopTerminalView(
                 }
 
                 try {
-                    val darkFgColor = com.jediterm.core.Color(0xCC, 0xCC, 0xCC)
-                    val darkBgColor = com.jediterm.core.Color(0x1E, 0x1E, 0x1E)
+                    val darkFgColor = com.jediterm.core.Color(TERMINAL_FG)
+                    val darkBgColor = com.jediterm.core.Color(TERMINAL_BG)
                     val darkFg = com.jediterm.terminal.TerminalColor(darkFgColor)
                     val darkBg = com.jediterm.terminal.TerminalColor(darkBgColor)
                     // Inverted defaults (precomputed, since fg/bg are constant).

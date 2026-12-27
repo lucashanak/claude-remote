@@ -47,7 +47,14 @@ internal class CrpTermKeys(private val known: Regex? = KNOWN) {
             "\u001b{1,2}(?:\\[(?:(?:1;[23567])?[ABCDHF]|(?:[2356]|15|24)(?:;[25])?~|(?:1|4|17|18|19|20|21|23)~|Z|13;5u|9;5u|97;[57]u)|O[ABCDHFPQRS])",
         )
         private const val UTF8 = "E_IN_UTF8"
-        private val MOUSE = Regex("\u001b\\[<[0-9]+;[0-9]+;[0-9]+[Mm]")
+        private val MOUSE = Regex("\u001b\\[<([0-9]+);[0-9]+;[0-9]+[Mm]")
+
+        /**
+         * [seq] is one report of the mouse moving with no button down: 35, and from JediTerm 3.64 a 3, for it leaves out the 32 of a move
+         * (Shift, Alt and Ctrl are 4, 8 and 16 more). A button let go is another one, it ends with `m`. The emulator gives each in a call of
+         * its own. No key is lost with it, and crd 0.4.0 refuses it.
+         */
+        fun hovers(seq: String) = seq.endsWith("M") && MOUSE.matchEntire(seq)?.groupValues?.get(1)?.toIntOrNull()?.let { it and 0xc3 == 3 } == true
     }
 
     private var held = ByteArray(0)
@@ -191,6 +198,7 @@ internal class CrpTermKeys(private val known: Regex? = KNOWN) {
             seq == "\u001b[200~" -> { flush(); paste = ByteArrayOutputStream(); pasteTooBig = false; tail = ByteArray(0) }
             seq == "\u001b[201~" || seq == "\u001b[I" || seq == "\u001b[O" -> Unit // a stray end; the focus
             seq == "\u001b[M" -> return if (b.size - end < 3) hold(b, i) else end + 3 // the old mouse: the daemon takes SGR only
+            hovers(seq) -> Unit
             MOUSE.matches(seq) -> add(TermKind.MOUSE, b, i, end)
             // tmux would turn it into a bare Enter and send a half-written message (spike K)
             // Shift+Enter in this form is not in [KNOWN]: tmux would make a bare Enter of it and send a half-written message (spike K)

@@ -1728,7 +1728,10 @@ terminals within a second and leaves the rest of crd; `crd.off` ends all. A serv
 - **crd is lost.** The link tries to heal for 10 s of a usable network, then the shown tab goes on over SSH; a tab off the display is decided when it is
   shown. For 30 s crd is not tried again.
 - **Back to crd.** By a quiet terminal that gets its whole first image behind the SSH one and only then takes its place and closes the
-  shell: at once on a switch to the tab, or while the user only looks (crd up for 30 s, no key for 10 s); at most once in 2 min.
+  shell: at once on a switch to the tab, or while the user only looks (crd up for 30 s, no key for 10 s; a tab that is on SSH only because crd came after its shell does not wait the 30 s: within a second of its shell having taken all input); at most once in 2 min.
+  An image that comes just while the shell takes an answer of the emulator, or when the view got another size, is refused, and the next
+  one is asked for 250 ms later, up to 4 times in a visit (the first switch to a tab attached off the display does both: tmux asks for
+  the colours when its client gets another size). Input is still waited for.
   After `E_TERM_TMUX` or `E_TERM_FAULT` the tab does not try until the server's next `onReady`, or for 30 min.
   Not while input the shell took has not landed in it (`SshManager.inputLanded`), and the end of its input is one step with that
   check (`endInput`), so the way back drops none. Written is not landed: a shell closed within 50 ms of the last write lost the end of
@@ -1737,6 +1740,9 @@ terminals within a second and leaves the rest of crd; `crd.off` ends all. A serv
   on a loaded box, and a close cuts the last ~18 kB), so the input counts as landed 1 s and 5 ms per kB after the answer.
   The emulator's answers (`SshManager.sendReply`) are written first but not waited for: only the shell's own tmux client asks, and it
   goes with the shell; one that asks without end would keep the tab on SSH.
+  A move of the mouse without a button (`SshManager.sendHover`) is no typing either: a pointer over a pane that reads the mouse would
+  keep the tab on SSH for good. Once the image is asked for no such move goes to the shell, and the shell closes only when the ones it
+  took are written, so none is cut. Every other report of the mouse is input like a key.
   Input taken meanwhile starts that anew; no answer in 10 s = asked again at the next look, and the shell stays. It is asked only when
   somebody wants to close the shell: when the tab leaves the display, and at a look for the way back. An attempt does not wait: the
   tab stays on SSH and looks again every 5 s, over a slow link as long as the input takes. That ends either way: a piece not written
@@ -1746,6 +1752,16 @@ terminals within a second and leaves the rest of crd; `crd.off` ends all. A serv
   the sweeps, the ET carrier) only take a shell that is dead already or never was the terminal.
 - **The label** ("Tailscale · crd") names what the exec transport rides (`ConnectionRegistry.execVia`), set at the attach, on the way
   back from SSH and at every `onReady` (the exec transport may have moved).
+- **The log says where a tab went** at every switch: `goes through crd`, `goes through crd now, …` or `stays on SSH: <word>`, the same
+  word once in a visit and at most once a minute: `own-path` (ET, mosh, a forced SSH shell), `crd-not-ready`, `crd-refused` (for 30 min),
+  `crd-<code>`, `returned-lately` (2 min), `shell` (being built), `input` (it has not landed yet), `reply`, `typing` (a key in the last
+  10 s), `hidden` (the chat), `no-link`. `image-<word>`: crd was free to go, but the image on its way was not taken, for `input`, a
+  `reply` or a `mouse` report the shell was just taking, a key (`typing`), another `size`, the user who `left`, a session `renamed`,
+  or any word above.
+- **The mouse without a button** (SGR 35, JediTerm 3.64 says 3; also with modifiers) is not sent: crd 0.4.0 refuses it. Drags and the
+  wheel are.
+- **An answer of the emulator** belongs to the tab whose output asked (`SessionOrchestrator.emulatorReplied`). That output may wait in the
+  emulator's queue while the user goes to another tab; then the answer is dropped, or the program there would get it as keys.
 - **Unknown keys** are refused here (`CrpTermKeys.KNOWN`, the daemon's table), for a refusal of the daemon would stop the input.
 - **The start of the app.** Tabs connect before crd is up, so they get SSH shells. When crd is ready (`CrdTerminals.onReady`: the
   connection came up or the switch went on) they go over in the same two ways. A forced SSH shell, ET and mosh stay.

@@ -31,18 +31,18 @@ class SshTtyConnector(
     // Holds an OSC 52 sequence that was split across chunk boundaries.
     private val oscCarry = StringBuilder()
 
-    /** Called by SessionOrchestrator.onTerminalOutput — receives already-decoded SSH string chunks */
-    fun feedOutput(data: String) {
+    /** Called by SessionOrchestrator.onTerminalOutput — receives already-decoded SSH string chunks of the tab [from] */
+    fun feedOutput(from: String, data: String) {
         if (data.isEmpty()) return
         val filtered = interceptOsc52(data)
-        queue.offer(filtered)
+        queue.offer(filtered, from)
     }
 
     /** Clears the emulator and shows the [stored] output of a tab again; the queries in it get no answer ([writeReply]). */
     fun replay(stored: String) = queue.offer(interceptOsc52(CLEAR + stored), stored = true)
 
     /** [feedOutput] that says once whether JediTerm has worked [data] in; false when it was thrown away. */
-    fun feedOutput(data: String, processed: (Boolean) -> Unit) = queue.offer(interceptOsc52(data), processed = processed)
+    fun feedOutput(from: String, data: String, processed: (Boolean) -> Unit) = queue.offer(interceptOsc52(data), from, processed = processed)
 
     /**
      * JediTerm 3.64 ignores OSC 52 (clipboard) escapes, so we parse them here
@@ -120,10 +120,10 @@ class SshTtyConnector(
         }
     }
 
-    /** Kolo 6: JediTerm's own answers to the program (`sendBytes(…, userInput = false)`): no user input. On its reader thread. */
+    /** Kolo 6: JediTerm's own answers to the program (`sendBytes(…, userInput = false)`): no user input. On its reader thread, so they belong to the tab it reads. */
     fun writeReply(bytes: ByteArray) {
         if (queue.replaying) return // tmux took its answer long ago, or gave up: the program in the pane would get it as keys
-        tabManager.activeTabId.value?.let { id -> sessionOrchestrator.sendTerminalReply(id, bytes) }
+        queue.from?.let { sessionOrchestrator.emulatorReplied(it, bytes) }
     }
 
     override fun isConnected(): Boolean = connected
@@ -198,15 +198,29 @@ class SshTerminalStarter(
     private val connector: TtyConnector,
     typeAhead: TerminalTypeAheadManager,
     executors: TerminalExecutorServiceManager,
-) : TerminalStarter(
-    terminal, connector, TtyBasedArrayDataStream(connector) { typeAhead.onTerminalStateChanged() }, typeAhead, executors,
-) {
+    private val stream: LastRead = LastRead(connector) { typeAhead.onTerminalStateChanged() },
+) : TerminalStarter(terminal, connector, stream, typeAhead, executors) {
+    /** What JediTerm has read last, up to and with the question it is just answering. */
+    class LastRead(connector: TtyConnector, onRead: Runnable) : TtyBasedArrayDataStream(connector, onRead) {
+        private val last = StringBuilder()
+        override fun getChar(): Char = super.getChar().also { if (it == '\u001b') last.setLength(0); if (last.length < 8) last.append(it) }
+        fun asksSecondary() = SECONDARY.matches(last)
+    }
+
     override fun sendBytes(bytes: ByteArray, userInput: Boolean) {
-        if (!userInput && connector is SshTtyConnector) connector.writeReply(bytes) else super.sendBytes(bytes, userInput)
+        // JediTerm answers `ESC[>c` like `ESC[c`; tmux takes the second primary answer for keys and gives it to the pane
+        if (!userInput && connector is SshTtyConnector) connector.writeReply(if (stream.asksSecondary() && bytes.decodeToString() == PRIMARY) XTERM.toByteArray() else bytes)
+        else super.sendBytes(bytes, userInput)
     }
 
     override fun sendString(string: String, userInput: Boolean) {
         if (!userInput && connector is SshTtyConnector) connector.writeReply(string.toByteArray(StandardCharsets.UTF_8))
         else super.sendString(string, userInput)
+    }
+
+    private companion object {
+        val SECONDARY = Regex("\u001b\\[>0?c")
+        const val PRIMARY = "\u001b[?6c"
+        const val XTERM = "\u001b[>0;276;0c"
     }
 }

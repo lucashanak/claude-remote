@@ -41,7 +41,7 @@ class SshManagerInputOrderTest {
 
     /** A shell input whose writes wait for [open]. */
     private class Gated(blocked: Boolean = true) : OutputStream() {
-        val open = CountDownLatch(if (blocked) 1 else 0)
+        @Volatile var open = CountDownLatch(if (blocked) 1 else 0)
         val entered = CountDownLatch(1)
         private val written = ByteArrayOutputStream()
         fun text(): String = synchronized(written) { written.toString("UTF-8") }
@@ -262,10 +262,10 @@ class SshManagerInputOrderTest {
         assertTrue(m.inputLanded())
         assertTrue(m.sendInput("ab"))
         assertTrue(out.entered.await(3, TimeUnit.SECONDS))
-        assertFalse(m.inputLanded(), "being written"); assertFalse(m.endInput())
+        assertFalse(m.inputLanded(), "being written"); assertFalse(m.endInput()); assertEquals("input", m.inputWaits())
         assertTrue(m.sendInput("\r"), "nothing has changed")
-        out.open.countDown()
         assertEquals(0, asked.get(), "not before all is written")
+        out.open.countDown()
         waitFor { m.inputLanded() }
         assertEquals("ab\r", out.text()); assertEquals(1, asked.get())
         assertTrue(m.endInput())
@@ -305,6 +305,39 @@ class SshManagerInputOrderTest {
         assertFalse(m.sendInput("d")); assertEquals(3, asked.get()); assertEquals("abc", out.text())
     }
 
+    /** Whoever asks once, while it cannot be found out yet, must not leave it at that: the tab would stay on SSH at its first switch. */
+    @Test fun oneQuestionIsEnoughAlsoDuringAWriteOrAnotherQuestion() {
+        val asked = AtomicInteger()
+        val answer = java.util.concurrent.LinkedBlockingQueue<Boolean>()
+        val m = manager().answers { asked.incrementAndGet(); answer.poll(5, TimeUnit.SECONDS) == true }
+        val out = Gated()
+        m.openInputForTest(out)
+        m.sendInput("attach")
+        assertTrue(out.entered.await(3, TimeUnit.SECONDS))
+        assertFalse(m.inputLanded(), "being written")
+        out.open.countDown()
+        waitFor { asked.get() == 1 }
+        m.sendInput("more"); waitFor { out.text() == "attachmore" }
+        Thread.sleep(50)
+        assertFalse(m.inputLanded(), "the question before it is out")
+        answer.put(true)
+        waitFor { asked.get() == 2 }
+        answer.put(true)
+        Thread.sleep(500) // nobody asks meanwhile
+        assertTrue(m.inputLanded()); assertEquals(2, asked.get())
+    }
+
+    /** Nobody asked: nothing goes to the server for every key. */
+    @Test fun aWriteAloneAsksNothing() {
+        val m = manager().answers()
+        val out = Gated(blocked = false)
+        m.openInputForTest(out)
+        repeat(5) { m.sendInput("k") }
+        waitFor { out.text() == "kkkkk" }
+        Thread.sleep(100)
+        assertEquals(0, m.probesSent.get())
+    }
+
     /** sshd passes a big input to the pty for a while after it answered. */
     @Test fun aBigInputLandsLaterThanASmallOne() {
         val m = manager().answers()
@@ -327,9 +360,10 @@ class SshManagerInputOrderTest {
         m.openInputForTest(out)
         assertTrue(m.sendReply("r".toByteArray()))
         assertTrue(out.entered.await(3, TimeUnit.SECONDS))
-        assertFalse(m.inputLanded(), "being written"); assertFalse(m.endInput())
+        assertFalse(m.inputLanded(), "being written"); assertFalse(m.endInput()); assertEquals("reply", m.inputWaits())
         out.open.countDown()
         waitFor { m.inputLanded() }
+        assertEquals(null, m.inputWaits())
         assertTrue(m.inputLanded()); assertEquals(0, m.probesSent.get(), "nothing to ask about")
         m.sendInput("ab")
         val going = java.util.concurrent.atomic.AtomicBoolean(true)
@@ -345,6 +379,70 @@ class SshManagerInputOrderTest {
     }
 
     /** Whatever was taken is written, however close the end came. */
+    /** A pointer over the terminal never rests: the shell may close behind it, but not in the middle of a report. */
+    @Test fun aMoveOfTheMouseIsWrittenButHoldsNothingAndAsksNothing() {
+        val m = manager().answers()
+        val out = Gated()
+        m.openInputForTest(out)
+        assertTrue(m.sendHover("<1>")); assertTrue(m.sendHover("<2>"))
+        assertTrue(out.entered.await(3, TimeUnit.SECONDS))
+        assertTrue(m.inputLanded(), "no input is on its way"); assertEquals("mouse", m.inputWaits())
+        assertFalse(m.endInput(), "being written"); assertTrue(m.sendHover("<3>"), "nothing has changed")
+        out.open.countDown()
+        waitFor { m.inputWaits() == null }
+        assertEquals(null, m.inputWaits())
+        assertEquals("<1><2><3>", out.text()); assertEquals(0, m.probesSent.get())
+        assertTrue(m.endInput()); assertFalse(m.sendHover("<4>"))
+    }
+
+    @Test fun aKeyBeforeAMoveOfTheMouseIsStillWaitedFor() {
+        val m = manager().answers()
+        val out = Gated()
+        m.openInputForTest(out)
+        m.sendInput("k"); m.sendHover("<1>")
+        assertTrue(out.entered.await(3, TimeUnit.SECONDS))
+        assertFalse(m.inputLanded()); assertEquals("input", m.inputWaits()); assertEquals(0, m.probesSent.get(), "the key is not out yet")
+        out.open.countDown()
+        waitFor { m.inputLanded() }
+        assertEquals(1, m.probesSent.get()); assertEquals("k<1>", out.text())
+        m.sendReply("r".toByteArray()); waitFor { out.text() == "k<1>r" }
+        waitFor { m.endInput() }
+    }
+
+    /** A move that is out counts for nothing any more: the server is not asked about a key before that is written. */
+    @Test fun aMoveOfTheMouseBeforeAKeyHidesNoWrite() {
+        val m = manager().answers()
+        val out = Gated()
+        m.openInputForTest(out)
+        repeat(3) { m.sendHover("<move>") }
+        assertTrue(out.entered.await(3, TimeUnit.SECONDS))
+        out.open.countDown()
+        waitFor { out.text().length == 18 && m.inputWaits() == null }
+        val gate = CountDownLatch(1)
+        out.open = gate
+        m.sendInput("k")
+        assertFalse(m.inputLanded()); Thread.sleep(200)
+        assertEquals(0, m.probesSent.get(), "not before it is written"); assertFalse(m.endInput())
+        gate.countDown()
+        waitFor { m.inputLanded() }
+        assertEquals(1, m.probesSent.get()); assertTrue(m.endInput())
+    }
+
+    /** The question asked during a write is asked once: later keys ask nothing by themselves. */
+    @Test fun aQuestionAnsweredIsNotAskedForEveryLaterKey() {
+        val m = manager().answers()
+        val out = Gated()
+        m.openInputForTest(out)
+        m.sendInput("k")
+        assertTrue(out.entered.await(3, TimeUnit.SECONDS))
+        assertFalse(m.inputLanded())
+        out.open.countDown()
+        waitFor { m.probesSent.get() == 1 }
+        waitFor { m.inputWaits() == null }
+        repeat(3) { m.sendInput("x"); Thread.sleep(50) }
+        assertEquals("kxxx", out.text()); assertEquals(1, m.probesSent.get())
+    }
+
     @Test fun noInputTakenIsLostToTheEnd() {
         repeat(200) {
             val m = manager().answers()

@@ -54,6 +54,8 @@ class CrdTabWiringTest {
     private val shells = CopyOnWriteArrayList<ByteArrayOutputStream>()
     /** What the shells may write passes only while it is 0. */
     @Volatile private var hold = java.util.concurrent.CountDownLatch(0)
+    /** Runs while a tab's shell is being built. */
+    private var building = {}
     private lateinit var o: SessionOrchestrator
     private var emulator: SshTtyConnector? = null
 
@@ -71,6 +73,7 @@ class CrdTabWiringTest {
         }
         o.tmuxCommandSeam = { _, _, _ -> true }
         o.reconnectShellSeam = {
+            building()
             val typed = object : ByteArrayOutputStream() {
                 override fun write(b: ByteArray, off: Int, len: Int) { hold.await(); super.write(b, off, len) }
             }.also { b -> shells += b }
@@ -264,6 +267,61 @@ class CrdTabWiringTest {
         eventually("the shell is closed") { o.getConnection("a") == null }
     }
 
+    /** crd comes while the shell is being built: there is nobody to ask yet, and the tab goes over at its first switch all the same. */
+    @Test fun aTabWhoseShellWasBeingBuiltWhenCrdCameGoesOverAtItsFirstSwitch() {
+        crd.up = false
+        val a = tab("a"); tab("b"); tabs.switchTab("b")
+        building = { crd.up = true; o.crdReady("srv") }
+        runBlocking { withTimeout(60_000) { o.autoReconnect(a, o.terminalEmitter(a)) } }
+        eventually("its input landed, unasked by any switch") { queued("a", "taken") > 0 && queued("a", "landed") == queued("a", "taken") }
+        assertEquals(0, crd.links.size)
+        o.switchTab("a")
+        link("a").out("image")
+        assertTrue(o.crdTabs.holds("a"))
+    }
+
+    /** crd comes while a launch still builds the shell of its tab, and the user has gone to another one. */
+    @Test fun aLaunchedTabGoesOverAtItsFirstSwitch() {
+        crd.up = false
+        tab("b")
+        o.connectSeam = { _, s, _, _ ->
+            assertFalse(o.crdTabs.attach(s.id))
+            tabs.switchTab("b")
+            crd.up = true; o.crdReady("srv") // no shell to ask yet
+            val m = BudgetFixture.connectedManager(storage, FakeSession { com.jcraft.jsch.RefusedTcpChannel() })
+            m.openInputForTest(ByteArrayOutputStream()); o.connectionRegistry.putSsh(s.id, m)
+            m.sendInput("tmux attach\r")
+            true
+        }
+        val id = runBlocking {
+            withTimeout(40_000) { o.launchSession(server, "/work", ClaudeMode.NORMAL, ClaudeModel.DEFAULT, ConnectionType.SSH, "claude-server-new", isNewTmuxSession = false) }
+        }.id
+        eventually("its input landed, unasked by any switch") { queued(id, "taken") > 0 && queued(id, "landed") == queued(id, "taken") }
+        o.switchTab(id)
+        crd.links.last { it.sid == "claude-server-new" }.out("image")
+        assertTrue(o.crdTabs.holds(id))
+    }
+
+    /** tmux asks for the colours at the attach, and the emulator of a tab off the display sees that only as stored output. */
+    @Test fun aColourQuestionOffTheDisplayIsAnsweredOnceAndLive() {
+        beforeCrd()
+        val emit = o.terminalEmitter(tabs.getTab("a")!!)
+        val before = shells.single().toString()
+        fun got() = shells.single().toString().removePrefix(before)
+        emit("\u001b]11;?\u0007")
+        assertEquals("", got(), "the platform has no colours yet")
+        o.terminalColors = { 0xCCCCCC to 0x1E1E1E }
+        emit("x\u001b[c\u001b]10;?\u001b\\\u001b]1"); emit("1;"); emit("?\u001b"); emit("\\ and \u001b]12;?\u0007")
+        val answer = "\u001b]10;rgb:cccc/cccc/cccc\u001b\\\u001b]11;rgb:1e1e/1e1e/1e1e\u001b\\"
+        eventually("the answer: ${got()}") { got() == answer }
+        val emulator = jediTerm()
+        o.switchTab("a")
+        assertTrue("]10;?" in o.getBuffer("a")); emulator.replay(o.getBuffer("a")); emulator.done()
+        emit("\u001b]10;?\u0007") // on the display: the emulator's own answer, and no second one
+        emulator.done()
+        assertEquals("$answer\u001b]10;rgb:0000/0000/0000\u0007", answers(before.length))
+    }
+
     /** The desktop's emulator, wired as in its Main.kt. */
     private fun jediTerm(): SshTtyConnector {
         val connector = SshTtyConnector(o, tabs)
@@ -271,8 +329,8 @@ class CrdTabWiringTest {
             override fun createTerminalStarter(terminal: JediTerminal, connector: TtyConnector) =
                 SshTerminalStarter(terminal, connector, typeAheadManager, executorServiceManager)
         }
-        o.onTerminalOutput = { _, text -> connector.feedOutput(text) }
-        o.onTerminalPiece = { _, text, processed -> connector.feedOutput(text, processed) }
+        o.onTerminalOutput = { id, text -> connector.feedOutput(id, text) }
+        o.onTerminalPiece = { id, text, processed -> connector.feedOutput(id, text, processed) }
         o.onTabSwitched = { id, tail -> connector.replay(tail); o.kickRedraw(id, 80, 24) }
         widget.createTerminalSession(connector)
         widget.start()
@@ -283,7 +341,7 @@ class CrdTabWiringTest {
     /** JediTerm has worked in all it was given. */
     private fun SshTtyConnector.done() {
         val done = java.util.concurrent.CountDownLatch(1)
-        feedOutput("") { done.countDown() }
+        feedOutput("a", "") { done.countDown() }
         assertTrue(done.await(10, java.util.concurrent.TimeUnit.SECONDS))
     }
 
@@ -301,10 +359,10 @@ class CrdTabWiringTest {
         jedi.replay(stored); jedi.done()
         assertEquals("", answers(from))
         // all of it waits in the queue at once: what counts is the piece, not the time
-        jedi.replay(""); jedi.feedOutput("\u001b[6n"); jedi.replay(stored); jedi.feedOutput("\u001b[3;5H\u001b[6n"); jedi.replay(stored); jedi.feedOutput("\u001b[c"); jedi.done()
+        jedi.replay(""); jedi.feedOutput("a", "\u001b[6n"); jedi.replay(stored); jedi.feedOutput("a", "\u001b[3;5H\u001b[6n"); jedi.replay(stored); jedi.feedOutput("a", "\u001b[c"); jedi.done()
         assertEquals("\u001b[1;1R\u001b[3;5R\u001b[?6c", answers(from))
         // the live output goes on where the stored one ends
-        jedi.replay("$stored\u001b["); jedi.feedOutput("c"); jedi.done()
+        jedi.replay("$stored\u001b["); jedi.feedOutput("a", "c"); jedi.done()
         assertEquals("\u001b[1;1R\u001b[3;5R\u001b[?6c\u001b[?6c", answers(from))
         jedi.write("k")
         eventually("a key") { answers(from).endsWith("ck") }
@@ -366,6 +424,76 @@ class CrdTabWiringTest {
             link("a").out("image")
             assertTrue(o.crdTabs.holds("a"), "landed, so it goes over")
         }
+    }
+
+    private fun logged(block: (() -> List<String>) -> Unit) {
+        val lines = CopyOnWriteArrayList<String>()
+        FileLogger.platformLog = { _, _, message, _ -> lines += message }
+        block { lines.filter { "stays on SSH" in it }.also { lines.clear() } }
+    }
+
+    /** The pointer rests over the terminal of a tab on SSH and moves all the time (Z-6). */
+    @Test fun theMouseWithoutAButtonIsNoInputOfTheUser() {
+        fallen()
+        val from = shells.single().size()
+        val status = service<com.clauderemote.session.service.StatusService>("statusService")
+        status.updateActivity("a", SessionActivity.WAITING_FOR_INPUT)
+        o.sendInput("a", HOVER)
+        eventually("the program gets it") { answers(from) == HOVER }
+        assertEquals(SessionActivity.WAITING_FOR_INPUT, o.sessionActivities.value["a"])
+        val asked = o.getConnection("a")!!.probesSent.get()
+        o.switchTab("b"); assertEquals(asked, o.getConnection("a")!!.probesSent.get(), "nothing to ask the server about")
+        o.switchTab("a"); assertEquals(3, crd.links.size, "the image is asked for at once")
+        repeat(20) { o.sendInput("a", HOVER) }
+        assertEquals(HOVER, answers(from), "none once the shell is about to close"); assertFalse(link("a").closed)
+        link("a").out("image")
+        assertTrue(o.crdTabs.holds("a"))
+        o.sendInput("a", HOVER); assertFalse(o.crdTabs.marked("claude-server-a"), "crd got no key")
+        shown.clear(); o.sendInput("b", HOVER)
+        tabs.updateTabStatus("a", SessionStatus.DISCONNECTED); o.sendInput("a", HOVER)
+        assertEquals(emptyList(), shown.toList()); assertNull(o.terminalBars.value["b"], "nobody is told of a lost one")
+    }
+
+    @Test fun aReportInTheMiddleOfItsWriteKeepsTheShellUntilItIsOut() = logged { said ->
+        fallen()
+        val from = shells.single().size()
+        val gate = java.util.concurrent.CountDownLatch(1).also { hold = it }
+        o.sendInput("a", HOVER)
+        said(); there(); assertEquals(3, crd.links.size)
+        link("a").out("image")
+        assertFalse(o.crdTabs.holds("a")); assertTrue(o.getConnection("a")?.isConnected == true)
+        assertEquals("Terminal of a stays on SSH: image-mouse", said().single())
+        gate.countDown()
+        assertEquals(HOVER, answers(from))
+        eventually("the next image") { crd.links.size == 4 }
+        link("a").out("image")
+        assertTrue(o.crdTabs.holds("a"))
+    }
+
+    @Test fun everyOtherReportOfTheMouseIsInputAsEver() {
+        for (report in listOf("\u001b[<0;3;4M", "\u001b[<0;3;4m", "\u001b[<32;3;4M", "\u001b[<64;3;4M", "\u001b[<65;3;4M", "\u001b[<3;3;4m", "k$HOVER")) {
+            tearDown(); shells.clear(); crd.links.clear(); setUp(); fallen(); there()
+            assertEquals(3, crd.links.size)
+            o.sendInput("a", report)
+            assertTrue(link("a").closed, report.drop(1)); assertFalse(o.getConnection("a")!!.inputLanded())
+            eventually("written") { shells.single().toString().endsWith(report) }
+        }
+    }
+
+    /** The log tells a tab that waits for its input from one whose image was not taken. */
+    @Test fun theLogTellsInputThatHasNotLandedFromAnImageThatWasNotTaken() = logged { said ->
+        fallen(); there(); said()
+        val gate = java.util.concurrent.CountDownLatch(1).also { hold = it }
+        o.sendTerminalReply("a", "R".toByteArray()); link("a").out("image")
+        assertEquals("Terminal of a stays on SSH: image-reply", said().single())
+        gate.countDown()
+        eventually("the next image") { crd.links.size == 4 }
+        val next = java.util.concurrent.CountDownLatch(1).also { hold = it }
+        assertTrue(o.claudeControlForTest.sendClaudeCommand("a", "/model\r")); link("a").out("image")
+        assertEquals("Terminal of a stays on SSH: image-input", said().single())
+        o.switchTab("b"); said(); o.switchTab("a")
+        assertEquals("Terminal of a stays on SSH: input", said().single())
+        next.countDown()
     }
 
     private fun connectOverSsh() {
@@ -538,7 +666,7 @@ class CrdTabWiringTest {
     @Test fun theNoticesReachTheUi() {
         two()
         link("a").notice(TermNotice.Uncertain(4))
-        eventually("the bar") { o.terminalBars.value["a"]?.text == "Posledních 4 kláves možná nedošlo. Zkontroluj obrazovku." }
+        eventually("the bar") { o.terminalBars.value["a"]?.text == "Poslední 4 klávesy možná nedošly. Zkontroluj obrazovku." }
         assertEquals("tajne", o.terminalUnsureKeys("a"))
         o.terminalProceed("a")
         assertEquals(1, link("a").proceeded)
@@ -675,6 +803,7 @@ class CrdTabWiringTest {
         val COMMANDS = (1..12).joinToString("\n") { "/only-here-$it\tx\tUser" }
 
         /** What a terminal answers: attributes, status, cursor position, its colours. */
+        const val HOVER = "\u001b[<35;10;10M"
         const val QUERIES = "\u001b[c\u001b[5n\u001b[6n\u001b]10;?\u001b\\\u001b]11;?\u0007"
     }
 }

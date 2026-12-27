@@ -731,6 +731,16 @@ class CrpTermLinkTest {
         assertEquals(TermPhase.LIVE, e.phase)
     }
 
+    /** Only a key of the user that went in, not a refused one and not an answer of the emulator. */
+    @Test fun aKeyThatWentInIsTold() = term { r ->
+        val t = r.term().live()
+        t.link.text("a"); r.take(); t.ack(1, 1); r.run()
+        assertEquals(1, t.sink.arrivals)
+        t.link.reply("\u001b[?6c".toByteArray()); r.take(); t.ack(2, 2); r.run()
+        t.link.text("b"); r.take(); t.ack(3, 3, "refused", "E_BUSY"); r.run()
+        assertEquals(1, t.sink.arrivals)
+    }
+
     /** The button was pressed and the image is on its way: a key typed meanwhile is lost, but nothing waits for the button again. */
     @Test fun aKeyTypedAfterTheButtonDoesNotAskForItAgain() = term { r ->
         val t = r.term().live()

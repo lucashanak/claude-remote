@@ -11,6 +11,7 @@ import com.clauderemote.session.service.crp.codec.CrpInOnce
 import com.clauderemote.session.service.crp.input.CrpInput
 import com.clauderemote.session.service.crp.input.CrpInputText
 import com.clauderemote.session.service.crp.input.InOutcome
+import com.clauderemote.session.service.crp.term.CrpTermKeys
 import com.clauderemote.session.service.term.CrdTermLink
 import com.clauderemote.util.FileLogger
 import com.clauderemote.util.Stopwatch
@@ -85,7 +86,13 @@ internal class ClaudeControlService(
     }
 
     fun sendInput(sessionId: String, data: String) {
-        typeUser(sessionId, data)
+        if (CrpTermKeys.hovers(data)) hover(sessionId, data) else typeUser(sessionId, data)
+    }
+
+    /** The pointer rests or moves over the terminal: nobody types. Nothing waits for it, no state changes, and nothing tells of a lost one. */
+    private fun hover(sessionId: String, data: String) {
+        val send = { route(sessionId)?.hover?.invoke(data); Unit }
+        registry.crdTabs?.hovers(sessionId, send) ?: send()
     }
 
     /** User input [data]; false (nothing sent, said so) without a route, or when the terminal refused it. */
@@ -176,7 +183,9 @@ internal class ClaudeControlService(
     }
 
     /** Where a send for one session goes: both write paths of one transport, false = not taken (ET and mosh take all). */
-    internal class InputRoute(val text: (String) -> Boolean, val bytes: (ByteArray) -> Boolean, val crd: CrdTermLink? = null) {
+    internal class InputRoute(
+        val text: (String) -> Boolean, val bytes: (ByteArray) -> Boolean, val crd: CrdTermLink? = null, val hover: (String) -> Unit = { text(it) },
+    ) {
         fun text(data: String, lost: () -> Unit): Boolean = if (crd != null) crd.text(data, lost) else text(data)
         fun bytes(data: ByteArray, lost: () -> Unit): Boolean = if (crd != null) crd.bytes(data, lost) else bytes(data)
     }
@@ -202,7 +211,7 @@ internal class ClaudeControlService(
     /** The transport a send would ride, whatever the tab's state (see [route] for what may type into it). */
     private fun transportRoute(sessionId: String): InputRoute? {
         routeOverride?.let { return it(sessionId) }
-        return registry.terminal(sessionId)?.let { InputRoute(it::text, it::bytes, (it as? ConnectionRegistry.CrdLink)?.crd) }
+        return registry.terminal(sessionId)?.let { InputRoute(it::text, it::bytes, (it as? ConnectionRegistry.CrdLink)?.crd, it::hover) }
     }
 
     /**

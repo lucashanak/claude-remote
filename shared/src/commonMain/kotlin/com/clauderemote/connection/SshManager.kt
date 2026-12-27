@@ -289,16 +289,22 @@ class SshManager(
      * what is still queued is dropped and never goes into another one (CLAUDE.md "Input delivery").
      */
     private class InputQueue(val out: OutputStream) {
-        val items = Channel<ByteArray>(Channel.UNLIMITED)
+        class Item(val data: ByteArray, val hover: Boolean)
+
+        val items = Channel<Item>(Channel.UNLIMITED)
         /** The last probe of a stuck piece, see [watch]. */
         @Volatile var probe: Deferred<Boolean>? = null
         /** Charged for what is queued or in flight, see [charge]. */
         val bytes = java.util.concurrent.atomic.AtomicLong()
+        /** The part of [bytes] that is [sendHover]'s. */
+        var hovering = 0L
 
-        /** Bytes of input taken so far (no [sendReply]), and how many of them [inputLanded] knows to be in the shell. Together with [bytes] under this queue's lock. */
+        /** Bytes of input taken so far (no [sendReply] or [sendHover]), and how many of them [inputLanded] knows to be in the shell. Together with [bytes] under this queue's lock. */
         var taken = 0L
         var landed = 0L
         var asking = false
+        /** [inputLanded] was asked when the server could not be yet: a write or the question before it was still on its way. */
+        var askAgain = false
     }
 
     private fun openInput(out: OutputStream): InputQueue {
@@ -334,21 +340,28 @@ class SshManager(
      * wait for it: only this shell's own tmux client asks (tmux answers the panes itself), and that goes with the shell. A client that
      * asks again and again would never let the shell close.
      */
-    fun sendReply(data: ByteArray): Boolean = enqueue(data.copyOf(), reply = true)
+    fun sendReply(data: ByteArray): Boolean = enqueue(data.copyOf(), counts = false)
+
+    /**
+     * The mouse moved with no button down. In order with the input, but [inputLanded] knows nothing of it: a pointer over the terminal would
+     * keep the shell for good. Only [endInput] waits until it is written, so that the shell does not close in the middle of one.
+     */
+    fun sendHover(data: String): Boolean = enqueue(data.toByteArray(Charsets.UTF_8), counts = false, hover = true)
 
     /**
      * All input it took is in the shell. Written is not enough: a shell closed right after the last write loses what sshd and
      * its pty still hold (100 kB closed within 50 ms lost its end, the Enter too). So once all is written the server is
      * asked on the same transport, where its answer comes behind the input. sshd then still has to pass it to the pty
      * (measured 2 MB in 0.9-1.8 s, 4 s on a loaded box), so it counts as landed [landMs] and a time by its size later.
-     * Input taken meanwhile starts that anew. False also starts the asking: call again. No answer = never true. Never blocks.
+     * Input taken meanwhile starts that anew. False also starts the asking (at the latest when what is being written is out): one call is enough
+     * for a later one to know. No answer = never true. Never blocks.
      */
     fun inputLanded(): Boolean {
         val queue = input ?: return true
         synchronized(queue) {
-            if (queue.bytes.get() > 0) return false
+            if (queue.bytes.get() > queue.hovering) { queue.askAgain = true; return false }
             if (queue.landed == queue.taken) return true
-            if (queue.asking) return false
+            if (queue.asking) { queue.askAgain = true; return false }
             queue.asking = true
             val upTo = queue.taken
             val pause = landMs + (upTo - queue.landed) / LAND_BYTES_PER_MS
@@ -360,10 +373,21 @@ class SshManager(
                     }
                 } finally {
                     synchronized(queue) { queue.asking = false }
+                    askAgain(queue)
                 }
             }
         }
         return false
+    }
+
+    /** What [endInput] waits for: `input`, or only a `reply` of the emulator or a move of the `mouse` that is being written; null = nothing. Asks nobody. */
+    fun inputWaits(): String? {
+        val queue = input ?: return null
+        return synchronized(queue) { when { queue.landed != queue.taken -> "input"; queue.bytes.get() > queue.hovering -> "reply"; queue.hovering > 0 -> "mouse"; else -> null } }
+    }
+
+    private fun askAgain(queue: InputQueue) = synchronized(queue) {
+        if (queue === input && queue.askAgain) { queue.askAgain = false; inputLanded() }
     }
 
     /** Takes no input any more, in one step with the check that all it took has landed ([inputLanded]). False = some has not, and nothing changes. */
@@ -375,12 +399,13 @@ class SshManager(
     /** One send counts for at most half the limit: a huge paste (and the Enter behind it) is no overflow by itself. */
     private fun charge(data: ByteArray): Long = minOf(data.size.toLong(), maxQueuedBytes / 2)
 
-    private fun enqueue(data: ByteArray, reply: Boolean = false): Boolean {
+    private fun enqueue(data: ByteArray, counts: Boolean = true, hover: Boolean = false): Boolean {
         val queue = input ?: return false
         if (disconnected) return false
         val queued = synchronized(queue) {
             if (queue.bytes.get() < 0) return false   // [endInput]
-            if (!reply) queue.taken += data.size
+            if (counts) queue.taken += data.size
+            if (hover) queue.hovering += charge(data)
             queue.bytes.addAndGet(charge(data))
         }
         if (queued > maxQueuedBytes) {
@@ -393,12 +418,13 @@ class SshManager(
             }
             return false
         }
-        return queue.items.trySend(data).isSuccess
+        return queue.items.trySend(InputQueue.Item(data, hover)).isSuccess
     }
 
     private suspend fun drain(queue: InputQueue) = coroutineScope {
-        for (data in queue.items) {
+        for (item in queue.items) {
             if (queue !== input || disconnected) break
+            val data = item.data
             // Beside the write, not around it: a blocked write cannot be cancelled, and no later write comes to notice it.
             var watchdog = watch(queue)
             try {
@@ -425,7 +451,11 @@ class SshManager(
             } finally {
                 watchdog.cancel()
             }
-            queue.bytes.addAndGet(-charge(data))
+            synchronized(queue) {
+                queue.bytes.addAndGet(-charge(data))
+                if (item.hover) queue.hovering -= charge(data)
+            }
+            askAgain(queue)
         }
     }
 

@@ -9,7 +9,7 @@ import java.util.concurrent.TimeUnit
  * behind its text and is called when the reader asks for more: it has worked in everything it was given before.
  */
 class EmulatorQueue {
-    private class Item(val text: CharArray, val processed: ((Boolean) -> Unit)?, val stored: Boolean = false)
+    private class Item(val text: CharArray, val processed: ((Boolean) -> Unit)?, val from: String? = null, val stored: Boolean = false)
 
     private val queue = LinkedBlockingQueue<Item>()
     private val awaiting = ConcurrentLinkedQueue<(Boolean) -> Unit>()
@@ -24,11 +24,15 @@ class EmulatorQueue {
     @Volatile var replaying = false
         private set
 
-    /** [stored]: output of before, shown again ([replaying]). */
-    fun offer(text: String, stored: Boolean = false, processed: ((Boolean) -> Unit)? = null) {
+    /** The tab whose live output the reader has got last; exact like [replaying]. */
+    @Volatile var from: String? = null
+        private set
+
+    /** Live output of the tab [from], or [stored]: output of before, shown again ([replaying]). */
+    fun offer(text: String, from: String? = null, stored: Boolean = false, processed: ((Boolean) -> Unit)? = null) {
         if (text.isEmpty() && processed == null) return
         if (!open) { processed?.invoke(false); return }
-        queue.offer(Item(text.toCharArray(), processed, stored))
+        queue.offer(Item(text.toCharArray(), processed, from, stored))
         if (!open) drop() // closed meanwhile: nobody reads any more
     }
 
@@ -47,7 +51,11 @@ class EmulatorQueue {
                 current = null
                 item.processed?.let(awaiting::add)
             }
-            if (count > 0 || length == 0) { replaying = item.stored; return count }
+            if (count > 0 || length == 0) {
+                replaying = item.stored
+                item.from?.let { from = it }
+                return count
+            }
             confirm(true) // a piece without text: everything before it is worked in
         }
     }

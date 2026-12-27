@@ -317,6 +317,13 @@ class SessionOrchestrator(
                 tabManager.getTab(sessionId)?.status == SessionStatus.ACTIVE &&
                 synchronized(reconnectingSessionIds) { sessionId !in reconnectingSessionIds }
 
+        override fun sshWaits(sessionId: String): String {
+            val ssh = connectionRegistry.ssh(sessionId)?.takeIf { it.isConnected }
+            val up = ssh != null && tabManager.getTab(sessionId)?.status == SessionStatus.ACTIVE &&
+                synchronized(reconnectingSessionIds) { sessionId !in reconnectingSessionIds }
+            return if (up) ssh.inputWaits() ?: "reply" else "shell" // nothing now: the answer or the move has gone out since
+        }
+
         override fun endSshInput(sessionId: String): Boolean = connectionRegistry.ssh(sessionId)?.endInput() ?: true
 
         override fun closeSsh(sessionId: String) {
@@ -328,7 +335,6 @@ class SessionOrchestrator(
         override fun toSsh(sessionId: String) {
             val tab = tabManager.getTab(sessionId) ?: return
             if (released) return
-            FileLogger.log(TAG, "$sessionId goes on over SSH: its crd terminal is not available")
             tabManager.updateTabStatus(sessionId, SessionStatus.DISCONNECTED)
             statusService.updateActivity(sessionId, SessionActivity.DISCONNECTED) // as onShellLost: no "ready" on the way back
             reconnectScope.launch { autoReconnect(tab, terminalEmitter(tab)) }
@@ -949,6 +955,7 @@ class SessionOrchestrator(
         if (!succeeded || released) return
         val tab = tabManager.getTab(sessionId) ?: return
         if (hasLiveTransport(sessionId)) {
+            crdTabs.sshUp(sessionId)
             // a reconnect that ran across the end of its server's grace: its shell goes like the others
             if (bgHidden && tab.server.id in bgParkDue) reconnectScope.launch { parkShellsOf(tab.server.id) }
             return
@@ -1839,6 +1846,7 @@ class SessionOrchestrator(
                 FileLogger.log(TAG, "Session $sessionId lost its shell during the launch — its reconnect has it")
             } else {
                 tabManager.updateTabStatus(sessionId, SessionStatus.ACTIVE)
+                crdTabs.sshUp(sessionId)
                 FileLogger.log(TAG, "Session active: $sessionId")
                 statusService.updateActivity(sessionId, SessionActivity.WAITING_FOR_INPUT)
             }
@@ -2231,6 +2239,9 @@ class SessionOrchestrator(
      */
     @Volatile internal var tmuxCommandSeam: ((session: ClaudeSession, isNew: Boolean, checkClosedElsewhere: Boolean) -> Boolean)? = null
 
+    /** The platform's: the default foreground and background (RGB) of its emulator now. Null = nobody answers for a tab off the display. */
+    @Volatile var terminalColors: (() -> Pair<Int, Int>)? = null
+
     /**
      * Where the output of [session]'s terminal goes, whatever carries it: the tab's buffer, the shown emulator, the prompt
      * detector and the statusline readers. One per connect; it keeps the burst state, and [autoReconnect] goes on with it.
@@ -2242,6 +2253,7 @@ class SessionOrchestrator(
         // Track last output time for burst detection
         var lastOutputTime = 0L
         var burstMode = true // Start in burst mode (tmux attach sends lots of data)
+        val unseen = ColorQueries()
 
         fun emit(text: String) {
             terminalIO.append(session.id, text)
@@ -2253,6 +2265,9 @@ class SessionOrchestrator(
             val isActive = tabManager.activeTabId.value == session.id
             if (isActive) {
                 show(text)
+            } else {
+                // no emulator sees it before it is only stored output, whose questions nobody answers: tmux asks once, at the attach
+                terminalColors?.invoke()?.let { (fg, bg) -> unseen.answers(text, fg, bg)?.let { sendTerminalReply(session.id, it.toByteArray()) } }
             }
 
             // Feed output FIRST — detector handles buffering + schedules the
@@ -3738,6 +3753,12 @@ class SessionOrchestrator(
 
     /** Kolo 6: the terminal emulator's own answers (DA, CPR …) — not user input, see ClaudeControlService. */
     fun sendTerminalReply(sessionId: String, data: ByteArray) = claudeControl.sendTerminalReply(sessionId, data)
+
+    /**
+     * The shown emulator answered a query in the output of the tab [from]. Another tab may be on the display by now (the output waits in the
+     * emulator's queue): then nobody gets it. The next tab's program would take it as keys.
+     */
+    fun emulatorReplied(from: String, data: ByteArray) { if (tabManager.activeTabId.value == from) sendTerminalReply(from, data) }
 
     /** Every session's newest prompt with its text and age (Velín inbox); the reply check reads the same state. */
     internal val shownPrompts: kotlinx.coroutines.flow.StateFlow<Map<String, com.clauderemote.session.service.PromptTokens.Shown>>

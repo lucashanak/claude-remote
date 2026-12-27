@@ -9,14 +9,21 @@ import kotlin.test.assertTrue
 class SshTerminalSessionTest {
     private val replies = StringBuilder()
     private val typed = StringBuilder()
+    private val asked = mutableListOf<String>()
     private val client = Proxy.newProxyInstance(javaClass.classLoader, arrayOf(TerminalSessionClient::class.java)) { _, _, _ -> null } as TerminalSessionClient
     private val session = SshTerminalSession(
-        200, client, onUserInput = { typed.append(String(it)) }, onResize = { _, _ -> }, onEmulatorReply = { replies.append(String(it)) },
+        200, client, onUserInput = { typed.append(String(it)) }, onResize = { _, _ -> }, onEmulatorReply = { from, bytes -> replies.append(String(bytes)); asked += from },
     ).also { it.initializeEmulator(80, 24) }
 
-    private fun live(text: String) {
-        SshTerminalSession::class.java.getDeclaredMethod("appendToEmulator", ByteArray::class.java).also { it.isAccessible = true }
-            .invoke(session, text.toByteArray())
+    private fun live(text: String, from: String = "a") {
+        SshTerminalSession::class.java.getDeclaredMethod("appendToEmulator", String::class.java, ByteArray::class.java).also { it.isAccessible = true }
+            .invoke(session, from, text.toByteArray())
+    }
+
+    /** The user has gone to another tab, and output of the one before still waited for the main thread. */
+    @Test fun anAnswerNamesTheTabWhoseOutputAsked() {
+        live("\u001b[c", "b"); session.replay("\u001b[c".toByteArray()); live("\u001b[c", "a"); live("\u001b[c", "b")
+        assertEquals(listOf("b", "a", "b"), asked)
     }
 
     @Test fun storedOutputShownAgainAnswersNothingAndLiveOutputAroundItDoes() {

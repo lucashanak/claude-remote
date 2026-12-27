@@ -378,7 +378,7 @@ internal class CrpTermLink(
             if (s.kind.typed && !s.told) answered += s
         }
         if (g !== gen && g.untold().isEmpty()) old.remove(g)
-        if (st == CrpTermPty.APPLIED) return
+        if (st == CrpTermPty.APPLIED) { if (answered.isNotEmpty()) server.call(sink::arrived); return }
         val current = g === gen && g.rules.phase == TermPhase.HALTED
         if (st == CrpTermPty.REFUSED) {
             answered.forEach { s -> s.lost.forEach(server::call) }

@@ -24,9 +24,10 @@ class SshTerminalSession(
     private val onResize: (cols: Int, rows: Int) -> Unit,
     /**
      * Kolo 6: the emulator's OWN answers to the program (DA, CPR, XTVERSION … — tmux asks at every attach), written while
-     * it processes the bytes it receives. They are no user input (see `ClaudeControlService.sendTerminalReply`).
+     * it processes the bytes it receives. They are no user input (see `ClaudeControlService.sendTerminalReply`), and belong to the
+     * tab the bytes came from, which may have left the display while they waited for the main thread.
      */
-    private val onEmulatorReply: (ByteArray) -> Unit = onUserInput,
+    private val onEmulatorReply: (from: String, ByteArray) -> Unit,
 ) : TerminalSession(
     /* shellPath    = */ "/system/bin/sh",
     /* cwd          = */ "/",
@@ -44,8 +45,8 @@ class SshTerminalSession(
     /** Kolo 6: true while the emulator processes received bytes (main thread): what it writes then is its own answer. */
     private var appending = false
 
-    /** These bytes are stored output shown again: nobody waits for the answers to it ([replay]). */
-    private var replaying = false
+    /** The tab these bytes came from; null = stored output shown again: nobody waits for the answers to it ([replay]). */
+    private var from: String? = null
 
     /**
      * Kolo 6: the emulator's output channel. A write while it processes received bytes is its answer to the program;
@@ -56,7 +57,7 @@ class SshTerminalSession(
         override fun write(data: ByteArray?, offset: Int, count: Int) {
             if (data == null || count <= 0) return
             val snapshot = data.copyOfRange(offset, offset + count)
-            if (!appending) onUserInput(snapshot) else if (!replaying) onEmulatorReply(snapshot)
+            if (!appending) onUserInput(snapshot) else from?.let { onEmulatorReply(it, snapshot) }
         }
         override fun titleChanged(oldTitle: String?, newTitle: String?) = this@SshTerminalSession.titleChanged(oldTitle, newTitle)
         override fun onCopyTextToClipboard(text: String?) = this@SshTerminalSession.onCopyTextToClipboard(text)
@@ -65,7 +66,8 @@ class SshTerminalSession(
         override fun onColorsChanged() = this@SshTerminalSession.onColorsChanged()
     }
 
-    private fun appendToEmulator(data: ByteArray) {
+    private fun appendToEmulator(from: String?, data: ByteArray) {
+        this.from = from
         appending = true
         try { mEmulator.append(data, data.size) } finally { appending = false }
     }
@@ -114,34 +116,33 @@ class SshTerminalSession(
      */
     fun replay(data: ByteArray) {
         if (data.isEmpty() || mEmulator == null) return
-        replaying = true
-        try { appendToEmulator(data) } finally { replaying = false }
+        appendToEmulator(null, data)
         notifyScreenUpdate()
     }
 
     /**
-     * Feed SSH bytes into the emulator. Safe to call from any thread.
+     * Feed SSH bytes of the tab [from] into the emulator. Safe to call from any thread.
      * Posts to the main thread via Handler — the IO thread never blocks.
      */
-    fun receiveSshBytes(data: ByteArray) {
+    fun receiveSshBytes(from: String, data: ByteArray) {
         if (data.isEmpty()) return
         if (mEmulator == null) return
         mMainThreadHandler.post {
             if (mEmulator != null) {
-                appendToEmulator(data)
+                appendToEmulator(from, data)
                 notifyScreenUpdate()
             }
         }
     }
 
     /** [receiveSshBytes] that says once whether the emulator has worked [data] in (true) or it was thrown away (false). */
-    fun receive(data: ByteArray, processed: (Boolean) -> Unit) {
+    fun receive(from: String, data: ByteArray, processed: (Boolean) -> Unit) {
         val posted = mMainThreadHandler.post {
             var done = false
             try {
                 if (mEmulator != null) {
                     if (data.isNotEmpty()) {
-                        appendToEmulator(data)
+                        appendToEmulator(from, data)
                         notifyScreenUpdate()
                     }
                     done = true

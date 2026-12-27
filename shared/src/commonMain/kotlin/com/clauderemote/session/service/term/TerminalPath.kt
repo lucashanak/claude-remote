@@ -1,5 +1,6 @@
 package com.clauderemote.session.service.term
 
+import com.clauderemote.session.service.crp.conn.CrpLog
 import com.clauderemote.util.FileLogger
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
@@ -31,6 +32,9 @@ internal interface CrdTabsHost {
      * some has not, asking here starts finding out (about a second and a round trip).
      */
     fun sshSettled(sessionId: String): Boolean
+
+    /** Why [sshSettled] or [endSshInput] says no, one fixed word for the log. Asks nobody. */
+    fun sshWaits(sessionId: String): String
 
     /** The SSH shell takes no input any more; false (and it goes on) when some it took has not landed yet. */
     fun endSshInput(sessionId: String): Boolean
@@ -80,6 +84,15 @@ internal class CrdTabs(
 
         /** On SSH because of crd: since when, and the watch that looks for the way back. */
         var fellAt: Long? = null
+
+        /**
+         * It goes over as soon as it may, not after [UP_MS]: on SSH only because crd came later than its shell, and crd has not failed
+         * it; or the app itself dropped the last shadow ([again]).
+         */
+        var early = false
+
+        /** Of [again] since the tab came on the display. */
+        var drops = 0
         var returnedAt: Long? = null
 
         /** The daemon refused the session for a reason that lasts ([LASTING]): since when. */
@@ -104,8 +117,14 @@ internal class CrdTabs(
 
     private val tabs = ConcurrentHashMap<String, Tab>()
 
-    /** Tabs that got an SSH shell because crd was not ready (at the start of the app it never is): [came] makes them [Tab]s. */
-    private val waiting: MutableSet<String> = ConcurrentHashMap.newKeySet()
+    /**
+     * Tabs that got an SSH shell because crd was not ready (at the start of the app it never is), and when the user last typed into
+     * each ([NEVER]): [came] makes them [Tab]s.
+     */
+    private val waiting = ConcurrentHashMap<String, Long>()
+
+    /** When the log said why a tab stays on SSH, by the tab and the word ([stays]). */
+    private val told = ConcurrentHashMap<String, Long>()
     @Volatile private var view = false
     @Volatile private var hidden = false
 
@@ -150,7 +169,7 @@ internal class CrdTabs(
 
     private fun displayChanged() {
         leaveOthers()
-        host.activeTab()?.let { if (onDisplay(it)) show(it, kickComes = false) }
+        host.activeTab()?.let { if (onDisplay(it)) { newVisit(it); show(it, kickComes = false) } }
     }
 
     /** Also a tab that lost the display without a switch: a new or a closed tab moves the active one by itself. */
@@ -161,14 +180,29 @@ internal class CrdTabs(
     /** [to] is the active tab now. The platform clears the emulator and calls [kick]. */
     fun switched(to: String) {
         leaveOthers()
+        newVisit(to)
         if (onDisplay(to)) show(to, kickComes = true)
+        val t = tabs[to]
+        when {
+            t?.crd == true -> FileLogger.log(TAG, "Terminal of $to goes through crd")
+            !onDisplay(to) -> stays(to, "hidden") // the chat is over it: decided when it is shown
+            t?.fellAt == null -> stays(to, if (waiting.containsKey(to)) "crd-not-ready" else "own-path") // ET, mosh, a forced SSH shell
+            else -> Unit // [show] said why, or the image that is on its way will
+        }
     }
+
+    /** One line about a tab that is not on crd, with a [why] of a fixed set of words; each once in a visit to the tab, and in [TOLD_MS]. */
+    private fun stays(id: String, why: String) {
+        if (told.putIfAbsent("$id $why", now()) == null) FileLogger.log(TAG, "Terminal of $id stays on SSH: $why")
+    }
+
+    private fun newVisit(id: String) { told.entries.removeIf { it.key.startsWith("$id ") && now() - it.value >= TOLD_MS } }
 
     private fun leave(id: String) = locked(id) { t ->
         t.kick?.cancel()
         t.watch?.cancel()
         t.watch = null
-        dropShadow(t)
+        dropShadow(id, t, "image-left")
         off(t)
         if (!t.crd && t.fellAt != null) host.sshSettled(id) // known by the time the user comes back
     }
@@ -187,8 +221,9 @@ internal class CrdTabs(
             if (t.unseen) { t.unseen = false; passLater(id, t) }
             if (!t.crd) {
                 if (t.fellAt == null) return@locked
+                t.drops = 0
                 // the user has just come to the tab: at once, but the SSH shell stays until the first image is here
-                if (kickComes && t.shadow == null && mayReturn(id, t)) startShadow(id, t)
+                if (kickComes && t.shadow == null) refusal(id, t)?.let { stays(id, it) } ?: startShadow(id, t)
                 watchReturn(id, t)
                 return@locked
             }
@@ -261,7 +296,7 @@ internal class CrdTabs(
         if (tryAttach(id)) return true
         locked(id) { if (it.crd) fall(id, it) }
         if (tabs[id]?.fellAt == null) {
-            waiting.add(id)
+            waiting[id] = NEVER
             host.serverOf(id)?.let { if (terminals()?.ready(it) == true) came(it) } // it came just now
         }
         return false
@@ -270,16 +305,20 @@ internal class CrdTabs(
     /** crd is ready on [server]: its tabs that are on SSH only because it was not may go over ([mayReturn]). */
     fun came(server: String) {
         for (id in tabs.keys) if (host.serverOf(id) == server) locked(id) { it.barredAt = null }
-        for (id in waiting) {
+        for (id in waiting.keys) {
             if (host.serverOf(id) != server) continue
-            synchronized(waiting) { if (waiting.remove(id)) tabs.getOrPut(id) { Tab() } else null } ?: continue
+            synchronized(waiting) { waiting.remove(id)?.let { key -> tabs.getOrPut(id) { Tab() }.also { if (key != NEVER) it.keyAt = key } } } ?: continue
             locked(id) { t ->
                 if (t.crd || t.fellAt != null) return@locked
                 t.fellAt = now() - FELL_MS
+                t.early = true
                 if (onDisplay(id)) watchReturn(id, t) else host.sshSettled(id) // as in [leave]: known by its first switch
             }
         }
     }
+
+    /** The SSH shell of [id] has just been built. crd may have come meanwhile, when there was no shell yet to ask ([came]). */
+    fun sshUp(id: String) = locked(id) { t -> if (!t.crd && t.fellAt != null && !onDisplay(id)) host.sshSettled(id) }
 
     private fun tryAttach(id: String): Boolean {
         val server = host.serverOf(id) ?: return false
@@ -287,7 +326,7 @@ internal class CrdTabs(
         val t = tabs.getOrPut(id) { Tab() }
         synchronized(t) {
             if (t.fellAt?.let { now() - it < FELL_MS || !rested(t) } == true || barred(t)) return false
-            dropShadow(t)
+            dropShadow(id, t)
             closeLink(t)
             t.elsewhere = false
             waiting.remove(id)
@@ -329,6 +368,7 @@ internal class CrdTabs(
     private fun back(t: Tab) {
         t.crd = true
         t.fellAt = null
+        t.early = false
         t.readySince = null
         t.watch?.cancel()
         t.watch = null
@@ -344,6 +384,7 @@ internal class CrdTabs(
     }
 
     private fun fall(id: String, t: Tab) {
+        if (t.crd) FileLogger.log(TAG, "Terminal of $id goes back to SSH")
         closeLink(t)
         t.crd = false
         t.elsewhere = false
@@ -354,26 +395,27 @@ internal class CrdTabs(
 
     /** The tab goes to another transport (ET, mosh, a forced SSH shell) or is closed. */
     fun release(id: String) {
+        told.keys.removeIf { it.startsWith("$id ") }
         val t = synchronized(waiting) { waiting.remove(id); tabs.remove(id) } ?: return
         synchronized(t) {
             t.kick?.cancel()
             t.watch?.cancel()
             t.barJob?.cancel()
             t.passJob?.cancel()
-            dropShadow(t)
+            dropShadow(id, t)
             t.crd = false
             closeLink(t)
         }
         _bars.update { it - id }
     }
 
-    fun releaseAll() = (tabs.keys + waiting).forEach(::release)
+    fun releaseAll() = (tabs.keys + waiting.keys).forEach(::release)
 
     /** The tab's tmux session has another name: the gen under the old one ends, and a new one begins. */
     fun renamed(id: String) {
         var lost = false
         locked(id) { t ->
-            dropShadow(t)
+            dropShadow(id, t, "image-renamed")
             if (!t.crd || t.elsewhere) return@locked
             closeLink(t)
             if (!onDisplay(id)) return@locked
@@ -402,7 +444,7 @@ internal class CrdTabs(
             val shadow = t.shadow?.feed === feed
             if (!shadow && t.feed !== feed) return@locked
             if (state == "refused" && reason in LASTING) t.barredAt = now()
-            if (shadow) return@locked dropShadow(t)
+            if (shadow) { t.early = false; return@locked dropShadow(feed.id, t, "crd-" + CrpLog.word(reason ?: state ?: "gave-up")) }
             FileLogger.log(TAG, "crd terminal of ${feed.id} ended: ${state ?: "given up"} ${reason ?: ""}")
             if (state == "detached") {
                 closeLink(t)
@@ -457,20 +499,37 @@ internal class CrdTabs(
             if (refused) once(false)
         }
 
+        override fun arrived() = locked(id) { t ->
+            // a line that has just come stays: the lost key may be one of the same word
+            if (t.feed === this && t.barAt?.let { now() - it >= BAR_MS } == true && t.bar.arrived()) publish(id, t, atOnce = true)
+        }
+
         override fun ended(state: String?, reason: String?) = this@CrdTabs.ended(this, state, reason)
     }
 
     // --- the way back from SSH ---
 
     /** The user typed into [id], whatever its path is: a shadow must not take the screen from under the keys. */
-    fun typed(id: String) = locked(id) { t ->
-        t.keyAt = now()
-        if (t.on) t.marked = true
-        dropShadow(t)
+    fun typed(id: String) {
+        synchronized(waiting) { waiting.computeIfPresent(id) { _, _ -> now() } }
+        locked(id) { t ->
+            t.keyAt = now()
+            if (t.on) t.marked = true
+            dropShadow(id, t, "image-typing")
+        }
+    }
+
+    /**
+     * The mouse moves over [id] with no button down: nobody types, and [send] does it. Not while an image is on its way: from then on the SSH
+     * shell may close, and it closes only once every report it took is written.
+     */
+    fun hovers(id: String, send: () -> Unit) {
+        val t = tabs[id] ?: return send()
+        synchronized(t) { if (t.shadow == null) send() }
     }
 
     fun resized(id: String, cols: Int, rows: Int) = locked(id) { t ->
-        t.shadow?.let { if (it.cols != cols || it.rows != rows) dropShadow(t) }
+        t.shadow?.let { if (it.cols != cols || it.rows != rows) again(id, t, "image-size") }
     }
 
     /** Runs [emit] of an SSH shell of [id] unless the tab's path is crd: a shell being closed no longer draws. */
@@ -483,10 +542,16 @@ internal class CrdTabs(
      * No attempt waits for input that has not landed in the SSH shell: the tab stays on SSH, and [watchReturn] looks again. A piece
      * that is not written within SshManager's 5 s ends that shell as a lost connection, and so does a server that no longer answers.
      */
-    private fun mayReturn(id: String, t: Tab): Boolean {
-        val server = host.serverOf(id) ?: return false
-        return !t.crd && t.fellAt != null && terminals()?.ready(server) == true && host.sshSettled(id) &&
-            rested(t) && !barred(t)
+    private fun mayReturn(id: String, t: Tab): Boolean = refusal(id, t) == null
+
+    /** Why the tab may not go over now, for [stays]; null = it may. */
+    private fun refusal(id: String, t: Tab): String? = when {
+        t.crd || t.fellAt == null -> "own-path"
+        host.serverOf(id)?.let { terminals()?.ready(it) } != true -> "crd-not-ready"
+        !host.sshSettled(id) -> host.sshWaits(id)
+        !rested(t) -> "returned-lately"
+        barred(t) -> "crd-refused"
+        else -> null
     }
 
     private fun barred(t: Tab): Boolean = t.barredAt?.let { now() - it < BARRED_MS } == true
@@ -498,7 +563,7 @@ internal class CrdTabs(
         if (t.watch?.isActive == true) return
         t.watch = scope.launch {
             while (true) {
-                delay(WATCH_MS)
+                delay(if (t.early) EARLY_MS else WATCH_MS)
                 locked(id) { step(id, it) }
             }
         }
@@ -509,8 +574,9 @@ internal class CrdTabs(
         if (!ready) t.readySince = null else if (t.readySince == null) t.readySince = now()
         val since = t.readySince ?: return
         if (t.shadow != null || !onDisplay(id)) return
-        if (now() - since < UP_MS || t.keyAt?.let { now() - it < KEY_MS } == true) return
-        if (!mayReturn(id, t)) return // last: it may ask the server
+        if (!t.early && now() - since < UP_MS) return
+        if (t.keyAt?.let { now() - it < KEY_MS } == true) return stays(id, "typing")
+        refusal(id, t)?.let { return stays(id, it) } // last: it may ask the server
         startShadow(id, t)
     }
 
@@ -518,31 +584,45 @@ internal class CrdTabs(
         val server = host.serverOf(id) ?: return
         val feed = Feed(id)
         val (cols, rows) = host.sizeOf(id)
-        val link = open(terminals() ?: return, server, id, quiet = true, feed) ?: return
+        val link = open(terminals() ?: return, server, id, quiet = true, feed) ?: return stays(id, "no-link")
         t.shadow = Shadow(link, feed, cols, rows)
         link.shown(true)
     }
 
-    private fun dropShadow(t: Tab) {
+    /** [why] for [stays]; `image-…`: crd was free to go, and the image that was on its way was not taken. */
+    private fun dropShadow(id: String, t: Tab, why: String? = null) {
         val s = t.shadow ?: return
         t.shadow = null
         t.readySince = null
         s.link.shown(false)
         s.link.close()
+        why?.let { stays(id, it) }
+    }
+
+    /**
+     * The app itself drops the shadow, for a reason that is over in a moment: the view got another size, or the shell is just taking an
+     * answer of the emulator. tmux asks for the colours when its client gets another size more than 30 s after it asked last, so the first
+     * switch to a tab met exactly that. The next shadow comes in [EARLY_MS], under the same rules; after [MAX_DROPS] in a row as ever.
+     */
+    private fun again(id: String, t: Tab, why: String) {
+        dropShadow(id, t, why)
+        t.early = ++t.drops <= MAX_DROPS
+        t.watch?.cancel()
+        t.watch = null
+        watchReturn(id, t)
     }
 
     /** The whole [image] of the shadow [s] is here: the tab's path becomes crd. False = it may not any more. */
     private fun takeScreen(id: String, t: Tab, s: Shadow, image: ByteArray, processed: (Boolean) -> Unit): Boolean {
-        if (!onDisplay(id) || !mayReturn(id, t) || !host.endSshInput(id)) {
-            dropShadow(t)
-            return false
-        }
+        if (!onDisplay(id)) { dropShadow(id, t, "image-left"); return false }
+        (refusal(id, t) ?: if (host.endSshInput(id)) null else host.sshWaits(id))?.let { again(id, t, "image-$it"); return false }
         t.shadow = null
         t.feed = s.feed
         adopt(id, t, s.link)
         t.quiet = true
         back(t)
         t.returnedAt = now()
+        FileLogger.log(TAG, "Terminal of $id goes through crd now, its SSH shell closes")
         t.on = true
         t.fed = true
         t.gen = Any()
@@ -647,6 +727,12 @@ internal class CrdTabs(
         const val UP_MS = 30_000L
         const val KEY_MS = 10_000L
         const val WATCH_MS = 5_000L
+        /** [WATCH_MS] of a tab that waits only for its shell to settle. */
+        const val EARLY_MS = 250L
+        /** So many shadows dropped by the app get another one at once ([again]). */
+        const val MAX_DROPS = 4
+        const val TOLD_MS = 60_000L
+        private const val NEVER = Long.MIN_VALUE
         const val BAR_MS = 2_000L
         const val PASSING_MS = 5_000L
     }
@@ -712,6 +798,9 @@ internal class NoticeBar {
     fun settled(): Boolean = state != null && state != TermNotice.Elsewhere && stateOff()
     fun stateOff(): Boolean = (state != null).also { state = null }
 
+    /** A key went in: the line about refused ones is over, unless it waits for the button. True when it was there. */
+    fun arrived(): Boolean = (refused?.button == false).also { if (it) refused = null }
+
     /** What the user has seen, or answered. */
     fun pass() {
         refused = null
@@ -732,7 +821,8 @@ internal class NoticeBar {
             others.isNotEmpty() -> TerminalBar(others.joinToString(" "), passing = true)
             state == TermNotice.Elsewhere -> TerminalBar("Terminál je otevřený jinde na tomto zařízení.", listOf(TerminalBar.Action.TAKE_OVER))
             unsure > 0 -> TerminalBar(
-                "Posledních $unsure kláves možná nedošlo. Zkontroluj obrazovku.",
+                (if (unsure == 1) "Poslední klávesa" else if (unsure < 5) "Poslední $unsure klávesy" else "Posledních $unsure kláves") +
+                    " možná " + (if (unsure == 1) "nedošla" else if (unsure < 5) "nedošly" else "nedošlo") + ". Zkontroluj obrazovku.",
                 if (keys.isNotEmpty()) listOf(TerminalBar.Action.SHOW, TerminalBar.Action.PROCEED) else listOf(TerminalBar.Action.PROCEED),
             )
             r != null && r.button -> TerminalBar(refusedText(r), listOf(TerminalBar.Action.PROCEED))
