@@ -404,7 +404,8 @@ class SshManagerInputOrderTest {
         assertFalse(m.inputLanded()); assertEquals("input", m.inputWaits()); assertEquals(0, m.probesSent.get(), "the key is not out yet")
         out.open.countDown()
         waitFor { m.inputLanded() }
-        assertEquals(1, m.probesSent.get()); assertEquals("k<1>", out.text())
+        assertEquals(1, m.probesSent.get())
+        waitFor { out.text() == "k<1>" }   // the move holds nothing: the key may have landed before it is written
         m.sendReply("r".toByteArray()); waitFor { out.text() == "k<1>r" }
         waitFor { m.endInput() }
     }
