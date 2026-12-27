@@ -51,6 +51,8 @@ class CrdTabWiringTest {
     private val shown = CopyOnWriteArrayList<String>()
     private val switched = CopyOnWriteArrayList<Pair<String, String>>()
     private val ran = CopyOnWriteArrayList<String>()
+    /** How the exec transport answers a restart of Claude; it may throw. */
+    @Volatile private var respawn: () -> Int = { 0 }
     private val shells = CopyOnWriteArrayList<ByteArrayOutputStream>()
     /** What the shells may write passes only while it is 0. */
     @Volatile private var hold = java.util.concurrent.CountDownLatch(0)
@@ -68,6 +70,7 @@ class CrdTabWiringTest {
         o.connectionRegistry.remoteExec = object : RemoteExec {
             override suspend fun run(serverId: String, cmd: String, stdin: ByteArray?, totalMs: Long, kind: ExecKind, paceStdin: Pace): ExecResult {
                 ran += cmd
+                if ("respawn-pane" in cmd) return ExecResult("", respawn())
                 return ExecResult(if ("rename-session" in cmd) "__CR_RENAMED__\n" else if ("changelog.md" in cmd) COMMANDS else "", 0)
             }
         }
@@ -604,8 +607,20 @@ class CrdTabWiringTest {
 
     @Test fun aRestartOfClaudeNeedsNoShell() {
         two()
-        assertTrue(runBlocking { o.restartClaude("a") })
+        assertEquals(RestartOutcome.DONE, runBlocking { o.restartClaude("a") })
         assertTrue(ran.any { "respawn-pane" in it })
+    }
+
+    @Test fun aRestartWithoutAShellSaysWhetherItWasSent() {
+        two()
+        fun ends(how: () -> Int): RestartOutcome { respawn = how; return runBlocking { o.restartClaude("a") } }
+        fun ends(why: com.clauderemote.session.service.ExecUnavailableReason) =
+            ends { throw com.clauderemote.session.service.ExecUnavailable(why) }
+        assertEquals(RestartOutcome.UNCONFIRMED, ends { 1 })
+        assertEquals(RestartOutcome.NO_ROOM, ends(com.clauderemote.session.service.ExecUnavailableReason.GATE_TIMEOUT))
+        assertEquals(RestartOutcome.NO_ROOM, ends(com.clauderemote.session.service.ExecUnavailableReason.REFUSED))
+        assertEquals(RestartOutcome.UNCONFIRMED, ends(com.clauderemote.session.service.ExecUnavailableReason.TIMEOUT))
+        assertEquals(RestartOutcome.DONE, ends { 0 })
     }
 
     @Test fun aModelForAllSaysHowManyDidNotGetIt() {

@@ -30,8 +30,9 @@ internal fun restartProblem(outcome: RestartOutcome): String? = when (outcome) {
     RestartOutcome.DONE -> null
     RestartOutcome.NO_CONVERSATION -> "Restart neproběhl: session ještě nemá známou konverzaci, na kterou by navázala."
     RestartOutcome.NOT_CONNECTED -> "Restart neproběhl: session není připojená."
+    RestartOutcome.NO_ROOM -> "Restart neproběhl: server teď nemá volný kanál. Zkus to znovu."
     // the pane may have been respawned before the answer got lost: never "nothing changed"
-    RestartOutcome.UNCONFIRMED -> "Restart se nepotvrdil, server neodpověděl. Zkontroluj session."
+    RestartOutcome.UNCONFIRMED -> "Restart se nepotvrdil. Zkontroluj session."
 }
 
 /** A [FloatingDialog], not an AlertDialog: on desktop that one draws under the Raw terminal. */

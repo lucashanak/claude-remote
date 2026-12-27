@@ -4909,11 +4909,22 @@ class SessionOrchestrator(
         // transcript stream keeps tailing the same file across the restart.
         notificationService.promptDetector.suppressFor(sessionId, 5000)
         return try {
-            val sent = whileRespawning(sessionId) {
-                if (sshSession != null) { execReadWithWatchdog(sshSession, cmd, totalMs = 15_000); true }
-                else connectionRegistry.execRun(tab.server.id, cmd, totalMs = 15_000)?.exitStatus == 0
+            whileRespawning(sessionId) {
+                if (sshSession != null) { execReadWithWatchdog(sshSession, cmd, totalMs = 15_000); RestartOutcome.DONE }
+                else when (connectionRegistry.execRun(tab.server.id, cmd, totalMs = 15_000)?.exitStatus) {
+                    null -> RestartOutcome.NOT_CONNECTED
+                    0 -> RestartOutcome.DONE
+                    else -> RestartOutcome.UNCONFIRMED
+                }
             }
-            if (sent) RestartOutcome.DONE else RestartOutcome.UNCONFIRMED
+        } catch (e: com.clauderemote.session.service.ExecUnavailable) {
+            FileLogger.error(TAG, "restartClaude failed for $sessionId", e)
+            when (e.reason) {
+                com.clauderemote.session.service.ExecUnavailableReason.NOT_UP -> RestartOutcome.NOT_CONNECTED
+                com.clauderemote.session.service.ExecUnavailableReason.GATE_TIMEOUT,
+                com.clauderemote.session.service.ExecUnavailableReason.REFUSED -> RestartOutcome.NO_ROOM
+                else -> RestartOutcome.UNCONFIRMED
+            }
         } catch (e: Exception) {
             FileLogger.error(TAG, "restartClaude failed for $sessionId", e)
             RestartOutcome.UNCONFIRMED
