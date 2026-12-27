@@ -9,6 +9,7 @@ import os
 import re
 import tempfile
 
+import jarvis_netguard
 import jarvislib as J
 
 T0 = 1794000000000  # a fixed "now" in ms
@@ -62,7 +63,8 @@ class Fx:
         self._td.cleanup()
 
     def env(self, environ_extra=None, **kw):
-        environ = {"HOME": self.home, "JARVIS_STATE_DIR": self.state, "JARVIS_TMUX": ""}
+        environ = {"HOME": self.home, "JARVIS_STATE_DIR": self.state, "JARVIS_TMUX": "",
+                   "JARVIS_LLM_URL": jarvis_netguard.DEAD_LLM}
         environ.update(environ_extra or {})
         # a pid no fixture uses, so the "claude above me" self detection never matches by accident
         kw.setdefault("my_pid", 999999)

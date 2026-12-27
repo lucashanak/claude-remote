@@ -14,6 +14,8 @@ import sys
 import tempfile
 import unittest
 
+import jarvis_netguard  # noqa: F401  no test here reaches a real server
+
 HERE = os.path.dirname(os.path.abspath(__file__))
 SRC = os.path.join(HERE, "project")
 GATE = os.path.join(SRC, ".claude", "hooks", "gate.py")
