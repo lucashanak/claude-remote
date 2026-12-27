@@ -1,7 +1,10 @@
 package com.clauderemote.session.service.term
 
+import com.clauderemote.session.ClaudeInputBox
+import com.clauderemote.session.ScreenStateSnapshot
 import com.clauderemote.session.service.crp.conn.CrpLog
 import com.clauderemote.util.FileLogger
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
@@ -26,6 +29,12 @@ internal interface CrdTabsHost {
 
     /** Text for the tab's emulator; [processed] once, false when nothing took it. */
     fun output(sessionId: String, text: String, processed: (Boolean) -> Unit)
+
+    /** The bottom rows of the tab's terminal as the emulator shows them; null = they cannot be read. Not called under a lock. */
+    suspend fun screen(sessionId: String): ScreenStateSnapshot?
+
+    /** The app knows, from a hook event or the transcript, of a dialog that waits in the tab. */
+    fun dialogKnown(sessionId: String): Boolean
 
     /**
      * The tab's own SSH shell is live, all input it took has landed in it, and no connect or reconnect of the tab runs. While
@@ -81,6 +90,9 @@ internal class CrdTabs(
         var on = false
         var fed = false
         var gen = Any()
+
+        /** Typed into while on the display without a SUB: [link] may hold the key for its image, and must know when the tab is left. */
+        var typedEarly = false
 
         /** On SSH because of crd: since when, and the watch that looks for the way back. */
         var fellAt: Long? = null
@@ -203,6 +215,8 @@ internal class CrdTabs(
         t.watch?.cancel()
         t.watch = null
         dropShadow(id, t, "image-left")
+        if (!t.on && t.typedEarly) t.link?.shown(false)
+        t.typedEarly = false
         off(t)
         if (!t.crd && t.fellAt != null) host.sshSettled(id) // known by the time the user comes back
     }
@@ -228,6 +242,8 @@ internal class CrdTabs(
                 return@locked
             }
             if (t.elsewhere) return@locked
+            // a link that came as a shadow is replaced before the first key of the visit: the new one would not know of a key it held or lost
+            if (t.quiet && t.link?.leaving != true && t.link?.phase?.value != TermPhase.HEALING) closeLink(t)
             if (!ensureLink(id, t)) {
                 fall(id, t)
                 lost = true
@@ -273,10 +289,6 @@ internal class CrdTabs(
     }
 
     private fun on(id: String, t: Tab) {
-        if (t.quiet && t.link?.leaving != true) { // the next SUB is an ordinary one: with the window size and the marker
-            closeLink(t)
-            if (!ensureLink(id, t)) return
-        }
         t.fed = false
         t.gen = Any()
         t.marked = false
@@ -499,6 +511,22 @@ internal class CrdTabs(
             if (refused) once(false)
         }
 
+        override fun takesText(answer: (Boolean) -> Unit) {
+            scope.launch {
+                val yes = try {
+                    mine() && host.screen(id)?.let(ClaudeInputBox::takesText) == true && mine() &&
+                        !host.dialogKnown(id) // last: the app may have heard of one since the key was pressed
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    false
+                }
+                answer(yes)
+            }
+        }
+
+        private fun mine() = tabs[id]?.feed === this && onDisplay(id)
+
         override fun arrived() = locked(id) { t ->
             // a line that has just come stays: the lost key may be one of the same word
             if (t.feed === this && t.barAt?.let { now() - it >= BAR_MS } == true && t.bar.arrived()) publish(id, t, atOnce = true)
@@ -514,7 +542,7 @@ internal class CrdTabs(
         synchronized(waiting) { waiting.computeIfPresent(id) { _, _ -> now() } }
         locked(id) { t ->
             t.keyAt = now()
-            if (t.on) t.marked = true
+            if (t.on) t.marked = true else t.typedEarly = true
             dropShadow(id, t, "image-typing")
         }
     }
@@ -644,7 +672,6 @@ internal class CrdTabs(
         val (count, why) = when (n) {
             is TermNotice.NotSent -> n.count to NoticeBar.reasonOf(n.code)
             is TermNotice.Uncertain -> n.count to null
-            TermNotice.Pause -> 1 to "předchozí klávesa nedošla"
             else -> return
         }
         t.unseen = true
@@ -718,6 +745,8 @@ internal class CrdTabs(
         const val HIDDEN = "hidden"
         /** Nor this one: the connection is being renewed. */
         const val HEALING = "healing"
+        /** Nor this one: a key right behind a lost one. */
+        const val PAUSE = "pause"
         const val KICK_MS = 1_000L
         const val FELL_MS = 30_000L
         const val RETURN_MS = 120_000L
@@ -772,7 +801,6 @@ internal class NoticeBar {
     private var state: TermNotice? = null
     private var refused: TermNotice.NotSent? = null
     private var unsure = 0
-    private var pause = false
     private val keys = StringBuilder() // of [unsure]; gone with the line
     var skipped = 0
 
@@ -789,7 +817,6 @@ internal class NoticeBar {
                 code = refused?.takeIf { it.button && !n.button }?.code ?: n.code,
             )
             is TermNotice.Uncertain -> { unsure += n.count; keys?.let(this.keys::append) }
-            TermNotice.Pause -> pause = true
             else -> state = n
         }
     }
@@ -806,7 +833,6 @@ internal class NoticeBar {
         refused = null
         unsure = 0
         keys.setLength(0)
-        pause = false
         skipped = 0
     }
 
@@ -826,7 +852,6 @@ internal class NoticeBar {
                 if (keys.isNotEmpty()) listOf(TerminalBar.Action.SHOW, TerminalBar.Action.PROCEED) else listOf(TerminalBar.Action.PROCEED),
             )
             r != null && r.button -> TerminalBar(refusedText(r), listOf(TerminalBar.Action.PROCEED))
-            pause -> TerminalBar("Část kláves nedošla. Na chvíli přestaň psát a zkontroluj obrazovku.", passing = true)
             r != null -> TerminalBar(refusedText(r), passing = true)
             skipped > 0 -> TerminalBar("Neodesláno do $skipped session: jejich terminál není na obrazovce.", passing = true)
             else -> when (state) {
@@ -849,6 +874,7 @@ internal class NoticeBar {
             "E_BUSY" -> "právě se odesílá zpráva z chatu"
             CrdTabs.HIDDEN -> "terminál není na obrazovce"
             CrdTabs.HEALING -> "spojení se obnovuje"
+            CrdTabs.PAUSE -> "předchozí klávesa nedošla, na chvíli přestaň psát"
             "E_IN_SIZE" -> "vložení je větší než 1 MiB"
             "E_IN_UNSUPPORTED", "E_IN_UTF8" -> "klávesu neumím poslat"
             "E_IN_EXPIRED" -> "spojení je moc pomalé"

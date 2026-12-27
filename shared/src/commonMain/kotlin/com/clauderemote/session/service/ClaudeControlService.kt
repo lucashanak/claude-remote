@@ -91,7 +91,7 @@ internal class ClaudeControlService(
     }
 
     fun sendInput(sessionId: String, data: String) {
-        if (CrpTermKeys.hovers(data)) hover(sessionId, data) else typeUser(sessionId, data)
+        if (CrpTermKeys.hovers(data)) hover(sessionId, data) else typeUser(sessionId, data, hold = !dialogOpen(sessionId))
     }
 
     /** The pointer rests or moves over the terminal: nobody types. Nothing waits for it, no state changes, and nothing tells of a lost one. */
@@ -100,8 +100,11 @@ internal class ClaudeControlService(
         registry.crdTabs?.hovers(sessionId, send) ?: send()
     }
 
-    /** User input [data]; false (nothing sent, said so) without a route, or when the terminal refused it. */
-    private fun typeUser(sessionId: String, data: String): Boolean {
+    /**
+     * User input [data]; false (nothing sent, said so) without a route, or when the terminal refused it. [hold]: as in [CrdTermLink.text],
+     * only for keys of the emulator; what the app composes itself never waits for a screen.
+     */
+    private fun typeUser(sessionId: String, data: String, hold: Boolean = false): Boolean {
         registry.crdTabs?.typed(sessionId)
         // Try ET, then mosh, then SSH.
         val route = route(sessionId)
@@ -109,7 +112,7 @@ internal class ClaudeControlService(
             warnNoConnection(sessionId)   // kolo 5: never queued, never sent later
             return false
         }
-        return hand(sessionId, data, route) { lost -> route.text(data, lost) }
+        return hand(sessionId, data, route) { lost -> route.text(data, hold, lost) }
     }
 
     /**
@@ -152,10 +155,11 @@ internal class ClaudeControlService(
     }
 
     fun sendBytes(sessionId: String, data: ByteArray) {
+        val hold = !dialogOpen(sessionId)
         registry.crdTabs?.typed(sessionId)
         val route = route(sessionId)
         if (route == null) { warnNoConnection(sessionId); return }
-        hand(sessionId, String(data, Charsets.ISO_8859_1), route) { lost -> route.bytes(data, lost) }
+        hand(sessionId, String(data, Charsets.ISO_8859_1), route) { lost -> route.bytes(data, hold, lost) }
     }
 
     /**
@@ -191,8 +195,8 @@ internal class ClaudeControlService(
     internal class InputRoute(
         val text: (String) -> Boolean, val bytes: (ByteArray) -> Boolean, val crd: CrdTermLink? = null, val hover: (String) -> Unit = { text(it) },
     ) {
-        fun text(data: String, lost: () -> Unit): Boolean = if (crd != null) crd.text(data, lost) else text(data)
-        fun bytes(data: ByteArray, lost: () -> Unit): Boolean = if (crd != null) crd.bytes(data, lost) else bytes(data)
+        fun text(data: String, hold: Boolean, lost: () -> Unit): Boolean = if (crd != null) crd.text(data, hold, lost) else text(data)
+        fun bytes(data: ByteArray, hold: Boolean, lost: () -> Unit): Boolean = if (crd != null) crd.bytes(data, hold, lost) else bytes(data)
     }
 
     /** Test seam: replaces the transport lookup below (a unit test has no live ET/mosh/SSH). */
@@ -377,7 +381,7 @@ internal class ClaudeControlService(
             return false
         }
         FileLogger.log(TAG, "sendClaudeCommand: ${command.length} bytes to $sessionId")
-        return hand(sessionId, command, route) { lost -> route.text(command, lost) }
+        return hand(sessionId, command, route) { lost -> route.text(command, hold = false, lost) }
     }
 
     /**
@@ -486,7 +490,7 @@ internal class ClaudeControlService(
         registry.crdTabs?.let { it.holds(sessionId) && !it.onDisplay(sessionId) } == true
 
     /** Claude waits in a dialog, as far as the app knows: whatever carries an Enter would answer it. */
-    private fun dialogOpen(sessionId: String): Boolean =
+    internal fun dialogOpen(sessionId: String): Boolean =
         status.currentActivity(sessionId) == SessionActivity.APPROVAL_NEEDED ||
             status.promptTokens.current(sessionId)?.prompt?.kind.let { it == PromptKind.PERMISSION || it == PromptKind.QUESTION }
 

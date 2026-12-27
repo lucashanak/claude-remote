@@ -109,6 +109,8 @@ class WatcherCharacterizationTest {
             override fun markerOf(tmuxName: String) = tmuxName
             override fun sizeOf(sessionId: String) = 80 to 24
             override fun output(sessionId: String, text: String, processed: (Boolean) -> Unit) = kotlin.test.fail("output off the display")
+            override suspend fun screen(sessionId: String) = null
+            override fun dialogKnown(sessionId: String) = false
             override fun sshSettled(sessionId: String) = false
             override fun sshWaits(sessionId: String) = "input"
             override fun endSshInput(sessionId: String) = true

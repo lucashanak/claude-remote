@@ -399,7 +399,9 @@ suspend fun launchSession(
   `sendInput`, `sendBytes` and `sendClaudeCommand` print "Not connected — not sent" and keep nothing. Three rounds
   showed a delayed send cannot be made safe — "1⏎" typed at a frozen dialog answered whatever dialog was open when the
   tab came back (the background retry reconnects without a bound); the prompt token is gone after a loss; the UI sends
-  keys as "messages"; order; a killed process. Replies from the watch, the notifications and the quick reply are not
+  keys as "messages"; order; a killed process. The one exception is a terminal over crd: printable text without a digit waits for its
+  image, at most 2 s,
+  and goes only into Claude's input box ("Typing at once" below). Replies from the watch, the notifications and the quick reply are not
   input of the tab: they go over exec through `sendReply` + `ReplyGuard`, unchanged.
 - **One input queue per SSH connection, in call order.** `SshManager.sendInput` / `sendBytes` only append to the
   connection's queue (never block, never write, safe on Android's main thread); one coroutine writes it. A coroutine per
@@ -1735,8 +1737,31 @@ terminals within a second and leaves the rest of crd; `crd.off` ends all. A serv
   detector: the dialog waits on, and its terminal stays with the reason above it. Taken, but told "neodesláno" later (`lost`), the state
   from before the key comes back with its prompt, unless the activity, the prompt or a hook event has changed since; the hold of the
   notification does not, so the dialog may alert again. After "možná nedošlo" WORKING stays.
-- **Typing at once.** After the terminal has shown itself, keys are refused until its first image is ACKed, and then until 1 s has passed
-  without a key (`QUIET_MS`): who types on without a pause gets nothing in.
+- **Typing at once.** Until the first image is ACKed nothing goes in. Printable text without a digit, typed into the emulator, waits
+  (`CrpTermLink.early`; also from the switch until the platform's kick brings the SUB), at most 2 s from its first key (`HOLD_MS`) and
+  1 KiB, and only while the app knows of no dialog. Once the image is worked in, the emulator's screen is read (`ClaudeInputBox`, the rules
+  of `crd/internal/input/screen.go` over the bottom 16 rows): Claude's input box, at most 3 rows high, with the cursor in it, and no dialog
+  below it or put aside above it = all of it goes in, in order and once, and what is typed on goes behind it. The cursor tells the box
+  from one in printed text, below which another program may wait for a single key. Last the app is asked again: a dialog it has heard of
+  meanwhile (a hook event, the transcript) is a no. In the box text without an Enter confirms nothing. An answer about an older screen
+  or gen does not count.
+  - Anything else drops all that waits, itself included, and says how many: a digit of any script, Enter, Escape, Tab, Backspace, an
+    arrow, a paste, Alt+a key, what the app types itself; no box (bash, vim, Claude's `!` mode, a dialog, a box not in the bottom 16
+    rows); 2 s over; the tab left, the connection lost, a new gen. Ctrl-C drops it too and goes by its own rule; the mouse and the focus
+    drop nothing.
+  - A lost key is a hole: what follows is refused until 1 s has passed without a key (`QUIET_MS`), so no Enter sends the rest of a
+    cut text. Every refused key is in the count of the line above the terminal ("Neodesláno (20×)").
+  - Why no digit: a dialog that opens between the look and the daemon's write gets the text. The look is at an image the daemon took half
+    a round trip before, and the keys take the other half: a whole round trip and the emulator's work. In the dialogs of Claude 2.1.358
+    only digits answer without an Enter (Bash 1-4, Edit 1-3, a plan and a question 1-2); a held "1" approved a tool the user had not
+    seen. The digit takes all the text around it with it, as in "ab1" or "mam 2 body". 0 (it answers nothing) and the digits of other
+    scripts (not tried) are lost too, to be safe. Text without a digit goes in with one write.
+  - Known limits. That text may, in a dialog drawn in that gap, move the choice (j, k), tick a box (a space, where more than one may be
+    picked), go into its free field, or put the dialog aside and stand in the input box. None of it confirms anything, but an Enter typed
+    after it is a live key and takes the choice that was moved. The app does not tell of a key a dialog swallowed: it did arrive.
+  - A live key has the same gap over crd as over SSH, digits included: at a round trip of 300 ms a "1" pressed up to 0.15-0.18 s before
+    the dialog was drawn approved it (crd 18 of 38 tries, SSH 17 of 50). crd 0.4.0 does not look at the screen for a `TIN`. Over SSH
+    nothing stands between the key and the pane, so there the gap stays.
 - **Where lost keys are told.** Above the terminal while it is on the display. Else where the user is: in the chat of the active tab
   (`OutgoingStrip`), or above the terminal of the active tab, naming the other one. The line above their own terminal stays until
   that is shown.

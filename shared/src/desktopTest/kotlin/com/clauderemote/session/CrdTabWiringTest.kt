@@ -21,6 +21,7 @@ import com.clauderemote.session.service.term.TermNotice
 import com.clauderemote.storage.FakeKeyValueStore
 import com.clauderemote.storage.ServerStorage
 import com.clauderemote.storage.SessionStorage
+import com.clauderemote.ui.terminal.readJediTermSnapshot
 import com.clauderemote.ui.terminal.SshTerminalStarter
 import com.clauderemote.ui.terminal.SshTtyConnector
 import com.clauderemote.util.FileLogger
@@ -60,6 +61,7 @@ class CrdTabWiringTest {
     private var building = {}
     private lateinit var o: SessionOrchestrator
     private var emulator: SshTtyConnector? = null
+    private var jedi: JediTermWidget? = null
 
     @BeforeTest fun setUp() {
         CommFlags.resetForTest()
@@ -335,6 +337,7 @@ class CrdTabWiringTest {
         o.onTerminalOutput = { id, text -> connector.feedOutput(id, text) }
         o.onTerminalPiece = { id, text, processed -> connector.feedOutput(id, text, processed) }
         o.onTabSwitched = { id, tail -> connector.replay(tail); o.kickRedraw(id, 80, 24) }
+        jedi = widget
         widget.createTerminalSession(connector)
         widget.start()
         emulator = connector
@@ -741,6 +744,54 @@ class CrdTabWiringTest {
         link("a").takes = true
         o.sendInput("a", "\r")
         assertEquals(SessionActivity.WORKING, o.sessionActivities.value["a"]); assertFalse(latch())
+    }
+
+    /** Only what the user types into the emulator may wait for the image, and only while no dialog is known. */
+    @Test fun onlyKeysOfTheEmulatorMayWaitForTheImage() {
+        two()
+        val status = service<com.clauderemote.session.service.StatusService>("statusService")
+        fun holds(send: () -> Unit): Set<Boolean> { link("a").holds.clear(); send(); return link("a").holds.toSet() }
+        assertEquals(setOf(true), holds { o.sendInput("a", "x"); o.sendBytes("a", "y".toByteArray()) })
+        assertEquals(setOf(false), holds { o.sendClaudeCommand("a", "x") })
+        assertEquals(setOf(false), holds { o.sendMessage("a", "/compact"); eventually("typed") { link("a").typed.endsWith("/compact\r") } })
+        assertEquals(setOf(false), holds { o.sendMessage("a", "ahoj"); eventually("typed") { link("a").typed.endsWith("ahoj\r") } })
+        for (ask in listOf<() -> Unit>(
+            { status.updateActivity("a", SessionActivity.APPROVAL_NEEDED) },
+            { status.promptTokens.note("a", com.clauderemote.session.service.PromptFingerprint("q:1", com.clauderemote.session.service.PromptKind.QUESTION), text = "?") },
+        )) {
+            status.updateActivity("a", SessionActivity.WAITING_FOR_INPUT)
+            ask(); assertEquals(setOf(false), holds { o.sendInput("a", "1") })
+            status.updateActivity("a", SessionActivity.WAITING_FOR_INPUT)
+            ask(); assertEquals(setOf(false), holds { o.sendBytes("a", "1".toByteArray()) })
+        }
+    }
+
+    /** With the desktop's emulator: it keeps the no-break space of the box, and the screen is asked of the shown tab. */
+    @Test fun theBoxIsFoundOnTheScreenOfTheEmulator() {
+        two(); val emulator = jediTerm(); val rule = "\u2500".repeat(80)
+        o.screenReader = { id ->
+            assertEquals("a", id)
+            readJediTermSnapshot(jedi, 16)
+        }
+        fun asked(): Boolean {
+            emulator.done()
+            val said = CopyOnWriteArrayList<Boolean>(); link("a").sink.takesText { said += it }
+            eventually("an answer") { said.isNotEmpty() }
+            return said.single()
+        }
+        link("a").out("\u001b[2J\u001b[21;1H$rule\u001b[22;1H\u276f\u00a0\u001b[23;1H$rule\u001b[24;1H  manual mode on\u001b[22;3H")
+        assertTrue(asked())
+        for ((row, inIt) in listOf(21 to false, 23 to false, 1 to false, 22 to true)) { link("a").out("\u001b[$row;1H"); assertEquals(inIt, asked(), "the cursor in row $row") }
+        val status = service<com.clauderemote.session.service.StatusService>("statusService")
+        for (dialog in listOf<() -> Unit>( // the app hears of a dialog, the screen still shows the box
+            { status.updateActivity("a", SessionActivity.APPROVAL_NEEDED) },
+            { status.promptTokens.note("a", com.clauderemote.session.service.PromptFingerprint("q:1", com.clauderemote.session.service.PromptKind.QUESTION), text = "?") },
+        )) {
+            dialog(); assertFalse(asked())
+            status.updateActivity("a", SessionActivity.WORKING); assertTrue(asked(), "it is over")
+        }
+        link("a").out("\u001b[24;1H\u001b[2K  Esc to cancel\u001b[22;3H")
+        assertFalse(asked())
     }
 
     /** A taken key that did not go in after all: the state before it is back, dialog and all, unless something changed it since. */

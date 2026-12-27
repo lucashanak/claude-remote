@@ -311,6 +311,9 @@ class SessionOrchestrator(
             crdEmitters.getOrPut(sessionId) { CrdEmitter(tab) }.output(text, processed)
         }
 
+        override suspend fun screen(sessionId: String): ScreenStateSnapshot? = screenReader?.invoke(sessionId)
+        override fun dialogKnown(sessionId: String): Boolean = claudeControl.dialogOpen(sessionId)
+
         override fun sshSettled(sessionId: String): Boolean =
             connectionRegistry.ssh(sessionId)?.let { it.isConnected && it.inputLanded() } == true && !connectionRegistry.isEtCarrier(sessionId) &&
                 connectionRegistry.et(sessionId) == null && connectionRegistry.mosh(sessionId) == null &&

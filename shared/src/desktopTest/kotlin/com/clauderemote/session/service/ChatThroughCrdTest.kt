@@ -484,6 +484,8 @@ class ChatThroughCrdTest {
             override fun markerOf(tmuxName: String) = "m"
             override fun sizeOf(sessionId: String) = 80 to 24
             override fun output(sessionId: String, text: String, processed: (Boolean) -> Unit) = processed(true)
+            override suspend fun screen(sessionId: String) = null
+            override fun dialogKnown(sessionId: String) = false
             override fun sshSettled(sessionId: String) = true
             override fun sshWaits(sessionId: String) = "input"
             override fun endSshInput(sessionId: String) = true

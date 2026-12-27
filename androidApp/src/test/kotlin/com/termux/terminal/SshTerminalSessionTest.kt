@@ -26,6 +26,15 @@ class SshTerminalSessionTest {
         assertEquals(listOf("b", "a", "b"), asked)
     }
 
+    /** `ClaudeInputBox` finds the box by its no-break space, and wants the cursor in it. */
+    @Test fun theSnapshotKeepsTheNoBreakSpaceOfTheBoxAndTellsTheRowOfTheCursor() {
+        live("\u001b[22;1H\u276f\u00a0ano\u001b[23;1H\u2500\u2500")
+        val rows = session.readBottomRowsSnapshot()!!.also { assertEquals(14, it.cursorRow) }.rows.map { it.text }
+        live("\u001b[22;3H"); assertEquals(13, session.readBottomRowsSnapshot()!!.cursorRow)
+        live("\u001b[H"); assertTrue(session.readBottomRowsSnapshot()!!.cursorRow < 0, "above the rows that are read")
+        assertEquals(16, rows.size); assertTrue(rows[13].startsWith("\u276f\u00a0ano")); assertTrue(rows[14].startsWith("\u2500\u2500"))
+    }
+
     @Test fun storedOutputShownAgainAnswersNothingAndLiveOutputAroundItDoes() {
         live("\u001b[H\u001b[6n")
         assertEquals("\u001b[1;1R", replies.toString())

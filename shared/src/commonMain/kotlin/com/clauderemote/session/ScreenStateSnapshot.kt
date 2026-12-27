@@ -13,6 +13,8 @@ class ScreenStateSnapshot(
     val rows: List<RowSnapshot>,
     /** Total column count of the underlying screen (for sanity / debugging). */
     val cols: Int,
+    /** The row of [rows] the cursor is in; negative = not known, or above them. */
+    val cursorRow: Int = -1,
 )
 
 class RowSnapshot(
