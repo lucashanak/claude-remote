@@ -2211,13 +2211,16 @@ class SessionOrchestrator(
         transcriptService.transcriptStatusFlow(sessionId)
 
     /**
-     * True once the chat for [sessionId] is known to be missing older history —
+     * Not null once the chat for [sessionId] is known to be missing older history —
      * the first tail hit the line cap, or the in-memory cap trimmed the head.
      * The view draws a marker so a conversation that starts mid-stream doesn't
      * silently look complete.
      */
-    fun transcriptTruncatedFlow(sessionId: String): kotlinx.coroutines.flow.StateFlow<Boolean> =
-        transcriptService.transcriptTruncatedFlow(sessionId)
+    fun transcriptHistoryFlow(sessionId: String): kotlinx.coroutines.flow.StateFlow<com.clauderemote.session.transcript.HistoryPhase?> =
+        transcriptService.transcriptHistoryFlow(sessionId)
+
+    /** Loads the part of the conversation before the oldest message shown; the flow above says how it goes. */
+    fun loadEarlier(sessionId: String) = transcriptService.loadEarlier(sessionId)
 
     /**
      * Lazy poller for OMC remote state (active skill, in-flight subagents).
@@ -3787,6 +3790,10 @@ class SessionOrchestrator(
     fun promptText(sessionId: String, prompt: com.clauderemote.session.service.PromptFingerprint?): String? =
         prompt?.let { p -> statusService.promptTokens.current(sessionId)?.takeIf { it.names(p.key) }?.text }
 
+    /** Whether an alert of [prompt] offers "Ano" ([ReplyGuard.offersYes][com.clauderemote.session.service.ReplyGuard.offersYes]). */
+    fun offersYes(sessionId: String, prompt: com.clauderemote.session.service.PromptFingerprint?): Boolean = prompt == null ||
+        com.clauderemote.session.service.ReplyGuard.offersYes(prompt, statusService.promptTokens.current(sessionId)?.takeIf { it.names(prompt.key) }?.text)
+
     /**
      * Send a reply given outside the app (notification, watch) for [notified] — [text] and Enter
      * — but only while the session still shows that prompt: first against the app's state, then
@@ -3838,6 +3845,21 @@ class SessionOrchestrator(
         if (replyReachedThePane(why)) reclaimPendingClose(sessionId)
         return why
     }
+
+    /** The dialogs of Claude the chat shows as cards, and the answers given on them. */
+    internal val dialogCards = com.clauderemote.session.service.DialogCards(
+        scope = reconnectScope,
+        read = { id, periodic -> claudeControl.readDialog(id, periodic) },
+        step = { id, token, act ->
+            claudeControl.dialogStep(id, token, act).also {
+                val reached = it.outcome == com.clauderemote.session.service.DialogOutcome.SENT || it.outcome == com.clauderemote.session.service.DialogOutcome.MAYBE
+                if (reached) reclaimPendingClose(id)
+            }
+        },
+        prompts = { id -> shownPrompts.map { it[id]?.current } },
+        isBackground = { isInBackground },
+        onGone = { claudeControl.dialogGone(it) },
+    )
 
     // One answer per prompt from outside the app (ReplyLedger).
     private val replyLedger = com.clauderemote.session.service.ReplyLedger()
@@ -5609,6 +5631,12 @@ class SessionOrchestrator(
     /** [downloadFile] with a size cap applied BEFORE the transfer, and a time limit. */
     suspend fun downloadFileCapped(sessionId: String, remotePath: String, maxBytes: Long, timeoutMs: Long): ByteArray? =
         remoteOps.downloadFile(sessionId, remotePath, maxBytes, timeoutMs)
+
+    /** Picture [index] of the result of [toolUseId] in the transcript [uuid] of [sessionId]; see [com.clauderemote.session.service.ToolImageFetch]. */
+    suspend fun toolImage(sessionId: String, uuid: String, toolUseId: String, index: Int, timeoutMs: Long, onWait: (Boolean) -> Unit): ByteArray? {
+        val serverId = connectionRegistry.serverIdOf(sessionId) ?: return null
+        return com.clauderemote.session.service.ToolImageFetch.fetch(connectionRegistry, serverId, uuid, toolUseId, index, timeoutMs, onWait = onWait)
+    }
 
     /**
      * Which of [remotePaths] are regular files. Used to confirm the paths Claude

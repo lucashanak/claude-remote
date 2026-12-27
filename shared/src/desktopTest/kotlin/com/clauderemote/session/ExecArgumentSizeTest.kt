@@ -218,6 +218,15 @@ class ExecArgumentSizeTest {
         out["ET server install (etServerInstallCommand)"] = SessionOrchestrator(storage, tabs, null).let { e ->
             try { e.etServerInstallCommand } finally { e.shutdownForTest() }
         }
+        // The longest folder a session has, in its worst byte; both ways of finding the place.
+        for ((what, before) in listOf("by offset" to Long.MAX_VALUE, "by key" to null)) {
+            out["older history, $what (HistoryReadCommand)"] = com.clauderemote.session.transcript.HistoryReadCommand.command(
+                com.clauderemote.session.transcript.HistoryRequest(
+                    "11111111-2222-3333-4444-555555555555", "/home/u/" + "'".repeat(100), com.clauderemote.session.transcript.HistoryCursor(), Long.MAX_VALUE, before,
+                    if (before == null) "\"leafUuid\":\"" + "a".repeat(128) + "\"" else null,
+                ),
+            )
+        }
         sentOnStdin().forEach { (what, s) -> out[what] = s.cmd }
         // F5f kontrakt A: the poll, the claim, the give-back and the result, with the longest name and `ops` a request
         // may carry in their worst bytes (3-byte letters; the result's error at its 300-char cap)

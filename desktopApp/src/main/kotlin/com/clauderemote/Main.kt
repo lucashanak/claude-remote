@@ -29,6 +29,7 @@ import java.io.File
 import javax.swing.JPanel
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 
 /**
  * TerminalPanel that exposes JediTerm's protected font re-init. The settings
@@ -514,6 +515,11 @@ private fun runApp() = application {
     NativeWayland.log()
     MacMetal.log()
     MacMetal.pipeline()?.let { com.clauderemote.ui.DesktopRuntime.windowSystem = "Java2D $it" }
+    remember {
+        com.clauderemote.ui.PromptDrafts.shared.install(
+            com.clauderemote.storage.DraftStore(java.io.File(System.getProperty("user.home"), ".claude-remote/drafts.json"))
+        )
+    }
     sessionOrchestrator.restoreAndReconnect()
     FrameStats.startReporting {
         val rt = Runtime.getRuntime()
@@ -527,7 +533,11 @@ private fun runApp() = application {
     // a frozen window.
     var exiting by remember { mutableStateOf(false) }
     val exitFlush = remember {
-        com.clauderemote.desktop.ExitFlush(com.clauderemote.session.PendingCloses.EXIT_WAIT_MS) { sessionOrchestrator.pendingCloses.flush() }
+        com.clauderemote.desktop.ExitFlush(com.clauderemote.session.PendingCloses.EXIT_WAIT_MS) {
+            val closes = sessionOrchestrator.pendingCloses.flush()
+            val drafts = com.clauderemote.ui.PromptDrafts.shared.flush()
+            kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.IO).launch { drafts?.join(); closes.join() }
+        }
     }
     val exitAfterPendingCloses: () -> Unit = {
         if (!exiting) {

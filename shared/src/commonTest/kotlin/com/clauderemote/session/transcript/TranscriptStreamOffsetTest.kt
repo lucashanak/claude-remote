@@ -194,7 +194,7 @@ class TranscriptStreamOffsetTest {
     fun historyTruncated_staysFalseForAShortTranscript() = withStream { s ->
         s.primeForTest("u-1", offset = 10L)
         s.pushLines("u-1", listOf(userLine("a", "hi"), userLine("b", "ho")), newOffset = 20L, fromOffset = 10L)
-        assertFalse(s.historyTruncated.value)
+        assertFalse(s.history.value != null)
     }
 
     /**
@@ -208,9 +208,9 @@ class TranscriptStreamOffsetTest {
         // on an append rather than on the very first batch.
         val batch = { base: Int -> (0 until 3000).map { userLine("x${base + it}", "m") } }
         s.pushLines("u-1", batch(0), newOffset = 1_000L, fromOffset = 10L)
-        assertFalse(s.historyTruncated.value, "3000 entries fit under the cap")
+        assertFalse(s.history.value != null, "3000 entries fit under the cap")
         s.pushLines("u-1", batch(3000), newOffset = 2_000L, fromOffset = 1_000L)
-        assertTrue(s.historyTruncated.value, "6000 entries must have dropped the head")
+        assertTrue(s.history.value != null, "6000 entries must have dropped the head")
         assertEquals(5000, s.entries.value.size)
     }
 

@@ -241,7 +241,11 @@ object TranscriptParser {
      */
     private fun parseAttachment(obj: JsonObject, state: ParseState) {
         val attachment = obj["attachment"]?.jsonObject ?: return
-        if (attachment["type"]?.jsonPrimitive?.contentOrNull != "queued_command") return
+        when (attachment["type"]?.jsonPrimitive?.contentOrNull) {
+            "queued_command" -> Unit
+            TASK_REMINDER_SUBTYPE -> return parseTaskReminder(obj, attachment, state)
+            else -> return
+        }
         // Only a human origin is a prompt; `peer` and `task-notification`
         // queue entries are agent plumbing and stay dropped.
         val origin = attachment["origin"]?.jsonObject?.get("kind")?.jsonPrimitive?.contentOrNull
@@ -255,6 +259,25 @@ object TranscriptParser {
             ?: attachment["timestamp"]?.jsonPrimitive?.contentOrNull
         state.emitUserPrompt(uuid, ts, text, fromQueue = true)
     }
+
+    /** Claude's task list as it is reminded of it; an empty one is sent in every session that has no tasks, and dropped. */
+    private fun parseTaskReminder(obj: JsonObject, attachment: JsonObject, state: ParseState) {
+        val uuid = obj["uuid"]?.jsonPrimitive?.contentOrNull ?: return
+        val tasks = (attachment["content"] as? JsonArray)?.filterIsInstance<JsonObject>().orEmpty()
+        if (tasks.isEmpty()) return
+        // Without the descriptions: nothing shows them.
+        val kept = JsonArray(tasks.map { task -> JsonObject(task.filterKeys { it in taskKeys }) })
+        state.emit(
+            TranscriptEntry.SystemNote(
+                id = uuid,
+                timestamp = obj["timestamp"]?.jsonPrimitive?.contentOrNull,
+                subtype = TASK_REMINDER_SUBTYPE,
+                text = kept.toString(),
+            )
+        )
+    }
+
+    private val taskKeys = setOf("id", "subject", "status", "activeForm", "owner")
 
     private fun parseUser(obj: JsonObject, state: ParseState) {
         val uuid = obj["uuid"]?.jsonPrimitive?.contentOrNull ?: return
@@ -314,14 +337,16 @@ object TranscriptParser {
                             // rendered as a permanent orphan.
                             val toolUseId = b["tool_use_id"]?.jsonPrimitive?.contentOrNull
                             val isError = b["is_error"]?.jsonPrimitive?.booleanOrNull ?: false
-                            val text = extractToolResultText(b["content"])
+                            val images = ArrayList<ToolImage>()
+                            val text = extractToolResultText(b["content"], images)
                             state.emit(
                                 TranscriptEntry.ToolResult(
                                     id = "$uuid#$idx",
                                     timestamp = ts,
                                     toolUseId = toolUseId,
                                     text = text,
-                                    isError = isError
+                                    isError = isError,
+                                    images = images
                                 )
                             )
                         }
@@ -361,25 +386,35 @@ object TranscriptParser {
         else -> ""
     }
 
-    private fun extractToolResultText(content: JsonElement?): String {
-        if (content == null) return ""
-        return when (content) {
-            is JsonPrimitive -> content.contentOrNull ?: ""
-            // mapNotNull (not joinToString-with-"") so non-text blocks don't
-            // emit blank lines, and an image-only result isn't rendered as an
-            // empty body the user reads as "nothing happened".
-            is JsonArray -> content.jsonArray.mapNotNull { item ->
-                val o = item as? JsonObject ?: return@mapNotNull null
-                when (o["type"]?.jsonPrimitive?.contentOrNull) {
+    /** The result as text; the pictures that can be fetched are added to [images]. */
+    private fun extractToolResultText(content: JsonElement?, images: MutableList<ToolImage>): String = when (content) {
+        is JsonPrimitive -> content.contentOrNull ?: ""
+        // Blocks with nothing to say are skipped (they would leave blank
+        // lines), and an image-only result isn't rendered as an
+        // empty body the user reads as "nothing happened".
+        is JsonArray -> buildString {
+            var first = true
+            for (item in content) {
+                val o = item as? JsonObject ?: continue
+                val type = o["type"]?.jsonPrimitive?.contentOrNull
+                val source = if (type == "image") o["source"] as? JsonObject else null
+                val sourceType = (source?.get("type") as? JsonPrimitive)?.contentOrNull
+                val part = when (type) {
                     "text" -> o["text"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotEmpty() }
-                    "image" -> "[image]"
+                    "image" -> if (sourceType == null || sourceType == "base64") "[image]" else "[image: $sourceType]"
                     "tool_reference" ->
                         o["tool_name"]?.jsonPrimitive?.contentOrNull?.let { "[tool: $it]" } ?: "[tool_reference]"
                     else -> null
+                } ?: continue
+                if (!first) append('\n')
+                first = false
+                if (sourceType == "base64") {
+                    images += ToolImage((source?.get("media_type") as? JsonPrimitive)?.contentOrNull.orEmpty(), length)
                 }
-            }.joinToString("\n")
-            else -> ""
+                append(part)
+            }
         }
+        else -> ""
     }
 
     private fun parseAssistant(
@@ -460,7 +495,8 @@ object TranscriptParser {
                         toolUseId = toolUseId,
                         name = name,
                         inputSummary = summary,
-                        fullInput = full
+                        fullInput = full,
+                        recordId = id.substringBefore('#')
                     )
                 )
             }
@@ -524,6 +560,13 @@ object TranscriptParser {
             "Glob" -> input["pattern"]?.jsonPrimitive?.contentOrNull.orEmpty()
             "Agent", "Task" -> input["description"]?.jsonPrimitive?.contentOrNull.orEmpty()
             "WebFetch" -> input["url"]?.jsonPrimitive?.contentOrNull.orEmpty()
+            "TaskCreate" -> input["subject"]?.jsonPrimitive?.contentOrNull.orEmpty()
+            "TaskUpdate" -> listOfNotNull(
+                input["taskId"]?.jsonPrimitive?.contentOrNull?.let { "#$it" },
+                input["status"]?.jsonPrimitive?.contentOrNull?.let { "→ $it" },
+                input["subject"]?.jsonPrimitive?.contentOrNull,
+            ).joinToString(" ")
+            "TodoWrite" -> "${(input["todos"] as? JsonArray)?.size ?: 0} todos"
             "WebSearch" -> input["query"]?.jsonPrimitive?.contentOrNull.orEmpty()
             "AskUserQuestion" -> {
                 // Summary = the first question's text so the collapsed/chat row
@@ -637,13 +680,15 @@ object TranscriptParser {
  * of queueing (680 of 680 measured), a twin cannot be older than that.
  */
 internal class PromptTwins {
-    private class Prompt(val text: String, val at: Long)
+    private class Prompt(val id: String, val text: String, val at: Long)
 
     /** Prompts without a twin yet, per kind. */
     private val queued = ArrayList<Prompt>()
     private val typed = ArrayList<Prompt>()
     /** What was said about each record: a re-read of the file (reconnect, /resume) must get the same answer and change nothing. */
     private val decided = LinkedHashMap<String, Boolean>()
+    /** Shown prompts whose twin was dropped: they cancel no other. Few, a twin is rare. */
+    private val paired = HashSet<String>()
 
     /** False when this record is the second one of a prompt that is already shown. */
     fun admit(id: String, text: String, timestamp: String?, fromQueue: Boolean): Boolean {
@@ -654,15 +699,14 @@ internal class PromptTwins {
         val key = text.trim()
         val others = if (fromQueue) typed else queued
         val twin = others.indexOfFirst {
-            val typedAfter = if (fromQueue) it.at - at else at - it.at
-            it.text == key && typedAfter in -CLOCK_SLACK_MS..TranscriptParser.DEDUP_WINDOW_MS
+            it.text == key && (if (fromQueue) inTime(at, it.at) else inTime(it.at, at))
         }
         if (twin >= 0) {
-            others.removeAt(twin)
+            paired += others.removeAt(twin).id
             return remember(id, false)
         }
         val own = if (fromQueue) queued else typed
-        own += Prompt(key, at)
+        own += Prompt(id, key, at)
         if (own.size > MAX_WAITING) own.removeAt(0)
         return remember(id, true)
     }
@@ -673,6 +717,49 @@ internal class PromptTwins {
         remember(id, true)
         queued.clear()
         typed.clear()
+    }
+
+    private fun inTime(queuedAt: Long, typedAt: Long) = typedAt - queuedAt in -CLOCK_SLACK_MS..TranscriptParser.DEDUP_WINDOW_MS
+
+    /** Record [id] was the second one of a prompt that is shown. */
+    fun dropped(id: String): Boolean = decided[id] == false
+
+    /** Takes over what [other] found in an older part of the same file. */
+    fun adopt(other: PromptTwins) {
+        other.decided.forEach { (id, shown) -> if (!shown) remember(id, false) }
+        paired += other.paired
+    }
+
+    /**
+     * Prompts at the end of [older] whose twin already stands at the beginning of [held], the part right after it: these are
+     * the ones to drop. The same rule as in [admit], turns that ended in between included.
+     */
+    fun acrossSeam(older: List<TranscriptEntry>, held: List<TranscriptEntry>): Set<String> {
+        val open = older.takeLastWhile { !endsTurn(it) }.filterIsInstance<TranscriptEntry.UserPrompt>()
+            .filter { it.id !in paired }.groupBy { it.text.trim() }
+        if (open.isEmpty()) return emptySet()
+        val out = HashSet<String>()
+        for (h in held) {
+            if (endsTurn(h)) break
+            if (h !is TranscriptEntry.UserPrompt || h.id in paired) continue
+            val alike = open[h.text.trim()] ?: continue
+            val at = h.timestamp?.let { isoToEpochMillis(it) } ?: continue
+            val twin = alike.firstOrNull { o ->
+                val oAt = o.timestamp?.let { isoToEpochMillis(it) }
+                o.id !in out && o.fromQueue != h.fromQueue && oAt != null &&
+                    (if (o.fromQueue) inTime(oAt, at) else inTime(at, oAt))
+            } ?: continue
+            out += twin.id
+            paired += h.id
+            remember(twin.id, false)
+        }
+        return out
+    }
+
+    private fun endsTurn(e: TranscriptEntry): Boolean = when (e) {
+        is TranscriptEntry.SystemNote -> e.subtype == "stop_hook_summary" || e.subtype == "interrupted"
+        is TranscriptEntry.AssistantText -> e.isError
+        else -> false
     }
 
     private fun remember(id: String, shown: Boolean): Boolean {

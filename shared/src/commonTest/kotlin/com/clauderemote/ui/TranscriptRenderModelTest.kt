@@ -147,7 +147,7 @@ class TranscriptRenderModelTest {
 
     @Test
     fun buildRenderList_noAnchors_standaloneToolsNeverCollapseEvenConsecutively() {
-        // AskUserQuestion/TodoWrite/Task/Agent always render as their own
+        // AskUserQuestion/Task/Agent always render as their own
         // prominent card — never folded into a ToolGroup even when adjacent.
         val q1 = tool("q1", name = "AskUserQuestion")
         val q2 = tool("q2", name = "AskUserQuestion")
@@ -336,7 +336,7 @@ class TranscriptRenderModelTest {
                 is RenderItem.Single -> listOf(it.entry.id)
                 is RenderItem.ToolGroup -> it.calls.map { c -> c.id }
                 is RenderItem.TurnSteps -> emptyList()
-                is RenderItem.TimeGap -> emptyList()
+                is RenderItem.TimeGap, is RenderItem.HistoryMarker -> emptyList()
             }
         }
         assertEquals(entries.map { it.id }, flattenedIds)

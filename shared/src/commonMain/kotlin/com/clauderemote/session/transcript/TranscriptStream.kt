@@ -112,13 +112,27 @@ class TranscriptStream(
     private val _status = MutableStateFlow<String?>(null)
     val status: StateFlow<String?> = _status.asStateFlow()
 
-    // True once we know the conversation shown is NOT the whole conversation:
+    // Not null once we know the conversation shown is NOT the whole conversation:
     // either the first poll came back with a full `tail -n INITIAL_LINES`
     // backlog (so older lines exist in the file we never read), or
-    // appendEntries trimmed the head at MAX_ENTRIES. The UI renders a marker
-    // from this — silently starting mid-conversation is the thing to avoid.
-    private val _historyTruncated = MutableStateFlow(false)
-    val historyTruncated: StateFlow<Boolean> = _historyTruncated.asStateFlow()
+    // the head was cut at the entry limit. The UI renders a marker
+    // from this — silently starting mid-conversation is the thing to avoid —
+    // and a tap on it loads the part before (HistoryLoader).
+    private val _history = MutableStateFlow<HistoryPhase?>(null)
+    val history: StateFlow<HistoryPhase?> = _history.asStateFlow()
+    /** Somebody has this chat on the screen: only the UI collects [history]. */
+    val shown: Boolean get() = _history.subscriptionCount.value > 0
+    // The rest of the bookkeeping of loaded history, under [pollMutex].
+    @Volatile private var cursor = HistoryCursor()
+    // How far the current file is known to reach. Unlike [byteOffset] it survives a restart of the tail.
+    private var fileEnd = 0L
+    // How many entries at the head were loaded on the user's wish: those are what can be let go again.
+    @Volatile private var loadedCount = 0
+    // Entries held before the head is cut; more than MAX_ENTRIES only after older ones were loaded.
+    @Volatile private var limit = MAX_ENTRIES
+    // The load that runs, by identity. Its own lock: a tap must not wait for a poll.
+    private var loading: Any? = null
+    private val loadingLock = Any()
 
     private val supervisor = SupervisorJob(parentScope.coroutineContext[Job])
     private val scope = CoroutineScope(parentScope.coroutineContext + supervisor)
@@ -208,7 +222,10 @@ class TranscriptStream(
                     twins = PromptTwins()
                     _contextTokens.value = null
                     _status.value = null
-                    _historyTruncated.value = false
+                    fileEnd = 0L
+                    loadedCount = 0
+                    limit = MAX_ENTRIES
+                    moveCursor(HistoryCursor(), phase = null)
                 }
                 byteOffset = 0L
                 offsetUuid = claudeSessionUuid
@@ -305,13 +322,13 @@ class TranscriptStream(
     private suspend fun doPoll(uuid: String, periodic: Boolean = false): Boolean = pollMutex.withLock {
         // The session rotated while this poll waited: the offset is not this file's (or not yet), the new tail polls itself.
         if (uuid != currentUuid || uuid != offsetUuid) return@withLock false
-        val safeFolder = cwd.replace("'", "'\\''")
-        val safeUuid = uuid.replace("'", "'\\''")
+        val safeFolder = TranscriptReadCommand.quoted(cwd)
+        val safeUuid = TranscriptReadCommand.quoted(uuid)
         // Prefer the main connection (no extra SSH connection, no handshake per
         // poll); fall back to a short-lived dedicated session only when the tab
         // has no live main connection.
         val shared = liveSession()?.takeIf { it.isConnected }
-        val (lines, newOffset, backlog, cut) = if (viaExec()) {
+        val (lines, count, newOffset, backlog, cut) = if (viaExec()) {
             // Exec routing: exec transport (permit) → pooled transport → the tab's own
             // session → skip the tick. Never a fresh handshake of our own.
             try {
@@ -357,10 +374,9 @@ class TranscriptStream(
         // proof that older history exists, where `>= INITIAL_LINES` would also
         // have fired on a complete file of exactly that length and told the
         // user a whole conversation was cut.
-        val surplus = backlog && lines.size > INITIAL_LINES
-        if (surplus || cut) _historyTruncated.value = true
+        val surplus = backlog && count > INITIAL_LINES
         // Drop the surplus oldest line so the view holds exactly what it claims.
-        val kept = if (surplus) lines.subList(lines.size - INITIAL_LINES, lines.size) else lines
+        val kept = if (surplus) lines.takeLast(INITIAL_LINES) else lines
         // Daemon health for THIS session: finding bytes here that the daemon
         // should long since have pushed (and no recent push to explain the lag)
         // means its watch isn't delivering, whatever the per-server flag says.
@@ -373,12 +389,24 @@ class TranscriptStream(
         if (daemonMisses == StreamOffsetPolicy.DAEMON_MISS_LIMIT) {
             FileLogger.log(TAG, "streamd watch looks dead for $safeUuid — back to the fast poll")
         }
-        if (newOffset >= 0) byteOffset = newOffset
+        if (newOffset >= 0) {
+            byteOffset = newOffset
+            // A shorter file is another file: the offsets before no longer hold.
+            if (newOffset < fileEnd) moveCursor(HistoryCursor(), _history.value?.let { HistoryPhase.IDLE })
+            fileEnd = newOffset
+        }
+        // Not after the whole file was loaded: a reconnect reads only its end again.
+        if ((surplus || cut) && !cursor.whole) _history.update { it ?: HistoryPhase.IDLE }
         if (kept.isNotEmpty()) {
             val newEntries = TranscriptParser.parseLines(kept.asSequence(), twins)
             if (newEntries.isNotEmpty()) {
                 _status.value = null
-                appendEntries(newEntries)
+                // After a long time away the backlog may begin past the end of what is held. The marker at the top could
+                // never load what is missing in the middle, so the chat starts from the backlog again.
+                val apart = (surplus || cut) && _entries.value.let { held ->
+                    held.isNotEmpty() && held.mapTo(HashSet(held.size)) { it.id }.let { ids -> newEntries.none { it.id in ids } }
+                }
+                if (apart) startOver(newEntries) else appendEntries(newEntries)
             }
             TranscriptParser.latestContextTokens(kept.asSequence())?.let {
                 _contextTokens.value = it.takeIf { tokens -> tokens > 0L } // 0 = compacted, unknown until the next answer
@@ -432,6 +460,7 @@ class TranscriptStream(
         currentUuid = uuid
         offsetUuid = uuid
         byteOffset = offset
+        fileEnd = offset
     }
 
     /**
@@ -481,6 +510,7 @@ class TranscriptStream(
             }
             lastPushAt = System.currentTimeMillis()
             if (newOffset > byteOffset) byteOffset = newOffset
+            if (newOffset > fileEnd) fileEnd = newOffset
             if (lines.isEmpty()) {
                 FileLogger.log(TAG, "push dropped: empty batch for $uuid at $newOffset")
                 return
@@ -499,6 +529,8 @@ class TranscriptStream(
     /** What one poll read. [offset] = where the next one goes on, -1 when the file/folder can't be resolved yet. */
     private data class Read(
         val lines: List<String>,
+        /** How many lines were sent, with the blank ones that [lines] lacks: `tail` counted those too. */
+        val count: Int,
         val offset: Long,
         /** Read as a backlog (from offset 0, or the file shrank), not as a continuation. */
         val backlog: Boolean,
@@ -522,17 +554,7 @@ class TranscriptStream(
     ): Read {
         if (_entries.value.isEmpty() && _status.value != NO_DATA_YET) _status.value = "reading…"
         val cmd = buildString {
-            // UUID is globally unique — locate the existing transcript by glob
-            // first (immune to the lossy cwd->dir encoding). Fall back to the
-            // corrected cwd encoding (every non-alphanumeric -> '-') only if the
-            // glob finds nothing (file not written yet). The `*` must stay
-            // unquoted so the shell expands it.
-            append("FILE=\$(ls \"\$HOME/.claude/projects/\"*/\"").append(safeUuid).append(".jsonl\" 2>/dev/null | head -1); ")
-            append("if [ -z \"\$FILE\" ]; then ")
-            append("F='").append(safeFolder).append("'; ")
-            append("case \"\$F\" in \"~\"*) F=\"\$HOME\${F#\"~\"}\";; esac; ")
-            append("ENC=\$(cd \"\$F\" 2>/dev/null && pwd | sed 's|[^a-zA-Z0-9]|-|g'); ")
-            append("[ -n \"\$ENC\" ] && FILE=\"\$HOME/.claude/projects/\$ENC/").append(safeUuid).append(".jsonl\"; fi; ")
+            append(TranscriptReadCommand.locate(safeFolder, safeUuid))
             append("[ -f \"\$FILE\" ] || { echo __OFFSET__-1; exit 0; }; ")
             append(TranscriptReadCommand.body(offset, INITIAL_LINES + 1))
         }
@@ -555,53 +577,186 @@ class TranscriptStream(
         var newOffset = -1L
         var from = 0L
         val lines = ArrayList<String>()
+        var blank = -1 // the line break the command puts before __OFFSET__
         for (line in String(raw, Charsets.UTF_8).lineSequence()) {
             if (line.startsWith("__OFFSET__")) {
                 val numbers = line.removePrefix("__OFFSET__").trim().split(' ')
                 numbers[0].toLongOrNull()?.let { newOffset = it }
                 from = numbers.getOrNull(1)?.toLongOrNull() ?: 0L
+                break
             } else if (line.isNotBlank()) {
                 lines.add(line)
+            } else {
+                blank++
             }
         }
         val backlog = offset <= 0L || (newOffset >= 0 && from != offset)
-        return Read(lines, newOffset, backlog, cut = backlog && (from > 0L || raw.size >= TranscriptReadCommand.BACKLOG_MAX_BYTES))
+        return Read(lines, lines.size + blank, newOffset, backlog, cut = backlog && (from > 0L || raw.size >= TranscriptReadCommand.BACKLOG_MAX_BYTES))
     }
 
     /**
      * Append a parsed batch, deduped by id. Dedup matters because a poll whose
      * byte offset got reset (first poll, or file rotation/shrink) re-reads the
      * last [INITIAL_LINES] lines — without this that re-read would clone the
-     * backlog. The `seenIds.add` side effect runs exactly once here (outside
-     * the StateFlow.update lambda, which can be retried), and seenIds is
-     * bounded so a long-lived stream doesn't grow it without limit.
+     * backlog.
      */
     private fun appendEntries(newEntries: List<TranscriptEntry>) {
         val unique = newEntries.filter { seenIds.add(it.id) }
         if (unique.isEmpty()) return
-        val sizeBefore = _entries.value.size
-        _entries.update { prev ->
-            val combined = prev + unique
-            if (combined.size > MAX_ENTRIES) {
-                combined.subList(combined.size - MAX_ENTRIES, combined.size).toList()
-            } else combined
+        val held = _entries.value
+        // With older entries loaded, or on their way, the head is cut less often and further: every cut costs the place in
+        // the file (and a load that runs), and one per record would let none finish.
+        val slack = if (limit > MAX_ENTRIES || synchronized(loadingLock) { loading != null }) TRIM_SLACK else 0
+        val over = held.size + unique.size - limit
+        if (over > slack) {
+            // The view no longer starts where the conversation does, and the UI has to say so.
+            val all = held + unique
+            val gone = atRecord(all, over)
+            _entries.value = all.subList(gone, all.size).toList()
+            headCut(gone)
+        } else {
+            _entries.value = held + unique
         }
-        // Fewer entries than we appended ⇒ the head was dropped, so the view no
-        // longer starts where the conversation does and the UI has to say so.
-        // Checked here, not inside the update lambda, which can be retried.
-        if (_entries.value.size < sizeBefore + unique.size) _historyTruncated.value = true
-        // Keep seenIds from growing unbounded across a very long session by
-        // pruning back to the currently-visible ids. This is safe against the
-        // offset-reset re-read: a reset poll re-reads only the NEWEST
-        // <= INITIAL_LINES (2000) lines, and INITIAL_LINES < MAX_ENTRIES (5000),
-        // so every re-readable entry is always within the retained visible
-        // window and stays deduped. Prune lazily (at 2x) to avoid rebuilding
-        // the set on every batch.
-        if (seenIds.size > MAX_ENTRIES * 2) {
+        pruneSeen()
+    }
+
+    /**
+     * Keep seenIds from growing unbounded across a very long session by
+     * pruning back to the currently-visible ids. This is safe against the
+     * offset-reset re-read: a reset poll re-reads only the NEWEST
+     * <= INITIAL_LINES (2000) lines, and INITIAL_LINES < MAX_ENTRIES (5000),
+     * so every re-readable entry is always within the retained visible
+     * window and stays deduped. Prune lazily (at 2x) to avoid rebuilding
+     * the set on every batch.
+     */
+    private fun pruneSeen() {
+        if (seenIds.size > limit * 2) {
             val retained = _entries.value.mapTo(HashSet(_entries.value.size)) { it.id }
             seenIds.retainAll(retained)
         }
     }
+
+    // ---- older history ----
+
+    /**
+     * The first place from [at] on where a record of the file begins. The head is cut only there: the older part is read up
+     * to the record of the oldest entry held, so the entries cut off that very record would never come back.
+     */
+    private fun atRecord(entries: List<TranscriptEntry>, at: Int): Int {
+        var i = at
+        while (i in 1 until entries.size && recordOf(entries[i]) == recordOf(entries[i - 1])) i++
+        return i
+    }
+
+    private fun recordOf(e: TranscriptEntry): String = (e as? TranscriptEntry.ToolCall)?.recordId ?: e.id.substringBefore('#')
+
+    /** The oldest [count] entries are gone: they are in the file only, at a place not known. */
+    private fun headCut(count: Int) {
+        loadedCount = (loadedCount - count).coerceAtLeast(0)
+        moveCursor(HistoryCursor(), HistoryPhase.IDLE)
+    }
+
+    /** Nothing held continues to [entries], which end the file: only they stay. */
+    private fun startOver(entries: List<TranscriptEntry>) {
+        FileLogger.log(TAG, "backlog begins past what was held: ${_entries.value.size} entries dropped, ${entries.size} read")
+        seenIds.clear()
+        _entries.value = entries.filter { seenIds.add(it.id) }
+        loadedCount = 0
+        limit = MAX_ENTRIES
+        moveCursor(HistoryCursor(), HistoryPhase.IDLE)
+    }
+
+    /** [next] holds from now on; a load that runs asked from the old place, its answer is not wanted any more. */
+    private fun moveCursor(next: HistoryCursor, phase: HistoryPhase?) {
+        cursor = next
+        synchronized(loadingLock) {
+            loading = null
+            _history.value = phase
+        }
+    }
+
+    /** Takes the right to load an older part, null = one is being loaded or there is none. [endHistory] gives it back. */
+    fun beginHistory(): Any? = synchronized(loadingLock) {
+        if (closed || loading != null || _history.value?.canLoad != true) return null
+        _history.value = HistoryPhase.LOADING
+        Any().also { loading = it }
+    }
+
+    /** The load [claim] waits for its turn among the transfers of the server, or no longer does. */
+    fun historyWaits(claim: Any, waits: Boolean) = synchronized(loadingLock) {
+        if (loading === claim) _history.value = if (waits) HistoryPhase.WAITING else HistoryPhase.LOADING
+    }
+
+    fun endHistory(claim: Any, phase: HistoryPhase) = synchronized(loadingLock) {
+        if (loading !== claim) return
+        loading = null
+        if (_history.value != null) _history.value = phase
+    }
+
+    /** Null = nothing can be asked for: stopped, or the conversation is just changing. */
+    internal suspend fun historyRequest(): HistoryRequest? = pollMutex.withLock {
+        val uuid = offsetUuid
+        if (closed || uuid == null || uuid != currentUuid) return null
+        val before = cursor.before
+        val key = if (before == null) _entries.value.firstNotNullOfOrNull(HistoryReadCommand::keyOf) ?: return null else null
+        HistoryRequest(uuid, cwd, cursor, fileEnd, before, key)
+    }
+
+    /**
+     * Puts the older part [page] before what is held; returns how many entries came that the chat shows by themselves. Null =
+     * the conversation or the place in it changed since [req], and nothing was used. Touches nothing the live reads go by.
+     */
+    internal suspend fun applyHistory(req: HistoryRequest, page: HistoryAnswer.Page): Int? {
+        val pageTwins = PromptTwins()
+        val parsed = page.entries(pageTwins)
+        pollMutex.withLock {
+            if (closed || req.uuid != currentUuid || req.uuid != offsetUuid || req.cursor !== cursor) return null
+            val held = _entries.value
+            // Against what is held, not [seenIds]: those still know entries that were cut off the head.
+            val ids = held.mapTo(HashSet(held.size + parsed.size)) { it.id }
+            val fresh = parsed.filter { !twins.dropped(it.id) && ids.add(it.id) }
+            twins.adopt(pageTwins)
+            val twinsOfHeld = twins.acrossSeam(fresh, held)
+            val older = if (twinsOfHeld.isEmpty()) fresh else fresh.filter { it.id !in twinsOfHeld }
+            older.forEach { seenIds.add(it.id) }
+            loadedCount += older.size
+            limit = maxOf(limit, held.size + older.size)
+            cursor = HistoryCursor(before = page.from, whole = page.from == 0L)
+            if (older.isNotEmpty()) _entries.value = older + held
+            if (page.from == 0L) _history.value = null
+            return older.count {
+                it is TranscriptEntry.UserPrompt || it is TranscriptEntry.SlashCommand || it is TranscriptEntry.AssistantText || it is TranscriptEntry.ToolCall
+            }
+        }
+    }
+
+    /** Characters of text [releaseHistory] would free. */
+    fun releasableChars(): Long {
+        val held = _entries.value
+        var sum = 0L
+        for (i in 0 until goneOnRelease(held)) sum += textLength(held[i])
+        return sum
+    }
+
+    private fun goneOnRelease(held: List<TranscriptEntry>) = atRecord(held, held.size - (held.size - loadedCount).coerceIn(0, MAX_ENTRIES))
+
+    /** Lets go of the older entries that were loaded; they can be loaded again. */
+    suspend fun releaseHistory() = pollMutex.withLock {
+        if (synchronized(loadingLock) { loading != null }) return
+        val held = _entries.value
+        val gone = goneOnRelease(held)
+        if (gone <= 0) return
+        _entries.value = held.subList(gone, held.size).toList()
+        limit = MAX_ENTRIES
+        headCut(gone)
+        pruneSeen()
+    }
+
+    /** There is room again. */
+    fun historyRoom() = synchronized(loadingLock) { if (_history.value == HistoryPhase.LIMIT) _history.value = HistoryPhase.IDLE }
+
+    /** There is no room for more: says so instead of offering it. */
+    fun historyFull() = synchronized(loadingLock) { if (_history.value == HistoryPhase.IDLE) _history.value = HistoryPhase.LIMIT }
 
     companion object {
         /** The `src=` of this poller in the channel-budget log lines. */
@@ -613,6 +768,8 @@ class TranscriptStream(
         private const val INITIAL_LINES = 2000
         // Hard cap on entries held in memory; oldest get dropped when exceeded.
         private const val MAX_ENTRIES = 5000
+        // Entries over the limit before the head is cut, once older ones were loaded.
+        private const val TRIM_SLACK = 1000
         // Steady-state poll interval once the backlog has loaded. New content
         // only sends the bytes appended since the last poll, so this is cheap.
         private const val POLL_MS = 3_000L
@@ -641,11 +798,15 @@ internal object TranscriptReadCommand {
      * Records [TranscriptParser] drops, left out before the lines are counted: they are most of a transcript (2000 raw
      * lines held a median of 450 records the parser reads, at worst none). A list of what to drop, not of what to keep — an
      * unknown record costs a line, a wrong guess would cost the conversation. Anchored at the record's own keys: a quoted
-     * `"attachment"` inside a text is escaped, and `[^{]*` stops at the first nested object. The one attachment the parser
-     * reads is `queued_command`, hence `[^q]`.
+     * `"attachment"` inside a text is escaped, and `[^{]*` stops at the first nested object. The attachments the parser
+     * reads are `queued_command` and a `task_reminder` that lists something; basic grep has no "all but these", hence the
+     * patterns letter by letter.
      */
-    private val DROPPED = listOf(
-        "^{[^{]*\"attachment\":{\"type\":\"[^q]",
+    internal val DROPPED = listOf(
+        "^{[^{]*\"attachment\":{\"type\":\"[^qt]",
+        "^{[^{]*\"attachment\":{\"type\":\"t[^a]",
+        "^{[^{]*\"attachment\":{\"type\":\"task_[^r]",
+        "^{[^{]*\"attachment\":{\"type\":\"task_reminder\",\"content\":\\[\\]",
         "^{\"type\":\"api-request",
         "^{\"type\":\"file-history-",
     ) + listOf(
@@ -654,11 +815,39 @@ internal object TranscriptReadCommand {
     ).map { "^{\"type\":\"$it\"" }
 
     /**
+     * A filter for the lines of a transcript: empties the base64 of pictures, which the chat fetches on demand
+     * ([com.clauderemote.session.service.ToolImageFetch]). A picture `Read` returned is in its record twice (the block and
+     * `toolUseResult.file.base64`), a median of 333 kB a line, and pictures pushed 5x more records out of the backlog than
+     * fit without them. The record stays, with the picture's type. 200 and not more: BSD sed knows no repetition over 255.
+     */
+    internal const val CUT_IMAGES =
+        "LC_ALL=C sed -e 's/\"data\":\"[A-Za-z0-9+\\/=]\\{200,\\}\"/\"data\":\"\"/g' " +
+            "-e 's/\"base64\":\"[A-Za-z0-9+\\/=]\\{200,\\}\"/\"base64\":\"\"/g'"
+
+    /** [s] for between single quotes in a shell command. */
+    fun quoted(s: String): String = s.replace("'", "'\\''")
+
+    /**
+     * Sets `$FILE` to the transcript of a session; both arguments [quoted].
+     *
+     * UUID is globally unique — locate the existing transcript by glob first (immune to the lossy cwd->dir encoding). Fall
+     * back to the corrected cwd encoding (every non-alphanumeric -> '-') only if the glob finds nothing (file not written
+     * yet). The `*` must stay unquoted so the shell expands it.
+     */
+    fun locate(safeFolder: String, safeUuid: String): String =
+        "FILE=\$(ls \"\$HOME/.claude/projects/\"*/\"$safeUuid.jsonl\" 2>/dev/null | head -1); " +
+            "if [ -z \"\$FILE\" ]; then F='$safeFolder'; " +
+            "case \"\$F\" in \"~\"*) F=\"\$HOME\${F#\"~\"}\";; esac; " +
+            "ENC=\$(cd \"\$F\" 2>/dev/null && pwd | sed 's|[^a-zA-Z0-9]|-|g'); " +
+            "[ -n \"\$ENC\" ] && FILE=\"\$HOME/.claude/projects/\$ENC/$safeUuid.jsonl\"; fi; "
+
+    /**
      * Reads `$FILE`: from [offset] on, or — [offset] <= 0, or the file is shorter (rotation) — its last [maxLines] lines that
      * matter. Ends with `__OFFSET__<next offset> <where the read began>`.
      *
      * The size is taken first and the read ends there, whatever is appended meanwhile. The next offset is the end of the last
-     * COMPLETE line: a record caught half-written is read again whole, a poll from its middle would lose it.
+     * COMPLETE line: a record caught half-written is read again whole, a poll from its middle would lose it. Both offsets
+     * count the file's bytes, not what is left of them after [CUT_IMAGES].
      */
     fun body(offset: Long, maxLines: Int): String = buildString {
         append("SZ=\$(wc -c < \"\$FILE\" 2>/dev/null || echo 0); SZ=\$((SZ)); FROM=").append(offset.coerceAtLeast(0)).append("; ALL=; ")
@@ -669,8 +858,8 @@ internal object TranscriptReadCommand {
         append("END=\$((SZ-\$(part \$SZ | tail -n 1 | wc -c))); fi; ")
         append("if [ -n \"\$ALL\" ]; then part \$SZ | LC_ALL=C grep -av")
         DROPPED.forEach { append(" -e '").append(it).append("'") }
-        append(" | tail -n ").append(maxLines).append(" | tail -c ").append(BACKLOG_MAX_BYTES).append("; ")
-        append("elif [ \"\$END\" -gt \"\$FROM\" ]; then part \$END; fi; ")
+        append(" | tail -n ").append(maxLines).append(" | ").append(CUT_IMAGES).append(" | tail -c ").append(BACKLOG_MAX_BYTES).append("; ")
+        append("elif [ \"\$END\" -gt \"\$FROM\" ]; then part \$END | ").append(CUT_IMAGES).append("; fi; ")
         append("printf '\\n__OFFSET__%s %s\\n' \"\$END\" \"\$FROM\"")
     }
 }

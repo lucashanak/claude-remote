@@ -24,6 +24,7 @@ import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.input.pointer.PointerButton
 import androidx.compose.ui.input.pointer.PointerButtons
 import androidx.compose.ui.input.pointer.PointerEventType
+import androidx.compose.ui.input.pointer.PointerType
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.platform.PlatformContext
 import androidx.compose.ui.platform.UriHandler
@@ -63,7 +64,7 @@ import org.jetbrains.skia.Surface
 @OptIn(InternalComposeUiApi::class)
 class TranscriptCardsDrawTest {
 
-    private class Drawn(val width: Int, val height: Int, density: Density, content: @Composable () -> Unit) : AutoCloseable {
+    internal class Drawn(val width: Int, val height: Int, density: Density, content: @Composable () -> Unit) : AutoCloseable {
         private val owners = mutableListOf<SemanticsOwner>()
         private val platform = object : PlatformContext by PlatformContext.Empty {
             override val semanticsOwnerListener = object : PlatformContext.SemanticsOwnerListener {
@@ -96,7 +97,10 @@ class TranscriptCardsDrawTest {
             settle()
         }
 
-        fun settle() = repeat(12) {
+        fun settle() = repeat(12) { frame() }
+
+        /** One frame, 16 ms of the scene's own time. */
+        fun frame() {
             while (true) (work.poll() ?: break).run()
             surface.canvas.clear(0)
             scene.render(surface.canvas.asComposeCanvas(), time)
@@ -120,12 +124,35 @@ class TranscriptCardsDrawTest {
             return Color(Bitmap.makeFromImage(image).getColor(x.toInt(), y.toInt())).also { check(it.alpha == 1f) { "nothing drawn at $x, $y" } }
         }
 
+        fun png(): ByteArray = surface.makeImageSnapshot().encodeToData()!!.bytes
+
         fun click(at: Offset) {
             scene.sendPointerEvent(PointerEventType.Move, at)
             scene.sendPointerEvent(PointerEventType.Press, at, buttons = PointerButtons(isPrimaryPressed = true), button = PointerButton.Primary)
             settle()
             scene.sendPointerEvent(PointerEventType.Release, at, buttons = PointerButtons(), button = PointerButton.Primary)
             settle()
+        }
+
+        fun wheel(dy: Float) {
+            scene.sendPointerEvent(PointerEventType.Scroll, Offset(width / 2f, height - 60f), scrollDelta = Offset(0f, dy))
+            settle()
+        }
+
+        /** A finger thrown down the list: it goes on scrolling up by itself. */
+        fun fling() {
+            var y = height / 4f
+            fun send(type: PointerEventType) = scene.sendPointerEvent(
+                type, Offset(width / 2f, y), timeMillis = time / 1_000_000, type = PointerType.Touch, buttons = PointerButtons(isPrimaryPressed = type != PointerEventType.Release),
+            )
+            send(PointerEventType.Press)
+            repeat(8) { frame(); y += height / 16f; send(PointerEventType.Move) }
+            send(PointerEventType.Release)
+        }
+
+        fun type(ch: Char) {
+            val typed = java.awt.event.KeyEvent(javax.swing.JPanel(), java.awt.event.KeyEvent.KEY_TYPED, 0, 0, java.awt.event.KeyEvent.VK_UNDEFINED, ch)
+            scene.sendKeyEvent(androidx.compose.ui.input.key.KeyEvent(androidx.compose.ui.input.key.Key.Unknown, androidx.compose.ui.input.key.KeyEventType.Unknown, ch.code, nativeEvent = typed))
         }
 
         override fun close() { scene.close(); surface.close() }

@@ -52,7 +52,6 @@ import com.clauderemote.storage.AppSettings
 import com.clauderemote.storage.ServerStorage
 import com.clauderemote.ui.theme.AppearanceState
 import com.clauderemote.ui.theme.CRTheme
-import com.clauderemote.ui.theme.ClaudeRemoteTheme
 import com.clauderemote.util.FileLogger
 import com.clauderemote.util.UpdateChecker
 import com.clauderemote.util.UpdateInfo
@@ -94,6 +93,8 @@ fun App(
     onPickKeyFile: ((callback: (String) -> Unit) -> Unit)? = null,
     onImportServers: (() -> Unit)? = null,
     onPickFile: ((callback: (List<Pair<ByteArray, String>>) -> Unit) -> Unit)? = null,
+    /** The phone's camera, gallery and files, for a session; the platform puts what comes back into its draft. */
+    onAttach: ((sessionId: String, com.clauderemote.session.AttachKind) -> Unit)? = null,
     onSaveFile: ((bytes: ByteArray, suggestedName: String) -> Unit)? = null,
     onOpenUrl: ((String) -> Unit)? = null,
     onApplyFontSize: ((Int) -> Unit)? = null,
@@ -290,6 +291,10 @@ fun App(
         try { sessionOrchestrator.resolveSessionAccount(id) } catch (_: Exception) {}
     }
 
+    // What is written and not sent yet, per session; it goes with the session.
+    val draftTabsSeen = remember(tabManager) { HashSet<String>() }
+    LaunchedEffect(tabs, loginFlow?.sessionId) { PromptDrafts.shared.sync(tabs, draftTabsSeen, loginFlow?.sessionId) }
+
     // ── Pane grid (Phase 1, low-risk) ──────────────────────────────────────
     var gridLayout by remember { mutableStateOf(GridLayout.ONE) }
     var paneSessions by remember { mutableStateOf(listOf<String?>(null, null, null, null)) }
@@ -417,19 +422,19 @@ fun App(
     // Same four unconditional call sites for "this pane's history is cut", keyed
     // the same way, so a rotation re-subscribes the flag with the transcript.
     @Composable
-    fun rememberPaneTruncated(sid: String?): Boolean {
+    fun rememberPaneHistory(sid: String?): com.clauderemote.session.transcript.HistoryPhase? {
         val claudeUuid = sid?.let { id -> tabs.firstOrNull { it.id == id }?.claudeSessionId }
         val flow = remember(sid, claudeUuid) {
-            if (sid != null) sessionOrchestrator.transcriptTruncatedFlow(sid)
-            else kotlinx.coroutines.flow.MutableStateFlow(false)
+            if (sid != null) sessionOrchestrator.transcriptHistoryFlow(sid)
+            else kotlinx.coroutines.flow.MutableStateFlow(null)
         }
         return flow.collectAsState().value
     }
-    val paneHistoryTruncated = listOf(
-        rememberPaneTruncated(paneSessions[0]),
-        rememberPaneTruncated(paneSessions[1]),
-        rememberPaneTruncated(paneSessions[2]),
-        rememberPaneTruncated(paneSessions[3]),
+    val paneHistory = listOf(
+        rememberPaneHistory(paneSessions[0]),
+        rememberPaneHistory(paneSessions[1]),
+        rememberPaneHistory(paneSessions[2]),
+        rememberPaneHistory(paneSessions[3]),
     )
 
     // Remote tmux sessions discovered on servers
@@ -767,6 +772,10 @@ fun App(
 
     // ── Rychlý přístup: Jarvis a Velín odkudkoli (tlačítko v liště, Ctrl+Shift+J/D, paleta, zkratky, dlaždice) ──
     // "Jarvis neběží" (or no server answered): a short notice in the snackbar slot, then the Velín.
+    val draftsNotice = PromptDrafts.shared.notice
+    LaunchedEffect(draftsNotice) {
+        if (draftsNotice != null) { quickNotice = draftsNotice; PromptDrafts.shared.notice = null }
+    }
     LaunchedEffect(quickNotice) {
         if (quickNotice != null) {
             kotlinx.coroutines.delay(QUICK_NOTICE_MS)
@@ -1304,12 +1313,6 @@ fun App(
         }
     }
 
-    val darkTheme = when (appSettings.themeMode) {
-        "dark" -> true
-        "light" -> false
-        else -> androidx.compose.foundation.isSystemInDarkTheme()
-    }
-
     var appearance by remember { mutableStateOf(appSettings.loadAppearance()) }
     val updateAppearance: (AppearanceState) -> Unit = { next ->
         appearance = next
@@ -1317,7 +1320,18 @@ fun App(
     }
 
     CRTheme(appearance = appearance) {
-    ClaudeRemoteTheme(darkTheme = darkTheme) {
+    // No Material theme of its own in here: CRTheme sets the colours, a light one put black text on its dark surfaces.
+    val toolImages = remember(sessionOrchestrator) {
+        ToolImageLoader { id, uuid, toolUseId, index, onWait ->
+            sessionOrchestrator.toolImage(id, uuid, toolUseId, index, INLINE_TIMEOUT_MS, onWait)
+        }
+    }
+    val loadEarlier: (String) -> Unit = remember(sessionOrchestrator) { { sessionOrchestrator.loadEarlier(it) } }
+    androidx.compose.runtime.CompositionLocalProvider(
+        LocalColorsInverted provides (invertColors && !isMobile),
+        LocalToolImageLoader provides toolImages,
+        LocalLoadEarlier provides loadEarlier,
+    ) {
         val insets = if (currentScreen == Screen.TERMINAL) {
             WindowInsets.systemBars.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal)
                 .union(WindowInsets.ime)
@@ -1679,13 +1693,13 @@ fun App(
                         val flow = remember(id, claudeUuid) { sessionOrchestrator.transcriptFlow(id) }
                         flow.collectAsState().value
                     } ?: emptyList()
-                    val activeHistoryTruncated: Boolean = activeTabId?.let { id ->
+                    val activeHistory: com.clauderemote.session.transcript.HistoryPhase? = activeTabId?.let { id ->
                         val claudeUuid = tabs.firstOrNull { it.id == id }?.claudeSessionId
                         val flow = remember(id, claudeUuid) {
-                            sessionOrchestrator.transcriptTruncatedFlow(id)
+                            sessionOrchestrator.transcriptHistoryFlow(id)
                         }
                         flow.collectAsState().value
-                    } ?: false
+                    }
                     // #70: Claude awaiting a choice on the ACTIVE session.
                     //  • AskUserQuestion (transcript tool) is the reliable trigger for
                     //    assistant-initiated questions.
@@ -1716,6 +1730,19 @@ fun App(
                                 .toSet()
                             hasPendingAskUserQuestion(entries, rIds)
                         }
+                    }
+                    // The dialogs the chat answers by itself: of the session on the display, in the grid of every cell.
+                    val waiting = buildSet {
+                        if (appearance.terminalView != com.clauderemote.ui.theme.CRTerminalView.Transcript) return@buildSet
+                        if (awaitingChoice) activeTabId?.let { add(it) }
+                        if (gridLayout != com.clauderemote.model.GridLayout.ONE) paneSessions.forEachIndexed { i, sid ->
+                            if (sid != null && (panePendingAsk[i] || sessionActivities[sid] == SessionActivity.APPROVAL_NEEDED)) add(sid)
+                        }
+                    }
+                    WatchDialogs(sessionOrchestrator.dialogCards, waiting)
+                    val dialogs = sessionOrchestrator.dialogCards.states.collectAsState().value.let { read ->
+                        // from the first frame on, so the terminal does not open before the chat knows whether it can answer
+                        waiting.associateWith { read[it] ?: com.clauderemote.session.service.DialogCardState.Reading }
                     }
                     TerminalScreen(
                         tabs = visibleTabs,
@@ -1779,20 +1806,12 @@ fun App(
                                     emptyList()
                                 }
                                 if (files.isEmpty()) return@attachFile null
-                                val paths = files.mapNotNull { (bytes, name) ->
-                                    if (bytes.isEmpty() || name.isEmpty()) return@mapNotNull null
-                                    try {
-                                        withContext(Dispatchers.IO) {
-                                            sessionOrchestrator.uploadFile(id, bytes, name)
-                                        }
-                                    } catch (e: Exception) {
-                                        FileLogger.error("App", "File upload failed: $name", e)
-                                        null
-                                    }
+                                uploadPicked(files) { bytes, name ->
+                                    withContext(Dispatchers.IO) { sessionOrchestrator.uploadFile(id, bytes, name) }
                                 }
-                                paths.ifEmpty { null }
                             }
                         } else null,
+                        onAttach = onAttach,
                         onLoadSessionFile = { id, path ->
                             val folder = tabManager.getTab(id)?.folder ?: "~"
                             // Capped on the SERVER side, before any transfer:
@@ -1802,32 +1821,22 @@ fun App(
                                 id, resolveSessionPath(path, folder), INLINE_MAX_BYTES, INLINE_TIMEOUT_MS,
                             )
                         },
-                        onDownloadFile = { path ->
-                            val id = activeTabId
-                            if (id == null) {
-                                null
-                            } else {
-                                val folder = tabManager.getTab(id)?.folder ?: "~"
-                                sessionOrchestrator.downloadFile(id, resolveSessionPath(path, folder))
-                            }
+                        onDownloadFile = { id, path ->
+                            val folder = tabManager.getTab(id)?.folder ?: "~"
+                            sessionOrchestrator.downloadFile(id, resolveSessionPath(path, folder))
                         },
-                        onVerifyPaths = { paths ->
-                            val id = activeTabId
-                            if (id == null) {
-                                emptySet()
-                            } else {
-                                val folder = tabManager.getTab(id)?.folder ?: "~"
-                                // Key on the RESOLVED path, scoped by session, so two
-                                // sessions in different folders can't answer for each other.
-                                val resolved = paths.associateWith { resolveSessionPath(it, folder) }
-                                val key = { p: String -> id + " " + resolved[p] }
-                                val ask = paths.filter { pathVerifyCache[key(it)] == null }
-                                if (ask.isNotEmpty()) {
-                                    val found = sessionOrchestrator.statFiles(id, ask.map { resolved[it]!! })
-                                    ask.forEach { pathVerifyCache[key(it)] = resolved[it] in found }
-                                }
-                                paths.filterTo(mutableSetOf()) { pathVerifyCache[key(it)] == true }
+                        onVerifyPaths = { id, paths ->
+                            val folder = tabManager.getTab(id)?.folder ?: "~"
+                            // Key on the RESOLVED path, scoped by session, so two
+                            // sessions in different folders can't answer for each other.
+                            val resolved = paths.associateWith { resolveSessionPath(it, folder) }
+                            val key = { p: String -> id + " " + resolved[p] }
+                            val ask = paths.filter { pathVerifyCache[key(it)] == null }
+                            if (ask.isNotEmpty()) {
+                                val found = sessionOrchestrator.statFiles(id, ask.map { resolved[it]!! })
+                                ask.forEach { pathVerifyCache[key(it)] = resolved[it] in found }
                             }
+                            paths.filterTo(mutableSetOf()) { pathVerifyCache[key(it)] == true }
                         },
                         onSaveFile = onSaveFile,
                         onSwitchModel = { model ->
@@ -1939,8 +1948,10 @@ fun App(
                         terminalPendingOutput = terminalPendingOutput,
                         onJumpToLatest = onJumpToLatest,
                         transcriptEntries = activeTranscript,
-                        transcriptHistoryTruncated = activeHistoryTruncated,
+                        transcriptHistory = activeHistory,
                         awaitingChoice = awaitingChoice,
+                        dialogs = dialogs,
+                        onDialogAct = { sid, shown, act -> sessionOrchestrator.dialogCards.answer(sid, shown, act) },
                         autoOpenTerminalOnPrompt = appSettings.autoOpenTerminalOnPrompt,
                         remoteStatus = activeTabId?.let { id ->
                             val flow = remember(id) { sessionOrchestrator.remoteStatusFlow(id) }
@@ -1959,7 +1970,7 @@ fun App(
                         gridLayout = gridLayout,
                         paneSessions = paneSessions,
                         paneTranscripts = paneTranscripts,
-                        paneHistoryTruncated = paneHistoryTruncated,
+                        paneHistory = paneHistory,
                         panePendingAsk = panePendingAsk,
                         focusedPaneIndex = focusedPaneIndex,
                         onSetLayout = { layout ->

@@ -309,7 +309,7 @@ object WearNotifier {
         context: Context, builder: NotificationCompat.Builder, session: WearSessionInfo, labels: WaitingRules.AnswerLabels,
     ) {
         // Text labels (not just ✓/✗) so TalkBack announces them meaningfully.
-        builder.addAction(
+        if (!session.noYes) builder.addAction(
             NotificationCompat.Action.Builder(0, labels.yes, approvePending(context, session.id, "y", session.prompt)).build()
         )
         builder.addAction(

@@ -18,7 +18,7 @@ internal fun ImageComposeScene.click(x: Float, y: Float) {
 }
 
 /** Frames until what the last event started is drawn. */
-internal fun ImageComposeScene.settle() = repeat(5) { render(System.nanoTime()); Thread.sleep(5) }
+internal fun ImageComposeScene.settle() = repeat(5) { render(System.nanoTime()).close(); Thread.sleep(5) }
 
 /** F5i J4: an attachment whose name holds a newline stays one attachment. */
 @OptIn(androidx.compose.ui.ExperimentalComposeUiApi::class)

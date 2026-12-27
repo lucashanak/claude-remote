@@ -5,8 +5,8 @@ package com.clauderemote.session.transcript
  * append-only JSONL transcripts under ~/.claude/projects/<encoded-cwd>/<uuid>.jsonl.
  *
  * Metadata-only records (file-history-snapshot, ai-title, last-prompt,
- * queue-operation, and every attachment except a human `queued_command`) are
- * dropped during parsing.
+ * queue-operation, and every attachment except a human `queued_command` and a
+ * `task_reminder` that lists something) are dropped during parsing.
  */
 sealed class TranscriptEntry {
     abstract val id: String
@@ -59,7 +59,9 @@ sealed class TranscriptEntry {
         val toolUseId: String,
         val name: String,
         val inputSummary: String,
-        val fullInput: String
+        val fullInput: String,
+        /** The uuid of its record; [id] does not tell it, as that of the other entries does. */
+        val recordId: String? = null
     ) : TranscriptEntry()
 
     data class ToolResult(
@@ -67,7 +69,9 @@ sealed class TranscriptEntry {
         override val timestamp: String?,
         val toolUseId: String?,
         val text: String,
-        val isError: Boolean
+        val isError: Boolean,
+        /** Pictures that can be fetched, in their order in the record (see ToolImageFetch); [text] says "[image]" for each. */
+        val images: List<ToolImage> = emptyList()
     ) : TranscriptEntry()
 
     data class SystemNote(
@@ -79,3 +83,12 @@ sealed class TranscriptEntry {
         val durationMs: Long? = null
     ) : TranscriptEntry()
 }
+
+/** A picture in a tool's result: its type (`image/png`) and where in the result's text its "[image]" stands. */
+data class ToolImage(val mediaType: String, val at: Int)
+
+/**
+ * Subtype of the note made of a `task_reminder` attachment: Claude's whole task list at that moment, as a JSON array of
+ * `{id, subject, status, activeForm, owner}`. Never a row of the chat.
+ */
+internal const val TASK_REMINDER_SUBTYPE = "task_reminder"

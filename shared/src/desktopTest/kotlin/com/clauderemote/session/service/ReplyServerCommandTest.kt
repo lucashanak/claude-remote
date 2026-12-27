@@ -36,12 +36,36 @@ class ReplyServerCommandTest {
                     "if [ \"\$1\" = list-panes ]; then printf '%%3\\n%%5\\n'; exit 0; fi\n" +
                     // the screen of the pane (Jarvis' conversation mode reads his input box); not recorded as a key
                     "if [ \"\$1\" = capture-pane ]; then cat '${screen.absolutePath}' 2>/dev/null; exit 0; fi\n" +
+                    // "yes" looks twice: `<in a mode> <width>` and the screen in one call
+                    "if [ \"\$1\" = display-message ]; then echo >> '$root/looks'; n=\$(wc -l < '$root/looks'); [ -f '$root/at-look-'\$n ] && bash '$root/at-look-'\$n\n" +
+                    "  cat '$root/pane' 2>/dev/null || echo '0 100'; cat '${screen.absolutePath}' 2>/dev/null; exit 0; fi\n" +
+                    "if [ \"\$1\" = if-shell ]; then [ -f '$root/at-key' ] && bash '$root/at-key'; python3 -I '$root/if-shell.py' \"\$@\"; exit 0; fi\n" +
                     "printf '%s\\n' \"\$*\" >> '${sent.absolutePath}'\n" +
                     "if [ -f '${onType.absolutePath}' ]; then bash '${onType.absolutePath}'; rm -f '${onType.absolutePath}'; fi\n",
             )
             setExecutable(true)
         }
+        // `if-shell -F -t <pane> <condition> <send-keys ; display-message -p 1> <display-message -p 0>`: tmux's own `C/r` gives the first line that matches
+        File(root, "if-shell.py").writeText(
+            """
+            import re, sys
+            _, f, _, pane, cond, yes, no = sys.argv[1:]
+            assert f == '-F' and yes == f'send-keys -t {pane} Enter ; display-message -p 1' and no == 'display-message -p 0', sys.argv
+            rows = open('$screen', encoding='utf8').read().split('\n')
+            tests = re.findall(r'#\{==:#\{C/r:\^((?:##|#,|#\}|[^#])*?)\$\},(\d+)\}', cond)
+            assert len(tests) == cond.count('#{C/r:') and cond.startswith('#{&&:#{==:#{pane_in_mode},0},'), cond
+            first = lambda p: next((i + 1 for i, r in enumerate(rows) if re.fullmatch(p, r.rstrip())), 0)
+            ok = all(first(re.sub(r'#([#,}])', r'\1', p)) == int(n) for p, n in tests)
+            if ok: open('$sent', 'a').write(f'send-keys -t {pane} Enter\n')
+            print(int(ok))
+            """.trimIndent() + "\n",
+        )
     }
+
+    /** Runs [script] when the "yes" reads the screen for the [n]th time, or right before its last call, the one with the Enter ([n] null). */
+    private fun meanwhile(n: Int?, script: String) = File(root, if (n == null) "at-key" else "at-look-$n").writeText(script + "\n")
+
+    private fun screenBecomes(text: String) = File(root, "next").apply { writeText(text) }.let { "cp '$it' '$screen'" }
 
     @AfterTest fun cleanup() = safeDeleteTree(root)
 
@@ -53,7 +77,9 @@ class ReplyServerCommandTest {
         f.writeText(lines.joinToString("") { "$it\n" })
     }
 
-    private fun ev(ev: String, at: Long, name: String = tmux) = "claude-remote-ev $ev ${b64(name)} $at 4242 ${b64("x")}"
+    // the text of an event is what its notification shows
+    private fun ev(ev: String, at: Long, name: String = tmux, says: String = when (ev) { "perm" -> "Bash: Vytvor soubor"; "ask" -> "Jakou barvu? [Červená, Modrá]"; else -> "x" }) =
+        "claude-remote-ev $ev ${b64(name)} $at 4242 ${b64(says)}"
 
     private fun legacy(vararg lines: String) {
         val f = File(home, ".cache/claude-remote/notify")
@@ -83,8 +109,14 @@ class ReplyServerCommandTest {
         assertEquals("send-keys -t %3 Enter\n", keys(), "another pane's newer line does not count")
     }
 
-    // Claude 2.1.322's permission dialog as captured live (2026-11-11)
+    // Claude's permission dialog as captured live (2026-11-11), with the header and frames of 2.1.358
     private val PERM_SCREEN = """
+        ────────────────────────────────────────
+         Bash command
+         Vytvor soubor
+        ╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
+         │ touch /tmp/x
+        ╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
          Do you want to proceed?
          ❯ 1. Yes
            2. Yes, and always allow access to /tmp/x from this project
@@ -111,8 +143,8 @@ class ReplyServerCommandTest {
     }
 
     @Test fun anoOnAQuestionGoesOutOnlyWithTheFocusOnItsFirstOption() {
-        events(ev("ask", 2_000))
-        screen.writeText(" Jak dál?\n ❯ 1. Commitnout lokálně (Recommended)\n   2. Jeden commit\n")
+        events(ev("ask", 2_000, says = "Jak dál? [Commitnout lokálně (Recommended), Jeden commit]"))
+        screen.writeText("  Ask · Dál\n\n  Jak dál?\n  ❯ 1. Commitnout lokálně (Recommended)\n    2. Jeden commit\n")
         assertEquals("CR_REPLY SENT", run(ServerExpectation.Dialog("ask", 2_000), "y", approve = true))
         assertEquals("send-keys -t %3 Enter\n", keys())
         sent.delete()
@@ -135,13 +167,13 @@ class ReplyServerCommandTest {
     @Test fun anOlderMessageThatLooksLikeAnOptionIsNoDialog() {
         val old = "❯ 1. oprav prvni vec\n● Hotovo.\n"
         fun answer(ev: String, text: String, body: String): String {
-            sent.delete(); events(ev(ev, 2_000)); screen.writeText(old + body)
+            sent.delete(); events(if (ev == "ask") ev(ev, 2_000, says = "Jak dál? [Commitnout, Smazat vetev]") else ev(ev, 2_000)); screen.writeText(old + body)
             return run(ServerExpectation.Dialog(ev, 2_000), text, approve = true).removePrefix("CR_REPLY ") + " " + keys().trim()
         }
         assertEquals("STALE ", answer("ask", "y", " Jak dál?\n   1. Commitnout\n ❯ 2. Smazat vetev\n"), "the focus is on the second option")
         assertEquals("STALE ", answer("perm", "n", "● Running the tests…\n────\n❯\u00a0\n────\n"), "answered on a terminal: Escape would interrupt the turn")
         assertEquals("STALE ", answer("ask", "y", "────\n❯\u00a01. rozepsany text\n────\n"), "a draft in the input box")
-        assertEquals("SENT send-keys -t %3 Enter", answer("ask", "y", " Jak dál?\n ❯ 1. Commitnout\n   2. Smazat vetev\n"))
+        assertEquals("SENT send-keys -t %3 Enter", answer("ask", "y", "${"─".repeat(20)}\n  Ask · Dál\n\n  Jak dál?\n  ❯ 1. Commitnout\n    2. Smazat vetev\n"))
         assertEquals("SENT send-keys -t %3 Enter", answer("perm", "y", PERM_SCREEN))
         assertEquals("SENT send-keys -t %3 Escape", answer("perm", "n", PERM_SCREEN))
     }
@@ -154,6 +186,355 @@ class ReplyServerCommandTest {
         screen.delete()
         assertEquals("CR_REPLY STALE", run(ServerExpectation.Dialog("perm", 2_000), "y", approve = true))
         assertEquals("", keys(), "no dialog on the screen: nothing pressed")
+    }
+
+    // ---- several dialogs at once (Claude 2.1.358, screens and events as measured by tools/dialog-rig)
+
+    private val RULE = "─".repeat(60)
+    private val DASH = "╌".repeat(60)
+
+    private fun permScreen(tool: String, shown: String, count: String = "") = "● Read 1 file\n$RULE\n $tool" +
+        (if (count.isEmpty()) "" else count.padStart(58 - tool.length)) +
+        "${if (tool.startsWith("Bash")) "\n Vytvor soubor" else ""}\n\n$DASH\n $shown\n$DASH\n\n Do you want to proceed?\n ❯ 1. Yes\n   2. Yes, allow reading from /etc during this session\n   3. No\n\n tab to amend · esc to cancel\n"
+
+    private val ASK_SCREEN = "$RULE\n  Ask · Barva\n\n  Jakou barvu?\n  ❯ 1. Červená\n       Teplá\n    2. Modrá\n       Klidná\n    3. Type something else\n\n  enter to select · esc to cancel\n"
+
+    private fun yes(ev: String, at: Long): String {
+        sent.delete(); File(root, "looks").delete()
+        return run(ServerExpectation.Dialog(ev, at), "y", approve = true).removePrefix("CR_REPLY ") + " " + keys().trim()
+    }
+
+    /** Two reads of one turn: both hooks fire before the first is answered, in any order; the notification names the newest. */
+    @Test fun anoNeverApprovesAnotherDialogThatWaitsInFrontOfTheNewestOne() {
+        events(ev("work", 1_000), ev("perm", 2_000), ev("perm", 2_011))
+        for (count in listOf("1 of 2", "2 of 2", "3 of 12")) {
+            screen.writeText(permScreen("Read file", "Read(/etc/os-release)", count))
+            assertEquals("QUEUED ", yes("perm", 2_011), count)
+        }
+        screen.writeText(permScreen("Fetch · from the general-purpose agent", "url: https://example.com/x", "1 of 2"))
+        events(ev("perm", 2_000), "claude-remote-ev stop ${b64(tmux)} 2005 4242 ${b64("bg")}", ev("perm", 2_011))
+        assertEquals("QUEUED ", yes("perm", 2_011), "two background agents")
+        assertEquals(RefuseReason.SEVERAL_DIALOGS, ReplyGuard.serverResult("CR_REPLY SENDING\nCR_REPLY QUEUED"))
+    }
+
+    /** A permission and a question of one turn: only one of them is on the screen, and it need not be the newest. */
+    @Test fun anoGoesOnlyToTheKindOfDialogItWasGivenFor() {
+        events(ev("perm", 2_000), ev("ask", 2_200))
+        screen.writeText(permScreen("Fetch", "url: https://example.com/x"))
+        assertEquals("QUEUED ", yes("ask", 2_200), "the permission stands in front of the question")
+        screen.writeText(ASK_SCREEN)
+        assertEquals("SENT send-keys -t %3 Enter", yes("ask", 2_200), "the permission is answered, the question is on the screen")
+        events(ev("ask", 2_000), ev("perm", 2_200))
+        screen.writeText(ASK_SCREEN.replace("1. Červená", "1. Yes"))
+        assertEquals("QUEUED ", yes("perm", 2_200), "the question stands in front of the permission")
+    }
+
+    /** Questions carry no count, but an answered one writes `askdone`. */
+    @Test fun anoRefusesAQuestionWhileAnEarlierOneIsOpen() {
+        screen.writeText(ASK_SCREEN)
+        events(ev("ask", 2_000), ev("ask", 2_100))
+        assertEquals("QUEUED ", yes("ask", 2_100))
+        events(ev("ask", 2_000), ev("perm", 2_050), ev("ask", 2_100))
+        assertEquals("QUEUED ", yes("ask", 2_100))
+        events(ev("ask", 2_000), ev("askdone", 2_050), ev("ask", 9_000))
+        assertEquals("SENT send-keys -t %3 Enter", yes("ask", 9_000))
+        events(ev("ask", 2_000), ev("work", 5_000), ev("ask", 9_000))
+        assertEquals("SENT send-keys -t %3 Enter", yes("ask", 9_000), "the first one was refused, the user wrote on")
+        screen.writeText(ASK_SCREEN.replace("  Ask · Barva\n", "  Planning: /home/u/.claude/plans/scen-\n  ap-serene.md\n\n  Ask · Barva\n"))
+        assertEquals("SENT send-keys -t %3 Enter", yes("ask", 9_000), "plan mode puts the plan's path above it")
+    }
+
+    /** An approved permission writes no event: dialogs one after another look like open ones in the log and must still be answered. */
+    @Test fun dialogsOneAfterAnotherAreStillAnswered() {
+        events(ev("work", 1_000), ev("perm", 2_000), ev("perm", 30_000), ev("perm", 60_000))
+        screen.writeText(permScreen("Bash command", "│ touch x"))
+        assertEquals("SENT send-keys -t %3 Enter", yes("perm", 60_000))
+        events(ev("work", 1_000), ev("ask", 1_500), ev("askdone", 1_900), ev("perm", 2_000))
+        assertEquals("SENT send-keys -t %3 Enter", yes("perm", 2_000), "a permission after an answered question")
+        events(ev("perm", 2_000), ev("ask", 30_000))
+        screen.writeText(ASK_SCREEN)
+        assertEquals("SENT send-keys -t %3 Enter", yes("ask", 30_000), "a question after an approved permission")
+    }
+
+    /** A dialog taller than the pane loses its header: nothing on the screen says whose it is. */
+    @Test fun aDialogWithoutItsHeaderIsNeverApproved() {
+        screen.writeText(" │ radek 41\n$DASH\n\n Do you want to proceed?\n ❯ 1. Yes\n   2. No\n\n ↑ 34 more lines\n tab to amend · esc to cancel\n")
+        events(ev("perm", 1_000), ev("stop", 1_500), ev("work", 1_900), ev("perm", 2_000))
+        assertEquals("UNPROVEN ", yes("perm", 2_000), "the only one of its turn")
+        screen.writeText(PERM_SCREEN + "\n ↑ 34 more lines\n")
+        assertEquals("UNPROVEN ", yes("perm", 2_000), "a header, but not all of the rest")
+        assertEquals(RefuseReason.NOT_VERIFIABLE, ReplyGuard.serverResult("CR_REPLY SENDING\nCR_REPLY UNPROVEN"))
+        screen.writeText(ASK_SCREEN + "\n ↑ 34 more lines\n")
+        events(ev("ask", 2_000))
+        assertEquals("UNPROVEN ", yes("ask", 2_000))
+    }
+
+    /**
+     * An answer in the terminal writes no event and Claude draws the next dialog before its hook has run: the newest event still names
+     * the first one. Only the text on the screen tells.
+     */
+    @Test fun anoNeverApprovesTheNextDialogBeforeItsHookHasWritten() {
+        events(ev("work", 1_000), ev("perm", 2_000, says = "Bash: Prvni"))
+        fun shown(t: String) = screen.writeText(PERM_SCREEN.replace("Vytvor soubor", t))
+        shown("Prvni"); assertEquals("SENT send-keys -t %3 Enter", yes("perm", 2_000))
+        for (other in listOf("Druhy", "Prvni krok", "Prvn", "prvni")) { shown(other); assertEquals("STALE ", yes("perm", 2_000), other) }
+        events(ev("work", 1_000), ev("perm", 2_000, says = "Bash: touch a"))
+        screen.writeText(permScreen("Bash command", "│ touch b").replace("Vytvor soubor", "Run shell command"))
+        assertEquals("STALE ", yes("perm", 2_000), "no description: the command decides")
+        events(ev("work", 1_000), ev("perm", 2_000, says = "Bash: touch a"))
+        screen.writeText(PERM_SCREEN.replace("touch /tmp/x", "touch a"))
+        assertEquals("STALE ", yes("perm", 2_000), "the command of the event under another description")
+        screen.writeText(PERM_SCREEN.replace("Bash command", "Edit file"))
+        events(ev("perm", 2_000)); assertEquals("STALE ", yes("perm", 2_000), "another tool")
+        screen.writeText(ASK_SCREEN)
+        for (q in listOf("Kdy to vydat? [Červená, Modrá]", "Jakou barvu? [Modrá, Červená]", "Jakou barvu? [Červená tmavá, Modrá]", "Jakou [Červená, Modrá]")) {
+            events(ev("ask", 2_000, says = q)); assertEquals("STALE ", yes("ask", 2_000), q)
+        }
+        events(ev("ask", 2_000, says = "Kdy? [Dnes] | Jakou barvu? [Červená, Modrá]"))
+        assertEquals("SENT send-keys -t %3 Enter", yes("ask", 2_000), "the second of several questions of one event")
+    }
+
+    /** The screen changes while the script compares it. */
+    @Test fun anoIsHeldBackWhenTheScreenMovedDuringTheCheck() {
+        events(ev("perm", 2_000))
+        screen.writeText(PERM_SCREEN)
+        meanwhile(2, screenBecomes(PERM_SCREEN.replace("/tmp/x", "/tmp/y")))
+        assertEquals("STALE ", yes("perm", 2_000))
+    }
+
+    /** V4: the next dialog says the same in its event (one description for two commands). Its hook may write only while the script runs. */
+    @Test fun aTwinThatComesDuringTheCheckGetsNoEnter() {
+        val twin = PERM_SCREEN.replace("/tmp/x", "/tmp/y")
+        fun fresh() { events(ev("work", 1_000), ev("perm", 2_000)); screen.writeText(PERM_SCREEN); listOf("at-key", "at-look-1", "at-look-2").forEach { File(root, it).delete() } }
+        fresh(); assertEquals("SENT send-keys -t %3 Enter", yes("perm", 2_000))
+        meanwhile(null, screenBecomes(twin))
+        assertEquals("STALE ", yes("perm", 2_000), "it stands there at the key")
+        fresh(); meanwhile(null, screenBecomes(PERM_SCREEN.replace("│ touch /tmp/x", "│ touch /tmp/y")))
+        assertEquals("STALE ", yes("perm", 2_000), "its options are the same, only the command is another one")
+        fresh(); meanwhile(null, screenBecomes(PERM_SCREEN.replace("❯ 1. Yes", "  1. Yes").replace("  2. Yes, and always", "❯ 2. Yes, and always")))
+        assertEquals("STALE ", yes("perm", 2_000), "an arrow in the terminal: the permanent permission is focused at the key")
+        // the twin stands there from the start and its hook writes 30 ms later
+        fresh(); screen.writeText(twin)
+        meanwhile(2, "printf '%s\\n' '${ev("perm", 2_030)}' >> '$home/.cache/claude-remote/events'")
+        assertEquals("STALE ", yes("perm", 2_000), "the newest event is another one by the time of the key")
+    }
+
+    /** FT-4a: more on the screen than the event says, or something else, is another dialog. */
+    @Test fun anoNeedsNothingButTheEventOnTheScreen() {
+        val r = "\u2500".repeat(60); val d = "\u254c".repeat(60)
+        fun perm(head: String, note: String, vararg rows: String) =
+            "$r\n $head\n $note\n$d\n" + rows.joinToString("") { " $it\n" } + "$d\n Do you want to proceed?\n \u276f 1. Yes\n   2. No\n tab to amend \u00b7 esc to cancel\n"
+        fun shown(says: String, text: String, vararg more: String): String {
+            events(ev("perm", 2_000, says = says), *more); screen.writeText(text)
+            return yes("perm", 2_000).substringBefore(' ')
+        }
+        assertEquals("SENT", shown("Bash: touch a", perm("Bash command", "Run shell command", "\u2502 touch a")))
+        assertEquals("STALE", shown("Bash: touch a", perm("Bash command", "Run shell command", "\u2502 touch a", "\u2502 rm -rf b")))
+        assertEquals("STALE", shown("Bash: touch a", perm("Bash command", "Run shell command", "\u2502 rm -rf b", "\u2502 touch a")))
+        assertEquals("STALE", shown("Write: /home/u/proj/a.txt", perm("Edit file", "a.txt", " 1 -x")))
+        assertEquals("SENT", shown("Bash: Popis", perm("Bash command", "Popis", "\u2502 ls"), ev("perm", 2_000, name = "claude-server-y", says = "Bash: Jiny")), "the same ms in another session")
+    }
+
+    /** FT-4a, FT-3: a question is known by its text and its first option, the one the Enter takes. */
+    @Test fun anoToAQuestionNeedsItsTextAndItsFirstOption() {
+        fun ask(says: String, vararg o: String): String {
+            events(ev("ask", 2_000, says = says))
+            screen.writeText("\u2500".repeat(60) + "\n  Ask \u00b7 Barva\n  Jakou barvu?\n" + o.withIndex().joinToString("") { (i, t) -> "  ${if (i == 0) "\u276f" else " "} ${i + 1}. $t\n" } + "  enter to select \u00b7 esc to cancel\n")
+            return yes("ask", 2_000).substringBefore(' ')
+        }
+        assertEquals("SENT", ask("Jakou barvu? [Cervena, Modra]", "Cervena", "Modra", "Type something else"))
+        assertEquals("STALE", ask("Jakou barvu? [Cervena tmava, Modra]", "Cervena", "Modra", "Type something else"))
+        assertEquals("SENT", ask("Jakou barvu? [Cervena, tmava, Modra]", "Cervena, tmava", "Modra", "Type something else"))
+        assertEquals("SENT", ask("Jakou barvu? [Cervena, Zelena]", "Cervena", "Modra", "Type something else"), "the others are not compared")
+    }
+
+    /** V4: in copy mode the Enter would go to tmux. */
+    @Test fun aPaneInCopyModeGetsNoEnter() {
+        events(ev("perm", 2_000)); screen.writeText(PERM_SCREEN)
+        File(root, "pane").writeText("1 100\n")
+        assertEquals("UNPROVEN ", yes("perm", 2_000))
+    }
+
+    /** tmux tells only the first line a text stands in: a row that stands higher up too is not checked with the key. */
+    @Test fun aRowThatStandsHigherUpTooIsNotCheckedWithTheKey() {
+        events(ev("perm", 2_000))
+        screen.writeText("❯ 1. Yes\n● Hotovo.\n" + PERM_SCREEN.trimIndent().replace("\n ❯ 1. Yes", "\n❯ 1. Yes"))
+        assertEquals("SENT send-keys -t %3 Enter", yes("perm", 2_000), "the pointer's row does; a pointer that moves changes another option's row too")
+        screen.writeText("❯ 1. Yes\n   4. No\n" + PERM_SCREEN.replace("\n ❯ 1. Yes", "\n❯ 1. Yes"))
+        assertEquals("UNPROVEN ", yes("perm", 2_000), "nor is every other option: an arrow could go unnoticed")
+        screen.writeText("Vytvor soubor\n" + PERM_SCREEN.replace("\n Vytvor", "\nVytvor"))
+        assertEquals("SENT send-keys -t %3 Enter", yes("perm", 2_000), "any other row was compared by the look before")
+    }
+
+    /** The header of an agent in a pane of 45 and 54 columns (2.1.358): in two columns, without a count. */
+    private fun agentScreen(says: String, command: String, wide: Boolean = false) = "$RULE\n".also { File(root, "pane").writeText(if (wide) "0 54\n" else "0 45\n") } +
+        (if (wide) " Bash command · from the general-purpose agent\n" else " Bash        · from the general-purpose\n command     agent\n") +
+        " $says\n\n$DASH\n │ $command\n$DASH\n\n Do you want to proceed?\n ❯ 1. Yes\n   2. No\n\n tab to amend · ctrl+x ctrl… · esc to cancel\n"
+
+    @Test fun anoIsForTheAgentWhoseDialogIsOnTheScreen() {
+        val bg = "claude-remote-ev stop ${b64(tmux)} 1500 4242 ${b64("bg")}"
+        for (wide in listOf(false, true)) {
+            events(ev("work", 1_000), bg, ev("perm", 2_000, says = "Bash: Prvni prikaz"), ev("perm", 2_001, says = "Bash: Druhy prikaz"))
+            screen.writeText(agentScreen("Prvni prikaz", "touch prvni", wide))
+            assertEquals("STALE ", yes("perm", 2_001), "the other agent's dialog, wide=$wide")
+            screen.writeText(agentScreen("Druhy prikaz", "touch druhy", wide))
+            assertEquals("SENT send-keys -t %3 Enter", yes("perm", 2_001), "wide=$wide")
+            // both say the same: nothing tells them apart
+            events(ev("work", 1_000), bg, ev("perm", 2_000), ev("perm", 2_001))
+            screen.writeText(agentScreen("Vytvor soubor", "touch x", wide))
+            assertEquals("QUEUED ", yes("perm", 2_001), "wide=$wide")
+        }
+        events(ev("perm", 1_000), ev("stop", 1_500), ev("work", 1_900), ev("perm", 2_000))
+        assertEquals("SENT send-keys -t %3 Enter", yes("perm", 2_000), "the other one belongs to a finished turn")
+        // V2: one agent edits one file twice; where `1 of 2` has room (measured: header + 8 columns) and is missing, no other dialog waits
+        events(ev("work", 1_000), bg, ev("perm", 2_000), ev("perm", 9_000))
+        for ((width, want) in listOf(56 to "QUEUED ", 57 to "SENT send-keys -t %3 Enter", 200 to "SENT send-keys -t %3 Enter")) {
+            screen.writeText(agentScreen("Vytvor soubor", "touch x", wide = true)); File(root, "pane").writeText("0 $width\n")
+            assertEquals(want, yes("perm", 9_000), "$width columns")
+        }
+        // a name so long that the header wraps far before the edge: the count, if any, is not in this row
+        screen.writeText(agentScreen("Vytvor soubor", "touch x", wide = true).replace("general-purpose agent", "\n velmi-dlouhe-jmeno-ktere-se-nevejde agent")); File(root, "pane").writeText("0 45\n")
+        assertEquals("QUEUED ", yes("perm", 9_000), "a wrapped header")
+        screen.writeText(agentScreen("Vytvor soubor", "touch x", wide = true).replace("general-purpose agent", "general-purpose agent  2 of 2")); File(root, "pane").writeText("0 200\n")
+        assertEquals("QUEUED ", yes("perm", 9_000), "the count decides")
+    }
+
+    /** Every tool as 2.1.358 draws it in 45 columns; [says] = its event. */
+    @Test fun aWrappedDialogIsStillRecognized() {
+        fun tool(says: String, header: String, note: List<String>, body: List<String>): String {
+            events(ev("perm", 2_000, says = says))
+            screen.writeText(
+                "$RULE\n $header\n" + note.joinToString("") { " $it\n" } + "\n$DASH\n" + body.joinToString("") { " $it\n" } +
+                    "$DASH\n\n Do you want to proceed?\n ❯ 1. Yes\n   2. No\n\n tab to amend · esc to cancel\n",
+            )
+            return yes("perm", 2_000).substringBefore(' ')
+        }
+        val cmd = "touch /tmp/a && echo slovo slovo konec"
+        assertEquals("SENT", tool("Bash: Popis dlouhy, \"uvozovky\", \$HOME, `x` [z] | 日本 žluťoučký kůň", "Bash command", listOf("Popis dlouhy, \"uvozovky\", \$HOME,", "`x` [z] | 日本 žluťoučký kůň"), listOf("│ ls")))
+        assertEquals("SENT", tool("Bash: $cmd", "Bash command", listOf("Run shell command"), listOf("│ touch /tmp/a && echo slo", "│ vo slovo konec")))
+        assertEquals("SENT", tool("Bash: for i in 1 2; do\n  touch M\ndone\n\necho k", "Bash command", listOf("Run shell command"), listOf("│ for i in 1 2; do", "│   touch M", "│ done", "│", "│ echo k")))
+        assertEquals("SENT", tool("Write: /home/u/proj/novy.py", "Create file", listOf("novy.py"), listOf(" 1 x = 1")))
+        assertEquals("SENT", tool("Write: /home/u/proj/novy.py", "Overwrite file", listOf("novy.py"), listOf(" 1 x = 1")))
+        assertEquals("SENT", tool("Write: /home/u/proj/dlouhy-nazev/soubor s mezerou.txt", "Create file", listOf("dlouhy-nazev/soubor s", "mezerou.txt"), listOf(" 1 x")))
+        assertEquals("SENT", tool("Edit: /home/u/jinde/a.txt", "Edit file", listOf("../jinde/a.txt"), listOf(" 1 -dva")))
+        assertEquals("SENT", tool("Read: /etc/hostname", "Read file", emptyList(), listOf("Read(/etc/hostname)")))
+        assertEquals("SENT", tool("Read: /etc/hostname", "Read file", emptyList(), listOf("Read(/etc/hostname · lines 1-1)")))
+        // two blanks are not one: only a tab in the text makes them so
+        assertEquals("STALE", tool("Bash: echo 'a b'", "Bash command", listOf("Run shell command"), listOf("\u2502 echo 'a  b'")))
+        // the same tool, another file
+        assertEquals("STALE", tool("Write: /home/u/proj/novy.py", "Create file", listOf("novy.pyc"), listOf(" 1 x = 1")))
+        // V1: Claude shows the path from where `cd` took it, and nobody else knows where that is: past `../` it has to be the end of the event's path
+        for ((path, shown) in listOf(
+            "/home/u/proj/novy.py" to "../novy.py", "/home/u/proj/novy.py" to "../../proj/novy.py", "/home/u/proj/novy.py" to "/home/u/proj/novy.py",
+            "/home/u/proj/sub/n.py" to "n.py", "/home/u/proj/sub/n.py" to "sub/n.py", "/etc/x" to "../../../etc/x", "/x" to "/x",
+        )) assertEquals("SENT", tool("Edit: $path", "Edit file", listOf(shown), listOf(" 1 -dva")), "$path as $shown")
+        assertEquals("SENT", tool("Write: /home/u/dlouhy-nazev/soubor s mezerou.txt", "Create file", listOf("../dlouhy-nazev/soubor s", "mezerou.txt"), listOf(" 1 x")))
+        for (shown in listOf("ovy.py", "../ovy.py", "roj/novy.py", "../jiny/novy.py", "novy.py/", "../", "jiny/novy.py")) {
+            assertEquals("STALE", tool("Write: /home/u/proj/novy.py", "Create file", listOf(shown), listOf(" 1 x = 1")), shown)
+        }
+        // V6: Claude draws a tab as blanks
+        assertEquals("SENT", tool("Bash: printf 'a\tb'\t\t> x", "Bash command", listOf("Run shell command"), listOf("│ printf 'a       b'         >", "│ x")))
+        assertEquals("STALE", tool("Bash: printf 'a\tb' > x", "Bash command", listOf("Run shell command"), listOf("│ printf 'a       c' > x")))
+        assertEquals("STALE", tool("Bash: a  b", "Bash command", listOf("Run shell command"), listOf("│ a b")), "blanks count where the text has no tab")
+        assertEquals("STALE", tool("Edit: /home/u/proj/novy.py", "Create file", listOf("novy.py"), listOf(" 1 x = 1")))
+        assertEquals("STALE", tool("Read: /etc/hostname", "Read file", emptyList(), listOf("Read(/etc/passwd)")))
+        // the event holds only the tool's name
+        for (t in listOf("WebFetch", "WebSearch", "Skill", "mcp__x__y", "WebFetch: https://a.b/c")) assertEquals("UNPROVEN", tool(t, "Fetch", emptyList(), listOf("url: https://a.b/c")), t)
+    }
+
+    /** V6: the hook cuts a text after 600 bytes; what follows nobody knows, so it is neither the same nor another one. */
+    @Test fun aTextTheHookCutProvesNothing() {
+        fun shown(cmd: String) = screen.writeText(PERM_SCREEN.replace("Vytvor soubor", "Run shell command").replace("touch /tmp/x", cmd))
+        val long = "touch " + "a".repeat(700)
+        for (n in listOf(600, 599, 598, 597)) { // a cut in the middle of a letter leaves up to three bytes less
+            events(ev("perm", 2_000, says = "Bash: $long".take(n))); shown(long)
+            assertEquals("UNPROVEN ", yes("perm", 2_000), "$n B")
+        }
+        val whole = long.take(596 - "Bash: ".length)
+        events(ev("perm", 2_000, says = "Bash: $whole")); shown(whole)
+        assertEquals("SENT send-keys -t %3 Enter", yes("perm", 2_000), "596 B are whole")
+        screen.writeText(ASK_SCREEN)
+        events(ev("ask", 2_000, says = "Jakou barvu? [Červená, " + "x".repeat(600)))
+        assertEquals("SENT send-keys -t %3 Enter", yes("ask", 2_000), "the question and its first option are whole")
+        events(ev("ask", 2_000, says = ("Uplne jina otazka " + "x".repeat(600)).take(600)))
+        assertEquals("UNPROVEN ", yes("ask", 2_000))
+    }
+
+    /** V7: what [ReplyGuard.offersYes] hides is what the server never proves. */
+    @Test fun anoIsOfferedOnlyWhereTheServerCanCheckIt() {
+        val perm = PromptFingerprint("hook:perm@2000", PromptKind.PERMISSION)
+        for (t in listOf("WebFetch", "WebSearch", "Skill", "Monitor", "mcp__x__y", "WebFetch: https://a.b/c", "Write", "Bash: ", "Bash: " + "a".repeat(600), "")) {
+            assertEquals(false, ReplyGuard.offersYes(perm, t), t)
+            events(ev("perm", 2_000, says = t)); screen.writeText(PERM_SCREEN)
+            assertTrue("SENT" !in yes("perm", 2_000) && keys().isEmpty(), t)
+        }
+        for (t in listOf("Bash: ls", "Read: /etc/hosts", "Edit: /a", "Write: /a b/c")) assertEquals(true, ReplyGuard.offersYes(perm, t), t)
+        assertEquals(true, ReplyGuard.offersYes(perm, null), "no hook text: as before")
+        assertEquals(true, ReplyGuard.offersYes(PromptFingerprint("hook:ask@1", PromptKind.QUESTION), "x".repeat(600)))
+    }
+
+    /** An open question of another session holds nothing back. */
+    @Test fun anotherSessionsQuestionDoesNotBlockTheAnswer() {
+        val other = "claude-server-other"
+        events(ev("ask", 1_000, name = other), ev("perm", 1_100, name = other), ev("ask", 2_000), ev("ask", 2_100, name = other))
+        screen.writeText(ASK_SCREEN)
+        assertEquals("SENT send-keys -t %3 Enter", yes("ask", 2_000))
+        events(ev("perm", 1_000, name = other), ev("perm", 2_000))
+        screen.writeText(agentScreen("Vytvor soubor", "touch x"))
+        assertEquals("SENT send-keys -t %3 Enter", yes("perm", 2_000))
+    }
+
+    /** Several questions in one dialog: their names stand in the header without the dot. */
+    @Test fun aQuestionWithSeveralTabsIsAnswered() {
+        events(ev("ask", 2_000, says = "Jakou barvu? [Červená, Modrá] | Kdy? [Dnes, Zítra]"))
+        screen.writeText(ASK_SCREEN.replace("  Ask · Barva\n", "  Ask  Barva  Termín  Submit\n"))
+        assertEquals("SENT send-keys -t %3 Enter", yes("ask", 2_000))
+    }
+
+    /** `tools/dialog-rig` runs these commands against a real Claude: they are the ones the app sends. */
+    @Test fun theCommandsOfTheRigAreTheAppsOwn() {
+        val dir = generateSequence(File("").absoluteFile) { it.parentFile }.map { File(it, "tools/dialog-rig") }.first { it.isDirectory }
+        for (e in listOf("perm", "ask")) {
+            val want = ReplyGuard.serverCommand("claude-server-rig", ServerExpectation.Dialog(e, 1_234_567_890_123), "y", approve = true) + "\n"
+            val f = File(dir, "reply-$e.sh")
+            if (System.getenv("UPDATE_GOLDEN") == "1") f.writeText(want)
+            assertEquals(want, f.takeIf { it.exists() }?.readText(), "regenerate with UPDATE_GOLDEN=1 and run the rig again")
+        }
+    }
+
+    @Test fun neIsNotHeldBackByOtherDialogs() {
+        events(ev("perm", 2_000), ev("perm", 2_011))
+        screen.writeText(permScreen("Read file", "Read(/etc/os-release)", "1 of 2"))
+        assertEquals("CR_REPLY SENT", run(ServerExpectation.Dialog("perm", 2_011), "n", approve = true))
+        assertEquals("send-keys -t %3 Escape\n", keys())
+    }
+
+    /** K-2: the check of a "yes" is longer than an exec request may be, so it goes on stdin, whatever the name. */
+    @Test fun aYesGoesOnStdinWhateverTheNameOfTheSession() {
+        val name = com.clauderemote.model.TmuxNameParser.build("ž".repeat(200), "/home/u/" + "ů".repeat(200), isYolo = true, alias = "ž".repeat(200))
+        events(ev("perm", 2_000, name = name)); screen.writeText(PERM_SCREEN)
+        fun stdin(bytes: ByteArray): String {
+            val pb = ProcessBuilder("bash", "-c", StdinScript.EXEC)
+            pb.environment()["HOME"] = home.absolutePath; pb.environment()["PATH"] = bin.absolutePath + ":" + System.getenv("PATH")
+            val p = pb.start(); p.outputStream.use { it.write(bytes) }
+            return p.inputStream.bufferedReader().readText().also { p.waitFor() }
+        }
+        val script = StdinScript.stdin(ReplyGuard.serverCommand(name, ServerExpectation.Dialog("perm", 2_000), "y", approve = true))
+        val cut = stdin(script.copyOf(script.size - 30))
+        assertEquals("" to RefuseReason.NOT_VERIFIABLE, keys() to ReplyGuard.stdinResult(cut), "cut short: nothing ran")
+        val whole = stdin(script)
+        assertEquals("send-keys -t %3 Enter\n" to null, keys() to ReplyGuard.stdinResult(whole))
+    }
+
+    /** Without the end marker it is never a success, and not tried again when the key may have gone. */
+    @Test fun aYesWithoutTheEndMarkerIsNoSuccess() {
+        val end = "\n${StdinScript.MARK}0\n"
+        for ((said, want) in listOf(
+            "CR_REPLY SENDING\nCR_REPLY SENT\n$end" to null, "CR_REPLY SENDING\nCR_REPLY SENT\n" to RefuseReason.MAYBE_SENT,
+            "CR_REPLY SENDING\n" to RefuseReason.MAYBE_SENT, "CR_REPLY SENDING\n$end" to RefuseReason.MAYBE_SENT, "" to RefuseReason.MAYBE_SENT,
+            "CR_REPLY SENDING\nCR_REPLY STALE\n" to RefuseReason.PROMPT_CHANGED, "CR_REPLY SENDING\nCR_REPLY STALE\n$end" to RefuseReason.PROMPT_CHANGED,
+            StdinScript.TRUNCATED + "\n" to RefuseReason.NOT_VERIFIABLE,
+        )) assertEquals(want, ReplyGuard.stdinResult(said), said)
     }
 
     private fun boxShown(): Boolean {
@@ -466,5 +847,127 @@ class ReplyServerCommandTest {
         assertEquals("", keys(), "no key, no Enter, ever")
         assertEquals(RefuseReason.NOT_VERIFIABLE, ReplyGuard.idleCheckResult(""))
         assertEquals(RefuseReason.NOT_VERIFIABLE, ReplyGuard.idleCheckResult("CR_REPLY SENT"), "a send is no idle answer")
+    }
+
+    @Test fun tmuxThatSaysNothingIsNoSuccess() {
+        events(ev("work", 1_000), ev("perm", 2_000)); screen.writeText(PERM_SCREEN)
+        File(root, "if-shell.py").writeText("")
+        assertEquals(" ", yes("perm", 2_000)) // SENDING stays the last word
+    }
+
+    @Test fun aHookThatWritesALittleLaterIsSeen() {
+        events(ev("work", 1_000), ev("perm", 2_000)); screen.writeText(PERM_SCREEN)
+        meanwhile(1, "( sleep .15; printf '%s\\n' '${ev("perm", 2_030)}' >> '$home/.cache/claude-remote/events' ) >/dev/null 2>&1 &")
+        assertEquals("STALE ", yes("perm", 2_000))
+    }
+
+    @Test fun aLongDialogStillChecksItsPointer() {
+        val long = PERM_SCREEN.trimEnd().lines().toMutableList()
+        val at = long.indexOfFirst { "touch /tmp/x" in it }
+        val row = long[at]
+        // the event holds the description, so the command may be of any length
+        for (i in 1..150) long.add(at + i, row.replace("touch /tmp/x", "echo $i " + "a".repeat(110)))
+        val text = long.joinToString("\n")
+        events(ev("work", 1_000), ev("perm", 2_000)); screen.writeText(text)
+        assertEquals("SENT send-keys -t %3 Enter", yes("perm", 2_000))
+        meanwhile(null, screenBecomes(text.replace("❯ 1. Yes", "  1. Yes").replace("  2. Yes, and always", "❯ 2. Yes, and always")))
+        assertEquals("STALE ", yes("perm", 2_000))
+    }
+
+    /** W1: two agents edit files of one name; the pane has no room for `1 of 2` and the shown path is the end of both. */
+    @Test fun anoToAnAgentsEditNeedsAFileNameNobodyElseHasInTheTurn() {
+        val bg = "claude-remote-ev stop ${b64(tmux)} 1500 4242 ${b64("bg")}"
+        fun shown(path: String, width: Int = 45, tool: String = "Create file") {
+            File(root, "pane").writeText("0 $width\n")
+            val header = if (width < 60) " Create file  · from the general-purpose\n              agent\n" else " $tool · from the general-purpose agent\n"
+            screen.writeText("$RULE\n$header $path\n\n$DASH\n 1 x\n$DASH\n\n Do you want to create it?\n ❯ 1. Yes\n   2. No\n\n tab to amend · esc to cancel\n")
+        }
+        fun after(vararg said: String, newest: String = "Write: /h/proj/sub/package.json"): String {
+            events(ev("stop", 500), ev("work", 1_000), bg, *said.mapIndexed { i, s -> ev("perm", 2_000L + i, says = s) }.toTypedArray(), ev("perm", 9_000, says = newest))
+            return yes("perm", 9_000).trim().substringBefore(' ')
+        }
+        shown("package.json")
+        assertEquals("QUEUED", after("Write: /h/proj/package.json"))
+        assertEquals("QUEUED", after("Write: /h/proj/package.json", "Bash: neco", "Write: /h/proj/a.txt"))
+        assertEquals("QUEUED", after("Write: /" + "x".repeat(590)), "a text the hook cut may end with any name")
+        assertEquals("SENT", after("Write: /h/proj/package.json.bak", "Edit: /h/proj/package.json", "Bash: cat package.json", "Write: /h/package.json/x"))
+        assertEquals("SENT", after())
+        shown("s mezerou.txt")
+        assertEquals("QUEUED", after("Write: /h/a/s mezerou.txt", newest = "Write: /h/b/s mezerou.txt"))
+        shown("package.json", width = 200)
+        assertEquals("SENT", after("Write: /h/proj/package.json"), "with room for the count its absence says that no other waits")
+        // the other one belongs to a finished turn
+        shown("package.json")
+        events(ev("perm", 1_000, says = "Write: /h/proj/package.json"), ev("stop", 1_500), ev("perm", 9_000, says = "Write: /h/proj/sub/package.json"))
+        assertEquals("SENT", yes("perm", 9_000).substringBefore(' '))
+    }
+
+    private fun edited(newest: String, vararg before: String, path: String = "a.txt", tool: String = "Create file", began: String = ev("stop", 500)): String {
+        File(root, "pane").writeText("0 45\n")
+        screen.writeText("$RULE\n $tool  · from the general-purpose\n              agent\n $path\n\n$DASH\n 1 x\n$DASH\n\n Do you want to create it?\n ❯ 1. Yes\n   2. No\n\n tab to amend · esc to cancel\n")
+        events(*listOf(began).filter { it.isNotEmpty() }.toTypedArray(), ev("work", 1_000), *before, ev("perm", 9_000, says = newest))
+        return yes("perm", 9_000).trim().substringBefore(' ')
+    }
+
+    @Test fun whatElseWasAskedInTheTurnIsReadWhole() {
+        fun other(says: String) = ev("perm", 2_000, says = says)
+        fun many(n: Int) = (1..n).map { ev("perm", 2_000L + it, says = "Bash: c$it") }.toTypedArray()
+        assertEquals("QUEUED", edited("Edit: /h/b/a.txt", other("Edit: /h/a.txt"), tool = "Edit file"))
+        assertEquals("QUEUED", edited("Write: /h/b/x: a.txt", other("Write: /h/x: a.txt"), path = "x: a.txt"))
+        assertEquals("QUEUED", edited("Write: /h/b: c/a.txt", other("Write: /h/a.txt")))
+        assertEquals("QUEUED", edited("Write: /h/b/a.txt", ev("perm", 1_500, says = "Write: /h/a.txt"), *many(45)))
+        assertEquals("SENT", edited("Write: /h/b/a.txt", *many(38)))
+        assertEquals("QUEUED", edited("Write: /h/b/a.txt", "claude-remote-ev perm ${b64(tmux)} 2000 4242"), "an event without its text")
+        assertEquals("QUEUED", edited("Write: /h/b/a.txt", other("Write: /h/a.txt"), "claude-remote-ev stop ${b64(tmux)} 3000 4242 ${b64("bg")}"))
+    }
+
+    /** X1: an agent that compacts its context writes a `start` of its own while the other one waits. X4: the log is cut to its last rows. */
+    @Test fun onlyANewProcessOrAFinishedTurnEndsTheSearch() {
+        val other = ev("perm", 2_000, says = "Write: /h/a.txt")
+        fun start(source: String) = "claude-remote-ev start ${b64(tmux)} 3000 4242 ${b64("source=$source exe=2.1.358")}"
+        for (source in listOf("compact", "clear", "resume")) assertEquals("QUEUED", edited("Write: /h/b/a.txt", other, start(source)), source)
+        assertEquals("SENT", edited("Write: /h/b/a.txt", other, start("startup")))
+        assertEquals("SENT", edited("Write: /h/b/a.txt", other, ev("stop", 3_000)))
+        assertEquals("QUEUED", edited("Write: /h/b/a.txt", began = ""), "nobody knows what was cut off")
+    }
+
+    /** X5: signs that take two columns leave less room for the count. */
+    @Test fun aWideNameOfAnAgentTakesItsColumns() {
+        fun at(width: Int): String {
+            File(root, "pane").writeText("0 $width\n")
+            screen.writeText("$RULE\n Create file · from the 审查代码员 agent\n a.txt\n\n$DASH\n 1 x\n$DASH\n\n Do you want to create it?\n ❯ 1. Yes\n   2. No\n\n esc to cancel\n")
+            events(ev("stop", 500), ev("perm", 2_000, says = "Write: /h/a.txt"), ev("perm", 9_000, says = "Write: /h/b/a.txt"))
+            return yes("perm", 9_000).trim().substringBefore(' ')
+        }
+        // the header takes 40 columns
+        assertEquals(listOf("QUEUED", "SENT"), listOf(at(50), at(51)))
+    }
+
+    /** Y3: a name with the prompt sign in it is not the focus; a message being written that ends like such a rule still is the last one. */
+    @Test fun noReadsTheFocusAndNotTheName() {
+        fun no(shown: String): String {
+            sent.delete()
+            screen.writeText(shown)
+            events(ev("work", 1_000), ev("perm", 2_000))
+            return run(ServerExpectation.Dialog("perm", 2_000), "n", approve = true) + " " + keys().trim()
+        }
+        for (rule in listOf("──── ❯ ahoj ─", " ❯ dlouhe jmeno… ─")) {
+            assertEquals("CR_REPLY SENT send-keys -t %3 Escape", no(PERM_SCREEN.trimEnd() + "\n$rule\n"), rule)
+        }
+        // only the last row of the screen can be that rule: an option that ends like one keeps the focus
+        assertEquals("CR_REPLY SENT send-keys -t %3 Escape", no("────\n  Ask · Znak\n\n  Ktery?\n  ❯ 1. neco ─\n    2. jine\n\n  esc to cancel\n"))
+        assertEquals("CR_REPLY STALE ", no("❯ 1. starsi zprava\n────\n❯\u00a0text ─\n────\n"))
+    }
+
+    /** X2: in a session with a name the last row of the screen is a rule with it, under the dialog too. */
+    @Test fun aNamedRuleUnderTheDialogHidesNothing() {
+        for (rule in listOf("─".repeat(30) + " oprava chatu ─", "─ dlouhe jmeno pres celou sirku ─")) {
+            sent.delete()
+            events(ev("work", 1_000), ev("perm", 2_000))
+            screen.writeText(PERM_SCREEN.trimEnd() + "\n$rule\n")
+            assertEquals("SENT send-keys -t %3 Enter", yes("perm", 2_000), rule)
+            screen.writeText(PERM_SCREEN.replace("Vytvor soubor", "Jiny prikaz").trimEnd() + "\n$rule\n")
+            assertEquals("STALE ", yes("perm", 2_000), rule)
+        }
     }
 }

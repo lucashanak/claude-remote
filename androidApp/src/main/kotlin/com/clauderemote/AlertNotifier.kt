@@ -128,7 +128,9 @@ object AlertNotifier {
             val answerActions = when (answers.actions) {
                 // A permission is answered with Ano/Ne only: typed text + Enter would pick the
                 // selector's default, "Yes".
-                AlertAnswers.Actions.YES_NO -> listOf("Ano" to "y", "Ne" to "n").map { (label, answer) ->
+                AlertAnswers.Actions.YES_NO, AlertAnswers.Actions.NO_ONLY -> listOfNotNull(
+                    ("Ano" to "y").takeIf { answers.actions == AlertAnswers.Actions.YES_NO }, "Ne" to "n",
+                ).map { (label, answer) ->
                     Notification.Action.Builder(
                         android.graphics.drawable.Icon.createWithResource(context, android.R.drawable.ic_menu_send),
                         label,

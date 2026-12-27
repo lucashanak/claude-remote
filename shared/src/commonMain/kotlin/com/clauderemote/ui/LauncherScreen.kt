@@ -555,6 +555,7 @@ private fun SessionLauncherCard(
         alias = sessionAlias,
         pill = {
             PriorityStar(priority, onToggle = null)
+            DraftBadge(session.id, small = true)
             ModePillSmall(mode = session.mode)
         },
         badge = badge,

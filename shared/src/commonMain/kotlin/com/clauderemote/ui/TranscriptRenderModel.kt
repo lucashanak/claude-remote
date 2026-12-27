@@ -41,6 +41,7 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.lazy.LazyListScope
 import com.clauderemote.model.SessionActivity
 import com.clauderemote.session.status.RemoteSessionStatus
+import com.clauderemote.session.transcript.HistoryPhase
 import com.clauderemote.session.transcript.TranscriptEntry
 import com.clauderemote.voice.SpeakerButton
 import com.clauderemote.ui.components.CRCard
@@ -68,6 +69,8 @@ internal sealed class RenderItem {
         val expanded: Boolean,
     ) : RenderItem()
     data class TimeGap(val key: String, val label: String) : RenderItem()
+    /** The conversation goes on above; see [HISTORY_MARKER_KEY]. */
+    data class HistoryMarker(val phase: HistoryPhase) : RenderItem()
 }
 
 internal data class TurnMeta(val steps: Int, val durationMs: Long?)
@@ -210,13 +213,13 @@ internal fun buildRenderList(
     filtered: List<TranscriptEntry>,
     meta: Map<String, TurnMeta>,
     liveTurnDone: Boolean,
-    /** Backlog hit the tail cap — see [HISTORY_TRUNCATED_KEY]. */
-    historyTruncated: Boolean = false,
+    /** Not null: older messages are not loaded — see [HISTORY_MARKER_KEY]. */
+    history: HistoryPhase? = null,
     /** See [stopAnswerIds]. */
     answerIds: Set<String> = emptySet(),
     isExpanded: (String) -> Boolean,
 ): List<RenderItem> {
-    val head = if (historyTruncated) listOf(historyTruncatedMarker()) else emptyList()
+    val head = listOfNotNull(history?.let { RenderItem.HistoryMarker(it) })
     val anchors = filtered.indices.filter { isTurnAnchor(filtered[it]) }
     if (anchors.isEmpty()) return head + insertTimeGaps(groupConsecutiveTools(filtered))
     val out = ArrayList<RenderItem>(filtered.size)
@@ -299,20 +302,10 @@ private fun isTurnAnchor(entry: TranscriptEntry): Boolean = when (entry) {
 }
 
 /**
- * Key of the "earlier messages were not loaded" marker. Stable and namespaced
- * so it can never collide with an entry-derived item key.
+ * Key of the row that says the chat starts mid-conversation: the backlog hit the `tail -n` cap, or the head was cut in
+ * memory. A tap on it loads the part before. Stable and namespaced so it can never collide with an entry-derived item key.
  */
-internal const val HISTORY_TRUNCATED_KEY = "hist:truncated"
-
-/**
- * The chat starts mid-conversation whenever the backlog hit the `tail -n`
- * cap (or the in-memory entry cap trimmed the head). Saying so is cheap and
- * stops the user reading a half conversation as the whole one. It reuses the
- * TimeGap row — a labelled hairline is exactly the right weight for this; it
- * is deliberately NOT a "load more" button, since nothing loads more.
- */
-private fun historyTruncatedMarker() =
-    RenderItem.TimeGap(key = HISTORY_TRUNCATED_KEY, label = "earlier messages not loaded")
+internal const val HISTORY_MARKER_KEY = "hist:truncated"
 
 /**
  * Index of the turn's final answer: the last AssistantText followed only by
@@ -424,9 +417,9 @@ private fun isoToEpochSeconds(iso: String?): Long? {
 
 /**
  * Tool calls that render as standalone prominent cards — never folded into a
- * collapsed tool group: questions, todo checklists, subagent launches, plans.
+ * collapsed tool group: questions, subagent launches, plans.
  */
-private val standaloneTools = setOf("AskUserQuestion", "TodoWrite", "Task", "Agent", "ExitPlanMode")
+private val standaloneTools = setOf("AskUserQuestion", "Task", "Agent", "ExitPlanMode")
 
 /**
  * Walk the entries and fuse any run of two-or-more consecutive ToolCall
@@ -461,6 +454,7 @@ internal fun itemKey(item: RenderItem): String = when (item) {
     is RenderItem.ToolGroup -> "tg:" + item.calls.first().id
     is RenderItem.TurnSteps -> "ts:" + item.turnKey
     is RenderItem.TimeGap -> item.key
+    is RenderItem.HistoryMarker -> HISTORY_MARKER_KEY
 }
 
 /** Map every collapsible entry id to the key of the steps row that hides it. */

@@ -60,7 +60,7 @@ class LiveModelTest {
         )
         val control = ClaudeControlService(this, registry, tabs, status, notes, TerminalIOService(registry)) { _, _ -> }
         val typed = StringBuilder()
-        control.routeOverride = { ClaudeControlService.InputRoute({ typed.append(it) }, {}) }
+        control.routeOverride = { ClaudeControlService.InputRoute({ typed.append(it); true }, { true }) }
         control.switchModel("s", ClaudeModel.LOCAL)
         advanceUntilIdle()
         assertEquals("", typed.toString())

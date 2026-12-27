@@ -29,6 +29,11 @@ class AlertAnswersTest {
         assertEquals("Bash: ls", of(perm).body("Bash: ls"), "a harmless command: no warning")
     }
 
+    @Test fun aPermissionTheServerCannotCheckGetsOnlyNo() {
+        assertEquals(Actions.NO_ONLY, of(perm, text = "WebFetch: https://example.com").actions)
+        assertEquals(Actions.YES_NO, of(perm, text = null).actions, "nothing known yet: the check itself decides")
+    }
+
     @Test fun aDialogOnlyTheScreenSawKeepsItsButtonsWhileTheSessionHasHooks() {
         assertEquals(Actions.YES_NO, of(screen, hooks = true).actions, "the hook event may still join it")
         val a = of(screen, hooks = false, text = null)

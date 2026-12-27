@@ -696,7 +696,7 @@ class ScreenGalleryTest {
     private fun terminal(tabs: List<ClaudeSession>, act: Map<String, SessionActivity>, active: Int, keys: MutableSharedFlow<AppShortcut>? = null, reconnect: Map<String, ReconnectInfo> = emptyMap(), login: LoginFlowState? = null, grid: GridLayout = GridLayout.ONE): @Composable () -> Unit = {
         TerminalScreen(
             tabs = tabs, activeTabId = tabs.getOrNull(active)?.id, appSettings = settings(), onTabSwitch = {}, onTabClose = {}, onSessionLongPress = {}, onUsage = {}, onNewTab = {}, onMenuOpen = {},
-            onSendCommand = {}, onSwitchModel = {}, onSwitchEffort = {}, onSendEscape = {}, onReconnect = {}, onRestartClaude = {}, onRenameSession = { _, _ -> }, onAttachFile = { null }, onDownloadFile = { null },
+            onSendCommand = {}, onSwitchModel = {}, onSwitchEffort = {}, onSendEscape = {}, onReconnect = {}, onRestartClaude = {}, onRenameSession = { _, _ -> }, onAttachFile = { null }, onDownloadFile = { _, _ -> null },
             onSaveFile = { _, _ -> }, onFetchClaudeMd = { null }, onFetchCommands = { commands }, onAttachRemote = {}, remoteSessions = if (tabs.size > 1) D.remotes else emptyList(), contextPercent = 34, gitStatus = git, sessionUsagePercent = 42, weekUsagePercent = 91,
             sessionActivities = act, reconnectStatus = reconnect, loginFlow = login, onLogin = {}, latencyMs = 84, onNavigate = {}, onReopenClosed = {}, onToggleInvertColors = {}, onTerminalViewChange = {},
             terminalContent = { m -> Box(m.background(Color(0xFF0B0E14)).padding(8.dp), Alignment.TopStart) { Text(if (tabs.isEmpty()) "" else D.terminalText, style = CRType.mono, color = Color(0xFFD5D8DD)) } },

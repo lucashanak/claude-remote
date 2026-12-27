@@ -406,6 +406,17 @@ Targets were chosen by *churn × fragility*, not coverage percentage.
   backward-compat fixtures: a field rename must fail a test rather than
   silently wipe users' saved sessions and servers.
 
+- **The chat's server side.** `TranscriptStreamPollTest` and `TranscriptHistoryCommandTest` run the app's own shell
+  commands in a local `sh` over real files with a private HOME: filter, byte caps, offsets, rotation, the poll cadence and
+  the pages of older history.
+
+- **Dialogs.** `DialogScriptShellTest` runs the dialog card's script, sent as the app sends it, in a real shell over a
+  private tmux server whose pane imitates Claude's dialogs. It proves the script against that stand-in only. The check
+  against Claude itself is `tools/dialog-rig/check.py` (real Claude Code, fake API, own tmux socket, about an hour): a
+  manual step, part of no test task, to be run after any change of `DialogScript` or `ReplyGuard.serverCommand` and for
+  every new Claude Code version. `ReplyServerCommandTest` keeps the rig's `reply-perm.sh` / `reply-ask.sh` equal to what
+  the app sends (`UPDATE_GOLDEN=1` writes them anew).
+
 ## The integration lane
 
 15 tests in `shared/src/desktopIntegrationTest` drive the production connection,
@@ -581,9 +592,11 @@ it is a session target. The two forms differ deliberately, and
 
 ## Deliberately not covered
 
-- **`@Composable` rendering.** Screenshot/UI tests here cost far more to
-  maintain than they protect. The pure model behind the UI is tested instead
-  (transcript render models, diffing, parsing).
+- **Screenshot comparison.** No golden images of the UI. Decisions are tested
+  in the pure models (transcript render models, diffing, parsing); where the
+  behaviour is in the drawing itself (scrolling, what a tap does, what fits),
+  desktop tests draw the composable off screen and read its semantics,
+  positions and pixels. That says nothing about a phone or a watch.
 - **Live remote servers.** The integration lane covers real sshd/tmux/ET on
   loopback, but genuinely network-dependent behavior (Starlink egress-IP
   rotation, the Cloudflare WebSocket tunnel, ET resume across a real drop) is

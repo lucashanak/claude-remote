@@ -1,5 +1,6 @@
 package com.clauderemote.ui
 
+import com.clauderemote.session.transcript.HistoryPhase
 import com.clauderemote.session.transcript.TranscriptEntry
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -110,10 +111,10 @@ class TranscriptRenderFixesTest {
     fun aTruncatedBacklogAddsOneMarkerAtTheVeryTop() {
         val p1 = prompt("p1")
         val a1 = atext("a1")
-        val result = buildRenderList(listOf(p1, a1), emptyMap(), liveTurnDone = true, historyTruncated = true) { false }
+        val result = buildRenderList(listOf(p1, a1), emptyMap(), liveTurnDone = true, history = HistoryPhase.IDLE) { false }
         val head = result.first()
-        assertTrue(head is RenderItem.TimeGap && head.key == HISTORY_TRUNCATED_KEY)
-        assertEquals(1, result.count { it is RenderItem.TimeGap && it.key == HISTORY_TRUNCATED_KEY })
+        assertEquals(RenderItem.HistoryMarker(HistoryPhase.IDLE), head)
+        assertEquals(1, result.count { it is RenderItem.HistoryMarker })
         // and the conversation itself is untouched below it
         assertEquals(listOf(RenderItem.Single(p1), RenderItem.Single(a1, isFinalAnswer = true)), result.drop(1))
     }
@@ -123,21 +124,21 @@ class TranscriptRenderFixesTest {
         // The anchor-less path (pure tool activity / a summary-only prefix) is
         // a separate early return and had to learn about the marker too.
         val t1 = tool("t1")
-        val result = buildRenderList(listOf(t1), emptyMap(), liveTurnDone = true, historyTruncated = true) { false }
-        assertEquals(listOf(RenderItem.TimeGap(HISTORY_TRUNCATED_KEY, "earlier messages not loaded"), RenderItem.Single(t1)), result)
+        val result = buildRenderList(listOf(t1), emptyMap(), liveTurnDone = true, history = HistoryPhase.IDLE) { false }
+        assertEquals(listOf(RenderItem.HistoryMarker(HistoryPhase.IDLE), RenderItem.Single(t1)), result)
     }
 
     @Test
     fun anUntruncatedBacklogDrawsNoMarker() {
-        val result = buildRenderList(listOf(prompt("p1")), emptyMap(), liveTurnDone = true, historyTruncated = false) { false }
-        assertTrue(result.none { it is RenderItem.TimeGap })
+        val result = buildRenderList(listOf(prompt("p1")), emptyMap(), liveTurnDone = true, history = null) { false }
+        assertTrue(result.none { it is RenderItem.HistoryMarker })
     }
 
     @Test
     fun theTruncationMarkerKeyIsUniqueInTheRenderList() {
         // A duplicate LazyColumn key is a hard crash, not a glitch.
         val entries = listOf(prompt("p1"), tool("t1"), tool("t2"), atext("a1"), prompt("p2"))
-        val result = buildRenderList(entries, computeTurnMeta(entries), liveTurnDone = true, historyTruncated = true) { true }
+        val result = buildRenderList(entries, computeTurnMeta(entries), liveTurnDone = true, history = HistoryPhase.IDLE) { true }
         val keys = result.map { itemKey(it) }
         assertEquals(keys.size, keys.toSet().size)
     }

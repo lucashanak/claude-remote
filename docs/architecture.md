@@ -787,11 +787,201 @@ Claude Code 2.1.357 the session's name stands in the upper one (`──── na
 (` a long na… ─`, no `─` at its start). Such a row counts only with several marks at once: the blank before the name, ` ─` at
 the end in the colour of the lower rule, a lower rule of nothing but `─`, and its length. Dim text (a suggestion, with the
 cursor on it) was not typed; the character under the cursor in other text was. When in doubt there is no box, and
-nothing is typed. `cr-session` reads it so since v6, `zavri-session.sh` of the `poctiva` skill through `cr-session facts`. Not yet on this rule: crd
+nothing is typed. `cr-session` reads it so since v6, `zavri-session.sh` of the `poctiva` skill through `cr-session facts`.
+`DialogScript` and `DialogScreen`, which read the box only to tell
+whether a dialog is gone, know the covered upper rule in a plainer form (no colour check). In a session with a name
+(`/rename`, `--name`) Claude draws a rule with it in the last row of the screen under a dialog too: `DialogScript`,
+`DialogScreen` and `ReplyGuard` drop that row first (`below`), else nothing of the dialog would stand below the last rule.
+In a pane made narrower than the name that rule begins with a blank and an empty row stands above it. No from a
+notification leaves the same row out when it looks for the focus. Not yet on this rule: crd
 (`crd/internal/input/screen.go`: such a session is refused as one without a box).
 
 In the box C-u takes out one row of the screen, not the whole wrapped line (Claude 2.1.358). The guard, which takes out the
 line of a wake whose Enter got lost, repeats it and reads the box again before every key.
+
+## The chat view
+
+The chat (`ui/TranscriptView.kt`) draws the session's transcript, answers Claude's dialogs and keeps what is being
+written. Its parts that reach the server or the disk are below. They are covered by tests on the desktop (and the dialog
+rig); none of them has run on a phone, a watch or a Mac yet.
+
+### Chat markdown
+
+`RichBody` draws messages with multiplatform-markdown-renderer, which silently drops every token it has no case for.
+`ChatMarkdownFlavour` (GFM without `$…$` math) and `ChatMarkdownAnnotator` put back `~`, `$`, tags, mail autolinks and
+literal `*` / `_`; an HTML block is shown as its source. A new `Markdown()` call in the chat must pass both. A link
+without a scheme is a file on the session's server (`serverPathOfLink`). A message with a paragraph of over 1000
+unclosed `[` (the parser is quadratic in them) or with lists and quotes nested deeper than 30 (the drawing overflows the
+stack; a quote counts twice) is shown as plain text (`tooCostlyForMarkdown`). `[a][b]` is a link only with its `[b]: …`
+line in the same message, an unused `[X]: …` line is drawn as text, and list numbers come from the source. Under the
+desktop's inverted colours `LocalColorsInverted` makes pictures invert once more; dialogs are layers of their own and
+are not inverted.
+
+### Transcript backlog
+
+The first read of a transcript filters on the server: records the parser drops (every attachment but `queued_command`
+and a `task_reminder` that lists something, `api-request*`, `file-history-*`, `mode`, …) go before the newest 2000 lines
+are taken, the search goes 64 MB back and sends at most 6 MB. Hitting any of the three offers the part before (below).
+The filter is `TranscriptReadCommand.DROPPED` and must not name a record the parser reads. The offset is the end of the
+last complete line.
+
+A queued prompt and its `user` twin are paired one to one within a turn (ended by the stop record, Escape or an API
+error) by `PromptTwins`, one instance per file; a `user` record stamped before the queueing (beyond 1 s of clock slack)
+is never a twin.
+
+### Older history
+
+A chat holds the end of its transcript: the first read brings the last 2000 records that matter, and the list is cut at
+5000. The row at its top (`HistoryPhase`, null = the whole conversation is shown) loads the part before on a tap:
+`HistoryLoader` runs `HistoryReadCommand` over exec, 400 records or 3 MB at a time, as one of the server's two heavy
+transfers ([connection.md](connection.md#heavy-transfers)), and `TranscriptStream.applyHistory` puts the result before
+what is held. A record over 1 MB is left out, and a row says so. Nothing the live reads go by (`byteOffset`, the context
+figure, the prompt twins still waiting) moves, and the network read runs outside `pollMutex`. `HistoryCursor` holds the
+byte everything after which was read; it is replaced whenever it stops holding (the head was cut, the file got shorter,
+another conversation), and an answer asked for from another cursor is dropped. Without a byte the server looks for the
+record of the oldest entry held, at its last place and only among the records the chat reads (the dropped ones repeat
+tool call ids): a mistake then means an overlap, which the ids absorb, never a hole. New entries are compared with what
+is held, not with `seenIds`, which still know what was cut. A backlog that does not touch what is held (a long time
+away) replaces it, so the list has no hole in the middle. The head is cut, and loaded history let go, only between two
+records of the file (`atRecord`): the older part is read up to the record of the oldest entry held, so a record cut in
+half would keep a hole.
+
+Loaded history is limited over all sessions together (`HistoryLoader.MAX_CHARS`, 24 M characters): over it, the session
+off the screen the longest lets go. A session counts as on the screen while somebody collects its `history` flow, so
+only the UI may. One conversation stops at 12 000 entries. A session told that there is no room (`LIMIT`) is offered the
+tap again once what it and the other chats on the screen hold fits; `HistoryLoader` looks every 2 s, only while a
+session is at the limit.
+
+`TranscriptView` keeps the row that was on top where it was whenever the head of the list changes. A `LazyColumn` finds
+its first row by its key about a hundred items around, and only beyond that, or when that row is gone or is the history
+marker, is it asked for a place (`requestScrollToItem`): asking ends a scroll that runs, and at the entry limit every
+new record cuts the head.
+
+The reads of older history and of pictures need `tail`, `grep -b`, `awk`, `gzip` and `base64` as they are on the Linux
+box; BSD and macOS tools were not tried, and a busybox `grep` ends as "Couldn't load".
+
+### Pictures of tool results
+
+The exec read of a transcript empties the base64 of pictures (`TranscriptReadCommand.CUT_IMAGES`) after `tail -n` and
+before `tail -c`, so the records stay and the byte cap counts what is really sent; offsets still count the file. The
+parser keeps each picture's type and place (`ToolResult.images`). `ToolImageFetch` reads one picture by tool use id and
+index when the user opens the result: 4 MB of base64 at most, never from the path the tool was given, because that file
+may have changed. Two are read at a time in the app, never two of one server, and decoded one at a time. The place for a
+read is taken inside the server's heavy transfer, so neither a busy server nor one that stopped answering holds up the
+pictures of the others; the pictures of one server queue before it, so they never take both of its turns. Only pictures
+with a base64 source are numbered, in the parser and in the command alike. The live streams (streamd, crd) still carry
+the base64.
+
+### Task list
+
+`taskBoard(entries)` folds `TaskCreate` / `TaskUpdate` / `TodoWrite` calls, each where its successful result stands, and
+`task_reminder` attachments. A reminder is Claude's whole list and replaces everything before it: subagents change tasks
+without a trace in this transcript. A new task after a list that is all done starts a new list. The reminder is a
+`SystemNote` that is never drawn as a row.
+
+### Dialog cards
+
+The chat answers Claude's dialogs itself. While a session on the display waits, `DialogCards` reads its screen over exec
+(`DialogScript`, sent on stdin; at once, then every 5 s as `ExecKind.POLL`) and `DialogScreen` turns the capture into a
+permission, a question, a review or a plan. "No dialog" counts only when a second reading 1.5 s later says it too. What
+either side does not know for certain is `Unknown`: the card then only leads to the terminal, or offers No. A message
+half written in Claude's input box is such a case (`DRAFT`), never "no dialog". The kind of dialog comes from the screen,
+never from the hook event: tools of one turn ask at once, and their hooks fire together, in any order.
+
+A tap carries the token of the card it was made on: the pane's newest hook event, the pane with its pid, and the dialog's
+text hash, place in the queue and pane size. The server takes a lock of the pane, leaves a mark and compares the token.
+In the same tmux call that sends the key it compares every row of the dialog once more, whole and in its place, the
+pointer included; a condition over 14 000 bytes goes to `tmux source-file -` on stdin, over 60 000 bytes there is no Yes
+(`BIG`). tmux tells only the first row a text stands in, so of a row that repeats the later ones are compared just before
+that call, not in it: such a Yes takes a hold. A changed dialog gets no key and is shown anew; the app never repeats a
+step. The mark is taken back when no key went out (a `SIGKILL` leaves it: the card then says it was already sent, and the
+way is the terminal, never a second key). A step needs a hook event: without the hooks the card only shows the dialog.
+
+`SENT` needs a proof: the input box, another place in the queue, an answered question's event, another text at the same
+pane size, or the dialog's own next event. A resize alone proves nothing. Without a proof the step is `MAYBE`, and the
+card then holds its buttons until that dialog is provably gone, whatever new hooks or widths come meanwhile; after a key
+that provably changed nothing (`UNMOVED`, except a tick) only No stays. A text that was typed and not sent is said so and
+is finished in the terminal.
+
+Yes goes only to a permission shown whole, with its one pointer on exactly `1. Yes`. Options are reached with arrows,
+never by their number, because `2` on a permission allows for good. A plan can be refused from the card and is approved
+only in the terminal. No (Escape) needs less: the header, the question and the options. It goes also where a Yes does
+not: a hidden part (`WITHHELD`: `[+N chars]`, `not all shown`, `places not shown`, `approval withheld`), a dialog cut off
+by the pane (`CUT`), a second pointer in its text (`POINTER`), one too big to check (`BIG`). A dialog the script could not
+read whole gets it only when a hook announced it (`perm` / `ask`). The trust dialog is announced by no hook and gets no
+key: Escape there ends Claude.
+
+A Bash command takes a tap only when it is one row made of a short list of reading commands (`onlyReads`); every other
+command, a risky or unknown tool, a warning by Claude, a repeated row and text not scrolled to its end take a hold. So
+does a file that runs by itself (git and Claude hooks, `.husky`, autostart, shell profiles, `.gitconfig`, `.git/config`,
+`.envrc`, `.mcp.json`, crontab, systemd units, SSH configuration and keys, `.claude/settings*.json`; the whole list is
+`RUN_FILES`). That rule is the card's own;
+`PermRisk` and the Velín are unchanged. It sees only the path the dialog shows: with Claude standing inside `.git/hooks`
+or `.claude` that is a bare file name, and a tap is enough.
+
+The terminal opens by itself only when the card cannot answer, and not while a message is being written. Shapes were
+measured on Claude Code 2.1.358 (dialogs of MCP tools were not): run `tools/dialog-rig/check.py` for every new version.
+A shape the script does not know ends as `Unknown`.
+
+### "Yes" from a notification
+
+`ReplyGuard.serverCommand` sends Enter only when the dialog on the screen is the one of the event the notification was
+made from: its description or command, its file (after a `cd` the end of its path), or its question and first option, the
+one Enter takes; the other options are not compared. After that proof it waits 0.3 s, reads the newest event and the rows
+again and sends Enter in the same tmux call that checks the rows. A dialog is drawn before its own hook has run, so "the
+newest event is still mine" is no proof. Another dialog is `STALE`; a text the hook cut (600 bytes), a dialog cut off and
+a missing proof are `UNPROVEN`; several dialogs waiting are `QUEUED`. In a narrow pane, where an agent's header has no
+room for `1 of 2`, a permission is `QUEUED` also when another event of the turn says the same, or is an edit of a file of
+the same name (`namesake`: the path on the screen may be the end of either). The turn is searched back to a finished `stop`,
+an `end` or the `start` of a new process; the `start` an agent writes when it compacts its context is no boundary, and a
+log cut before any boundary refuses. The script goes on stdin (`StdinScript`):
+without its end marker the result is never a success and is not repeated. Where the event names nothing to compare
+(`offersYes`: web, skills, MCP, a cut text) the notification and the watch show no "Ano"; "Ne" stays.
+
+Known limits, of the notification and the card:
+- A notification shows no content. Its "Ano" passes also for an edit Claude shows only a part of and for a file that runs
+  by itself, where the card wants a hold or offers only No.
+- The event of a Bash call with a description carries the description, not the command: two commands with one description
+  are told apart only by the second reading after 0.3 s.
+- A change only in the second occurrence of a repeated row, made between the last check of the screen and the key, is not
+  seen.
+- A message being written that is longer than its box (its first row scrolled away) leaves the card without a known dialog.
+- No has a short condition and may refuse the dialog that followed the one on the card. That is the safe direction.
+
+### Drafts and the message field
+
+What is written and not sent is kept per tab in `PromptDrafts` and, through `DraftStore`, in a file of its own
+(`noBackupFilesDir/drafts.json` on Android, `~/.claude-remote/drafts.json` on the desktop; replaced as a whole, mode
+0600). It is written 0.8 s after the last change and at the latest 3 s after the first, at once when the field is
+emptied; a failed write is tried again every 15 s. A file that cannot be read is never replaced: the tries grow apart to
+5 minutes, after the third the user is told once (`PromptDrafts.notice`, shown by `App`), and from then on only the timer
+and `flush` try. A damaged file is copied to `drafts.json.bad` first, which goes at the first start after 7 days, and one
+odd record does not take the others. A draft goes with its tab, but only when a tab list that held the tab loses it: an
+empty list at start says nothing. A draft without a tab waits 7 days and is given to another tab only when server and
+Claude conversation id match, never by the tmux name. Text shaped like a login code or an API key is never written; while
+a login is open in the tab only its attachments are. Of a text over 200 000 characters the last version that fitted
+stays.
+
+An empty field sends nothing; only over the terminal view Send stays an Enter. Direction marks, escape sequences and control
+characters (but new lines and tabs) are taken out of what is sent, and a trailing `\` gets a space behind it (`sendableText`).
+
+### Attachments on the phone
+
+"+" offers camera, gallery and files (`AttachMenu`). Each request (`AttachRequests`) has a directory in `cacheDir/capture`
+and an activity-result launcher of its own, so the answer reaches the session it was asked for even when Android ended the
+app under the camera. What an Activity does with its answers is decided in `AttachActivity` (shared, tested in Android's
+call order); `PhoneAttach` only registers and opens. An answer counts once; what this process waits for is never cleaned
+up by a second Activity. `AttachFlow` uploads one file per server at a time (it is read only when its turn comes), puts
+the path into the draft and deletes the local file only when `PromptDrafts.stored` says that the draft on the disk has it;
+what an ended process left is resumed by the next Activity, created anew or restored; an answered request older than 24
+hours is not, and the user is told the names before its files are deleted. A full phone never fails the app: a new request
+is refused with a message, one under way goes on from the memory. A file may have 50 MB, a picture 100 MB (double that for
+one selection), and 200 MB of the phone stay free; what is over is refused, not cut. Pictures are always encoded anew
+(2000 px, upright, no EXIF); "Soubor" sends the original. Never declare `android.permission.CAMERA`:
+`ACTION_IMAGE_CAPTURE` would then require it.
+
+On the server every upload, of the desktop too, gets a directory of its own under `/tmp/claude-uploads`, so a second
+`image.png` does not replace one Claude may not have read yet.
 
 ## Priority sessions (★ „Prioritní“)
 
@@ -870,7 +1060,7 @@ User preferences grouped by category:
 | Claude | `defaultMode`, `defaultModel` |
 | Connection | `defaultPort`, `connectionType`, `autoReconnect`, `connectTimeout` |
 | Connection (experimental) | `comm_pool`, `comm_exec`, `comm_hooks`, `comm_lazy`, `comm_fg_deadlink`, `comm_warm_tabs` (5-8), `comm_bg_park_grace_s` (10-3600), `comm_legacy_servers` — see [connection.md](connection.md#communication-redesign-flags-and-seams) |
-| UI (Android) | `suppressSystemKeyboard`, `hapticFeedback`, `themeMode` |
+| UI (Android) | `suppressSystemKeyboard`, `hapticFeedback` (`themeMode` is still stored; nothing shows or reads it) |
 | Security | `biometricLockEnabled` |
 
 ### PlatformPreferences (`expect/actual`)

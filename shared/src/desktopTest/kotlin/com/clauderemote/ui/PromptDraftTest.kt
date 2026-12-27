@@ -243,7 +243,14 @@ class PromptDraftTest {
         val gate = CompletableDeferred<List<String>?>()
         val a = drafts.of("a"); val b = drafts.of("b")
         a.setInput("a"); b.setInput("b"); b.attach { gate.await() }
-        drafts.retain(setOf("a", "c"))
+        val seen = hashSetOf("a", "b")
+        drafts.sync(listOf("a", "c").map { id ->
+            ClaudeSession(
+                id = id, server = SshServer(id = "s", name = "s", host = "127.0.0.1", username = "u"), folder = "/tmp", mode = ClaudeMode.NORMAL,
+                model = ClaudeModel.DEFAULT, tmuxSessionName = "claude-server-$id", connectionType = ConnectionType.SSH,
+            )
+        }, seen)
+        assertEquals(setOf("a", "c"), seen)
         assertTrue(a === drafts.of("a") && b !== drafts.of("b"))
         assertFalse(b.uploading); gate.complete(listOf("/u/late")); assertTrue(b.files.isEmpty())
     }
@@ -297,7 +304,7 @@ class PromptDraftTest {
     @Test fun theBarSaysWhatDidNotUpload() = Bar(attach = { AttachedFiles(listOf("/u/a.txt"), listOf("b.png")) }).run { bar ->
         click(24f, 24f)
         val withNotice = bar.height
-        drafts.of("a").failed = emptyList(); settle()
+        drafts.of("a").closeFailed(); settle()
         assertTrue(withNotice > bar.height + 20, "$withNotice vs ${bar.height}")
     }
 

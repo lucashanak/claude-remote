@@ -4,16 +4,25 @@ import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.toComposeImageBitmap
 import org.jetbrains.skia.Image
 
+/** 200 MB decoded. A small file can claim any size, and skia takes the memory for all of it before the first pixel. */
+private const val MAX_PIXELS = 50_000_000L
+
+/** The picture, its pixels not decoded yet; null when there would be too many of them. */
+private fun open(bytes: ByteArray): Image? =
+    Image.makeFromEncoded(bytes).takeIf { it.width.toLong() * it.height <= MAX_PIXELS }
+
 actual fun decodeImageBitmap(bytes: ByteArray): ImageBitmap? = try {
-    Image.makeFromEncoded(bytes).toComposeImageBitmap()
+    open(bytes)?.toComposeImageBitmap()
 } catch (_: Throwable) {
     null
 }
 
 actual fun decodeImageBitmapScaled(bytes: ByteArray, maxDimension: Int): ImageBitmap? = try {
-    val image = Image.makeFromEncoded(bytes)
-    val longest = maxOf(image.width, image.height)
-    if (longest <= maxDimension) {
+    val image = open(bytes)
+    val longest = image?.let { maxOf(it.width, it.height) } ?: 0
+    if (image == null) {
+        null
+    } else if (longest <= maxDimension) {
         image.toComposeImageBitmap()
     } else {
         val scale = maxDimension.toFloat() / longest

@@ -58,6 +58,9 @@ data class WearSessionInfo(
     // once the session shows a different prompt. New trailing field
     // (defaulted) to stay wire-compatible with wearApp.
     val prompt: String? = null,
+    // The server could never check an "Ano" for this prompt (ReplyGuard.offersYes): the watch
+    // offers only "Ne". Trailing default: an older watch ignores it.
+    val noYes: Boolean = false,
 )
 
 @Serializable
@@ -502,6 +505,7 @@ object WearSync {
             // zero stamp, so an older watch build still draws its list and never sees a "new message" to buzz for;
             // the payload sheds ~2 KB per waiting session, and no LLM summary is made for a row the wrist never shows.
             val withText = com.clauderemote.session.wear.WatchJarvis.carriesText(activity)
+            val prompt = com.clauderemote.session.service.ReplyGuard.promptShown(notifiedPrompt, activities[tab.id])
             WearSessionInfo(
                 id = tab.id,
                 title = tab.tabTitle,
@@ -517,8 +521,8 @@ object WearSync {
                 notifyBody = resolvedText?.takeIf { withText && it != liveText },
                 // Judged against the activity of THIS row, so the watch never
                 // offers Ano/Ne bound to a ready prompt or the reverse.
-                prompt = com.clauderemote.session.service.ReplyGuard
-                    .promptShown(notifiedPrompt, activities[tab.id])?.encode(),
+                prompt = prompt?.encode(),
+                noYes = !orch.offersYes(tab.id, prompt),
             )
         }.also { urgency.note(rows, urgencyNow()) }
     }

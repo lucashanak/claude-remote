@@ -216,6 +216,7 @@ internal fun itemTimestamp(item: RenderItem): String? = when (item) {
     is RenderItem.ToolGroup -> item.calls.first().timestamp
     is RenderItem.TurnSteps -> null
     is RenderItem.TimeGap -> null
+    is RenderItem.HistoryMarker -> null
 }
 
 /**

@@ -6,6 +6,7 @@ import com.clauderemote.model.ClaudeSession
 import com.clauderemote.model.SessionActivity
 import com.clauderemote.model.SessionStatus
 import com.clauderemote.session.ClaudeConfig
+import com.clauderemote.session.DialogView
 import com.clauderemote.session.TabManager
 import com.clauderemote.session.service.crp.codec.CrpInOnce
 import com.clauderemote.session.service.crp.input.CrpInput
@@ -45,6 +46,10 @@ private val BRACKETED_PASTE = Regex("\u001b\\[200~[\\s\\S]*?(?:\u001b\\[201~|\\z
  * banner still echoes to the active tab.
  */
 private const val REPLY_EXEC_MS = 8_000L
+
+/** A dialog's step walks to its option key by key, each one checked. */
+private const val DIALOG_STEP_MS = 20_000L
+private const val DIALOG_READ_MS = 8_000L
 
 /** The screen read of a pending approval, while a message waits for it. */
 private const val SCREEN_EXEC_MS = 3_000L
@@ -226,14 +231,14 @@ internal class ClaudeControlService(
      */
     internal var parkedDeliverable: (String) -> Boolean = { false }
 
-    /** Test seam: replaces the exec of [sendCheckedReply] ((serverId, command) -> stdout, null = failed). */
+    /** Test seam: replaces the exec of [sendCheckedReply] ((serverId, command) -> stdout, null = failed); a dialog answer is the script on stdin. */
     internal var replyExecOverride: (suspend (String, String) -> String?)? = null
 
     /**
      * Type a reply into the session through one exec that first checks the server's hook event
      * log against [expect] ([ReplyGuard.serverCommand]). Not through the PTY: the check and the
      * keys must run in the same shell on the server. [approve]: a `y` / `n` dialog answer, sent
-     * with its Enter in one tmux call. Returns null when sent, else why not: an exec that never
+     * on stdin ([StdinScript]): the check of a "yes" outgrows an exec request. Returns null when sent, else why not: an exec that never
      * ran fails closed, one that broke off after it started may have sent the keys.
      */
     suspend fun sendCheckedReply(
@@ -259,7 +264,11 @@ internal class ClaudeControlService(
         val exec = replyExecOverride
         val out = try {
             inTurnOfChat(sessionId) {
-                if (exec != null) exec(tab.server.id, cmd) else registry.execRead(tab.server.id, cmd, totalMs = REPLY_EXEC_MS)
+                when {
+                    exec != null -> exec(tab.server.id, cmd)
+                    approve -> registry.execRun(tab.server.id, StdinScript.EXEC, stdin = StdinScript.stdin(cmd), totalMs = REPLY_EXEC_MS)?.stdout
+                    else -> registry.execRead(tab.server.id, cmd, totalMs = REPLY_EXEC_MS)
+                }
             }
         } catch (e: kotlinx.coroutines.CancellationException) {
             throw e
@@ -275,7 +284,7 @@ internal class ClaudeControlService(
             FileLogger.log(TAG, "checked reply exec failed for $sessionId: ${e.message}")
             return CheckedReply(RefuseReason.MAYBE_SENT)
         }
-        val why = ReplyGuard.serverResult(out)
+        val why = if (approve && out != null) ReplyGuard.stdinResult(out) else ReplyGuard.serverResult(out)
         if (why == null) {
             // What sendClaudeCommand does around a PTY send: the dot goes to WORKING, a dialog
             // hold ends, the detector re-arms.
@@ -283,6 +292,80 @@ internal class ClaudeControlService(
             noteSent(sessionId, text + "\r")
         }
         return CheckedReply(why, if (why == null) ReplyGuard.sentAtServerMs(out) else null)
+    }
+
+    /** Test seam: replaces the exec of the dialog card ((serverId, script) -> stdout, null = no route). */
+    internal var dialogExecOverride: (suspend (String, String) -> String?)? = null
+
+    /** The dialog on the tab's screen right now ([DialogScript]); null = not read. A [periodic] reading may be skipped. */
+    internal suspend fun readDialog(sessionId: String, periodic: Boolean): DialogScript.State? {
+        val tab = tabManager.getTab(sessionId) ?: return null
+        return try {
+            dialogExec(tab.server.id, DialogScript.read(tab.tmuxSessionName), DIALOG_READ_MS, periodic)?.let { DialogScript.parse(it).state }
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            FileLogger.log(TAG, "dialog of $sessionId not read: ${(e as? ExecUnavailable)?.reason ?: e.message}")
+            null
+        }
+    }
+
+    /**
+     * One step of the dialog card in the dialog [token] names. Checked by the server alone: the prompt the app knows of may be the
+     * screen detector's, which has no hook event to check. Only a step after which no dialog is left counts as input
+     * ([noteSent]): in the middle of several questions, or with the next dialog already there, Claude still waits.
+     */
+    internal suspend fun dialogStep(sessionId: String, token: DialogToken, act: DialogAct): DialogScript.Reply {
+        val tab = tabManager.getTab(sessionId)
+        if (tab == null || !canDeliverNow(sessionId)) return DialogScript.Reply(DialogOutcome.OFFLINE, null)
+        val before = status.promptTokens.current(sessionId)?.prompt
+        val reply = try {
+            val out = inTurnOfChat(sessionId) {
+                dialogExec(tab.server.id, DialogScript.step(tab.tmuxSessionName, token, act), DIALOG_STEP_MS, periodic = false)
+            }
+            if (out == null) DialogScript.Reply(DialogOutcome.OFFLINE, null) else DialogScript.parse(out)
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: ExecUnavailable) {
+            DialogScript.Reply(
+                when (e.reason) {
+                    // the script never started
+                    ExecUnavailableReason.NOT_UP, ExecUnavailableReason.GATE_TIMEOUT, ExecUnavailableReason.REFUSED -> DialogOutcome.FAILED
+                    ExecUnavailableReason.TIMEOUT, ExecUnavailableReason.IO -> DialogOutcome.MAYBE
+                },
+                null,
+            )
+        } catch (e: Exception) {
+            FileLogger.log(TAG, "dialog step in $sessionId failed: ${e.message}")
+            DialogScript.Reply(DialogOutcome.MAYBE, null)
+        }
+        // never what the dialog says or what was written
+        FileLogger.log(TAG, "Dialog step ${act::class.simpleName} in $sessionId (${token.event}): ${reply.outcome}, now ${reply.state?.kind?.name}")
+        if (reply.outcome == DialogOutcome.SENT && reply.state?.view is DialogView.Gone) {
+            // the hook of the next dialog may have come while the step ran: that one still waits, and its card reads it
+            val now = status.promptTokens.current(sessionId)?.prompt
+            if (now == null || now == before) dialogAnswered(sessionId)
+        }
+        return reply
+    }
+
+    /** The tab still says a dialog waits, but its screen shows none: answered in the terminal or elsewhere, which no hook reports. */
+    internal fun dialogGone(sessionId: String) {
+        if (status.currentActivity(sessionId) == SessionActivity.APPROVAL_NEEDED) dialogAnswered(sessionId)
+    }
+
+    private fun dialogAnswered(sessionId: String) {
+        notifications.promptDetector.onUserInput(sessionId)
+        noteSent(sessionId, "\r")
+    }
+
+    /** stdout of [script], null = no route; what did not come back whole is told by [DialogScript.parse]. */
+    private suspend fun dialogExec(serverId: String, script: String, totalMs: Long, periodic: Boolean): String? {
+        dialogExecOverride?.let { return it(serverId, script) }
+        return registry.execRun(
+            serverId, StdinScript.EXEC, stdin = StdinScript.stdin(script), totalMs = totalMs,
+            kind = if (periodic) ExecKind.POLL else ExecKind.SHORT, periodic = periodic,
+        )?.stdout
     }
 
 
@@ -633,7 +716,7 @@ internal class ClaudeControlService(
     /**
      * Type [command] as discrete keystrokes with small gaps, then Enter
      * after a longer pause — mirrors the chat input's slash-command send
-     * path (TerminalScreen's PromptInputBar/ExpandedInput). Sending a slash
+     * path (TerminalScreen's PromptInputBar). Sending a slash
      * command as one burst (whole string + \n in a single write) is detected
      * by Claude's TUI as a paste: it lands as literal text in the prompt
      * ("//model opus") instead of driving the interactive picker, so nothing

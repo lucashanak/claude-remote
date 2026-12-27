@@ -178,7 +178,7 @@ class ChatOverCrdWiringTest {
         tab("t1", SessionStatus.ACTIVE)
         val sent = CopyOnWriteArrayList<String>()
         o.claudeControlForTest.routeOverride = { com.clauderemote.session.service.ClaudeControlService.InputRoute({ true }, { true }) }
-        o.claudeControlForTest.replyExecOverride = { _, cmd -> sent += cmd; "CR_REPLY SENT" }
+        o.claudeControlForTest.replyExecOverride = { _, cmd -> sent += cmd; "CR_REPLY SENT\n\n__CR_END__0" }
         val status = field<com.clauderemote.session.service.StatusService>(o, "statusService")
         val at = System.currentTimeMillis()
         val (pressed, next) = listOf(at - 5_000, at).map {
@@ -188,13 +188,33 @@ class ChatOverCrdWiringTest {
         assertEquals(RefuseReason.PROMPT_CHANGED, runBlocking { o.claudeControlForTest.answerDialog("t1", pressed) })
         assertEquals(0, sent.size, "the dialog on the screen is another one")
         assertEquals(null, runBlocking { o.claudeControlForTest.answerDialog("t1", next) }); assertEquals(1, sent.size)
+        // K-2: the script was cut off in the middle, its Enter may have gone
+        o.claudeControlForTest.replyExecOverride = { _, _ -> "CR_REPLY SENT\n" }
+        val last = PromptFingerprint(com.clauderemote.session.service.NotifyKeys.hook("perm", "claude-box-t1", at + 1), PromptKind.PERMISSION)
+        status.updateActivity("t1", SessionActivity.APPROVAL_NEEDED); status.promptTokens.note("t1", last)
+        assertEquals(RefuseReason.MAYBE_SENT, runBlocking { o.claudeControlForTest.answerDialog("t1", last) })
+    }
+
+    /** V7: a notification and the watch learn it from the event of that very prompt. */
+    @Test fun anAlertOffersAYesOnlyForAnEventTheServerCanCheck() {
+        val o = orchestrator()
+        tab("t1", SessionStatus.ACTIVE)
+        val status = field<com.clauderemote.session.service.StatusService>(o, "statusService")
+        fun prompt(at: Long) = PromptFingerprint(com.clauderemote.session.service.NotifyKeys.hook("perm", "claude-box-t1", at), PromptKind.PERMISSION)
+        val now = System.currentTimeMillis()
+        status.promptTokens.note("t1", prompt(now), text = "WebFetch")
+        assertFalse(o.offersYes("t1", prompt(now)))
+        assertTrue(o.offersYes("t1", prompt(now - 9)), "nothing is known of another one")
+        assertTrue(o.offersYes("t1", null))
+        status.promptTokens.note("t1", prompt(now + 1), text = "Bash: ls")
+        assertTrue(o.offersYes("t1", prompt(now + 1)))
     }
 
     /** The UI's side of R8: which buttons take the chat's way. */
     @Test fun onlyTheChatsOwnControlsAreWiredToIt() {
         val ui = File("src/commonMain/kotlin/com/clauderemote/ui")
         val screen = File(ui, "TerminalScreen.kt").readText()
-        assertTrue("onClick = { onSendChatCommand(snip) }" in screen)
+        assertTrue("onClick = { countOwnSend(); onSendChatCommand(snip) }" in screen)
         assertTrue("onEsc = if (effectiveTerminalView == CRTerminalView.Transcript) onSendChatEscape else onSendEscape," in screen)
         assertTrue("onClick = { onSendChatCommand(cmd.command); draft.setInput(\"\") }" in File(ui, "TerminalPromptInput.kt").readText())
         // H1: what is picked under the chat goes the way that says so there; an empty field sends no Enter

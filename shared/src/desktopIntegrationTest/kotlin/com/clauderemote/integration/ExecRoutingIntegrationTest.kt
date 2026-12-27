@@ -233,12 +233,11 @@ class ExecRoutingIntegrationTest {
         val ops = RemoteOpsService(CoroutineScope(Job()), registry, tabs)
         val tag = "f5i-" + java.util.UUID.randomUUID()
         for (name in listOf("$tag it's.png", "$tag příloha ž.png", "$tag \$HOME `x`.png", "$tag two\nlines.png")) {
-            val file = File("/tmp/claude-uploads", name)
+            val file = File(ops.uploadFile("t1", name.toByteArray(Charsets.UTF_8), name))
             try {
-                val path = ops.uploadFile("t1", name.toByteArray(Charsets.UTF_8), name)
-                assertEquals(file.path, path)
-                assertEquals(name, File(path).readText(Charsets.UTF_8))
-            } finally { file.delete() }
+                assertEquals(name, file.name)
+                assertEquals(name, file.readText(Charsets.UTF_8))
+            } finally { file.delete(); file.parentFile.delete() }
         }
     }
 

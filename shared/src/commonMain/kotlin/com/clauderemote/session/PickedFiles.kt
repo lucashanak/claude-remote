@@ -21,8 +21,6 @@ class PickedFiles(val files: List<Pair<ByteArray, String>>, val unreadable: List
     companion object {
         const val MB = 1024L * 1024
 
-        /** One pick is held in memory whole, and the upload itself has no limit of its own (about 200 KB/s). */
-        const val ATTACH_MAX_BYTES = 50 * MB
         const val KEY_MAX_BYTES = 1 * MB
         private const val SHOWN = 3
     }

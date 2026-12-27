@@ -51,6 +51,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import com.clauderemote.model.ClaudeModel
 import com.clauderemote.model.ClaudeMode
 import com.clauderemote.model.ClaudeSession
@@ -59,6 +60,7 @@ import com.clauderemote.model.SessionStatus
 import com.clauderemote.session.CommandFetcher
 import com.clauderemote.session.SlashCommand
 import com.clauderemote.session.status.RemoteSessionStatus
+import com.clauderemote.session.transcript.HistoryPhase
 import com.clauderemote.session.transcript.TranscriptEntry
 import com.clauderemote.ui.components.CRCard
 import com.clauderemote.ui.components.CRStatus
@@ -71,6 +73,7 @@ import com.clauderemote.ui.theme.CRTerminalView
 import com.clauderemote.ui.theme.CRTheme
 import com.clauderemote.ui.theme.CRType
 import com.clauderemote.ui.theme.LocalCRTerminalView
+import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.launch
 
 // ---------------------------------------------------------------------------
@@ -142,16 +145,16 @@ fun TerminalScreen(
     onRestartClaude: ((String) -> Unit)? = null,
     onRenameSession: ((sessionId: String, newAlias: String) -> Unit)? = null,
     onAttachFile: (suspend () -> List<String>?)? = null,
-    onDownloadFile: (suspend (path: String) -> ByteArray?)? = null,
+    /** The phone's camera, gallery and files, for the session whose field it was tapped in; replaces [onAttachFile]. */
+    onAttach: ((sessionId: String, com.clauderemote.session.AttachKind) -> Unit)? = null,
     /**
-     * Like [onDownloadFile] but for a NAMED session. Inline images need it:
-     * onDownloadFile always reads from the active tab, so in the pane grid an
-     * image in another session's answer would be looked up in the wrong folder,
-     * or on the wrong server.
+     * These three take the session whose answer names the path: in the pane grid
+     * it is not always the active one, and its folder and server decide.
      */
+    onDownloadFile: (suspend (sessionId: String, path: String) -> ByteArray?)? = null,
     onLoadSessionFile: (suspend (sessionId: String, path: String) -> ByteArray?)? = null,
     /** Narrows chat file-path candidates to the ones that are really files on the server. */
-    onVerifyPaths: (suspend (List<String>) -> Set<String>)? = null,
+    onVerifyPaths: (suspend (sessionId: String, List<String>) -> Set<String>)? = null,
     onSaveFile: ((bytes: ByteArray, suggestedName: String) -> Unit)? = null,
     /** The active tab's CLAUDE.md; null = it could not be read. */
     onFetchClaudeMd: (suspend () -> com.clauderemote.session.ClaudeMdFile?)? = null,
@@ -204,7 +207,7 @@ fun TerminalScreen(
     onJumpToLatest: (() -> Unit)? = null,
     transcriptEntries: List<TranscriptEntry> = emptyList(),
     /** Active session's chat is missing older history (see TranscriptStream). */
-    transcriptHistoryTruncated: Boolean = false,
+    transcriptHistory: HistoryPhase? = null,
     remoteStatus: RemoteSessionStatus? = null,
     onTerminalContentVisible: (() -> Unit)? = null,
     activeClaudeSessionId: String? = null,
@@ -216,8 +219,8 @@ fun TerminalScreen(
     gridLayout: com.clauderemote.model.GridLayout = com.clauderemote.model.GridLayout.ONE,
     paneSessions: List<String?> = listOf(null, null, null, null),
     paneTranscripts: List<List<TranscriptEntry>> = listOf(emptyList(), emptyList(), emptyList(), emptyList()),
-    /** Per-pane counterpart of [transcriptHistoryTruncated]; mirrors paneTranscripts. */
-    paneHistoryTruncated: List<Boolean> = listOf(false, false, false, false),
+    /** Per-pane counterpart of [transcriptHistory]; mirrors paneTranscripts. */
+    paneHistory: List<HistoryPhase?> = listOf(null, null, null, null),
     focusedPaneIndex: Int = 0,
     onSetLayout: ((com.clauderemote.model.GridLayout) -> Unit)? = null,
     // FIX 1: (paneIndex, sessionId?) — index-based focus guarantees exactly
@@ -288,6 +291,11 @@ fun TerminalScreen(
     onOpenVelin: (() -> Unit)? = null,
     /** Model id of the active session's newest answer, see [liveModel]. */
     liveModelId: String? = null,
+    /** What is written for each session and not sent yet. */
+    drafts: PromptDrafts = PromptDrafts.shared,
+    /** Claude's dialogs by session, as the chat answers them; a session without one is answered in the terminal. */
+    dialogs: Map<String, com.clauderemote.session.service.DialogCardState> = emptyMap(),
+    onDialogAct: (sessionId: String, shown: com.clauderemote.session.service.DialogCardState.Open, com.clauderemote.session.service.DialogAct) -> Unit = { _, _, _ -> },
 ) {
     val c = CRTheme.colors
     val m = CRTheme.metrics
@@ -303,9 +311,30 @@ fun TerminalScreen(
     // FIX C: key dismiss state on activeTabId so switching to a different tab
     // that is also awaiting re-arms the auto-switch (no stale dismiss leak).
     var userDismissedPrompt by remember(activeTabId) { mutableStateOf(false) }
-    LaunchedEffect(awaitingChoice) { if (!awaitingChoice) userDismissedPrompt = false }
-    val promptAutoSwitch = autoOpenTerminalOnPrompt && awaitingChoice &&
-        terminalView == CRTerminalView.Transcript && !userDismissedPrompt
+    // The user asked for the terminal from the banner.
+    var userOpenedPrompt by remember(activeTabId) { mutableStateOf(false) }
+    val dialog = activeTabId?.let { dialogs[it] }
+    // the tab may still say so when the dialog was answered in the terminal
+    val awaitingChoice = awaitingChoice && dialog !is com.clauderemote.session.service.DialogCardState.Gone
+    LaunchedEffect(awaitingChoice) { if (!awaitingChoice) { userDismissedPrompt = false; userOpenedPrompt = false } }
+    // A message is being written: its text changed just now, or the cursor stands in it (an old draft alone is not that).
+    val typing = remember(activeTabId) { PromptTyping() }
+    LaunchedEffect(activeTabId) {
+        if (activeTabId != null) snapshotFlow { drafts.of(activeTabId).text.text }.drop(1).collect { typing.typed() }
+    }
+    // Decided when the dialog opens (or turns out to be one the chat cannot answer), not while it stands there: with a message being
+    // written the view stays, for the keys on their way would answer the dialog (keyboard mode focuses the terminal).
+    // (one the card can only refuse without having read it is not)
+    val chatAnswers = (dialog as? com.clauderemote.session.service.DialogCardState.Open)?.view.let { it != null && it !is com.clauderemote.session.DialogView.Unknown }
+    val openByItself = awaitingChoice && !chatAnswers && dialog != com.clauderemote.session.service.DialogCardState.Reading
+    val writing = remember(activeTabId, openByItself) {
+        openByItself && activeTabId != null && !drafts.of(activeTabId).isEmpty && typing.now
+    }
+    // once the terminal has opened it stays until the prompt is over, also when the chat could answer the next one
+    var openedByItself by remember(activeTabId, awaitingChoice) { mutableStateOf(false) }
+    if (openByItself && autoOpenTerminalOnPrompt && !writing) openedByItself = true
+    val promptAutoSwitch = awaitingChoice && terminalView == CRTerminalView.Transcript &&
+        (userOpenedPrompt || openedByItself && !userDismissedPrompt)
     // Render-only view: the persisted `terminalView` is never mutated here.
     val effectiveTerminalView = if (promptAutoSwitch) CRTerminalView.Raw else terminalView
     // The raw terminal on the screen covers every overlay drawn in the window: use a window for it.
@@ -326,8 +355,8 @@ fun TerminalScreen(
     var showSwitchAccountDialog by remember { mutableStateOf(false) }
     // File download / image preview state
     var showDownloadDialog by remember { mutableStateOf(false) }
-    // Path tapped in a Claude answer, awaiting confirmation.
-    var pendingFileLink by remember { mutableStateOf<String?>(null) }
+    // Session and the path tapped in its answer, awaiting confirmation.
+    var pendingFileLink by remember { mutableStateOf<Pair<String, String>?>(null) }
     var downloadBusy by remember { mutableStateOf(false) }
     var downloadError by remember { mutableStateOf<String?>(null) }
     var previewFileName by remember { mutableStateOf<String?>(null) }
@@ -346,6 +375,7 @@ fun TerminalScreen(
     val inputFocusRequester = remember { FocusRequester() }
     LaunchedEffect(activeTabId) {
         if (activeTabId != null) {
+            typing.focusAsked()
             try { inputFocusRequester.requestFocus() } catch (_: Exception) {}
         }
     }
@@ -405,28 +435,50 @@ fun TerminalScreen(
     // tmux's last-activity stamp per session, from the remote listing —
     // the only "when did I last use this" the app has (see TmuxSession).
     val tmuxActivity = remember(remoteSessions) { activityByTmux(remoteSessions) }
-    var showExpanded by remember { mutableStateOf(false) }
+    // Own messages sent per session: the chat goes to its end with each of them.
+    var ownSends by remember { mutableStateOf(emptyMap<String, Int>()) }
+    fun countOwnSend() { activeTabId?.let { ownSends = ownSends + (it to (ownSends[it] ?: 0) + 1) } }
+
+    fun activityInChat(id: String): com.clauderemote.model.SessionActivity? = sessionActivities[id].let {
+        val gone = dialogs[id] == com.clauderemote.session.service.DialogCardState.Gone
+        if (gone && it == com.clauderemote.model.SessionActivity.APPROVAL_NEEDED) com.clauderemote.model.SessionActivity.WAITING_FOR_INPUT else it
+    }
+    fun dialogCardOf(id: String?, pane: Int = focusedPaneIndex): DialogCardSlot? = id?.let {
+        dialogCardSlot(
+            dialogs[id], online = tabs.any { it.id == id && it.status == com.clauderemote.model.SessionStatus.ACTIVE },
+            onAct = { shown, act -> onDialogAct(id, shown, act) },
+            // the terminal opens only in the focused cell: from another one the first tap makes it that
+            onOpenTerminal = { if (id == activeTabId) { userOpenedPrompt = true; userDismissedPrompt = false } else onFocusPane?.invoke(pane, id) },
+        )
+    }
 
     // Tapping a path in a Claude answer opens the confirm dialog. Null when the
     // screen has no download capability, which also hides the links themselves.
     // Remembered so RichBody's UriHandler isn't rebuilt on every recomposition.
-    val openFileLink: ((String) -> Unit)? = remember(onDownloadFile) {
-        if (onDownloadFile == null) null else { path: String ->
+    @Composable
+    fun fileLinkOf(sessionId: String?): ((String) -> Unit)? = remember(onDownloadFile, sessionId) {
+        if (onDownloadFile == null || sessionId == null) null else { path: String ->
             downloadError = null
             downloadBusy = false
-            pendingFileLink = path
+            pendingFileLink = sessionId to path
         }
+    }
+
+    @Composable
+    fun verifyPathsOf(sessionId: String?): (suspend (List<String>) -> Set<String>)? = remember(onVerifyPaths, sessionId) {
+        val bound: suspend (List<String>) -> Set<String> = { paths -> onVerifyPaths!!(sessionId!!, paths) }
+        bound.takeIf { onVerifyPaths != null && sessionId != null }
     }
 
     // Shared by the manual "Download file…" dialog and by file links tapped in a
     // Claude answer. [stillOpen] reports whether the dialog that started the
     // download is still on screen — if the user dismissed it mid-flight we drop
     // the result rather than popping a save picker they no longer expect.
-    val runDownload: (String, () -> Boolean, () -> Unit) -> Unit = { path, stillOpen, close ->
+    val runDownload: (String, String, () -> Boolean, () -> Unit) -> Unit = { sessionId, path, stillOpen, close ->
         downloadBusy = true
         downloadError = null
         downloadJob = scope.launch {
-            val bytes = onDownloadFile?.invoke(path)
+            val bytes = onDownloadFile?.invoke(sessionId, path)
             if (!stillOpen()) return@launch
             downloadBusy = false
             when {
@@ -608,6 +660,7 @@ fun TerminalScreen(
                     kotlinx.coroutines.delay(200)
                 }
             } else {
+                typing.focusAsked()
                 try { inputFocusRequester.requestFocus() } catch (_: Exception) {}
             }
         }
@@ -972,16 +1025,16 @@ fun TerminalScreen(
                             showDownloadDialog = false
                         },
                         onConfirm = { path ->
-                            runDownload(path, { showDownloadDialog }, { showDownloadDialog = false })
+                            activeTabId?.let { id -> runDownload(id, path, { showDownloadDialog }, { showDownloadDialog = false }) }
                         },
                     )
                 }
 
                 // Confirmation for a file path tapped in a Claude answer.
-                val linkPath = pendingFileLink
-                if (linkPath != null && onDownloadFile != null) {
+                val link = pendingFileLink
+                if (link != null && onDownloadFile != null) {
                     RemoteFileLinkDialog(
-                        path = linkPath,
+                        path = link.second,
                         busy = downloadBusy,
                         errorMessage = downloadError,
                         onDismiss = {
@@ -991,7 +1044,7 @@ fun TerminalScreen(
                             pendingFileLink = null
                         },
                         onConfirm = {
-                            runDownload(linkPath, { pendingFileLink != null }, { pendingFileLink = null })
+                            runDownload(link.first, link.second, { pendingFileLink != null }, { pendingFileLink = null })
                         },
                     )
                 }
@@ -1129,7 +1182,8 @@ fun TerminalScreen(
 
                 // Command palette
                 if (showPalette) {
-                    val paletteActions = remember(tabs, activeTabId, commands, closedPaletteEntries, remoteSessions) {
+                    val dialogOpen = activeTabId?.let { sessionActivities[it] } == SessionActivity.APPROVAL_NEEDED
+                    val paletteActions = remember(tabs, activeTabId, commands, closedPaletteEntries, remoteSessions, dialogOpen) {
                         buildPaletteActions(
                             tabs = tabs,
                             activeTabId = activeTabId,
@@ -1146,6 +1200,8 @@ fun TerminalScreen(
                             restoreClosed = closedPaletteEntries,
                             remoteSessions = remoteSessions,
                             onAttachRemote = onAttachRemote,
+                            dialogOpen = dialogOpen,
+                            onSendChatCommand = { countOwnSend(); onSendChatCommand(it) },
                         )
                     }
                     CommandPaletteDialog(
@@ -1171,8 +1227,11 @@ fun TerminalScreen(
                 // CLAUDE.md editor dialog
                 claudeMd?.let { ClaudeMdDialog(it, scope, crThemeSnapshot, onClose = { claudeMd = null }) }
 
-                // #70: thin banner shown only while the auto-switch is active.
-                if (promptAutoSwitch) {
+                // #70: thin banner while Claude asks: on the terminal it leads back to the chat, in the chat to the terminal.
+                // The card in the chat says all that itself.
+                val cardShown = !promptAutoSwitch && (dialog is com.clauderemote.session.service.DialogCardState.Open ||
+                    dialog == com.clauderemote.session.service.DialogCardState.Reading)
+                if (awaitingChoice && terminalView == CRTerminalView.Transcript && !cardShown) {
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -1182,12 +1241,12 @@ fun TerminalScreen(
                         horizontalArrangement = Arrangement.SpaceBetween,
                     ) {
                         Text(
-                            "Claude is asking — answer here",
+                            if (promptAutoSwitch) "Claude is asking — answer here" else "Claude is asking",
                             style = CRType.bodyDim,
                             color = c.approval,
                         )
-                        TextButton(onClick = { userDismissedPrompt = true }) {
-                            Text("Back to chat", style = CRType.bodyDim, color = c.accent)
+                        TextButton(onClick = { userDismissedPrompt = promptAutoSwitch; userOpenedPrompt = !promptAutoSwitch }) {
+                            Text(if (promptAutoSwitch) "Back to chat" else "Open terminal", style = CRType.bodyDim, color = c.accent)
                         }
                     }
                 }
@@ -1309,24 +1368,26 @@ fun TerminalScreen(
                                         } else {
                                             TranscriptView(
                                                 entries = paneTranscripts.getOrNull(i) ?: emptyList(),
-                                                historyTruncated = paneHistoryTruncated.getOrNull(i) == true,
+                                                history = paneHistory.getOrNull(i),
                                                 modifier = Modifier.fillMaxSize(),
-                                                activity = sessionActivities[sid],
+                                                activity = activityInChat(sid),
                                                 hookActive = sid in hookActiveSessions,
                                                 claudeSessionId = tab?.claudeSessionId,
-                                                onFileLink = openFileLink,
-                                                onVerifyPaths = onVerifyPaths,
+                                                onFileLink = fileLinkOf(sid),
+                                                onVerifyPaths = verifyPathsOf(sid),
                                                 loadImage = onLoadSessionFile?.let { load ->
                                                     val bound: ServerImageLoader = { path -> load(sid, path) }
                                                     bound
                                                 },
                                                 onOpenImage = openImagePreview,
                                                 imageScope = sid,
+                                                ownSendTick = ownSends[sid] ?: 0,
                                                 accountLabel = accounts.firstOrNull { a ->
                                                     a.slug == (tab?.accountSlug ?: com.clauderemote.model.ClaudeAccount.DEFAULT_SLUG)
                                                 }?.initials,
                                                 fontScale = transcriptFontScale,
                                                 onFontScaleChange = onTranscriptFontScaleChange,
+                                                dialogCard = dialogCardOf(sid, i),
                                             )
                                         }
                                     }
@@ -1389,7 +1450,7 @@ fun TerminalScreen(
                             ) {
                                 TranscriptView(
                                     entries = transcriptEntries,
-                                    historyTruncated = transcriptHistoryTruncated,
+                                    history = transcriptHistory,
                                     modifier = Modifier.fillMaxSize(),
                                     contextPercent = contextPercent,
                                     sessionUsagePercent = sessionUsagePercent,
@@ -1398,13 +1459,13 @@ fun TerminalScreen(
                                     weekResetMin = weekResetMin,
                                     latencyMs = latencyMs,
                                     remoteStatus = remoteStatus,
-                                    activity = activeTabId?.let { sessionActivities[it] },
+                                    activity = activeTabId?.let { activityInChat(it) },
                                     hookActive = activeTabId?.let { it in hookActiveSessions } ?: false,
                                     claudeSessionId = activeClaudeSessionId,
                                     streamStatus = transcriptStatus,
                                     connectionLabel = connectionLabel,
-                                    onFileLink = openFileLink,
-                                    onVerifyPaths = onVerifyPaths,
+                                    onFileLink = fileLinkOf(activeTabId),
+                                    onVerifyPaths = verifyPathsOf(activeTabId),
                                     loadImage = activeTabId?.let { id ->
                                         onLoadSessionFile?.let { load ->
                                             val bound: ServerImageLoader = { path -> load(id, path) }
@@ -1413,9 +1474,11 @@ fun TerminalScreen(
                                     },
                                     onOpenImage = openImagePreview,
                                     imageScope = activeTabId ?: "",
+                                    ownSendTick = ownSends[activeTabId] ?: 0,
                                     accountLabel = activeAccountLabel,
                                     fontScale = transcriptFontScale,
                                     onFontScaleChange = onTranscriptFontScaleChange,
+                                    dialogCard = dialogCardOf(activeTabId),
                                 )
                             }
                         } else {
@@ -1442,7 +1505,7 @@ fun TerminalScreen(
                         ) {
                             snippets.forEach { snip ->
                                 AssistChip(
-                                    onClick = { onSendChatCommand(snip) },
+                                    onClick = { countOwnSend(); onSendChatCommand(snip) },
                                     label = {
                                         Text(
                                             if (snip.length > 20) snip.take(18) + ".." else snip,
@@ -1463,10 +1526,13 @@ fun TerminalScreen(
                     if (activeSession != null && !(keyboardMode && effectiveTerminalView == CRTerminalView.Raw)) {
                         var restored by remember { mutableStateOf<String?>(null) }
                         OutgoingStrip(outgoing, onRestore = { restored = it.text; onDropOutgoing(it.id) }, onDrop = { onDropOutgoing(it.id) })
-                        PromptInputBar(
+                        UploadWaitNotice(activeSession.id)
+                        Column(Modifier.onFocusChanged { typing.focus(it.hasFocus) }) {
+                          PromptInputBar(
+                            draft = drafts.of(activeSession.id),
                             restored = restored,
                             onRestored = { restored = null },
-                            onSendChatCommand = onSendChatCommand,
+                            onSendChatCommand = { countOwnSend(); onSendChatCommand(it) },
                             commands = commands,
                             onSend = { text ->
                                 // Two send strategies depending on whether
@@ -1498,15 +1564,17 @@ fun TerminalScreen(
                                 //    rendered '[200~' literally.
                                 // kolo 6 (adv M2, F5): both strategies run in ClaudeControlService.sendMessage, for
                                 // the tab fixed at this send; a part that is not sent stops the rest (no Enter alone)
+                                countOwnSend()
                                 onSendMessage(text)
                             },
                             onSendCommand = onSendCommand,
                             // an empty field sends nothing from the chat: its Enter could answer a dialog the user does not see
                             emptySendsEnter = effectiveTerminalView == CRTerminalView.Raw,
                             onAttachFile = onAttachFile,
+                            onAttach = onAttach?.let { attach -> { kind -> attach(activeSession.id, kind) } },
                             inputFocusRequester = inputFocusRequester,
-                            onExpand = { showExpanded = true },
-                        )
+                          )
+                        }
                     }
 
                     // ── Special keys row (spec §6.3 CRITICAL) ──────────────
@@ -1613,22 +1681,6 @@ fun TerminalScreen(
             )
         }
 
-        // ── ExpandedInput overlay ──────────────────────────────────────────
-        if (showExpanded) {
-            ExpandedInput(
-                onSend = { text ->
-                    // Match the PromptInputBar send strategy: char-by-char
-                    // for slash commands, body + delayed \r otherwise.
-                    // Bracketed-paste markers ([200~ … [201~) used to
-                    // wrap the payload here but claude in the tmux PTY
-                    // never negotiates \e[?2004h, so the markers ended
-                    // up in the prompt verbatim.
-                    onSendMessage(text)   // kolo 6: see PromptInputBar's onSend
-                    showExpanded = false
-                },
-                onDismiss = { showExpanded = false },
-            )
-        }
         // Foreground-only wake word lives with the prompt input now (it starts
         // dictation into that field), so it's wired up inside PromptInputBar.
     } // end BoxWithConstraints
@@ -1708,4 +1760,25 @@ internal fun TerminalNotice(
             }
         }) { Text(action.label, color = c.accent) }
     }
+}
+
+/** Whether the user is writing a message right now: its text changed in the last half a minute, or they put the cursor into it. */
+internal class PromptTyping(private val clock: () -> Long = System::currentTimeMillis) {
+    private var typedMs = 0L
+    private var askedMs = 0L
+    private var hasFocus = false
+    private var focused = false
+
+    fun typed() { typedMs = clock() }
+
+    /** The screen asks for the focus now, not the user. */
+    fun focusAsked() { askedMs = clock() }
+
+    fun focus(on: Boolean) {
+        if (on == hasFocus) return
+        hasFocus = on
+        focused = on && clock() - askedMs > 1_000
+    }
+
+    val now: Boolean get() = focused || clock() - typedMs < 30_000
 }

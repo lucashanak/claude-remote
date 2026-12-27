@@ -179,6 +179,8 @@ class ExecPortTableTest {
             SessionOrchestrator.kt#switchJarvisAccountNow stage-a
             SessionOrchestrator.kt#switchSessionAccountNow stage-a
             ClaudeControlService.kt#sendCheckedReplyTimed stage-a
+            ClaudeControlService.kt#sendCheckedReplyTimed#2 stage-a
+            ClaudeControlService.kt#dialogExec stage-a
             ClaudeControlService.kt#dialogWaits stage-a
             ConnectionRegistry.kt#execRun stage-a
             ConnectionRegistry.kt#execRun#2 stage-a
@@ -187,8 +189,9 @@ class ExecPortTableTest {
             ConnectionRegistry.kt#execRead stage-a
             ConnectionRegistry.kt#execRead#2 stage-a
             GitStatusService.kt#probeGitStatusOnce git.status
+            HeavyTransfers.kt#execHeavy stage-a
             RemoteOpsService.kt#tmuxScroll remote.scroll
-            RemoteOpsService.kt#uploadFile stage-a
+            RemoteOpsService.kt#upload stage-a
             RemoteOpsService.kt#readClaudeMd stage-a
             RemoteOpsService.kt#saveClaudeMd stage-a
             ServerBootstrap.kt#installSessionOps stage-a

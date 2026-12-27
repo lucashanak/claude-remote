@@ -10,6 +10,8 @@ data class AlertAnswers(val actions: Actions, val warning: String? = null) {
     enum class Actions {
         /** A permission: Ano/Ne. */
         YES_NO,
+        /** A permission the server could never check before typing "Ano" ([ReplyGuard.offersYes]): only Ne. */
+        NO_ONLY,
         /** Typed text. */
         REPLY,
         /** Nothing: [ReplyGuard] would refuse every answer, the text says where to answer instead. */
@@ -32,7 +34,7 @@ data class AlertAnswers(val actions: Actions, val warning: String? = null) {
             prompt == null -> AlertAnswers(Actions.NONE)
             prompt.kind != PromptKind.PERMISSION -> AlertAnswers(Actions.REPLY)
             !hooksLive && !NotifyKeys.isHook(prompt.key) -> AlertAnswers(Actions.NONE)
-            else -> AlertAnswers(Actions.YES_NO, riskWarning(promptText))
+            else -> AlertAnswers(if (ReplyGuard.offersYes(prompt, promptText)) Actions.YES_NO else Actions.NO_ONLY, riskWarning(promptText))
         }
 
         /** The Velín's warning for a permission asking [text], null for a harmless one; an unknown command is risky. */

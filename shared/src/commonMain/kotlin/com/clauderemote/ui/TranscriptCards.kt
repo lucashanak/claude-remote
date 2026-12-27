@@ -543,6 +543,7 @@ internal fun ToolRow(
                         modifier = Modifier.weight(1f).horizontalScroll(rememberScrollState())
                     )
                 }
+                if (!result?.images.isNullOrEmpty()) ImageCountMark(result!!.images.size)
                 if (result == null) {
                     PendingDot(modifier = Modifier.padding(start = 4.dp))
                 } else if (errorTint) {
@@ -603,7 +604,7 @@ private fun ToolExpandedDetail(
                 color = if (errorTint) c.disconnected else c.textDim,
                 modifier = Modifier.padding(bottom = 2.dp)
             )
-            IndentedMono(result.text, error = errorTint)
+            ToolResultBody(result, imageBaseName(entry)) { IndentedMono(it, error = errorTint) }
         }
     }
 }
@@ -781,54 +782,6 @@ private fun agentResultTail(text: String): String =
         .joinToString("\n")
 
 /**
- * TodoWrite rendered as an actual checklist (☐ / ◐ / ☑) instead of a generic
- * tool row — the plan is content, not plumbing. Falls back to the generic row
- * when the input doesn't parse.
- */
-@Composable
-internal fun TodoChecklistCard(
-    entry: TranscriptEntry.ToolCall,
-    result: TranscriptEntry.ToolResult?,
-) {
-    val c = CRTheme.colors
-    val todos = remember(entry.fullInput) { parseTodoInput(entry.fullInput) }
-    if (todos.isEmpty()) {
-        ToolRow(entry, result)
-        return
-    }
-    val done = todos.count { it.status == "completed" }
-    Column(modifier = Modifier.fillMaxWidth().padding(start = 4.dp, top = 2.dp, bottom = 2.dp)) {
-        Text(
-            "todos · $done/${todos.size} done",
-            style = CRType.monoTiny,
-            color = c.textDim
-        )
-        Spacer(Modifier.height(2.dp))
-        todos.forEach { t ->
-            val (glyph, glyphColor) = when (t.status) {
-                "completed" -> "☑" to c.ready
-                "in_progress" -> "◐" to c.working
-                else -> "☐" to c.textDim
-            }
-            Row(verticalAlignment = Alignment.Top) {
-                Text(glyph, style = CRType.mono, color = glyphColor, modifier = Modifier.padding(end = 6.dp))
-                Text(
-                    t.content,
-                    style = if (t.status == "completed")
-                        CRType.mono.copy(textDecoration = androidx.compose.ui.text.style.TextDecoration.LineThrough)
-                    else CRType.mono,
-                    color = when (t.status) {
-                        "completed" -> c.textDim
-                        "in_progress" -> c.text
-                        else -> c.textDim
-                    }
-                )
-            }
-        }
-    }
-}
-
-/**
  * Prominent card for Claude's AskUserQuestion tool call: shows each question's
  * header/question with a numbered list of options. When the paired tool_result
  * is present, shows the chosen answer(s) (the result content as-is — Claude
@@ -941,7 +894,7 @@ internal fun ToolResultCard(entry: TranscriptEntry.ToolResult) {
     // Tail, not head: the interesting part of command output (exit status,
     // error message, summary line) is at the END.
     val preview = lines.takeLast(3).joinToString("\n")
-    val hasMore = lines.size > 3
+    val hasMore = lines.size > 3 || entry.images.isNotEmpty()
 
     val body: @Composable () -> Unit = {
         Column {
@@ -967,17 +920,18 @@ internal fun ToolResultCard(entry: TranscriptEntry.ToolResult) {
                     )
                 }
                 Spacer(Modifier.weight(1f))
+                if (entry.images.isNotEmpty()) ImageCountMark(entry.images.size)
                 CopyButton(entry.text, modifier = Modifier.size(24.dp))
             }
             Spacer(Modifier.height(4.dp))
-            if (!expanded && hasMore) {
+            if (!expanded && lines.size > 3) {
                 Text(
                     "(${lines.size - 3} earlier lines — tap to expand)",
                     style = CRType.monoTiny,
                     color = c.textDim
                 )
             }
-            MonospaceBlock(if (expanded) entry.text else preview)
+            if (expanded) ToolResultBody(entry, "image") { MonospaceBlock(it) } else MonospaceBlock(preview)
         }
     }
 

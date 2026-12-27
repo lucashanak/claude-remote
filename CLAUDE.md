@@ -73,6 +73,18 @@ Details live in `docs/`; this file only points at the places of truth and at the
   hot-reloads `settings.json` within ~1 s, so installing hooks affects every live session at once: install only on the explicit
   per-server Settings action; `~/.claude-remote/hookev.off` is the instant off switch.
 - **Wiring** — `session/SessionOrchestrator.kt` (`wireExecLayer`).
+- **Chat dialog cards** — `session/service/{DialogScript,DialogCards}.kt`, `session/DialogScreen.kt`, `ui/DialogCard.kt`;
+  "Yes" from a notification is `ReplyGuard.serverCommand`. After any change of either script and for every new Claude
+  Code version run `python3 -B tools/dialog-rig/check.py` (real Claude, fake API, own tmux socket, about an hour).
+  `docs/architecture.md` "Dialog cards".
+- **Transcript and history** — the server filter (`TranscriptReadCommand.DROPPED`) must never name a record the parser
+  reads; older history never moves what the live reads go by, and only the UI may collect a `history` flow.
+  `docs/architecture.md` "Older history".
+- **Heavy transfers** — a new upload-sized read or write goes through `withHeavyTransfer(serverId)` (2 per server, never
+  nested, time limit inside), so the answer to a dialog keeps a channel. `docs/connection.md` "Heavy transfers".
+- **Drafts and attachments** — `ui/PromptDrafts.kt`, `storage/DraftStore.kt`, `ui/AttachFlow.kt`: a local file goes only
+  after `PromptDrafts.stored`; login codes and API keys are never written; no `CAMERA` permission.
+  `docs/architecture.md` "Drafts and the message field".
 - **Priority sessions (★)** — one file on the server, `~/.claude-remote/favorites` (a tmux name per line; add/remove/move
   in `ManifestCommands` under `favorites.lock`, `grep -a`), read by every reconcile round in its `fav` section; the client side is
   `FavoriteSessionsStore` (wishes queue, ack = server truth). Details: `docs/architecture.md` "Priority sessions".
@@ -144,6 +156,9 @@ Details live in `docs/`; this file only points at the places of truth and at the
   then picked the focused "1. Yes" — every "Ne" button approved (fixed 2026-11-11, 1445d7a/4b0f2c4). Answer a dialog only
   with Enter while the screen shows the focus on the one-time "1. Yes" (never "always allow"/"auto mode"), or Escape while
   the dialog's numbered options are still on the screen (`ReplyGuard.serverCommand`, `tools/jarvis/jarvisapprove.py`).
+  The newest hook event does not name the dialog on the screen (tools of one turn ask at once, a dialog is drawn before
+  its hook ran): a Yes needs the event's text on the screen, and the key goes in the same tmux call that compares the
+  exact rows (`#{C/r:^…$}`; a substring finds `rm a` inside `rm a b`).
 - Generated shell: never a variable as the command (`$T tmux …`) — zsh does not word-split it; spell `timeout 3 tmux` in both branches.
 - `~/.cache/davka-a/sockguard.py` calls `tmux display` on the default socket: do not hand it to agents; take the server pid from `ss`.
 - Mutation runs: never a glob that matches your own runner (a recursion took the box to load 1400 on 2026-11-07); run mutants

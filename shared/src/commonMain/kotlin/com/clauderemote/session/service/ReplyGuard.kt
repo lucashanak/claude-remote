@@ -47,6 +47,8 @@ enum class RefuseReason(val message: String) {
     NO_PROMPT("Na tohle odpověď poslat nejde – otevři aplikaci"),
     NOT_CONNECTED("Session není připojená"),
     PROMPT_CHANGED("Dotaz se mezitím změnil – otevři aplikaci"),
+    /** Several dialogs wait at once: the newest event need not name the one on the screen. */
+    SEVERAL_DIALOGS("Čeká víc dotazů najednou – otevři aplikaci"),
     /** Free text for a permission dialog: Enter would pick its default "Yes". */
     YES_NO_ONLY("Na schválení odpověz Ano/Ne"),
     /** The server could not confirm the prompt: the exec never ran, or nothing names a Stop marker. */
@@ -232,7 +234,7 @@ object ReplyGuard {
      * [HookCommands.EVENTS_PATH]; legacy Stop markers (`claude-remote-notify <name> <epoch_s>`)
      * from both marker files the notify watcher tails (the newest epoch wins). A switched-off or
      * full events file counts as "no hooks". Prints `CR_REPLY SENDING` before the first key and
-     * then `CR_REPLY SENT`, or one of `STALE|STALE_TYPED|NOHOOKS|NOPANE|DRAFT|FAILED`.
+     * then `CR_REPLY SENT`, or one of `STALE|STALE_TYPED|QUEUED|UNPROVEN|NOHOOKS|NOPANE|DRAFT|FAILED`.
      */
     // Spelled out at every call, not kept in a shell variable: an unquoted `$TM` is not
     // word-split by zsh, and the login shell of the exec is the server's choice.
@@ -314,8 +316,10 @@ object ReplyGuard {
             // and Enter for yes only while the focus sits on "1. Yes" of a permission dialog (never "Yes, and always
             // allow…" or "switch to auto mode", whatever the user moved the focus to on a terminal meanwhile).
             // Only the LAST `❯` of the screen is the focus (or, with no dialog, the input box): an older message of the
-            // user's stands above it as `❯ 1. …` and must not pass for the dialog.
-            val focusLine = "$TMUX_CAPPED capture-pane -p -t \"\$P\" 2>/dev/null | grep -a '❯' | tail -n 1"
+            // user's stands above it as `❯ 1. …` and must not pass for the dialog. The rule with the session's name, which may
+            // hold a `❯` too, is neither.
+            val focusLine = "$TMUX_CAPPED capture-pane -p -t \"\$P\" 2>/dev/null | LC_ALL=C awk '{ a[NR] = \$0; if (/[^ ]/) k = NR } " +
+                "END { if (a[k] ~ /^( |─).* ─ *\$/) a[k] = \"\"; for (i = 1; i <= NR; i++) print a[i] }' | grep -a '❯' | tail -n 1"
             when (text) {
                 // A dialog answered on a terminal meanwhile writes no event, so the hook check alone would let an
                 // Escape interrupt the running turn: the screen must still show the dialog's numbered options.
@@ -323,14 +327,7 @@ object ReplyGuard {
                     "then echo '$SERVER_TOKEN STALE'; " +
                     "elif $TMUX_CAPPED send-keys -t \"\$P\" Escape 2>/dev/null; " +
                     "then echo '$SERVER_TOKEN SENT'; else echo '$SERVER_TOKEN FAILED'; fi"
-                "y" -> {
-                    // a permission: the one-time "1. Yes"; a question: its first option, focused as it opened
-                    val focused = if ((expect as? ServerExpectation.Dialog)?.ev == "perm") "❯ *1\\. Yes[[:space:]]*\$" else "❯ *1\\. "
-                    val focusOk = "$focusLine | grep -Eq '$focused'"
-                    "if ! $focusOk; then echo '$SERVER_TOKEN STALE'; " +
-                        "elif $TMUX_CAPPED send-keys -t \"\$P\" Enter 2>/dev/null; " +
-                        "then echo '$SERVER_TOKEN SENT'; else echo '$SERVER_TOKEN FAILED'; fi"
-                }
+                "y" -> "\n" + yes(expect as? ServerExpectation.Dialog)
                 else -> "echo '$SERVER_TOKEN FAILED'"
             }
         } else {
@@ -370,6 +367,175 @@ object ReplyGuard {
             (if (checkOnly) "else echo '$SERVER_TOKEN IDLE'; ${onIdle?.let { "$it; " }.orEmpty()}fi; " else "else echo '$SERVER_TOKEN SENDING'; $send; fi; ") +
             "else echo \"$SERVER_TOKEN \$W\"; fi"
     }
+
+    /**
+     * The part of [serverCommand] that sends the "yes": Enter on the one-time `1. Yes` of a permission, or on the first option of a
+     * question, focused as it opened. `§` stands for `$`. An answer in the terminal writes no event and Claude draws the next dialog
+     * before its hook has run (measured: 30 ms later), so "the newest event is still mine" is no proof. Hence, in this order:
+     *
+     * - [otherDialog]: several dialogs wait (`QUEUED`);
+     * - [proof]: the text of the event stands in the dialog, else `STALE` (another one) or `UNPROVEN` (nobody can tell);
+     * - 0.3 s later the newest event and every row are still the same: two dialogs may say the same in their events (one description
+     *   for two commands, two edits of a file), and the second one's hook has run by then;
+     * - the last look and the Enter are ONE tmux call, as in `DialogScript.press`: the rows still stand where they stood, the pointer
+     *   and the other options first of all, or no key goes (`STALE`).
+     */
+    private fun yes(dialog: ServerExpectation.Dialog?): String {
+        // a permission: the one-time "1. Yes"; a question: its first option
+        val question = dialog?.ev != "perm"
+        return YES.trimIndent()
+            .replace("@FOCUS@", if (question) "❯ *1\\. " else "❯ *1\\. Yes[[:space:]]*§")
+            .replace("@OTHER@", otherDialog(question))
+            .replace("@WANT@", sq("${dialog?.ev} ${dialog?.atMs}"))
+            .replace("@PROOF@", (EAT + if (question) ASK_PROOF else PERM_PROOF).trimIndent().trim())
+            .replace("@SAY@", "echo $SERVER_TOKEN")
+            .replace("@TURN@", TURN_START)
+            .replace("@STOP_BG@", STOP_BG_B64)
+            .replace('§', '$')
+    }
+
+    private val YES = """
+        t() { $TMUX_CAPPED "§@" 2>/dev/null; }
+        # In a session with a name Claude draws a rule with it in the last row of the screen, under the dialog too: that one bounds nothing
+        below() { LC_ALL=C awk '{ a[NR] = §0; if (/[^ ]/) k = NR } END { if (a[k] ~ /^( |─).* ─ *§/) a[k] = ""; for (i = 1; i <= NR; i++) print a[i] }'; }
+        # R = the rows of the dialog: what stands below the last rule. G = tmux's own condition that they still stand there, whole and in their
+        # places: the header and the options, then as many of the others as one call takes; empty when it would not notice a moved pointer.
+        look() {
+          C=§(t display-message -p -t "§P" '#{pane_in_mode} #{pane_width}' \; capture-pane -p -t "§P"); MD=§{C%%§'\n'*}; WD=§{MD#* }; MD=§{MD%% *}
+          I=§(printf '%s\n' "§C" | below | LC_ALL=C awk '
+            function row(i,  s) { s = l[i]
+              gsub(/[\\^§.\[|()*+?{]/, "\\\\&", s); gsub(/#/, "##", s); gsub(/,/, "#,", s); gsub(/}/, "#}", s)
+              return "#{==:#{C/r:^" s "§}," ln[i] "}" }
+            function add(i,  s) { s = row(i); if (used[i]++ || len + length(s) > 12000) return; len += length(s) + 6; q[++nq] = s }
+            function all(a, b,  m) { if (a >= b) return q[a]; m = int((a + b) / 2); return "#{&&:" all(a, m) "," all(m + 1, b) "}" }
+            NR == 1 { next }
+            { sub(/[ \t]+§/, ""); if (!(§0 in at)) at[§0] = NR - 1 }
+            /^(────|▔▔▔▔)/ { n = 0; next }
+            /[^ ]/ { ln[n] = NR - 1; l[n++] = §0 }
+            END { i = 0; if (l[0] ~ /^  Planning: /) while (i < n && l[i] !~ /^  Ask/) i++
+              for (j = i; j < n; j++) { print "R" l[j]; if (l[j] ~ /^ *❯ *1[.] /) o = j }
+              # tmux tells only the first line a text stands in. A pointer that moves changes its own row and that of another option
+              for (j = o; j < n; j++) if (l[j] ~ /^ *(❯ *)?[0-9]+[.] /) { if (at[l[j]] == ln[j]) add(j); else if (j == o) twin = 1; else miss = 1 }
+              if (twin && miss) exit
+              for (j = i; j < n; j++) if (at[l[j]] == ln[j]) add(j)
+              print "G" all(1, nq) }')
+          R=§(printf '%s\n' "§I" | sed -n 's/^R//p'); G=§(printf '%s\n' "§I" | sed -n 's/^G//p'); }
+        # Has another edit of the turn a file of the same name? Then the path on the screen may be the end of that one: a path
+        # always ends with the name, whatever folder it is shown from. The first text is the newest event's; one nobody can read
+        # counts, and so does a log that no longer goes back to the beginning of the turn (it is cut to its last rows now and then).
+        namesake() { B=; U=§(tac "§E" 2>/dev/null | awk -v n="§N" '§1=="claude-remote-ev" && §3==n {if (@TURN@) {z=1; exit}; if (§2=="perm" && !(§6 in u)) {u[§6]; print (§6=="" ? "-" : §6); if (++c>40) exit}} END {if (!z) print "-"}')
+          [ "§(printf '%s\n' "§U" | wc -l)" -le 40 ] || return 0
+          for u in §U; do
+            if [ "§u" = - ] || [ §{#u} -ge 796 ]; then [ -n "§B" ]; return; fi
+            u=§(printf '%s' "§u" | base64 -d 2>/dev/null); u="§{u%%: *}/§{u##*/}"
+            if [ -z "§B" ]; then case "§u" in Edit/*|Write/*) B=§u;; *) return 1;; esac
+            elif [ "§u" = "§B" ]; then return 0; fi
+          done; return 1; }
+        look; R0=§R
+        if ! printf '%s\n' "§R" | grep -a '❯' | tail -n 1 | grep -Eq '@FOCUS@'; then @SAY@ STALE
+        elif @OTHER@; then @SAY@ QUEUED
+        else
+          # what the user was shown = the text of that very event; the hook cuts it after 600 bytes
+          X=§(tac "§E" 2>/dev/null | awk -v n="§N" -v w=@WANT@ '§1=="claude-remote-ev" && §3==n && §2" "§4==w {print §6; exit}')
+          CUT=§{X%%=*}; [ §{#CUT} -ge 796 ] || CUT=
+          X=§(printf '%s' "§X" | base64 -d 2>/dev/null)
+          V=§(printf '%s\n' "§R" | X="§X" CUT="§CUT" LC_ALL=C awk '
+            @PROOF@')
+          { [ "§MD" = 0 ] && [ -n "§G" ]; } || [ "§V" != SAME ] || V=UNPROVEN
+          if [ "§V" != SAME ]; then @SAY@ "§{V:-UNPROVEN}"
+          else
+            sleep 0.3; look; rd
+            if [ "§L" != "§L0" ] || [ "§R" != "§R0" ] || [ "§MD" != 0 ] || [ -z "§G" ]; then @SAY@ STALE
+            else
+              A=§(t if-shell -F -t "§P" "#{&&:#{==:#{pane_in_mode},0},§G}" "send-keys -t §P Enter ; display-message -p 1" "display-message -p 0")
+              # anything else = nobody knows whether it went: SENDING stays the last word
+              case "§A" in 1) @SAY@ SENT;; 0) @SAY@ STALE;; esac
+            fi
+          fi
+        fi
+    """
+
+    /**
+     * Shell condition: may the dialog on the screen (`§R`) be another one than the newest event names? Tools of one turn ask at
+     * once (two reads, a fetch and a question, two agents): their hooks fire together, in any order, before the first dialog is
+     * answered, and an answered permission writes no event, so the log alone cannot tell this from dialogs in a row. The screen
+     * does (2.1.358): waiting permissions carry `1 of 2` at the end of the header, a question starts with `  Ask`. A question's
+     * answer does write `askdone`, so two `ask` without it are both open. In a narrow pane the header of an agent has no room for
+     * the count: only then another event of the turn must not say the same, nor be an edit of a file of the same name, whose path
+     * the screen may show as well (`namesake`; it may be an answered one: refused all the same).
+     * [question] = the newest event is an `ask`.
+     */
+    private fun otherDialog(question: Boolean): String {
+        // since the last finished turn (background agents ask after `stop bg` too): §1 = the open asks, §2 = the perm/ask events that say what the newest says
+        val seen = "set -- §(tac \"§E\" 2>/dev/null | awk -v n=\"§N\" '§1==\"claude-remote-ev\" && §3==n " +
+            "{if (@TURN@) exit; e=§2; " +
+            "if (e==\"perm\" || e==\"ask\") {if (!c++) x=§6; if (§6==x) s++} else d=1; if (e==\"ask\" && !d) a++} END {print a+0, s+0}'); "
+        val head = "H=§(printf '%s\\n' \"§R\" | head -n 1); "
+        // the count takes 8 columns more than the header (`10 of 12`: two more); a header that wrapped does not end with `agent`; Chinese and
+        // the like (from U+3000 on, and the emoji) take two columns
+        val noRoom = "printf '%s\\n' \"§H\" | LC_ALL=C awk -v w=\"§WD\" '/ · from / {s = §0; z = gsub(/[\\343-\\355\\357-\\364]/, \"&\", s); gsub(/[\\200-\\277]/, \"\", s); f = s !~ / agent§/ || length(s) + z + 11 > w} END {exit !f}'"
+        val other = if (question) "[ \"§1\" -gt 1 ] || ! printf '%s\\n' \"§H\" | grep -Eq '^  Ask( ·|  )'"
+        else "printf '%s\\n' \"§H\" | grep -Eq '^  Ask( ·|  )| [0-9]+ of [0-9]+ *§' || { $noRoom && { [ \"§2\" -gt 1 ] || namesake; }; }"
+        return "{ $seen$head$other; }"
+    }
+
+    /**
+     * awk: is the dialog on its input the one whose hook event wrote `§X` (`Bash: <description or command>`, `Write: <path>`,
+     * `<question> [<option>, …]`)? Prints `SAME`, `STALE` for another text, `UNPROVEN` when the event says too little (a fetch, a
+     * search, a skill, an MCP tool: only the tool's name; a text the hook cut, `§CUT`) or the dialog is cut off at the top. The whole
+     * text has to agree, rows joined again: a row ends where the text goes on, or where it has blanks. Of a question it is the question and
+     * its first option, the one Enter takes. Claude draws tabs as blanks, so in a text with a tab any run of blanks is one.
+     */
+    private val EAT = """
+        function eat(s, r) { sub(/^ +(│ ?)?/, "", r); if (r == "") return s; if (tabs) gsub(/ +/, " ", r)
+          if (index(s, r) != 1) { sub(/^[ \t\n]+/, "", s); sub(/^ +/, "", r); if (index(s, r) != 1) return "\001" }
+          return substr(s, length(r) + 1) }
+        BEGIN { x = ENVIRON["X"]; tabs = gsub(/\t/, " ", x); if (tabs) gsub(/ +/, " ", x) }
+    """
+
+    private val ASK_PROOF = """
+        { l[n++] = §0; if (/^ *↑ [0-9]+ more line/) cut = 1; if (!o && /^ *❯ 1[.] /) o = n - 1 }
+        END { v = cut || x == "" || ENVIRON["CUT"] ? "UNPROVEN" : "STALE"; y = l[o]; sub(/^ *❯ 1[.] /, "", y)
+          if (!cut && o > 1) while (x != "") {
+            s = x; for (i = 1; i < o; i++) s = eat(s, l[i]); s = eat(s, " [" y)
+            for (i = o + 1; i < n && s != "\001" && s !~ /^(, |\])/; i++) s = eat(s, l[i])
+            if (s ~ /^(, |\])/) { v = "SAME"; break }
+            k = index(x, "] | "); x = k ? substr(x, k + 4) : "" }
+          print v }
+    """
+
+    private val PERM_PROOF = """
+        function is(s, a, b) { if (a >= b) return 0; for (; a < b; a++) s = eat(s, l[a]); return s ~ /^[ \t\n]*§/ }
+        # Claude shows a path from the folder it stands in, which `cd` moved and nobody else knows: past its `../` it must be the end of the event`s path
+        function path(p, a, b,  s, o, i, k) { for (i = a; i < b; i++) s = s l[i]; gsub(/ /, "", s); while (index(s, "../") == 1) { s = substr(s, 4); o = o "../" }
+          for (;;) { if (is(o p, a, b)) return 1; if (!(k = index(p, "/"))) return 0; p = substr(p, k + 1) } }
+        { l[n++] = §0; if (/^ *↑ [0-9]+ more line/) cut = 1; if (/^ *╌╌╌╌/) { if (!f) f = n - 1; g = n - 1 } }
+        END { k = index(x, ": "); t = substr(x, 1, k - 1); x = substr(x, k + 2); h = l[0]; i = 1
+          if (cut || ENVIRON["CUT"] || g <= f || t !~ /^(Bash|Read|Edit|Write)§/) { print "UNPROVEN"; exit }
+          if (h ~ / · from /) while (i < f && l[i] !~ /│/ && l[i] ~ /  +[^ ]/) i++
+          if (t == "Bash" && h ~ /^ Bash /) ok = is(x, i, f) || is("Run shell command", i, f) && is(x, f + 1, g)
+          if (t == "Read" && h ~ /^ Read /) { sub(/ · lines [0-9-]+\)§/, ")", l[g-1]); ok = is("Read(" x ")", f + 1, g) }
+          if (t == "Edit" && h ~ /^ Edit / || t == "Write" && h ~ /^ (Create|Overwrite) /) ok = path(x, i, f)
+          print ok ? "SAME" : "STALE" }
+    """
+
+    /**
+     * Whether a notification of [prompt] may offer "Ano": [text] = what its hook event says ([PromptTokens.Current.text]). For a tool whose
+     * event names nothing the dialog could be told by (a fetch, a search, a skill, an MCP tool), or whose text the hook cut, [proof]
+     * never passes; the user would only learn it after the tap. "Ne" always works.
+     */
+    fun offersYes(prompt: PromptFingerprint?, text: String?): Boolean {
+        if (prompt?.kind != PromptKind.PERMISSION || text == null) return true
+        return text.substringBefore(": ", "") in PROVABLE && text.substringAfter(": ").isNotBlank() && text.encodeToByteArray().size < 597
+    }
+
+    private val PROVABLE = setOf("Bash", "Read", "Edit", "Write")
+
+    /**
+     * awk: the event before which the turn on the screen began; background agents ask after `stop bg` too. Of the starts only that of a new
+     * process (`source=startup`, as base64): one agent that compacts its context writes `source=compact` while another one waits.
+     */
+    private const val TURN_START = "(§2==\"start\" && index(§6,\"c291cmNlPXN0YXJ0\")==1) || §2==\"end\" || (§2==\"stop\" && §6!=\"@STOP_BG@\")"
 
     /** `stop`'s extra `bg` (background tasks still run) as the hook writes it: base64 of the two bytes. */
     private val STOP_BG_B64 = java.util.Base64.getEncoder().encodeToString("bg".toByteArray())
@@ -433,6 +599,19 @@ object ReplyGuard {
     }
 
     /**
+     * [serverResult] of an answer that went on stdin ([StdinScript]): without its end marker it is never a success. A stdin that did not
+     * arrive whole ran nothing; anything else cut short may have sent the key, and is not tried again.
+     */
+    internal fun stdinResult(stdout: String): RefuseReason? = when (val done = StdinScript.parse(stdout)) {
+        is StdinScript.Outcome.Completed -> serverResult(done.out)
+        StdinScript.Outcome.Incomplete -> when {
+            StdinScript.TRUNCATED in stdout -> RefuseReason.NOT_VERIFIABLE
+            SERVER_TOKEN in stdout -> serverResult(stdout) ?: RefuseReason.MAYBE_SENT
+            else -> RefuseReason.MAYBE_SENT
+        }
+    }
+
+    /**
      * null = sent; otherwise why not. Anything unexpected (no output, a failed exec) fails
      * closed; output that stops after SENDING (the exec broke off mid-way) may have been sent.
      */
@@ -444,6 +623,9 @@ object ReplyGuard {
             "SENDING" -> RefuseReason.MAYBE_SENT
             "STALE" -> RefuseReason.PROMPT_CHANGED
             "STALE_TYPED" -> RefuseReason.TYPED_NOT_SENT
+            "QUEUED" -> RefuseReason.SEVERAL_DIALOGS
+            // the event names too little to tell this dialog from another one
+            "UNPROVEN" -> RefuseReason.NOT_VERIFIABLE
             "NOHOOKS" -> RefuseReason.NO_HOOKS
             "DRAFT" -> RefuseReason.DRAFT_IN_INPUT
             else -> RefuseReason.NOT_VERIFIABLE

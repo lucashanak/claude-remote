@@ -876,7 +876,8 @@ and the redraw kick's refresh-client) asks for `ExecKind.POLL`: a SHORT permit t
 of an open — the tick is skipped quietly, no error line, no backoff, and counted into one line per server and minute
 (`ExecChannel: poll skipped (no poll permit) server=… transcript=N status=M probe=K in 60s`, `PollSkipLog`); a
 skipped transcript tick leaves the view's status as it was. The refresh-client kick has 2.5 s, so after the permit more
-than Cloudflare's floor of 1.5 s is left. Everything else stays SHORT and may use the reserve: attach, the tmux probe
+than Cloudflare's floor of 1.5 s is left. Heavy transfers (below) and file downloads leave the reserve alone too, but
+wait for their permit. Everything else stays SHORT and may use the reserve: attach, the tmux probe
 that decides launch/attach and what an ended attach means (`probeTmuxSession`), the Connect screen's listing, launch
 and cleanup, a reply (`ClaudeControlService`), `pollNow` of the Stop path, the restore-service install, the manifest
 push and the `sessions.json` sync. LONG (watcher, streamd) is unchanged.
@@ -1067,6 +1068,24 @@ command reported an exit status the call is `ExecUnavailable(IO)`; `channel is n
 exit status 1 or 2 is retried once inside the same bound before it surfaces as `REFUSED`; the
 connect never waits longer than what is left of the bound; paced stdin stops once the remote side
 has closed.
+
+### Heavy transfers
+
+An upload, a picture read out of a transcript and a page of its history go through `withHeavyTransfer(serverId)`
+(`HeavyTransfers.kt`): at most two per server at once, the next one waits its turn and the screen says so. Inside it the
+coroutine context carries `KeepsReserve`, and `GatedExecChannels` gives such work a SHORT permit only while more than
+`interactiveReserve` (2) are free, as it does a poll; unlike a poll it waits for one. File downloads keep the reserve too
+but are not counted among the two. A time limit belongs inside the block, and blocks must not be nested. On the tab
+fallback only the tab budget's one reserve slot applies. `execHeavy` is the read used inside `withHeavyTransfer` (tool
+pictures, history): untagged, so never over CRP, and tried again within its time while only a permit or room is missing.
+
+### Transcript polls
+
+A pushed batch the stream had to drop (a gap, a backlog not loaded yet, the sink's 5 s bound) asks for one poll soon
+(`TranscriptStream.requestPoll`, at most one a second) instead of waiting for the 60 s safety poll. A tick that read
+nothing (no permit, no room, no link) comes again after 1.5 s; in the background the retries thin out to 30 s. A session
+with nothing to show polls every 1.5 s only while it is the watched tab in the foreground, otherwise at the usual
+15 s / 30 s.
 
 ## Communication redesign: flags and seams
 
@@ -1642,10 +1661,11 @@ it. The file is read at the bootstrap and at the flags refresh (every 10 min in 
 not instant; the instant brake is `~/.claude-remote/crd.off` on the server. With crd-in off every write into the terminal
 is what it was before (`ChatThroughCrdTest.withCrdInOffEveryWriteIsTodays`).
 
-- **What goes there.** Only the chat's own controls: a message of the input field (also the expanded one), a slash-command
+- **What goes there.** Only the chat's own controls: a message of the input field, a slash-command
   chip, a snippet and the Esc button while the chat view is shown. Everything else stays on its way: model and effort switches,
-  `/login` and its code, `/limit-reset`, terminal keys, an empty Enter, the "y"/"n" buttons, the command palette, Jarvis, the
-  watch and the notifications.
+  `/login` and its code, `/limit-reset`, terminal keys, an empty Enter (only the terminal view sends one), the "y"/"n"
+  buttons, the dialog card (its own script over exec, [architecture.md](architecture.md#dialog-cards)), the command palette,
+  Jarvis, the watch and the notifications.
 - **The frame.** One IN = one whole message (`<text>\r`) or one Escape byte, at most 32 768 bytes with the Enter
   (`CrpInputText`; a longer message takes the terminal). Line ends become `\n`, other control characters go. `iseq` counts per
   connection across all sessions and is allocated and written under one lock (`CrpLink.input`); `exp` is the daemon's clock

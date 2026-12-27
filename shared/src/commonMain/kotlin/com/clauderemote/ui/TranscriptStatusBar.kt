@@ -63,7 +63,9 @@ internal fun StatusBar(
     sessionResetMin: Int?,
     weekResetMin: Int?,
     latencyMs: Long?,
-    todoPending: Int,
+    /** Claude's task list; null = nothing to count. */
+    tasks: TaskBoard?,
+    onTasks: () -> Unit,
     activeSkill: String?,
     activeSubagents: Int,
     activity: SessionActivity?,
@@ -124,7 +126,10 @@ internal fun StatusBar(
                 StatusChip(buildUsageLabel("wk", weekUsagePercent, weekResetMin))
                 if (!connectionLabel.isNullOrBlank()) StatusChip(connectionLabel)
                 StatusChip("$entryCount entries")
-                if (todoPending > 0) StatusChip("↘ $todoPending")
+                if (tasks != null) StatusChip(
+                    "tasks ${tasks.done}/${tasks.items.size}",
+                    Modifier.clickable(onClickLabel = "Go to the task list", onClick = onTasks),
+                )
                 if (activeSubagents > 0) StatusChip("⚡ $activeSubagents")
                 if (!activeSkill.isNullOrBlank()) StatusChip("skill: $activeSkill")
                 if (latencyMs != null) StatusChip("${latencyMs}ms")
@@ -339,9 +344,10 @@ internal fun TimeGapRow(label: String) {
 }
 
 @Composable
-private fun StatusChip(text: String) {
+private fun StatusChip(text: String, modifier: Modifier = Modifier) {
     Text(
         text,
+        modifier = modifier,
         style = CRType.mono,
         color = CRTheme.colors.textDim
     )

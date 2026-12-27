@@ -26,6 +26,7 @@ import com.clauderemote.storage.ServerStorage
 import com.clauderemote.terminal.SshTerminal
 import com.clauderemote.terminal.SshTerminalHandle
 import com.clauderemote.ui.App
+import com.clauderemote.ui.PromptDrafts
 import com.clauderemote.util.FileLogger
 import com.clauderemote.util.UpdateInfo
 import kotlinx.coroutines.Dispatchers
@@ -96,7 +97,7 @@ class MainActivity : FragmentActivity() {
     private val appShortcutEvents =
         kotlinx.coroutines.flow.MutableSharedFlow<com.clauderemote.ui.AppShortcut>(extraBufferCapacity = 8)
     private var keyFileCallback: ((String) -> Unit)? = null
-    private var attachFileCallback: ((List<Pair<ByteArray, String>>) -> Unit)? = null
+    private lateinit var attach: PhoneAttach
     // In-flight "enter this session" request from a notification tap, waiting
     // for restore to produce the tab. Replaced (not stacked) when a second
     // notification is tapped before the first one resolves.
@@ -139,23 +140,6 @@ class MainActivity : FragmentActivity() {
         }
     }
 
-    private val attachFilePicker = registerForActivityResult(
-        androidx.activity.result.contract.ActivityResultContracts.OpenMultipleDocuments()
-    ) { uris ->
-        val deliver = attachFileCallback
-        attachFileCallback = null
-        if (deliver != null) lifecycleScope.launch {
-            var read: PickedFiles? = null
-            try {
-                read = withContext(Dispatchers.IO) { readPicked(uris.map(::pickSource), PickedFiles.ATTACH_MAX_BYTES) }
-            } finally {
-                // Exactly once, also when the activity goes away meanwhile: the attach button waits for it.
-                deliver(read?.files.orEmpty())
-            }
-            read?.problem?.let(::toast)
-        }
-    }
-
     private fun toast(text: String) =
         android.widget.Toast.makeText(applicationContext, text, android.widget.Toast.LENGTH_LONG).show()
 
@@ -169,46 +153,7 @@ class MainActivity : FragmentActivity() {
         } catch (e: Exception) {
             null
         }
-        return PickSource(attachmentName(uri), size) { contentResolver.openInputStream(uri) }
-    }
-
-    /**
-     * Human-readable filename for a picked document.
-     *
-     * The URI's last path segment is a provider-internal row id
-     * ("content://…/document/286496"), so using it produced uploads named
-     * "286496.vnd.openxmlformats-officedocument.wordprocessingml.document" —
-     * an id with the raw MIME subtype glued on. SAF exposes the real name in
-     * OpenableColumns.DISPLAY_NAME; the segment is only a last resort, and
-     * then the extension comes from MimeTypeMap ("docx", not the subtype).
-     */
-    private fun attachmentName(uri: android.net.Uri): String {
-        val displayName = try {
-            contentResolver.query(uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null)
-                ?.use { c ->
-                    val idx = c.getColumnIndex(android.provider.OpenableColumns.DISPLAY_NAME)
-                    if (idx >= 0 && c.moveToFirst()) c.getString(idx) else null
-                }
-        } catch (e: Exception) {
-            FileLogger.error("MainActivity", "DISPLAY_NAME query failed for $uri", e)
-            null
-        }
-        val raw = displayName?.takeIf { it.isNotBlank() }
-            ?: uri.lastPathSegment
-                ?.substringAfterLast('/')
-                ?.substringAfterLast(':')
-            ?: "file_${System.currentTimeMillis()}"
-        // Slashes (and a bare "..") would let a document name escape the
-        // remote upload dir.
-        val cleaned = raw.replace('/', '_').replace('\\', '_').trim()
-        val name = if (cleaned.isEmpty() || cleaned.all { it == '.' }) {
-            "file_${System.currentTimeMillis()}"
-        } else cleaned
-        if (name.substringAfterLast('.', "").isNotEmpty()) return name
-        val ext = contentResolver.getType(uri)
-            ?.let { android.webkit.MimeTypeMap.getSingleton().getExtensionFromMimeType(it) }
-            ?: return name
-        return "$name.$ext"
+        return PickSource(contentResolver.attachmentName(uri), size) { contentResolver.openInputStream(uri) }
     }
 
     private val saveFilePicker = registerForActivityResult(
@@ -287,6 +232,7 @@ class MainActivity : FragmentActivity() {
         locked.value = AppLock.lockedAtStart(lockEnabled, recreated = savedInstanceState != null, unlockedBefore = appUnlocked)
         appUnlocked = !locked.value
         initApp()
+        attach.onCreated(restored = savedInstanceState != null)
         // A recreated activity (savedInstanceState) still carries the intent it was first started with: replaying it
         // would pull the user back to Jarvis.
         if (savedInstanceState == null) handleQuickAccessIntent(intent)
@@ -667,6 +613,10 @@ class MainActivity : FragmentActivity() {
         handleSessionIntent(intent)
         registerNetworkCallback()
 
+        attach = PhoneAttach(this, tabManager)
+        // Not backed up and not moved to another phone: what is not sent stays on this device
+        PromptDrafts.shared.install(com.clauderemote.storage.DraftStore(File(noBackupFilesDir, "drafts.json")))
+
         // Resurrect persisted tabs from previous app run. Restore is
         // idempotent inside the orchestrator (configuration changes that
         // recreate the Activity won't double-connect).
@@ -778,10 +728,7 @@ class MainActivity : FragmentActivity() {
                 onImportServers = {
                     importFilePicker.launch("application/json")
                 },
-                onPickFile = { callback ->
-                    attachFileCallback = callback
-                    attachFilePicker.launch(arrayOf("*/*"))
-                },
+                onAttach = attach::launch,
                 onSaveFile = { bytes, suggestedName ->
                     pendingSaveBytes = bytes
                     saveFilePicker.launch(suggestedName)
@@ -913,6 +860,7 @@ class MainActivity : FragmentActivity() {
 
     override fun onStop() {
         super.onStop()
+        PromptDrafts.shared.flush()
         // Off screen: after a grace the tab shells of servers with live hooks go (battery); not on onPause, which a
         // split screen or a dialog over the still visible app also fires.
         if (!isChangingConfigurations && ::sessionOrchestrator.isInitialized) {

@@ -149,6 +149,26 @@ class ChannelBudgetSitesTest {
 
     private fun upload(o: SessionOrchestrator) = runBlocking { withTimeoutOrNull(2_500) { runCatching { ops(o).uploadFile("t1", ByteArray(4), "f.txt") } } }
 
+    // ---- TranscriptService: a part of older history (HistoryLoader), a transfer like the uploads below ----
+    private fun history(o: SessionOrchestrator): com.clauderemote.session.transcript.HistoryPhase? {
+        tabs.updateClaudeSessionId("t1", "aaaaaaaa-0000-4000-8000-000000000001")
+        val service = field<com.clauderemote.session.service.TranscriptService>(o, "transcriptService")
+        service.transcriptHistoryFlow("t1")
+        val stream = service.streamOrNull("t1")!!
+        stream.primeForTest("aaaaaaaa-0000-4000-8000-000000000001", 1)
+        runBlocking {
+            stream.pushLines("aaaaaaaa-0000-4000-8000-000000000001", (1..5_001).map { """{"type":"user","uuid":"u$it","message":{"content":"m"}}""" }, 2)
+        }
+        o.loadEarlier("t1")
+        waitFor(3_000) { o.transcriptHistoryFlow("t1").value == com.clauderemote.session.transcript.HistoryPhase.FAILED }
+        return o.transcriptHistoryFlow("t1").value
+    }
+
+    @Test fun olderHistoryOnEightShellsTakesNoReserveSlotAndSaysThatItFailed() {
+        assertEquals(com.clauderemote.session.transcript.HistoryPhase.FAILED, history(setup(8))); assertNoChannel("history")
+    }
+    @Test fun olderHistoryWithRoomCountsItsChannel() { history(setup(7, long = true)); assertCounted("history") }
+
     // V12 (round 3): a transfer keeps off the reserve like a LONG channel, so 8 shells leave it no room, 7 one slot
     @Test fun uploadOnEightShellsTakesNoReserveSlot() { upload(setup(8)); assertNoChannel("upload") }
     @Test fun uploadWithRoomCountsItsChannel() { upload(setup(7, long = true)); assertCounted("upload") }
@@ -259,7 +279,7 @@ class ChannelBudgetSitesTest {
         assertTrue(job.isActive, "the upload still waits while the exec transport is down")
         o.connectionRegistry.remoteExec = OkExec()
         val r = runBlocking { job.await() }
-        assertEquals("/tmp/claude-uploads/f.txt", r?.getOrNull(), "uploaded once the exec transport was back: $r")
+        assertTrue(r?.getOrNull()?.endsWith("/f.txt") == true, "uploaded once the exec transport was back: $r")
         assertNoChannel("routed upload")
     }
 

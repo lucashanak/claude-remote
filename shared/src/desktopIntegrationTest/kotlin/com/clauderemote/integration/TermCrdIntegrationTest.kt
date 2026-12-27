@@ -162,7 +162,10 @@ class TermCrdIntegrationTest {
         assertEquals("paste", a.sent().single().via)
     }
 
-    /** The whole [App] over the tab of [a], as on a device: the chat is open, and when Claude asks it shows the terminal by itself. */
+    /**
+     * The whole [App] over the tab of [a], as on a device: the chat is open, and when Claude asks it shows the terminal by itself.
+     * It does that only for a dialog its card cannot answer, so here the card never gets to read one.
+     */
     @OptIn(ExperimentalComposeUiApi::class)
     private inner class Screen(val r: InputCrdRig, val app: InputCrdRig.App, val d: Display, val a: InputCrdRig.Tui) : AutoCloseable {
         private val scene = ImageComposeScene(1400, 1000)
@@ -173,6 +176,7 @@ class TermCrdIntegrationTest {
         var onShown: (() -> Unit)? = null
 
         init {
+            app.orch.claudeControlForTest.dialogExecOverride = { _, _ -> null }
             val prefs = InMemoryKeyValueStore()
             val settings = AppSettings(prefs).apply { crTerminalView = CRTerminalView.Transcript; velinStartOffered = true; autoOpenTerminalOnPrompt = true }
             DesktopRuntime.openTabOnStart = a.name
