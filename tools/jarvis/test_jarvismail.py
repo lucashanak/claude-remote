@@ -2252,7 +2252,7 @@ class HeardMutationTest(unittest.TestCase):
                       "HeardTest.test_a_question_behind_the_sentence_takes_the_yes"),
         "mail-id-anywhere": (M, "Mail", 'if orders_id(prompt, r["id"])}', 'if r["id"] in prompt}',
                              "HeardTest.test_r1_only_the_whole_order_with_the_id_sends"),
-        "mail-asked": (JO, "heard", "if 0 < ms <= at else (None, ms)", "if False else (None, ms)",
+        "mail-asked": (JO, "heard", "if at and (0 if rec.get(\"kind\") == \"later\" else 1) <= ms <= at else (None, ms)", "if False else (None, ms)",
                        "HeardTest.test_r5_an_ano_under_the_exact_jask_counts_until_a_newer_line"),
         "mail-asked-newer": (M, "Mail", 'if how == "asked" and JO', "if False and JO",
                              "HeardTest.test_r5_an_ano_under_the_exact_jask_counts_until_a_newer_line"),

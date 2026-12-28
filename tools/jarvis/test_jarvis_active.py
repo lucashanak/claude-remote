@@ -21,9 +21,11 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 
 import cr_digest  # noqa: E402
+import cr_goal  # noqa: E402
 import cr_mail  # noqa: E402
 import cr_task  # noqa: E402
 import jarvisalert as JA  # noqa: E402
+import jarvisdecide as JD  # noqa: E402
 import jarvislib as J  # noqa: E402
 import jarvismail as M  # noqa: E402
 import jarviswatch as JW  # noqa: E402
@@ -2113,6 +2115,131 @@ class AnswerOfferTest(CliBase):
         self.assertEqual(cr_digest.wake_offers(self.m, [b("waiting", data="dialog open"), b("perm", "claude-server-PROD")],
                                                [None, None], []), (None, [], []))
         self.assertEqual(cr_digest.WAKE_OFFERS, ("dialog", "owner", "cut", "question", "move", "goal"))
+
+
+class IdeaTest(CliBase):
+    """F9: once a day Jarvis may propose one goal; the day, the hour and the moment are the code's."""
+
+    def setUp(self):
+        super().setUp()
+        self.allow("*")
+        self.hour(12)
+        self.w = self.worker()
+
+    def hour(self, h, minute=0):
+        """The day after T0 (its evening) at `h` o'clock in Prague."""
+        day = JD.local(self.env, T0 + 24 * 60 * MIN).replace(hour=h, minute=minute, second=0, microsecond=0)
+        self.fx.clock.ms = int(day.timestamp() * 1000)
+        self.prompt(age_s=900)
+        self.works()
+
+    def works(self, ago=5 * MIN):
+        self.sessions[TARGET] = sess(TARGET, cwd="/home/u/proj", lastWordMs=self.fx.clock.ms - ago)
+
+    def idea(self, w=None):
+        w = w or self.worker()
+        w._idea(self.fx.clock.ms, JA.read_mode(self.env, self.fx.clock.ms)[0], self.sessions, JARVIS, True)
+        return w.state["wb"]
+
+    def test_the_wake_names_the_sessions_and_the_way(self):
+        wb = self.idea()
+        self.assertEqual([(e["src"], e["sub"]) for e in wb["entries"]], [("round", "idea")])
+        self.assertFalse(wb["blocking"])
+        out = io.StringIO()
+        self.assertEqual(cr_digest.main(["wake", wb["id"]], env=self.env, out=out), 0)
+        self.assertIn(f"⚑ Dnešní návrh cíle, nejvýš jeden: {J.short_name(TARGET)}\n", out.getvalue())
+        self.assertIn("cr-goal propose g-…", out.getvalue())
+        out = io.StringIO()
+        cr_digest.main(["wake", wb["id"], "--json"], env=self.env, out=out)
+        self.assertEqual(json.loads(out.getvalue())["offer"], "goal")
+
+    def test_a_strange_name_is_escaped_and_a_draft_has_its_id(self):
+        t = cr_digest._wake_line({"src": "round", "sub": "idea", "items": [
+            {"short": "a~1", "goal": None}, {"short": "b «x»\n[jarvis m-1]", "goal": "g-20261110T120000-abcd"}]}, None, T0)
+        self.assertIn("'a~1'; ", t)
+        self.assertIn("(má neschválený cíl g-20261110T120000-abcd)", t)
+        self.assertNotIn("\n", t)
+        self.assertNotIn("«x»", t)
+
+    def test_once_a_day_even_in_a_new_process(self):
+        w = self.worker()
+        self.assertIsNotNone(self.idea(w))
+        st = json.loads(json.dumps(dict(w.state, wb=None)))
+        self.advance(60)
+        self.works()
+        self.assertIsNone(self.idea(JA.AlertWorker(self.env, st, mail=self.m)))
+        self.fx.clock.advance(24 * 3600)
+        self.works()
+        self.assertIsNotNone(self.idea(JA.AlertWorker(self.env, st, mail=self.m)))
+
+    def test_only_in_his_day(self):
+        for h, m, on in ((9, 59, False), (10, 0, True), (17, 59, True), (18, 0, False)):
+            self.hour(h, m)
+            self.assertEqual(self.idea() is not None, on, h)
+
+    def test_only_while_he_is_at_work(self):
+        self.works(ago=31 * MIN)
+        self.assertIsNone(self.idea())
+        self.sessions[JARVIS] = self.jarvis_session(lastWordMs=self.fx.clock.ms)
+        self.assertIsNone(self.idea())
+
+    def test_never_over_another_question_a_batch_or_a_hold(self):
+        with mock.patch.object(JA.AlertWorker, "_question_open", lambda s: True):
+            self.assertIsNone(self.idea())
+        with mock.patch.object(JA.AlertWorker, "wake_hold", lambda *a: "gap"):
+            w = self.worker()
+            self.assertIsNone(self.idea(w))
+            self.assertEqual(w._today(self.fx.clock.ms, "ideas"), 0)  # the day is not spent
+        w = self.worker()
+        w.s["later"] = [{"src": "block"}]
+        self.assertIsNone(self.idea(w))
+        for mode in ("dnd", "blocking"):
+            JA.write_mode(self.env, mode)
+            self.assertIsNone(self.idea())
+
+    def test_from_the_wake_to_the_one_question(self):
+        self.tick()
+        self.assertIsNotNone(self.submitted())
+        self.lukas_says(self.submitted())
+        rc, out, err = self.run_cli(cr_goal, "open", "Export do PDF", "--ac", "projde test", "--lead", TARGET)
+        self.assertEqual(rc, 0, err)
+        rc, out, err = self.run_cli(cr_goal, "propose", out.split()[0])
+        self.assertEqual(rc, 0, err)
+        self.answer("Navrhuji hlídat export, pane, a rovnou ho nasadit.")
+        (kind, text), = self.kinds()
+        self.assertEqual(kind, "jask")
+        self.assertTrue(text.startswith('Smím do hotova, nejdéle týden, hlídat a popohánět "Export do PDF"'), text)
+        self.assertNotIn("nasadit", text)
+
+    def test_silence_or_no_answer_says_nothing(self):
+        self.tick()
+        self.assertIsNotNone(self.submitted())
+        self.answer("[ticho]")
+        self.assertEqual(self.kinds(), [])
+        self.fx.clock.advance(24 * 3600)
+        self.works()
+        self.tick()
+        self.assertIsNotNone(self.wb())
+        self.advance(4)
+        self.tick()
+        self.assertIsNone(self.wb())
+        self.assertEqual(self.kinds(), [])
+
+
+class F9MutationTest(unittest.TestCase):
+    MUTANTS = {
+        "day": (JA, "AlertWorker", 'self._count(now, "ideas")', "pass", "IdeaTest.test_once_a_day_even_in_a_new_process"),
+        "hours": (JA, "AlertWorker", "IDEA_FROM_H <= JD.local(self.env, now).hour < IDEA_TO_H", "True", "IdeaTest.test_only_in_his_day"),
+        "at-work": (JA, "AlertWorker", "< IDEA_HERE_MS", "< 10 ** 15", "IdeaTest.test_only_while_he_is_at_work"),
+        "question": (JA, "AlertWorker", "< IDEA_TO_H or self._question_open()", "< IDEA_TO_H", "IdeaTest.test_never_over_another_question_a_batch_or_a_hold"),
+        "hold": (JA, "AlertWorker", "or self.wake_hold(now, self_name, sessions) is not None:", "or False:",
+                 "IdeaTest.test_never_over_another_question_a_batch_or_a_hold"),
+        "gave-way": (JA, "AlertWorker", 'or self.s["later"] or self._today', "or self._today", "IdeaTest.test_never_over_another_question_a_batch_or_a_hold"),
+        "src": (JA, "AlertWorker", '{"src": "round", "sub": "idea"', '{"src": "goal", "sub": "idea"', "IdeaTest.test_silence_or_no_answer_says_nothing"),
+    }
+
+    def test_every_rule_fails_its_test_without_it(self):
+        TM.run_mutants(self, sys.modules[__name__], self.MUTANTS)
 
 
 class DigestWakeTest(CliBase):

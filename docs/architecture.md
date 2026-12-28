@@ -751,6 +751,11 @@ nothing.
   the same list. `cr-digest briefing --summary` starts its summary with the counts (waiting things, open tasks), said by the code;
   the local model only adds up to two sentences, waits at most 25 s, and a sentence of it with a number is dropped. Texts of sessions are data: hidden when they look like an order, at most 3 items per session
   (a `need` an approved goal stands on is never cut and does not count).
+- **The morning line (F9)** counts and shows only what is at most 3 days old, certain before "asi". Older dialogs are only
+  named. For the rest of the old ones it ends with a question (a `jask`, proposal kind `later`): his "ano" within 30 minutes
+  puts their keys into `<state>/later.json` (30 days), and the morning line and briefing leave them out; `cr-digest decisions` still
+  shows them, marked "odloženo", and a new answer of the session has another key, so it is back. After a "no" he is not asked
+  for 7 days, the line only gives their number.
 - **A goal** (`cr-goal`, `jarvisgoal.py`) belongs to one lead session: title, acceptance criteria, folder, `need`s. No steps, no
   members. State is the fold of the events in `<state>/goals.jsonl` (append under `goals.lock`, 0600, size caps); an unreadable
   line pauses every goal approved before it. Only the claude of the lead's own session (or its descendant) may write its status.
@@ -758,6 +763,12 @@ nothing.
   (`JarvisProposalKind.GOAL`). It is bound to a fingerprint of title, criteria, lead name without `--u-<account>` and real
   folder, lasts 7 days, and is announced by jarvis-d in every mode; both jarvis-d and `cr-goal push` push nothing before that. `cr-goal approve|resume` always
   refuse, the gate does not let Jarvis call them.
+- **A goal Jarvis proposes himself (F9)**: once a day, 10:00 to 18:00 Prague, when Lukáš wrote somewhere in the last 30 minutes and no
+  other question is open, `jarvisalert._idea` wakes him with at most 2 sessions picked by `jarvisgoal.ideas` (a lead's draft
+  nobody proposed, else a session without a goal where Lukáš spoke in the last day). `cr-goal` itself lets him open and propose one
+  a day without Lukáš's word. The sentence says that the lead gets a message about it, and after the yes the code sends that
+  fixed text (mail `auto: "goal"`). A draft of his that nobody touched is closed when its proposal was refused or expired;
+  the session rests 7 days, and a "no" stops these wakes for 7 days.
 - **Pushing** is decided by code (`jarvisgoal.check`), the same for jarvis-d and `cr-goal push`, and once more right before the
   paste and before a late Enter. The line is a fixed text with the approved title in it. It needs a sign the lead gave itself:
   `mandate` an open `need --reversible`, `unblocked` a `status --waits` that is over. That sign (for `mandate` every open `need`) must
@@ -778,7 +789,7 @@ nothing.
   proposal matches (`jarvisops.SENTENCES`; a kind without a rule fails a test). Proposals of kind `approve` and answers stand
   12 h, goals 24 h; after the first 10 minutes they hold no wakes.
 - **One wake offers one kind of proposal**, picked by code in the order of `cr_digest.WAKE_OFFERS` (dialog, another account's
-  dialog, interrupted sessions, question, move, goal; the last has no source yet). The entries that had to
+  dialog, interrupted sessions, question, move, goal). The entries that had to
   give way are named in `wakes/<id>.later`; jarvis-d keeps them in `later` and wakes Jarvis with them again once no proposal
   is hot. A question comes with the whole end of the answer (≤ 2000 characters) and, when `jarvismail.wake_question` allows it,
   the `cr-mail answer` to propose; `ANSWER_STOP` anywhere in the turn still sends it to the app. The rules at the end of

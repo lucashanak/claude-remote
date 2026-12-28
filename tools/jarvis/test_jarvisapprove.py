@@ -2518,7 +2518,7 @@ class StandingMutationTest(unittest.TestCase):
                           "StandingTest.test_another_question_behind_the_sentence_takes_the_ano"),
         "longer-name": (JO, "before_sentence", 'return None if head and (head[-1].isalnum() or head[-1] in "-_.~/") '
                         "else head", "return head", "StandingTest.test_the_sentence_of_a_longer_name_is_not_its_own"),
-        "late": (JO, "Ops", "elif not 0 <= now - said_at <= YES_MAX_MS:", "elif False:",
+        "late": (JO, "Ops", "elif not 0 <= now - said_at <= YES_MS.get(rec[\"kind\"], YES_MAX_MS):", "elif False:",
                  "StandingTest.test_ano_after_half_an_hour_waits_for_the_sentence_again"),
         "newer-alert": (JO, "Ops", 'elif self.newer_alert(said_at, rec["title"], (rec.get("targets") or ()) if rec["kind"] == "approve" else ()):', "elif False:",
                         "StandingTest.test_a_newer_alert_takes_the_ano_its_own_does_not"),
@@ -2561,9 +2561,9 @@ class StandingMutationTest(unittest.TestCase):
         "hot-one-name": (JA, "AlertWorker", """== (ev, ms) or self.same_dialog(
             name, b.get("kind"), _i(b.get("since")), ev, ms)""", "== (ev, ms)",
                          "StandingTest.test_r2_the_registrys_name_of_the_dialog_is_the_same_dialog"),
-        "asked-ignored": (JO, "heard", "if 0 < ms <= at else (None, ms)", "if False else (None, ms)",
+        "asked-ignored": (JO, "heard", "if at and (0 if rec.get(\"kind\") == \"later\" else 1) <= ms <= at else (None, ms)", "if False else (None, ms)",
                           "StandingTest.test_r5_an_ano_under_the_exact_jask_counts"),
-        "asked-for-ever": (JO, "heard", "if 0 < ms <= at else", "if at else",
+        "asked-for-ever": (JO, "heard", "if at and (0 if rec.get(\"kind\") == \"later\" else 1) <= ms <= at else", "if at else",
                            "StandingTest.test_r5_but_not_after_another_turn_a_newer_line_or_half_an_hour"),
         "asked-cut": (JA, "AlertWorker", 'if all(JO.before_sentence(text, x) is None for x in said if x):',
                       "if False:", "StandingTest.test_r5_a_cut_sentence_is_not_the_exact_one"),

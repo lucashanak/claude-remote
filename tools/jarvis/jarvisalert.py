@@ -150,6 +150,10 @@ ANSWERED_SIG_GAP_MS = 60 * 60 * 1000
 SIG_SAME_KINDS = ("limit", "mail")
 CRASH_FRESH_MS = 10 * 60 * 1000
 CRASH_CLOSED_MS = 15 * 60 * 1000
+# F9: Jarvis's own goal proposal: Prague hours, and Lukáš wrote somewhere this recently (his "ano" lives 10 minutes)
+IDEA_FROM_H, IDEA_TO_H = 10, 18
+IDEA_HERE_MS = 30 * 60 * 1000
+IDEA_CHECK_MS = 60 * 1000
 USAGE_LEVELS = (80, 90)
 # r1125 P3 (a week of "Účet X je na 80/90 % …, Nic jsem nedělal." ≈ 15×, every account and window): a crossing is told
 # only for Jarvis's own account, when no other account has room (5 h < 80 and 7 d < 90), or at 7 d ≥ 95; at most once
@@ -713,6 +717,7 @@ class AlertWorker:
         self.persist = persist or (lambda: None)
         self.present_at, self.presence_checked = None, 0
         self.boot_checked = 0
+        self.idea_checked = 0
         self.hb_at = 0
         self.summary = {}
         self.usage, self.usage_at = {}, 0
@@ -788,6 +793,7 @@ class AlertWorker:
         self._safe("cut", self._cut_note, now, sessions, fold)
         self._safe("emit", self._emit, now, mode, sessions, tasks, mails, route is None)
         self._safe("round", self._round, now, mode, sessions, route is None, tasks, mails)
+        self._safe("idea", self._idea, now, mode, sessions, self_name, route is None)
         self._safe("wake", self._wake, now, mode, fold, self_name, time_left, sessions, new_events or (), route)
         self._safe("auto", self._auto_orphans, now)
         self.summary = {"mode": mode, "until": until, "pending": len(self.s["items"]) + sum(
@@ -1099,9 +1105,9 @@ class AlertWorker:
                 # kolo 5: Lukáš's "ano" (the jask Ano too) was not taken: never silently; once per proposal (the ops
                 # ledger writes `unread` only the first time)
                 self._add(now, src="approve", sub="unread", name=e.get("target"), at=e["at"], text=unread_text(e))
-            elif e.get("ev") == "failed" and e.get("kind") == "goal":  # the approval itself jarvis-d tells (GoalWorker)
+            elif e.get("ev") == "failed" and e.get("kind") in ("goal", "later"):  # the approval itself jarvis-d tells (GoalWorker)
                 self._add(now, src="approve", sub="failed", name=None, at=e["at"],
-                          text=clean(e.get("message"), 300) or "Cíl jsem neschválil.")
+                          text=clean(e.get("message"), 300) or "Nepovedlo se to, nic se nezměnilo.")
             elif e.get("ev") in ("done", "failed") and e.get("kind") == "approve" and isinstance(e.get("target"), str):
                 # F5e: the outcome of an approval Lukáš gave through Jarvis, in the code's words ("Schváleno: …" or
                 # "Dialog se mezitím změnil, nic jsem neschválil.")
@@ -1923,8 +1929,8 @@ class AlertWorker:
         out = []
         try:
             for e in self.mail.auto_steps(since, until):
-                if e.get("kind") == "push":
-                    continue  # F6b: Lukáš approved the goal with this rule; the delta, the morning line and the audit show it
+                if e.get("kind") in ("push", "goal"):
+                    continue  # F6b: Lukáš approved the goal with this rule (F9: and its message to the lead); the delta, the morning line and the audit show it
                 short = J.short_name(e.get("to") or "") if e.get("to") else "session"
                 text = (f"Poslal jsem {short} pokyn pokračovat po obnově limitu" if e.get("kind") == "resume"
                         else f"Popohnal jsem {short} k dokončení úkolu")
@@ -1991,6 +1997,28 @@ class AlertWorker:
         self._new_batch(now, [{"src": "round", "sub": "round", "name": None, "kind": "info",
                                "text": f"Obchůzka: {n} {J.plural(n, 'změna', 'změny', 'změn')} od minula",
                                "items": items[:20]}])
+        self._persist()
+
+    def _idea(self, now, mode, sessions, self_name, wake_on):
+        """F9: once a day, while Lukáš is at work and nothing else waits for his yes, Jarvis may propose one goal
+        (jarvisgoal.ideas picks the sessions). A batch of `round`: never a template, held by the modes, blocks nobody."""
+        if not wake_on or mode != "normal" or self.s["wb"] is not None or self.s["later"] or self._today(now, "ideas") \
+                or now - self.idea_checked < IDEA_CHECK_MS:
+            return
+        self.idea_checked = now
+        import jarvisdecide as JD
+        import jarvisgoal as G
+        import jarvisops as JO
+        if not IDEA_FROM_H <= JD.local(self.env, now).hour < IDEA_TO_H or self._question_open() or not any(
+                isinstance(s, dict) and not s.get("self") and now - _i(s.get("lastWordMs")) < IDEA_HERE_MS
+                for s in sessions.values()):
+            return
+        items = G.ideas(self.env, self.mail, sessions, now, JO.Ops(self.env, mail=self.mail))
+        if not items or self.wake_hold(now, self_name, sessions) is not None:
+            return
+        self._count(now, "ideas")
+        self._new_batch(now, [{"src": "round", "sub": "idea", "name": None, "kind": "info", "text": "Dnešní návrh cíle",
+                               "items": items}])
         self._persist()
 
     def _no_news(self, s, kind):

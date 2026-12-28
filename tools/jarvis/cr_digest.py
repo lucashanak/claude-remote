@@ -143,7 +143,8 @@ def line_of(it):
     settled = "" if not it.get("settled") else " · zřejmě vyřízeno, " + (
         "od té doby tam šla tvoje zpráva" if it["kind"] == "need" else "commit už je na originu")
     q = f" · odpověď {it['q']}" if it.get("q") else ""  # F5g V2: `cr-mail answer --q`
-    return f"{mark} {it['short']}: {body.strip()}{title}{blocks}{age}{q}{settled}"
+    later = " · odloženo" if it.get("later") else ""
+    return f"{mark} {it['short']}: {body.strip()}{title}{blocks}{age}{q}{settled}{later}"
 
 
 def fit(lines, max_chars, tail=None):
@@ -708,7 +709,7 @@ def wake_switch(env, entries, now, notes=None, at=None):
 
 
 # F9 S1: one wake offers one kind of proposal, the first of these it has something for. `owner` (a dialog of another
-# account), `cut` (sessions a restart interrupted); `goal` has no source yet: its lane adds it to wake_offers.
+# account), `cut` (sessions a restart interrupted); `goal` comes alone, once a day (jarvisalert._idea).
 WAKE_OFFERS = ("dialog", "owner", "cut", "question", "move", "goal")
 WAKE_LATER = "zatím jen řekni, nic k tomu nenavrhuj"
 
@@ -739,10 +740,16 @@ def wake_offers(m, entries, answers, move):
         "cut": [i for i, e in enumerate(entries) if e.get("src") == "incident" and e.get("sub") == "cut"],
         "question": [i for i, a in enumerate(answers) if a and a[1]],
         "move": move,
+        "goal": [i for i, e in enumerate(entries) if e.get("src") == "round" and e.get("sub") == "idea"],
     }
     kind = next((k for k in WAKE_OFFERS if at.get(k)), None)
     now = at[kind][:1] if kind == "question" else at.get(kind) or []
     return kind, now, sorted({i for v in at.values() for i in v} - set(now))
+
+
+def _arg(short):
+    """A session's name as an argument of the commands a wake shows."""
+    return f"'{short}'" if "~" in short else short
 
 
 def _wake_line(e, step, now, note=None, shown=None):
@@ -757,6 +764,11 @@ def _wake_line(e, step, now, note=None, shown=None):
             body += f" · {J.ago_short(now - _i(e['since']))}"
         if e.get("q"):
             body += f" · odpověď {e['q']}"
+    elif e.get("sub") == "idea":
+        mark = "⚑"
+        body = "Dnešní návrh cíle, nejvýš jeden: " + "; ".join(
+            _arg(J.safe_name(i.get("short") or "?", 60)) + (f" (má neschválený cíl {i['goal']})" if i.get("goal") else "")
+            for i in e.get("items") or [] if isinstance(i, dict))
     elif e.get("src") == "round":
         body = (e.get("text") or "obchůzka") + ": " + "; ".join(
             line_of({"short": J.safe_name(i.get("short") or "?", 60), "kind": i.get("kind"), "text": "", "title": None,
@@ -814,7 +826,7 @@ def cmd_wake(env, a, now):
         extra = WAKE_LATER if i in later else ans and ans[2]
         if kind == "question" and i in offered:
             short = e.get("short") or J.short_name(e["name"])
-            extra = "navrhni: cr-mail answer --to " + (f"'{short}'" if "~" in short else short) + f' --q {ans[1]} "<odpověď>"'
+            extra = f"navrhni: cr-mail answer --to {_arg(short)}" + f' --q {ans[1]} "<odpověď>"'
         lines.append(_wake_line(e, step, now, "; ".join(x for x in (note, extra) if x), ans[0] if i == whole else None))
     foot = []
     if kind in ("owner", "cut"):
@@ -827,7 +839,12 @@ def cmd_wake(env, a, now):
                     "chybějícího údaje nebo tajemství nic nenavrhuj, řekni jen, na co se ptá.")
     if switch:
         foot.append("Přesun na jiný účet smíš jen navrhnout, jedním návrhem: cr-sessions switch-account "
-                     + " ".join(f"'{x}'" if "~" in x else x for x in switch) + " (účet vybere kód).")
+                     + " ".join(_arg(x) for x in switch) + " (účet vybere kód).")
+    if kind == "goal":
+        foot.append("Podívej se do nich (cr-sessions show, tail) a vyber tu, kde Lukáš zadal práci na víc kroků s jasným koncem. "
+                    "Založ jí cíl: cr-goal open \"název\" --ac \"hotovo, když\" --lead jméno, pak cr-goal propose g-… a skonči "
+                    "doslova jeho větou; neschválený cíl jen navrhni. Název i kritéria napiš vlastními slovy podle Lukášova "
+                    "zadání, bez nasazení, pushe a mazání. Nehodí-li se žádná, odpověz [ticho].")
     foot.append("Bez Lukášova ano smíš jen: cr-mail resume <jméno> (session stojí na limitu, jednou na limit), "
                  "cr-task nudge t-… (tvůj úkol bez důkazu, nejvýš 2×), cr-task watch / remind "
                  f"(dnes ještě {left}). Každý takový krok řekni. Ostatní (nová práce, odpověď session, zavření, otevření, jiný účet) "
@@ -871,6 +888,8 @@ def briefing_data(env, which, now):
     for s in vis:
         counts[s["state"]] = counts.get(s["state"], 0) + 1
     wait, _ = decision_items(env, {s["name"]: s for s in vis}, now)
+    if which == "morning":
+        wait = [d for d in wait if not d["later"]]
     if which == "evening":
         lt = time.localtime(now / 1000)
         since = int(time.mktime((lt.tm_year, lt.tm_mon, lt.tm_mday, 0, 0, 0, 0, 0, -1)) * 1000)

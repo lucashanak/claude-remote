@@ -1085,11 +1085,16 @@ class Mail:
         import jarvisapprove as JAP
         return JAP.cut_gone(self, rec)
 
+    def _goal_gone(self, rec):
+        import jarvisgoal as G
+        g = G.Goals(self.env).get(rec.get("goal"))
+        return None if g and G.approved(g, self.env.now_ms()) else "goal"
+
     def _gone(self, rec, in_box=False):
         """What this record was queued for does not hold any more: it is cancelled. An answer whose question is gone, an
         automatic push (F6b) that jarvisgoal.check would not let out now, or whose session moved, and the word to go on
         after a restart (F9 C) when the session went on, or the server started again."""
-        check = {"push": self._push_gone, "cut": self._cut_gone}.get(rec.get("auto"))
+        check = {"push": self._push_gone, "cut": self._cut_gone, "goal": self._goal_gone}.get(rec.get("auto"))
         if check is None:
             return self._answer_gone(rec, in_box)
         why = check(rec)

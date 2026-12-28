@@ -48,7 +48,7 @@ import unicodedata
 import jarvislib as J
 
 ID_RE = re.compile(r"x-\d{8}T\d{6}-(?:[0-9a-f]{4}){1,2}")
-KINDS = ("open", "close", "restore", "approve", "switch", "goal")
+KINDS = ("open", "close", "restore", "approve", "switch", "goal", "later")
 # F6b (H8): the sentences of a proposal Lukáš's bare "ano" may answer, by its kind; Jarvis's last turn must end with one.
 # A kind without its rule here is never proposed and never approved by voice (test_jarvisops)
 SENTENCES = {
@@ -58,6 +58,7 @@ SENTENCES = {
     "switch": lambda r: [(r.get("args") or {}).get("ask"), r.get("title")],
     "approve": lambda r: [r.get("title")],
     "goal": lambda r: [r.get("title")],
+    "later": lambda r: [r.get("title")],
 }
 STATES = ("proposed", "approved", "running", "done", "failed", "dropped", "rejected", "expired")
 FINAL = ("done", "failed", "dropped", "rejected", "expired")
@@ -72,9 +73,11 @@ APPROVE_STAND_MS = 12 * 3600 * 1000
 HOT_MS = 10 * 60 * 1000
 # F6b: a `goal` waits a day
 GOAL_STAND_MS = 24 * 3600 * 1000
-STANDS = {"approve": APPROVE_STAND_MS, "goal": GOAL_STAND_MS}
+# F9: `later` = the old decisions put off for the mornings (jarvisdecide), asked by the morning line
+STANDS = {"approve": APPROVE_STAND_MS, "goal": GOAL_STAND_MS, "later": 12 * 3600 * 1000}
 # his "ano" counts for a sentence Jarvis said at most this long ago (F6b; the app's button lives by its own ASK_MAX_AGE_MS)
 YES_MAX_MS = 10 * 60 * 1000
+YES_MS = {"later": 30 * 60 * 1000}  # as long as the app's button: a mistake costs only a shorter morning line
 STAND_CHECK_MS = 30 * 1000
 STAND_MAX = 10
 GONE_READS = 2
@@ -256,12 +259,13 @@ def said_within(sentence, transcript, current=None):
 def heard(rec, sentence, transcript, current=None):
     """(how, ms): did Lukáš get the sentence as the last thing before this prompt? "said" = Jarvis's last turn ended with
     it; "asked" (F5g R5) = jarvis-d wrote it as the `jask` over that turn (`askedAt`), so the Ano stood under exactly
-    these words whatever Jarvis said. A turn after the `jask` ends that. Else None."""
+    these words whatever Jarvis said. A turn after the `jask` ends that. `later` (F9) is asked by jarvis-d alone, so Jarvis need
+    not have said anything yet (the morning after his daily `/clear`). Else None."""
     said, ms = said_last(sentence, transcript, current)
     if said:
         return "said", ms
     at = J._int(rec.get("askedAt")) or 0
-    return ("asked", at) if 0 < ms <= at else (None, ms)
+    return ("asked", at) if at and (0 if rec.get("kind") == "later" else 1) <= ms <= at else (None, ms)
 
 
 # F5g B1: a whole "no" (on M.yes_fold), the id of the proposal may stand next to it
@@ -1254,6 +1258,8 @@ class Ops:
             if kind == "goal":
                 same = [r for r in self.all() if r["kind"] == "goal" and r["state"] == "proposed"
                         and set((r.get("args") or {}).get("goals") or ()) & set(args["goals"])]
+            if kind == "later":
+                same = [r for r in self.all() if r["kind"] == "later" and r["state"] == "proposed"]
             # after the caps: a refused proposal must not use up the only one of the wake (F5g L6)
             if prompt_id and self.M.WAKE_RE.fullmatch(prompt_id) and not self.mail.claim_wake_proposal(prompt_id):
                 raise Refused("po probuzení nejvýš jeden návrh; další až po Lukášově odpovědi")  # rev-f5c L4
@@ -1262,6 +1268,14 @@ class Ops:
             self.put(rec)
             self.log("proposed", id=rec["id"], kind=kind, target=target, prompt=prompt_id)
         return rec
+
+    def asked(self, xid, now):
+        """jarvis-d's `jask` carried the proposal's sentence whole (`heard`)."""
+        with self.lock():
+            rec = self.get(xid)
+            if rec and rec["state"] == "proposed":
+                rec["askedAt"] = now
+                self.put(rec)
 
     def hot(self, now):
         """How many action proposals hold the wakes, the account switch and another cr-approve: all but the standing
@@ -1360,7 +1374,7 @@ class Ops:
             why = "unsaid" if named or not other else "other"
         elif not named and waiting != 1:
             why = "several"
-        elif not 0 <= now - said_at <= YES_MAX_MS:
+        elif not 0 <= now - said_at <= YES_MS.get(rec["kind"], YES_MAX_MS):
             why = "late"
         elif self.newer_alert(said_at, rec["title"], (rec.get("targets") or ()) if rec["kind"] == "approve" else ()):
             why = "newer-alert"
@@ -1518,7 +1532,8 @@ class Ops:
             if why:
                 raise Refused(why)
             ok, msg, result = {"open": self._do_open, "close": self._do_close_all, "restore": self._do_restore,
-                               "approve": self._do_approve, "switch": self._do_switch, "goal": self._do_goal}[rec["kind"]](
+                               "approve": self._do_approve, "switch": self._do_switch, "goal": self._do_goal,
+                               "later": self._do_later}[rec["kind"]](
                 rec, wait, approved=True)
         except Refused as e:
             ok, msg, result = False, str(e), None
@@ -1568,8 +1583,33 @@ class Ops:
             titles = G.approve(self.env, (rec.get("args") or {}).get("goals"), rec["id"])
         except G.Refused as e:
             raise Refused(str(e))
+        self._tell_leads(rec)
         return True, f"{'Cíl je schválený' if len(titles) == 1 else 'Cíle jsou schválené'}, nejdéle na týden.", {
             "status": "approved"}
+
+    def _tell_leads(self, rec):
+        """F9: a lead knows nothing of a goal Jarvis opened for it, so it gets one fixed message, as the approved sentence
+        says (G.TOLD). The approval holds without it."""
+        import jarvisgoal as G
+        for gid in rec["args"]["goals"] if G.TOLD in rec["title"] else ():
+            try:
+                g = G.Goals(self.env).get(gid)
+                if g["by"] != "jarvis":
+                    continue
+                why = self.mail.send_auto("goal", g["lead"], G.lead_text(g["title"]), daemon=True, extra={"goal": gid})[1]
+            except Exception as e:  # noqa: BLE001
+                why = type(e).__name__
+            if why:
+                with self.lock():
+                    self.log("goal-untold", id=rec["id"], reason=why[:200])
+
+    # ---- later (F9)
+
+    def _do_later(self, rec, wait, approved):
+        import jarvisdecide as JD
+        keys = [k for k in rec["args"].get("keys") or [] if isinstance(k, str)]
+        JD.put_later(self.env, keys, self.env.now_ms())
+        return True, "Odloženo, ráno to vynechám. V seznamu rozhodnutí to zůstává.", {"status": "later"}
 
     # ---- open
 
