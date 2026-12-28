@@ -669,11 +669,11 @@ def wake_steps(env, entries, now, notes=None):
 SWITCH_AFTER_MS = 10 * 60 * 1000
 
 
-def wake_switch(env, entries, now, notes=None):
+def wake_switch(env, entries, now, notes=None, at=None):
     """F5f C8: the sessions of this wake's limit entries that may be PROPOSED to move (one proposal for all of them,
     after a wake only proposals exist): on the limit ≥ 10 min, not yet proposed on this limit, and every check of
     `cr-sessions switch-account` passes with a target account. A relapse after a switch is a note, never a step.
-    [short names] (≤ 5)."""
+    [short names] (≤ 5); `at` (a list) gets the places of their entries."""
     import jarvisops as JO
     import jarvisswitch as JS
     lim_entries = [(i, e) for i, e in enumerate(entries) if e.get("src") == "block" and e.get("sub") == "limit"
@@ -702,16 +702,54 @@ def wake_switch(env, entries, now, notes=None):
         except Exception:  # noqa: BLE001  no step offered
             continue
         out.append((sessions.get(name) or {}).get("short") or J.short_name(name))
+        if at is not None:
+            at.append(i)
     return out
 
 
-def _wake_line(e, step, now, note=None):
+# F9 S1: one wake offers one kind of proposal, the first of these it has something for. `owner` (a dialog of another
+# account), `cut` (sessions a crash interrupted) and `goal` have no source yet: their lanes add it to wake_offers.
+WAKE_OFFERS = ("dialog", "owner", "cut", "question", "move", "goal")
+WAKE_LATER = "zatím jen řekni, nic k tomu nenavrhuj"
+
+
+def wake_questions(m, entries):
+    """F9 A: for each entry jarvismail.wake_question of its question, or None (the plain line)."""
+    out = []
+    for e in entries:
+        got = None
+        if e.get("src") == "block" and e.get("sub") == "question" and e.get("name"):
+            try:
+                got = m.wake_question(e["name"], e.get("sig"))
+            except Exception:  # noqa: BLE001  not readable now: the line as it was
+                got = None
+        out.append(got)
+    return out
+
+
+def wake_offers(m, entries, answers, move):
+    """(the kind this wake offers or None, the places of its entries, the places of the entries that wait for a later
+    wake). Of several questions only the first is offered: one wake, one proposal."""
+    at = {
+        "dialog": [i for i, e in enumerate(entries) if e.get("src") == "block" and e.get("name")
+                   and (e.get("sub") in ("perm", "ask") or e.get("sub") == "waiting" and e.get("data") == J.TRUST_CZ)
+                   and not m.check_high_impact(e["name"])],
+        "question": [i for i, a in enumerate(answers) if a and a[1]],
+        "move": move,
+    }
+    kind = next((k for k in WAKE_OFFERS if at.get(k)), None)
+    now = at[kind][:1] if kind == "question" else at.get(kind) or []
+    return kind, now, sorted({i for v in at.values() for i in v} - set(now))
+
+
+def _wake_line(e, step, now, note=None, shown=None):
+    """`shown`: the end of a session's answer, escaped already (closing_of), in place of the question alone."""
     mark = WAKE_MARK.get(e.get("src"), "·")
     short = e.get("short") or (J.short_name(e["name"]) if e.get("name") else "")
     if e.get("src") == "block":
         body = f"{short}: {JA.BLOCK_CZ.get(e.get('sub'), 'čeká na tebe')}"
         if e.get("data") and e.get("sub") in ("perm", "ask", "waiting", "question"):
-            body += f" «{J.safe_text(e['data'], J.QUESTION_MAX if e.get('sub') in ('ask', 'question') else 120)}»"
+            body += f" «{shown or J.safe_text(e['data'], J.QUESTION_MAX if e.get('sub') in ('ask', 'question') else 120)}»"
         if e.get("since"):
             body += f" · {J.ago_short(now - _i(e['since']))}"
         if e.get("q"):
@@ -737,10 +775,23 @@ def cmd_wake(env, a, now):
     entries = [e for e in d["entries"] if isinstance(e, dict)]
     notes = []
     steps = wake_steps(env, entries, now, notes)
+    move = []
     try:
-        switch = wake_switch(env, entries, now, notes)
+        switch = wake_switch(env, entries, now, notes, move)
     except Exception:  # noqa: BLE001
+        switch, move = [], []
+    m = M.Mail(env)
+    answers = wake_questions(m, entries)
+    kind, offered, later = wake_offers(m, entries, answers, move)
+    if kind != "move":
         switch = []
+    try:
+        if later:  # jarvis-d brings these back once this wake's proposal is decided
+            J.atomic_write(os.path.join(env.path("wakes"), wid + ".later"), json.dumps(later))
+    except OSError:
+        pass
+    # the whole end of one answer is enough for one wake: the offered one, else the first that has it
+    whole = next(iter(offered if kind == "question" else [i for i, x in enumerate(answers) if x and x[0]]), None)
     try:
         import cr_task
         left = max(0, cr_task.AUTO_DAY_MAX - cr_task.auto_today(env, now))
@@ -748,19 +799,36 @@ def cmd_wake(env, a, now):
         left = 0
     if a.json:
         return _dump({"id": wid, "at": d.get("at"), "blocking": bool(d.get("blocking")), "entries": entries,
-                      "steps": steps, "notes": notes, "autoLeft": left, "switch": switch})
+                      "steps": steps, "notes": notes, "autoLeft": left, "switch": switch,
+                      "offer": kind, "later": later})
     n = len(entries)
     lines = [f"[jarvis wake {wid} · {_hm(_i(d.get('at')) or now)} · {n} "
              f"{J.plural(n, 'položka', 'položky', 'položek')}] {DATA_NOTE}", WAKE_HEAD]
-    lines += [_wake_line(e, s, now, n) for e, s, n in zip(entries, steps, notes)]
+    for i, (e, step, note) in enumerate(zip(entries, steps, notes)):
+        ans = answers[i]
+        if ans:
+            e = {k: v for k, v in e.items() if k != "q"}  # the code only where it may be used
+        extra = WAKE_LATER if i in later else ans and ans[2]
+        if kind == "question" and i in offered:
+            short = e.get("short") or J.short_name(e["name"])
+            extra = "navrhni: cr-mail answer --to " + (f"'{short}'" if "~" in short else short) + f' --q {ans[1]} "<odpověď>"'
+        lines.append(_wake_line(e, step, now, "; ".join(x for x in (note, extra) if x), ans[0] if i == whole else None))
+    foot = []
+    if kind == "question":
+        foot.append("U otázky s „navrhni:“: jde-li odpovědět ano nebo ne, nebo session sama něco doporučuje, navrhni tím "
+                    "příkazem odpověď (jedna celá věta, co má udělat, do 80 znaků) a skonči doslova větou, kterou "
+                    "vypíše. Před ni dej nejvýš jednu krátkou větu a otázku v ní neopakuj. U otevřené otázky, "
+                    "chybějícího údaje nebo tajemství nic nenavrhuj, řekni jen, na co se ptá.")
     if switch:
-        lines.append("Přesun na jiný účet smíš jen navrhnout, jedním návrhem: cr-sessions switch-account "
+        foot.append("Přesun na jiný účet smíš jen navrhnout, jedním návrhem: cr-sessions switch-account "
                      + " ".join(f"'{x}'" if "~" in x else x for x in switch) + " (účet vybere kód).")
-    lines.append("Bez Lukášova ano smíš jen: cr-mail resume <jméno> (session stojí na limitu, jednou na limit), "
+    foot.append("Bez Lukášova ano smíš jen: cr-mail resume <jméno> (session stojí na limitu, jednou na limit), "
                  "cr-task nudge t-… (tvůj úkol bez důkazu, nejvýš 2×), cr-task watch / remind "
-                 f"(dnes ještě {left}). Každý takový krok řekni. Ostatní (nová práce, zavření, otevření, jiný účet) "
+                 f"(dnes ještě {left}). Každý takový krok řekni. Ostatní (nová práce, odpověď session, zavření, otevření, jiný účet) "
                  "jen jako jeden návrh, který končí „Ano?“.")
-    return fit(lines, a.max_chars or 3000)
+    # F9 S2: the rules have their room before the entries; a long batch never pushes them out
+    foot = "\n".join(foot)
+    return fit(lines, (a.max_chars or 5000) - len(foot) - 1) + "\n" + foot
 
 
 # ---------------------------------------------------------------------------------------------------------- briefing

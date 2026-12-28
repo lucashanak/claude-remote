@@ -777,6 +777,12 @@ nothing.
 - **"Ano"** counts for every kind only within 10 minutes of the sentence Jarvis's last turn ended with, and when exactly one
   proposal matches (`jarvisops.SENTENCES`; a kind without a rule fails a test). Proposals of kind `approve` and answers stand
   12 h, goals 24 h; after the first 10 minutes they hold no wakes.
+- **One wake offers one kind of proposal**, picked by code in the order of `cr_digest.WAKE_OFFERS` (dialog, another account's
+  dialog, interrupted sessions, question, move, goal; the second, third and last have no source yet). The entries that had to
+  give way are named in `wakes/<id>.later`; jarvis-d keeps them in `later` and wakes Jarvis with them again once no proposal
+  is hot. A question comes with the whole end of the answer (≤ 2000 characters) and, when `jarvismail.wake_question` allows it,
+  the `cr-mail answer` to propose; `ANSWER_STOP` anywhere in the turn still sends it to the app. The rules at the end of
+  `cr-digest wake` have their room before the entries.
 
 ### Reading Claude's input box
 

@@ -43,6 +43,7 @@ import os
 import re
 import secrets
 import subprocess
+import sys
 import tempfile
 import time
 import unicodedata
@@ -242,11 +243,11 @@ def ask_sentence(name, text, after_cz=None):
 
 def answer_sentence(name, text, question):
     """ask_sentence for Lukáš's answer to a session's question (F5g V2). It says the question too (U2): the session may
-    have asked another one since the one he heard. `question` is escaped; a long one keeps its end. What does not fit into
-    one alert line whole is approved in the app, whose card shows all of it."""
+    have asked another one since the one he heard. `question` is escaped and said whole, or not at all: what does not fit
+    into one alert line is approved in the app, whose card shows all of it."""
     import jarvisalert as JA
     short = J.short_name(name)
-    ask = f"Na otázku «{JA.tail_of(question, JA.QUESTION_SAY_MAX)}» od {short} odpovím: „{text}“. Ano?"
+    ask = f"Na otázku «{question}» od {short} odpovím: „{text}“. Ano?"
     if len(text) > SAY_MAX or len(ask) > JA.TEXT_MAX:
         return f"Odpověď pro {short} je i s otázkou na čtení nahlas moc dlouhá. Schvalte ji v aplikaci, pane.", True
     return ask, False
@@ -1010,6 +1011,43 @@ class Mail:
         return {"sid": r.session_id, "pid": r.pid, "procStart": r.proc_start, "q": ti["questionHash"],
                 "at": ti.get("lastAssistantMs")}, (ti["question"], ti["turn"])
 
+    @staticmethod
+    def question_refusal(name, raw, said):
+        """Why the question `raw` is not answered through Jarvis, or None. `said`: every text its words stand on (the
+        whole turn, and the answer when there is one)."""
+        q = J.safe_text(raw, sys.maxsize)
+        if q == J.HIDDEN or len(q) > J.ANSWER_QUESTION_MAX:
+            return f"otázku od {J.short_name(name)} nevidíš celou, odpovědět na ni jde jen v aplikaci"
+        if ANSWER_STOP.search(yes_fold(said)):
+            return "otázka nebo odpověď je o produkci, nasazení nebo Proxmoxu: to Lukáš odpoví v aplikaci"
+        return None
+
+    def _permit_answers(self, bind):
+        """F9 E2: a standing permission of Lukáš's (`auto: commit`) already answers this very question."""
+        return any(r.get("auto") == "commit" and r.get("answer") == bind and r.get("state") in UNANSWERED
+                   for r in self.all())
+
+    def wake_question(self, name, sig):
+        """F9 A: what a wake shows of the question block (`sig`) of `name`: (the end of its answer, escaped; the code
+        Jarvis may propose an answer with, or None; why not, a note for him). None = nothing to add to the plain line.
+        Reads only; answer() and deliver() check everything again."""
+        bind, got = self.question_now(name)
+        if bind is None:
+            return None
+        if sig != "question|" + bind["q"]:
+            return "", None, "mezitím se ptá na něco jiného, odpověď nenavrhuj"
+        raw, whole = got
+        closing = J.closing_of(whole)
+        if closing == J.HIDDEN:
+            return None
+        if self._permit_answers(bind):
+            return closing, None, "odpověď vyřizuje Lukášovo svolení, nenavrhuj ji"
+        code = J.answer_code(raw, bind["q"], closing)
+        if code is None or self.off() or self.check_not_self(name) or self.check_high_impact(name) \
+                or not self.allowed(name) or self.question_refusal(name, raw, whole):
+            return closing, None, "odpověď jen v aplikaci, nenavrhuj ji"
+        return closing, code, None
+
     def answer(self, to, q, text, sessions=None):
         """F5g V2 `cr-mail answer`: Lukáš's answer to the question `q` a session stands on. Always a proposal, whatever
         he ordered; every check of `send` holds. The record is bound to this process and this question, and deliver()
@@ -1029,15 +1067,15 @@ class Mail:
                 why = f"{short} teď nejde ověřit ({got}), nic neposílám"
             elif bind is None or bind["q"] != m.group(1):
                 why = f"otázka od {short} už neplatí, nic neposílám; řekni to Lukášovi jednou větou"
-            elif J.safe_text(raw, J.QUESTION_MAX + 1) == J.HIDDEN or len(J.safe_text(raw, 10 ** 6)) > J.QUESTION_MAX:
-                why = f"otázku od {short} nevidíš celou, odpovědět na ni jde jen v aplikaci"
-            elif ANSWER_STOP.search(yes_fold(whole + "\n" + clean)):
-                why = "otázka nebo odpověď je o produkci, nasazení nebo Proxmoxu: to Lukáš odpoví v aplikaci"
+            elif self._permit_answers(bind):
+                why = f"na otázku od {short} už odpovídá Lukášovo svolení, nic neposílám"
+            else:
+                why = self.question_refusal(name, raw, whole + "\n" + clean)
         if why:
             with self.lock():
                 self.log("refused", to=J.safe_name(to or "", 200), reason=why)
             return None, why
-        return self._propose(name, clean, now, answer=bind, question=J.safe_text(raw, J.QUESTION_MAX))
+        return self._propose(name, clean, now, answer=bind, question=J.safe_text(raw, J.ANSWER_QUESTION_MAX))
 
     def _gone(self, rec, in_box=False):
         """What this record was queued for does not hold any more: it is cancelled. An answer whose question is gone, and

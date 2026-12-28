@@ -1094,6 +1094,27 @@ def question_line(raw, end):
     return line, True
 
 
+ANSWER_QUESTION_MAX = 1000  # a longer question is never answered through Jarvis
+CLOSING_MAX = 2000
+
+
+def closing_of(text, n=CLOSING_MAX):
+    """The end of an answer as one escaped line of at most `n` characters, from a whole word on. The filter reads all
+    of `text` before the cut: an instruction anywhere in it hides everything."""
+    line = safe_text(text, sys.maxsize)
+    if len(line) > n:
+        tail = line[-(n - 1):]
+        line = "…" + (tail.partition(" ")[2] or tail)
+    return line
+
+
+def answer_code(raw, h, closing):
+    """The code of a question that stands whole in `closing` (closing_of), else None."""
+    q = safe_text(raw, sys.maxsize)
+    ok = h and q and q != HIDDEN and len(q) <= ANSWER_QUESTION_MAX and q in closing
+    return "q-" + h if ok else None
+
+
 def question_id(s):
     """The hash Lukáš's answer names the question by (`cr-mail answer --q`, F5g V2), or None when its whole text cannot
     be read: a cut or hidden question is never answered through Jarvis."""

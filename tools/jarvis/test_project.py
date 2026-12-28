@@ -215,6 +215,12 @@ class SettingsTrapsTest(unittest.TestCase):
         self.assertNotIn("Vše jde schválit i v aplikaci", md)
         self.assertIn("návrh nevznikl, „ano“ tady nic neschválí", md)
 
+    def test_f9a_an_answer_after_a_wake_may_be_proposed(self):
+        with open(os.path.join(SRC, "CLAUDE.jarvis.md"), encoding="utf-8") as f:
+            md = " ".join(f.read().split())
+        self.assertIn("V hovoru jen jeho slova; po probuzení ji smíš navrhnout sám, když je u otázky „navrhni:“.", md)
+        self.assertIn("u „zatím jen řekni“ nenavrhuj nic", md)
+
     def test_f5g_short_answers_with_the_content(self):
         with open(os.path.join(SRC, "CLAUDE.jarvis.md"), encoding="utf-8") as f:
             md = f.read()

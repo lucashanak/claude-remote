@@ -698,6 +698,8 @@ class AlertWorker:
             "usageDay": d("usageDay"),
             # F5g V1: {session: {at, since, seen: [hashes], over}} = the last question told; `over` = answered since
             "qtold": d("qtold"),
+            # F9 S1: entries whose proposal had to give way to another one; they come back once that is decided
+            "later": [e for e in st.get("later") or [] if isinstance(e, dict) and e.get("src")],
         }
         self.presence_fn = presence or self._tmux_presence
         # rev-f3 LOW5: jarvis-d's d-state writer. Called BEFORE an alert line or a wake paste goes out, with the
@@ -1241,6 +1243,10 @@ class AlertWorker:
     def _emit(self, now, mode, sessions, tasks, mails, wake_on=False):
         rules = self.rules.all(now)
         self._prune_answered(now)
+        if self.s["later"] and wake_on and not self._question_open():
+            for e in self.s["later"]:
+                self._requeue(e)
+            self.s["later"] = []
         keep = []
         for it in self.s["items"]:
             if now - _i(it.get("at")) > EXPIRE_MS.get(it["src"], 3600 * 1000):
@@ -1526,12 +1532,12 @@ class AlertWorker:
         except OSError:
             return
         names = sorted(n for n in listing if n.endswith(".json") and self.M.WAKE_RE.fullmatch(n[:-5]))
-        # rev-f5c N2: a wake's proposal claim goes with its batch (or after the same 2 days)
+        # rev-f5c N2: a wake's proposal claim goes with its batch (or after the same 2 days); F9: so does its `.later`
         for n in listing:
-            if n.endswith(".claimed") and self.M.WAKE_RE.fullmatch(n[:-8]):
+            if n.endswith((".claimed", ".later")) and self.M.WAKE_RE.fullmatch(n.rpartition(".")[0]):
                 p = os.path.join(d, n)
                 try:
-                    if n[:-8] + ".json" not in listing or wb["at"] - os.stat(p).st_mtime * 1000 > WAKES_KEEP_MS:
+                    if n.rpartition(".")[0] + ".json" not in listing or wb["at"] - os.stat(p).st_mtime * 1000 > WAKES_KEEP_MS:
                         os.unlink(p)
                 except OSError:
                     pass
@@ -1703,14 +1709,23 @@ class AlertWorker:
         with self.mail.lock():
             self.mail.log("wake-enter", wake=wb["id"], result="delivered" if ok else "no-confirm")
 
+    def _put_later(self, wb):
+        """F9 S1: `cr-digest wake` offers one kind of proposal and names the entries of the others in `<id>.later`. They
+        are not answered yet: the batch without them is returned, they wait in `later`."""
+        idx = J.read_json(os.path.join(self.env.path("wakes"), wb["id"] + ".later"))
+        idx = {i for i in idx if isinstance(i, int)} if isinstance(idx, list) else set()
+        self.s["later"] += [e for i, e in enumerate(wb["entries"]) if i in idx]
+        return dict(wb, entries=[e for i, e in enumerate(wb["entries"]) if i not in idx])
+
     def _relay(self, now, mode, wb, reply):
         """His last text of the wake turn -> one j-line. `[ticho]` -> nothing, except permissions and questions and
         the steps he took by himself, which are told anyway (as templates)."""
         self.s["wb"] = None
         auto = self.auto_entries(max(_i(wb.get("pasteAt")), self.s["autoAt"]), now)
         if SILENT_RE.match(reply or ""):
-            self._note_answered(now, wb)
-            self._note_questions(wb["entries"], now)
+            over = self._put_later(wb)
+            self._note_answered(now, over)
+            self._note_questions(over["entries"], now)
             self.s["autoAt"] = now
             must = [e for e in wb["entries"] if always_told(e)] + auto
             with self.mail.lock():
@@ -1743,8 +1758,9 @@ class AlertWorker:
             # could make him describe another command, and Lukáš taps Ano on what he reads)
             text = self._approve_sentence(prop, reply) or text
         self.s["autoAt"] = now  # his own words cover the steps of his turn
-        self._note_answered(now, wb)
-        self._note_questions(wb["entries"], now)
+        over = self._put_later(wb)
+        self._note_answered(now, over)
+        self._note_questions(over["entries"], now)
         names = {e.get("name") for e in wb["entries"]}
         one = next(iter(names)) if len(names) == 1 else None
         self._count(now, "alerts")
