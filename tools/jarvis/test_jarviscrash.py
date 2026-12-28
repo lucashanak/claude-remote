@@ -643,11 +643,10 @@ class AlertCrashTest(CutBase):
 
     def test_the_interrupted_that_did_not_fit_are_a_new_item(self):
         w = self.worker()
-        args = {"cut": True, "boot": self.boot, "rest": [TM.TARGET, TM.OTHER]}
-        ss = {TM.TARGET: {"state": "idle"}, TM.OTHER: {"state": "idle"}}
-        # OTHER went on since the restart: cut_sessions names it no more; one outside `rest` is not told either
-        stand = [{"name": TM.TARGET, "pid": 1}, {"name": "claude-server-jina", "pid": 2}]
-        with mock.patch.object(JAP, "cut_sessions", return_value=(stand, [])):
+        args = {"cut": True, "boot": self.boot, "rest": [TM.TARGET]}
+        ss = {TM.TARGET: {"state": "idle", "pid": 200}}
+        # told once, so what only stands in the way of a paste right now (typing, copy-mode) loses nothing
+        with mock.patch.object(self.m, "probe", return_value="client-active"):
             w._put_rest(args, T0, ss)
         it, = w.s["items"]
         self.assertEqual((it["sub"], it["at"]), ("cut", T0))
@@ -655,6 +654,10 @@ class AlertCrashTest(CutBase):
         w.s["items"] = []
         w._put_rest(dict(args, boot=1), T0, ss)
         w._put_rest(dict(args, rest=[]), T0, ss)
+        w._put_rest(args, T0, {TM.TARGET: {"state": "busy", "pid": 200}})
+        w._put_rest(args, self.boot + JAP.CUT_FRESH_MS, ss)
+        self.ev("stop", 600)  # it went on by itself and finished
+        w._put_rest(args, T0, ss)
         self.assertEqual(w.s["items"], [])
 
     def test_not_before_the_sessions_are_back(self):

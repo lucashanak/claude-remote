@@ -184,12 +184,13 @@ ANSWER_STOP = re.compile(r"(?<![a-z])prod(?:u|e|em|ov\w*|uction\w*)?(?![a-z])|pr
 IRREVERSIBLE = re.compile(
     r"smaz|\b(?:vy|pre|pro|z)?maz|odstran|zahod|zahaz|\bpreps|\bprepis|\bprepi[sš]|\bvyda|\bvyjde|\bvypust|\bzrus|odinstal|"
     r"\bforce|--hard|\bmerg|releas|publi[sk]|\bdrop(?!down|box)|\brm\s+-|reset|delet|\bremov|\bwip(?:e|ing)|\berase|"
-    r"overwrit|truncat|uninstall|destroy|\bpurg|git\s+clean|\bshred|\bvyho[dz]|\bvyhaz|\bvycist|"
-    r"\b(?:po|ode|roze)?s(?:l[aeiou]|il[aeiou])\w*\s.{0,40}(?:mail|zakazni|klient|uzivatel)")
+    r"overwrit|truncat|uninstall|destroy|\bpurg|git\s+(?:clean|checkout\s+--|restore|branch\s+-d)|\bprune|"
+    r"\bmkfs|\bshred|\bvyho(?:d(?!n|ou\b|a\b|y\b)|z)|\bvyhaz|\bvycist|\bvyprazdn|\bznic|\bzverejn|"
+    r"\b(?:po|ode|roze|za)s(?:l(?!ed)|il)[\s\S]{0,40}(?:mail|zakazni|klient|uzivatel)")
 PUSH = re.compile(r"\bpush")  # may release; heard when the question itself says it
 # the list never knows every word: the answer itself says how far his yes goes
-ANSWER_LIMIT = ("Odpověď platí jen pro to, co otázka sama říká. Na nic nevratného, co v ní není, se nevztahuje; na to se zeptej "
-                "zvlášť.")
+ANSWER_LIMIT = ("Platí jen to, co říká otázka nebo tahle odpověď. Na nic nevratného, co v nich není, se nevztahuje; na to se "
+                "zeptej zvlášť.")
 
 # I13 (rev-f2a MED3, lead decision): the target gets a FIXED line, never Jarvis's text, so no mode keyword of the OMC
 # detector (whose list keeps growing: "full auto", "e2e this", "think hard" …) can ever reach a prompt through mail.

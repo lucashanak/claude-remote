@@ -294,7 +294,7 @@ class AnswerTest(Base):
         with open(self.m.msg_path(rec["id"])) as f:
             body = f.read()
         self.assertIn("Lukášova odpověď na tvou otázku: «Mám to pushnout?»", body)
-        self.assertIn("Odpověď platí jen pro to, co otázka sama říká", body)  # F9: the list of words is never complete
+        self.assertIn("Platí jen to, co říká otázka nebo tahle odpověď.", body)  # F9: the list of words is never complete
         self.lukas_says("ano")
         r = self.m.get(rec["id"])
         self.assertEqual((r["state"], r["expires"] - self.fx.clock.ms), ("queued", 30 * 60 * 1000))
@@ -356,9 +356,11 @@ class AnswerTest(Base):
         for plan in ("Smažu zálohy.", "Promazal bych to.", "Přepíšu historii.", "Udělám force push.", "Mergnu to.", "Tím vyjde vydání.",
                      "Then I release it.", "DROP TABLE x.", "Pustím rm -rf build.", "git reset --hard.", "Zahodím změny.", "I will delete it.",
                      "git push -f na main", "Pushnu to na main.", "git clean -fdx", "shred zalohy", "Vyhodím tabulku.",
-                     "Vyčistím složku se zálohami.", "Pošlu e-mail všem zákazníkům."):
+                     "Vyčistím složku se zálohami.", "Pošlu e-mail všem zákazníkům.", "Pošlu fakturu\nklientům.", "git restore .",
+                     "git checkout -- .", "docker system prune", "Zveřejním to.", "Vyprázdním koš."):
             self.assertTrue(M.Mail.unheard("Mám to udělat?", plan + ask), plan)
-        for plan in ("Přidám test.", "Přepínač je v menu.", "Nový dropdown.", "Běží to na Amazonu.", "Poslední test prošel.", "Slíbený test je hotový."):
+        for plan in ("Přidám test.", "Přepínač je v menu.", "Nový dropdown.", "Běží to na Amazonu.", "Poslední test prošel.", "Slíbený test je hotový.",
+                     "Vyhodnotil jsem výsledky.", "Výhodou je rychlost.", "Složka uživatele.", "Poslední test e-mailu prošel."):
             self.assertFalse(M.Mail.unheard("Mám to udělat?", plan + ask), plan)
         self.assertFalse(M.Mail.unheard("Mám smazat zálohy?", "Mám smazat zálohy?\n"))  # said whole
         self.assertFalse(M.Mail.unheard("Mám to pushnout?", "Hotovo.\n\nMám to pushnout?"))  # the push is in the question
