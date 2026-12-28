@@ -208,6 +208,13 @@ class SettingsTrapsTest(unittest.TestCase):
                   "cr-mail off"):
             self.assertIn(s, md)
 
+    def test_f9b_a_long_dialog_is_decided_in_its_session(self):
+        with open(os.path.join(SRC, "CLAUDE.jarvis.md"), encoding="utf-8") as f:
+            md = " ".join(f.read().split())
+        self.assertIn("dialog přímo v jeho session", md)
+        self.assertNotIn("Vše jde schválit i v aplikaci", md)
+        self.assertIn("návrh nevznikl, „ano“ tady nic neschválí", md)
+
     def test_f5g_short_answers_with_the_content(self):
         with open(os.path.join(SRC, "CLAUDE.jarvis.md"), encoding="utf-8") as f:
             md = f.read()

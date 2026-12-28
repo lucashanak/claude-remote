@@ -35,6 +35,8 @@ def _dialog(m, q, fold=None):
     if why:
         raise Refused(why)
     d, why = JAP.read_dialog(m, name, fold or JO.daemon_fold(m.env))
+    if isinstance(why, JAP.ToApp):
+        raise Refused(f"Řekni Lukášovi doslova: „{why}“")
     if why:
         raise Refused(why)
     return d

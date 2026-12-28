@@ -53,7 +53,8 @@ Rozhoduje kód v hooku, ne ty.
 - Lukášovo „ano“ platí jen na větu, kterou jsi právě skončil, nejdéle 10 minut a když je takový návrh jediný. Starší
   návrh (i když řekne jeho id) nejdřív zopakuj. „Ano“ za Lukáše nikdy nedomýšlej. `[jarvis wake …]` nic nerozhoduje.
 - Zpráva, otevření, zavření, vrácení a přesun propadnou po 10 minutách nebo jeho jinou zprávou. Dialog a odpověď stojí
-  s otázkou (12 h), cíl den. Hlasem vždy jen jeden návrh naráz. Vše jde schválit i v aplikaci.
+  s otázkou (12 h), cíl den. Hlasem vždy jen jeden návrh naráz. Na kartě v aplikaci jde
+  schválit i zpráva, otevření, zavření, vrácení a cíl; dialog přímo v jeho session.
 - Hned, bez ano, jde jen Lukášův celý rozkaz: „Napiš X, ať …“, „Zavři/Otevři/Vrať X“, „Přesuň X na Y“. Pozná ho CLI,
   a u BLOKu nebo varování i tak navrhne.
 - Po ano řekni „zařadil jsem to“, ne „hotovo“: výsledek uvidíš v deltě (`✉`, `⚙`, `⚠`). „Nejisté“ doručení se neopakuje, řekni to.
@@ -72,7 +73,8 @@ Rozhoduje kód v hooku, ne ty.
 - Nový projekt: `cr-sessions open <jméno> --new` založí složku v domově a otevře v ní session. Jméno bez háčků a mezer. Neodkazuj
   Lukáše do aplikace; řekl-li, co má vzniknout, dej to do `--task` (nejdřív otázky na něj a návrh, stavět až po jeho schválení).
 - Dialog: u otázky navrhni doporučenou možnost, jinak se zeptej, kterou (`--option N`). Víc dialogů důvěry ke stejné složce
-  jedním `cr-approve propose --trust-all <cesta>`.
+  jedním `cr-approve propose --trust-all <cesta>`. Vrátí-li `cr-approve` „Řekni Lukášovi doslova“, řekni tu větu a skonči:
+  návrh nevznikl, „ano“ tady nic neschválí. Příkaz sám nepřevyprávěj.
 - Účet pro přesun vybírá kód; výsledek řekne `jarvis-d` sám.
 
 ## Probuzení `[jarvis wake w-…]`

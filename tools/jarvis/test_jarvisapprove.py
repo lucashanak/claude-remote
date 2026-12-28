@@ -317,7 +317,7 @@ class Claude358Test(Base):
     OTHERS = {"dlg_ask1": "ask", "dlg_askyes": "ask", "dlg_ask3": "tabs", "dlg_askm": "multi", "key_ask1_text_1": "ask",
               "dva_druhy": "perm", "key_bash_UpWrap_1": "perm", "key_bash_Tab_2": "amended", "race_perm_paste1": None,
               "dlg_big": None, "uzke_45x16_bash": None, "dlg_plan": None, "yolo_souhlas": None,
-              "trust": None, "trust_down": None}
+              "trust": None, "trust_down": None, "dlg_withheld": "perm", "dlg_write_withheld": "perm"}
 
     def shown(self, raw, ev="perm", n=4):
         self.fx.clock.advance(1)
@@ -467,7 +467,48 @@ class Claude358Test(Base):
             self.assertIsNone(JAP.parse_screen("─" * 100 + "\n Bash command\n" + new(name)), name)
             rc, _, err = self.run_cli("propose", TARGET)
             self.assertEqual(rc, 2)
-            self.assertIn(JAP.LONG, err, name)
+            self.assertIn(JAP.go_to_app(TARGET, "perm", "cut"), err, name)
+        self.shown(new("dlg_big"), "ask")
+        _, _, err = self.run_cli("show", TARGET)
+        self.assertIn("se ptá, ale celé se to nevejde", err)
+
+    def test_what_claude_hides_is_never_proposed(self):
+        for name in ("dlg_withheld", "dlg_write_withheld"):
+            self.shown(new(name), n=3)
+            for argv in (("show", TARGET), ("propose", TARGET), ("propose", TARGET, "--deny")):
+                rc, _, err = self.run_cli(*argv)
+                self.assertEqual(rc, 2, (name, argv))
+                self.assertIn("Řekni Lukášovi doslova: „" + JAP.go_to_app(TARGET, "perm", "hidden"), err)
+            self.assertEqual((self.pending(), self.keys()), ([], []))
+
+    def test_each_sign_of_a_hidden_part(self):
+        raw, cmd, foot = bare("dlg_bash"), "touch /home/uzivo", "esc to cancel"
+        self.assertTrue(cmd in raw and foot in raw)
+        for sign in ("… [+711 chars] ", "… +12 lines ", "approval withheld ", "approval\n withheld ", "cannot be shown "):
+            self.shown((sign + cmd).join(raw.rsplit(cmd, 1)))
+            self.assertEqual(JAP.read_dialog(self.m, TARGET)[1], JAP.go_to_app(TARGET, "perm", "hidden"), sign)
+        for sign in ("One-time Yes only", "One-\n time Yes only", "not all shown", "3 places not shown"):
+            self.shown((sign + " · " + foot).join(raw.rsplit(foot, 1)))
+            self.assertEqual(JAP.read_dialog(self.m, TARGET)[1], JAP.go_to_app(TARGET, "perm", "hidden"), sign)
+        self.shown(raw.replace("─" * 40, "approval withheld\n" + "─" * 40, 1))  # said above the dialog, not in it
+        self.assertIsNone(JAP.read_dialog(self.m, TARGET)[1])
+
+    def test_a_proposal_from_before_does_not_press(self):
+        self.shown(new("dlg_withheld"), n=2)
+        with mock.patch.object(JAP, "HIDDEN_RE", re.compile("(?!)")):
+            self.assertEqual(self.run_cli("propose", TARGET)[0], 0)
+        rec = self.approve_and_run()[-1]
+        self.assertEqual((rec["message"], self.keys()), (JAP.CHANGED, []))
+
+    def test_the_longest_command_he_reads(self):
+        for n, code in ((JAP.CONTENT_MAX, 0), (JAP.CONTENT_MAX + 1, 2)):
+            cmd = ("echo " + "slovo " * 40)[:n - 1] + "x"
+            rows = [cmd[i:i + 90] for i in range(0, n, 90)]
+            p = perm_357([" │ " + r for r in rows]).replace(RULE, "─" * 94)
+            self.assertEqual(len(JAP.parse_screen(p)["content"]), n)
+            self.shown(p, n=3)
+            rc, _, err = self.run_cli("propose", TARGET)
+            self.assertEqual(rc, code, err)
 
     def test_a_command_we_cannot_read_is_not_approved(self):
         raw = "\n".join(l for l in bare("dlg_bash2").split("\n") if "│" not in l and "╌" not in l)
@@ -742,7 +783,7 @@ class NamedSessionTest(Base):
         self.assertIsNone(JAP.parse_screen("─" * 36 + "\n" + named("edit_36_cut")))
         rc, _, err = self.run_cli("propose", TARGET)
         self.assertEqual(rc, 2)
-        self.assertIn(JAP.LONG, err)
+        self.assertIn(JAP.go_to_app(TARGET, "perm", "cut"), err)
 
     def test_a_dialog_that_is_not_at_the_bottom_stays_unread(self):
         raw = bare("dlg_bash").rstrip()
@@ -978,7 +1019,8 @@ class PressTmuxTest(unittest.TestCase):
         for d, width in dirs.items():
             for name in sorted(os.listdir(os.path.join(FIX, d))):
                 raw = fixture(f"{d}/{name}")
-                if not JAP.parse_screen(raw):
+                # dlg_write_withheld is refused before any key: too big for one condition
+                if not JAP.parse_screen(raw) or name == "dlg_write_withheld.ansi":
                     continue
                 pane, shown = self.show(raw, width)
                 p = JAP.parse_screen(shown)
@@ -1224,7 +1266,10 @@ class Round4Test(Base):
         for argv in (("show", TARGET), ("propose", TARGET)):
             rc, _, err = self.run_cli(*argv)
             self.assertEqual(rc, 2, argv)
-            self.assertIn(JAP.LONG, err)
+            self.assertIn("Řekni Lukášovi doslova: „" + JAP.go_to_app(TARGET, "perm", "long"), err)
+        self.assertEqual(self.pending(), [])
+        self.lukas_says("ano")
+        self.assertEqual(self.keys(), [])
 
     def test_ano_after_other_words_is_not_taken_the_proposal_waits(self):
         self.run_cli("propose", TARGET)
@@ -2825,6 +2870,7 @@ class MutationTest(unittest.TestCase):
         "never-always": (lambda: mock.patch.object(JAP, "NEVER_RE", re.compile("(?!)")), QuestionTest),
         "long-command": (lambda: _mut(JAP, "read_dialog", 'if p["kind"] == "perm" and len(p["content"]) > CONTENT_MAX:',
                                       "if False:"), Round4Test),
+        "hidden": (lambda: mock.patch.object(JAP, "HIDDEN_RE", re.compile("(?!)")), Claude358Test),
         "cut-words": (lambda: _mut(JAP, "_content", "cut = len(l) >= width - 1", "cut = False"),
                       Round4Test),
         "verbatim": (lambda: mock.patch.object(JO, "said_last", lambda s, t, c=None: (True, 10 ** 15)), Round4Test),

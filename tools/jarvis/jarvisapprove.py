@@ -45,6 +45,9 @@ FOOTER_RE = re.compile(r"[Ee]sc to cancel")  # Claude 2.1.32x "Esc", 2.1.357 and
 FRAME_RE = re.compile(r"╌{10,}\s*$")
 BAR_RE = re.compile(r"^\s*│\s?")
 MORE_RE = re.compile(r"^\s*[↑↓] \d+ more lines?\s*$")  # 2.1.358: the dialog is higher than the pane
+# Claude 2.1.358 does not show all of what a permission would do (the app's WITHHELD in DialogScript, the same signs);
+# looked for without the layout, the width may wrap them
+HIDDEN_RE = re.compile(r"approvalwithheld|cannotbeshown|…\[?\+\d+(?:char|line)|One-time|not(?:all)?shown")
 ASK_RE = re.compile(r"^\s*Ask(?: · (.*)|(\s.*))?$")
 PERM_START_RE = re.compile(r"^\s*Do you want to\b")
 PERM_QUESTION_RE = re.compile(r"^\s*Do you want to\b.*\?\s*$")
@@ -294,6 +297,22 @@ def _unknown_dialog(mail, t):
     return rc == 0 and J.dialog_like(raw)
 
 
+class ToApp(str):
+    """A refusal Jarvis says to Lukáš word for word: nothing was proposed, the session's own card decides."""
+
+
+def go_to_app(name, ev, why):
+    short = J.short_name(name)
+    return ToApp({
+        "long": f"{short} chce povolení, které je na přečtení moc dlouhé. Otevřete ji v aplikaci, pane, nejlépe na "
+                f"počítači; tam ho uvidíte celé a povolíte, nebo odmítnete.",
+        "cut": f"{short} {'se ptá' if ev == 'ask' else 'chce povolení'}, ale celé se to nevejde na obrazovku. Otevřete "
+               f"ji v aplikaci na počítači ve velkém okně, pane.",
+        "hidden": f"{short} chce povolení, ale Claude z něj ukazuje jen část. Neschvalujte ho, pane; v aplikaci ho "
+                  f"odmítněte a řekněte jí, ať to rozdělí na menší kroky.",
+    }[why])
+
+
 def read_dialog(mail, name, fold=None, now=None):
     """(Dialog, None) or (None, why in Czech)."""
     if mail.check_high_impact(name):
@@ -314,14 +333,16 @@ def read_dialog(mail, name, fold=None, now=None):
     rc, raw = mail.tmux(["capture-pane", "-p", "-e", "-t", t.pane])
     p = parse_screen(raw) if rc == 0 else None
     if not p and rc == 0 and any(MORE_RE.match(l) for l in J.screen_lines(raw)):
-        return None, LONG
+        return None, go_to_app(name, op["ev"], "cut")
+    if p and p["kind"] == "perm" and HIDDEN_RE.search(LAYOUT.sub("", "\n".join(J.screen_rows(raw)[p["top"]:]))):
+        return None, go_to_app(name, op["ev"], "hidden")
     # F7: nor one that has a blank nobody would hear in the sentence, or rows tmux cannot compare before the key
     if not p or p["kind"] == "perm" and not p["content"] or p["odd"] or _condition(raw, p["top"], p["blanks"]) is None:
         return None, f"dialog {J.short_name(name)} na obrazovce nepoznám; schval to v aplikaci"
     if p["kind"] != ("perm" if op["ev"] == "perm" else "ask"):
         return None, f"obrazovka {J.short_name(name)} neodpovídá hlášenému dialogu; schval to v aplikaci"
     if p["kind"] == "perm" and len(p["content"]) > CONTENT_MAX:
-        return None, LONG  # rev-f5e MED: what Lukáš would approve must fit the sentence he hears, whole
+        return None, go_to_app(name, op["ev"], "long")  # rev-f5e MED: what Lukáš would approve must fit the sentence he hears, whole
     return Dialog(name, t, op["ev"], op["ms"], op.get("extra") or "", p), None
 
 
@@ -410,7 +431,6 @@ def done_sentence(d, action, n=None):
 
 
 CHANGED = "Dialog se mezitím změnil, nic jsem neschválil."
-LONG = "Dlouhý příkaz, schval ho v aplikaci."
 
 
 def execute(mail, name, args, fold=None, sleep=time.sleep):

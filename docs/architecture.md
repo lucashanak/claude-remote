@@ -910,7 +910,8 @@ only in the terminal. No (Escape) needs less: the header, the question and the o
 not: a hidden part (`WITHHELD`: `[+N chars]`, `not all shown`, `places not shown`, `approval withheld`), a dialog cut off
 by the pane (`CUT`), a second pointer in its text (`POINTER`), one too big to check (`BIG`). A dialog the script could not
 read whole gets it only when a hook announced it (`perm` / `ask`). The trust dialog is announced by no hook and gets no
-key: Escape there ends Claude.
+key: Escape there ends Claude. A permission too long for Jarvis's sentence, or one Claude hides a part of, is never
+proposed by him (`jarvisapprove.go_to_app`): he sends Lukáš to this card, to refuse it when a part is hidden.
 
 A Bash command takes a tap only when it is one row made of a short list of reading commands (`onlyReads`); every other
 command, a risky or unknown tool, a warning by Claude, a repeated row and text not scrolled to its end take a hold. So
