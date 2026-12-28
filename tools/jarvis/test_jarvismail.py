@@ -292,7 +292,9 @@ class AnswerTest(Base):
         self.assertEqual(rec["expires"] - rec["created"], 12 * 3600 * 1000)  # F6b: it stands with its question
         self.assertEqual(self.m.text_of(rec["id"]), "Ano, pushni to.")
         with open(self.m.msg_path(rec["id"])) as f:
-            self.assertIn("Lukášova odpověď na tvou otázku: «Mám to pushnout?»", f.read())
+            body = f.read()
+        self.assertIn("Lukášova odpověď na tvou otázku: «Mám to pushnout?»", body)
+        self.assertIn("Odpověď platí jen pro to, co otázka sama říká", body)  # F9: the list of words is never complete
         self.lukas_says("ano")
         r = self.m.get(rec["id"])
         self.assertEqual((r["state"], r["expires"] - self.fx.clock.ms), ("queued", 30 * 60 * 1000))
@@ -352,11 +354,15 @@ class AnswerTest(Base):
     def test_f9_what_the_sentence_would_not_say(self):
         ask = "\n\nMám to udělat?"
         for plan in ("Smažu zálohy.", "Promazal bych to.", "Přepíšu historii.", "Udělám force push.", "Mergnu to.", "Tím vyjde vydání.",
-                     "Then I release it.", "DROP TABLE x.", "Pustím rm -rf build.", "git reset --hard.", "Zahodím změny.", "I will delete it."):
+                     "Then I release it.", "DROP TABLE x.", "Pustím rm -rf build.", "git reset --hard.", "Zahodím změny.", "I will delete it.",
+                     "git push -f na main", "Pushnu to na main.", "git clean -fdx", "shred zalohy", "Vyhodím tabulku.",
+                     "Vyčistím složku se zálohami.", "Pošlu e-mail všem zákazníkům."):
             self.assertTrue(M.Mail.unheard("Mám to udělat?", plan + ask), plan)
-        for plan in ("Přidám test.", "Přepínač je v menu.", "Nový dropdown.", "Běží to na Amazonu."):
+        for plan in ("Přidám test.", "Přepínač je v menu.", "Nový dropdown.", "Běží to na Amazonu.", "Poslední test prošel.", "Slíbený test je hotový."):
             self.assertFalse(M.Mail.unheard("Mám to udělat?", plan + ask), plan)
         self.assertFalse(M.Mail.unheard("Mám smazat zálohy?", "Mám smazat zálohy?\n"))  # said whole
+        self.assertFalse(M.Mail.unheard("Mám to pushnout?", "Hotovo.\n\nMám to pushnout?"))  # the push is in the question
+        self.assertTrue(M.Mail.unheard("Mám to pushnout?", "Pak git push do main.\n\nMám to pushnout?"))
 
     def test_f9_what_a_wake_shows_of_a_question(self):
         sig = "question|" + self.q[2:]

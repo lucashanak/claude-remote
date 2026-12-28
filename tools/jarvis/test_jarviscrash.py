@@ -644,8 +644,11 @@ class AlertCrashTest(CutBase):
     def test_the_interrupted_that_did_not_fit_are_a_new_item(self):
         w = self.worker()
         args = {"cut": True, "boot": self.boot, "rest": [TM.TARGET, TM.OTHER]}
-        ss = {TM.TARGET: {"state": "idle"}, TM.OTHER: {"state": "busy"}}
-        w._put_rest(args, T0, ss)
+        ss = {TM.TARGET: {"state": "idle"}, TM.OTHER: {"state": "idle"}}
+        # OTHER went on since the restart: cut_sessions names it no more; one outside `rest` is not told either
+        stand = [{"name": TM.TARGET, "pid": 1}, {"name": "claude-server-jina", "pid": 2}]
+        with mock.patch.object(JAP, "cut_sessions", return_value=(stand, [])):
+            w._put_rest(args, T0, ss)
         it, = w.s["items"]
         self.assertEqual((it["sub"], it["at"]), ("cut", T0))
         self.assertIn(f"stojí: {J.short_name(TM.TARGET)}.", it["text"])

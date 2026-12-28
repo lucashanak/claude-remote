@@ -862,7 +862,10 @@ class AlertWorker:
                     self.s["recent"].pop(n, None)
                     self.s["answered"].pop(f"{b['kind']}|{n}", None)
         elif args.get("cut") and JAP.server_start(self.mail) == args.get("boot"):
-            text = JAP.cut_text([{"name": n} for n in rest if (sessions.get(n) or {}).get("state") == "idle"], [])
+            import jarvisops as JO
+            # judged again: one that went on since the restart stands no more
+            found = JAP.cut_sessions(self.env, self.mail, sessions, now, JO.daemon_fold(self.env), args["boot"])[0]
+            text = JAP.cut_text([i for i in found if i["name"] in rest], [])
             if text:
                 self.s["items"].append({"src": "incident", "sub": "cut", "kind": "incident", "at": now, "name": None,
                                         "text": _cap(text)})

@@ -184,7 +184,12 @@ ANSWER_STOP = re.compile(r"(?<![a-z])prod(?:u|e|em|ov\w*|uction\w*)?(?![a-z])|pr
 IRREVERSIBLE = re.compile(
     r"smaz|\b(?:vy|pre|pro|z)?maz|odstran|zahod|zahaz|\bpreps|\bprepis|\bprepi[sš]|\bvyda|\bvyjde|\bvypust|\bzrus|odinstal|"
     r"\bforce|--hard|\bmerg|releas|publi[sk]|\bdrop(?!down|box)|\brm\s+-|reset|delet|\bremov|\bwip(?:e|ing)|\berase|"
-    r"overwrit|truncat|uninstall|destroy|\bpurg")
+    r"overwrit|truncat|uninstall|destroy|\bpurg|git\s+clean|\bshred|\bvyho[dz]|\bvyhaz|\bvycist|"
+    r"\b(?:po|ode|roze)?s(?:l[aeiou]|il[aeiou])\w*\s.{0,40}(?:mail|zakazni|klient|uzivatel)")
+PUSH = re.compile(r"\bpush")  # may release; heard when the question itself says it
+# the list never knows every word: the answer itself says how far his yes goes
+ANSWER_LIMIT = ("Odpověď platí jen pro to, co otázka sama říká. Na nic nevratného, co v ní není, se nevztahuje; na to se zeptej "
+                "zvlášť.")
 
 # I13 (rev-f2a MED3, lead decision): the target gets a FIXED line, never Jarvis's text, so no mode keyword of the OMC
 # detector (whose list keeps growing: "full auto", "e2e this", "think hard" …) can ever reach a prompt through mail.
@@ -1032,7 +1037,9 @@ class Mail:
     @staticmethod
     def unheard(raw, whole):
         """Does the answer `whole` say something irreversible beside its question `raw`, the only part the sentence says?"""
-        return J.safe_text(raw, sys.maxsize) != J.safe_text(whole, sys.maxsize) and bool(IRREVERSIBLE.search(yes_fold(whole)))
+        said, text = yes_fold(raw), yes_fold(whole)
+        return J.safe_text(raw, sys.maxsize) != J.safe_text(whole, sys.maxsize) and bool(
+            IRREVERSIBLE.search(text) or len(PUSH.findall(text)) > len(PUSH.findall(said)))
 
     def wake_question(self, name, sig):
         """F9 A: what a wake shows of the question block (`sig`) of `name`: (the end of its answer, escaped; the code
@@ -1160,7 +1167,7 @@ class Mail:
                 f"Od: Jarvis (správce Lukášových sessions), na Lukášův pokyn\n"
                 + (f"Úkol: {task}\n" if task else "")
                 + (f"Odloženo: {after_cz}\n" if after_cz else "")
-                + (f"Lukášova odpověď na tvou otázku: «{question}»\n" if answer else "")
+                + (f"Lukášova odpověď na tvou otázku: «{question}»\n{ANSWER_LIMIT}\n" if answer else "")
                 + f"\n{clean}\n\n---\n"
                   f"Odpověz normálně poslední zprávou svého tahu, Jarvis si ji přečte sám. "
                   f"Nebo výslovně: cr-mail reply {mid} \"…\"\n")
