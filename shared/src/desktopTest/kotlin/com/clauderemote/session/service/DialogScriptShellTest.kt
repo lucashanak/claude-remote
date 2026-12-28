@@ -76,17 +76,25 @@ class DialogScriptShellTest {
     }
 
     private fun send(script: String) = DialogScript.parse(sh(StdinScript.EXEC, String(StdinScript.stdin(script))))
-    private fun read(): DialogScript.State = send(DialogScript.read(name)).state ?: fail("not read")
+    /** A busy machine may not answer within the script's 2 s for one call of tmux; a reading sends nothing, so it is asked again. */
+    private fun read(): DialogScript.State = (1..5).firstNotNullOfOrNull { send(DialogScript.read(name)).state } ?: fail("not read")
     private fun DialogScript.State.does(act: DialogAct) = send(DialogScript.step(name, token, act))
     private fun keys(): List<String> = if (log.exists()) log.readLines() else emptyList()
     private fun marks() = answered.list().orEmpty().filter { !it.startsWith("lock-") }
 
-    /** Runs [then] (bash, `$T` = the real tmux) once, right before the first tmux call of the script that matches [glob] while [only] holds. */
+    /**
+     * Runs [then] (bash, `$T` = the real tmux) once, right before the first tmux call of the script that matches [glob] while [only] holds:
+     * its arguments, and for `source-file` what it reads (`$in`).
+     */
     private fun before(glob: String, then: String, only: String = "true") {
         File(bin, "tmux").delete() // the one of an earlier call
         val real = sh("type -ap tmux").lines().first { it.isNotEmpty() && !it.startsWith(shims) }
         File(bin, "tmux").apply {
-            writeText("#!/bin/bash\nT='$real'\ncase \"\$*\" in $glob) if $only && mkdir '${root}/once' 2>/dev/null; then $then; fi;; esac\nexec \"\$T\" \"\$@\"\n")
+            writeText(
+                "#!/bin/bash\nT='$real'\nin=; case \"\$*\" in *source-file*) IFS= read -rd '' in;; esac\n" +
+                    "case \"\$* \$in\" in $glob) if $only && mkdir '${root}/once' 2>/dev/null; then $then; fi;; esac\n" +
+                    "case \"\$*\" in *source-file*) printf '%s' \"\$in\" | \"\$T\" \"\$@\"; exit \$?;; esac\nexec \"\$T\" \"\$@\"\n",
+            )
             setExecutable(true)
         }
     }
@@ -398,15 +406,17 @@ class DialogScriptShellTest {
         before("*source-file*", "\"\$T\" send-keys -t '=$name:' Enter; sleep .6")
         assertEquals(DialogOutcome.STALE, card.does(DialogAct.Yes).outcome, "a twin that took its place right before the key")
         assertEquals(listOf("Enter 1"), keys())
+        settled()
         assertEquals(DialogOutcome.SENT, read().does(DialogAct.Yes).outcome)
         assertEquals(listOf("Enter 1", "Enter 1"), keys())
         sh("tmux kill-session -t '=$name'"); log.delete(); File(bin, "tmux").delete()
         pane(big("d", "š{}#,".repeat(200)), width = 1100)
         settled()
-        val huge = read()
+        // the stand-in draws this much for so long that a busy machine catches it half drawn: that is another dialog, and it is asked again
+        val huge = (1..10).firstNotNullOf { read().takeIf { it.view is DialogView.Permission } }
         assertEquals(DialogView.Why.BIG, assertIs<DialogView.Permission>(huge.view).noYes)
         assertEquals(DialogOutcome.STALE, huge.does(DialogAct.Yes).outcome); assertTrue(keys().isEmpty())
-        assertEquals(DialogOutcome.SENT, huge.does(DialogAct.No).outcome)
+        assertTrue((1..10).any { huge.does(DialogAct.No).outcome.let { o -> assertTrue(o == DialogOutcome.SENT || o == DialogOutcome.STALE && keys().isEmpty(), "$o ${keys()}"); o == DialogOutcome.SENT } })
         assertEquals(listOf("Escape"), keys())
     }
 
@@ -685,14 +695,99 @@ class DialogScriptShellTest {
 
     /** The next dialog looks the same: its own event tells, once the dialog stays. */
     @Test fun theSameDialogAgainWithItsOwnEventIsAnotherOne() {
-        pane("bash", "bash=perm 2")
-        val first = read()
-        val done = first.does(DialogAct.Yes)
-        assertEquals(DialogOutcome.SENT, done.outcome)
-        assertEquals("perm 2", done.state?.token?.event)
-        assertEquals(DialogOutcome.STALE, first.does(DialogAct.No).outcome, "the old card is not for it")
-        assertEquals(DialogOutcome.SENT, done.state!!.does(DialogAct.Yes).outcome, "answered once does not mean answered twice")
-        assertEquals(listOf("Enter 1", "Enter 1"), keys())
+        // a busy machine may look too seldom to tell the two apart, but not every time
+        for (last in listOf(false, false, true)) {
+            pane("bash", "bash=perm 2")
+            val first = read()
+            val done = first.does(DialogAct.Yes)
+            if (done.outcome != DialogOutcome.UNMOVED || last) assertEquals(DialogOutcome.SENT, done.outcome)
+            assertEquals("perm 2", (done.state ?: read()).token.event)
+            assertEquals(DialogOutcome.ALREADY, first.does(DialogAct.Yes).outcome)
+            assertEquals(DialogOutcome.STALE, first.does(DialogAct.No).outcome, "the old card is not for it")
+            assertEquals(listOf("Enter 1"), keys())
+            assertEquals(DialogOutcome.SENT, read().does(DialogAct.Yes).outcome, "answered once does not mean answered twice")
+            assertEquals(listOf("Enter 1", "Enter 1"), keys())
+            if (done.outcome == DialogOutcome.SENT) return
+            again()
+        }
+    }
+
+    private fun age(seconds: Int) = marks().forEach { sh("touch -d '$seconds seconds ago' '$answered/$it'") }
+
+    /** Its key may never have left: the dialog must not end up with no answer at all from the card. */
+    @Test fun aNoGoesAgainAfterAWhile() {
+        for ((what, then) in listOf("the server is silent" to "exit 124", "the step is killed" to "kill -KILL \$(cat '$root/step'); exit 1")) {
+            pane("bash", "box")
+            val card = read()
+            before("*if-shell*Escape*", then)
+            sh(StdinScript.EXEC, String(StdinScript.stdin("echo \$BASHPID > '$root/step'\n" + DialogScript.step(name, card.token, DialogAct.No))))
+            assertTrue(File(root, "once").exists(), what); assertTrue(keys().isEmpty(), what)
+            assertEquals(1, marks().size, what)
+            assertEquals(DialogOutcome.ALREADY, card.does(DialogAct.Yes).outcome, what)
+            assertEquals(DialogOutcome.ALREADY, card.does(DialogAct.No).outcome, what)
+            age(20)
+            assertEquals(DialogOutcome.ALREADY, card.does(DialogAct.No).outcome, what)
+            age(40)
+            assertEquals(DialogOutcome.ALREADY, card.does(DialogAct.Yes).outcome, "$what: no Yes however old it is")
+            // refused without a key: the mark stays, and as old as it was
+            sh("tmux copy-mode -t '=$name:'")
+            assertEquals(DialogOutcome.MODE, card.does(DialogAct.No).outcome, what)
+            sh("tmux send-keys -t '=$name:' -X cancel")
+            assertEquals(DialogOutcome.ALREADY, card.does(DialogAct.Yes).outcome, what)
+            assertEquals(DialogOutcome.SENT, card.does(DialogAct.No).outcome, what)
+            assertEquals(listOf("Escape"), keys(), what)
+            again()
+        }
+    }
+
+    @Test fun ofTwoLateNosOnlyOneGoes() {
+        pane("bash", deaf = true)
+        val card = read()
+        assertEquals(DialogOutcome.UNMOVED, card.does(DialogAct.No).outcome)
+        age(40)
+        val both = java.util.Collections.synchronizedList(mutableListOf<DialogOutcome?>())
+        List(2) { kotlin.concurrent.thread { both += card.does(DialogAct.No).outcome } }.forEach { it.join() }
+        assertEquals(1, both.count { it == DialogOutcome.UNMOVED }, "$both")
+        assertTrue(both.all { it == DialogOutcome.UNMOVED || it == DialogOutcome.BUSY || it == DialogOutcome.ALREADY }, "$both")
+        assertEquals(DialogOutcome.ALREADY, card.does(DialogAct.No).outcome, "the mark is as new again")
+        assertEquals(listOf("Escape", "Escape"), keys())
+        assertEquals(1, marks().size)
+    }
+
+    /** The same event and the same text under another title: it is not the dialog of the card. */
+    @Test fun aDialogWithAnotherTitleIsAnotherOne() {
+        pane("bash", ansi("title") { w -> w.indexOfFirst { "Bash command" in it }.let { w[it] = w[it].replace("Bash command", "Other command") } })
+        val card = read()
+        sh("tmux send-keys -t '=$name:' Enter")
+        eventually("the other one") { "Other command" in sh("tmux capture-pane -p -t '=$name:'") }
+        settled()
+        for (act in listOf(DialogAct.Yes, DialogAct.No)) assertEquals(DialogOutcome.STALE, card.does(act).outcome, "$act")
+        assertEquals(listOf("Enter 1"), keys())
+    }
+
+    /** A race that shows once in fifty: a second signal must not cut off the tidying up. */
+    @Test fun theFirstSignalSilencesTheOthers() =
+        assertTrue("EXIT; trap 'trap \"\" HUP INT PIPE TERM; exit 1' HUP INT PIPE TERM\n" in DialogScript.read(name))
+
+    /** Claude does not react: after a No neither a Yes nor a choice may follow, after a Yes a No may. */
+    @Test fun aNoStopsWhatWouldApprove() {
+        class Case(val fixture: String, val first: DialogAct, val then: DialogAct, val want: DialogOutcome, vararg val keys: String)
+        for (c in listOf(
+            Case("bash", DialogAct.No, DialogAct.Yes, DialogOutcome.ALREADY, "Escape"),
+            Case("question", DialogAct.No, DialogAct.Pick(1), DialogOutcome.ALREADY, "Escape"),
+            Case("question", DialogAct.No, DialogAct.Say(4, "abc"), DialogOutcome.ALREADY, "Escape"),
+            Case("many", DialogAct.No, DialogAct.Toggle(2), DialogOutcome.ALREADY, "Escape"),
+            Case("bash", DialogAct.No, DialogAct.No, DialogOutcome.ALREADY, "Escape"),
+            Case("bash", DialogAct.Yes, DialogAct.No, DialogOutcome.UNMOVED, "Enter 1", "Escape"),
+        )) {
+            val what = "${c.first}, then ${c.then}"
+            pane(c.fixture, deaf = true)
+            val card = read()
+            assertEquals(DialogOutcome.UNMOVED, card.does(c.first).outcome, what)
+            assertEquals(c.want, card.does(c.then).outcome, what)
+            assertEquals(c.keys.toList(), keys(), what)
+            again()
+        }
     }
 
     /** With a queue behind it, the event of the next one comes whether the key did anything or not. */
@@ -714,7 +809,7 @@ class DialogScriptShellTest {
     @Test fun aSilentTmuxMeansMaybeAndNoSecondYes() {
         pane("bash")
         val card = read()
-        before("*if-shell*Enter*", "exit 1")
+        before("*if-shell*Enter*", "exit 124")
         assertEquals(DialogOutcome.MAYBE, card.does(DialogAct.Yes).outcome)
         assertEquals(1, marks().size)
         assertEquals(DialogOutcome.ALREADY, card.does(DialogAct.Yes).outcome)
@@ -726,10 +821,12 @@ class DialogScriptShellTest {
         pane("bash", deaf = true)
         val card = read()
         val pid = File(root, "step")
+        val exec = File(root, "exec").apply { writeText(StdinScript.EXEC) }
         fun cut(glob: String, sig: String) {
             File(root, "once").delete()
             before(glob, "kill -$sig \$(cat '$pid')", only = "ls -d '$answered'/*-*/ >/dev/null 2>&1")
-            sh(StdinScript.EXEC, String(StdinScript.stdin("echo \$BASHPID > '$pid'\n" + DialogScript.step(name, card.token, DialogAct.Yes))))
+            // a test started under nohup hands down ignored signals, and bash cannot take them back
+            sh("env --default-signal=TERM,HUP,INT,PIPE bash '$exec'", String(StdinScript.stdin("echo \$BASHPID > '$pid'\n" + DialogScript.step(name, card.token, DialogAct.Yes))))
             assertTrue(File(root, "once").exists(), "it was cut off")
         }
         for (sig in listOf("TERM", "HUP", "INT", "PIPE")) {
@@ -741,13 +838,226 @@ class DialogScriptShellTest {
         assertEquals(1, marks().size)
     }
 
+    // ---- a key that went is no refusal, and a call that did not end says nothing
+
+    private fun again() { File(bin, "tmux").delete(); File(root, "once").delete(); sh("tmux kill-server 2>/dev/null; true"); log.delete(); safeDeleteTree(answered) }
+
+    private val redrawn = "for i in {1..100}; do \"\$T\" capture-pane -p -t '=$name:' | grep -q 'to cancel' && break; sleep .05; done; sleep .3"
+
+    /** The key went and tmux ended with an error after it: only a server that still has the very pane can have refused. */
+    @Test fun aKeyThatWentBeforeTmuxFellKeepsItsMark() {
+        val big = ansi("b") { w -> w.addAll(w.indexOfFirst { "touch hotovo" in it } + 1, (1..38).map { " │ $it " + "š{}#,".repeat(48) }) }
+        for ((what, then) in listOf("the server fell" to "\"\$T\" kill-server", "another process in the pane" to "\"\$T\" respawn-pane -k -t '=$name:' 'exec sleep 60'")) {
+            pane(big, width = 260)
+            settled()
+            val card = read()
+            before("*source-file*Enter*", "printf '%s' \"\$in\" | \"\$T\" \"\$@\" >/dev/null; sleep .5; $then; exit 1")
+            assertEquals(DialogOutcome.MAYBE, card.does(DialogAct.Yes).outcome, what)
+            assertEquals(listOf("Enter 1"), keys(), what)
+            assertEquals(1, marks().size, "$what: the same answer must not go again")
+            again()
+        }
+    }
+
+    @Test fun afterAnArrowNothingIsARefusal() {
+        pane("question")
+        val card = read()
+        before("*if-shell*Enter*", "\"\$T\" send-keys -t '=$name:' Escape; sleep .5")
+        assertEquals(DialogOutcome.MAYBE, card.does(DialogAct.Pick(3)).outcome)
+        assertEquals(listOf("Down", "Down", "Escape"), keys())
+        assertTrue(marks().isEmpty(), "the deciding key did not go")
+        again()
+        pane("question")
+        val other = read()
+        before("*if-shell*Down*", "echo '${event("perm", 2)}' >> '$events'")
+        assertEquals(DialogOutcome.MAYBE, other.does(DialogAct.Pick(2)).outcome, "a newer event after the arrow")
+        assertEquals(listOf("Down"), keys())
+    }
+
+    private val one = "    1. Cervena\n    2. Modra\n    3. Zelena\n    4. Type something else"
+    private val many = "    1. [ ] Android\n    2. [ ] Desktop\n    3. [ ] Wear\n    4. [ ] Type something else\n       Submit"
+    private val review = "    1. Submit answers\n    2. Cancel"
+
+    /** The options stand above the dialog too, once with the pointer: tmux would not notice an arrow right before the key. */
+    @Test fun aChoiceWhosePointerCannotBeCheckedTakesNoKey() {
+        class Case(val fixture: String, val rows: String, val pointed: String?, val act: DialogAct, val move: String?, val want: DialogOutcome)
+        val cases = listOf(
+            Case("question", one, "1. Cervena", DialogAct.Pick(1), "Down", DialogOutcome.STALE),
+            Case("question", one, "2. Modra", DialogAct.Pick(2), "Down", DialogOutcome.MAYBE),
+            Case("question", one, "4. Type", DialogAct.Say(4, "abc"), "Up", DialogOutcome.MAYBE),
+            Case("many", many, "1. [ ] Android", DialogAct.Toggle(1), "Down", DialogOutcome.STALE),
+            Case("many", many, "   Submit", DialogAct.Done, "Up", DialogOutcome.MAYBE),
+            Case("three-review", review, "1. Submit answers", DialogAct.Submit, "Down", DialogOutcome.STALE),
+            // a description that reads like the question of a permission
+            Case("question green", one, "1. Cervena", DialogAct.Pick(1), "Down", DialogOutcome.STALE),
+            Case("question green", one, "2. Modra", DialogAct.Pick(2), "Down", DialogOutcome.MAYBE),
+            // past the row that repeats, or without a second pointer, everything can be checked
+            Case("question", one, "2. Modra", DialogAct.Pick(3), null, DialogOutcome.SENT),
+            Case("question", one, null, DialogAct.Pick(2), null, DialogOutcome.SENT),
+            Case("many", many, null, DialogAct.Done, null, DialogOutcome.SENT),
+        )
+        for (c in cases) {
+            val what = "${c.fixture} ${c.act} ${c.pointed}"
+            val above = if (c.pointed == null) c.rows else c.rows + "\n" + c.rows.replaceFirst("    " + c.pointed, "  ❯ " + c.pointed)
+            val (head, plain) = File(DialogFixtures.dir, "${c.fixture.removeSuffix(" green")}.ansi").readText().split("\n", limit = 2)
+            val rest = if (c.fixture.endsWith(" green")) plain.replace("Svezi", "Do you want to go green?").also { assertTrue(it != plain) } else plain
+            pane(File(root, "q.ansi").apply { writeText("$head\n$above\n$rest") }.absolutePath, first = "ask 1")
+            val card = read()
+            if (c.want == DialogOutcome.STALE) {
+                val v = assertIs<DialogView.Unknown>(card.view, what)
+                assertEquals(DialogView.Why.POINTER to true, v.why to v.refusable, what)
+            }
+            if (c.move != null) before("*if-shell*Enter*|*if-shell*Space*|*if-shell*paste-buffer*", "\"\$T\" send-keys -t '=$name:' ${c.move}; sleep .5")
+            assertEquals(c.want, card.does(c.act).outcome, what)
+            if (c.want != DialogOutcome.SENT) {
+                assertTrue(keys().all { it == "Down" || it == "Up" }, "$what: ${keys()}")
+                assertEquals(DialogOutcome.SENT, read().does(DialogAct.No).outcome, "$what: it can be refused")
+            }
+            again()
+        }
+    }
+
+    /** The same pane, the same screen, another Claude. */
+    @Test fun anotherProcessInThePaneRightBeforeTheKeyGetsNone() {
+        pane("bash")
+        val card = read()
+        before("*if-shell*Enter*", "\"\$T\" respawn-pane -k -t '=$name:'; $redrawn")
+        assertEquals(DialogOutcome.STALE, card.does(DialogAct.Yes).outcome)
+        assertTrue(keys().isEmpty()); assertTrue(marks().isEmpty())
+    }
+
+    /** The keys of a window with synchronize-panes go to all of its panes. */
+    @Test fun synchronizedPanesGetNoKey() {
+        val other = File(root, "other")
+        val sync = "set-window-option -t '=$name:' synchronize-panes"
+        for (late in listOf(false, true)) {
+            pane("bash")
+            sh("tmux split-window -d -t '=$name:' \"exec cat > '$other'\"")
+            settled()
+            val card = read()
+            if (late) before("*if-shell*Enter*", "\"\$T\" $sync on") else sh("tmux $sync on")
+            for (act in listOf(DialogAct.Yes, DialogAct.No)) assertEquals(DialogOutcome.FAILED, card.does(act).outcome, "late $late")
+            assertTrue(keys().isEmpty()); assertEquals("", other.readText()); assertTrue(marks().isEmpty())
+            sh("tmux $sync off")
+            assertEquals(DialogOutcome.SENT, card.does(DialogAct.Yes).outcome)
+            again()
+        }
+    }
+
+    /** The call ran out of time in the middle of the screen: what came is not taken for the screen. */
+    @Test fun halfOfACaptureIsNoReading() {
+        pane("bash")
+        val card = read()
+        val half = "\"\$T\" \"\$@\" | head -n 90; sleep 4; exit 0"
+        before("*capture-pane*", half)
+        val read = send(DialogScript.read(name))
+        assertEquals(DialogOutcome.FAILED to null, read.outcome to read.state)
+        File(root, "once").delete()
+        before("*capture-pane*", half, only = "ls -d '$answered'/*-*/ >/dev/null 2>&1")
+        assertEquals(DialogOutcome.FAILED, card.does(DialogAct.Yes).outcome)
+        assertTrue(keys().isEmpty()); assertTrue(marks().isEmpty())
+        assertEquals(DialogOutcome.SENT, card.does(DialogAct.Yes).outcome)
+    }
+
+    @Test fun aPaneThatVanishedIsNotAScrolledOne() {
+        val kill = "\"\$T\" kill-session -t '=$name'"
+        for (glob in listOf("*capture-pane*", "*if-shell*Enter*")) {
+            pane("bash")
+            sh("tmux new-session -d -s other 'exec sleep 60'") // the server stays
+            val card = read()
+            before(glob, kill)
+            assertEquals(DialogOutcome.NOPANE, card.does(DialogAct.Yes).outcome, glob)
+            assertTrue(keys().isEmpty()); assertTrue(marks().isEmpty())
+            again()
+        }
+        pane("bash")
+        sh("tmux new-session -d -s other 'exec sleep 60'")
+        before("*capture-pane*", kill)
+        val read = send(DialogScript.read(name))
+        assertEquals(DialogOutcome.NOPANE to null, read.outcome to read.state)
+    }
+
+    /** The server of tmux stands still: the script ends all the same, and what was handed over may still happen. */
+    @Test fun aStoppedServerHoldsNothingUp() {
+        class Case(val glob: String, val act: DialogAct?, val want: DialogOutcome, val screen: String = "bash")
+        for (c in listOf(
+            Case("*list-panes*", null, DialogOutcome.FAILED), Case("*capture-pane*", null, DialogOutcome.FAILED),
+            Case("*list-panes*", DialogAct.Yes, DialogOutcome.FAILED), Case("*capture-pane*", DialogAct.Yes, DialogOutcome.FAILED),
+            Case("*if-shell*Enter*", DialogAct.Yes, DialogOutcome.MAYBE), Case("*if-shell*Down*", DialogAct.Pick(2), DialogOutcome.MAYBE, "question"),
+            Case("*if-shell*paste-buffer*", DialogAct.Say(4, "abc"), DialogOutcome.MAYBE, "question"),
+        )) {
+            val what = "${c.glob} ${c.act}"
+            pane(c.screen)
+            val card = read()
+            val server = sh("tmux display-message -p '#{pid}'").trim()
+            assertTrue(server.toLong() > 1)
+            before(c.glob, "kill -STOP $server")
+            // it goes on by itself, so that a script it holds up ends too
+            val on = ProcessBuilder("bash", "-c", "sleep 20; kill -CONT $server").start()
+            val reply: DialogScript.Reply
+            val took = kotlin.system.measureTimeMillis { reply = if (c.act == null) send(DialogScript.read(name)) else card.does(c.act) }
+            sh("kill -CONT $server")
+            on.descendants().forEach { it.destroyForcibly() }; on.destroyForcibly().waitFor()
+            assertEquals(c.want, reply.outcome, what)
+            assertTrue(took < 19_000, "$what: $took ms")
+            Thread.sleep(500)
+            if (c.want == DialogOutcome.MAYBE) card.does(c.act!!)
+            assertTrue(keys().count { it.startsWith("Enter") } <= 1, "$what: ${keys()}")
+            again()
+        }
+    }
+
+    /** The app gives a step 20 s; a key that comes later answers nobody. */
+    @Test fun aStepThatTakesTooLongSendsNoKeyAnyMore() {
+        pane("question")
+        val card = read()
+        val real = sh("type -ap tmux").lines().first { it.isNotEmpty() && !it.startsWith(shims) }
+        File(bin, "tmux").apply { writeText("#!/bin/bash\nsleep 1.2\nexec '$real' \"\$@\"\n"); setExecutable(true) }
+        val done = card.does(DialogAct.Say(4, "abc"))
+        assertTrue(done.outcome == null || done.outcome == DialogOutcome.MAYBE, "${done.outcome}")
+        assertTrue(keys().none { it.startsWith("Enter") }, "${keys()}")
+        assertTrue(marks().isEmpty())
+    }
+
+    /** Whoever lists the processes would read the command, and what stands in it. */
+    @Test fun whatTheDialogSaysIsOnNoCommandLine() {
+        pane("bash")
+        val card = read()
+        before("*if-shell*Enter*", "printf '%s\\n' \"\$*\" > '$root/args'")
+        assertEquals(DialogOutcome.SENT, card.does(DialogAct.Yes).outcome)
+        assertTrue("hotovo" !in File(root, "args").readText(), File(root, "args").readText())
+    }
+
+    /** The text of an own answer stays in no buffer of tmux, however the step ends; the buffers of others are left alone. */
+    @Test fun anOwnAnswerStaysInNoBuffer() {
+        val pid = File(root, "step")
+        val live = "cr${ProcessHandle.current().pid()}"
+        fun buffers() = sh("tmux list-buffers -F '#{buffer_name} #{buffer_sample}'").lines().filter { it.isNotEmpty() }
+        for ((what, then) in listOf(
+            "refused" to "\"\$T\" send-keys -t '=$name:' Up; sleep .5", "ended" to "kill -TERM \$(cat '$pid'); exit 1", "killed" to "kill -KILL \$(cat '$pid'); exit 1",
+        )) {
+            pane("question")
+            for (b in listOf(live, "crx1", "muj")) sh("tmux set-buffer -b $b x")
+            val card = read()
+            before("*if-shell*paste-buffer*", then)
+            val out = sh(StdinScript.EXEC, String(StdinScript.stdin("echo \$BASHPID > '$pid'\n" + DialogScript.step(name, card.token, DialogAct.Say(4, "tajna")))))
+            assertTrue(File(root, "once").exists(), "$what: it came to the paste")
+            if (what == "refused") assertEquals(DialogOutcome.MAYBE, DialogScript.parse(out).outcome)
+            assertEquals(what == "killed", buffers().any { "tajna" in it }, "$what: ${buffers()}")
+            // what nobody could remove any more goes with the next step
+            read().does(DialogAct.No)
+            assertEquals(listOf("crx1 x", "$live x", "muj x").sorted(), buffers().sorted(), what)
+            again()
+        }
+    }
+
     // ---- a text that is in and not sent
 
     @Test fun aTextIsNotSentToADialogThatChangedUnderIt() {
         val typed = File(root, "other.ansi").apply { writeText(File(DialogFixtures.dir, "question-own-answer-typed.ansi").readText().replace("Jakou barvu", "Jinou barvu")) }
         for ((what, then) in listOf(
             "a new event" to "echo '${event("perm", 2)}' >> '$events'",
-            "another question" to "\"\$T\" \"\$@\"; sleep .2; \"\$T\" send-keys -t '=$name:' Enter; exit 0",
+            "another question" to "printf '%s' \"\$in\" | \"\$T\" \"\$@\"; sleep .2; \"\$T\" send-keys -t '=$name:' Enter; exit 0",
         )) {
             log.delete(); File(root, "once").delete()
             pane("question", typed.absolutePath, first = "ask 1")

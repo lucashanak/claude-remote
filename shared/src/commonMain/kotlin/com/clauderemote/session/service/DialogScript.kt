@@ -40,7 +40,7 @@ sealed interface DialogAct {
     data object Submit : DialogAct
 }
 
-/** How a step ended, with what the card says about it. Everything but [SENT], [MAYBE] and [UNMOVED] sent no deciding key. */
+/** How a step ended, with what the card says about it. Only after [SENT], [MAYBE], [UNMOVED] and [TYPED] something may have gone to the pane. */
 enum class DialogOutcome(val message: String?) {
     SENT(null),
     /** Another dialog, another focus or a newer event: the reply holds what stands there now. */
@@ -53,6 +53,7 @@ enum class DialogOutcome(val message: String?) {
     MODE("Terminál je odrolovaný – otevři ho a vrať se na konec"),
     /** The key went and nothing moved. */
     UNMOVED("Claude na odpověď nereaguje – zkontroluj terminál"),
+    /** Nobody knows whether the key went, or the step ended after an arrow or a text of its own: never a refusal then. */
     MAYBE(RefuseReason.MAYBE_SENT.message),
     /** The text stands in the dialog and no Enter went. */
     TYPED("Text je v terminálu napsaný, ale neodeslaný – dokonči ho tam"),
@@ -73,7 +74,7 @@ enum class DialogOutcome(val message: String?) {
  * row that stands there twice tmux checks the first one; the look right before compares all of them, and its Yes takes a hold. A No
  * needs only the header, the question and the options, so it goes also where a Yes does not. Only arrows, Enter, Space, Escape and a
  * bracketed paste are sent, never a digit (on a permission `2` would allow for good). A step whose key went, or may have, leaves a mark, so the same
- * answer never goes twice, from any device; a step cut off before its key leaves none. Goes on stdin ([StdinScript]). Measured on
+ * answer never goes twice, from any device (but a No after 30 s, when that dialog still stands there); a step cut off before its key leaves none. Goes on stdin ([StdinScript]). Measured on
  * Claude Code 2.1.358 with `tools/dialog-rig`: run it after every change here and for every new version.
  *
  * Answers in lines `CR_DLG …`: `SENDING` right before the deciding key, the [DialogOutcome], then what stands there now — `EV`,
@@ -149,10 +150,15 @@ internal object DialogScript {
 
     /** `§` stands for `$`. The rig takes the script from here. */
     private val BODY = """
-        K=CR_DLG; E="§HOME/.cache/claude-remote/events"; D="§HOME/.cache/claude-remote/answered"; NB=§(printf '%s' "§S" | base64 -w0); M=; GO=; A=; umask 077
-        # The mark goes back unless the key went or may have: a step cut off before it (its channel closed) leaves nothing behind.
-        trap '[ -z "§M" ] || { [ -n "§GO" ] && [ "§A" != 0 ]; } || rmdir "§M" 2>/dev/null' EXIT; trap 'exit 1' HUP INT PIPE TERM
-        t() { timeout -k 1 2 tmux -u "§@" 2>/dev/null 9>&-; }
+        K=CR_DLG; E="§HOME/.cache/claude-remote/events"; D="§HOME/.cache/claude-remote/answered"; NB=§(printf '%s' "§S" | base64 -w0); M=; GO=; A=; ANY=; BF=; OLD=; T0=§SECONDS; umask 077
+        # The mark goes back unless the key went or may have: a step cut off before it (its channel closed) leaves nothing behind. Only a
+        # SIGKILL leaves it: then the dialog counts as answered, and only a No still goes (after a No once its mark is 30 s old).
+        # A second signal would cut off the tidying up, so the first one silences them all.
+        trap 'trap "" HUP INT PIPE TERM; [ -z "§M" ] || { [ -n "§GO" ] && [ "§A" != 0 ]; } || undo; [ -z "§BF" ] || drop "§BF"' EXIT; trap 'trap "" HUP INT PIPE TERM; exit 1' HUP INT PIPE TERM
+        # OLD = the mark is the one of an earlier No: it goes back to its age, not away
+        undo() { if [ -n "§OLD" ]; then touch -d '1 minute ago' "§M"; else rmdir "§M"; fi 2>/dev/null; }
+        # a stopped server keeps the stdout of a dead client open: \001 says the end, not the closed pipe
+        t() { ( timeout -k 1 2 tmux -u "§@" 2>/dev/null 9>&-; r=§?; printf '\1\n'; exit §r ) | sed -n '/\x01§/{s///;p;q};p' 9>&-; return "§{PIPESTATUS[0]}"; }
         say() { echo "§K §*"; }
         id() { printf '%s' "§*" | sha256sum | cut -c1-32; }
         # L = the pane's newest hook event
@@ -166,9 +172,10 @@ internal object DialogScript {
         # whatever the width: no header, blanks, bars. G = tmux's own condition that every row of it still stands where it stood, GN = the same of
         # its header, question and options: short and always there, so a No goes whatever else the dialog holds.
         look() {
-          if [ "§1" = e ]; then C=§(t display-message -p -t "§P" '#{pane_id}:#{pane_pid} #{pane_in_mode} #{pane_width}x#{pane_height}' \; capture-pane -p -t "§P" \; capture-pane -p -e -t "§P")
-          else C=§(t display-message -p -t "§P" '#{pane_id}:#{pane_pid} #{pane_in_mode} #{pane_width}x#{pane_height}' \; capture-pane -p -t "§P"); fi
-          set -- §{C%%§'\n'*}; Q=§1; MD=§2; SZ=§3; HT=§{SZ#*x}; HT=§{HT:-0}
+          if [ "§1" = e ]; then C=§(t display-message -p -t "§P" '#{pane_id}:#{pane_pid} #{pane_in_mode} #{pane_width}x#{pane_height} #{pane_synchronized}' \; capture-pane -p -t "§P" \; capture-pane -p -e -t "§P")
+          else C=§(t display-message -p -t "§P" '#{pane_id}:#{pane_pid} #{pane_in_mode} #{pane_width}x#{pane_height} #{pane_synchronized}' \; capture-pane -p -t "§P"); fi
+          # a pane that is gone answers `:`; what came from a call that ran out of time may be half a screen: it is none
+          LR=§?; set -- §{C%%§'\n'*}; Q=§{1#:}; [ "§LR" -lt 124 ] || Q=; MD=§2; SZ=§3; SY=§4; HT=§{SZ#*x}; HT=§{HT:-0}
           I=§(printf '%s\n' "§C" | head -n §((HT + 1)) | below | LC_ALL=C awk -v ht="§HT" '
             # is row s option k (pointer in column m)? its text goes to R, the focus to foc
             function opt(s, m, k,   r) {
@@ -259,12 +266,13 @@ internal object DialogScript {
               if (h >= 0 && match(l[h], / [0-9]+ of [0-9]+§/)) cn = substr(l[h], RSTART) + 0
               else ag = l[h] ~ / · from /
               if (kind != "none" && kind != "box" && kind != "draft") {
-                # tmux tells only the first line a text stands in: a row there twice, or an empty one in the content, is not in the condition
+                # tmux tells only the first line a text stands in: a row there twice, or an empty one in the content, is not in the condition.
+                # So another dialog that differs only in such rows is not told from this one at the key (why = `twice`: its Yes takes a hold)
                 for (i = h; i < f; i++) {
                   p = l[i] ~ /^ *(❯ )?[0-9]+[.] /; ok = l[i] != "" && at[l[i]] == ln[i]
                   if (ok && (p || i == w || i == y || i == h && !bad)) q[++nq] = row(l[i], ln[i])
                   # a pointer that moves changes its own row and that of another option: one of them has to be in it
-                  if (p && !ok && i > w) if (l[i] ~ /^ *❯/) twin = 1; else miss = 1
+                  if ((p || m == 2 && opt(l[i], m, 0)) && !ok && (m == 2 || i > w)) if (l[i] ~ /^ *❯/) twin = 1; else miss = 1
                 }
                 gn = all(1, nq); nq = 0; q[1] = ""
                 for (i = h; i < n; i++) {
@@ -274,6 +282,7 @@ internal object DialogScript {
                 g = all(1, nq)
                 if (length(g) > 60000) { g = ""; if (kind == "perm") { if (why == "-") why = "big" } else if (kind != "no") { kind = "no"; why = "big" } }
                 if (kind == "perm" && why == "-" && twice) why = twin && miss ? "pointer" : "twice"
+                if (kind ~ /^(one|many|review)§/ && twin && miss) why = "pointer"
               }
               print kind, fo, no, (tabs ? "tabs" : "sole"), sl, ty, why, cn, ag, n
               print "G" g; print "N" gn
@@ -282,22 +291,30 @@ internal object DialogScript {
               for (i = 0; i < f; i++) { s = l[i]; if (match(s, /^ *❯/)) s = substr(s, 1, RLENGTH - 3) " " substr(s, RLENGTH + 1); print "H" s }
             }')
           set -- §{I%%§'\n'*}; KD=§{1:-none}; F=§2; NO=§3; CL=§4; SL=§5; TY=§6; WY=§7; CN=§8; AG=§9; shift 9; RW=§1
-          G=§(printf '%s\n' "§I" | sed -n 's/^G//p'); GN=§(printf '%s\n' "§I" | sed -n 's/^N//p'); TX=§(printf '%s\n' "§I" | sed -n 's/^X//p'); TB=§(printf '%s\n' "§I" | sed -n 's/^B//p')
-          H=§(printf '%s\n' "§I" | sed -n 's/^H//p' | sha256sum | cut -c1-32); }
-        show() { look e; rd; say "EV §{L:-none}"; say "PANE §Q"; say "FP §H-§(id "§TX")-§{CN:-0}-§SZ"; say "MODE §{MD:-1}"; say "KIND §KD §{F:-0} §{NO:-0} §{CL:-sole} §{SL:--} §{TY:-0} §{WY:--}"
+          # a loaded machine has to look often enough within the 5 s of `key`: no process per line
+          mapfile -t V < <(printf '%s\n' "§I"); G=§{V[1]#G}; GN=§{V[2]#N}; TX=§{V[3]#X}; TB=§{V[4]#B}; V=("§{V[@]:5}")
+          H=§({ [ §{#V[@]} = 0 ] || printf '%s\n' "§{V[@]#H}"; } | sha256sum | cut -c1-32); }
+        show() { look e; rd; case "§KD §WY" in one\ pointer|many\ pointer|review\ pointer) KD=no; F=0; NO=0; CL=sole; SL=-; TY=0;; esac; say "EV §{L:-none}"; say "PANE §Q"; say "FP §H-§(id "§TX")-§{CN:-0}-§SZ"; say "MODE §{MD:-1}"; say "KIND §KD §{F:-0} §{NO:-0} §{CL:-sole} §{SL:--} §{TY:-0} §{WY:--}"
           say SCREEN; printf '%s\n' "§C" | tail -n +§((HT + 2)) | gzip -c | base64 -w0; echo; }
-        stop() { say "§1"; show; exit 0; }
+        # ANY = a key or a text went, or may have: then nothing is a refusal any more
+        stop() { w=§1; [ -z "§ANY" ] || case "§w" in SENT|UNMOVED|TYPED) ;; *) w=MAYBE;; esac; say "§w"; show; exit 0; }
         bail() { GO=; stop "§{1:-§W}"; }
-        # still the dialog of the card, in the same pane, with no event since, and the pane takes keys
-        ck() { look; rd; W=STALE; [ -n "§Q" ] || { W=NOPANE; return 1; }; [ "§MD" = 0 ] || { W=MODE; return 1; }; [ -n "§L" ] || { W=NOHOOKS; return 1; }
+        # no pane; a server that does not answer in time (124, 137) is no missing one
+        none() { W=NOPANE; [ "§LR" -lt 124 ] || W=FAILED; }
+        # still the dialog of the card, in the same pane, with no event since, and the pane takes keys (with synchronize-panes others would too)
+        ck() { look; rd; W=STALE; [ -n "§Q" ] || { none; return 1; }; [ "§SY" = 0 ] || { W=FAILED; return 1; }; [ "§MD" = 0 ] || { W=MODE; return 1; }; [ -n "§L" ] || { W=NOHOOKS; return 1; }
           [ "§{L%% *}" != end ] && [ "§L" = "§EV" ] && [ "§H" = "§{FP%%-*}" ] && [ "§Q" = "§PN" ]; }
         # One tmux call looks at all rows of the last `look` once more, the pointer with them, and only then runs §1: A = 1 done, 0 not, x tmux refused
         # the call, empty unknown. A dialog that only moved up or down meanwhile is looked at again (for a No also one whose pointer moved).
-        # tmux takes 16 KB in its arguments; a longer condition goes on its stdin.
-        press() { for _ in 1 2 3; do A=; r=§G; [ "§ACT" = no ] && r=§GN; if [ -z "§r" ]; then A=0; return; fi; GO=§2; r="#{&&:#{==:#{pane_in_mode},0},§r}"
-            if [ "§(printf '%s' "§r" | wc -c)" -le 14000 ]; then A=§(t if-shell -F -t "§P" "§r" "§1 ; display-message -p 1" "display-message -p 0")
-            else q=\'\\\'\'; r=§{r//\'/"§q"}
-              A=§(printf "if-shell -F -t '%s' '%s' '%s ; display-message -p 1' 'display-message -p 0'\n" "§P" "§r" "§1" | t source-file -); [ "§?§A" = 1 ] && A=x; fi; [ "§A" = 0 ] || return
+        # The condition holds the screen: it goes on stdin, so no process has it on its command line; the messages of tmux (show-messages) keep it.
+        # Where a moved pointer would not be noticed only a No and arrows go: after an arrow the pointer is looked for again. No key goes when
+        # the app no longer waits for the answer. tmux refused only when its server still has the pane; else the key may have gone.
+        press() { for _ in 1 2 3; do A=; r=§G; [ "§ACT" = no ] && r=§GN; case "§ACT §WY §1" in no\ *|*\ Up|*\ Down) ;; *\ pointer\ *) r=;; esac; if [ -z "§r" ]; then A=0; return; fi
+            [ §((SECONDS - T0)) -lt 17 ] || exit 1
+            r="#{&&:#{&&:#{==:#{pane_in_mode}#{pane_synchronized},00},#{==:#{pane_pid},§{PN#*:}}},§r}"; q=\'\\\'\'; r=§{r//\'/"§q"}; GO=§2; any=§ANY; ANY=1
+            A=§(printf "if-shell -F -t '%s' '%s' '%s ; display-message -p 1' 'display-message -p 0'\n" "§P" "§r" "§1" | t source-file -)
+            [ "§?§A" = 1 ] && [ "§(t display-message -p -t "§P" '#{pane_id}:#{pane_pid}')" = "§PN" ] && A=x
+            case "§A" in 0|x) ANY=§any;; esac; [ "§A" = 0 ] || return
             GO=; g=§F; ck && { [ "§F" = "§g" ] || [ "§ACT" = no ]; } || return; done; }
         move() { for _ in 1 2 3 4 5 6 7 8 9 10 11 12; do ck || bail; [ "§F" = "§1" ] && return
             f=§F; d=Down; [ "§f" -gt "§1" ] && d=Up
@@ -321,22 +338,29 @@ internal object DialogScript {
             moved || continue
             [ "§2" = end ] || GO=; stop SENT; done
           { [ "§KD" = none ] || [ "§SZ" != "§z" ]; } && stop MAYBE; stop UNMOVED; }
+        drop() { t delete-buffer -b "§1"; }
         # do §2 more rows fit the pane (its width and height §1) above the §3 the dialog has?
         fits() { printf '%s' "§X" | base64 -d | LC_ALL=C awk -v w="§{1%x*}" -v ht="§{1#*x}" -v used="§2" '
             { r++; col = 0; n = split(§0, a, / /); for (i = 1; i <= n; i++) { s = a[i]; wide = gsub(/[\340-\367]/, "&", s); gsub(/[\200-\277]/, "", s); k = length(s) + wide + (i > 1)
               if (col + k > w - 12 && col) { r++; col = 0 } while (k > w - 12) { r++; k -= w - 12 } col += k } }
             END { exit !(used + r + 2 <= ht) }'; }
-        P=§(t list-panes -s -t "=§S:" -F '#{pane_id}' | head -n 1); [ -n "§P" ] || { say NOPANE; exit 0; }
-        [ "§ACT" = read ] && { show; exit 0; }
+        P=§(t list-panes -s -t "=§S:" -F '#{pane_id}'); LR=§?; P=§{P%%§'\n'*}; [ -n "§P" ] || { none; say "§W"; exit 0; }
+        [ "§ACT" = read ] && { show; [ -n "§Q" ] || { none; say "§W"; }; exit 0; }
+        # texts of steps that were killed
+        for b in §(t list-buffers -F '#{buffer_name}' | sed -n 's/^cr\([0-9][0-9]*\)§/\1/p'); do [ -e "/proc/§b" ] || drop "cr§b"; done
         mkdir -p "§D"; look; exec 9>"§D/lock-§{Q##*:}" || stop FAILED; flock -n 9 || stop BUSY
         find "§D" -mindepth 1 -maxdepth 1 -type d -mmin +1440 -exec rmdir {} + 2>/dev/null
         # The mark: session, event | place in the queue | text | size of the pane. Where a place is not said, any counts, and so does any text at
-        # another size. A tick closes nothing and leaves none.
-        a=; [ "§ACT" = no ] && a=no; m="§D/§(id "§NB §EV §PN §a")"; IFS=- read -r _ x c z <<< "§FP"
-        if [ "§ACT" != toggle ]; then
-          for f in "§m"-*; do [ -d "§f" ] || continue; IFS=- read -r _ cc xx zz <<< "§{f##*/}"
-            { [ "§c" = "§cc" ] || [ "§c" = 0 ] || [ "§cc" = 0 ]; } && { [ "§x" = "§xx" ] || [ "§z" != "§zz" ]; } && stop ALREADY; done
-          mkdir "§m-§c-§x-§z" 2>/dev/null || stop ALREADY; M="§m-§c-§x-§z"; fi
+        # another size. A tick closes nothing and leaves none. The mark of a No stops everything else too; a No after a Yes may
+        # still go. A No may go again when its mark is over 30 s old: its key may never have left, and Escape approves nothing. That mark stays
+        # and is as new again, so of two devices only one sends it.
+        n="§D/§(id "§NB §EV §PN no")"; m="§D/§(id "§NB §EV §PN ")"; IFS=- read -r _ x c z <<< "§FP"; o=
+        case "§ACT" in no) m=§n; n=;; toggle) m=;; esac
+        for f in §{m:+"§m"-*} §{n:+"§n"-*}; do [ -d "§f" ] || continue; IFS=- read -r _ cc xx zz <<< "§{f##*/}"
+          { [ "§c" = "§cc" ] || [ "§c" = 0 ] || [ "§cc" = 0 ]; } && { [ "§x" = "§xx" ] || [ "§z" != "§zz" ]; } || continue
+          [ "§ACT" = no ] && [ §((§(date +%s) - §(stat -c %Y "§f"))) -gt 30 ] || stop ALREADY; o=§f; done
+        if [ -n "§o" ]; then touch "§o" || stop FAILED; M=§o; OLD=1
+        elif [ "§ACT" != toggle ]; then mkdir "§m-§c-§x-§z" 2>/dev/null || stop ALREADY; M="§m-§c-§x-§z"; fi
         ck || bail; e=; [ "§CL" = sole ] && e=end; [ -n "§N" ] || N=0
         case "§ACT §KD" in
          'yes perm') [ "§WY" = - ] || [ "§WY" = twice ] || bail; [ "§F" = 1 ] || bail FOCUS; key Enter end;;
@@ -351,8 +375,8 @@ internal object DialogScript {
           # at the end a backslash makes the Enter a new line
           printf '%s' "§X" | base64 -d 2>/dev/null | LC_ALL=C tr '\000' '\001' | LC_ALL=C awk '/[\001-\010\013-\037\177]|\302[\200-\237]/ {b=1} /[^ \t]/ {s=1; e=/\\[ \t]*§/} END {exit b || !s || e}' || bail BADTEXT
           fits "§SZ" "§RW" || bail TOOLONG
-          move "§NO"; b=§TB; printf '%s' "§X" | base64 -d | t load-buffer -b "cr§§" - || bail FAILED
-          press "paste-buffer -p -r -d -b cr§§ -t §P"; [ "§A" = 1 ] || t delete-buffer -b "cr§§"; [ "§A" = 0 ] && bail; [ "§A" = x ] && bail FAILED; [ "§A" = 1 ] || bail TYPED
+          move "§NO"; b=§TB; BF=cr§§; printf '%s' "§X" | base64 -d | t load-buffer -b "§BF" - || bail FAILED
+          press "paste-buffer -p -r -d -b §BF -t §P"; [ "§A" = 1 ] && BF=; [ "§A" = 0 ] && bail; [ "§A" = x ] && bail FAILED; [ "§A" = 1 ] || bail MAYBE
           s=§SECONDS; while [ §((SECONDS - s)) -lt 5 ]; do sleep .1; h=§H; look; [ "§TY" = 0 ] && [ "§H" = "§h" ] && break; done; rd
           [ "§KD" = one ] && [ "§TB" = "§b" ] && [ "§TY" = 0 ] && [ "§F" = "§NO" ] && [ "§L" = "§EV" ] && [ "§MD" = 0 ] || bail TYPED
           key Enter §e; bail TYPED;;

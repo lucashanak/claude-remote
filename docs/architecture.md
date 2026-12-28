@@ -892,16 +892,19 @@ never from the hook event: tools of one turn ask at once, and their hooks fire t
 A tap carries the token of the card it was made on: the pane's newest hook event, the pane with its pid, and the dialog's
 text hash, place in the queue and pane size. The server takes a lock of the pane, leaves a mark and compares the token.
 In the same tmux call that sends the key it compares every row of the dialog once more, whole and in its place, the
-pointer included; a condition over 14 000 bytes goes to `tmux source-file -` on stdin, over 60 000 bytes there is no Yes
+pointer included; the condition always goes to `tmux source-file -` on stdin, over 60 000 bytes there is no Yes
 (`BIG`). tmux tells only the first row a text stands in, so of a row that repeats the later ones are compared just before
 that call, not in it: such a Yes takes a hold. A changed dialog gets no key and is shown anew; the app never repeats a
 step. The mark is taken back when no key went out (a `SIGKILL` leaves it: the card then says it was already sent, and the
-way is the terminal, never a second key). A step needs a hook event: without the hooks the card only shows the dialog.
+way is the terminal, never a second key). The mark of a No also stops
+a Yes, a choice and a tick; a No after them may still go. A No may go again once its mark is over 30 s old and the same
+dialog still stands there: its key may never have left, and an `Escape` approves nothing. A step needs a hook event:
+without the hooks the card only shows the dialog.
 
 `SENT` needs a proof: the input box, another place in the queue, an answered question's event, another text at the same
 pane size, or the dialog's own next event. A resize alone proves nothing. Without a proof the step is `MAYBE`, and the
-card then holds its buttons until that dialog is provably gone, whatever new hooks or widths come meanwhile; after a key
-that provably changed nothing (`UNMOVED`, except a tick) only No stays. A text that was typed and not sent is said so and
+card then holds its buttons until that dialog is provably gone, whatever new hooks or widths come meanwhile; after a No
+of that kind, and after a key that provably changed nothing (`UNMOVED`, except a tick), only No stays. A text that was typed and not sent is said so and
 is finished in the terminal.
 
 Yes goes only to a permission shown whole, with its one pointer on exactly `1. Yes`. Options are reached with arrows,

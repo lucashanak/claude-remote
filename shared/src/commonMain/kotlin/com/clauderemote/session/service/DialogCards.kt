@@ -66,7 +66,16 @@ internal class DialogCards(
     private val steps = HashMap<String, Int>()
 
     /** The dialog whose last answer has no certain end. It stays held, whatever its events or the pane's width, until it is seen gone. */
-    private class Held(val token: DialogToken, val phase: DialogCardState.Phase, val message: String?)
+    private class Held(val token: DialogToken, val view: DialogView, val phase: DialogCardState.Phase, val message: String?) {
+        /** An own answer or a tick in it makes a question read otherwise: it is the same one while it asks the same after the same event. */
+        fun holds(now: DialogToken, shows: DialogView): Boolean {
+            if (now.sameDialog(token)) return true
+            val a = view as? DialogView.Question ?: return false
+            val b = shows as? DialogView.Question ?: return false
+            return now.pane == token.pane && now.event == token.event && a.header == b.header && a.question == b.question &&
+                a.tabs.map { it.name to it.current } == b.tabs.map { it.name to it.current }
+        }
+    }
     private val held = java.util.concurrent.ConcurrentHashMap<String, Held>()
 
     private fun stepsOf(id: String) = synchronized(lock) { steps[id] ?: 0 }
@@ -124,7 +133,7 @@ internal class DialogCards(
         val open = DialogCardState.Open(now.token, now.view, message = message, changed = changed)
         val h = held[id] ?: return open
         return when {
-            now.token.sameDialog(h.token) -> open.copy(phase = h.phase, message = h.message, changed = false)
+            h.holds(now.token, now.view) -> open.copy(phase = h.phase, message = h.message, changed = false)
             // cut off or unreadable: that is no proof that the dialog is gone
             now.view is DialogView.Unknown -> if (open.answers) open.copy(phase = h.phase, message = h.message, changed = false) else open
             else -> open.also { held.remove(id) }
@@ -168,7 +177,8 @@ internal class DialogCards(
             return if (now == null) DialogCardState.Reading else DialogCardState.Open(now.token, now.view)
         }
         val phase = when (outcome) {
-            DialogOutcome.MAYBE -> DialogCardState.Phase.MAYBE
+            // a No may go again: the server sends a second one only after a while, and only to the same dialog
+            DialogOutcome.MAYBE -> if (act == DialogAct.No) DialogCardState.Phase.STUCK else DialogCardState.Phase.MAYBE
             DialogOutcome.TYPED -> DialogCardState.Phase.TYPED
             // a tick closes nothing: what it did is on the card, and another one may go
             DialogOutcome.UNMOVED -> if (act is DialogAct.Toggle) DialogCardState.Phase.IDLE else DialogCardState.Phase.STUCK
@@ -176,16 +186,17 @@ internal class DialogCards(
             else -> DialogCardState.Phase.IDLE
         }
         if (phase != DialogCardState.Phase.IDLE) {
-            // with the text in it the dialog reads otherwise than on the card
-            val of = if (outcome == DialogOutcome.TYPED && now != null) now.token else shown.token
-            held[id] = Held(of, phase, outcome.message)
+            val was = Held(shown.token, shown.view, phase, outcome.message)
+            // with the text in it the dialog reads otherwise than on the card; another dialog there is not the one that is held
+            held[id] = if (outcome == DialogOutcome.TYPED && now != null && was.holds(now.token, now.view)) Held(now.token, shown.view, phase, outcome.message) else was
         }
         // a refused No on a dialog that is held (somebody else answers just now) does not give its Yes back
         if (now == null || now.token == shown.token) {
-            val still = held[id]?.takeIf { it.token.sameDialog(shown.token) }?.phase ?: phase
+            val still = held[id]?.takeIf { it.holds(shown.token, shown.view) }?.phase ?: phase
             return shown.copy(phase = still, message = outcome.message, changed = false)
         }
-        return opened(id, now, changed = outcome == DialogOutcome.STALE, message = outcome.message.takeIf { outcome != DialogOutcome.STALE })
+        // with another dialog there the typed text is no longer in the terminal
+        return opened(id, now, changed = outcome == DialogOutcome.STALE, message = outcome.message.takeIf { outcome != DialogOutcome.STALE && outcome != DialogOutcome.TYPED })
     }
 
     companion object {

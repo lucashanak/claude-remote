@@ -264,7 +264,7 @@ def h_a5_swapped_before_the_key():
     time.sleep(1)
     c.read()
     before(r, '*if-shell*Enter*', '$T send-keys -t $W Escape; sleep .5')
-    eq('STALE', c.do('opt', 2))
+    eq('MAYBE', c.do('opt', 2), 'an arrow had gone')
     after(r)
 
 
@@ -518,7 +518,7 @@ def u8_a_step_cut_off_before_its_key():
     def cut(c, call=None, sig='TERM'):
         """The step of [c], its output closed or its shell killed in that tmux call (the first one once the mark is there)."""
         if call:
-            before(r, call, f'ls -d {r.H}/.cache/claude-remote/answered/*-*/ >/dev/null 2>&1 || {{ rmdir {r.R}/before.done; exit; }}; kill -{sig} $(cat {r.R}/step)')
+            before(r, call, f'ls -d {r.H}/.cache/claude-remote/answered/*-*/ >/dev/null 2>&1 || {{ rmdir {r.R}/before.done; exit; }}; kill -{sig} $(cat {r.R}/step); sleep .2')  # until it is reaped: a zombie still has its /proc
         a = dict(S=r.sess, ACT='yes', EV=c.ev, FP=c.fp, PN=c.pn, N='0', X='')
         p = subprocess.Popen(['bash', '-c', f'echo $$ > {r.R}/step\n' + dialog_script()], env={**r.env, **a}, stdin=subprocess.DEVNULL,
                              stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
@@ -535,7 +535,8 @@ def u8_a_step_cut_off_before_its_key():
     c = card(r, 'BASH')
     cut(c)
     eq(([], []), (r.made(), marks(r)), 'its output is closed')
-    for sig in ('TERM', 'HUP', 'INT', 'PIPE'):
+    # the outer shell of crd's template traps nothing, and an INT ends such a shell only together with its child; crd ends the whole group
+    for sig in ('TERM', 'HUP', 'PIPE') if os.environ.get('RIG_CRD') else ('TERM', 'HUP', 'INT', 'PIPE'):
         cut(c, '*capture-pane*', sig)
         eq(([], []), (r.made(), marks(r)), sig)
     eq('SENT', c.do('yes'), 'and it can still be answered')
