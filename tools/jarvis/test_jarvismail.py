@@ -372,19 +372,6 @@ class AnswerTest(Base):
         self.asks("Hotovo.")
         self.assertIsNone(self.m.wake_question(TARGET, q))
 
-    def test_f9_a_question_his_permission_answers_gets_no_second_answer(self):
-        self.prompt()
-        bind, _ = self.m.question_now(TARGET)
-        rec = {"v": 1, "id": "m-20261106T213400-ab12", "to": TARGET, "state": "queued", "auto": "commit",
-               "answer": dict(bind), "created": T0}
-        self.m.put(rec)
-        self.assertEqual(self.m.wake_question(TARGET, "question|" + self.q[2:])[1:],
-                         (None, "odpověď vyřizuje Lukášovo svolení, nenavrhuj ji"))
-        self.assertIn("svolení", self.m.answer(TARGET, self.q, "Ano, pushni to.")[1])
-        for other in ({"answer": dict(bind, at=1)}, {"state": "cancelled"}, {"auto": "push"}):
-            self.m.put(dict(rec, **other))
-            self.assertEqual(self.m.wake_question(TARGET, "question|" + self.q[2:])[1], self.q, other)
-
     def test_u3_the_code_names_the_whole_answer(self):
         self.prompt()
         old = self.asks("Smažu /tmp/x.\n\nMám pokračovat?")

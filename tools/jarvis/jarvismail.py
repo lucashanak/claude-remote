@@ -1022,11 +1022,6 @@ class Mail:
             return "otázka nebo odpověď je o produkci, nasazení nebo Proxmoxu: to Lukáš odpoví v aplikaci"
         return None
 
-    def _permit_answers(self, bind):
-        """F9 E2: a standing permission of Lukáš's (`auto: commit`) already answers this very question."""
-        return any(r.get("auto") == "commit" and r.get("answer") == bind and r.get("state") in UNANSWERED
-                   for r in self.all())
-
     def wake_question(self, name, sig):
         """F9 A: what a wake shows of the question block (`sig`) of `name`: (the end of its answer, escaped; the code
         Jarvis may propose an answer with, or None; why not, a note for him). None = nothing to add to the plain line.
@@ -1040,8 +1035,6 @@ class Mail:
         closing = J.closing_of(whole)
         if closing == J.HIDDEN:
             return None
-        if self._permit_answers(bind):
-            return closing, None, "odpověď vyřizuje Lukášovo svolení, nenavrhuj ji"
         code = J.answer_code(raw, bind["q"], closing)
         if code is None or self.off() or self.check_not_self(name) or self.check_high_impact(name) \
                 or not self.allowed(name) or self.question_refusal(name, raw, whole):
@@ -1067,8 +1060,6 @@ class Mail:
                 why = f"{short} teď nejde ověřit ({got}), nic neposílám"
             elif bind is None or bind["q"] != m.group(1):
                 why = f"otázka od {short} už neplatí, nic neposílám; řekni to Lukášovi jednou větou"
-            elif self._permit_answers(bind):
-                why = f"na otázku od {short} už odpovídá Lukášovo svolení, nic neposílám"
             else:
                 why = self.question_refusal(name, raw, whole + "\n" + clean)
         if why:
