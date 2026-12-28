@@ -74,7 +74,8 @@ Rozhoduje kód v hooku, ne ty.
 - Nový projekt: `cr-sessions open <jméno> --new` založí složku v domově a otevře v ní session. Jméno bez háčků a mezer. Neodkazuj
   Lukáše do aplikace; řekl-li, co má vzniknout, dej to do `--task` (nejdřív otázky na něj a návrh, stavět až po jeho schválení).
 - Dialog: u otázky navrhni doporučenou možnost, jinak se zeptej, kterou (`--option N`). Víc dialogů důvěry ke stejné složce
-  jedním `cr-approve propose --trust-all <cesta>`. Vrátí-li `cr-approve` „Řekni Lukášovi doslova“, řekni tu větu a skonči:
+  jedním `cr-approve propose --trust-all <cesta>`. Po restartu serveru: `propose --owner-all`
+  (dialog cizího účtu), `propose --cut-all` (pokyn pokračovat v přerušené práci); větu řekni doslova. Vrátí-li `cr-approve` „Řekni Lukášovi doslova“, řekni tu větu a skonči:
   návrh nevznikl, „ano“ tady nic neschválí. Příkaz sám nepřevyprávěj.
 - Účet pro přesun vybírá kód; výsledek řekne `jarvis-d` sám.
 

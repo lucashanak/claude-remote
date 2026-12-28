@@ -557,9 +557,12 @@ def stands(mail, args, sessions=None, fold=None):
     tell now (tmux silent, the screen unreadable, a limit over it). Read only; may call tmux, so never under a lock.
     `sessions`: jarvis-d's picture of this tick."""
     sessions = sessions or {}
-    if args.get("trust"):
-        seen = [_trust_stands(mail, i, sessions) for i in args.get("items") or []]
+    if args.get("trust") or args.get("owner"):
+        look = _trust_stands if args.get("trust") else _owner_stands
+        seen = [look(mail, i, sessions) for i in args.get("items") or []]
         return True if True in seen else None if None in seen else False
+    if args.get("cut"):
+        return _cut_stands(mail, args, sessions)
     name = args.get("name") or ""
     s = sessions.get(name) or {}
     if s.get("state") in GONE_STATES:
@@ -793,3 +796,393 @@ def _trust_gone(mail, pane, sleep):
         if time.monotonic() >= deadline:
             return False
         sleep(POLL_S)
+
+
+def fitting(items, say):
+    """F9 C3: the first of `items` whose sentence `say(items)` goes out whole (a cut one hides what Lukáš would approve);
+    [] when not even one does. The rest is for the next proposal."""
+    from jarvisalert import TEXT_MAX
+    while items and len(say(items)) > TEXT_MAX:
+        items = items[:-1]
+    return items
+
+
+# ---------------------------------------------------------------------------------------------- another account's dialog
+# F9 C (Lukáš 2026-12-27): a resumed conversation another login started stands on "This session belongs to another
+# account" (jarvislib.owner_screen). After one yes the code moves the focus to "Copy to <login> and continue" and then,
+# in the second dialog, to "Continue"; Enter goes out only on those two, never on Exit, Change login or Go Back, and
+# never Escape. X in the dialog is the account the claude RUNS on, so it must be the manifest's too (else drift or a
+# switch of the app is about to change it) and its own e-mail; which account is right only Lukáš knows, so the sentence
+# says both and that X will see the history.
+
+OWNER_MAX = 5
+OWNER_POLL_S = 0.25
+COPY_WAIT_S = 10.0
+BOX_STEADY_S = 3.0  # an input box this long after the first Enter: this Claude asks no second time
+OWNER_CHANGED = "dialog se změnil"
+OWNER_UNSURE = "kopii se nepodařilo potvrdit, dokončete to v aplikaci"
+
+
+class Owner:
+    def __init__(self, name, pane, slot, scr, raw):
+        self.name, self.target, self.slot, self.scr, self.raw = name, pane, slot, scr, raw
+        self.fp = hashlib.sha256(f"{pane.pane}\n{pane.pid}\n{pane.start}\n{slot}\n{squash(scr['text'])}".encode(
+            "utf-8", "replace")).hexdigest()[:16]
+
+    def item(self):
+        t = self.target
+        return {"name": self.name, "pane": t.pane, "pid": t.pid, "start": t.start, "slot": self.slot, "fp": self.fp}
+
+
+def _look_owner(mail, pane):
+    """(the raw screen or None, owner_screen of it)."""
+    rc, raw = mail.tmux(["capture-pane", "-p", "-e", "-t", pane])
+    return (raw, J.owner_screen(raw)) if rc == 0 and raw.strip() else (None, None)
+
+
+def read_owner(mail, name):
+    """(Owner, None) or (None, why in Czech); `why` is a NotTrust when the first dialog is not on the screen."""
+    import jarvisops as JO
+    env, short = mail.env, J.short_name(name)
+    t = trust_pane(mail, name)
+    if isinstance(t, str):
+        return None, NotTrust(f"{short} teď nemá živého claude ({t})")
+    raw, scr = _look_owner(mail, t.pane)
+    if not scr or scr["stage"] != 1:
+        return None, NotTrust(f"{short} nestojí na dialogu cizího účtu")
+    cwd = env.proc_cwd(t.pid)
+    if mail.check_high_impact(name) or cwd and mail.check_high_impact(cwd):
+        return None, "Tohle schval v aplikaci (PROD, DB-, deploy, Proxmox)."
+    slot = JO.slot_from_environ(env, env.proc_environ(t.pid))
+    if not slot or not cwd:
+        return None, f"nepoznám, pod jakým účtem {short} běží; vyřešte to v aplikaci"
+    man = J.read_manifest(env).get(name)
+    if man is None or (man.get("accountSlug") or "default") != slot:
+        return None, f"{short} běží pod jiným účtem, než má zapsaný; vyřešte to přepnutím účtu v aplikaci."
+    email = J.account_email(env, slot)
+    if not email or scr["label"].split(" ")[0] != email:
+        return None, f"dialog {short} jmenuje jiný účet, než pod kterým běží; vyřešte to v aplikaci"
+    _, allowed, why = JO.switch_policy(env, cwd)
+    if why or allowed and slot not in allowed:
+        return None, f"Účet {JO.acct_say(slot)} není pro složku {short} povolený; vyřešte to v aplikaci."
+    if _condition(raw, scr["top"]) is None:
+        return None, f"dialog {short} na obrazovce nepoznám; vyřešte to v aplikaci"
+    return Owner(name, t, slot, scr, raw), None
+
+
+def owner_of(env, transcript):
+    """The slot whose login the conversation belongs to (its last `session-owner` record), or None. Only for the
+    sentence, it permits nothing."""
+    import jarvisops as JO
+    uuid = None
+    for line in J.read_tail(transcript, 8 * 1024 * 1024) if transcript else ():
+        if '"session-owner"' in line:
+            try:
+                d = json.loads(line)
+            except ValueError:
+                continue
+            if isinstance(d, dict) and d.get("type") == "session-owner":
+                uuid = d.get("accountUuid")
+    for slot in JO.accounts(env) if isinstance(uuid, str) and uuid else ():
+        for p in [os.path.join(J.slot_dir(env, slot), ".claude.json")] + (
+                [os.path.join(env.home, ".claude.json")] if slot == "default" else []):
+            acct = (J.read_json(p, {}, max_bytes=32 * 1024 * 1024) or {}).get("oauthAccount")
+            if isinstance(acct, dict) and acct.get("accountUuid") == uuid:
+                return slot
+    return None
+
+
+def owner_sentence(env, owners, owned_by):
+    """`owned_by`: {name: slot | None} of `owner_of`; every session of one sentence runs on the same account."""
+    import jarvisops as JO
+    slot = owners[0].slot
+    x = JO.acct_say(slot)
+    here = x + (" (osobní)" if slot in JO.personal_accounts(env) else "")
+
+    def of(o):
+        a = owned_by.get(o.name)
+        return f"účtu {JO.acct_say(a)}" if a and a != slot else "jinému účtu"
+    n = len(owners)
+    if n == 1:
+        return (f"{J.short_name(owners[0].name)} čeká na dialogu cizího účtu: konverzace patří {of(owners[0])}, session teď "
+                f"běží pod účtem {here}. Účet {x} uvidí celou její historii. Zkopírovat ji a pokračovat?")
+    return (f"{n} {J.plural(n, 'session', 'sessions', 'sessions')} {J.plural(n, 'čeká', 'čekají', 'čeká')} na dialogu cizího "
+            "účtu: " + ", ".join(f"{J.short_name(o.name)} (patří {of(o)})" for o in owners)
+            + f". Teď běží pod účtem {here}. Účet {x} uvidí celou jejich historii. Zkopírovat je a pokračovat?")
+
+
+def _owner_stands(mail, item, sessions):
+    """`stands` for one session of an owner proposal: the screen alone decides, as for a trust one."""
+    import jarvisops as JO
+    name = item.get("name") or ""
+    if (sessions.get(name) or {}).get("state") in GONE_STATES:
+        return False
+    t = trust_pane(mail, name)
+    if isinstance(t, str):
+        return None if t != "no-claude" else False
+    raw, scr = _look_owner(mail, t.pane)
+    if raw is None:
+        return None
+    if not scr or scr["stage"] != 1:
+        return None if "Thissessionbelongstoanotheraccount" in squash("\n".join(J.screen_lines(raw))) else False
+    return Owner(name, t, JO.slot_from_environ(mail.env, mail.env.proc_environ(t.pid)), scr, raw).fp == item.get("fp")
+
+
+def _same_pane(mail, item):
+    t = trust_pane(mail, item["name"])
+    return not isinstance(t, str) and (t.pane, t.pid, t.start) == (item["pane"], item["pid"], item["start"])
+
+
+def _owner_check(mail, item):
+    ow, _ = read_owner(mail, item["name"])
+    if not ow or ow.fp != item.get("fp"):
+        return None, OWNER_CHANGED
+    if mail.check_hands(ow.target, mail.env.now_ms()):
+        return None, "někdo do ní píše"
+    return ow, None
+
+
+def _copy_one(mail, item, sleep):
+    """None when the conversation is copied, else why not. Every key goes through `_press`, over the screen just read."""
+    pane, name = item["pane"], item["name"]
+    ow, why = _owner_check(mail, item)
+    for _ in range(2):  # Exit -> Change login -> Copy
+        if not ow or ow.scr["focus"] == "copy":
+            break
+        was = ow.scr["focus"]
+        if _press(mail, pane, ow.raw, ow.scr["top"], "Down") is not True:
+            return OWNER_CHANGED
+        for _ in range(int(2 / STEP_S)):  # a loaded box redraws late; no second key before it did
+            sleep(STEP_S)
+            if (_look_owner(mail, pane)[1] or {}).get("focus") != was:
+                break
+        ow, why = _owner_check(mail, item)
+        if ow and ow.scr["focus"] == was:
+            return OWNER_CHANGED
+    if not ow:
+        return why
+    if ow.scr["focus"] != "copy" or _press(mail, pane, ow.raw, ow.scr["top"], "Enter") is False:
+        return OWNER_CHANGED
+    label, box = ow.scr["label"], 0
+    moved = entered = False
+    end = time.monotonic() + COPY_WAIT_S
+    for _ in range(int(COPY_WAIT_S / OWNER_POLL_S)):
+        if time.monotonic() >= end:
+            break
+        sleep(OWNER_POLL_S)
+        raw, scr = _look_owner(mail, pane)
+        if raw is None:
+            continue
+        if scr and scr["stage"] == 2 and not entered:
+            box = 0
+            if scr["label"] != label or not _same_pane(mail, item) or mail.check_hands(ow.target, mail.env.now_ms()):
+                return OWNER_UNSURE
+            if scr["focus"] == "back" and not moved:
+                moved = _press(mail, pane, raw, scr["top"], "Up") is not False
+            elif scr["focus"] == "go":
+                if _press(mail, pane, raw, scr["top"], "Enter") is False:
+                    return OWNER_UNSURE
+                entered = True
+                end = time.monotonic() + COPY_WAIT_S
+        elif not scr and _boxed(raw):
+            box += 1
+            if entered or box * OWNER_POLL_S >= BOX_STEADY_S:
+                # the claude still runs: that was no Exit
+                return None if _same_pane(mail, item) else OWNER_UNSURE
+        else:
+            box = 0
+    return "nevím, jestli to prošlo" if entered else OWNER_UNSURE
+
+
+def _boxed(raw):
+    import jarvismail as M
+    return M.screen_facts(raw)["box"]
+
+
+def execute_owner(mail, args, sleep=time.sleep):
+    """(ok, message): each session checked on its own; what does not fit is skipped and named in the result."""
+    import jarvisops as JO
+    if mail.off():
+        return False, "Jarvis je vypnutý (off), nic jsem nepotvrdil."
+    items = (args.get("items") or [])[:OWNER_MAX]
+    done, skipped = [], []
+    for i, item in enumerate(items):
+        if i:
+            sleep(2)
+        why = _copy_one(mail, item, sleep)
+        short = J.short_name(item["name"])
+        done += [short] if why is None else []
+        skipped += [f"{short} ({why})"] if why else []
+    msg = f"Konverzace zkopírována pod účet {JO.acct_say(items[0]['slot'])}: {', '.join(done)}." if done else "Nic jsem nepotvrdil."
+    return bool(done), msg + _left(skipped, args)
+
+
+def _left(skipped, args):
+    return (" Přeskočeno: " + ", ".join(skipped) + "." if skipped else "") + (
+        " Čekají ještě: " + ", ".join(J.short_name(n) for n in args["rest"]) + "." if args.get("rest") else "")
+
+
+# ------------------------------------------------------------------------------------------ interrupted by a restart
+# F9 C: after a restart of the tmux server (a crash of the box, an OOM) the sessions come back idle; the ones it caught in
+# the middle of a turn stand until somebody tells them. Both must say so: the last hook event before the restart, and
+# the transcript (alone it looked open for 22 of 71). One fixed text per restart, after one yes; it is no answer: a
+# session that waited for Lukáš (`ask`, `perm`) is only named.
+
+CUT_MAX = 5
+CUT_FRESH_MS = 24 * 3600 * 1000
+CUT_BORN_MS = 10 * 60 * 1000
+CUT_GAP_MS = 60 * 1000
+CUT_TTL_MS = 2 * 3600 * 1000
+CUT_WENT_ON = ("work", "askdone", "ask", "perm", "stop")
+CUT_TEXT = ("Restart serveru tě přerušil uprostřed práce. Nejdřív zkontroluj, co se stihlo dokončit, a pak pokračuj, kde jsi "
+            "skončil. Nic nevratného neopakuj naslepo. Příkazy, agenty a workflow na pozadí restart ukončil. "
+            "Tohle není souhlas s ničím, na co ses ptal.")
+
+
+def server_start(mail):
+    """When the tmux server started (ms), or None: the key of "once per restart"."""
+    rc, out = mail.tmux(["display-message", "-p", "#{start_time}"])
+    return int(out.strip()) * 1000 if rc == 0 and re.fullmatch(r"\d{9,11}", out.strip()) else None
+
+
+def _events_around(env, boot, now):
+    """({name: its last event before the restart, without start / end}, the names with a sign of work since)."""
+    day, before, after = 86400000, {}, set()
+    paths = [os.path.join(J.events_archive_dir(env), time.strftime("%Y-%m-%d", time.gmtime(ms / 1000)) + ".ev")
+             for ms in range(boot - CUT_FRESH_MS, now + day, day)]
+    for p in paths + [env.events_path]:
+        for line in J.read_tail(p, 32 * 1024 * 1024):
+            e = J.parse_event(line)
+            if not e or e.ev not in CUT_WENT_ON:
+                continue
+            if e.ms >= boot:
+                after.add(e.name)
+            elif e.ms >= boot - CUT_FRESH_MS and (e.name not in before or e.ms >= before[e.name].ms):
+                before[e.name] = e
+    return before, after
+
+
+def _turn_open(transcript, boot):
+    """Did the conversation stop in the middle of a turn at `boot`, with no answer since? Claude writes a pair with the
+    model `<synthetic>` by itself after a resume: no sign of going on."""
+    last = None
+    for line in J.read_tail(transcript, 2 * 1024 * 1024) if transcript else ():
+        try:
+            d = json.loads(line) if line.startswith("{") else None
+        except ValueError:
+            continue
+        if not isinstance(d, dict) or d.get("type") not in ("user", "assistant") or d.get("isSidechain") or d.get("isMeta"):
+            continue
+        ms = J._ts_ms(d.get("timestamp"))
+        if ms is None:
+            continue
+        if ms < boot:
+            last = d
+        elif d["type"] == "assistant" and (d.get("message") or {}).get("model") != "<synthetic>":
+            return False
+    if not last:
+        return False
+    if last["type"] == "user":
+        return not J._prompt_plain(last).lstrip().startswith("[Request interrupted")
+    return (last.get("message") or {}).get("stop_reason") in (None, "tool_use") and not last.get("isApiErrorMessage")
+
+
+def cut_sessions(env, mail, sessions, now, fold, boot):
+    """([{name, pid}] the restart at `boot` interrupted at work and that stand since, [names] it caught waiting for Lukáš)."""
+    items, asked = [], []
+    if not boot or not 0 <= now - boot < CUT_FRESH_MS:
+        return items, asked
+    before, after = _events_around(env, boot, now)
+    sent = {e.get("to") for e in mail.ledger(boot) if e.get("ev") == "cut" and e.get("boot") == boot}
+    for name, s in sorted(sessions.items()):
+        b = before.get(name)
+        if not isinstance(s, dict) or s.get("self") or not b or b.ev == "stop" or name in after or name in sent:
+            continue
+        born = J._proc_start_ms(env, s.get("pid"))
+        # both times are rounded to whole seconds
+        if born is None or not -2000 <= born - boot <= CUT_BORN_MS:
+            continue
+        if s.get("state") != "idle" or s.get("limit") or s.get("waitingFor") or mail.check_high_impact(name) \
+                or not mail.allowed(name):
+            continue
+        if b.ev in ("ask", "perm"):
+            asked.append(name)
+        elif _turn_open(s.get("transcript"), boot):
+            t = mail.probe(name, fold, now)
+            if not isinstance(t, str) and t.pid == s.get("pid"):
+                items.append({"name": name, "pid": t.pid})
+    return items, asked
+
+
+def _shorts(names):
+    return ", ".join(J.short_name(n) for n in names)
+
+
+def cut_text(items, asked):
+    """What jarvis-d says about the restart, or None."""
+    n, out = len(items), []
+    if items:
+        out.append(f"Restart serveru přerušil {n} {J.plural(n, 'session', 'sessions', 'sessions')} uprostřed práce a od té doby "
+                   f"stojí: {_shorts(i['name'] for i in items)}.")
+    if asked:
+        out.append(f"Před restartem serveru {'čekala' if len(asked) == 1 else 'čekaly'} na vaši odpověď: {_shorts(asked)}.")
+    return " ".join(out) or None
+
+
+def cut_sentence(items):
+    return (f"Restart přerušil uprostřed práce: {_shorts(i['name'] for i in items)}. Poslat {'jí' if len(items) == 1 else 'jim postupně'} "
+            f"pokyn, ať {'pokračuje' if len(items) == 1 else 'pokračují'}?")
+
+
+def _cut_stands(mail, args, sessions):
+    """`stands` of a cut proposal, from cheap facts only (every 30 s; queue_cut checks the rest)."""
+    boot = server_start(mail)
+    if boot is None or not sessions:
+        return None
+    return boot == args.get("boot") and any(
+        s.get("state") == "idle" and s.get("pid") == i.get("pid") and not (
+            (s.get("lastEvent") or {}).get("ev") in CUT_WENT_ON and (J._int(s["lastEvent"].get("ms")) or 0) >= boot)
+        for i in args.get("items") or () for s in [sessions.get(i["name"]) or {}])
+
+
+def queue_cut(mail, args, by):
+    """(ok, message): the word to go on into the mail queue, a minute apart, for each approved session that still stands
+    exactly as it did."""
+    import jarvisops as JO
+    import jarviswatch as JW
+    if mail.off():
+        return False, "Jarvis je vypnutý (off), nic jsem neposlal."
+    env, boot = mail.env, args.get("boot")
+    now = env.now_ms()
+    still = cut_sessions(env, mail, JW.sessions_now(env, now), now, JO.daemon_fold(env), boot)[0] \
+        if server_start(mail) == boot else []
+    done, skipped = [], []
+    for item in (args.get("items") or [])[:CUT_MAX]:
+        name, why = item["name"], "už pokračuje, nebo to teď nejde ověřit"
+
+        def sent():
+            return "už dostala" if any(e.get("ev") == "cut" and e.get("to") == name and e.get("boot") == boot
+                                       for e in mail.ledger(boot)) else None
+        if item in still:
+            at = now + len(done) * CUT_GAP_MS
+            _, why = mail.send_approved(name, CUT_TEXT, by, guard=sent, extra={
+                "auto": "cut", "opened": False, "boot": boot, "cutPid": item["pid"], "notBefore": at, "expires": at + CUT_TTL_MS})
+        if why:
+            skipped.append(f"{J.short_name(name)} ({why})")
+        else:
+            done.append(J.short_name(name))
+    msg = f"Pokyn pokračovat {'dostane' if len(done) == 1 else 'dostanou postupně'}: {', '.join(done)}." if done else "Nic jsem neposlal."
+    return bool(done), msg + _left(skipped, args)
+
+
+def cut_gone(mail, rec):
+    """Why the queued word to go on is no longer right, or None. What nobody can tell now is left to the probe."""
+    boot = server_start(mail)
+    if boot is not None and boot != rec.get("boot"):
+        return "restart"
+    for line in J.read_tail(mail.env.events_path, 262144):
+        e = J.parse_event(line)
+        if e and e.name == rec["to"] and e.ev in CUT_WENT_ON and e.ms >= rec["boot"]:
+            return "went-on"
+    t = mail.resolve_target(rec["to"])
+    return "went-on" if not isinstance(t, str) and t.pid != rec.get("cutPid") else None

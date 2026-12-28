@@ -105,6 +105,11 @@ DIALOG_KINDS = ("perm", "ask", "waiting")
 EPISODE_MS = 10 * 60 * 1000
 EXPIRE_MS = {"task": 2 * 3600 * 1000, "watch": 3600 * 1000, "reminder": 2 * 3600 * 1000, "incident": 10 * 60 * 1000,
              "closed": 2 * 3600 * 1000, "goal": 12 * 3600 * 1000}
+# F9 C: what a restart of the server interrupted is looked for once, this long after it (the sessions come back within
+# minutes), and stays worth telling this long
+CUT_NOTE_MS = 5 * 60 * 1000
+CUT_EXPIRE_MS = 2 * 3600 * 1000
+OWNER_SIG = "waiting|" + J.OWNER_CZ
 INCIDENT_N = 8
 INCIDENT_WINDOW_MS = 60 * 1000
 INCIDENT_COOLDOWN_MS = 10 * 60 * 1000
@@ -693,6 +698,7 @@ class AlertWorker:
             "crashed": d("crashed"),
             "usageLvl": d("usageLvl"),
             "saver": _i(st.get("saver")),
+            "cutBoot": _i(st.get("cutBoot")),  # F9 C: the restart whose interrupted sessions were looked for
             "autoAt": _i(st.get("autoAt")),
             "answered": d("answered"),
             "usageDay": d("usageDay"),
@@ -706,6 +712,7 @@ class AlertWorker:
         # state that already counts it as done: a crash in between loses at most that one line, never repeats it.
         self.persist = persist or (lambda: None)
         self.present_at, self.presence_checked = None, 0
+        self.boot_checked = 0
         self.hb_at = 0
         self.summary = {}
         self.usage, self.usage_at = {}, 0
@@ -778,6 +785,7 @@ class AlertWorker:
         self._safe("sources-f5c", self._sources_f5c, now, tasks, mails, sessions)
         saver = self._safe("saver", self._saver, now, sessions, self_name)
         route = self.wake_route(now, self_name, bool(saver))
+        self._safe("cut", self._cut_note, now, sessions, fold)
         self._safe("emit", self._emit, now, mode, sessions, tasks, mails, route is None)
         self._safe("round", self._round, now, mode, sessions, route is None, tasks, mails)
         self._safe("wake", self._wake, now, mode, fold, self_name, time_left, sessions, new_events or (), route)
@@ -816,6 +824,22 @@ class AlertWorker:
             self.s["lastIncident"] = now
             self.s["items"].append({"src": "incident", "kind": "incident", "at": now, "name": None,
                                     "text": "Hromadná událost: za minutu " + " a ".join(parts) + " sessions."})
+
+    def _cut_note(self, now, sessions, fold):
+        """F9 C: once per restart of the tmux server, what it interrupted in the middle of its work."""
+        if now - self.boot_checked < 60 * 1000:
+            return
+        self.boot_checked = now
+        import jarvisapprove as JAP
+        boot = JAP.server_start(self.mail)
+        if not boot or boot == self.s["cutBoot"] or now - boot < CUT_NOTE_MS:
+            return
+        self.s["cutBoot"] = boot
+        items, asked = JAP.cut_sessions(self.env, self.mail, sessions, now, fold, boot)
+        text = JAP.cut_text(items, asked)
+        if text:
+            self.s["items"].append({"src": "incident", "sub": "cut" if items else "cut-asked", "kind": "incident",
+                                    "at": now, "name": None, "text": _cap(text)})
 
     # ------------------------------------------------------------------ blocks
 
@@ -867,6 +891,13 @@ class AlertWorker:
             last = max(since, _i((s.get("limit") or {}).get("lastHitMs"))) if kind == "limit" else since
             relapse = (self.mail.resume_relapse(name, last) if kind == "limit" else None) or None
             b = self.s["blocks"].get(name)
+            if sig == OWNER_SIG and b and b.get("kind") == kind and b.get("since") == since and b.get("sig") != sig \
+                    and not b.get("owner"):
+                # F9 C1: the dialog told as an unknown one is now known, and Jarvis can offer to answer it: told once more
+                b.update(sig=sig, told=False, owner=True)
+                self.s["recent"].pop(name, None)
+                self.s["answered"].pop(f"{kind}|{name}", None)
+                continue
             # one relapse (= one delivered resume) is told ONCE (rev-dbg3): a teammate's message hitting the limit
             # again moves `last`, but the relapse it belongs to has its id stored with the block already
             if b and b.get("kind") == kind and b.get("since") == since and not (
@@ -900,12 +931,12 @@ class AlertWorker:
                                                                                or r.get("relapse") == relapse) and (
                     not new_dialog or _i(r.get("since")) == since):
                 told = True  # blocked again on the same thing right after it was told: the same item
-            if now - last > BLOCK_STALE_MS:
+            if now - last > BLOCK_STALE_MS and sig != OWNER_SIG:  # that one waits for ever
                 told = True  # old news when first seen (a daemon that was down for hours)
             if task_names is None:
                 task_names = self.task_sessions(tasks, mails)
             self.s["blocks"][name] = {"kind": kind, "since": since, "sig": sig, "told": told,
-                                      "task": name in task_names, "last": last, "relapse": relapse}
+                                      "task": name in task_names, "last": last, "relapse": relapse, "owner": sig == OWNER_SIG}
         for m in mails or ():
             name = m.get("to") or ""
             first = _i(m.get("firstBlockedAt"))
@@ -1003,7 +1034,7 @@ class AlertWorker:
                           text=f"Otázka od {short} mezitím přestala platit, vaši odpověď jsem neposlal.{box}"
                           if ev == "question-gone" else
                           f"Vaši odpověď pro {short} se do půl hodiny nepodařilo doručit, neposlal jsem ji.{box}")
-            if rec.get("auto") == "push" and rec.get("inBox") and ev in ("push-gone", "expired"):
+            if rec.get("auto") in ("push", "cut") and rec.get("inBox") and ev in ("push-gone", "cut-gone", "expired"):
                 self._add(now, src="approve", sub="push", name=rec.get("to"), at=e["at"],
                           text=f"Popohnání {J.short_name(rec.get('to') or '?')} jsem zastavil, ale můj řádek zůstal v jejím "
                                f"poli. Smažte ho, prosím.")
@@ -1249,7 +1280,7 @@ class AlertWorker:
             self.s["later"] = []
         keep = []
         for it in self.s["items"]:
-            if now - _i(it.get("at")) > EXPIRE_MS.get(it["src"], 3600 * 1000):
+            if now - _i(it.get("at")) > (CUT_EXPIRE_MS if it.get("sub") == "cut" else EXPIRE_MS.get(it["src"], 3600 * 1000)):
                 continue  # stale: never told late
             if self.rules.silenced(it, now, sessions, rules):
                 continue
@@ -1316,7 +1347,7 @@ class AlertWorker:
             elif wake_on and wake_allowed(e, mode) and e["src"] != "auto":  # his own step is no news to him
                 if not busy:
                     to_wake.append((e, ref))
-                elif e["src"] == "incident" or (put_off and blocking_item(e)):
+                elif e["src"] == "incident" and e["sub"] != "cut" or (put_off and blocking_item(e)):
                     to_tpl.append((e, ref))  # an incident never waits behind a wake
             elif allowed_by_mode(e, mode):
                 to_tpl.append((e, ref))
@@ -1361,6 +1392,8 @@ class AlertWorker:
         a = r.get("args") or {}
         if a.get("trust"):
             return b.get("sig") == "waiting|" + J.TRUST_CZ
+        if a.get("owner"):
+            return b.get("sig") == OWNER_SIG
         ev, ms = a.get("ev"), _i(a.get("ms"))
         return (b.get("kind"), _i(b.get("since"))) == (ev, ms) or self.same_dialog(
             name, b.get("kind"), _i(b.get("since")), ev, ms)

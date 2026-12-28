@@ -6,6 +6,10 @@
     cr-approve propose <name> [--option N] [--deny]      a proposal `x-…` (kind approve) with a sentence the CODE
                                                           composes; Jarvis reads it verbatim and ends with it
 
+    cr-approve propose --owner-all                        F9 C: the sessions on the dialog of another account (one
+                                                          target account, at most 5): copy them and go on
+    cr-approve propose --cut-all                          F9 C: the word to go on for what a restart interrupted (at most 5)
+
 A proposal waits for Lukáš's bare "ano" (the Ano of the `jask` notification, the watch, the voice, typed) as long as
 the dialog stands unchanged, at most 12 hours (F5g B1); the "ano" counts right after Jarvis said the sentence, the hook
 decides. A new proposal for the same session replaces the old one; another session waits while Lukáš is about to answer
@@ -58,8 +62,23 @@ def _trust_or_none(m, name):
     return tr
 
 
+def _owner_or_none(m, name):
+    """The same for the dialog of another account (F9 C)."""
+    ow, why = JAP.read_owner(m, name)
+    if why and not isinstance(why, JAP.NotTrust):
+        raise Refused(why)
+    return ow
+
+
 def cmd_show(env, a, out, m, ops):
-    tr = _trust_or_none(m, _name(m, a.name))
+    name = _name(m, a.name)
+    tr = _trust_or_none(m, name)
+    ow = None if tr else _owner_or_none(m, name)
+    if ow:
+        out.write(f"[cr-approve: {M.DATA_NOTE}]\nsession: {J.short_name(ow.name)} · {J.OWNER_CZ} · otisk {ow.fp}\n"
+                  f"Navrhni: cr-approve propose '{ow.name}' (zkopíruje konverzaci pod účet, pod kterým běží), nebo pro "
+                  f"všechny: cr-approve propose --owner-all\n")
+        return 0
     if tr:
         out.write(f"[cr-approve: {M.DATA_NOTE}]\nsession: {J.short_name(tr.name)} · dialog důvěry ke složce · otisk "
                   f"{tr.fp}\nsložka: «{J.safe_text(tr.path, 200)}»\nNavrhni: cr-approve propose '{tr.name}'"
@@ -116,6 +135,49 @@ def trusts_for(env, m, path, now):
     return out
 
 
+def owner_proposal(env, m, now, name=None):
+    """(names, sentence, args) of one proposal for the dialog of another account: `name` alone (None when it shows no such
+    dialog), or every session that waits on it for one target account, as many as the sentence holds whole."""
+    import jarviswatch as JW
+    sessions = JW.sessions_now(env, now)
+    if name:
+        found = [ow for ow in [_owner_or_none(m, name)] if ow]
+        if not found:
+            return None
+    else:
+        read = [JAP.read_owner(m, n) for n, s in sorted(sessions.items())
+                if isinstance(s, dict) and s.get("waitingFor") == J.OWNER_CZ and not s.get("self")]
+        found = [ow for ow, _ in read if ow]
+        if not found:
+            raise Refused(next((why for _, why in read), "na dialogu cizího účtu teď nic nestojí"))
+    group = [o for o in found if o.slot == found[0].slot][:JAP.OWNER_MAX]
+    owned = {o.name: JAP.owner_of(env, (sessions.get(o.name) or {}).get("transcript")) for o in group}
+
+    def say(owners):
+        return JAP.owner_sentence(env, owners, owned)
+    group = _fits(JAP.fitting(group, say))
+    return [o.name for o in group], say(group), {"owner": True, "items": [o.item() for o in group],
+                                                "rest": [o.name for o in found if o not in group]}
+
+
+def cut_proposal(env, m, now):
+    """The same for the sessions a restart interrupted."""
+    import jarviswatch as JW
+    boot = JAP.server_start(m)
+    found = JAP.cut_sessions(env, m, JW.sessions_now(env, now), now, JO.daemon_fold(env), boot)[0]
+    if not found:
+        raise Refused("žádná session po restartu serveru nestojí uprostřed práce")
+    items = _fits(JAP.fitting(found[:JAP.CUT_MAX], JAP.cut_sentence))
+    return [i["name"] for i in items], JAP.cut_sentence(items), {
+        "cut": True, "boot": boot, "items": items, "rest": [i["name"] for i in found[len(items):]]}
+
+
+def _fits(items):
+    if not items:
+        raise Refused("věta návrhu by se nevešla celá; vyřešte to v aplikaci")
+    return items
+
+
 def cmd_propose(env, a, out, m, ops):
     now = env.now_ms()
     by = ops.caller(now)
@@ -123,21 +185,26 @@ def cmd_propose(env, a, out, m, ops):
         raise Refused("Jarvis je vypnutý (off)")
     lp = (m.last_prompt() or m.wake_prompt(now) or {}) if by == "jarvis" else {}
     pid = lp.get("id")
-    trusts, d = None, None
-    if a.trust_all:
+    trusts, d, many = None, None, None  # many: (the names, the sentence, the args) of an F9 C proposal
+    if a.owner_all or a.cut_all:
+        many = (owner_proposal if a.owner_all else cut_proposal)(env, m, now)
+    elif a.trust_all:
         trusts = trusts_for(env, m, a.trust_all, now)
         if not trusts:
             raise Refused(f"na důvěru ke složce {a.trust_all} pod tvým domovem teď nic nečeká")
     elif a.name:
         tr = _trust_or_none(m, _name(m, a.name))
         trusts = [tr] if tr else None
+        many = None if tr else owner_proposal(env, m, now, _name(m, a.name))
     else:
-        raise Refused("řekni jméno session, nebo --trust-all <cesta>")
-    if not trusts:
+        raise Refused("řekni jméno session, nebo --trust-all <cesta>, --owner-all, --cut-all")
+    if trusts:
+        trusts = _fits(JAP.fitting(trusts, JAP.trust_sentence))
+    if not trusts and not many:
         d = _dialog(m, a.name)
         action, n = pick(d, a)
     ops.per_prompt(pid, now)
-    names = [t.name for t in trusts] if trusts else [d.name]
+    names = many[0] if many else [t.name for t in trusts] if trusts else [d.name]
     # F5g B1: one session shows one dialog, so its own older proposal gives way (Ops.propose drops it)
     own = sum(1 for r in ops.all() if r["state"] == "proposed" and r["kind"] == "approve" and JO.is_hot(r, now)
               and set(r.get("targets") or ()) & set(names))
@@ -145,7 +212,10 @@ def cmd_propose(env, a, out, m, ops):
         raise Refused("už čeká jiný návrh; nejdřív ať Lukáš rozhodne o něm")
     # rev-f5e HIGH (lead): never at once, not even "u X schval" or from a shell (a session can unset CLAUDECODE):
     # always a proposal, so Lukáš hears the code's sentence before anything is pressed and his bare "ano" decides
-    if trusts:
+    if many:
+        _, say, args = many
+        p = ops.propose("approve", names[0], say, "", args, pid, now, targets=names)
+    elif trusts:
         say = JAP.trust_sentence(trusts)
         p = ops.propose("approve", trusts[0].name, say, "", {"trust": True, "items": [t.item() for t in trusts]},
                         pid, now, targets=names)
@@ -167,6 +237,8 @@ def main(argv=None, env=None, out=None, err=None, mail=None, ops=None):
     p = sub.add_parser("propose")
     p.add_argument("name", nargs="?")
     p.add_argument("--trust-all", dest="trust_all")
+    p.add_argument("--owner-all", dest="owner_all", action="store_true")
+    p.add_argument("--cut-all", dest="cut_all", action="store_true")
     p.add_argument("--option", type=int)
     p.add_argument("--deny", action="store_true")
     a = ap.parse_args(argv)

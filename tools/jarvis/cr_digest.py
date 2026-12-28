@@ -708,7 +708,7 @@ def wake_switch(env, entries, now, notes=None, at=None):
 
 
 # F9 S1: one wake offers one kind of proposal, the first of these it has something for. `owner` (a dialog of another
-# account), `cut` (sessions a crash interrupted) and `goal` have no source yet: their lanes add it to wake_offers.
+# account), `cut` (sessions a restart interrupted); `goal` has no source yet: its lane adds it to wake_offers.
 WAKE_OFFERS = ("dialog", "owner", "cut", "question", "move", "goal")
 WAKE_LATER = "zatím jen řekni, nic k tomu nenavrhuj"
 
@@ -734,6 +734,9 @@ def wake_offers(m, entries, answers, move):
         "dialog": [i for i, e in enumerate(entries) if e.get("src") == "block" and e.get("name")
                    and (e.get("sub") in ("perm", "ask") or e.get("sub") == "waiting" and e.get("data") == J.TRUST_CZ)
                    and not m.check_high_impact(e["name"])],
+        "owner": [i for i, e in enumerate(entries) if e.get("src") == "block" and e.get("name")
+                  and e.get("sub") == "waiting" and e.get("data") == J.OWNER_CZ and not m.check_high_impact(e["name"])],
+        "cut": [i for i, e in enumerate(entries) if e.get("src") == "incident" and e.get("sub") == "cut"],
         "question": [i for i, a in enumerate(answers) if a and a[1]],
         "move": move,
     }
@@ -814,6 +817,9 @@ def cmd_wake(env, a, now):
             extra = "navrhni: cr-mail answer --to " + (f"'{short}'" if "~" in short else short) + f' --q {ans[1]} "<odpověď>"'
         lines.append(_wake_line(e, step, now, "; ".join(x for x in (note, extra) if x), ans[0] if i == whole else None))
     foot = []
+    if kind in ("owner", "cut"):
+        foot.append({"owner": "Dialog cizího účtu", "cut": "Pokyn přerušeným sessions, ať pokračují,"}[kind]
+                    + f" smíš jen navrhnout: cr-approve propose --{kind}-all; skonči doslova větou, kterou vypíše.")
     if kind == "question":
         foot.append("U otázky s „navrhni:“: jde-li odpovědět ano nebo ne, nebo session sama něco doporučuje, navrhni tím "
                     "příkazem odpověď (jedna celá věta, co má udělat, do 80 znaků) a skonči doslova větou, kterou "

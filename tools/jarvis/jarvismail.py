@@ -1077,19 +1077,28 @@ class Mail:
             return None, why
         return self._propose(name, clean, now, answer=bind, question=J.safe_text(raw, J.ANSWER_QUESTION_MAX))
 
-    def _gone(self, rec, in_box=False):
-        """What this record was queued for does not hold any more: it is cancelled. An answer whose question is gone, and
-        an automatic push (F6b) that jarvisgoal.check would not let out now, or whose session moved."""
-        if rec.get("auto") != "push":
-            return self._answer_gone(rec, in_box)
+    def _push_gone(self, rec):
         import jarvisgoal as G
-        why = G.push_gone(self.env, self, rec, self.env.now_ms())
+        return G.push_gone(self.env, self, rec, self.env.now_ms())
+
+    def _cut_gone(self, rec):
+        import jarvisapprove as JAP
+        return JAP.cut_gone(self, rec)
+
+    def _gone(self, rec, in_box=False):
+        """What this record was queued for does not hold any more: it is cancelled. An answer whose question is gone, an
+        automatic push (F6b) that jarvisgoal.check would not let out now, or whose session moved, and the word to go on
+        after a restart (F9 C) when the session went on, or the server started again."""
+        check = {"push": self._push_gone, "cut": self._cut_gone}.get(rec.get("auto"))
+        if check is None:
+            return self._answer_gone(rec, in_box)
+        why = check(rec)
         if why:
             with self.lock():
                 r = self.get(rec["id"])
                 if r and r["state"] in ("queued", "delivering", "uncertain"):
                     r["inBox"] = in_box
-                    self.transition(r, "cancelled", ev="push-gone", reason=why)
+                    self.transition(r, "cancelled", ev=rec["auto"] + "-gone", reason=why)
         return bool(why)
 
     def _answer_gone(self, rec, in_box=False):
@@ -1161,12 +1170,13 @@ class Mail:
                 self.transition(rec, "queued", ev="approved", decidedBy="named")
         return rec, None
 
-    def send_approved(self, to, text, by):
+    def send_approved(self, to, text, by, extra=None, guard=None):
         """F4: the first task of a session Jarvis has just opened (`cr-sessions open --task`). Lukáš approved the open
         with this text in front of him (he named the project, or said yes to the proposal or its card), so the mail is
         queued at once, without a second "Ano?" and without the fresh-prompt check (an app approval has no prompt).
         Every other check of `send` stays: off, the target resolves, not Jarvis, not I7, the allowlist, the text, the
-        limits. (record, None) or (None, reason)."""
+        limits. `extra` (F9 C) goes into the record, `guard()` -> reason or None runs under mail.lock with the limits.
+        (record, None) or (None, reason)."""
         now = self.env.now_ms()
         why = None
         if self.off():
@@ -1191,19 +1201,22 @@ class Mail:
                "subject": subject_of(clean), "state": "proposed", "created": now, "notBefore": 0, "named": False,
                "opened": True, "expires": now + EXPIRE_MS, "attempts": 0, "enters": 0, "deliveredAt": None,
                "pasteAt": None, "lastBlock": None, "reply": None, "base": None, "conflict": None}
+        rec.update(extra or {})
         body = (f"# Zpráva od Jarvise {mid}\n\n"
                 f"Od: Jarvis (správce Lukášových sessions), na Lukášův pokyn\n"
                 f"\n{clean}\n\n---\n"
                 f"Odpověz normálně poslední zprávou svého tahu, Jarvis si ji přečte sám. "
                 f"Nebo výslovně: cr-mail reply {mid} \"…\"\n")
         with self.lock():
-            why = self.check_send_limits(name, now)
+            why = self.check_send_limits(name, now) or (guard() if guard else None)
             if why:
                 self.log("refused", to=name, reason=why)
                 return None, why
             J.atomic_write(self.msg_path(mid), body)
             self.put(rec)
             self.log("proposed", id=mid, to=name)
+            if rec.get("auto") == "cut":
+                self.log("cut", id=mid, to=name, boot=rec["boot"])  # one word to go on per restart
             self.transition(rec, "queued", ev="approved", decidedBy=by)
         return rec, None
 
@@ -1917,7 +1930,7 @@ class Mail:
                                                     or self.ready_for_enter(t, line))
                 if why is None and (J._int(rec.get("enters")) or 0) >= MAX_ENTERS:
                     why = "enters-used"
-                if why is None and (rec.get("answer") or rec.get("auto") == "push"):
+                if why is None and (rec.get("answer") or rec.get("auto") in ("push", "cut")):
                     # U6: what was checked before the paste holds for this Enter as well
                     if now >= J._int(rec.get("expires")):
                         with self.lock():

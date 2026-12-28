@@ -1552,6 +1552,10 @@ class Ops:
         if rec["args"].get("trust"):
             ok, msg = JAP.execute_trust(self.mail, rec["args"].get("items") or [])
             return ok, msg, {"status": "answered" if ok else "not-answered"}
+        if rec["args"].get("owner") or rec["args"].get("cut"):  # F9 C
+            ok, msg = JAP.execute_owner(self.mail, rec["args"]) if rec["args"].get("owner") else \
+                JAP.queue_cut(self.mail, rec["args"], rec.get("decidedBy"))
+            return ok, msg, {"status": "answered" if ok else "not-answered"}
         ok, msg = JAP.execute(self.mail, rec["args"]["name"], rec["args"], fold=daemon_fold(self.env))
         return ok, msg, {"status": "answered" if ok else "not-answered"}
 

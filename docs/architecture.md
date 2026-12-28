@@ -778,11 +778,27 @@ nothing.
   proposal matches (`jarvisops.SENTENCES`; a kind without a rule fails a test). Proposals of kind `approve` and answers stand
   12 h, goals 24 h; after the first 10 minutes they hold no wakes.
 - **One wake offers one kind of proposal**, picked by code in the order of `cr_digest.WAKE_OFFERS` (dialog, another account's
-  dialog, interrupted sessions, question, move, goal; the second, third and last have no source yet). The entries that had to
+  dialog, interrupted sessions, question, move, goal; the last has no source yet). The entries that had to
   give way are named in `wakes/<id>.later`; jarvis-d keeps them in `later` and wakes Jarvis with them again once no proposal
   is hot. A question comes with the whole end of the answer (≤ 2000 characters) and, when `jarvismail.wake_question` allows it,
   the `cr-mail answer` to propose; `ANSWER_STOP` anywhere in the turn still sends it to the app. The rules at the end of
   `cr-digest wake` have their room before the entries.
+
+### After a crash (F9, `jarvisapprove`)
+
+Both are proposals of kind `approve` with a flag in `args`; one sentence names at most 5 sessions, all of it within 400
+characters, and only those named are acted on.
+- **Another account's dialog** (`cr-approve propose --owner-all`; the same two dialogs as `OwnerDialog.kt`).
+  `jarvislib.owner_screen` reads it only whole and last on the screen; the registry says just `dialog open`, so the screen is
+  read for it (30 s cache) and `waitingFor` becomes `OWNER_CZ`, told once even over a block told before. Offered only when the
+  account the claude runs on is the manifest's, its e-mail is the one in the dialog and the folder policy allows it. After
+  the yes: Down to Copy, Enter, Up to Continue, Enter, each key by `_press` over the screen just read, never on Exit, Change
+  login or Go Back; done only when Claude's input box is back in the same process.
+- **Interrupted sessions** (`--cut-all`). 5 minutes after a start of the tmux server (`#{start_time}`, the key of "once per
+  restart") jarvis-d looks once: the last hook event before it was `work` or `askdone`, the transcript stops in the middle of a
+  turn, the claude started within 10 minutes of it and has done nothing since. A session that waited for Lukáš (`ask`, `perm`)
+  is only named. The yes queues the fixed `CUT_TEXT` as mail (`auto: cut`), one a minute, dropped when the session went on or
+  the server started again, and after 2 hours.
 
 ### Reading Claude's input box
 

@@ -235,6 +235,14 @@ class SettingsTrapsTest(unittest.TestCase):
         self.assertIn("nejvýš dvě věty", cr_digest.WAKE_HEAD)
         self.assertNotIn("1–3", cr_digest.WAKE_HEAD)
 
+    def test_f9c_the_two_proposals_after_a_restart(self):
+        with open(os.path.join(SRC, "CLAUDE.jarvis.md"), encoding="utf-8") as f:
+            md = f.read()
+        for flag in ("--owner-all", "--cut-all"):
+            self.assertIn(f"`propose {flag}`", md)
+            r = bash("cr-approve propose " + flag)
+            self.assertEqual(r.returncode, 0, r.stderr)
+
     def test_review5_session_text_never_changes_the_items(self):
         with open(os.path.join(SRC, "CLAUDE.jarvis.md"), encoding="utf-8") as f:
             md = " ".join(f.read().split())

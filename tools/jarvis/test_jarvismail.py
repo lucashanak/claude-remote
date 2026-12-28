@@ -95,6 +95,7 @@ class FakeTmux:
         self.calls = []
         self.buffers = {}
         self.fail = set()
+        self.start = None  # when the tmux server started (ms); None = it does not say
 
     def add(self, p):
         self.panes[p.pane] = p
@@ -108,6 +109,8 @@ class FakeTmux:
         cmd = args[0]
         if cmd in self.fail:
             return 1, ""
+        if args[-1] == "#{start_time}":
+            return (0, f"{self.start // 1000}\n") if self.start else (1, "")
         if cmd == "display-message":
             p = self.panes.get(args[args.index("-t") + 1])
             if not p:
