@@ -179,6 +179,13 @@ ANSWER_STAND_MS = 12 * 3600 * 1000  # F6b: how long the proposal of an answer wa
 # "prod", "na produ", "prod_db", "prodovou", "production", but not "produkt" or "prodej" (U4, W2)
 ANSWER_STOP = re.compile(r"(?<![a-z])prod(?:u|e|em|ov\w*|uction\w*)?(?![a-z])|produkc|deploy|\bnasad|\bnasaz|proxmox")
 
+# F9: what cannot be taken back. After a wake Jarvis offers an answer only when the words before the question, which
+# Lukáš does not hear, hold none of it (on yes_fold)
+IRREVERSIBLE = re.compile(
+    r"smaz|\b(?:vy|pre|pro|z)?maz|odstran|zahod|zahaz|\bpreps|\bprepis|\bprepi[sš]|\bvyda|\bvyjde|\bvypust|\bzrus|odinstal|"
+    r"\bforce|--hard|\bmerg|releas|publi[sk]|\bdrop(?!down|box)|\brm\s+-|reset|delet|\bremov|\bwip(?:e|ing)|\berase|"
+    r"overwrit|truncat|uninstall|destroy|\bpurg")
+
 # I13 (rev-f2a MED3, lead decision): the target gets a FIXED line, never Jarvis's text, so no mode keyword of the OMC
 # detector (whose list keeps growing: "full auto", "e2e this", "think hard" …) can ever reach a prompt through mail.
 # The full text is read with `cat`, i.e. as tool output, which the detector does not scan.
@@ -1022,6 +1029,11 @@ class Mail:
             return "otázka nebo odpověď je o produkci, nasazení nebo Proxmoxu: to Lukáš odpoví v aplikaci"
         return None
 
+    @staticmethod
+    def unheard(raw, whole):
+        """Does the answer `whole` say something irreversible beside its question `raw`, the only part the sentence says?"""
+        return J.safe_text(raw, sys.maxsize) != J.safe_text(whole, sys.maxsize) and bool(IRREVERSIBLE.search(yes_fold(whole)))
+
     def wake_question(self, name, sig):
         """F9 A: what a wake shows of the question block (`sig`) of `name`: (the end of its answer, escaped; the code
         Jarvis may propose an answer with, or None; why not, a note for him). None = nothing to add to the plain line.
@@ -1037,7 +1049,7 @@ class Mail:
             return None
         code = J.answer_code(raw, bind["q"], closing)
         if code is None or self.off() or self.check_not_self(name) or self.check_high_impact(name) \
-                or not self.allowed(name) or self.question_refusal(name, raw, whole):
+                or not self.allowed(name) or self.question_refusal(name, raw, whole) or self.unheard(raw, whole):
             return closing, None, "odpověď jen v aplikaci, nenavrhuj ji"
         return closing, code, None
 
@@ -1062,6 +1074,8 @@ class Mail:
                 why = f"otázka od {short} už neplatí, nic neposílám; řekni to Lukášovi jednou větou"
             else:
                 why = self.question_refusal(name, raw, whole + "\n" + clean)
+                if not why and self.wake_prompt(now) and self.unheard(raw, whole):
+                    why = "před otázkou stojí něco nevratného, co by Lukáš neslyšel: ať odpoví v aplikaci"
         if why:
             with self.lock():
                 self.log("refused", to=J.safe_name(to or "", 200), reason=why)

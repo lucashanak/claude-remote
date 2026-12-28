@@ -493,6 +493,14 @@ class Claude358Test(Base):
         self.shown(raw.replace("─" * 40, "approval withheld\n" + "─" * 40, 1))  # said above the dialog, not in it
         self.assertIsNone(JAP.read_dialog(self.m, TARGET)[1])
 
+    def test_a_command_that_only_holds_the_words_is_no_hidden_part(self):
+        raw, cmd = bare("dlg_bash"), "touch /home/uzivo"
+        for words in ("grep 'not shown' ", "grep One-time "):
+            self.shown((words + cmd).join(raw.rsplit(cmd, 1)))
+            d, why = JAP.read_dialog(self.m, TARGET)
+            self.assertIsNone(why, words)
+            self.assertIn(words.strip(), d.p["content"])
+
     def test_a_proposal_from_before_does_not_press(self):
         self.shown(new("dlg_withheld"), n=2)
         with mock.patch.object(JAP, "HIDDEN_RE", re.compile("(?!)")):
@@ -1703,6 +1711,16 @@ class TrustTest(Base):
         self.assertEqual(self.tt.state["%21"], "open")
         self.assertIn("Přeskočeno: home (dialog se změnil)", recs[0]["message"])
 
+    def test_f9_only_the_folders_the_sentence_names_are_approved(self):
+        import jarvisalert as JA
+        whole = JAP.trust_sentence([JAP.read_trust(self.m, n)[0] for n in self.NAMES[:2]])
+        with mock.patch.object(JA, "TEXT_MAX", len(whole) - 1):
+            rc, out, err = self.run_cli("propose", "--trust-all", self.fx.home)
+        self.assertEqual(rc, 0, err)
+        rec = self.ops().all()[-1]
+        self.assertEqual([i["name"] for i in rec["args"]["items"]], [self.NAMES[0]])
+        self.assertLess(len(rec["title"]), len(whole))
+
     def test_never_while_lukas_types_into_it(self):
         self.run_cli("propose", self.NAMES[0])
         self.tm.panes["%20"].activity.append(self.fx.clock.ms // 1000)
@@ -2073,7 +2091,7 @@ class StandingTest(Base):
         self.says(fresh(0)["title"][:-3], "ano")
         self.assertEqual(told(), ["Jarvis návrh neřekl doslova, nic jsem neprovedl. Zeptejte se ho znovu."])
         self.says(fresh(1)["title"], "ano", ago_s=11 * 60)
-        self.assertEqual(told(), ["Od návrhu uplynulo víc než deset minut, pro jistotu ho přečtu znovu."])
+        self.assertEqual(told(), ["Od návrhu uplynulo moc času, pro jistotu ho přečtu znovu."])
         p = fresh(2)
         self.fx.clock.advance(5)
         self.alert("jsay", "RAG spadla.")
@@ -2871,6 +2889,9 @@ class MutationTest(unittest.TestCase):
         "long-command": (lambda: _mut(JAP, "read_dialog", 'if p["kind"] == "perm" and len(p["content"]) > CONTENT_MAX:',
                                       "if False:"), Round4Test),
         "hidden": (lambda: mock.patch.object(JAP, "HIDDEN_RE", re.compile("(?!)")), Claude358Test),
+        "hidden-foot": (lambda: mock.patch.object(JAP, "HIDDEN_FOOT_RE", re.compile("(?!)")), Claude358Test),
+        "hidden-foot-only": (lambda: _mut(JAP, "read_dialog", 'rows[p["top"] + p["last"] + 1:]', 'rows[p["top"]:]'), Claude358Test),
+        "trust-fits": (lambda: _mut(cr_approve, "cmd_propose", "_fits(JAP.fitting(trusts, JAP.trust_sentence))", "trusts"), TrustTest),
         "cut-words": (lambda: _mut(JAP, "_content", "cut = len(l) >= width - 1", "cut = False"),
                       Round4Test),
         "verbatim": (lambda: mock.patch.object(JO, "said_last", lambda s, t, c=None: (True, 10 ** 15)), Round4Test),

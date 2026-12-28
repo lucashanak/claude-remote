@@ -204,6 +204,8 @@ DIALOG_CZ = "dialog, který neznám; podívej se na něj v aplikaci"
 # "Exit Claude Code", the second ("the new account gets to see the history") on "Go Back". Read only in their whole
 # shape, with nothing below them; the login stands in the first one twice and both must be the same.
 OWNER_CZ = "dialog cizího účtu"
+OWNER2_CZ = "druhý dialog cizího účtu, dokončit jde jen v aplikaci"
+OWNER_STATES = {"owner": OWNER_CZ, "owner2": OWNER2_CZ}  # by screen_state
 _OWNER_FOOT = r"(?: [Ee]nter to confirm · [Ee]sc to [a-z ]+)"
 OWNER_ASK = re.compile(r"This session belongs to another account (?:Started as [^❯]+? )?Logged in as (?P<label>[^❯]+?) "
                        r"(?P<exit>❯ )?Exit Claude Code (?P<login>❯ )?Change login (?P<copy>❯ )?Copy to (?P=label) "
@@ -1713,8 +1715,8 @@ def build_sessions(env, regs, panes, manifest, fold, self_name=None, tr_cache=No
                 # the pane's process); a record keyed by its stored name only is never verified
                 s["verified"] = id(r) in on_pane
                 if s["verified"] and s["state"] == "waiting" and s["waitingFor"] == "dialog open" \
-                        and screen_state(env, r.pane, tr_cache, now_ms) == "owner":
-                    s["waitingFor"] = OWNER_CZ  # F9 C: the registry does not say which dialog
+                        and (seen := screen_state(env, r.pane, tr_cache, now_ms)) in OWNER_STATES:
+                    s["waitingFor"] = OWNER_STATES[seen]  # F9 C: the registry does not say which dialog
             else:
                 s["account"] = man.get("accountSlug")
                 s["cwd"] = man.get("folder")
@@ -1754,10 +1756,10 @@ def build_sessions(env, regs, panes, manifest, fold, self_name=None, tr_cache=No
                     # sessions sat on the trust dialog for days while Jarvis called them idle)
                     seen = screen_state(env, main_pane.get(name), tr_cache, now_ms)
                     s["screen"], s["screenPane"] = seen, main_pane.get(name)
-                    if seen in ("trust", "owner", "dialog"):
+                    if seen in ("trust", "owner", "owner2", "dialog"):
                         # F5m: a dialog of a newer Claude we do not know is said too, never silently "unknown"
                         s["state"], s["stateInferred"] = "waiting", True
-                        s["waitingFor"] = {"trust": TRUST_CZ, "owner": OWNER_CZ}.get(seen, DIALOG_CZ)
+                        s["waitingFor"] = {"trust": TRUST_CZ, **OWNER_STATES}.get(seen, DIALOG_CZ)
                         # rev-f5d LOW: a stateSince from an event of the PREVIOUS life would make a fresh dialog
                         # look hours old (stale, never told): this life starts at the process start
                         if born and born > (s.get("stateSince") or 0):
@@ -1827,7 +1829,7 @@ SCREEN_TTL_MS = 30 * 1000
 
 
 def screen_state(env, pane, cache, now_ms):
-    """'trust' | 'owner' (another account's, its first dialog) | 'dialog' (one we do not know) | 'idle' | None from one read-only capture of the pane, cached for 30 s
+    """'trust' | 'owner' / 'owner2' (another account's, its first / second dialog) | 'dialog' (one we do not know) | 'idle' | None from one read-only capture of the pane, cached for 30 s
     in `cache` (jarvis-d's transcript cache: the 8 sessions without a record must not cost a tmux call each every 5 s).
     """
     if not pane:
@@ -1840,8 +1842,8 @@ def screen_state(env, pane, cache, now_ms):
     res = None
     if trust_dialog(raw):
         res = "trust"
-    elif (owner_screen(raw) or {}).get("stage") == 1:
-        res = "owner"
+    elif own := owner_screen(raw):
+        res = "owner" if own["stage"] == 1 else "owner2"
     elif dialog_like(raw):
         res = "dialog"
     elif raw:

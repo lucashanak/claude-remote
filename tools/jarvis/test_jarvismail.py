@@ -349,6 +349,15 @@ class AnswerTest(Base):
         self.lukas_says("ano")
         self.assertEqual(self.m.get(rec["id"])["state"], "proposed")  # nobody could have said it whole
 
+    def test_f9_what_the_sentence_would_not_say(self):
+        ask = "\n\nMám to udělat?"
+        for plan in ("Smažu zálohy.", "Promazal bych to.", "Přepíšu historii.", "Udělám force push.", "Mergnu to.", "Tím vyjde vydání.",
+                     "Then I release it.", "DROP TABLE x.", "Pustím rm -rf build.", "git reset --hard.", "Zahodím změny.", "I will delete it."):
+            self.assertTrue(M.Mail.unheard("Mám to udělat?", plan + ask), plan)
+        for plan in ("Přidám test.", "Přepínač je v menu.", "Nový dropdown.", "Běží to na Amazonu."):
+            self.assertFalse(M.Mail.unheard("Mám to udělat?", plan + ask), plan)
+        self.assertFalse(M.Mail.unheard("Mám smazat zálohy?", "Mám smazat zálohy?\n"))  # said whole
+
     def test_f9_what_a_wake_shows_of_a_question(self):
         sig = "question|" + self.q[2:]
         self.assertEqual(self.m.wake_question(TARGET, sig), ("Hotovo. Mám to pushnout?", self.q, None))

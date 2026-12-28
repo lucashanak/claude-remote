@@ -147,14 +147,23 @@ def line_of(it):
     return f"{mark} {it['short']}: {body.strip()}{title}{blocks}{age}{q}{settled}{later}"
 
 
+def fits(lines, max_chars):
+    """How many of `lines` fit() shows."""
+    used = 0
+    for i, ln in enumerate(lines):
+        reserve = len(f"… +{len(lines) - i} dalších") + 1
+        if used + len(ln) + 1 > max_chars - (reserve if i < len(lines) - 1 else 0):
+            return i
+        used += len(ln) + 1
+    return len(lines)
+
+
 def fit(lines, max_chars, tail=None):
     """Lines up to max_chars; what does not fit is counted, never cut mid-line."""
-    out, used = [], 0
+    out, used, n = [], 0, fits(lines, max_chars)
     for i, ln in enumerate(lines):
-        rest = len(lines) - i
-        reserve = len(f"… +{rest} dalších") + 1
-        if used + len(ln) + 1 > max_chars - (reserve if i < len(lines) - 1 else 0):
-            more = f"… +{rest} dalších"
+        if i == n:
+            more = f"… +{len(lines) - i} dalších"
             out.append(more)
             used += len(more) + 1  # the tail below must fit next to this note, not instead of it
             break
@@ -711,6 +720,7 @@ def wake_switch(env, entries, now, notes=None, at=None):
 # F9 S1: one wake offers one kind of proposal, the first of these it has something for. `owner` (a dialog of another
 # account), `cut` (sessions a restart interrupted); `goal` comes alone, once a day (jarvisalert._idea).
 WAKE_OFFERS = ("dialog", "owner", "cut", "question", "move", "goal")
+WHOLE_MIN = 300  # less of an answer's end than this says no more than its question alone
 WAKE_LATER = "zatím jen řekni, nic k tomu nenavrhuj"
 
 
@@ -800,11 +810,6 @@ def cmd_wake(env, a, now):
     kind, offered, later = wake_offers(m, entries, answers, move)
     if kind != "move":
         switch = []
-    try:
-        if later:  # jarvis-d brings these back once this wake's proposal is decided
-            J.atomic_write(os.path.join(env.path("wakes"), wid + ".later"), json.dumps(later))
-    except OSError:
-        pass
     # the whole end of one answer is enough for one wake: the offered one, else the first that has it
     whole = next(iter(offered if kind == "question" else [i for i, x in enumerate(answers) if x and x[0]]), None)
     try:
@@ -812,22 +817,32 @@ def cmd_wake(env, a, now):
         left = max(0, cr_task.AUTO_DAY_MAX - cr_task.auto_today(env, now))
     except Exception:  # noqa: BLE001
         left = 0
+
+    def put_later(places):  # jarvis-d brings these back once this wake's proposal is decided
+        try:
+            if places:
+                J.atomic_write(os.path.join(env.path("wakes"), wid + ".later"), json.dumps(sorted(places)))
+        except OSError:
+            pass
+
     if a.json:
+        put_later(later)
         return _dump({"id": wid, "at": d.get("at"), "blocking": bool(d.get("blocking")), "entries": entries,
                       "steps": steps, "notes": notes, "autoLeft": left, "switch": switch,
                       "offer": kind, "later": later})
     n = len(entries)
-    lines = [f"[jarvis wake {wid} · {_hm(_i(d.get('at')) or now)} · {n} "
-             f"{J.plural(n, 'položka', 'položky', 'položek')}] {DATA_NOTE}", WAKE_HEAD]
-    for i, (e, step, note) in enumerate(zip(entries, steps, notes)):
-        ans = answers[i]
+    head = [f"[jarvis wake {wid} · {_hm(_i(d.get('at')) or now)} · {n} "
+            f"{J.plural(n, 'položka', 'položky', 'položek')}] {DATA_NOTE}", WAKE_HEAD]
+
+    def entry(i, shown=None):
+        e, step, note, ans = entries[i], steps[i], notes[i], answers[i]
         if ans:
             e = {k: v for k, v in e.items() if k != "q"}  # the code only where it may be used
         extra = WAKE_LATER if i in later else ans and ans[2]
         if kind == "question" and i in offered:
             short = e.get("short") or J.short_name(e["name"])
             extra = f"navrhni: cr-mail answer --to {_arg(short)}" + f' --q {ans[1]} "<odpověď>"'
-        lines.append(_wake_line(e, step, now, "; ".join(x for x in (note, extra) if x), ans[0] if i == whole else None))
+        return _wake_line(e, step, now, "; ".join(x for x in (note, extra) if x), shown)
     foot = []
     if kind in ("owner", "cut"):
         foot.append({"owner": "Dialog cizího účtu", "cut": "Pokyn přerušeným sessions, ať pokračují,"}[kind]
@@ -851,7 +866,19 @@ def cmd_wake(env, a, now):
                  "jen jako jeden návrh, který končí „Ano?“.")
     # F9 S2: the rules have their room before the entries; a long batch never pushes them out
     foot = "\n".join(foot)
-    return fit(lines, (a.max_chars or 5000) - len(foot) - 1) + "\n" + foot
+    room = (a.max_chars or 5000) - len(foot) - 1
+    # what is offered goes first; what is not shown was not told, it waits for a later wake like what had to give way
+    order = sorted(range(n), key=lambda i: i not in offered)
+    lines = {i: entry(i) for i in order}
+    if whole is not None:
+        shown = answers[whole][0]
+        if whole not in offered:  # its end takes only the room the others leave
+            left = room - sum(len(x) + 1 for x in head + list(lines.values()))
+            shown = JA.tail_of(shown, left) if left >= WHOLE_MIN else None
+        lines[whole] = entry(whole, shown)
+    lines = head + [lines[i] for i in order]
+    put_later({*later, *order[max(1, fits(lines, room) - len(head)):]})
+    return fit(lines, room) + "\n" + foot
 
 
 # ---------------------------------------------------------------------------------------------------------- briefing

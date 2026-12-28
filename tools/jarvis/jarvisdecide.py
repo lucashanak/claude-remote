@@ -221,8 +221,9 @@ def decisions(env, now, sessions, git=True):
     out.sort(key=_order)
     count, kept = {}, []
     for d in out:
-        count[d["name"]] = count.get(d["name"], 0) + (not d["holds"])
-        if d["holds"] or count[d["name"]] <= PER_SESSION:
+        free = d["holds"] or d["later"]  # what he put off must not hide what the session asks now
+        count[d["name"]] = count.get(d["name"], 0) + (not free)
+        if free or count[d["name"]] <= PER_SESSION:
             kept.append(d)
     return kept
 
@@ -268,12 +269,19 @@ def _aged(d):
     return d["ageMs"] is not None and d["ageMs"] > OLD_MS
 
 
+def _stays(d):
+    """An old one that something waits for is never put off: the question about the old ones says only their count."""
+    return d["kind"] not in DIALOGS and bool(d["holds"] or d["blocks"])
+
+
 def split(rows):
     """(fresh, stuck, old) of what is still to decide: the fresh ones certain before "asi"; `stuck` = dialogs older than
-    OLD_MS, never offered for later (the session stands until he answers); `old` = the rest of that age."""
+    OLD_MS, never offered for later (the session stands until he answers); `old` = the rest of that age. An old one that
+    blocks something or holds a goal stays among the fresh."""
     todo = [d for d in rows if not d["settled"] and d["kind"] != "limit" and not d.get("later")]
-    return (sorted((d for d in todo if not _aged(d)), key=lambda d: not d["sure"]),
-            [d for d in todo if _aged(d) and d["kind"] in DIALOGS], [d for d in todo if _aged(d) and d["kind"] not in DIALOGS])
+    return (sorted((d for d in todo if not _aged(d) or _stays(d)), key=lambda d: not d["sure"]),
+            [d for d in todo if _aged(d) and d["kind"] in DIALOGS],
+            [d for d in todo if _aged(d) and d["kind"] not in DIALOGS and not _stays(d)])
 
 
 def later_sentence(n):

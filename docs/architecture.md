@@ -752,7 +752,7 @@ nothing.
   the local model only adds up to two sentences, waits at most 25 s, and a sentence of it with a number is dropped. Texts of sessions are data: hidden when they look like an order, at most 3 items per session
   (a `need` an approved goal stands on is never cut and does not count).
 - **The morning line (F9)** counts and shows only what is at most 3 days old, certain before "asi". Older dialogs are only
-  named. For the rest of the old ones it ends with a question (a `jask`, proposal kind `later`): his "ano" within 30 minutes
+  named; an old need that blocks something or holds a goal stays among the fresh. For the rest of the old ones it ends with a question (a `jask`, proposal kind `later`): his "ano" within 30 minutes
   puts their keys into `<state>/later.json` (30 days), and the morning line and briefing leave them out; `cr-digest decisions` still
   shows them, marked "odloženo", and a new answer of the session has another key, so it is back. After a "no" he is not asked
   for 7 days, the line only gives their number.
@@ -792,7 +792,9 @@ nothing.
   dialog, interrupted sessions, question, move, goal). The entries that had to
   give way are named in `wakes/<id>.later`; jarvis-d keeps them in `later` and wakes Jarvis with them again once no proposal
   is hot. A question comes with the whole end of the answer (≤ 2000 characters) and, when `jarvismail.wake_question` allows it,
-  the `cr-mail answer` to propose; `ANSWER_STOP` anywhere in the turn still sends it to the app. The rules at the end of
+  the `cr-mail answer` to propose; `ANSWER_STOP` anywhere in the turn still sends it to the app, and so does, after a wake,
+  `IRREVERSIBLE` in the words before the question, which his sentence does not say. The offered entry comes first; one that does
+  not fit goes to `.later` too, and `.later` counts also when Jarvis gave no reply. The rules at the end of
   `cr-digest wake` have their room before the entries.
 
 ### After a crash (F9, `jarvisapprove`)
@@ -809,7 +811,10 @@ characters, and only those named are acted on.
   restart") jarvis-d looks once: the last hook event before it was `work` or `askdone`, the transcript stops in the middle of a
   turn, the claude started within 10 minutes of it and has done nothing since. A session that waited for Lukáš (`ask`, `perm`)
   is only named. The yes queues the fixed `CUT_TEXT` as mail (`auto: cut`), one a minute, dropped when the session went on or
-  the server started again, and after 2 hours.
+  the server started again, and after 2 hours. Its wake waits out a conversation, a proposal and the gap (`CUT_HOLDS`) and
+  becomes a template only in the last 15 minutes of those 2 hours.
+- What did not fit into a sentence (`args.rest`: over 5, or another account) is told again once that proposal is done, so the
+  next wake offers it; after a "no" it is not, the next proposal would name the refused ones again.
 
 ### Reading Claude's input box
 

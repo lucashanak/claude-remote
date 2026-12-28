@@ -198,6 +198,8 @@ def cmd_propose(env, a, out, m, ops):
         many = None if tr else owner_proposal(env, m, now, _name(m, a.name))
     else:
         raise Refused("řekni jméno session, nebo --trust-all <cesta>, --owner-all, --cut-all")
+    if (trusts or many) and (a.deny or a.option is not None):
+        raise Refused("tenhle dialog jde přes Jarvise jen potvrdit; odmítnout ho jde v aplikaci")
     if trusts:
         trusts = _fits(JAP.fitting(trusts, JAP.trust_sentence))
     if not trusts and not many:

@@ -608,6 +608,21 @@ class IdeaTest(Base):
         G.close_drafts(self.env, self.fx.clock.ms + 48 * HOUR)
         self.assertEqual(self.goal(gid)["state"], "open")
 
+    def test_a_draft_with_a_live_proposal_stays_whatever_ended_after_it(self):
+        gid = self.jarvis_goal()
+        args = {"goals": {gid: "x"}}
+        recs = [{"kind": "goal", "state": s, "args": args} for s in ("proposed", "expired")]
+        for order in (recs, recs[::-1]):
+            with mock.patch.object(JO.Ops, "all", lambda o, order=order: order):
+                G.close_drafts(self.env, self.fx.clock.ms + 48 * HOUR)
+            self.assertEqual(self.goal(gid)["state"], "open")
+
+    def test_no_second_draft_the_same_day(self):
+        self.now = self.fx.clock.ms
+        self.assertEqual(self.ideas(self.s(self.A)), [(self.A, None)])
+        self.jarvis_goal()
+        self.assertEqual(self.ideas(self.s(self.A)), [])
+
     def test_a_refused_draft_is_closed_by_the_daemon_and_a_leads_own_is_not(self):
         gid = self.jarvis_goal()
         self.ops().decide(self.propose(gid)["id"], False, "app:x")
@@ -1739,8 +1754,12 @@ class MutationTest(unittest.TestCase):
         "rejected": (J, "lukas_word", "t.startswith(_REJECTED)", "False", "PushCheckTest.test_e1_an_esc_counts_and_a_stop_in_a_dialog_too"),
         "separator": (J, "read_tail", '.split("\\n")\n    return lines if', ".splitlines() or [1]\n    return lines if",
                       "PushCheckTest.test_e3_a_line_separator_in_his_message_hides_nothing"),
-        "holds-cap": (JD, "decisions", 'if d["holds"] or count', "if count", "ShownTest.test_e2_a_need_an_approved_goal_stands_on_is_never_cut"),
-        "holds-count": (JD, "decisions", '+ (not d["holds"])', "+ 1", "ShownTest.test_e2_a_need_an_approved_goal_stands_on_is_never_cut"),
+        "draft-priority": (G, "close_drafts", 'if state.get(i) not in (\n                "proposed", "approved", "running")', "",
+                           "IdeaTest.test_a_draft_with_a_live_proposal_stays_whatever_ended_after_it"),
+        "one-made": (G, "ideas", 'if not any(g["created"] >= midnight(now) for g in mine):', "if True:",
+                     "IdeaTest.test_no_second_draft_the_same_day"),
+        "holds-cap": (JD, "decisions", 'if free or count', "if count", "ShownTest.test_e2_a_need_an_approved_goal_stands_on_is_never_cut"),
+        "holds-count": (JD, "decisions", '+ (not free)', "+ 1", "ShownTest.test_e2_a_need_an_approved_goal_stands_on_is_never_cut"),
         "since": (G, "turn_refusal", 'since = turn["since"]', 'since = turn["last"]',
                   "PushCheckTest.test_d5_a_question_in_an_earlier_block_of_the_turn_counts"),
         "gap-expires": (G, "gap_end", '("expires",) if', "() if", "PushTest.test_d5_a_resume_waits_for_a_push_that_is_still_on_its_way"),

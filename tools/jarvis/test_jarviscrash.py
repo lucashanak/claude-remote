@@ -3,9 +3,11 @@ Every login and text here is invented; the shape of the first dialog is that of 
 import json
 import os
 import re
+import sys
 import unittest
 from unittest import mock
 
+import cr_approve
 import cr_digest
 import jarvisalert as JA
 import jarvisapprove as JAP
@@ -82,6 +84,7 @@ class OwnerTmux:
         self.pids = panes
         self.answers, self.stuck, self.second, self.one = {p: [] for p in panes}, set(), {}, set()
         self.on_enter = None
+        self.wraps = set()  # panes whose menu goes from Change login back to Exit
 
     def __getattr__(self, k):
         return getattr(self.base, k)
@@ -106,7 +109,9 @@ class OwnerTmux:
         stage, f = self.at[p]
         k = args[-1]
         if k in ("Down", "Up"):
-            if p not in self.stuck:
+            if p in self.wraps and (stage, f, k) == (1, 1, "Down"):
+                self.at[p][1] = 0
+            elif p not in self.stuck:
                 self.at[p][1] = max(0, min(2 if stage == 1 else 1, f + (1 if k == "Down" else -1)))
         elif k == "Enter":
             opt = (["exit", "login", "copy"] if stage == 1 else ["go", "back"])[f]
@@ -254,6 +259,72 @@ class OwnerTest(TA.Base):
         self.assertEqual(rec["args"]["rest"], [self.NAMES[6]])
         self.assertIn("Čekají ještě: pr6.", rec["message"])
 
+    def test_two_accounts_never_share_a_sentence(self):
+        self.login("petruv", "petr@priklad.cz", "u-petr2")
+        self.on(1, "petruv")
+        self.fx.write_manifest([{"tmuxSessionName": x, "accountSlug": "petruv" if i == 1 else "acc-klub"}
+                                for i, x in enumerate(self.NAMES)])
+        base = self.ot.screen
+        self.ot.screen = lambda p: dialog1(self.ot.at[p][1], "petr@priklad.cz (Spolek)") if p == "%51" and self.ot.at[p][0] == 1 \
+            else base(p)
+        self.assertEqual(JAP.read_owner(self.m, self.NAMES[1])[0].slot, "petruv")
+        out, rec = self.run1()
+        self.assertEqual([(i["name"], i["slot"]) for i in rec["args"]["items"]], [(self.NAMES[0], "acc-klub")])
+        self.assertEqual(rec["args"]["rest"], [self.NAMES[1]])
+        self.assertNotIn("pr1", out)
+        self.assertEqual(self.ot.answers["%51"], [])
+
+    def test_no_enter_when_the_menu_ends_elsewhere(self):
+        self.ot.wraps.add("%50")
+        _, rec = self.run1(self.NAMES[0])
+        self.assertEqual((self.keys(), rec["state"]), (["Down", "Down"], "failed"))
+
+    def test_the_second_dialog_of_another_claude_gets_no_key(self):
+        self.ot.on_enter = lambda p, opt: self.fx.procs.update({501: "9999"})
+        _, rec = self.run1(self.NAMES[0])
+        self.assertEqual((self.ot.answers["%50"], self.keys()[-1]), (["copy"], "Enter"))
+        self.assertIn("dokončete to v aplikaci", rec["message"])
+
+    def test_nor_when_he_types_there(self):
+        self.ot.on_enter = lambda p, opt: self.tm.panes[p].activity.append(self.fx.clock.ms // 1000)
+        _, rec = self.run1(self.NAMES[0])
+        self.assertEqual((self.ot.answers["%50"], self.keys()[-1]), (["copy"], "Enter"))
+        self.assertIn("dokončete to v aplikaci", rec["message"])
+
+    def test_the_second_dialog_alone_is_for_the_app(self):
+        self.ot.at["%50"] = [2, 1]
+        why = self.refused()
+        self.assertNotIsInstance(why, JAP.NotTrust)
+        self.assertIn("dokončete to v aplikaci", why)
+        rc, _, err = self.run_cli("propose", self.NAMES[0])
+        self.assertEqual((rc, "dokončete to v aplikaci" in err), (2, True), err)
+
+    def test_a_no_never_becomes_a_copy(self):
+        for argv in ((self.NAMES[0], "--deny"), (self.NAMES[0], "--option", "1"), ("--owner-all", "--deny")):
+            rc, _, err = self.run_cli("propose", *argv)
+            self.assertEqual((rc, "jen potvrdit" in err), (2, True), argv)
+        self.assertEqual(self.ops().all(), [])
+
+    def test_what_did_not_fit_is_told_again_after_the_yes(self):
+        w = JA.AlertWorker(self.env, None, mail=self.m, presence=lambda: None)
+        w._sources(self.fx.clock.ms, {}, [], {})
+        self.waiting(7)
+        for word, want in (("ne", []), ("ano", self.NAMES[5:])):
+            for n in self.NAMES:
+                w.s["blocks"][n] = {"kind": "waiting", "sig": JA.OWNER_SIG, "since": T0, "told": True}
+                w.s["answered"][f"waiting|{n}"] = {"since": T0, "sig": JA.OWNER_SIG, "at": T0}
+            self.fx.clock.advance(1)
+            self.prompt()
+            if word == "ano":
+                self.run1()
+            else:
+                self.assertEqual(self.run_cli("propose", "--owner-all")[0], 0)
+                self.lukas_says("ne")
+            self.fx.clock.advance(1)
+            w._sources(self.fx.clock.ms, {}, [], {})
+            self.assertEqual([n for n in self.NAMES if not w.s["blocks"][n]["told"]], want, word)
+            self.assertEqual([n for n in self.NAMES if f"waiting|{n}" not in w.s["answered"]], want, word)
+
     def test_c3_the_sentence_is_whole_and_only_the_named_are_approved(self):
         items = list(range(9))
         self.assertEqual(JAP.fitting(items, lambda x: "s" * 100 * len(x)), [0, 1, 2, 3])
@@ -294,7 +365,7 @@ class RegistryTest(TM.Base):
     def test_the_registry_says_dialog_open_and_the_screen_which(self):
         self.assertEqual(self.state(dialog1())["waitingFor"], J.OWNER_CZ)
         self.assertEqual(self.state(dialog1())["attention"]["text"], J.OWNER_CZ)
-        self.assertEqual(self.state(dialog2())["waitingFor"], "dialog open")
+        self.assertEqual(self.state(dialog2())["waitingFor"], J.OWNER2_CZ)
         self.assertEqual(self.state(TM.screen(selector=True))["waitingFor"], "dialog open")
         self.assertEqual(self.state(dialog1(), "permission prompt")["waitingFor"], "permission prompt")
 
@@ -370,6 +441,8 @@ class CutTest(CutBase):
                            (self.said(-70, "end_turn", isSidechain=True), self.YES)):
             self.talk(u, last)
             self.assertEqual(self.cut(), want, last)
+        self.talk(u, self.said(-70, "end_turn"), user("Caveat", self.ts(-60), isMeta=True))
+        self.assertEqual(self.cut(), self.NO)
 
     def test_claudes_own_pair_after_a_resume_is_no_going_on(self):
         u = user("Uprav čtečku.", self.ts(-90))
@@ -388,7 +461,41 @@ class CutTest(CutBase):
         self.assertEqual(JAP.cut_text([], [TM.TARGET]), f"Před restartem serveru čekala na vaši odpověď: {J.short_name(TM.TARGET)}.")
         self.assertIn("není souhlas s ničím, na co ses ptal", JAP.CUT_TEXT)
 
+    def test_c2_nor_one_that_stood_on_a_question(self):
+        self.talk(user("Uprav čtečku.", self.ts(-90)), self.said(-20))
+        self.ev("ask", -20)
+        self.assertEqual(self.cut(), ([], [TM.TARGET]))
+
+    def test_who_is_never_told_to_go_on(self):
+        real = J.snapshot(self.env, ancestor_self=False)["sessions"]
+
+        def cut(**kw):
+            ss = {TM.TARGET: dict(real[TM.TARGET], **kw)}
+            return tuple([i["name"] for i in x] if x and isinstance(x[0], dict) else x for x in JAP.cut_sessions(
+                self.env, self.m, ss, self.fx.clock.ms, None, self.boot))
+        for ev in ("work", "perm"):  # neither told nor named
+            if ev == "perm":
+                self.ev("perm", -20)
+            self.assertNotEqual(cut(), self.NO)
+            for kw in ({"state": "busy"}, {"limit": {"ms": 1}}, {"waitingFor": "dialog open"}, {"self": True}):
+                self.assertEqual(cut(**kw), self.NO, (ev, kw))
+            with mock.patch.object(self.m, "check_high_impact", lambda *a: "PROD"):
+                self.assertEqual(cut(), self.NO, ev)
+
+    def test_the_process_the_picture_shows(self):
+        t = self.m.probe(TM.TARGET, None, self.fx.clock.ms)
+        t.pid = 999
+        with mock.patch.object(self.m, "probe", lambda *a: t):
+            self.assertEqual(self.cut(), self.NO)
+
+    def test_an_event_of_the_day_before_says_nothing(self):
+        open(self.fx.events, "w").close()
+        self.ev("work", -25 * 3600)
+        self.assertEqual(self.cut(), self.NO)
+
     def test_the_windows(self):
+        self.born[200] = self.boot - 60000  # older than the restart
+        self.assertEqual(self.cut(), self.NO)
         self.born[200] = self.boot + H // 2
         self.assertEqual(self.cut(), self.NO)
         self.born[200] = self.boot + 30000
@@ -447,6 +554,12 @@ class CutFlowTest(CutBase):
         self.assertEqual(self.m.deliver(mail, None), "cancelled")
         self.assertEqual([e["reason"] for e in self.m.ledger() if e["ev"] == "cut-gone"], ["went-on"])
         self.assertFalse([c for c in self.tm.calls if c[0] == "paste-buffer"])
+
+    def test_the_transcript_says_it_when_the_events_were_rotated_away(self):
+        _, mail = self.queued()
+        self.assertIsNone(JAP.cut_gone(self.m, mail))
+        self.talk(*self.entries, self.said(300, "end_turn"))
+        self.assertEqual(JAP.cut_gone(self.m, mail), "went-on")
 
     def test_nor_after_another_restart_or_in_another_claude(self):
         _, mail = self.queued()
@@ -518,6 +631,29 @@ class AlertCrashTest(CutBase):
         self.fx.clock.advance(120)
         self.assertEqual(self.tick(self.worker(json.loads(json.dumps(w.state))), ss), want)
 
+    def test_an_error_or_no_picture_does_not_lose_the_note(self):
+        ss = J.snapshot(self.env, ancestor_self=False)["sessions"]
+        w = self.worker()
+        with mock.patch.object(JAP, "cut_sessions", side_effect=OSError):
+            self.assertEqual(self.tick(w, ss), [])
+        self.fx.clock.advance(61)
+        self.assertEqual(self.tick(w, {}), [])
+        self.fx.clock.advance(61)
+        self.assertEqual(len(self.tick(w, ss)), 1)
+
+    def test_the_interrupted_that_did_not_fit_are_a_new_item(self):
+        w = self.worker()
+        args = {"cut": True, "boot": self.boot, "rest": [TM.TARGET, TM.OTHER]}
+        ss = {TM.TARGET: {"state": "idle"}, TM.OTHER: {"state": "busy"}}
+        w._put_rest(args, T0, ss)
+        it, = w.s["items"]
+        self.assertEqual((it["sub"], it["at"]), ("cut", T0))
+        self.assertIn(f"stojí: {J.short_name(TM.TARGET)}.", it["text"])
+        w.s["items"] = []
+        w._put_rest(dict(args, boot=1), T0, ss)
+        w._put_rest(dict(args, rest=[]), T0, ss)
+        self.assertEqual(w.s["items"], [])
+
     def test_not_before_the_sessions_are_back(self):
         self.tm.start = T0 - 60000
         w = self.worker()
@@ -544,6 +680,10 @@ class AlertCrashTest(CutBase):
         for text in ("dialog open", J.OWNER_CZ):
             self.fx.clock.advance(1200)
             self.assertEqual(len(self.tick(w, self.owner(text))), 1)
+        # the block went through another signal of the same dialog (same_dialog keeps `owner`, not the sig)
+        w.s["blocks"][TM.OTHER]["sig"] = "waiting|dialog open"
+        self.fx.clock.advance(1200)
+        self.assertEqual(len(self.tick(w, self.owner(J.OWNER_CZ))), 1)
 
     def test_an_owner_dialog_is_never_too_old(self):
         self.tm.start = None
@@ -593,6 +733,35 @@ class OfferTest(TM.Base):
             J.atomic_write(os.path.join(self.env.path("wakes"), wid + ".json"), json.dumps({"id": wid, "at": T0, "entries": [e]}))
             out = cr_digest.cmd_wake(self.env, mock.Mock(which=wid, json=False, max_chars=0), T0)
             self.assertIn("cr-approve propose " + cmd, out)
+
+
+class MutationTest(unittest.TestCase):
+    """(module, class or function, code, mutant, the test)."""
+    O, C = "OwnerTest.test_", "CutTest.test_"
+    WHO = C + "who_is_never_told_to_go_on"
+    MUTANTS = {
+        "one-account": (cr_approve, "owner_proposal", "if o.slot == found[0].slot]", "]", O + "two_accounts_never_share_a_sentence"),
+        "ask": (JAP, "cut_sessions", 'if b.ev in ("ask", "perm")', 'if b.ev in ("perm",)', C + "c2_nor_one_that_stood_on_a_question"),
+        "focus": (JAP, "_copy_one", 'if ow.scr["focus"] != "copy" or', "if", O + "no_enter_when_the_menu_ends_elsewhere"),
+        "pane2": (JAP, "_copy_one", "or not _same_pane(mail, item) or", "or", O + "the_second_dialog_of_another_claude_gets_no_key"),
+        "hands2": (JAP, "_copy_one", "not _same_pane(mail, item) or mail.check_hands(ow.target, mail.env.now_ms())",
+                   "not _same_pane(mail, item)", O + "nor_when_he_types_there"),
+        "idle": (JAP, "cut_sessions", 's.get("state") != "idle" or s.get("limit")', 's.get("limit")', WHO),
+        "limit": (JAP, "cut_sessions", 'or s.get("limit") or', "or", WHO),
+        "waiting": (JAP, "cut_sessions", 'or s.get("waitingFor") or', "or", WHO),
+        "impact": (JAP, "cut_sessions", "or mail.check_high_impact(name) \\\n                or not", "or not", WHO),
+        "self": (JAP, "cut_sessions", 'or s.get("self") or not b or', "or not b or", WHO),
+        "meta": (JAP, "_turn_open", ' or d.get("isMeta")', "", C + "the_transcript_decides_too"),
+        "born": (JAP, "cut_sessions", "not -2000 <= born - boot <= CUT_BORN_MS", "not born - boot <= CUT_BORN_MS", C + "the_windows"),
+        "event-age": (JAP, "_events_around", "elif e.ms >= boot - CUT_FRESH_MS and", "elif", C + "an_event_of_the_day_before_says_nothing"),
+        "pid": (JAP, "cut_sessions", ' and t.pid == s.get("pid")', "", C + "the_process_the_picture_shows"),
+        "stage": (JAP, "read_owner", 'if scr and scr["stage"] == 2:', "if False:", O + "the_second_dialog_alone_is_for_the_app"),
+        "once": (JA, "AlertWorker", '\n                    and not b.get("owner"):', "\n                    and True:",
+                 "AlertCrashTest.test_c1_a_dialog_told_as_unknown_is_told_once_more_when_known"),
+    }
+
+    def test_every_rule_fails_its_test_without_it(self):
+        TM.run_mutants(self, sys.modules[__name__], self.MUTANTS)
 
 
 if __name__ == "__main__":

@@ -47,7 +47,8 @@ BAR_RE = re.compile(r"^\s*│\s?")
 MORE_RE = re.compile(r"^\s*[↑↓] \d+ more lines?\s*$")  # 2.1.358: the dialog is higher than the pane
 # Claude 2.1.358 does not show all of what a permission would do (the app's WITHHELD in DialogScript, the same signs);
 # looked for without the layout, the width may wrap them
-HIDDEN_RE = re.compile(r"approvalwithheld|cannotbeshown|…\[?\+\d+(?:char|line)|One-time|not(?:all)?shown")
+HIDDEN_RE = re.compile(r"approvalwithheld|cannotbeshown|…\[?\+\d+(?:char|line)")
+HIDDEN_FOOT_RE = re.compile(r"One-time|not(?:all)?shown")  # these only under the options: a command may hold the words
 ASK_RE = re.compile(r"^\s*Ask(?: · (.*)|(\s.*))?$")
 PERM_START_RE = re.compile(r"^\s*Do you want to\b")
 PERM_QUESTION_RE = re.compile(r"^\s*Do you want to\b.*\?\s*$")
@@ -97,7 +98,7 @@ def parse_screen(raw):
     desc, recommended, free}], pointer, tabs, multi, region, exact, top, blanks, odd, shown}. For the fingerprint:
     `region` is the dialog's text without the pointer and the layout, `exact` what a permission would do, or the question
     with its options, with every blank of it. `top` is the row of the dialog's rule, `blanks` the empty rows that another
-    dialog could fill with text (`_condition`), `odd`: a blank in what a permission would do is no plain one."""
+    dialog could fill with text (`_condition`), `last` that of the last option below it, `odd`: a blank in what a permission would do is no plain one."""
     lines, plain = J.dialog_lines(raw), J.screen_rows(raw)
     foot = J.footer_at(lines, FOOTER_RE)
     if foot is None:
@@ -113,7 +114,7 @@ def parse_screen(raw):
     if start is None or any(l.startswith(" ") and l.endswith(" ─") and 2 * len(l) >= cols
                             for l in lines[start + 1:first]):
         return None
-    options, pointer, cur = [], None, None
+    options, pointer, cur, last = [], None, None, 0
     col = OPTION_RE.match(lines[first]).start(2)
     for i in range(first, foot):
         l = lines[i]
@@ -130,6 +131,7 @@ def parse_screen(raw):
             cur = {"n": int(m.group(2)), "label": m.group(3), "desc": "",
                    "recommended": "(Recommended)" in m.group(3), "free": False}
             options.append(cur)
+            last = i - start
             if m.group(1):
                 pointer = cur["n"]
         else:
@@ -173,7 +175,7 @@ def parse_screen(raw):
             "tabs": ask.group(1) is None if ask else len(CHIP_RE.findall(chips)) > 1 or "Submit" in chips,
             "multi": any(o["label"] == "Type something" or o["label"].startswith(("[ ]", "[✔]", "[x]", "☐", "☒"))
                          for o in options),
-            "region": region, "exact": exact, "top": start, "blanks": blanks, "odd": odd, "shown": shown}
+            "region": region, "exact": exact, "top": start, "last": last, "blanks": blanks, "odd": odd, "shown": shown}
 
 
 def _question(lines):
@@ -334,7 +336,9 @@ def read_dialog(mail, name, fold=None, now=None):
     p = parse_screen(raw) if rc == 0 else None
     if not p and rc == 0 and any(MORE_RE.match(l) for l in J.screen_lines(raw)):
         return None, go_to_app(name, op["ev"], "cut")
-    if p and p["kind"] == "perm" and HIDDEN_RE.search(LAYOUT.sub("", "\n".join(J.screen_rows(raw)[p["top"]:]))):
+    rows = J.screen_rows(raw) if p and p["kind"] == "perm" else []
+    if rows and (HIDDEN_RE.search(LAYOUT.sub("", "\n".join(rows[p["top"]:])))
+                 or HIDDEN_FOOT_RE.search(LAYOUT.sub("", "\n".join(rows[p["top"] + p["last"] + 1:])))):
         return None, go_to_app(name, op["ev"], "hidden")
     # F7: nor one that has a blank nobody would hear in the sentence, or rows tmux cannot compare before the key
     if not p or p["kind"] == "perm" and not p["content"] or p["odd"] or _condition(raw, p["top"], p["blanks"]) is None:
@@ -848,6 +852,8 @@ def read_owner(mail, name):
     if isinstance(t, str):
         return None, NotTrust(f"{short} teď nemá živého claude ({t})")
     raw, scr = _look_owner(mail, t.pane)
+    if scr and scr["stage"] == 2:
+        return None, f"{short} stojí na druhém dialogu cizího účtu (Copy this session); dokončete to v aplikaci"
     if not scr or scr["stage"] != 1:
         return None, NotTrust(f"{short} nestojí na dialogu cizího účtu")
     cwd = env.proc_cwd(t.pid)
@@ -1185,4 +1191,9 @@ def cut_gone(mail, rec):
         if e and e.name == rec["to"] and e.ev in CUT_WENT_ON and e.ms >= rec["boot"]:
             return "went-on"
     t = mail.resolve_target(rec["to"])
-    return "went-on" if not isinstance(t, str) and t.pid != rec.get("cutPid") else None
+    if not isinstance(t, str) and t.pid != rec.get("cutPid"):
+        return "went-on"
+    # the app keeps only the last lines of the events, so the transcript is asked too
+    import jarviswatch as JW
+    tr = (JW.sessions_now(mail.env, mail.env.now_ms()).get(rec["to"]) or {}).get("transcript")
+    return "went-on" if tr and os.path.isfile(tr) and not _turn_open(tr, rec["boot"]) else None

@@ -2092,6 +2092,126 @@ class AnswerOfferTest(CliBase):
         self.assertEqual(self.w.state["later"], [])
         self.assertIn(f"--q {q} ", self.show())
 
+    CUT = "Restart serveru přerušil 1 session."
+
+    def cut(self, w=None):
+        (w or self.w).s["items"].append({"src": "incident", "sub": "cut", "kind": "incident", "at": self.fx.clock.ms, "name": None,
+                                         "text": self.CUT})
+
+    def told_cut(self):
+        return [t for t in self.texts() if self.CUT in t]
+
+    def test_the_interrupted_come_back_after_the_dialog_and_his_word(self):
+        self.perm(OTHER)
+        self.cut()
+        self.tick()
+        self.assertIn(self.CUT[:-1] + " · zatím jen řekni", self.show())
+        self.answer("Sklad chce povolení.")
+        self.assertEqual([e["sub"] for e in self.w.state["later"]], ["cut"])
+        self.prompt()  # he has just answered
+        self.tick()
+        self.assertEqual((self.wb()["phase"], self.told_cut()), ("pending", []))
+        self.advance(6)
+        self.tick()
+        self.assertEqual((self.wb()["phase"], self.told_cut()), ("pasted", []))
+        self.assertIn("cr-approve propose --cut-all", self.show())
+
+    def test_the_interrupted_wait_out_the_gap_and_a_conversation_and_are_told_in_the_end(self):
+        self.w.s["wakes"] = [self.fx.clock.ms - MIN]
+        self.cut()
+        self.tick()
+        self.assertEqual((self.wb()["phase"], self.wb()["urgent"], self.told_cut()), ("pending", False, []))
+        for _ in range(40):  # he talks with Jarvis all the time
+            self.prompt()
+            self.advance(1)
+            self.tick()
+            self.assertEqual(self.told_cut(), [])
+        self.assertFalse([e for e in self.m.ledger() if e["ev"] == "wake-fallback"])
+        for _ in range(80):
+            self.prompt()
+            self.advance(1)
+            self.tick()
+        self.assertEqual(len(self.told_cut()), 1)
+
+    def test_no_reply_brings_back_what_the_wake_did_not_offer(self):
+        q = self.asks("Výklad.\n\nMám pokračovat?")
+        self.perm(OTHER)
+        self.tick()
+        self.show()
+        self.advance(4)
+        self.tick()
+        self.assertEqual(len(self.texts()), 1)
+        self.assertNotIn(J.short_name(TARGET), self.texts()[0])
+        self.assertEqual([e["name"] for e in self.w.state["later"]], [TARGET])
+        self.advance(6)
+        self.tick()
+        self.assertIn(f"--q {q} ", self.show())
+
+    def test_silence_brings_it_back_too(self):
+        self.asks("Výklad.\n\nMám pokračovat?")
+        self.cut()
+        self.tick()
+        self.assertIn("--cut-all", self.show())
+        self.answer("[ticho]")
+        self.assertEqual([e["name"] for e in self.w.state["later"]], [TARGET])
+        self.advance(6)
+        self.tick()
+        self.assertEqual([e["name"] for e in self.wb()["entries"]], [TARGET])
+
+    def test_one_wake_never_offers_a_move_beside_a_question(self):
+        self.asks("Mám pokračovat?")
+        self.on_limit(OTHER)
+        self.sessions[OTHER] = sess(OTHER, "limit", self.fx.clock.ms - 20 * MIN, state="idle", account="work")
+        self.tick()
+
+        import jarvisops as JO
+        with mock.patch.object(M.Mail, "limit_now", lambda *a: {"ms": self.fx.clock.ms - 20 * MIN}), \
+                mock.patch.object(JO.Ops, "switch_plan", lambda *a, **k: None):
+            txt = self.show()
+        self.assertIn(cr_digest.WAKE_LATER, txt)  # the move could be offered, and waits
+        self.assertIn("navrhni:", txt)
+        self.assertNotIn("switch-account", txt)
+
+    def test_what_did_not_fit_is_not_told_yet_and_the_offered_one_comes_first(self):
+        for i in range(40):
+            n = f"claude-server-dlouhe-jmeno-session-{i}"
+            self.sessions[n] = sess(n, "question", self.fx.clock.ms - 30 * MIN, text="Mám? " * 20, question="Mám? " * 20,
+                                    questionHash=f"{i:016x}")
+        q = self.asks("slovo " * 300 + "\n\nMám pokračovat?")  # the newest: the last of the batch
+        self.tick()
+        entries = self.wb()["entries"]
+        self.assertEqual(entries[-1]["name"], TARGET)
+        txt = self.show()
+        rows = txt.split("\n")
+        self.assertIn(f"--q {q} ", rows[2])
+        self.assertLessEqual(len(txt), 5001)
+        later = set(J.read_json(os.path.join(self.env.path("wakes"), self.wb()["id"] + ".later")))
+        for i, e in enumerate(entries):
+            self.assertEqual(i in later, not any(e["short"] + ":" in r for r in rows), e["short"])
+        self.assertTrue(later)
+
+    def test_a_long_end_that_is_not_offered_leaves_room_for_the_others(self):
+        self.asks("Nasazení. " + "slovo " * 600 + "\n\nMám pokračovat?")
+        for i in range(16):
+            n = f"claude-server-jina-{i}"
+            self.sessions[n] = sess(n, "question", self.fx.clock.ms - 10 * MIN, text="Mám? " * 20, question="Mám? " * 20,
+                                    questionHash=f"{i:016x}")
+        self.tick()
+        self.advance(1)
+        txt = self.show()
+        self.assertNotIn("dalších\n", txt)
+        self.assertIn("jina-15:", txt)
+        self.assertLessEqual(len(txt), 5001)
+
+    def test_an_irreversible_plan_he_would_not_hear_is_not_offered(self):
+        q = self.asks("Teď bych smazal staré zálohy a udělal force push.\n\nMám to udělat?")
+        self.tick()
+        self.assertNotIn("navrhni:", self.show())
+        self.lukas_says(self.submitted())
+        self.assertIn("neslyšel", self.m.answer(TARGET, q, "Ano, udělej to.")[1])  # the code he got elsewhere
+        self.prompt()
+        self.assertIsNone(self.m.answer(TARGET, q, "Ano, udělej to.")[1])  # Lukáš's own words
+
     def test_s1_what_ended_meanwhile_does_not_come_back(self):
         self.asks("Mám pokračovat?")
         self.perm(OTHER)
@@ -2227,6 +2347,7 @@ class IdeaTest(CliBase):
 
 
 class F9MutationTest(unittest.TestCase):
+    A = "AnswerOfferTest.test_"
     MUTANTS = {
         "day": (JA, "AlertWorker", 'self._count(now, "ideas")', "pass", "IdeaTest.test_once_a_day_even_in_a_new_process"),
         "hours": (JA, "AlertWorker", "IDEA_FROM_H <= JD.local(self.env, now).hour < IDEA_TO_H", "True", "IdeaTest.test_only_in_his_day"),
@@ -2236,6 +2357,27 @@ class F9MutationTest(unittest.TestCase):
                  "IdeaTest.test_never_over_another_question_a_batch_or_a_hold"),
         "gave-way": (JA, "AlertWorker", 'or self.s["later"] or self._today', "or self._today", "IdeaTest.test_never_over_another_question_a_batch_or_a_hold"),
         "src": (JA, "AlertWorker", '{"src": "round", "sub": "idea"', '{"src": "goal", "sub": "idea"', "IdeaTest.test_silence_or_no_answer_says_nothing"),
+        "cut-urgent": (JA, "AlertWorker", ' and e["sub"] != "cut" for e, _ in to_wake)', " for e, _ in to_wake)",
+                       A + "the_interrupted_come_back_after_the_dialog_and_his_word"),
+        "cut-holds": (JA, "AlertWorker", 'e.get("sub") == "cut" and str(why)', "False and str(why)",
+                      A + "the_interrupted_wait_out_the_gap_and_a_conversation_and_are_told_in_the_end"),
+        "cut-end": (JA, "AlertWorker", "< CUT_EXPIRE_MS - CUT_LAST_MS", "< CUT_EXPIRE_MS",
+                    A + "the_interrupted_wait_out_the_gap_and_a_conversation_and_are_told_in_the_end"),
+        "no-reply": (JA, "AlertWorker", "wb = self._put_later(wb)  # F9 S1", "pass  # F9 S1",
+                     A + "no_reply_brings_back_what_the_wake_did_not_offer"),
+        "silent": (JA, "AlertWorker", 'if SILENT_RE.match(reply or ""):\n            over = self._put_later(wb)',
+                   'if SILENT_RE.match(reply or ""):\n            over = wb', A + "silence_brings_it_back_too"),
+        "one-kind": (cr_digest, "cmd_wake", 'if kind != "move":', "if False:", A + "one_wake_never_offers_a_move_beside_a_question"),
+        "offered-first": (cr_digest, "cmd_wake", "key=lambda i: i not in offered", "key=lambda i: 0",
+                          A + "what_did_not_fit_is_not_told_yet_and_the_offered_one_comes_first"),
+        "dropped": (cr_digest, "cmd_wake", "put_later({*later, *order[max(1, fits(lines, room) - len(head)):]})", "put_later(later)",
+                    A + "what_did_not_fit_is_not_told_yet_and_the_offered_one_comes_first"),
+        "room": (cr_digest, "cmd_wake", "if whole not in offered:", "if False:",
+                 A + "a_long_end_that_is_not_offered_leaves_room_for_the_others"),
+        "unheard": (M, "Mail", "or self.unheard(raw, whole):\n            return closing", "or False:\n            return closing",
+                    A + "an_irreversible_plan_he_would_not_hear_is_not_offered"),
+        "unheard-answer": (M, "Mail", "if not why and self.wake_prompt(now) and", "if False and",
+                           A + "an_irreversible_plan_he_would_not_hear_is_not_offered"),
     }
 
     def test_every_rule_fails_its_test_without_it(self):

@@ -446,7 +446,7 @@ class MorningTest(Base):
 
     def row(self, i, age, kind="question", sure=True, **kw):
         return dict({"name": P + f"s{i}", "short": f"s{i}", "kind": kind, "text": f"Mám to {i}?", "ageMs": age, "sure": sure,
-                     "settled": False, "holds": False, "later": False, "key": f"k{i}"}, **kw)
+                     "settled": False, "holds": False, "blocks": "", "later": False, "key": f"k{i}"}, **kw)
 
     def text(self, rows, **kw):
         return JD.morning_text(self.fx.env(), rows, at(9), **kw)
@@ -462,6 +462,19 @@ class MorningTest(Base):
         day3 = 3 * 24 * H
         rows = [self.row(1, day3), self.row(2, day3 + 1), self.row(3, None), self.row(4, day3 + 1, "perm")]
         self.assertEqual([[d["short"] for d in g] for g in JD.split(rows)], [["s1", "s3"], ["s4"], ["s2"]])
+
+    def test_f9_an_old_one_something_waits_for_is_never_only_counted(self):
+        rows = [self.row(1, 90 * H, "need", blocks="web"), self.row(2, 90 * H, "need", holds=True), self.row(3, 90 * H, "need")]
+        self.assertEqual([[d["short"] for d in g] for g in JD.split(rows)], [["s1", "s2"], [], ["s3"]])
+
+    def test_f9_what_he_put_off_never_hides_a_new_question(self):
+        self.session("a", "Mám to spustit?", H)
+        need = [{"name": P + "a", "text": f"Stará {i}?", "since": at(9) - (100 - i) * H, "blocks": "web", "id": f"n-{i}"} for i in range(4)]
+        with mock.patch.object(JD, "needs", return_value=need):
+            for _ in range(2):  # the fourth shows itself once three are put off
+                JD.put_later(self.fx.env(), [d["key"] for d in self.rows() if d["kind"] == "need"], at(9))
+            got = self.rows()
+        self.assertIn("question", [d["kind"] for d in got if not d["later"]])
 
     def test_f9_an_old_dialog_is_named_and_never_put_off(self):
         self.assertEqual(self.text([self.row(1, 90 * H, "ask")]), "Dobré ráno, pane. Déle než tři dny stojí na dialogu: s1.")
@@ -636,6 +649,7 @@ class MutationTest(unittest.TestCase):
         "dialogs": (JD, "split", 'and d["kind"] not in DIALOGS', "", M + "three_days_to_the_millisecond"),
         "room": (JD, "morning_text", "(len(end) + 1 if end else 0)", "0", M + "the_line_ends_with_the_whole_question_however_long_it_is"),
         "shape": (JD, "later_sentence", "'starší', 'starších'", "'starších', 'starší'", M + "the_question_in_all_its_shapes"),
+        "stays": (JD, "split", " and not _stays(d)", "", M + "an_old_one_something_waits_for_is_never_only_counted"),
         "left-out": (JD, "split", 'and not d.get("later")', "", FLOW),
         "minutes": (JO, "Ops", 'YES_MS.get(rec["kind"], YES_MAX_MS)', "YES_MAX_MS", FLOW),
         "no": (JD, "Morning", 'r["state"] == "rejected"', "False", M + "after_a_no_a_week_without_the_question"),

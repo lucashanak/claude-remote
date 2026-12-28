@@ -109,6 +109,9 @@ EXPIRE_MS = {"task": 2 * 3600 * 1000, "watch": 3600 * 1000, "reminder": 2 * 3600
 # minutes), and stays worth telling this long
 CUT_NOTE_MS = 5 * 60 * 1000
 CUT_EXPIRE_MS = 2 * 3600 * 1000
+# its offer waits out what passes by itself instead of going out as a template; the last of its time it is told anyway
+CUT_HOLDS = ("gap", "conversation", "proposal", "question", "fresh", "switch", "time")
+CUT_LAST_MS = 15 * 60 * 1000
 OWNER_SIG = "waiting|" + J.OWNER_CZ
 INCIDENT_N = 8
 INCIDENT_WINDOW_MS = 60 * 1000
@@ -554,7 +557,7 @@ BLOCK_CZ = {"perm": "chce povolení", "ask": "se ptá", "waiting": "čeká na te
 UNREAD_TEXT = {
     "unsaid": "Jarvis návrh neřekl doslova, nic jsem neprovedl. Zeptejte se ho znovu.",
     "not-last": "Jarvis po návrhu zprávy řekl ještě něco dalšího, proto jsem ji neposlal. Zeptejte se ho znovu.",
-    "late": "Od návrhu uplynulo víc než deset minut, pro jistotu ho přečtu znovu.",
+    "late": "Od návrhu uplynulo moc času, pro jistotu ho přečtu znovu.",
     "newer-alert": "Mezitím přišlo jiné hlášení, pro jistotu návrh přečtu znovu.",
     "several": "Čeká víc návrhů, řekněte prosím, který.",
     "long": "Dlouhou zprávu po samotném ano neposílám. Schvalte ji v aplikaci, pane.",
@@ -838,14 +841,31 @@ class AlertWorker:
         self.boot_checked = now
         import jarvisapprove as JAP
         boot = JAP.server_start(self.mail)
-        if not boot or boot == self.s["cutBoot"] or now - boot < CUT_NOTE_MS:
+        if not sessions or not boot or boot == self.s["cutBoot"] or now - boot < CUT_NOTE_MS:
             return
-        self.s["cutBoot"] = boot
         items, asked = JAP.cut_sessions(self.env, self.mail, sessions, now, fold, boot)
+        self.s["cutBoot"] = boot  # only now: an error above is tried again
         text = JAP.cut_text(items, asked)
         if text:
             self.s["items"].append({"src": "incident", "sub": "cut" if items else "cut-asked", "kind": "incident",
                                     "at": now, "name": None, "text": _cap(text)})
+
+    def _put_rest(self, args, now, sessions):
+        """F9 C: what did not fit into a decided proposal (`args.rest`) is told again, so a wake offers it next."""
+        import jarvisapprove as JAP
+        rest = [n for n in args.get("rest") or () if isinstance(n, str)]
+        if args.get("owner"):
+            for n in rest:
+                b = self.s["blocks"].get(n) or {}
+                if b.get("sig") == OWNER_SIG:
+                    b["told"] = False
+                    self.s["recent"].pop(n, None)
+                    self.s["answered"].pop(f"{b['kind']}|{n}", None)
+        elif args.get("cut") and JAP.server_start(self.mail) == args.get("boot"):
+            text = JAP.cut_text([{"name": n} for n in rest if (sessions.get(n) or {}).get("state") == "idle"], [])
+            if text:
+                self.s["items"].append({"src": "incident", "sub": "cut", "kind": "incident", "at": now, "name": None,
+                                        "text": _cap(text)})
 
     # ------------------------------------------------------------------ blocks
 
@@ -1093,11 +1113,15 @@ class AlertWorker:
         ox = _i(cur.get("ops"))
         try:
             import jarvisops as JO
-            evs = JO.Ops(self.env, mail=self.mail).ledger(_i(cur.get("ops")))
+            ops = JO.Ops(self.env, mail=self.mail)
+            evs = ops.ledger(_i(cur.get("ops")))
         except Exception:  # noqa: BLE001
             evs = []
         for e in evs:
             ox = max(ox, e["at"])
+            # only when the offered ones are off the list: after a "no" the next proposal would name the same ones again
+            if e.get("kind") == "approve" and (e.get("ev") == "done" or e.get("ev") == "expired" and e.get("reason") == "gone"):
+                self._put_rest((ops.get(e.get("id")) or {}).get("args") or {}, now, sessions)
             if e.get("ev") == "closed" and e.get("by") == "jarvis" and isinstance(e.get("name"), str):
                 self._add(now, src="closed", sub="closed", name=e["name"], at=e["at"],
                           text=f"Zavřel jsem {J.short_name(e['name'])}.")
@@ -1374,7 +1398,7 @@ class AlertWorker:
         if any(e["src"] != "incident" for e, _ in chosen):
             self.s["lastEmit"] = now
         if to_wake:
-            self._new_batch(now, [e for e, _ in to_wake], urgent=any(e["src"] == "incident" for e, _ in to_wake),
+            self._new_batch(now, [e for e, _ in to_wake], urgent=any(e["src"] == "incident" and e["sub"] != "cut" for e, _ in to_wake),
                             last_emit=before)
         self._template(now, [e for e, _ in to_tpl])
 
@@ -1869,9 +1893,15 @@ class AlertWorker:
         the pending items and blocks and is told later, as F3 holds things in a mode; perm/ask and incidents go out
         in every mode."""
         self.s["wb"] = None
-        entries, held = [], 0
+        entries, held, waits = [], 0, 0
+        if wb.get("pasteAt"):
+            wb = self._put_later(wb)  # F9 S1: he read the wake, what it did not offer comes back
         for e in wb["entries"]:
             if e["src"] == "round" or not self._still_current(e):
+                continue
+            if e["src"] == "incident" and e.get("sub") == "cut" and str(why).removeprefix("hold:") in CUT_HOLDS \
+                    and now - _i((e.get("orig") or {}).get("at")) < CUT_EXPIRE_MS - CUT_LAST_MS:
+                waits += self._requeue(e)
                 continue
             if allowed_by_mode(e, mode) or always_told(e):
                 entries.append(e)
@@ -1880,6 +1910,9 @@ class AlertWorker:
         if wb.get("pasteAt"):
             entries += self.auto_entries(max(_i(wb["pasteAt"]), self.s["autoAt"]), now)
             self.s["autoAt"] = now
+        if waits and not entries and not held:
+            self._persist()  # nothing was told: no fallback for the guard to count
+            return
         self.log(f"wake {wb['id']}: šablona místo Jarvise ({why})")
         with self.mail.lock():
             self.mail.log("wake-fallback", wake=wb["id"], why=str(why)[:60], told=len(entries), held=held)
