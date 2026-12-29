@@ -111,6 +111,24 @@ class CrpTermKeysTest {
         }
     }
 
+    /** Of every key of the daemon's table: what may say yes to a dialog (each was tried in the real one, docs/crd.md), and what stays in the user's own words. */
+    @Test fun theKeysThatAnswerADialog() {
+        val table = generateSequence(java.io.File(System.getProperty("user.dir"))) { it.parentFile }.map { it.resolve("crd/internal/term/testdata/keys.tsv") }.first { it.isFile }
+        val keys = table.readLines().map { it.split('\t') }.filter { it.size == 2 && it[1] != "cut" }
+            .map { (hex, name) -> name to hex.chunked(2).map { it.toInt(16).toChar() }.joinToString("") }
+        fun which(f: (CrpTermRun) -> Boolean) = keys.filter { (_, k) -> runs(k).any { it.code == null && f(it) } }.map { (n, k) -> if (n == "text") "M-" + k.drop(1) else n }.toSet()
+        assertEquals(setOf("Enter", "M-Enter", "BTab", "C-Enter", "M-1", "M-9"), which { it.answers })
+        assertEquals(setOf("Enter", "C-Enter"), which { it.enter })
+        val stay = which { it.words }
+        assertEquals(setOf("BSpace", "C-h", "C-j", "M-Enter", "DC", "C-DC", "S-DC", "Home", "End", "Left", "Right"), stay.filterNot { Regex(".*-(Left|Right|Home|End)").matches(it) }.toSet())
+        assertEquals(6 * 4, stay.count { Regex(".*-(Left|Right|Home|End)").matches(it) } + 4)
+        for (n in 0..9) assertEquals(n > 0, runs("$n").single().answers, "$n")
+        for (k in listOf("a1", "1\u001b[6~", "\u001b[6~2", "\u001b[Z", "x\u001b[Z", "\u001b[6~\r", "\u001b[200~a1\u001b[201~", "\u001b[200~\r\u001b[201~")) assertTrue(runs(k).single().answers, k.drop(1))
+        for (k in listOf("a0", "\u001b[6~", "\u001b[1;5A\u001b[3~", "\u001bOP", "\u001b[<0;1;2M", "\u001b[200~a\n\u001b[201~")) assertFalse(runs(k).single().answers, k.drop(1))
+        assertTrue(runs("a 1").single().words); assertTrue(runs("\u001b[200~a 1\u001b[201~").single().words)
+        for (k in listOf("1\r", "\r", "\t", "\u001b[Z", "\u001b[A", "\u001b[B", "\u001b", "\u001b[200~1\r\u001b[201~")) assertFalse(runs(k).any { it.words }, k.drop(1))
+    }
+
     @Test fun aPasteLosesItsEnvelopeAndNothingElse() {
         assertEquals(listOf("k:a", "p:x\ny", "k:b"), runs("a\u001b[200~x\ny\u001b[201~b").show())
         assertEquals(emptyList(), runs("\u001b[200~\u001b[201~").show())

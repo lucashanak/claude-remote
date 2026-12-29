@@ -37,7 +37,7 @@ var screens = map[string]string{
 
 	"ask_question": "E_DIALOG", "ask_question_own_answer": "E_DIALOG", "help_panel": "E_DIALOG", "model_dialog": "E_DIALOG",
 	"permission": "E_DIALOG", "permission_again": "E_DIALOG", "permission_put_aside_empty_box": "E_DIALOG",
-	"permission_put_aside_with_draft": "E_DIALOG", "small_permission": "E_DIALOG", "small_permission_put_aside": "E_DIALOG",
+	"permission_put_aside_with_draft": "E_DIALOG", "plan_put_aside_with_draft": "E_DIALOG", "small_permission": "E_DIALOG", "small_permission_put_aside": "E_DIALOG",
 	"small_permission_put_aside_empty_box": "E_DIALOG", "transcript_view": "E_DIALOG", "trust_folder": "E_DIALOG",
 	"v2_1_339_permission": "E_DIALOG", "v2_1_339_permission_put_aside": "E_DIALOG",
 
@@ -169,7 +169,7 @@ func TestRecordedDraftHoldsTheText(t *testing.T) {
 
 // A dialog Claude put aside while our text went into the box: the box holds exactly our text, and still no Enter.
 func TestDialogPutAsideStopsEnter(t *testing.T) {
-	for _, name := range []string{"permission_put_aside_with_draft", "small_permission_put_aside", "v2_1_339_permission_put_aside",
+	for _, name := range []string{"permission_put_aside_with_draft", "plan_put_aside_with_draft", "small_permission_put_aside", "v2_1_339_permission_put_aside",
 		"narrow_permission_put_aside_with_draft_24x10", "narrow_permission_put_aside_with_draft_15x30",
 		"narrow_permission_put_aside_with_draft_10x40"} {
 		f := inputtest.New()
@@ -194,18 +194,23 @@ func TestSignsOfADialogAboveTheBox(t *testing.T) {
 		"  Send or clear your message to answer · ctr…\n" + box: "refused:E_DIALOG",
 		// wrapped, with the rows of notices Claude draws below it
 		"  Send or clear your message to answer ·\n  ctrl+s to stash\n      ctrl+y to paste\n      ◐ medium\n" + box: "refused:E_DIALOG",
-		"  You can\n  answer in\n  a moment\n  ◐ med…\n" + box:                                                       "refused:E_DIALOG",
-		"● x\n\n  You can answer in Czech or English.\n\n" + box:                                                     "applied",
-		"  Send or clear your queue before Friday.\n" + box:                                                          "applied",
-		"  You can answer in a momentous way.\n" + box:                                                               "applied",
-		"  You can answer in Czech or…\n" + box:                                                                      "applied",
-		"  You can answer in a moment\n  a\n  b\n  c\n  d\n" + box:                                                   "applied", // not the line right above the box
-		"────────\n Bash command\n ↓ 9 more lines\n" + box:                                                           "refused:E_DIALOG",
-		"────────\n Proceed?\n ❯ 1. Yes\n   2. No\n" + box:                                                           "refused:E_DIALOG",
-		"────────\n Edit file\n╌╌╌╌╌╌╌╌\n x\n" + box:                                                                 "refused:E_DIALOG",
-		"● You said: You can answer in a moment\n\n" + box:                                                           "applied",
-		"● Steps:\n\n  1. first\n  2. second\n\n" + box:                                                              "applied",
-		"❯ 1. my own message\n\n● done\n\n" + box:                                                                    "applied",
+		// a plan put aside
+		"  Claude has a question for you. It shows once you send or clear what you're typing.\n\n" + box:                                  "refused:E_DIALOG",
+		"  Claude\n  has a\n  question\n  for you.\n  It shows\n  once you\n  send or\n  clear\n  what\n  you're\n  typing.\n  ◐\n" + box: "refused:E_DIALOG",
+		"  Claude has a question for you. It sho…\n" + box:                                                                                "refused:E_DIALOG",
+		"● Claude has a question for you. It shows up later.\n" + box:                                                                     "applied",
+		"  You can\n  answer in\n  a moment\n  ◐ med…\n" + box:                                                                            "refused:E_DIALOG",
+		"● x\n\n  You can answer in Czech or English.\n\n" + box:                                                                          "applied",
+		"  Send or clear your queue before Friday.\n" + box:                                                                               "applied",
+		"  You can answer in a momentous way.\n" + box:                                                                                    "applied",
+		"  You can answer in Czech or…\n" + box:                                                                                           "applied",
+		"  You can answer in a moment\n  a\n  b\n  c\n  d\n" + box:                                                                        "applied", // not the line right above the box
+		"────────\n Bash command\n ↓ 9 more lines\n" + box:                                                                                "refused:E_DIALOG",
+		"────────\n Proceed?\n ❯ 1. Yes\n   2. No\n" + box:                                                                                "refused:E_DIALOG",
+		"────────\n Edit file\n╌╌╌╌╌╌╌╌\n x\n" + box:                                                                                      "refused:E_DIALOG",
+		"● You said: You can answer in a moment\n\n" + box:                                                                                "applied",
+		"● Steps:\n\n  1. first\n  2. second\n\n" + box:                                                                                   "applied",
+		"❯ 1. my own message\n\n● done\n\n" + box:                                                                                         "applied",
 	} {
 		f := inputtest.New()
 		f.Screen = &tmuxgate.Screen{Rows: rows, CurX: 2, CurY: strings.Count(rows, "\n") - 2}

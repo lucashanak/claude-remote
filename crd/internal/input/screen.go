@@ -11,17 +11,22 @@ import (
 // The reading of Claude Code's screen, on the rules of ReplyGuard.kt (DRAFT_AWK and the numbered options) and on
 // screens recorded from Claude 2.1.339 and 2.1.356 (testdata/screens). A screen it does not know is refused.
 
-// cell is one character of the pane with the two attributes that tell a placeholder from typed text.
+// cell is one character of the pane with the two attributes that tell a placeholder from typed text, and its colour.
 type cell struct {
-	r        rune
+	r rune
+	sgrState
+}
+
+type sgrState struct {
 	dim, rev bool
+	fg       string // "" = the default one
 }
 
 // parseRows turns `capture-pane -p -e` into rows of cells. The attributes carry over from row to row as tmux writes
-// them; everything else (colours, hyperlinks, charset shifts) is dropped.
+// them; everything else (the background, hyperlinks, charset shifts) is dropped.
 func parseRows(s string) [][]cell {
 	rows := [][]cell{nil}
-	var dim, rev bool
+	var at sgrState
 	rs := []rune(s)
 	for i := 0; i < len(rs); i++ {
 		switch r := rs[i]; {
@@ -33,7 +38,7 @@ func parseRows(s string) [][]cell {
 				j++
 			}
 			if j < len(rs) && rs[j] == 'm' {
-				dim, rev = sgr(string(rs[i+2:j]), dim, rev)
+				at.sgr(string(rs[i+2 : j]))
 			}
 			i = j
 		case r == 0x1b && i+1 < len(rs) && rs[i+1] == ']': // OSC up to BEL or ESC \
@@ -47,36 +52,47 @@ func parseRows(s string) [][]cell {
 			i = j
 		case r < 0x20 || r == 0x7f:
 		default:
-			rows[len(rows)-1] = append(rows[len(rows)-1], cell{r, dim, rev})
+			rows[len(rows)-1] = append(rows[len(rows)-1], cell{r, at})
 		}
 	}
 	return rows
 }
 
-// sgr applies one SGR sequence to the dim and reverse attributes; the parameters of an extended colour are skipped.
-func sgr(params string, dim, rev bool) (bool, bool) {
+var plainColour = regexp.MustCompile(`^[39][0-7]$`)
+
+// sgr applies one SGR sequence.
+func (a *sgrState) sgr(params string) {
 	p := strings.Split(params, ";")
 	for i := 0; i < len(p); i++ {
 		switch p[i] {
 		case "", "0":
-			dim, rev = false, false
+			*a = sgrState{}
 		case "2":
-			dim = true
+			a.dim = true
 		case "22":
-			dim = false
+			a.dim = false
 		case "7":
-			rev = true
+			a.rev = true
 		case "27":
-			rev = false
+			a.rev = false
+		case "39":
+			a.fg = ""
 		case "38", "48", "58":
+			from := i
 			if i+1 < len(p) && p[i+1] == "5" {
 				i += 2
 			} else if i+1 < len(p) && p[i+1] == "2" {
 				i += 4
 			}
+			if p[from] == "38" {
+				a.fg = strings.Join(p[from:min(i+1, len(p))], ";")
+			}
+		default:
+			if plainColour.MatchString(p[i]) {
+				a.fg = p[i]
+			}
 		}
 	}
-	return dim, rev
 }
 
 func plain(row []cell) string {
@@ -123,7 +139,8 @@ var (
 )
 
 // waiting are the lines Claude puts above the box while a dialog waits and the box takes the keys, white space dropped.
-var waiting = []string{"Sendorclearyourmessagetoanswer", "Youcananswerinamoment"}
+var waiting = []string{"Sendorclearyourmessagetoanswer", "Youcananswerinamoment",
+	"Claudehasaquestionforyou.Itshowsonceyousendorclearwhatyou'retyping."} // a plan
 
 // waitingTail may follow the first of them.
 const waitingTail = "·ctrl+stostash"
@@ -132,8 +149,8 @@ const waitingTail = "·ctrl+stostash"
 // undo hint, the end of a wrapped line).
 const noticeRows = 3
 
-// asideRows is how far above the box a waiting line is looked for: wrapped in a pane of 10 columns it takes 7 rows.
-const asideRows = 7 + noticeRows
+// asideRows is how far above the box a waiting line is looked for: wrapped in a pane of 10 columns the longest takes 11 rows.
+const asideRows = 11 + noticeRows
 
 // asideAbove reports that a dialog is put aside: rows, the non-blank ones above the box, hold a whole waiting line close
 // to the box. A narrow pane wraps it or cuts it with "…"; the start of the sentence alone is Claude's own prose.
@@ -164,9 +181,29 @@ func dialogRow(row string) bool {
 
 func isRule(row string) bool { return strings.HasPrefix(row, "─") }
 
+// coveredRule reports that row is the upper rule of the box with the name of the session over the whole of it, " a long na… ─" (Claude
+// 2.1.357), and below the lower one. The rule of InputBoxAwk.kt and jarvismail.screen_facts, on the same screens
+// (tools/jarvis/fixtures/input-box.json): a blank before the name, " ─" at the end in the colour of the lower rule, which is not the default
+// one, nothing but "─" in the lower rule, and half of its length (a letter takes two columns at most). Only the row right above the sign
+// of the box may be one.
+func coveredRule(row, below []cell) bool {
+	row, below = trimBlank(row), trimBlank(below)
+	n := len(row)
+	return n >= 3 && row[0].r == ' ' && row[n-1].r == '─' && row[n-2].r == ' ' && len(below) > 0 && strings.Trim(plain(below), "─") == "" &&
+		below[0].fg != "" && below[0].fg == row[n-1].fg && 2*n >= len(below)
+}
+
+func trimBlank(row []cell) []cell {
+	for len(row) > 0 && row[len(row)-1].r == ' ' {
+		row = row[:len(row)-1]
+	}
+	return row
+}
+
 // readScreen finds the input box, the lowest one, and any dialog. The box is a rule, a row that starts with "❯" and a
 // no-break space, and a rule below it (ReplyGuard); the cursor must be in it, so a box in some printed text is none.
-// Claude indents everything but its own rules, so another rule at column 0 above the box is the top of a panel.
+// Claude indents everything but its own rules, so another rule at column 0 above the box is the top of a panel. A long name of the
+// session may cover the upper rule of the box, only that one (coveredRule).
 func readScreen(rows string, curY int) view {
 	cells := parseRows(rows)
 	lines := make([]string, len(cells))
@@ -176,9 +213,7 @@ func readScreen(rows string, curY int) view {
 	top, bottom := -1, -1
 	var v view
 	for i := len(lines) - 2; i >= 0 && top < 0; i-- {
-		if !isRule(lines[i]) {
-			continue
-		}
+		covered := !isRule(lines[i])
 		clip := clippedRe.MatchString(lines[i])
 		shell := strings.HasPrefix(lines[i+1], "!\u00a0")
 		if !clip && !shell && !strings.HasPrefix(lines[i+1], "❯\u00a0") {
@@ -186,7 +221,7 @@ func readScreen(rows string, curY int) view {
 		}
 		for j := i + 1; j < len(lines); j++ {
 			if isRule(lines[j]) {
-				if curY > i && curY < j {
+				if curY > i && curY < j && (!covered || coveredRule(cells[i], cells[j])) {
 					top, bottom = i, j
 					v = view{box: true, shell: shell, clipped: clip}
 				}

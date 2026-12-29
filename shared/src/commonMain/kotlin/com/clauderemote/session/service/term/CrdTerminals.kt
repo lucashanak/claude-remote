@@ -1,5 +1,6 @@
 package com.clauderemote.session.service.term
 
+import com.clauderemote.session.service.crp.codec.CrpSee
 import com.clauderemote.session.service.crp.codec.CrpTermPty
 import kotlinx.coroutines.flow.StateFlow
 
@@ -20,7 +21,7 @@ internal interface CrdTerminals {
 
 /**
  * One terminal over crd. No call waits. What cannot be sent now is dropped and told ([CrdTermSink.notice]), never kept for later, with
- * one exception: printable text without a digit typed before the image is here waits for it a moment (`hold` of [text]).
+ * one exception: printable text typed before the image is here waits for it a moment (`hold` of [text]).
  */
 internal interface CrdTermLink {
     val phase: StateFlow<TermPhase>
@@ -31,11 +32,15 @@ internal interface CrdTermLink {
      * a call that was taken did not go in after all ([TermNotice.NotSent]); called like the sink, maybe more than once, never for a key
      * that may have arrived.
      *
-     * [hold]: the user typed it into the emulator, and no dialog is known to wait. Printable text without a digit may then be taken before
-     * the image is here; it goes in only when [CrdTermSink.takesText] says so of that image, else it is told as lost.
+     * [hold]: the user typed it into the emulator, and no dialog is known to wait. Printable text may then be taken before the image is
+     * here; it goes in only when [CrdTermSink.takesText] says so of that image, else it is told as lost.
+     *
+     * [typed]: it is meant for what the terminal shows, whatever the app knows of a dialog: from the emulator, or a key of the bar or the palette
+     * that may approve. False = it goes in any case (an Escape, a command the app types key by key).
+     * Only what was typed may be bound to what the display shows ([CrdTermSink.shows]).
      */
-    fun text(data: String, hold: Boolean = false, lost: () -> Unit = {}): Boolean
-    fun bytes(data: ByteArray, hold: Boolean = false, lost: () -> Unit = {}): Boolean
+    fun text(data: String, hold: Boolean = false, typed: Boolean = hold, lost: () -> Unit = {}): Boolean
+    fun bytes(data: ByteArray, hold: Boolean = false, typed: Boolean = hold, lost: () -> Unit = {}): Boolean
 
     /** One reply of the emulator to a query of the pane. */
     fun reply(data: ByteArray)
@@ -85,6 +90,9 @@ internal interface CrdTermSink {
      * [answer] is called once, now or later; no answer, or an exception, sends nothing.
      */
     fun takesText(answer: (Boolean) -> Unit) = answer(false)
+
+    /** What is on the display, whatever the app knows of dialogs; null = it cannot tell. Answered later, once; no key waits for it. */
+    fun shows(answer: (CrpSee?) -> Unit) = answer(null)
 
     /** Keys went in, for certain. */
     fun arrived() {}

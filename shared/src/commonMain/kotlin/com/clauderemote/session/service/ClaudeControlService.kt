@@ -91,7 +91,7 @@ internal class ClaudeControlService(
     }
 
     fun sendInput(sessionId: String, data: String) {
-        if (CrpTermKeys.hovers(data)) hover(sessionId, data) else typeUser(sessionId, data, hold = !dialogOpen(sessionId))
+        if (CrpTermKeys.hovers(data)) hover(sessionId, data) else typeUser(sessionId, data, hold = !dialogOpen(sessionId), typed = true)
     }
 
     /** The pointer rests or moves over the terminal: nobody types. Nothing waits for it, no state changes, and nothing tells of a lost one. */
@@ -101,10 +101,10 @@ internal class ClaudeControlService(
     }
 
     /**
-     * User input [data]; false (nothing sent, said so) without a route, or when the terminal refused it. [hold]: as in [CrdTermLink.text],
-     * only for keys of the emulator; what the app composes itself never waits for a screen.
+     * User input [data]; false (nothing sent, said so) without a route, or when the terminal refused it. [hold] and [typed]: as in
+     * [CrdTermLink.text], only for keys of the emulator; what the app composes itself never waits for a screen.
      */
-    private fun typeUser(sessionId: String, data: String, hold: Boolean = false): Boolean {
+    private fun typeUser(sessionId: String, data: String, hold: Boolean = false, typed: Boolean = false): Boolean {
         registry.crdTabs?.typed(sessionId)
         // Try ET, then mosh, then SSH.
         val route = route(sessionId)
@@ -112,7 +112,7 @@ internal class ClaudeControlService(
             warnNoConnection(sessionId)   // kolo 5: never queued, never sent later
             return false
         }
-        return hand(sessionId, data, route) { lost -> route.text(data, hold, lost) }
+        return hand(sessionId, data, route) { lost -> route.text(data, hold, typed, lost) }
     }
 
     /**
@@ -159,7 +159,7 @@ internal class ClaudeControlService(
         registry.crdTabs?.typed(sessionId)
         val route = route(sessionId)
         if (route == null) { warnNoConnection(sessionId); return }
-        hand(sessionId, String(data, Charsets.ISO_8859_1), route) { lost -> route.bytes(data, hold, lost) }
+        hand(sessionId, String(data, Charsets.ISO_8859_1), route) { lost -> route.bytes(data, hold, typed = true, lost) }
     }
 
     /**
@@ -195,8 +195,8 @@ internal class ClaudeControlService(
     internal class InputRoute(
         val text: (String) -> Boolean, val bytes: (ByteArray) -> Boolean, val crd: CrdTermLink? = null, val hover: (String) -> Unit = { text(it) },
     ) {
-        fun text(data: String, hold: Boolean, lost: () -> Unit): Boolean = if (crd != null) crd.text(data, hold, lost) else text(data)
-        fun bytes(data: ByteArray, hold: Boolean, lost: () -> Unit): Boolean = if (crd != null) crd.bytes(data, hold, lost) else bytes(data)
+        fun text(data: String, hold: Boolean, typed: Boolean, lost: () -> Unit): Boolean = if (crd != null) crd.text(data, hold, typed, lost) else text(data)
+        fun bytes(data: ByteArray, hold: Boolean, typed: Boolean, lost: () -> Unit): Boolean = if (crd != null) crd.bytes(data, hold, typed, lost) else bytes(data)
     }
 
     /** Test seam: replaces the transport lookup below (a unit test has no live ET/mosh/SSH). */
@@ -373,7 +373,11 @@ internal class ClaudeControlService(
     }
 
 
-    /** False (nothing sent, said so) without a route, or when the terminal refused it. */
+    /**
+     * False (nothing sent, said so) without a route, or when the terminal refused it. All that goes this way is meant for what the terminal
+     * shows now, so it is `typed`: the mode button (Shift+Tab), Enter and "y" of the bar are keys the user presses over the terminal, and the text
+     * of a message and its Enter belong into the box. Shift+Tab approves an edit and a plan, an Enter anything.
+     */
     fun sendClaudeCommand(sessionId: String, command: String): Boolean {
         val route = route(sessionId)
         if (route == null) {
@@ -381,7 +385,7 @@ internal class ClaudeControlService(
             return false
         }
         FileLogger.log(TAG, "sendClaudeCommand: ${command.length} bytes to $sessionId")
-        return hand(sessionId, command, route) { lost -> route.text(command, hold = false, lost) }
+        return hand(sessionId, command, route) { lost -> route.text(command, hold = false, typed = true, lost) }
     }
 
     /**
@@ -517,7 +521,8 @@ internal class ClaudeControlService(
     /** What of a message went into the tab's terminal; PART = some of it, but not its Enter; DIALOG = nothing, DIALOG_PART = PART, for a dialog is open. */
     private enum class Typed { ALL, PART, NOTHING, DIALOG, DIALOG_PART }
 
-    private fun typeKey(sessionId: String, key: String): Typed = if (typeUser(sessionId, key)) Typed.ALL else Typed.NOTHING
+    /** A key that may say yes says what the terminal showed, like one of the keyboard; an Escape or an arrow goes in any case. */
+    private fun typeKey(sessionId: String, key: String): Typed = if (typeUser(sessionId, key, typed = mayApprove(key))) Typed.ALL else Typed.NOTHING
 
     private suspend fun typeMessage(sessionId: String, text: String): Typed {
         if (text.startsWith("/") && !text.contains('\n') && text.length < 64) return sendSlashCommand(sessionId, text)

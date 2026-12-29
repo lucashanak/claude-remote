@@ -90,7 +90,7 @@ REQUIRED = {
 INT_FIELDS = {"hi", "at", "seq", "iseq", "tseq", "f", "o", "t", "maxFrame", "cols", "rows", "part", "att", "id", "ms", "to",
               "from", "now", "pingMs", "retryMs", "min", "max", "exp", "gen", "n"}
 STR_FIELDS = {"st", "ep", "sid", "dev", "link", "ie", "code", "re", "tag", "cmd", "m", "wid", "u", "enc", "reason",
-              "state", "app", "srv", "conn", "inGen", "owner", "via", "orig", "rule", "msg", "k", "marker"}
+              "state", "app", "srv", "conn", "inGen", "owner", "via", "orig", "rule", "msg", "k", "marker", "see", "saw", "sum"}
 # `resume` has no type here: in HELLO it is an object.
 BOOL_FIELDS = {"fg", "ok", "last", "more", "reset", "redraw", "active", "painted", "quiet", "renew"}
 NONNEG_INT = INT_FIELDS - {"t"}
@@ -655,12 +655,75 @@ TERM_UNKNOWN = {"E_TIMEOUT": "button", "E_IN_PARTIAL": "button"}
 TERM_RANK = [["E_TERM_GEN"], ["E_TERM_HALT"], ["E_IN_EXPIRED"], ["E_IN_SIZE", "E_IN_UNSUPPORTED", "E_IN_UTF8"],
              ["E_TERM_LOCKED"], ["E_BUSY"], ["E_NO_SESSION", "E_TMUX_SOCKET", "E_OFF", "E_SHUTDOWN"], ["E_TERM_PANE"],
              ["E_PANE_MODE"], ["E_TERM_SCROLL"]]
+# Feature term.see (vectors 70, 71), offered only together with term.pty: TIN.see of a k or p says what the client's
+# display showed when the user typed it; the daemon looks for that in the very tmux command that writes.
+FEAT_TERM_SEE = "term.see"
+# Claude's input box; neither it nor a dialog; the dialog TIN.sum is of, with the rows of TIN.saw; the same of a dialog whose top edge is out of sight
+TERM_SEE = {"box", "none", "dialog", "part"}
+TERM_SAW = re.compile(r"[A-Za-z0-9]+([ \n][A-Za-z0-9]+)*")  # words of ASCII letters and digits, one space between; rows by LF
+TERM_MAX_SAW, TERM_MAX_SAW_ROWS = 1024, 16
+TERM_SUM = re.compile(r"[0-9a-f]{64}")
+TERM_SEE_REFUSED = {"E_TERM_SEEN": "self"}  # it was not there: not one byte went in, and it is told after every other reason
+TERM_SEE_RANK = TERM_RANK + [["E_TERM_SEEN"]]
 TERM_END_CODES = TERM_RANK[6]  # a gen refused with one of these passes it on to the inputs that have not started
+
+
+def dialog_signs(row):
+    """What a terminal cannot draw otherwise than tmux holds it: the signs of ASCII, the letters and digits (L*, Nd) of the basic plane.
+    White space counts, as one space, only between two ASCII signs; a mark (M*) as if it was not there."""
+    out, space, before = "", False, False
+    for c in row:
+        cat = unicodedata.category(c)
+        if cat[0] == "M":
+            continue
+        if c.isspace() or c <= " " or c == "\x7f":
+            space = True
+            continue
+        ascii_ = "!" <= c <= "~"
+        if space and before and ascii_:
+            out += " "
+        space, before = False, ascii_
+        if ascii_ or c <= "\uffff" and (cat[0] == "L" or cat == "Nd"):
+            out += c
+    return out
+
+
+def dialog_sum(rows):
+    """What TIN says of the dialog on a screen, (see, sum): SHA-256 of its rows by LF, without the empty ones, from its top edge ("dialog"), or
+    from the top of the screen when the edge is out of sight ("part"), down to its last option. What the user changes himself is not in it: the
+    pointer, the check boxes, the last option, what is added behind the first "Yes" of a permission. (None, None) = nothing to tell."""
+    option = re.compile(r" +(?:❯ *)?([0-9]{1,3})\. ")
+    column = lambda r: (m := option.match(r)) and m.start(1)
+    number = lambda r: int(option.match(r)[1]) if column(r) == at else 0
+    last = lambda f, end: next((i for i in range(end - 1, -1, -1) if f(rows[i])), -1)
+    focus = last(re.compile(r" +❯ *[0-9]{1,3}\. ").match, len(rows))
+    if focus < 0:
+        return None, None
+    at = column(rows[focus])
+    first = last(lambda r: number(r) == 1, focus + 1)
+    end = focus
+    for i in range(focus + 1, len(rows)):
+        if number(rows[i]) == number(rows[end]) + 1:
+            end = i
+    edge = last(lambda r: r.startswith(("─", "▔▔▔")), first)
+    about, added = [], False
+    for i in range(edge + 1, end):
+        r = rows[i]
+        if i >= first:
+            if i == first and re.match(r" [ ❯] 1\. Yes,", r):
+                r, added = "1. Yes", True
+            elif added and number(r) != 2:
+                continue
+            else:
+                r, added = re.sub(r"^( +(?:❯ *)?[0-9]{1,3}\. )\[[^A-Za-z0-9\]]*\] ", r"\1", r), False
+        about.append(dialog_signs(r))
+    about = [x for x in about if x]
+    return ("part" if edge < 0 else "dialog", hashlib.sha256("\n".join(about).encode()).hexdigest()) if about else (None, None)
 
 
 def term_first(codes):
     """The code to tell of those that apply; None when none does."""
-    for group in TERM_RANK:
+    for group in TERM_SEE_RANK:
         for c in codes:
             if c in group:
                 return c
@@ -907,6 +970,10 @@ class TermTable:
                 g.size(h["cols"], h["rows"], h.get("renew", False))
         elif name == "TIN":
             assert h["k"] in "kpmr" and 0 < len(blob) <= TERM_MAX_BLOB and (h["k"] == "p" or not h.get("more"))
+            if "see" in h and (h["see"] not in TERM_SEE or h["k"] not in "kp") or ("saw" in h) != (h.get("see") in ("dialog", "part")) or \
+                    "saw" in h and (len(h["saw"]) > TERM_MAX_SAW or h["saw"].count("\n") >= TERM_MAX_SAW_ROWS or not TERM_SAW.fullmatch(h["saw"])) or \
+                    "sum" in h and ("saw" not in h or not TERM_SUM.fullmatch(h["sum"])):
+                raise ProtoError("E_PROTO", "bad TIN")
             if self.find(h["sid"], h["gen"]):
                 self.gens[h["gen"]].recv(h["n"], h["k"], blob, h.get("more", False))
             elif h["gen"] in self.gens:  # behind what this gen still owes
@@ -3117,6 +3184,135 @@ def build_vectors():
         "64-term-pty-ctrl-c", "term.pty: Ctrl-C alone passes the lock and the stop, never into a pane the user has not seen",
         "A TIN k of exactly 03 needs an ACKed image and the same pane at its receipt and at its write. It opens nothing and "
         "overtakes nothing. Before the first ACK it is E_TERM_LOCKED, after a change of the pane E_TERM_PANE.",
+        excerpt=True))
+
+    # 70, 71. feature term.see (crd 0.5.0)
+    h = hello(feats=("rpc.exec", "ev", "tx", "gzip", FEAT_IN_ONCE, FEAT_TERM_PTY, FEAT_TERM_SEE))
+    see_feats = [x for f in TERM_SERVER_FEATS for x in ((f, FEAT_TERM_SEE) if f == FEAT_TERM_PTY else (f,))]
+    neg = negotiate(h, server_feats=see_feats)
+    bar, dots, opts = "─" * 24, "╌" * 24, [" ❯ 1. Yes", "   2. No", "", " esc to cancel"]
+    script = lambda first: [bar, " Bash command", " a script", "", dots, f" │ {first}"] + [f" │ echo {i}" for i in range(9)] + \
+        [dots, "", " Do you want to proceed?"] + opts
+    edit = lambda n, new: [bar, " Edit file", " a.txt", "", dots, f" {n} -x", f" {n} +{new}", dots, "", " Do you want to make this edit to a.txt?"] + opts
+    ask = lambda first, focus, own="Type something else", note="all of it": [bar, "  Ask · Data", "", "  What about it?"] + \
+        [f"  {'❯' if n == focus else ' '} {n}. {o}" if n else "       " + o for n, o in ((1, first), (0, note), (2, "Cancel"), (0, "nothing"), (3, own))] + ["", "  esc to cancel"]
+    seen_screens = [
+        ("a command", [" ● before", bar, " Bash command", " make file", "", dots, " touch ./x  y", dots, "", " Do you want to proceed?"] + opts),
+        ("the same one, its second option chosen, other text around it", ["● else", bar, " Bash command", " make file", "", dots, " touch ./x  y", dots, "",
+         " Do you want to proceed?", "   1. Yes", " ❯ 2. No", "", " tab to amend"]),
+        ("the same one, words of the user behind both answers", [bar, " Bash command", " make file", "", dots, " touch ./x  y", dots, "",
+         " Do you want to proceed?", "   1. Yes, and then", "           2. run the tests", " ❯ 2. No, never", "", " esc to cancel"]),
+        ("a command with three options", [bar, " Bash command", " make file", "", " Do you want to proceed?", " ❯ 1. Yes", "   2. Yes, and always",
+         "      for touch", "   3. No", "", " esc to cancel"]),
+        ("the same one, words of the user behind the first answer", [bar, " Bash command", " make file", "", " Do you want to proceed?",
+         " ❯ 1. Yes, and then", "      run the tests", "   2. Yes, and always", "      for touch", "   3. No", "", " esc to cancel"]),
+        ("the same one, another second option", [bar, " Bash command", " make file", "", " Do you want to proceed?", " ❯ 1. Yes, and then",
+         "   2. Yes, and always", "      for rm", "   3. No", "", " esc to cancel"]),
+        ("a question with a line between its options", [bar, "  Which?", "  ❯ 1. Keep", bar, "    2. Cancel", bar, "    3. Type something else"]),
+        ("the same one, the pointer below the line", [bar, "  Which?", "    1. Keep", bar, "  ❯ 2. Cancel", bar, "    3. Type something else"]),
+        ("the same one, another option above the line", [bar, "  Which?", "    1. Delete", bar, "  ❯ 2. Cancel", bar, "    3. Type something else"]),
+        ("another sign in it", [bar, " Bash command", " make file", "", dots, " touch /x  y", dots, "", " Do you want to proceed?"] + opts),
+        ("a script", script("touch a")), ("a script with another first row", script("touch b")),
+        ("an edit", edit(1, "one")),
+        ("the next edit of the file, the rows of the first one still in the history", edit(1, "one")[1:7] + edit(1, "two")),
+        ("a plan with a numbered list", ["▔" * 24, "   Ready to code?", "  " + dots, "   1. Change the colour", "   2. Run the tests", "  " + dots, "",
+         "  " + bar, "   Would you like to proceed?", "", "   ❯ 1. Yes", "     2. Tell Claude what to change"]),
+        ("the same plan, words of the user in its last option", ["▔" * 24, "   Ready to code?", "  " + dots, "   1. Change the colour",
+         "   2. Run the tests", "  " + dots, "", "  " + bar, "   Would you like to proceed?", "", "     1. Yes", "   ❯ 2. 1. not so", "        3. fast"]),
+        ("a question", ask("Keep", 1)), ("the same one, the pointer on another option", ask("Keep", 2)), ("the same one, an answer of one's own", ask("Keep", 3, "ano 1")),
+        ("the same words, another first option", ask("Delete", 1)), ("the same words, the first option says something else", ask("Keep", 1, note="for a day")),
+        ("a question with check boxes", ask("[ ] Keep", 1)), ("the same one, a box checked", ask("[✔] Keep", 1)),
+        ("a question whose first option begins like an amended one", ask("Yes, keep it", 1)), ("the same, but not that one", ask("Yes, delete it", 1)),
+        ("letters", [bar, " Příkaz: žluť №5 Привет ٣", " " + opts[0]]),
+        ("wide signs and what some terminals draw behind them", [bar, " 人人 a 🚀 b e\u0301 f", " " + opts[0]]),
+        ("the same with blank second halves", [bar, " 人 人  a 🚀  b e f", " " + opts[0]]),
+        ("without its top edge", script("touch a")[4:]), ("without its top edge, another first row", script("touch b")[4:]),
+        ("the same one, its second option chosen", script("touch a")[4:-4] + ["   1. Yes", " ❯ 2. No"]), ("another part of it on the screen", script("touch a")[6:]),
+        ("without its first option", [" echo", "   ❯ 2. b", "     3. c"]), ("without an option that has the sign", script("touch a")[:-4]),
+        ("nothing above its options", [bar, "", " ❯ 1. Yes"]), ("only its last option", ["   ❯ 3. c", " esc to cancel"]),
+        ("a message in the first column", [bar, " Which?", "❯ 1. a"]), ("an empty screen", []),
+    ]
+    sees = {what: dialog_sum(rows) for what, rows in seen_screens}
+    sums = {what: x[1] for what, x in sees.items()}
+    alike = [("a command", "the same one, its second option chosen, other text around it", "the same one, words of the user behind both answers"),
+             ("a command with three options", "the same one, words of the user behind the first answer"),
+             ("a question with a line between its options", "the same one, the pointer below the line"),
+             ("a plan with a numbered list", "the same plan, words of the user in its last option"),
+             ("a question", "the same one, the pointer on another option", "the same one, an answer of one's own"),
+             ("a question with check boxes", "the same one, a box checked", "a question"),
+             ("without its top edge", "the same one, its second option chosen"),
+             ("wide signs and what some terminals draw behind them", "the same with blank second halves"),
+             tuple(what for what, x in sums.items() if x is None)]
+    assert all(len({sees[w] for w in a}) == 1 for a in alike) and len(alike[-1]) == 5 and \
+        len(set(sums.values())) == len(sums) - sum(len(a) - 1 for a in alike) and \
+        [w for w, x in sees.items() if x[0] == "part"] == ["without its top edge", "without its top edge, another first row",
+        "the same one, its second option chosen", "another part of it on the screen", "without its first option"], sees
+    s = TermScript()
+    s.open(1)
+    s.tin(1, 1, "k", b"a", see="box")
+    s.write(1, [1])
+    s.tin(1, 2, "k", b"1", see="box", note="a dialog has taken the place of the box, and the client had not shown it yet")
+    s.tin(1, 3, "k", b"\r", see="box", note="written together with 2: refused together")
+    s.do("begin", 1, ns=[2])
+    s.do("begin", 1, ns=[3])
+    s.do("done", 1, ns=[2, 3], st="refused", code="E_TERM_SEEN")
+    s.renew(1)
+    s.tin(1, 4, "k", b"1", note="without see: the user answers the dialog on the display")
+    s.write(1, [4])
+    s.tin(1, 5, "p", b"jedna ", more=True, see="box")
+    s.tin(1, 6, "p", b"dva", see="box", note="the first piece speaks for the whole paste")
+    s.do("begin", 1, ns=[5, 6])
+    s.do("done", 1, ns=[5, 6], st="refused", code="E_TERM_SEEN")
+    s.renew(1)
+    s.tin(1, 7, "k", b"x", see="box", note="copy-mode and no box: the other reason is told")
+    s.refuse(1, [7], "E_TERM_SCROLL")
+    s.renew(1)
+    s.tin(1, 8, "k", b"1", see="dialog", saw="Bash command\nmake file\nDo you want to proceed\n2 No", sum=sums["a command"], note="the user answers the dialog on the display")
+    s.write(1, [8])
+    s.tin(1, 9, "k", b"1", see="dialog", saw="Bash command\nmake file\nDo you want to proceed\n2 No", sum=sums["a command"], note="another dialog has taken its place")
+    s.write(1, [9], st="refused", code="E_TERM_SEEN")
+    s.renew(1)
+    s.tin(1, 10, "k", b"1", see="dialog", saw="2 No", note="the display had nothing to tell the dialog by: never written")
+    s.write(1, [10], st="refused", code="E_TERM_SEEN")
+    s.renew(1)
+    s.tin(1, 11, "k", b"1", see="none", note="typed into a shell, and there is no dialog")
+    s.write(1, [11])
+    s.tin(1, 12, "k", b"1", see="part", saw="echo 8\nDo you want to proceed", sum=sums["without its top edge"], note="the top edge of the dialog is out of sight, on both sides")
+    s.tin(1, 13, "k", b"1", see="part", saw="echo 8\nDo you want to proceed", sum=sums["without its top edge"], note="never in one write with the one before it")
+    s.write(1, [12])
+    s.write(1, [13], st="refused", code="E_TERM_SEEN")
+    v = s.doc(
+        "70-term-pty-see", "term.see: a key goes in only while the screen shows what the user saw",
+        "TIN.see is optional and only k and p may carry it: \"box\" = Claude's input box, \"none\" = neither the box nor a dialog, "
+        "\"dialog\" = a dialog: TIN.sum is the SHA-256 of its rows from the top edge down to its last option, that one left out (expect.screens: "
+        "rows of a screen and what is said of them), \"part\" = a dialog whose top edge is out of sight: its rows from the top of the screen. "
+        "TIN.saw are some of these rows: the words of each, ASCII letters and digits, one space between, rows by LF, at most 1024 bytes and 16 "
+        "rows. Without sum there is nothing to tell the dialog by, and nothing goes in. The daemon compares see and sum right before each write, which "
+        "holds no other input then, and asks for the rows (every one must be on the "
+        "screen), the box or the lack of a dialog in the same tmux command that writes; when it is not so not one byte goes in: refused E_TERM_SEEN, the lowest of all reasons. Without "
+        "see nothing changes. A client sends it only when WELCOME offers term.see. expect.codes and expect.rank add to those "
+        "of vector 53.",
+        expect={"negotiation": neg, "codes": {"refused": TERM_SEE_REFUSED}, "rank": TERM_SEE_RANK[-1:],
+                "screens": [{"note": what, "rows": rows, "see": sees[what][0], "sum": sums[what]} for what, rows in seen_screens]},
+        model={"negotiate": {"serverProto": list(SERVER_PROTO), "serverFeats": see_feats, "serverMaxFrame": DEFAULT_MAX_FRAME}})
+    v["frames"] = [fr("c2s", "HELLO", h), fr("s2c", "WELCOME", W(neg, {}))] + v["frames"]
+    V.append(v)
+
+    s = TermScript(*"ABCDEFGHI")
+    for c in "ABCDEFGHI":
+        s.open(1, conn=c)
+    s.tin(1, 1, "k", b"a", see="panel", note="not a value of see")
+    s.tin(1, 1, "m", b"\x1b[<0;5;6M", conn="B", see="box", note="only k and p are typed")
+    s.tin(1, 1, "r", b"\x1b[?6c", conn="C", see="box")
+    s.tin(1, 1, "k", b"1", conn="D", see="dialog", note="a dialog without its rows")
+    s.tin(1, 1, "k", b"1", conn="E", see="dialog", saw="Do you want to proceed?", note="only letters, digits, a space, LF")
+    s.tin(1, 1, "k", b"1", conn="F", see="box", saw="Bash command", note="the box has no rows")
+    s.tin(1, 1, "k", b"1", conn="G", see="dialog", saw="\n".join("a" * 17), note="17 rows")
+    s.tin(1, 1, "k", b"1", conn="H", see="dialog", saw="2 No", sum=sums["a command"].upper(), note="a sum is 64 digits, a to f small")
+    s.tin(1, 1, "k", b"1", conn="I", see="none", sum=sums["a command"], note="a sum without a dialog")
+    V.append(s.doc(
+        "71-neg-term-pty-see", "term.see: another value of see, saw or sum, and see on a mouse event or a reply, end the connection",
+        "The codec accepts the frames; the layer ends the connection with E_PROTO and writes nothing.",
         excerpt=True))
 
     # 65-69. feature rpc.cmd (batch B7)

@@ -495,12 +495,17 @@ func TestCmd200ReadsAtOnce(t *testing.T) {
 	if ran != maxPerHost || busy != 200-maxPerHost || starts() != maxPerHost {
 		t.Fatalf("ran %d busy %d starts %d", ran, busy, starts())
 	}
-	for i := 0; i < 100 && g.running() > 0; i++ {
-		time.Sleep(10 * time.Millisecond)
+	left := func() (jobs, conns int, buf int64) {
+		g.h.mu.Lock()
+		defer g.h.mu.Unlock()
+		return len(g.h.jobs), len(g.h.byConn), g.h.hostBuf
 	}
-	g.h.mu.Lock()
-	jobs, conns, buf := len(g.h.jobs), len(g.h.byConn), g.h.hostBuf
-	g.h.mu.Unlock()
+	jobs, conns, buf := left()
+	// the slot is free before the answer is sent, its bytes only behind it: they are held until then
+	for i := 0; i < 100 && (jobs != 0 || conns != 0 || buf != 0); i++ {
+		time.Sleep(10 * time.Millisecond)
+		jobs, conns, buf = left()
+	}
 	if jobs != 0 || conns != 0 || buf != 0 {
 		t.Fatalf("left: %d jobs, %d connections, %d bytes", jobs, conns, buf)
 	}
@@ -535,7 +540,7 @@ func TestCmdKeepsContentOutOfTheLog(t *testing.T) {
 	errAnswer(g.send(t, c, expFrame(8, "fav.write", favAdd(mark), 5000, 9*time.Second, text)))
 	errAnswer(g.exec(t, c, 9, "accounts.list", "yes "+mail+" | head -c 200000", 5000))
 	errAnswer(g.exec(t, c, 10, "accounts.list", "echo "+mail+"; sleep 5", 300))
-	for i := 0; i < 500 && g.running() > 0; i++ { // a job gives its bytes back behind its answer
+	for i := 0; i < 500 && (g.running() > 0 || g.held() != 0); i++ { // a job gives its bytes back behind its answer
 		time.Sleep(10 * time.Millisecond)
 	}
 	g.h.mu.Lock()

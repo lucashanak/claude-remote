@@ -116,19 +116,19 @@ class CrpGoldenVectorsTest {
     fun everyVectorOfTheIndexDecodesReEncodesOrFailsAsRecorded() {
         val index = CrpGolden.index()
         val ids = CrpGolden.ids()
-        assertEquals(79, index["count"]!!.jsonPrimitive.content.toInt())
-        assertEquals(79, ids.size)
+        assertEquals(81, index["count"]!!.jsonPrimitive.content.toInt())
+        assertEquals(81, ids.size)
         var pos = 0
         var neg = 0
         for (id in ids) {
             val v = CrpGolden.load(id)
             if ("frames" in v) { checkPositive(id); pos++ } else { checkNegative(id); neg++ }
         }
-        assertEquals(67, pos)
+        assertEquals(69, pos)
         assertEquals(12, neg)
-        // D7: the test read every file of the directory (79 vectors + index), not a cached subset
+        // D7: the test read every file of the directory (81 vectors + index), not a cached subset
         val onDisk = CrpGolden.dir.listFiles()!!.map { it.name }.filter { it.endsWith(".json") }.toSet()
-        assertEquals(80, onDisk.size, "files in protocol/crp/golden")
+        assertEquals(82, onDisk.size, "files in protocol/crp/golden")
         assertTrue(CrpGolden.read.containsAll(onDisk), "not read: ${onDisk - CrpGolden.read}")
     }
 

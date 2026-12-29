@@ -197,8 +197,13 @@ func TestTermMarker(t *testing.T) {
 		}
 	}
 	must(t, os.WriteFile(m, []byte(same+"\n"), 0o600))
-	c.open("claude-server-a", 80, 24)
-	waitFor(t, 3*time.Second, "the own client of Stage A to go", func() bool { return !attached(same) })
+	last := c.open("claude-server-a", 80, 24)
+	for end := time.Now().Add(3 * time.Second); attached(same); time.Sleep(10 * time.Millisecond) {
+		if time.Now().After(end) { // told apart: tmux did not answer crd in time (term-marker), or the marker was not ours any more
+			t.Fatalf("the own client %s of Stage A stays; marker %q, crd's %q, detach-client called %d times, state %s\n%s", same,
+				fileText(dir, "itest-"+link1), g.own().tty, g.count("detach-client"), last.state, g.d.log())
+		}
+	}
 	if !attached(foreign) {
 		t.Fatal("the client of another session went too")
 	}

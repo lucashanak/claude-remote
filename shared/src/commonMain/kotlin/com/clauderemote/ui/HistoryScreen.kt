@@ -57,8 +57,6 @@ fun HistoryScreen(
      * greater than sessions.size, a banner is shown. 0 = unknown/not yet scanned.
      */
     totalCount: Int = 0,
-    /** The servers whose list is not the whole one (killed for memory, time up); told above whatever came. */
-    incomplete: List<String> = emptyList(),
     onBack: () -> Unit,
     onRefresh: () -> Unit,
     onResume: (ClaudeHistorySession) -> Unit,
@@ -67,6 +65,8 @@ fun HistoryScreen(
     recentlyClosed: (@Composable () -> Unit)? = null,
     /** Names of the servers whose last scan did not come back: their rows are from before, or missing. */
     failedServers: List<String> = emptyList(),
+    /** The servers whose list is not the whole one (killed for memory, time up); told above whatever came. */
+    incomplete: List<String> = emptyList(),
     listState: LazyListState = rememberLazyListState(),
 ) {
     val c = CRTheme.colors

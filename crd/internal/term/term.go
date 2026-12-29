@@ -6,6 +6,7 @@
 package term
 
 import (
+	"fmt"
 	"io"
 	"os"
 	"slices"
@@ -115,6 +116,7 @@ type Handler struct {
 	writing int
 	faults  map[tmuxgate.SessionKey]time.Time // zero time = quarantine
 	counts  map[string]int64
+	refused map[string]int64 // by the kind of the input: a pointer that moves must not hide a lost key
 	beat    time.Time
 
 	closing sync.Mutex // clients are closed one by one: many at once is what tmux crashed on
@@ -124,7 +126,7 @@ type Handler struct {
 func New(tm Tmux, paths daemon.Paths, log func(ev string, kv ...any)) *Handler {
 	h := &Handler{tm: tm, paths: paths, log: log, turns: &lane.Lanes{}, bufs: &lane.Buffers{}, mem: &budget{max: daemon.TermBudget},
 		all: map[*daemon.TermGen]*attach{}, last: map[[2]string]*attach{}, starts: map[string][]time.Time{},
-		faults: map[tmuxgate.SessionKey]time.Time{}, counts: map[string]int64{}, beat: time.Now()}
+		faults: map[tmuxgate.SessionKey]time.Time{}, counts: map[string]int64{}, refused: map[string]int64{}, beat: time.Now()}
 	h.idle = sync.NewCond(&h.mu)
 	return h
 }
@@ -273,6 +275,7 @@ func (h *Handler) Stats(add func(k, v string)) {
 	}
 	slices.Sort(codes)
 	add("term_codes", strings.Join(append(codes, "-")[:max(len(codes), 1)], ","))
+	add("term_refused_kinds", fmt.Sprintf("k:%d,p:%d,m:%d,r:%d", h.refused["k"], h.refused["p"], h.refused["m"], h.refused["r"]))
 }
 
 // Heartbeat is the last turn of the watch.

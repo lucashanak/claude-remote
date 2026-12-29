@@ -187,6 +187,12 @@ private object TerminalScroll {
     val scrolledUp = mutableStateOf(false)
     val pendingOutput = mutableStateOf(false)
 
+    /**
+     * Makes the two states before the first composition: made by the first output of a terminal, on a thread of its own, they are younger
+     * than the snapshot a composition may be reading them in, and that ends the app.
+     */
+    fun create() = Unit
+
     /** Latched while off-bottom output arrives; cleared on return to the bottom. */
     private var sawOutputWhileScrolled = false
 
@@ -241,6 +247,7 @@ fun main() {
     MacMetal.decide()
     com.clauderemote.ui.components.DesktopWindowing.inWindowSurfaces = NativeWayland.active
     com.clauderemote.ui.DesktopRuntime.windowSystem = NativeWayland.settingsNote()
+    TerminalScroll.create()
     runApp()
 }
 
@@ -347,7 +354,7 @@ private fun runApp() = application {
     // iteration). Shadow emulators per session would lift this — left for later.
     sessionOrchestrator.screenReader = { sessionId ->
         if (tabManager.activeTabId.value != sessionId || sessionOrchestrator.terminalIsStale(sessionId)) null
-        else readJediTermSnapshot(termWidget, rowCount = 16)
+        else readJediTermSnapshot(termWidget)
     }
     sessionOrchestrator.fullScreenReader = { sessionId ->
         if (tabManager.activeTabId.value != sessionId || sessionOrchestrator.terminalIsStale(sessionId)) null

@@ -202,7 +202,7 @@ internal class InputCrdRig(
         /**
          * Claude's input box over the recorded screens: a bracketed paste and typed keys fill it, Enter sends it, a long text
          * shows as Claude's marker. Files in its directory: `raw` (every byte), `sent` (a JSON line per message), `escapes`;
-         * it reads `dialog` (the permission dialog: Enter and digits answer it = `approved`, Escape denies), `paste-ms` (a paste
+         * it reads `dialog` (the permission dialog, for the file it names instead of APPROVED: Enter and digits answer it = `approved`, Escape denies), `paste-ms` (a paste
          * is drawn that late) and `enter-ms` (the box is cleared that late after Enter).
          */
         private val TUI = """
@@ -223,15 +223,16 @@ internal class InputCrdRig(
                 head, body = t.split("\n", 1)
                 return body.split("\n"), [int(x) for x in head.split(":")[4:6]]
             idle, _ = rows("empty")
-            ask, askcur = rows("permission")
+            asked, askcur = rows("permission")
             at = next(i for i, r in enumerate(idle) if "\u276f" + NB in r)
-            box, via, dialog = "", set(), False
+            box, via, dialog, about = "", set(), False, ""
             def size():
                 h, w = struct.unpack("HHHH", fcntl.ioctl(1, termios.TIOCGWINSZ, b"\0" * 8))[:2]
                 return h, w
             def draw():
                 h, w = size()
                 if dialog:
+                    ask = [r.replace("APPROVED", about or "APPROVED") for r in asked]
                     cut = max(0, len(ask) - 1 - h)
                     out, x, y = ask[cut:cut + h], askcur[0], askcur[1] - cut
                 else:
@@ -256,8 +257,9 @@ internal class InputCrdRig(
             last = None
             buf = b""
             while True:
-                dialog = os.path.exists(path("dialog"))
-                now = (size(), dialog, box)
+                try: dialog, about = True, open(path("dialog")).read()
+                except OSError: dialog, about = False, ""
+                now = (size(), dialog, about, box)
                 if now != last:
                     draw(); last = now
                     if not os.path.exists(path("ready")): add("ready", b"x")
