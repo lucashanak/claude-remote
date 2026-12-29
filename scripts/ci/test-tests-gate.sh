@@ -823,7 +823,7 @@ LINES
 if grep -nE '\|\| *(true|:)|set \+e|-skip|-short|exit 0' "$CGT"; then bad=1; msg="$msg tolerated or narrowed"; fi
 out="$msg"; check crd_go_test_script_pinned "$bad" "$msg"
 
-# tests.yml split of the test lanes. The jobs `unit` and `integration` are matrices whose part i of n runs
+# tests.yml split of the test lanes. The jobs `unit`, `integration` and `integration-crd` are matrices whose part i of n runs
 # -PtestShard=<i>/<n>: the matrix must list exactly 1..n of the n in the command (a missing part would drop its classes
 # unseen), with nothing conditional or tolerated. The integration lane (B2 C0i-5) besides: the job `integration` runs :shared:integrationTest with
 # -PcrItHeavy=false, the job `integration-crd` with -PcrItHeavy=only (both values select from one class list in
@@ -844,10 +844,10 @@ jobs = d["jobs"]
 errs = []
 BIN = "${{ runner.temp }}/crd-it/crd-linux-amd64"
 BUILD = 'bash crd/build.sh "$RUNNER_TEMP/crd-it"'
-PARTS = {"unit": 4, "integration": 5}
+PARTS = {"unit": 4, "integration": 5, "integration-crd": 2}
 UNIT = "./gradlew :shared:desktopTest -PtestShard=${{ matrix.shard }}/%d" % PARTS["unit"]
 WANT = {"integration": "./gradlew :shared:integrationTest -PcrItHeavy=false -PtestShard=${{ matrix.shard }}/%d" % PARTS["integration"],
-        "integration-crd": "./gradlew :shared:integrationTest -PcrItHeavy=only"}
+        "integration-crd": "./gradlew :shared:integrationTest -PcrItHeavy=only -PtestShard=${{ matrix.shard }}/%d" % PARTS["integration-crd"]}
 IFOK = {"integration": (None,), "integration-crd": (None,)}  # allowed `if` of the setup-go, build and test steps
 # A bare word: a camel-case (or kebab-case) abbreviation of the task name, `iT`, `intTest`, `integration-test`. After a ':'
 # (a task path, any project prefix: Gradle resolves `:sh:` to `:shared:`) also a mere prefix of the name, `:shared:integ`,
@@ -907,6 +907,13 @@ for name, n in PARTS.items():
         if k in j: errs.append("%s job has %s" % (name, k))
     t = j.get("timeout-minutes")
     if type(t) is not int or not 0 < t < 55: errs.append("%s timeout-minutes %r, want below the gate's 55" % (name, t))
+# upload-artifact@v4 refuses a name the run already has: each part uploads under a name of its own, the jobs as well
+ups = [(name, str((s.get("with") or {}).get("name"))) for name, j in jobs.items() for s in j.get("steps", [])
+       if str(s.get("uses", "")).startswith("actions/upload-artifact@")]
+for name, a in ups:
+    if name in PARTS and not a.endswith("-${{ matrix.shard }}"): errs.append("%s uploads %r from every part" % (name, a))
+if len({a for _, a in ups}) != len(ups): errs.append("two uploads share a name: %r" % ups)
+if [n for n, _ in ups].count("integration-crd") != 2: errs.append("integration-crd does not upload its reports and its diagnostics")
 u = [st for st in (jobs.get("unit") or {}).get("steps", []) if "desktopTest" in str(st.get("run", ""))]
 if len(u) != 1 or u[0]["run"].strip() != UNIT or set(u[0]) != {"name", "run"}: errs.append("unit does not run exactly %r: %r" % (UNIT, u))
 c = jobs.get("integration-crd")
@@ -940,6 +947,31 @@ elif m == "unit-part-lost": j["unit"]["strategy"]["matrix"]["shard"].pop(0)
 elif m == "part-excluded": j["unit"]["strategy"]["matrix"]["exclude"] = [{"shard": 2}]
 elif m == "unit-narrowed": next(s for s in j["unit"]["steps"] if "desktopTest" in str(s.get("run", "")))["run"] += " --tests '*A*'"
 elif m == "unit-gone": del j["unit"]
+elif m == "crd-part-1-only": j["integration-crd"]["strategy"]["matrix"]["shard"] = [1]
+elif m == "crd-part-2-only": j["integration-crd"]["strategy"]["matrix"]["shard"] = [2]
+elif m == "crd-part-twice": j["integration-crd"]["strategy"]["matrix"]["shard"] = [1, 1]
+elif m == "crd-part-extra": j["integration-crd"]["strategy"]["matrix"]["shard"].append(3)
+elif m == "crd-part-excluded": j["integration-crd"]["strategy"]["matrix"]["exclude"] = [{"shard": 2}]
+elif m == "crd-no-matrix": del j["integration-crd"]["strategy"]
+elif m == "crd-fail-fast": j["integration-crd"]["strategy"]["fail-fast"] = True
+elif m == "crd-count": it("integration-crd")["run"] = it("integration-crd")["run"].replace("/2", "/3")
+elif m == "crd-one-value": it("integration-crd")["run"] = it("integration-crd")["run"].replace("${{ matrix.shard }}", "1")
+elif m == "crd-no-shard": it("integration-crd")["run"] = it("integration-crd")["run"].split(" -PtestShard")[0]
+elif m == "crd-count-and-matrix":
+    j["integration-crd"]["strategy"]["matrix"]["shard"] = [1, 2, 3]
+    it("integration-crd")["run"] = it("integration-crd")["run"].replace("/2", "/3")
+elif m == "crd-if": j["integration-crd"]["if"] = "matrix.shard == 1"
+elif m == "crd-needs": j["integration-crd"]["needs"] = ["unit"]
+elif m == "crd-continue-on-error": j["integration-crd"]["continue-on-error"] = "${{ matrix.shard == 2 }}"
+elif m == "crd-step-continue-on-error": it("integration-crd")["continue-on-error"] = True
+elif m == "crd-no-timeout": del j["integration-crd"]["timeout-minutes"]
+elif m == "crd-no-bin": del it("integration-crd")["env"]
+elif m in ("crd-artifact-shared", "crd-artifact-of-integration"):
+    for s in j["integration-crd"]["steps"]:
+        if "upload-artifact" in str(s.get("uses", "")):
+            n = s["with"]["name"]
+            s["with"]["name"] = n.replace("-${{ matrix.shard }}", "") if m == "crd-artifact-shared" else n.replace("-crd-", "-")
+elif m == "crd-no-upload": j["integration-crd"]["steps"] = [s for s in j["integration-crd"]["steps"] if "upload-artifact" not in str(s.get("uses", ""))]
 elif m == "job-env": j["integration"].setdefault("env", {})["ORG_GRADLE_PROJECT_crBurst"] = "true"
 elif m != "control": sys.exit("unknown edit " + m)
 yaml.safe_dump(d, open(sys.argv[2], "w"), sort_keys=False)
@@ -952,7 +984,10 @@ out="$r"; check "tests_yml_integration_split_mutant[control]" "$bad" "the unedit
 for m in "step:./gradlew :shared:integ" "step:./gradlew :shared:integration" "step:./gradlew :sh:iT" \
     "step:./gradlew :sha:integTest" "step:./gradlew :shared:INTEG" "step:./gradlew integration-test" \
     "step:./gradlew iT" narrowed tolerated set+e if-false job-env \
-    part-lost unit-part-lost part-excluded unit-narrowed unit-gone; do
+    part-lost unit-part-lost part-excluded unit-narrowed unit-gone \
+    crd-part-1-only crd-part-2-only crd-part-twice crd-part-extra crd-part-excluded crd-no-matrix crd-fail-fast \
+    crd-count crd-one-value crd-no-shard crd-count-and-matrix crd-if crd-needs crd-continue-on-error \
+    crd-step-continue-on-error crd-no-timeout crd-no-bin crd-artifact-shared crd-artifact-of-integration crd-no-upload; do
   ymut "$m"; r=$(tests_yml_split "$TMP/fx-tests.yml"); bad=0
   if [ "$r" = OK ] || cmp -s "$TMP/fx-tests.control.yml" "$TMP/fx-tests.yml"; then bad=1; fi
   out="$r"; check "tests_yml_integration_split_mutant[$m]" "$bad" "edit accepted or not applied: $r"
@@ -1044,13 +1079,14 @@ exec(open(sys.argv[1]).read())
 lines, root = kts_lines(open(sys.argv[2]).read()), kts_lines(open(sys.argv[3]).read())
 HEAD = "val integrationTest by tasks.registering(Test::class) {"
 # The CI parts (-PtestShard): the class that decides a part and the one place that applies it, word for word. The verdict
-# depends on the class name and n alone, so the parts 1..n take every class once; the seconds (not pinned) only balance.
-SHARD = """class TestShard(private val index: Int, count: Int, seconds: Map<String, Int>) : Spec<FileTreeElement>, java.io.Serializable {
+# depends on the class name, n and the seconds, the same in all parts of a commit, so the parts 1..n take every class
+# once; the seconds (not pinned, see crd_heavy_parts) only balance.
+SHARD = """class TestShard(private val index: Int, count: Int, seconds: List<Map<String, Int>>) : Spec<FileTreeElement>, java.io.Serializable {
 private val parts = count
 private val placed = HashMap<String, Int>().also { placed ->
-for ((_, group) in seconds.entries.groupBy { it.key.endsWith("IntegrationTest") || it.key == "CrdFixtureSelfTest" }) {
+for (group in seconds) {
 val load = IntArray(count)
-for ((name, s) in group.sortedWith(compareBy({ -it.value }, { it.key }))) {
+for ((name, s) in group.entries.sortedWith(compareBy({ -it.value }, { it.key }))) {
 val part = load.indices.minByOrNull { load[it] }!!
 placed[name] = part; load[part] += s
 }
@@ -1173,6 +1209,34 @@ for c in "PENDING|" "PENDING|CrdIntegrationTest.kt a/CrdFixture.kt" "OK|$H" "OK|
   case "$want" in FAIL) case "$r" in OK|PENDING) bad=1 ;; esac ;; *) [ "$r" = "$want" ] || bad=1 ;; esac
   out="$r"; check "crd_heavy_classes_fixture[${c#*|}]" "$bad" "want $want, got $r"
 done
+# No part of integration-crd is empty: the heavy classes have a map of their own in testSeconds, and TestShard gives the
+# first n classes of a map to n different parts, so n listed classes that exist are enough. A listed class without a file
+# must take no room (the filterKeys behind the map). Gradle fails an empty part too ("No tests found"), but only on GHA.
+crd_heavy_parts() { # build.gradle.kts integration-source-dir parts -> OK | errors
+  python3 - "$TMP/kts.py" "$1" "$2" "$3" <<'PY'
+import os, re, sys
+exec(open(sys.argv[1]).read())
+code, n = kts_strip(open(sys.argv[2]).read())[0], int(sys.argv[4])
+heavy = {p.lstrip("*") for p in re.findall(r'"([^"]*)"', re.search(r"val crdHeavy = listOf\(([^)]*)\)", code).group(1))}
+m = re.search(r"^val testSeconds = listOf\((.*?)^class TestShard\(", code, re.S | re.M)
+maps = [] if m is None else re.split(r"\bmapOf\(", m.group(1))[1:]
+DROP = ').filterKeys { file("src/desktopIntegrationTest/kotlin/com/clauderemote/integration/$it.kt").exists() }'
+here = os.path.join(sys.argv[3], "kotlin/com/clauderemote/integration")
+errs = []
+own = [x for x in maps if any('"%s"' % h in x for h in heavy)]
+if len(own) != 1: errs.append("the heavy classes are in %d maps of testSeconds, want one of their own" % len(own))
+else:
+    names = [k for k, s in re.findall(r'"(\w+)" to (\d+)', own[0]) if int(s) > 0]
+    there = [k for k in names if os.path.exists(os.path.join(here, k + ".kt"))]
+    if set(there) - heavy: errs.append("classes of another job in the map of the heavy ones: %r" % sorted(set(there) - heavy))
+    if len(set(there) & heavy) < n: errs.append("%d heavy classes with a time, want at least one for each of %d parts" % (len(set(there) & heavy), n))
+    if DROP not in own[0]: errs.append("a class without a file takes room in the balance")
+print("OK" if not errs else "; ".join(errs))
+PY
+}
+CRD_PARTS=$(python3 -c 'import sys, yaml; print(len(yaml.safe_load(open(sys.argv[1]))["jobs"]["integration-crd"]["strategy"]["matrix"]["shard"]))' "$WFDIR/tests.yml" 2>/dev/null)
+r=$(crd_heavy_parts "$SHARED_BUILD" "$IT_SRC" "${CRD_PARTS:-0}"); bad=0; [ "$r" = OK ] && [ "${CRD_PARTS:-0}" -gt 1 ] || bad=1
+out="$r"; check crd_heavy_parts "$bad" "parts ${CRD_PARTS:-none}: $r"
 # kmut SRC OUT [OLD NEW]... : SRC with each OLD (found exactly once) replaced by NEW; an empty OLD appends NEW
 kmut() {
   python3 - "$@" <<'PY'
@@ -1185,6 +1249,20 @@ for old, new in zip(pairs[::2], pairs[1::2]):
 open(out, "w").write(s)
 PY
 }
+# edits of the times: NAME|sed script (each must be refused, and must have changed the file)
+for c in "one class left|/^    \"CmdCrdInt/,/^).filterKeys/{/^)/!d};/^).filterKeys/i\\    \"TermCrdIntegrationTest\" to 252," \
+    "no heavy times|/^    \"CmdCrdInt/,/^).filterKeys/{/^)/!d}" \
+    "a heavy class among the others|s/^    \"SshTransportIntegrationTest\" to 232,/    \"TermCrdIntegrationTest\" to 252,&/" \
+    "another class among the heavy ones|s/^    \"CmdCrdIntegrationTest\" to 400,/    \"CrdIntegrationTest\" to 81,&/" \
+    "zero times|/^    \"CmdCrdInt/,/^).filterKeys/s/ to [0-9]*/ to 0/g" \
+    "a missing class takes room|s/^)\.filterKeys .*/))/"; do
+  sed "${c#*|}" "$SHARED_BUILD" > "$TMP/fx-build.gradle.kts"
+  r=$(crd_heavy_parts "$TMP/fx-build.gradle.kts" "$IT_SRC" 2); bad=0
+  if [ "$r" = OK ] || [ -z "$r" ] || cmp -s "$SHARED_BUILD" "$TMP/fx-build.gradle.kts"; then bad=1; fi
+  out="$r"; check "crd_heavy_parts_mutant[${c%%|*}]" "$bad" "edit accepted or not applied: $r"
+done
+fx; r=$(crd_heavy_parts "$SHARED_BUILD" "$TMP/fx" 2); bad=0; case "$r" in OK|"") bad=1 ;; esac
+out="$r"; check "crd_heavy_parts_mutant[classes without files]" "$bad" "accepted: $r"
 # a list in a comment is no list: the real one still holds
 kmut "$SHARED_BUILD" "$TMP/fx-build.gradle.kts" '    val crdHeavy = listOf(' $'    // val crdHeavy = listOf("*Nope")\n    val crdHeavy = listOf('
 fx $H; r=$(crd_heavy_classes "$TMP/fx-build.gradle.kts" "$TMP/fx"); bad=0

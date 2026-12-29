@@ -388,11 +388,13 @@ val integrationTest by tasks.registering(Test::class) {
 
 // ---- CI shards ---------------------------------------------------------------------------------------------
 // `-PtestShard=<i>/<n>` runs the i-th of n parts of desktopTest or integrationTest; tests.yml runs the parts as a
-// matrix. The part of a class is a function of its name and n alone, so every class (also one nobody listed here) is in
-// exactly one part. The seconds only balance the parts: classes measured above ~8 s on GHA (run 52419014518), the rest
-// is spread by hash. A stale number makes a part slower, never incomplete. Without the property everything runs.
+// matrix. The part of a class follows from its name, n and the numbers below, which all parts of a commit share, so every
+// class (also one nobody listed here) is in exactly one part. The seconds only balance the parts: classes measured above
+// ~8 s on GHA (run 52419014518), the rest is spread by hash. A stale number makes a part slower, never incomplete.
+// Without the property everything runs.
 // The block and the class TestShard are pinned word for word in scripts/ci/test-tests-gate.sh.
-val testSeconds = mapOf(
+// Each map is balanced apart: desktopTest, the job integration, the job integration-crd.
+val testSeconds = listOf(mapOf(
     // desktopTest
     "DialogScriptShellTest" to 150, "OwnerDialogShellTest" to 107, "ChatHistoryViewTest" to 64,
     "CrdTabWiringTest" to 46, "FallbackSettleWaitTest" to 43, "ReconnectLivenessTest" to 41,
@@ -408,7 +410,8 @@ val testSeconds = mapOf(
     "EvRouteServiceTest" to 10, "FreshCreateParseTest" to 10, "WatcherCharacterizationTest" to 10,
     "ChannelOpenTest" to 9, "ChannelSuspectTest" to 9, "JschCrpPipeTest" to 9, "AccountsScreenTest" to 8,
     "ExecNoFreshConnectionTest" to 8, "LegacyPollerBudgetTest" to 8, "RenameUncertainTest" to 8,
-    // integrationTest (the classes of the job integration-crd run apart from the parts and are not listed)
+), mapOf(
+    // integrationTest -PcrItHeavy=false
     "SshTransportIntegrationTest" to 232, "ChannelHealthIntegrationTest" to 207, "ChannelBudgetIntegrationTest" to 169,
     "DriftV20IdentityIntegrationTest" to 144, "DriftV20IntegrationTest" to 113, "ExecRerouteIntegrationTest" to 112,
     "RestoreScriptIntegrationTest" to 83, "CrdIntegrationTest" to 81, "HasSessionNoServerIntegrationTest" to 76,
@@ -417,15 +420,21 @@ val testSeconds = mapOf(
     "CrdFixtureSelfTest" to 29, "PoolV2IntegrationTest" to 28, "DriftPrefixesIntegrationTest" to 24,
     "DriftV22IntegrationTest" to 21, "CrdRetryNowIntegrationTest" to 17, "StreamdCharacterizationIntegrationTest" to 10,
     "LazyAttachIntegrationTest" to 9, "FreshLaunchIntegrationTest" to 8,
-)
+), mapOf(
+    // integrationTest -PcrItHeavy=only (run 52426480909). CmdCrdIntegrationTest comes with crd 0.5.0 (~400 s on the dev
+    // box); a class whose file is not there yet takes no room in the balance.
+    "CmdCrdIntegrationTest" to 400, "TermCrdIntegrationTest" to 252, "StartCrdIntegrationTest" to 122,
+    "InputCrdIntegrationTest" to 98, "CrdEvIntegrationTest" to 95, "TxCrdIntegrationTest" to 79,
+    "TxHandoverIntegrationTest" to 74,
+).filterKeys { file("src/desktopIntegrationTest/kotlin/com/clauderemote/integration/$it.kt").exists() })
 
-class TestShard(private val index: Int, count: Int, seconds: Map<String, Int>) : Spec<FileTreeElement>, java.io.Serializable {
+class TestShard(private val index: Int, count: Int, seconds: List<Map<String, Int>>) : Spec<FileTreeElement>, java.io.Serializable {
     private val parts = count
     private val placed = HashMap<String, Int>().also { placed ->
-        // the slowest first, each to the least loaded part; unit and integration classes are balanced apart
-        for ((_, group) in seconds.entries.groupBy { it.key.endsWith("IntegrationTest") || it.key == "CrdFixtureSelfTest" }) {
+        // the slowest first, each to the least loaded part
+        for (group in seconds) {
             val load = IntArray(count)
-            for ((name, s) in group.sortedWith(compareBy({ -it.value }, { it.key }))) {
+            for ((name, s) in group.entries.sortedWith(compareBy({ -it.value }, { it.key }))) {
                 val part = load.indices.minByOrNull { load[it] }!!
                 placed[name] = part; load[part] += s
             }
