@@ -441,6 +441,31 @@ class LiveFileCanaryTest {
         assertTrue(e.message!!.contains("symlink target"), e.message)
     }
 
+    /** Makes `~/.claude` of the fake live home, one of the roots the canary walks from, a symlink to a directory next to it. */
+    private fun rootAsSymlink(): File {
+        val link = File(live, ".claude")
+        val dir = File(live, "claude-a")
+        assertTrue(link.renameTo(dir))
+        Files.createSymbolicLink(link.toPath(), dir.toPath())
+        return link
+    }
+
+    @Test fun aWatchedRootThatIsASymlinkRetargetedFails() {
+        val link = rootAsSymlink()
+        val other = File(live, "claude-b").apply { mkdirs() }
+        val e = failure {
+            Files.delete(link.toPath())
+            Files.createSymbolicLink(link.toPath(), other.toPath())
+        }
+        assertTrue(e.message!!.contains("$link was modified") && e.message!!.contains("symlink target"), e.message)
+    }
+
+    @Test fun aWatchedRootThatIsASymlinkDeletedFails() {
+        val link = rootAsSymlink()
+        val e = failure { Files.delete(link.toPath()) }
+        assertTrue(e.message!!.contains("$link was deleted"), e.message)
+    }
+
     @Test fun volatileLiveFilesMayChangeWithoutAFalseAlarm() {
         // measured: written by live processes all the time (see CONFIG_LIVE_TOP / REMOTE_LIVE_NAMES)
         File(live, ".claude/history.jsonl").writeText("a\n")

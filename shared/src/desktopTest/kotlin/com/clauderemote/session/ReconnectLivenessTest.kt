@@ -82,6 +82,9 @@ class ReconnectLivenessTest {
     /** How much longer than in fact a tab was up when it is lost: one lost within its first 5 s is connected again only after 4 s. */
     @Volatile private var older = 0L
 
+    /** False: the new shells stay silent, and the attach goes out after its 3 s wait for a prompt. */
+    @Volatile private var prompts = true
+
     /** A new shell shows its prompt: the attach waits 3 s for one. */
     private fun prompt(o: SessionOrchestrator, id: String) = terminalIO(o).run {
         if (getBuffer(id).isEmpty()) initBuffer(id)
@@ -94,7 +97,7 @@ class ReconnectLivenessTest {
         o.connectionRegistry.remoteExec = QuietExec
         o.earlyDeathClockSeam = { System.currentTimeMillis() + older }
         o.reconnectShellSeam = { s ->
-            prompt(o, s.id)
+            if (prompts) prompt(o, s.id)
             val fake = FakeSession()
             BudgetFixture.connectedManager(storage, fake).also { shells += fake to it }
         }
@@ -160,6 +163,7 @@ class ReconnectLivenessTest {
 
     // ---- body 2: a loss reported during the reconnect is not lost ---------------------------------------------------
 
+    /** On the real clock: the loss comes within 5 s of the reconnect, so the next one waits its 4 s and still runs. */
     @Test fun aLossReportedAfterTheCheckRunsTheReconnectAgain() {
         val o = orchestrator()
         val t = tab()
@@ -169,7 +173,6 @@ class ReconnectLivenessTest {
         emit = { text ->
             if ("Reconnected!" in text && reported.getAndIncrement() == 0) {
                 shells[0].first.connected = false
-                older = 10_000
                 runBlocking { o.autoReconnect(t, emit) }
             }
         }
@@ -196,7 +199,9 @@ class ReconnectLivenessTest {
         eventually("ACTIVE") { tabs.getTab("t1")!!.status == SessionStatus.ACTIVE && logLines.any { "Auto-reconnect succeeded for t1" in it } }
     }
 
+    /** Over a shell that shows no prompt: the attach goes out all the same once the 3 s are over. */
     @Test fun aLossReportedDuringASuccessfulReconnectOverALiveShellStartsNothing() {
+        prompts = false
         val o = orchestrator()
         val t = tab()
         val reported = AtomicInteger()

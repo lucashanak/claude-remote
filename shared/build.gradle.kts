@@ -389,27 +389,34 @@ val integrationTest by tasks.registering(Test::class) {
 // ---- CI shards ---------------------------------------------------------------------------------------------
 // `-PtestShard=<i>/<n>` runs the i-th of n parts of desktopTest or integrationTest; tests.yml runs the parts as a
 // matrix. The part of a class is a function of its name and n alone, so every class (also one nobody listed here) is in
-// exactly one part. The seconds only balance the parts: classes measured above ~8 s on GHA (run 49883319798), the rest
+// exactly one part. The seconds only balance the parts: classes measured above ~8 s on GHA (run 52419014518), the rest
 // is spread by hash. A stale number makes a part slower, never incomplete. Without the property everything runs.
 // The block and the class TestShard are pinned word for word in scripts/ci/test-tests-gate.sh.
 val testSeconds = mapOf(
     // desktopTest
-    "StreamdReaderCharacterizationTest" to 113, "ReconnectLivenessTest" to 88, "OwnerDialogShellTest" to 58,
-    "FallbackSettleWaitTest" to 43, "BackgroundParkTest" to 40, "RenameLegacyLoopTest" to 34, "HookStateNotifyTest" to 34,
-    "TxHandoverTest" to 33, "FavoriteCommandsShellTest" to 32, "EventSinkSeamTest" to 25, "FreshCreateParseTest" to 25,
-    "ChannelBudgetSitesTest" to 21, "FullTransportTest" to 19, "StdinScriptShellTest" to 17, "RenameReconnectTest" to 17,
-    "SockhealRefusalBrakeTest" to 15, "OpenedAdoptionWiringTest" to 15, "LiveFileCanaryTest" to 13,
-    "SessionSwitchShellTest" to 12, "OrchestratorReleaseTest" to 11, "CrpEvSourceThreadsTest" to 11,
-    "CrpTxSourceThreadsTest" to 11, "GatedExecChannelsTest" to 11, "EvRouteServiceTest" to 10,
-    "WatcherCharacterizationTest" to 10, "ChannelSuspectTest" to 9, "ChannelOpenTest" to 9, "JschCrpPipeTest" to 9,
-    // integrationTest
-    "ChannelHealthIntegrationTest" to 196, "ChannelBudgetIntegrationTest" to 167, "ExecRerouteIntegrationTest" to 111,
-    "DriftV20IdentityIntegrationTest" to 94, "CrdIntegrationTest" to 80, "HasSessionNoServerIntegrationTest" to 76,
-    "DriftV20IntegrationTest" to 74, "RestoreScriptIntegrationTest" to 62, "ExecWiringIntegrationTest" to 58,
-    "RenameDriftIntegrationTest" to 42, "HookScriptIntegrationTest" to 35, "SessionOpsIntegrationTest" to 34,
-    "ReconnectLivenessIntegrationTest" to 31, "ExecRoutingIntegrationTest" to 29, "CrdFixtureSelfTest" to 27,
-    "PoolV2IntegrationTest" to 26, "DriftPrefixesIntegrationTest" to 19, "CrdRetryNowIntegrationTest" to 17,
-    "StreamdCharacterizationIntegrationTest" to 10,
+    "DialogScriptShellTest" to 150, "OwnerDialogShellTest" to 107, "ChatHistoryViewTest" to 64,
+    "CrdTabWiringTest" to 46, "FallbackSettleWaitTest" to 43, "ReconnectLivenessTest" to 41,
+    "ReplyServerCommandTest" to 39, "HookStateNotifyTest" to 34, "TxHandoverTest" to 34, "BackgroundParkTest" to 33,
+    "TerminalScreenDialogTest" to 28, "EventSinkSeamTest" to 25, "TranscriptViewTest" to 23,
+    "ChannelBudgetSitesTest" to 21, "FullTransportTest" to 19, "SessionOpsParseTest" to 19, "RenameReconnectTest" to 16,
+    "TranscriptStreamPollTest" to 16, "TranscriptTasksAndPicturesTest" to 16, "LiveFileCanaryTest" to 15,
+    "OpenedAdoptionWiringTest" to 15, "SockhealRefusalBrakeTest" to 15, "TerminalScreenDraftsTest" to 15,
+    "AttachMenuTest" to 14, "FavoriteCommandsShellTest" to 14, "SshManagerInputOrderTest" to 14,
+    "OrchestratorReleaseTest" to 13, "StdinScriptShellTest" to 13, "TranscriptCardsDrawTest" to 13,
+    "HistoryLoaderTest" to 12, "LauncherScreenTest" to 12, "SessionSwitchShellTest" to 12,
+    "CrpEvSourceThreadsTest" to 11, "CrpTxSourceThreadsTest" to 11, "GatedExecChannelsTest" to 11,
+    "EvRouteServiceTest" to 10, "FreshCreateParseTest" to 10, "WatcherCharacterizationTest" to 10,
+    "ChannelOpenTest" to 9, "ChannelSuspectTest" to 9, "JschCrpPipeTest" to 9, "AccountsScreenTest" to 8,
+    "ExecNoFreshConnectionTest" to 8, "LegacyPollerBudgetTest" to 8, "RenameUncertainTest" to 8,
+    // integrationTest (the classes of the job integration-crd run apart from the parts and are not listed)
+    "SshTransportIntegrationTest" to 232, "ChannelHealthIntegrationTest" to 207, "ChannelBudgetIntegrationTest" to 169,
+    "DriftV20IdentityIntegrationTest" to 144, "DriftV20IntegrationTest" to 113, "ExecRerouteIntegrationTest" to 112,
+    "RestoreScriptIntegrationTest" to 83, "CrdIntegrationTest" to 81, "HasSessionNoServerIntegrationTest" to 76,
+    "ExecWiringIntegrationTest" to 59, "SessionOpsIntegrationTest" to 53, "RenameDriftIntegrationTest" to 50,
+    "HookScriptIntegrationTest" to 38, "ExecRoutingIntegrationTest" to 32, "ReconnectLivenessIntegrationTest" to 31,
+    "CrdFixtureSelfTest" to 29, "PoolV2IntegrationTest" to 28, "DriftPrefixesIntegrationTest" to 24,
+    "DriftV22IntegrationTest" to 21, "CrdRetryNowIntegrationTest" to 17, "StreamdCharacterizationIntegrationTest" to 10,
+    "LazyAttachIntegrationTest" to 9, "FreshLaunchIntegrationTest" to 8,
 )
 
 class TestShard(private val index: Int, count: Int, seconds: Map<String, Int>) : Spec<FileTreeElement>, java.io.Serializable {
