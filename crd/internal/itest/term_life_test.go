@@ -488,11 +488,14 @@ func TestTermPanics(t *testing.T) {
 					t.Fatalf("panic %d: %s (without the seam CRD_TEST_TERM_PANIC the gen lives on)", i+1, st)
 				}
 			}
-			n := g.count("attach-session")
-			c.sub("claude-server-x", 80, 24).wantEnd("refused:" + crp.ETermFault)
-			if g.count("attach-session") != n {
-				t.Fatal("a session in quarantine was attached")
-			}
+			// not by the calls of tmux: the client whose reader panicked at once writes its line in the recorder later, or never
+			x := c.sub("claude-server-x", 80, 24)
+			x.wantEnd("refused:" + crp.ETermFault)
+			c.see(func() {
+				if x.attached {
+					t.Fatal("a session in quarantine was attached")
+				}
+			})
 			b.want(b.keys("y\r"), "applied")
 			c.in("claude-server-a", 1, "zpráva\r")
 			waitFor(t, 10*time.Second, "the message", func() bool { return strings.Contains(fileText(dir, "sent"), "zpráva") })

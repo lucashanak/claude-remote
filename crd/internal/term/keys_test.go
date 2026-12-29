@@ -165,6 +165,10 @@ func TestCleanPaste(t *testing.T) {
 func TestMouse(t *testing.T) {
 	c := tmuxgate.TermClient{Cols: 80, Rows: 24, WinCols: 80, WinRows: 23, StatusRows: 1,
 		Panes: [][4]int{{0, 0, 39, 22}, {41, 0, 79, 22}}}
+	moves := c
+	moves.Moves = c.Panes[1:]
+	far := moves
+	far.Zoomed = true
 	top, zoom := c, c
 	top.StatusTop, zoom.Zoomed = true, true
 	for _, tc := range []struct {
@@ -181,6 +185,10 @@ func TestMouse(t *testing.T) {
 		{"\x1b[<0;1;1M", top, false, false}, {"\x1b[<0;1;24M", top, true, true},
 		{"\x1b[<0;1;1Mx", c, false, false}, {"x\x1b[<0;1;1M", c, false, false}, {"", c, false, false},
 		{"\x1b[<0;1;1M\x1b[<0;1;24M", c, false, false},
+		{"\x1b[<35;50;5M", moves, true, false}, {"\x1b[<3;50;5M", moves, true, false}, {"\x1b[<3;50;5M\x1b[<0;50;5M", moves, true, true},
+		{"\x1b[<35;5;5M", moves, false, false}, {"\x1b[<35;50;5M", c, false, false}, {"\x1b[<35;50;5m", moves, false, false},
+		{"\x1b[<3;50;5m", moves, false, false}, {"\x1b[<39;50;5M", moves, false, false}, {"\x1b[<7;50;5M", moves, false, false},
+		{"\x1b[<35;5;5M", far, true, false}, {"\x1b[<35;5;5M", zoom, false, false}, {"\x1b[<35;50;24M", far, false, false},
 	} {
 		click, ok := parseMouse([]byte(tc.in), &tc.c)
 		if ok != tc.ok || ok && click != tc.click {

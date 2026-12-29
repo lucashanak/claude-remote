@@ -211,7 +211,8 @@ Does (B7, 0.4.0): `term.pty` ("term.pty" below), offered in WELCOME; the app use
 (`docs/connection.md` "Terminals over crd").
 
 Does (B7, 0.5.0): `rpc.cmd`, the app's small commands over `rpc exec` ("rpc.cmd" below), offered in WELCOME whenever
-`rpc.exec` is; the app uses it only where `crd-cmd` is on.
+`rpc.exec` is; the app uses it only where `crd-cmd` is on. And `term.see`, offered together with `term.pty`: a key goes in
+only while the screen still shows what the user saw ("What the user saw" under "term.pty"); the same version takes moves of the mouse.
 
 Does not: the durable `in` and attaches the daemon holds without a client (B3); the Kotlin client, the release job and the
 Settings action that installs (B2). crd never offers `term` or `in`; a frame that needs them is `BYE E_PROTO`, and so
@@ -523,6 +524,9 @@ E_SHUTDOWN`/`E_OFF`; the rpcs that were running get no `RPCRES`. An `RPC` whose 
 stop (or the end of its connection) came starts nothing: the admission checks again under the lock that admits the
 job. `crd.off` removed: rpc runs again.
 
+The slot, on the host and on the connection, is free before the final `RPCRES` goes out: a client may send the next rpc as soon as it
+has the answer.
+
 **Log and stats.** One line per rpc, without its output: `ev=rpc conn id tag cmd=<first 8 hex of sha256> rc ms rule`.
 Stats: `rpc` (count), `rpc_p50_ms`, `rpc_p90_ms` (last 256), `denied`, `pids` (−1 when unknown, always in test mode),
 `orphans`; the daemon's line also has `mem_limit_kb` (the runtime's soft limit, 163840 in production, 0 = none). The
@@ -608,8 +612,10 @@ From step 5 on every failure is `unknown`. No step starts later than 7.5 s after
 screen without white space because a narrow pane wraps it; a numbered option; the count of hidden rows (`↑ 23 mor…`); the top
 edge of a panel (`▔▔▔`, `/model` and `/help`). An answer of Claude that ends in a numbered list is therefore `E_DIALOG` too in a
 pane too low to show the box; either way nothing is typed. With the box: options or hidden rows under a rule, or the line of a
-dialog put aside ("You can answer in a moment", "Send or clear your message to answer"). That line counts only whole, or cut
+dialog put aside ("You can answer in a moment", "Send or clear your message to answer", "Claude has a question for you…" of a plan). That line counts only whole, or cut
 with `…`, and at most 3 rows of notices above the box. An answer that starts with the same words is no dialog.
+A long name of the session covers the upper rule of the box: that row right above the box, ending in " ─" in the colour of the lower
+rule, is its rule (`coveredRule`, the same rule as `InputBoxAwk.kt` and `jarvismail`).
 
 **One writer a session.** A plan takes the session's turn before it looks at the pane and keeps it to its end, with the 300 ms
 behind an Escape; a terminal (`term.pty`) that types there takes the same turn. The turn belongs to the session, not to its
@@ -643,13 +649,17 @@ it; its running one ends normally.
 
 **After a Claude update** record its screens again and add them to `testdata/screens`: a changed box or dialog
 is refused (`E_NO_PROMPT`), a changed hint line of a dialog without a box too, but the line above the box while a dialog waits
-("You can answer in a moment") is known only by its exact words. Record narrow panes too (24x10, 15x30, 10x40, 10x5).
+("You can answer in a moment", "Claude has a question for you…" for a plan) is known only by its exact words. Record narrow panes too (24x10, 15x30, 10x40, 10x5).
+`term.see` knows the box by its first column only: put each new screen into the list of `tmuxgate/box_test.go` and of the app's
+`ClaudeInputBoxTest`, or on the list of those with the box. When Claude changes that column the app no longer finds the box and the
+protection is gone without a word. The same goes for the sign on the option of a dialog (`termDialog`, `ClaudeInputBox.seen`, `dialogs` in
+both tests). A new top edge of the dialogs is not silent: `sum` is missing and every answer is refused twice.
 
 ## term.pty
 
 A tab's terminal over crd (B7): `SUB{st:"term.pty"}` starts a tmux client on a PTY of the daemon, its output comes in `TOUT`,
 keys go up in `TIN` and every one gets its result in `TINACK`. The frames and the rules of the wire (the image lock, the
-stop behind a hole, the order of the results) are in `daemon/term.go`, in `gen.py` and in vectors 51 to 64. What follows is
+stop behind a hole, the order of the results) are in `daemon/term.go`, in `gen.py` and in vectors 51 to 64, 70 and 71. What follows is
 what the daemon does with tmux. Off without the rest of crd: `touch ~/.claude-remote/crd-term.off`.
 
 **The client.** `tmux -N -T sync -S <socket> attach-session -E -t $N` (the id the name had when it was looked up), typed in `tmuxgate/term.go`. It takes a server of
@@ -657,7 +667,8 @@ version 3.5a with `detach-on-destroy on`, and a session whose panes have `allow-
 write the end of an image itself. The watch asks for all terminals once a second in one tmux process. A client that is on another
 session than at its start ends (`detached external`, `gone ended`, `gone server-changed`); no answer from tmux proves nothing.
 `~/.claude-remote/clients/<marker>` names the device's client, as over SSH: the next one of the device detaches it, if it is on
-the same session. The file is never read or written through a link.
+the same session; when tmux does not answer three times, the old client stays and the log says `term-marker`. The file is never read
+or written through a link.
 Before `TSTATE attached` tmux is asked twice (the session, the clients), each at most 2 s, so on a starved box it may take
 seconds (4.3 s was the most measured, load about 100); the first image then has 2 s, else `refused E_TERM_IMAGE`.
 
@@ -678,9 +689,38 @@ input switched off. The write itself asks the last of these again in the same co
 between. In copy-mode the key ends copy-mode and is refused (`E_TERM_SCROLL`), as on SSH, where it would be lost. A write without
 an answer is `unknown`, never repeated.
 
+**What the user saw (`term.see`, vectors 70 and 71).** A dialog comes as ordinary output, which locks nothing, and Claude's dialogs
+take a digit without an Enter: one typed into the box, into a shell or for the dialog before could answer a dialog the user had not
+seen. `TIN.see` on a `k` or `p` says what the client's display showed; `Gate.TermWrite` then asks for it in the very `if-shell` that writes:
+- `"box"`: Claude's input box (`termBox`). `"none"`: neither the box nor a dialog, so no option of a dialog has the sign (`termDialog`).
+  `"dialog"`: the very dialog of the display, all of it. `TIN.sum` is the SHA-256 of its rows from the top edge (a rule at the first column, or
+  `▔▔▔`) to the first option, so also of a long script or a diff. Right before the write crd reads the screen, takes the same sum
+  (`tmuxgate.DialogSum`; `ClaudeInputBox.seen` in the app; `expect.screens` of vector 70 are the screens both must agree on) and refuses
+  any other. The signs of ASCII, the letters and the digits count; frames, emoji and accents of their own do not, as an emulator may draw
+  them otherwise. The options are not in it: the pointer may have moved, and an answer of one's own stands in one.
+- A display that does not show the top edge sends no `sum`, and nothing goes in: what is out of sight cannot be compared.
+- `TIN.saw` is the second bar, for what is drawn between that look and the write: rows of the dialog and its options without the chosen one,
+  as words of ASCII letters and digits, at most 1024 B and 16 rows (tmux gives up a longer format). Every one must be on the screen.
+  Only such words get into the format, never a character tmux would take for a command.
+- The sign of the box is a first column of `❯` or `!` and a no-break space, or the line over a clipped box. Only the box has it: a message in
+  the history has a plain space, an option of a dialog is indented. A dialog put aside above the box leaves the box, which has the keys.
+- The text is loaded before the question (`load-buffer … ; if-shell …`), for every write: tmux waits for stdin there, and behind the
+  question the pane would go on drawing.
+- Something else on the screen: looked for twice more, 40 ms apart, each time behind the whole check and `exp` (a redraw may take the box away for a moment). Then
+  not one byte goes in and every input of the batch is `refused E_TERM_SEEN`, the lowest of the reasons. Only inputs with the same `see` and `saw`
+  share a batch (the same `sum` too). An input of several batches is asked about before each; gone behind the first one it is `unknown E_IN_PARTIAL`.
+- `see` of a paste is that of its first piece. It is not looked at for Ctrl-C alone. Any other value, or `see` on `m` or `r`, is a
+  violation. Without `see` nothing is asked.
+- The cost is within the noise of a key (no process more, about 0.15 ms of the tmux server). An answer to a dialog costs one more
+  `capture-pane`.
+- Measured before `sum` came (Claude 2.1.358): the second of two "1" for a dialog approved the next one when that differed only in rows
+  nobody compared (another edit of the same file, a script with another first row), as the rows of the first stood in the history.
+
 **Paste, mouse, replies.** A paste goes in whole, with the bracket marks inside it removed. Mouse events are written into the PTY
 (tmux has to find the pane), only the left button and the wheel, only over a pane, and only while the mouse bindings are the ones
-tmux 3.5a starts with (`term/testdata/mouse-3.5a.txt`): others could run anything. A reply of the emulator is let through once,
+tmux 3.5a starts with (`term/testdata/mouse-3.5a.txt`): others could run anything. A move with no button (35, or the 3 JediTerm
+sends, written as 35) goes only over the active pane, when its program asks for every move (`mouse_all_flag`), without modifiers;
+elsewhere it is refused, which stops nothing. A reply of the emulator is let through once,
 for a question tmux asked within the last 2 s.
 
 **Whose size.** `quiet` (a client that only comes back) starts with `ignore-size` and touches neither the window nor the marker until
@@ -695,12 +735,19 @@ PTY, so also when crd is killed.
 In the test mode only, `CRD_TEST_TERM_PANIC=<reader|parser|writer|watcher>:<sid>` makes one.
 
 **Stats.** Sums only, never a time or a length of a single key: `term` (open now), `term_opened`, `term_drops`, `term_backups`,
-`term_halts`, `term_applied`, `term_refused`, `term_unknown`, `term_codes`. The daemon sets `RLIMIT_CORE` to 0 at its start.
+`term_halts`, `term_applied`, `term_refused`, `term_unknown`, `term_codes`, `term_refused_kinds`
+(keys, pastes, mouse, replies). The daemon sets `RLIMIT_CORE` to 0 at its start.
 It does not use `PR_SET_DUMPABLE`: that hides `/proc/<pid>/exe`, which the installer reads.
 
 **Known limits.**
 - A key outside the table is refused `E_IN_UNSUPPORTED`, and the input behind it stops until the next image. The table has F1 to F12
   alone, not with a modifier, and neither `ESC[27;5;99~` nor the arrows with Shift+Alt (`;4`) or all three (`;8`): the app must not send them.
+- `term.see` does not close the last step: a dialog Claude has written and tmux has not read yet (measured: up to 16 ms), or a key Claude
+  has not read yet. Claude also switches what the keys do before it draws, and only Claude can close that: a "1" typed into the box
+  (`see` = `"box"`) in a race with a dialog approved it in 2 of 48 tries, 40 were refused; it had arrived 0.04 and 0.12 s before the first
+  frame with the dialog (a frame every 30 ms). Without `see` 10 of 15 did, and aimed right around the drawing 0 of 84. Dialogs the same to
+  the letter are one, also those that differ only in what Claude cuts off ("↑ 3 more lines") or in signs the sum leaves out, and a copy of the box in the first column (`cat` of a recorded screen)
+  counts as the box. Over SSH nothing of this can be asked: a live digit may answer a dialog that came up to about 0.15 s behind it.
 - tmux does not tell whether a menu, a popup or its prompt is open on a client. Keys then still go into the pane.
 - With `extended-keys on` in a program, Alt and a character may be coded otherwise than tmux itself would.
 - Core dumps piped to a program (`core_pattern` with `|`) are not stopped by the limit 0.

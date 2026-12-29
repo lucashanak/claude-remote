@@ -402,6 +402,7 @@ type tgen struct {
 	link       *slowLink
 	state      string
 	stateAt    time.Time
+	attached   bool // it had a client of tmux
 	out        []byte
 	imgs       []image
 	acked      int64
@@ -465,6 +466,7 @@ func (c *termConn) take(f crp.Frame) {
 			c.fail("TSTATE %v", h)
 		}
 		g.state, g.stateAt = strings.TrimSuffix(st+":"+reason, ":"), time.Now()
+		g.attached = g.attached || st == "attached"
 	case crp.TINACK:
 		from, _ := crp.Int(h, "from")
 		n, _ := crp.Int(h, "n")

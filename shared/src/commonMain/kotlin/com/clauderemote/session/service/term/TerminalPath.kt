@@ -1,5 +1,7 @@
 package com.clauderemote.session.service.term
 
+import com.clauderemote.session.service.crp.codec.CrpSee
+import com.clauderemote.session.service.crp.codec.CrpTermPty
 import com.clauderemote.session.ClaudeInputBox
 import com.clauderemote.session.ScreenStateSnapshot
 import com.clauderemote.session.service.crp.conn.CrpLog
@@ -30,7 +32,7 @@ internal interface CrdTabsHost {
     /** Text for the tab's emulator; [processed] once, false when nothing took it. */
     fun output(sessionId: String, text: String, processed: (Boolean) -> Unit)
 
-    /** The bottom rows of the tab's terminal as the emulator shows them; null = they cannot be read. Not called under a lock. */
+    /** The screen of the tab's terminal as the emulator shows them; null = they cannot be read. Not called under a lock. */
     suspend fun screen(sessionId: String): ScreenStateSnapshot?
 
     /** The app knows, from a hook event or the transcript, of a dialog that waits in the tab. */
@@ -511,17 +513,21 @@ internal class CrdTabs(
             if (refused) once(false)
         }
 
-        override fun takesText(answer: (Boolean) -> Unit) {
+        override fun takesText(answer: (Boolean) -> Unit) =
+            look({ answer(it == true) }) { ClaudeInputBox.takesText(it) && mine() && !host.dialogKnown(id) } // last: the app may have heard of one since the key was pressed
+
+        override fun shows(answer: (CrpSee?) -> Unit) = look(answer, ClaudeInputBox::seen)
+
+        private fun <T> look(answer: (T?) -> Unit, read: (ScreenStateSnapshot) -> T?) {
             scope.launch {
-                val yes = try {
-                    mine() && host.screen(id)?.let(ClaudeInputBox::takesText) == true && mine() &&
-                        !host.dialogKnown(id) // last: the app may have heard of one since the key was pressed
+                val seen = try {
+                    if (mine()) host.screen(id)?.let(read) else null
                 } catch (e: CancellationException) {
                     throw e
                 } catch (_: Exception) {
-                    false
+                    null
                 }
-                answer(yes)
+                answer(seen)
             }
         }
 
@@ -869,6 +875,7 @@ internal class NoticeBar {
         fun reasonOf(code: String): String = when (code) {
             "E_TERM_SCROLL" -> "posouval ses v historii"
             "E_TERM_PANE" -> "přepnul se panel"
+            CrpTermPty.SEEN -> "obrazovka se mezitím změnila"
             "E_TERM_LOCKED" -> "načítám obrazovku"
             "E_PANE_MODE" -> "session je ve výběru oken"
             "E_BUSY" -> "právě se odesílá zpráva z chatu"

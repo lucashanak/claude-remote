@@ -1,18 +1,27 @@
 package com.clauderemote.session
 
+import com.clauderemote.session.service.crp.CrpGolden
+import com.clauderemote.session.service.crp.codec.CrpSee
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.boolean
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import java.io.File
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
-/** Over every screen recorded from the real Claude Code (`crd/internal/input/testdata/screens`), as the platforms read it: 16 rows. */
+/** Over every screen recorded from the real Claude Code (`crd/internal/input/testdata/screens`), as the platforms read it: the whole of it. */
 class ClaudeInputBoxTest {
     private val dir = generateSequence(File(System.getProperty("user.dir")).absoluteFile) { it.parentFile }
         .map { File(it, "crd/internal/input/testdata/screens") }.first { it.isDirectory }
 
     private fun snap(rows: List<String>, cursor: Int = rows.indexOfLast { it.startsWith("❯\u00a0") }, cols: Int = 120) =
-        ScreenStateSnapshot(rows.takeLast(16).map { RowSnapshot(it.padEnd(cols), BooleanArray(cols)) }, cols, cursor - maxOf(0, rows.size - 16))
+        ScreenStateSnapshot(rows.map { RowSnapshot(it.padEnd(cols), BooleanArray(maxOf(cols, it.length))) }, cols, cursor)
 
     private fun lines(name: String) = File(dir, "$name.txt").readText().removeSuffix("\n").split("\n")
 
@@ -32,6 +41,112 @@ class ClaudeInputBoxTest {
         val names = dir.list()!!.map { it.removeSuffix(".txt") }.sorted()
         assertEquals(emptySet(), takes - names.toSet())
         assertEquals(takes.sorted(), names.filter { ClaudeInputBox.takesText(snap(rows(it), cursor(it))) })
+    }
+
+    private val noBox = setOf(
+        "ask_question", "ask_question_own_answer", "help_panel", "model_dialog", "narrow_ask_question_10x40", "narrow_ask_question_10x5",
+        "narrow_edit_file_10x5", "narrow_edit_file_24x10", "narrow_help_panel_24x10", "narrow_model_dialog_10x5", "narrow_permission_10x40",
+        "narrow_permission_10x5", "narrow_permission_15x30", "narrow_permission_24x10", "permission", "permission_again", "small_permission",
+        "transcript_view", "trust_folder", "v2_1_339_permission",
+    )
+
+    /** The daemon's test has the same list (`crd/internal/tmuxgate/box_test.go`). */
+    @Test fun theBoxIsShownOnEveryScreenThatHasIt() {
+        val names = dir.list()!!.map { it.removeSuffix(".txt") }.sorted()
+        assertEquals(noBox.sorted(), names.filterNot { ClaudeInputBox.shown(snap(rows(it), cursor(it))) })
+    }
+
+    /** What is said of a dialog: the daemon's test (`dialogs`) looks for the same rows in the same screens. */
+    private val dialogs = mapOf(
+        "ask_question" to "Ask Colour\nWhich colour\n2 Blue\n3 Type something else", "ask_question_own_answer" to "Ask Colour\nWhich colour\n1 Red\n2 Blue",
+        "model_dialog" to "Select model\nYour pick is the default for new sessions For other models use model",
+        "permission" to "Bash command\nmake file\ntouch srv demo APPROVED\nDo you want to proceed",
+        "permission_again" to "Bash command\nmake file\ntouch srv demo APPROVED\nDo you want to proceed",
+        "small_permission" to "", "v2_1_339_permission" to "Bash command\nmake file\ntouch srv demo APPROVED\nDo you want to proceed",
+    )
+
+    @Test fun whatIsSeenOnEveryScreen() {
+        val seen = dir.list()!!.map { it.removeSuffix(".txt") }.associateWith { ClaudeInputBox.seen(snap(rows(it), cursor(it))) }
+        assertEquals(noBox, seen.filterValues { it != CrpSee.BOX }.keys)
+        assertEquals(dialogs.keys, seen.filterValues { it?.saw != null }.keys)
+        for ((name, want) in dialogs) assertTrue(seen[name]!!.saw!!.startsWith(want), "$name ${seen[name]}")
+        assertTrue(seen["permission"]!!.saw!!.endsWith("\n4 No"), "${seen["permission"]}")
+        assertEquals(setOf("small_permission"), seen.filterValues { it?.saw != null && it.sum == null }.keys, "its top edge is out of sight")
+        // no dialog that could be told: then the daemon lets nothing into one
+        assertEquals(noBox - dialogs.keys, seen.filterValues { it == CrpSee.NONE }.keys)
+    }
+
+    /** The screens the client and the daemon must agree on. */
+    @Test fun theSumIsTheDaemons() {
+        val screens = CrpGolden.expect(CrpGolden.byNumber("70"))["screens"]!!.jsonArray.map { it.jsonObject }
+        assertTrue(screens.size > 15)
+        for (s in screens) {
+            val rows = s["rows"]!!.jsonArray.map { it.jsonPrimitive.content }
+            for (cols in listOf(0, 60)) assertEquals(s["sum"]!!.jsonPrimitive.contentOrNull, ClaudeInputBox.seen(snap(rows, 0, cols))?.sum, s["note"].toString())
+        }
+    }
+
+    @Test fun aDialogIsToldByWhatItAsks() {
+        fun seen(vararg rows: String) = ClaudeInputBox.seen(snap(rows.toList(), 0))
+        for (none in listOf(arrayOf("$ ls", "a 1. b", "$ "), arrayOf("❯ echo"), arrayOf("  1. a list", "$ "), arrayOf("  Esc to cancel"), arrayOf("text", "❯ 1. a message that was sent")))
+            assertEquals(CrpSee.NONE, seen(*none), none.joinToString())
+        assertNull(ClaudeInputBox.seen(snap(emptyList(), 0)))
+        assertEquals(CrpSee.dialog("1", null), seen(rule, " ❯ 1. Yes"), "nothing to tell it by")
+        val a = seen("old", rule, " Příkaz: rm -rf ./x", "╌╌╌", " Really?", " ❯ 1. Yes", "   2. No", " esc to cancel")!!
+        assertEquals("P kaz rm rf x\nReally\n2 No", a.saw)
+        val b = seen("new", rule, " Příkaz: rm -rf ./x", "╌╌╌", " Really?", "   1. Yes", " ❯ 2. No", " esc to cancel")!!
+        assertEquals(a.sum, b.sum, "another option"); assertEquals("P kaz rm rf x\nReally\n1 Yes", b.saw)
+        // the second bar takes what fits, from below; the sum is of all rows
+        val many = Array(24) { "row $it" }
+        val long = seen(rule, *many, " ❯ 1. Yes", "   2. No")!!
+        assertEquals((9..23).map { "row $it" } + "2 No", long.saw!!.lines())
+        many[0] = "row z"; val other = seen(rule, *many, " ❯ 1. Yes", "   2. No")!!
+        assertEquals(long.saw, other.saw); assertTrue(long.sum != other.sum && other.sum != null)
+        val saw = ClaudeInputBox.seen(snap(listOf(rule) + List(8) { "$it " + "w".repeat(300) } + " ❯ 1. Yes", 0, 400))!!.saw!!
+        assertEquals(3, saw.lines().size); assertTrue(saw.startsWith("5 "))
+        assertNull(seen(*many, " ❯ 1. Yes")!!.sum, "its top edge is out of sight")
+    }
+
+    /** The name of the session over the whole upper rule: the screens of `InputBoxAwkTest`, which reads the colours as well. */
+    @Test fun theNameInTheUpperRule() {
+        val onlyColours = setOf("text that ends like the rule, in the colour of text", "text above in another colour", "text above, no colours at all",
+            "name, the closing rule in the default colour after 39", "name, the closing rule in the default colour after 0", "rules in the default colour after 39")
+        val json = generateSequence(dir) { it.parentFile }.map { File(it, "tools/jarvis/fixtures/input-box.json") }.first { it.isFile }
+        for (v in Json.parseToJsonElement(json.readText()).jsonArray.map { it.jsonObject }) {
+            val name = v["name"]!!.jsonPrimitive.content
+            val rows = v["screen"]!!.jsonPrimitive.content.replace(Regex("\u001b\\[[0-9;]*m"), "").lines()
+            val want = v["box"]!!.jsonPrimitive.boolean || name in onlyColours
+            assertEquals(want || name == "plain rule, no lower rule", ClaudeInputBox.shown(snap(rows, cols = 0)), "shown: $name") // its box may be cut off below
+            assertEquals(want, ClaudeInputBox.takesText(snap(rows, cols = 0)), "takesText: $name")
+        }
+    }
+
+    /** From use (27. 12. 2026): a long name and a numbered list in the answer above it were taken for a dialog. */
+    @Test fun aListAboveTheBoxOfALongName() {
+        val name = " Another Claude session sent a message: <t… ─"
+        val list = listOf("● Pick one:", "", "  1. First thing", "  2. Second thing", "")
+        val box = listOf(name, "❯\u00a0", rule, "  ⏸ manual mode on")
+        val dialog = listOf(rule, " Bash command", " Do you want to proceed?", " ❯ 1. Yes", "   2. No", "", " esc to cancel", name)
+        fun takes(rows: List<String>, cursor: Int = rows.indexOfLast { it.startsWith("❯\u00a0") }) = ClaudeInputBox.takesText(snap(rows, cursor))
+        assertTrue(takes(list + box)); assertEquals(CrpSee.BOX, ClaudeInputBox.seen(snap(list + box)))
+        assertFalse(takes(list + dialog, 8)); assertTrue(ClaudeInputBox.seen(snap(list + dialog, 8))!!.sum != null)
+        assertFalse(takes(list + box + dialog, 12), "an answer that looks like the box above a dialog")
+        assertTrue(ClaudeInputBox.seen(snap(list + box + dialog, 12))!!.sum != null)
+        assertFalse(takes(list + "  You can answer in a moment" + "" + box), "a dialog put aside")
+        assertFalse(takes(listOf(rule) + list + box), "a panel above the box: its rule must be a whole one, and it counts")
+        assertFalse(takes(list + name + box.drop(1).dropLast(2)), "no lower rule")
+    }
+
+    @Test fun theShownBoxMayBeTallClippedOrOfAShell() {
+        fun shown(screen: List<String>, cursor: Int) = ClaudeInputBox.shown(snap(screen, cursor))
+        val tall = listOf("text", rule, "❯\u00a0a", "  b", "  c", "  d", "  e", rule, "  hint")
+        for (row in -1..8) assertEquals(row in 2..6, shown(tall, row), "the cursor in row $row")
+        assertTrue(shown(listOf(rule, "!\u00a0ls", rule), 1))
+        val clipped = listOf("─── ↑ 14 more ───", "  a", "  b", rule)
+        for (row in 0..3) assertEquals(row in 1..2, shown(clipped, row), "clipped, the cursor in row $row")
+        assertFalse(shown(listOf(rule, "❯ a", rule), 1), "a plain space")
+        assertFalse(shown(listOf(rule, "❯\u00a0", rule, "Delete? [y/N] "), 3), "the cursor below it")
+        assertFalse(shown(emptyList(), 0))
     }
 
     private val rule = "─".repeat(40)
@@ -55,7 +170,7 @@ class ClaudeInputBoxTest {
         for ((row, _) in screen.withIndex()) assertEquals(row in 2..3, ClaudeInputBox.takesText(snap(screen, row)), "the cursor in row $row")
         assertFalse(ClaudeInputBox.takesText(snap(screen, -1)), "not known")
         assertFalse(ClaudeInputBox.takesText(snap(screen + rule + "❯\u00a0" + rule, 2)), "in another box than the lowest one")
-        assertFalse(ClaudeInputBox.takesText(snap(List(14) { "" } + screen, 2)), "above the rows that are read")
+        assertTrue(ClaudeInputBox.takesText(snap(listOf(rule, "❯\u00a0", rule) + List(30) { "" }, 1)), "high on a tall screen")
     }
 
     @Test fun aDialogBelowTheBoxOrPutAsideAboveItIsANo() {
@@ -63,6 +178,12 @@ class ClaudeInputBoxTest {
             assertFalse(box("❯\u00a0", below = listOf("", row)), row)
         assertFalse(box("❯\u00a0", below = listOf(" esc to", " cancel")), "wrapped")
         val notices = listOf(" one", " two", " three")
+        val plan = "Claude has a question for you. It shows once you send or clear what you're typing."
+        for (width in listOf(100, 24, 10)) {
+            val wrapped = plan.split(" ").fold(listOf("")) { rows, w -> if (rows.last().length + w.length < width) rows.dropLast(1) + "${rows.last()} $w" else rows + " $w" }
+            assertFalse(box("❯\u00a0", above = wrapped + notices), "a plan put aside, $width columns: ${wrapped.size} rows")
+        }
+        assertTrue(box("❯\u00a0", above = listOf(" Claude has a question for you. It is a hard one.")))
         for (line in listOf(listOf(" You can answer in a moment"), listOf(" Send or clear your message to answer · ctrl+s to stash"),
             listOf(" You can", " answer in", " a moment"), listOf(" You can…"), listOf(" Send or clear your message to answer · ctr…"))) {
             assertFalse(box("❯\u00a0", above = line), "$line"); assertFalse(box("❯\u00a0", above = line + notices), "$line")

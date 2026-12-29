@@ -1,7 +1,9 @@
 package com.clauderemote.session.service.term
 
+import com.clauderemote.session.ClaudeInputBox
 import com.clauderemote.session.RowSnapshot
 import com.clauderemote.session.ScreenStateSnapshot
+import com.clauderemote.session.service.crp.codec.CrpSee
 import com.clauderemote.util.FileLogger
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.delay
@@ -36,13 +38,15 @@ internal class FakeCrdTerminals : CrdTerminals {
         var takes = true
         val lost = java.util.concurrent.CopyOnWriteArrayList<() -> Unit>()
         val holds = java.util.concurrent.CopyOnWriteArrayList<Boolean>()
-        override fun text(data: String, hold: Boolean, lost: () -> Unit): Boolean {
+        val fromUser = java.util.concurrent.CopyOnWriteArrayList<Boolean>()
+        override fun text(data: String, hold: Boolean, typed: Boolean, lost: () -> Unit): Boolean {
             holds += hold
+            fromUser += typed
             if (!takes) return false
-            this.lost += lost; typed.append(data); onTyped()
+            this.lost += lost; this.typed.append(data); onTyped()
             return true
         }
-        override fun bytes(data: ByteArray, hold: Boolean, lost: () -> Unit) = text(String(data), hold, lost)
+        override fun bytes(data: ByteArray, hold: Boolean, typed: Boolean, lost: () -> Unit) = text(String(data), hold, typed, lost)
         override fun reply(data: ByteArray) { replies.append(String(data)) }
         override fun resize(cols: Int, rows: Int) { size = cols to rows }
         override fun shown(on: Boolean) {
@@ -804,6 +808,7 @@ class CrdTabsTest {
         fun text(code: String, button: Boolean) = NoticeBar().also { it.add(TermNotice.NotSent(1, code, button)) }.line()!!
         assertEquals("Neodesláno: posouval ses v historii.", text("E_TERM_SCROLL", false).text)
         assertEquals("Neodesláno: přepnul se panel.", text("E_TERM_PANE", false).text)
+        assertEquals("Neodesláno: obrazovka se mezitím změnila.", text("E_TERM_SEEN", false).text)
         assertEquals("Neodesláno: načítám obrazovku.", text("E_TERM_LOCKED", false).text)
         assertTrue(text("E_TERM_LOCKED", false).passing)
         for ((code, why) in listOf(
@@ -949,6 +954,21 @@ class CrdTabsTest {
         r.onScreen = { said += true }; ask(); assertEquals(listOf(false), said, "another tab: not even read"); said.clear()
         r.active = "a"; r.onScreen = {}
         val old = r.link; r.tabs.renamed("a"); runCurrent(); ask(old); assertEquals(listOf(false), said, "not its link any more")
+    }
+
+    /** `term.see`: only what the display shows counts, a dialog the app heard of is no reason to say that the box is not there. */
+    @Test fun whatIsShownIsReadFromTheScreenAlone() = rig { r ->
+        fun rows(vararg s: String) = ScreenStateSnapshot(s.map { RowSnapshot(it.padEnd(20), BooleanArray(20)) }, 20, 1)
+        r.tabs.setView(true); r.tabs.attach("a"); runCurrent()
+        val said = mutableListOf<CrpSee?>()
+        fun ask(want: CrpSee?, why: String) { r.link.sink.shows { said += it }; assertEquals(0, said.size, "not under the caller"); runCurrent(); assertEquals(listOf(want), said, why); said.clear() }
+        r.screen16 = rows("────", "❯\u00a0", "────"); ask(CrpSee.BOX, "the box")
+        r.dialog = true; ask(CrpSee.BOX, "a dialog that is not on the display yet"); r.dialog = false
+        r.screen16 = rows("$ "); ask(CrpSee.NONE, "a shell")
+        r.screen16 = rows("────", " Bash command", " ❯ 1. Yes"); ask(ClaudeInputBox.seen(r.screen16!!)!!.also { assertEquals("Bash command", it.saw) }, "a dialog")
+        r.screen16 = null; ask(null, "no screen")
+        r.screen16 = rows("────", "❯\u00a0", "────"); r.onScreen = { error("no") }; ask(null, "unreadable")
+        r.onScreen = {}; r.active = "b"; ask(null, "another tab")
     }
 
     /** The first gen after the way back is quiet, the next one is not; but one that still has keys on their way goes on. */

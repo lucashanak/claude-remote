@@ -78,7 +78,7 @@ var (
 // termRank: when several refusals apply, the first of these groups is told.
 var termRank = [][]string{
 	{crp.ETermGen}, {crp.ETermHalt}, {crp.EInExpired}, {crp.EInSize, crp.EInUnsupport, crp.EInUTF8}, {crp.ETermLocked},
-	{crp.EBusy}, termEndCodes, {crp.ETermPane}, {crp.EPaneMode}, {crp.ETermScroll},
+	{crp.EBusy}, termEndCodes, {crp.ETermPane}, {crp.EPaneMode}, {crp.ETermScroll}, {crp.ETermSeen},
 }
 
 // termEndCodes end the gen; with them the inputs that have not started get the same code.
@@ -102,6 +102,9 @@ type TermIn struct {
 	Blob []byte
 	More bool      // p: another piece follows
 	Cont bool      // p: goes on with the paste of the piece before
+	See  string    // k, p: only while the screen shows it (TIN.see); never of a Ctrl-C alone
+	Saw  string    // rows of SeeDialog
+	Sum  string    // of the whole SeeDialog; "" = not all of it was on the display
 	Exp  time.Time // cut to 5 s from the receipt
 
 	rx       termView // the gen when the input came
@@ -588,12 +591,43 @@ func (t *TermTable) Frame(f crp.Frame) error {
 	return t.in(f, sid, gen)
 }
 
+var (
+	termSawRe = regexp.MustCompile(`^[A-Za-z0-9]+([ \n][A-Za-z0-9]+)*$`)
+	termSumRe = regexp.MustCompile(`^[0-9a-f]{64}$`)
+)
+
+// seeOK: what TIN h of kind k says of the display is one of the values of FeatTermSee.
+func seeOK(h crp.Obj, k string) bool {
+	_, hasSee := h["see"]
+	_, hasSaw := h["saw"]
+	_, hasSum := h["sum"]
+	see, _ := crp.Str(h, "see")
+	sum, _ := crp.Str(h, "sum")
+	saw, _ := crp.Str(h, "saw")
+	switch {
+	case !hasSee:
+		return !hasSaw && !hasSum
+	case k != "k" && k != "p":
+		return false
+	case see == crp.SeeDialog:
+		return len(saw) <= crp.MaxTermSaw && strings.Count(saw, "\n") < crp.MaxTermSawRows && termSawRe.MatchString(saw) &&
+			(!hasSum || termSumRe.MatchString(sum))
+	}
+	return !hasSaw && !hasSum && (see == crp.SeeBox || see == crp.SeeNone)
+}
+
 func (t *TermTable) in(f crp.Frame, sid string, gen int64) error {
 	in := &TermIn{Blob: f.Blob}
 	in.N, _ = crp.Int(f.Header, "n")
 	in.K, _ = crp.Str(f.Header, "k")
 	in.More, _ = f.Header["more"].(bool)
-	if in.N < 1 || !slices.Contains([]string{"k", "p", "m", "r"}, in.K) || (in.More && in.K != "p") || len(in.Blob) == 0 ||
+	if !in.ctrlC() {
+		in.See, _ = crp.Str(f.Header, "see")
+		in.Saw, _ = crp.Str(f.Header, "saw")
+		in.Sum, _ = crp.Str(f.Header, "sum")
+	}
+	if !seeOK(f.Header, in.K) || in.N < 1 ||
+		!slices.Contains([]string{"k", "p", "m", "r"}, in.K) || (in.More && in.K != "p") || len(in.Blob) == 0 ||
 		len(in.Blob) > crp.MaxTermBlob {
 		return errTermIn
 	}

@@ -927,7 +927,7 @@ class CrpTermLinkTest {
 
     private val word = "abcdefghijklmnopqrst"
     private fun CrpTermRig.Term.notSent() = notices.filterIsInstance<TermNotice.NotSent>().sumOf { it.count }
-    private fun CrpTermRig.Term.type(s: String, lost: () -> Unit = {}) = link.text(s, hold = true, lost)
+    private fun CrpTermRig.Term.type(s: String, lost: () -> Unit = {}) = link.text(s, hold = true, lost = lost)
 
     /** Back on a tab over a link that answers in [ms]: 7 keys a second from the first moment, the image comes meanwhile. */
     private fun CrpTermRig.typedOn(t: CrpTermRig.Term, ms: Long, firstKeyBeforeTheKick: Boolean = false, lost: () -> Unit = {}): List<String> {

@@ -222,7 +222,7 @@ class InputPromptDetector(
             scheduleRecheck(state, sessionId)
             return
         }
-        val snapshot = screenReader?.invoke(sessionId)
+        val snapshot = screenReader?.invoke(sessionId)?.bottom(BOTTOM_ROWS)
         if (snapshot == null) {
             scheduleRecheck(state, sessionId)
             return
@@ -515,6 +515,8 @@ class InputPromptDetector(
 
     companion object {
         private const val TAG = "InputPromptDetector"
+        /** What [ScreenStateClassifier] reads of the screen. */
+        private const val BOTTOM_ROWS = 16
         /** How long to wait after the last output chunk before running an idle check. */
         private const val QUIESCENCE_MS = 1000L
         /** Minimum time between two detections on the same session. */

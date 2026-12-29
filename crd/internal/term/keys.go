@@ -122,8 +122,14 @@ func cleanPaste(in []byte) []byte {
 
 var mouseRe = regexp.MustCompile(`\x1b\[<([0-9]{1,3});([0-9]{1,3});([0-9]{1,3})([Mm])`)
 
-// parseMouse: only SGR events of the left button and the wheel, without modifiers and inside a pane. click = the active
-// pane may have changed. c nil = the place is not looked at.
+// moved is one move of the mouse with no button down as JediTerm tells it: without the 32 of a move. tmux would take its 3 for
+// a button let go; tmuxMouse makes the 35 of it that others send.
+var moved = regexp.MustCompile(`\x1b\[<3;`)
+
+func tmuxMouse(blob []byte) []byte { return moved.ReplaceAll(blob, []byte("\x1b[<35;")) }
+
+// parseMouse: only SGR events of the left button and the wheel, without modifiers and inside a pane, and moves with no button
+// over the active pane when its program asks for them. click = the active pane may have changed. c nil = the place is not looked at.
 func parseMouse(blob []byte, c *tmuxgate.TermClient) (click, ok bool) {
 	at := 0
 	for _, m := range mouseRe.FindAllSubmatchIndex(blob, -1) {
@@ -135,7 +141,8 @@ func parseMouse(blob []byte, c *tmuxgate.TermClient) (click, ok bool) {
 		x, _ := strconv.Atoi(string(blob[m[4]:m[5]]))
 		y, _ := strconv.Atoi(string(blob[m[6]:m[7]]))
 		press := blob[m[8]] == 'M'
-		if b != 0 && (!press || b != 32 && b != 64 && b != 65) || c != nil && !inPane(*c, x-1, y-1) {
+		move := b == 3 || b == 35
+		if b != 0 && (!press || b != 32 && b != 64 && b != 65 && !move) || c != nil && !inPane(*c, x-1, y-1, move) {
 			return false, false
 		}
 		click = click || b == 0
@@ -143,7 +150,12 @@ func parseMouse(blob []byte, c *tmuxgate.TermClient) (click, ok bool) {
 	return click, at > 0 && at == len(blob)
 }
 
-func inPane(c tmuxgate.TermClient, x, y int) bool {
+// inPane: the place is in a pane; move = in the active one, whose program asks for moves.
+func inPane(c tmuxgate.TermClient, x, y int, move bool) bool {
+	panes := c.Panes
+	if move {
+		panes = c.Moves
+	}
 	if c.StatusTop {
 		y -= c.StatusRows
 	} else if y >= c.Rows-c.StatusRows {
@@ -157,9 +169,9 @@ func inPane(c tmuxgate.TermClient, x, y int) bool {
 		return false
 	}
 	if c.Zoomed {
-		return true
+		return !move || len(panes) > 0
 	}
-	for _, p := range c.Panes {
+	for _, p := range panes {
 		if x >= p[0] && y >= p[1] && x <= p[2] && y <= p[3] {
 			return true
 		}

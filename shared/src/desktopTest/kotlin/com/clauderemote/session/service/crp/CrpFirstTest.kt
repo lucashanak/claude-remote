@@ -393,7 +393,7 @@ class CrpFirstTest {
 
     @Test fun rpcCmdIsOfferedLastWhateverTheSwitchSays() = runTest {
         val r = up(rig(cmd = false))
-        assertEquals(listOf("rpc.exec", "in.once", "term.pty", "rpc.cmd"), (r.hello["feats"] as JsonArray).map { (it as JsonPrimitive).content })
+        assertEquals(listOf("rpc.exec", "in.once", "term.pty", "term.see", "rpc.cmd"), (r.hello["feats"] as JsonArray).map { (it as JsonPrimitive).content })
         r.flag.value = flags(); runCurrent()
         assertTrue(r.reg.cmdReady(SERVER, TaggedExec.LOGSHIP), "the switch needs no new connection")
         assertTrue(r.fake.opened.tryReceive().isFailure)

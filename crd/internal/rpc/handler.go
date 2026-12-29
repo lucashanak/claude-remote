@@ -248,20 +248,21 @@ func (h *Handler) Exec(c daemon.RPCConn, f crp.Frame) error {
 	return nil
 }
 
-// finish frees j's slots and buffer.
+// finish frees what j still has: its buffer, held until the answer is out, and its slots if there was none.
 func (h *Handler) finish(j *job) {
 	h.mu.Lock()
 	h.hostBuf -= j.buf
 	j.buf = 0
-	delete(h.jobs, j)
-	h.dropID(j)
+	h.leave(j)
 	h.mu.Unlock()
 	h.wg.Done()
 }
 
-// dropID frees the job's id on its connection (h.mu held). The final answer does it before it is sent: a client may
-// reuse an id once it has its RPCRES, and that must not hit "already running". A newer job under the same id stays.
-func (h *Handler) dropID(j *job) {
+// leave frees the job's slots, of the host and of its connection, and its id there (h.mu held). The final answer does it
+// before it is sent, when the child has been reaped: a client that has its RPCRES may send the next one, under the same id
+// too, and that must hit neither the limits nor "already running". A newer job under the same id stays.
+func (h *Handler) leave(j *job) {
+	delete(h.jobs, j)
 	if m := h.byConn[j.c]; m != nil && m[j.id] == j {
 		delete(m, j.id)
 		if len(m) == 0 {
@@ -325,7 +326,7 @@ func (h *Handler) reply(j *job, f *crp.Frame, what string) {
 		h.durs = h.durs[len(h.durs)-statWindow:]
 	}
 	gone := h.gone[j.c]
-	h.dropID(j)
+	h.leave(j)
 	h.mu.Unlock()
 	if f == nil {
 		h.logRPC(j, "-", what)
@@ -342,7 +343,7 @@ func (h *Handler) replyOK(j *job, rc int64, out []byte) {
 		h.durs = h.durs[len(h.durs)-statWindow:]
 	}
 	gone := h.gone[j.c]
-	h.dropID(j)
+	h.leave(j)
 	h.mu.Unlock()
 	if !gone {
 		for _, f := range ResultFrames(j.id, rc, out, crp.Piece) {

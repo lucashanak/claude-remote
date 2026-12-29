@@ -596,7 +596,7 @@ internal class CrpLayer(
             policy = CrpProcessState.policy(serverId),
             streams = sourcesOf(serverId)?.handlers.orEmpty(),
             // always offered (R1): flipping crd-in, crd-term or crd-cmd never reconnects; each is used only while its switch is on
-            extraFeats = listOf(CrpInOnce.FEAT, CrpTermPty.FEAT, CrpCmd.FEAT),
+            extraFeats = listOf(CrpInOnce.FEAT, CrpTermPty.FEAT, CrpTermPty.SEE, CrpCmd.FEAT),
             term = termsOf(serverId).port(),
             wallClock = wallClock,
             streamsOff = { CrpProcessState.streamsOff(serverId) },

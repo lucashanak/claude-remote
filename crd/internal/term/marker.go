@@ -39,14 +39,20 @@ func (a *attach) detachOld() {
 		return
 	}
 	tty := string(m[1])
-	look, err := a.h.tm.TermLook()
-	if err != nil || a.h.foreign(tty, a.g.Marker) {
-		return
+	// The new client writes its own tty over this one: a client left here, because tmux did not answer in time, nobody would find again.
+	for range detachTries {
+		look, err := a.h.tm.TermLook()
+		if err != nil {
+			continue
+		}
+		if c, ok := look.Client(tty); !ok || c.Key != a.ses.Key || a.h.foreign(tty, a.g.Marker) || a.h.tm.DetachClient(tty) == nil {
+			return
+		}
 	}
-	if c, ok := look.Client(tty); ok && c.Key == a.ses.Key {
-		_ = a.h.tm.DetachClient(tty)
-	}
+	a.h.log("term-marker", "conn", a.g.Conn, "why", "tmux does not answer")
 }
+
+const detachTries = 3
 
 // writeMarker replaces the marker by rename: a link in its place is replaced, not followed. The temporary file has one
 // name a marker, so a crash leaves no more than that one.

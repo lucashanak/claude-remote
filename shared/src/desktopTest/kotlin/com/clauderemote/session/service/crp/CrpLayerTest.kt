@@ -520,7 +520,7 @@ class CrpLayerTest {
     }
 
     /** `in.once`, `term.pty`, `rpc.cmd`, last (golden vectors 46, 51, 65); the layer offers them whatever crd-in, crd-term and crd-cmd say. */
-    private val allFeats = listOf("rpc.exec", "ev", "tx", "gzip", "in.once", "term.pty", "rpc.cmd")
+    private val allFeats = listOf("rpc.exec", "ev", "tx", "gzip", "in.once", "term.pty", "term.see", "rpc.cmd")
 
     private class Src(val ev: FakeStreamHandler, val tx: FakeStreamHandler) {
         var evCalls = 0

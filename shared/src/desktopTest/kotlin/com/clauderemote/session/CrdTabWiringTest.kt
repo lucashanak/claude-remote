@@ -746,6 +746,21 @@ class CrdTabWiringTest {
         assertEquals(SessionActivity.WORKING, o.sessionActivities.value["a"]); assertFalse(latch())
     }
 
+    /** `term.see` belongs to what the user types, also while a dialog is known; what the app composes answers what it shows. */
+    @Test fun onlyKeysOfTheEmulatorAreTheUsers() {
+        two()
+        val status = service<com.clauderemote.session.service.StatusService>("statusService")
+        fun typed(send: () -> Unit): Set<Boolean> { link("a").fromUser.clear(); send(); return link("a").fromUser.toSet() }
+        assertEquals(setOf(false), typed { o.sendClaudeCommand("a", "x") })
+        assertEquals(setOf(false), typed { o.sendMessage("a", "ahoj"); eventually("typed") { link("a").typed.endsWith("ahoj\r") } })
+        for (activity in listOf(SessionActivity.WAITING_FOR_INPUT, SessionActivity.APPROVAL_NEEDED)) {
+            status.updateActivity("a", activity)
+            assertEquals(setOf(true), typed { o.sendInput("a", "1") }, "$activity")
+            status.updateActivity("a", activity)
+            assertEquals(setOf(true), typed { o.sendBytes("a", "1".toByteArray()) }, "$activity")
+        }
+    }
+
     /** Only what the user types into the emulator may wait for the image, and only while no dialog is known. */
     @Test fun onlyKeysOfTheEmulatorMayWaitForTheImage() {
         two()
@@ -771,7 +786,7 @@ class CrdTabWiringTest {
         two(); val emulator = jediTerm(); val rule = "\u2500".repeat(80)
         o.screenReader = { id ->
             assertEquals("a", id)
-            readJediTermSnapshot(jedi, 16)
+            readJediTermSnapshot(jedi)
         }
         fun asked(): Boolean {
             emulator.done()

@@ -12,6 +12,8 @@ import (
 	"strconv"
 	"strings"
 	"syscall"
+
+	"github.com/lucashanak/claude-remote/crd/internal/crp"
 )
 
 // The calls of term.pty (batch B7). Like those of input.go each builds its whole argv from checked parts. Typed text
@@ -57,6 +59,7 @@ type TermClient struct {
 	StatusRows       int
 	StatusTop        bool
 	Panes            [][4]int // left, top, right, bottom in the window
+	Moves            [][4]int // of the active pane, when its program asks for every move of the mouse
 }
 
 // TermLook is one look at the server.
@@ -78,7 +81,8 @@ const (
 	termSessionFormat = "S:#{pid}:#{start_time}:#{session_id}:#{session_created}:#{version}:#{pane_id}:#{allow-passthrough}:#{detach-on-destroy}:#{session_name}"
 	termClientFormat  = "C:#{client_tty}:#{client_pid}:#{pid}:#{start_time}:#{session_id}:#{session_created}:#{pane_id}:#{allow-passthrough}:" +
 		"#{pane_dead}:#{pane_input_off}:#{pane_synchronized}:#{pane_mode}:#{client_width}:#{client_height}:#{window_width}:#{window_height}:" +
-		"#{window_offset_x}:#{window_offset_y}:#{window_zoomed_flag}:#{status}:#{status-position}:#{P:#{pane_left} #{pane_top} #{pane_right} #{pane_bottom};}"
+		"#{window_offset_x}:#{window_offset_y}:#{window_zoomed_flag}:#{status}:#{status-position}:" +
+		"#{P:#{pane_left} #{pane_top} #{pane_right} #{pane_bottom} 0;,#{pane_left} #{pane_top} #{pane_right} #{pane_bottom} #{mouse_all_flag};}"
 )
 
 func mouseKeyArgs() (a []string) {
@@ -172,8 +176,12 @@ func (g *Gate) TermLook() (look TermLook, err error) {
 		}
 		for _, p := range strings.Split(f[22], ";") {
 			var r [4]int
-			if n, _ := fmt.Sscan(p, &r[0], &r[1], &r[2], &r[3]); n == 4 {
+			var moves int
+			if n, _ := fmt.Sscan(p, &r[0], &r[1], &r[2], &r[3], &moves); n == 5 {
 				c.Panes = append(c.Panes, r)
+				if moves != 0 {
+					c.Moves = append(c.Moves, r)
+				}
 			}
 		}
 		look.Clients = append(look.Clients, c)
@@ -189,6 +197,9 @@ type TermWrite struct {
 	Text  []byte
 	Paste bool // bracketed
 	Keys  []string
+	See   string // only while the screen shows it: crp.SeeBox, SeeNone, SeeDialog; "" = whatever it shows
+	Saw   string // rows of SeeDialog
+	Sum   string // of the whole SeeDialog, as DialogSum; "" = the display did not show all of it, so nothing goes in
 }
 
 // MaxTermKeys is the most keys of one TermWrite: the argv stays far below the 16 KiB tmux takes in one message.
@@ -201,33 +212,91 @@ var errTermWrite = errors.New("bad terminal write")
 // termGuard holds when keys may go into the pane; asked in the same tmux command as the write.
 const termGuard = "#{&&:#{==:#{pane_in_mode}#{pane_dead}#{pane_input_off}#{pane_synchronized}#{pane_active},00001},#{==:#{allow-passthrough},off}}"
 
-// TermWrite writes w. wrote=false: tmux says that the pane was not ready and nothing went in. An error: the write may
-// have happened, whole or in part.
+// termBox holds when Claude's input box is on the screen: only its first row, also of "!", begins with a no-break space behind
+// the sign (a message in the history has a plain one, an option of a dialog is indented); or the line over a clipped box. The
+// screen is read by tmux in the command that writes, so no output of the pane comes between. No {n,m} in it: a format ends there.
+const termBox = "#{C/r:^(❯|!)\u00a0|^─+ ↑ [0-9]+ more ─}"
+
+// termDialog holds when a dialog of Claude has the keys: the sign on an indented option. In the first column it is a message in
+// the history; a dialog put aside above the box has none.
+const termDialog = "#{C/r:^ +❯ *[0-9]+[.] }"
+
+var termSawRe = regexp.MustCompile(`^[A-Za-z0-9]+([ \n][A-Za-z0-9]+)*$`)
+
+// seeGuard is termGuard, and that the screen shows see. Of the client only letters and digits get into it.
+func seeGuard(see, saw string) (guard string, ok bool) {
+	and := func(more string) { guard = "#{&&:" + guard + "," + more + "}" }
+	guard = termGuard
+	switch see {
+	case "":
+	case crp.SeeBox:
+		and(termBox)
+	case crp.SeeNone:
+		and("#{==:" + termDialog + ",0}")
+	case crp.SeeDialog:
+		if len(saw) > crp.MaxTermSaw || strings.Count(saw, "\n") >= crp.MaxTermSawRows || !termSawRe.MatchString(saw) {
+			return "", false
+		}
+		and(termDialog)
+		for _, row := range strings.Split(saw, "\n") {
+			and("#{C/r:^[^A-Za-z0-9]*" + strings.ReplaceAll(row, " ", "[^A-Za-z0-9]+") + "[^A-Za-z0-9]*$}")
+		}
+	default:
+		return "", false
+	}
+	return guard, true
+}
+
+// ErrNotSeen: the pane was ready, but its screen does not show TermWrite.See. Nothing went in.
+var ErrNotSeen = errors.New("the screen shows something else")
+
+// TermWrite writes w. wrote=false without an error, or ErrNotSeen: tmux says that nothing went in, and the buffer is gone. Any
+// other error: the write may have happened, whole or in part.
+//
+// A dialog is compared as a whole right before the write: a format cannot ask for rows that stand together, and the rows of the
+// dialog before may still be in the history. The question in the write is the second bar, for what is drawn in between.
 func (g *Gate) TermWrite(w TermWrite) (wrote bool, err error) {
-	if !paneRe.MatchString(w.Pane) || (len(w.Text) == 0 && len(w.Keys) == 0) || (len(w.Text) > 0 && !bufRe.MatchString(w.Buf)) ||
+	guard, ok := seeGuard(w.See, w.Saw)
+	if !ok || !paneRe.MatchString(w.Pane) || (len(w.Text) == 0 && len(w.Keys) == 0) || (len(w.Text) > 0 && !bufRe.MatchString(w.Buf)) ||
 		len(w.Keys) > MaxTermKeys || slices.ContainsFunc(w.Keys, func(k string) bool { return !termKeyRe.MatchString(k) }) {
 		return false, errTermWrite
 	}
-	cmd := ""
+	if w.See == crp.SeeDialog {
+		out, err := g.lines("capture-pane", "-p", "-t", w.Pane)
+		switch {
+		case err != nil && !errors.Is(err, ErrTimeout):
+			return false, nil // no such pane: nothing went in
+		case err != nil || w.Sum == "" || DialogSum(out) != w.Sum:
+			return false, ErrNotSeen
+		}
+	}
+	cmd, no := "", ""
+	var args []string
 	if len(w.Text) > 0 {
+		// Loaded before the question: tmux waits for stdin, and meanwhile the pane goes on drawing.
+		args = []string{"load-buffer", "-b", w.Buf, "-", ";"}
+		no = "delete-buffer -b " + w.Buf + " ; "
 		p := ""
 		if w.Paste {
 			p = "-p "
 		}
-		cmd = "load-buffer -b " + w.Buf + " - ; paste-buffer " + p + "-r -d -b " + w.Buf + " -t " + w.Pane + " ; "
+		cmd = "paste-buffer " + p + "-r -d -b " + w.Buf + " -t " + w.Pane + " ; "
 	}
 	if len(w.Keys) > 0 {
 		cmd += "send-keys -t " + w.Pane + " '" + strings.Join(w.Keys, "' '") + "' ; "
 	}
-	out, err := g.start(bytes.NewReader(w.Text), utf8Env, []string{"if-shell", "-F", "-t", w.Pane, termGuard,
-		cmd + "display-message -p -t " + w.Pane + " 'W#{pane_in_mode}:#{pane_dead}:#{pane_input_off}'", "display-message -p R"})
+	out, err := g.start(bytes.NewReader(w.Text), utf8Env, append(args, "if-shell", "-F", "-t", w.Pane, guard,
+		cmd+"display-message -p -t "+w.Pane+" 'W#{pane_in_mode}:#{pane_dead}:#{pane_input_off}'",
+		no+"display-message -p -t "+w.Pane+" 'R"+termGuard+"'"))
 	switch {
 	case err != nil:
 		return false, err
 	case string(out) == "W0:0:0\n":
 		return true, nil
-	case string(out) == "R\n":
+	case string(out) == "R0\n":
 		return false, nil
+	case w.See != "" && string(out) == "R1\n":
+		return false, ErrNotSeen
 	}
 	return false, errors.New("the pane changed during the write")
 }
