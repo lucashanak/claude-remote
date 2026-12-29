@@ -165,7 +165,7 @@ func TestBusyAfterTheLeaderEndedIsNeverOK(t *testing.T) {
 			t.Fatalf("round %d: %v with %d bytes, want E_BUSY", round, r.res, len(r.out))
 		}
 		g.h.Gone(c)
-		for i := 0; i < 200 && g.running() > 0; i++ {
+		for i := 0; i < 200 && (g.running() > 0 || g.held() != 0); i++ {
 			time.Sleep(20 * time.Millisecond)
 		}
 	}

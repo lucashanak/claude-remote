@@ -1,7 +1,6 @@
 package term
 
 import (
-	"bytes"
 	"errors"
 	"time"
 	"unicode/utf8"
@@ -124,6 +123,9 @@ func (a *attach) finished(st, code, kind string, n, starts int) {
 	a.h.mu.Lock()
 	a.h.writing -= starts
 	a.h.counts[st] += int64(n)
+	if st == crp.InRefused {
+		a.h.refused[kind] += int64(n)
+	}
 	if code != "" {
 		a.h.counts[code] += int64(n)
 	}
@@ -333,24 +335,36 @@ func (t *typist) own(c tmuxgate.TermClient) {
 	}
 }
 
+// A redraw may take what the user saw off the screen for a moment: so often, and so long apart, is it looked for.
+const (
+	seeTries = 3
+	seeGap   = 40 * time.Millisecond
+)
+
 // write runs one batch whose inputs have begun; false = they are answered. more = a batch of them is in the pane already.
-func (t *typist) write(w tmuxgate.TermWrite, more bool) bool {
-	if len(w.Text) > 0 {
-		w.Buf = t.h.bufs.New()
-	}
-	wrote, err := t.h.tm.TermWrite(w)
-	if w.Buf != "" {
-		if wrote {
-			t.h.bufs.Drop(w.Buf)
-		} else if err != nil && errors.Is(t.h.tm.DeleteBuffer(w.Buf), tmuxgate.ErrTimeout) {
-			t.h.bufs.Lost(w.Buf)
-		} else {
-			t.h.bufs.Drop(w.Buf)
+func (t *typist) write(w tmuxgate.TermWrite, more bool, exp time.Time) bool {
+	wrote, err := t.tryWrite(w)
+	for i := 1; i < seeTries && errors.Is(err, tmuxgate.ErrNotSeen); i++ {
+		time.Sleep(seeGap)
+		_, code := t.check(exp, false)
+		if code == "" && t.g.Redrawn(t.begun[0]) {
+			code = crp.ETermLocked
 		}
+		if code != "" {
+			if more {
+				t.finish(crp.InUnknown, crp.EInPartial)
+			} else {
+				t.finish(crp.InRefused, code)
+			}
+			return false
+		}
+		wrote, err = t.tryWrite(w)
 	}
 	switch {
 	case errors.Is(err, tmuxgate.ErrTimeout):
 		t.finish(crp.InUnknown, crp.ETimeout)
+	case errors.Is(err, tmuxgate.ErrNotSeen) && !more:
+		t.finish(crp.InRefused, crp.ETermSeen)
 	case err != nil || !wrote && more:
 		t.finish(crp.InUnknown, crp.EInPartial)
 	case !wrote:
@@ -359,6 +373,21 @@ func (t *typist) write(w tmuxgate.TermWrite, more bool) bool {
 		return true
 	}
 	return false
+}
+
+func (t *typist) tryWrite(w tmuxgate.TermWrite) (wrote bool, err error) {
+	if len(w.Text) > 0 {
+		w.Buf = t.h.bufs.New()
+	}
+	wrote, err = t.h.tm.TermWrite(w)
+	if w.Buf != "" {
+		if err != nil && !errors.Is(err, tmuxgate.ErrNotSeen) && errors.Is(t.h.tm.DeleteBuffer(w.Buf), tmuxgate.ErrTimeout) {
+			t.h.bufs.Lost(w.Buf)
+		} else {
+			t.h.bufs.Drop(w.Buf)
+		}
+	}
+	return wrote, err
 }
 
 func (t *typist) keys(q []*item) {
@@ -391,14 +420,15 @@ func (t *typist) keys(q []*item) {
 		t.free()
 		return
 	}
-	w := tmuxgate.TermWrite{Pane: c.Pane}
+	w := tmuxgate.TermWrite{Pane: c.Pane, See: it.in.See, Saw: it.in.Saw, Sum: it.in.Sum}
 	rest, full := batch(&w, ops)
 	alone := it.ctrlC && t.closed(&item{})
 	for i, next := range t.queued() { // what came meanwhile goes along, whole inputs only; nothing is left when the attach closed
 		if i == 0 {
 			continue
 		}
-		if full || alone || next.in.K != "k" || next.code != "" || t.closed(next) || time.Now().After(next.in.Exp) {
+		// an answer goes alone: the next one may be for the dialog this one ends, so the screen is looked at before each
+		if full || alone || it.in.Saw != "" || next.in.K != "k" || next.in.See != it.in.See || next.code != "" || t.closed(next) || time.Now().After(next.in.Exp) {
 			break
 		}
 		more, code := parseKeys(next.in.Blob)
@@ -419,7 +449,7 @@ func (t *typist) keys(q []*item) {
 	}
 	t.own(c)
 	for more := false; ; more = true {
-		if !t.write(w, more) {
+		if !t.write(w, more, it.in.Exp) {
 			t.pop(n)
 			t.free()
 			return
@@ -443,7 +473,7 @@ func (t *typist) keys(q []*item) {
 			t.free()
 			return
 		}
-		w = tmuxgate.TermWrite{Pane: w.Pane}
+		w = tmuxgate.TermWrite{Pane: w.Pane, See: w.See, Saw: w.Saw, Sum: w.Sum}
 		rest, _ = batch(&w, rest)
 	}
 }
@@ -512,7 +542,7 @@ func (t *typist) paste(q []*item) time.Duration {
 		return 0
 	}
 	t.own(c)
-	if len(text) == 0 || t.write(tmuxgate.TermWrite{Pane: c.Pane, Text: text, Paste: true}, false) {
+	if len(text) == 0 || t.write(tmuxgate.TermWrite{Pane: c.Pane, Text: text, Paste: true, See: in[0].See, Saw: in[0].Saw, Sum: in[0].Sum}, false, last.in.Exp) {
 		t.finish(crp.InApplied, "")
 	}
 	t.pop(n)
@@ -554,7 +584,7 @@ func (t *typist) mouseEvents(it *item) {
 		t.finish(crp.InRefused, crp.ETermLocked)
 		return
 	}
-	if _, err := cl.Write(bytes.Clone(it.in.Blob)); err != nil {
+	if _, err := cl.Write(tmuxMouse(it.in.Blob)); err != nil {
 		t.finish(crp.InUnknown, crp.EInPartial)
 		return
 	}

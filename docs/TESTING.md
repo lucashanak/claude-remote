@@ -79,7 +79,8 @@ when editing the `integrationTest` task in `shared/build.gradle.kts`.
 `CRD_OLD_BIN` (optional, local only) names an older crd: with a 0.2.x `InputCrdIntegrationTest`
 also checks the client against a real daemon without `in.once` (without it only against the
 current one behind a filter that hides the feature), with 0.3.0 `TermCrdIntegrationTest`
-checks it against one without `term.pty`, with 0.4.0 `CmdCrdIntegrationTest` against one without `rpc.cmd`. Name one test
+checks it against one without `term.pty`, with 0.4.0 against one without `term.see`, and `CmdCrdIntegrationTest` against one without
+`rpc.cmd`. Name one test
 class per run: they want different versions.
 
 Terminals over crd (`TermCrdIntegrationTest`, `crd/internal/term`, `TestTerm*` in `crd/internal/itest`)

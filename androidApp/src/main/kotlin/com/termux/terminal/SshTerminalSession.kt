@@ -155,7 +155,7 @@ class SshTerminalSession(
     }
 
     /**
-     * Read the bottom [rowCount] rows of the rendered screen as a snapshot with
+     * Read the whole rendered screen as a snapshot with
      * per-cell foreground colors. MUST be called on the Android main thread —
      * the emulator is not thread-safe and all writes are funneled through
      * [mMainThreadHandler].
@@ -163,14 +163,13 @@ class SshTerminalSession(
      * Used by [com.clauderemote.session.ScreenStateClassifier] to distinguish
      * Claude's dark-red "working indicator" from idle chat content.
      */
-    fun readBottomRowsSnapshot(rowCount: Int = 16): ScreenStateSnapshot? {
+    fun readScreenSnapshot(): ScreenStateSnapshot? {
         val emu = mEmulator ?: return null
         val buffer = emu.screen ?: return null
         val cols = emu.mColumns
         val rows = emu.mRows
-        val startRow = (rows - rowCount).coerceAtLeast(0)
-        val result = ArrayList<RowSnapshot>(rows - startRow)
-        for (r in startRow until rows) {
+        val result = ArrayList<RowSnapshot>(rows)
+        for (r in 0 until rows) {
             val internal = buffer.externalToInternalRow(r)
             val termRow = buffer.mLines[internal]
             val text = CharArray(cols) { ' ' }
@@ -186,7 +185,7 @@ class SshTerminalSession(
             // null row (unallocated) → keep the all-space / all-false defaults, preserve alignment
             result.add(RowSnapshot(String(text), reds))
         }
-        return ScreenStateSnapshot(result, cols, emu.cursorRow - startRow)
+        return ScreenStateSnapshot(result, cols, emu.cursorRow)
     }
 
     /**

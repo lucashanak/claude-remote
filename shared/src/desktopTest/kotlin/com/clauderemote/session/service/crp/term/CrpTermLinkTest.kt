@@ -927,7 +927,7 @@ class CrpTermLinkTest {
 
     private val word = "abcdefghijklmnopqrst"
     private fun CrpTermRig.Term.notSent() = notices.filterIsInstance<TermNotice.NotSent>().sumOf { it.count }
-    private fun CrpTermRig.Term.type(s: String, lost: () -> Unit = {}) = link.text(s, hold = true, lost)
+    private fun CrpTermRig.Term.type(s: String, lost: () -> Unit = {}) = link.text(s, hold = true, lost = lost)
 
     /** Back on a tab over a link that answers in [ms]: 7 keys a second from the first moment, the image comes meanwhile. */
     private fun CrpTermRig.typedOn(t: CrpTermRig.Term, ms: Long, firstKeyBeforeTheKick: Boolean = false, lost: () -> Unit = {}): List<String> {
@@ -1417,5 +1417,12 @@ class CrpTermLinkTest {
         t.sink.onOutput = { error("no emulator") }
         t.out("x")
         assertEquals("UNSUB SUB", r.types())
+    }
+
+    /** The link has ended and the tab has not worked that in yet: the key is lost, and told. */
+    @Test fun aKeyIntoALinkThatHasEndedIsTold() = term { r ->
+        val t = r.term().live(); t.state("gone", "ended"); r.run()
+        t.notices.clear(); assertFalse(t.link.text("a")); assertFalse(t.link.text("bc"))
+        assertEquals(3, t.notices.filterIsInstance<TermNotice.NotSent>().sumOf { it.count }, "${t.notices}")
     }
 }

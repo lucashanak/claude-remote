@@ -800,8 +800,13 @@ whether a dialog is gone, know the covered upper rule in a plainer form (no colo
 (`/rename`, `--name`) Claude draws a rule with it in the last row of the screen under a dialog too: `DialogScript`,
 `DialogScreen` and `ReplyGuard` drop that row first (`below`), else nothing of the dialog would stand below the last rule.
 In a pane made narrower than the name that rule begins with a blank and an empty row stands above it. No from a
-notification leaves the same row out when it looks for the focus. Not yet on this rule: crd
-(`crd/internal/input/screen.go`: such a session is refused as one without a box).
+notification leaves the same row out when it looks for the focus. crd (`coveredRule` in `crd/internal/input/screen.go`) has the whole
+rule since 0.5.0, tested on the same screens; before, a numbered list in the answer above such a box was a false `E_DIALOG`. The app's
+`ClaudeInputBox` has the plain form, with the cursor in the box as one more mark. Both take the covered rule only right above the sign of the
+box: the rule that opens a panel above it must still be a whole one.
+A dialog put aside is known by the line above the box: "Send or clear your message to answer", "You can answer in a moment", and
+for a plan "Claude has a question for you. It shows once you send or clear what you're typing.", up to 11 rows in a pane of 10
+columns.
 
 In the box C-u takes out one row of the screen, not the whole wrapped line (Claude 2.1.358). The guard, which takes out the
 line of a wake whose Enter got lost, repeats it and reads the box again before every key.
