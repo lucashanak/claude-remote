@@ -19,13 +19,13 @@ func TestMain(m *testing.M) { testenv.Main(m, testenv.Options{}) }
 
 func helloAll() crp.Obj {
 	return crp.Obj{"proto": []any{int64(1)}, "maxFrame": int64(1 << 20),
-		"feats": []any{"ev", "sess", "tx", "term", "in", "in.once", "term.pty", "rpc.exec", "rpc.cmd", "gzip"}}
+		"feats": []any{"ev", "sess", "tx", "term", "in", "in.once", "term.pty", "term.see", "rpc.exec", "rpc.cmd", "gzip"}}
 }
 
-// the product set is [ev sess tx in.once term.pty rpc.exec rpc.cmd gzip] in daemon order, whatever the client asks for (mutant 22).
+// the product set is [ev sess tx in.once term.pty term.see rpc.exec rpc.cmd gzip] in daemon order, whatever the client asks for (mutant 22).
 func TestProductFeatsNeverOfferTermInRpc(t *testing.T) {
 	n := Negotiate(helloAll(), ProtoMin, ProtoMax, ProductFeats, crp.DefaultMaxFrame)
-	if !n.OK || strings.Join(n.Feats, " ") != "ev sess tx in.once term.pty rpc.exec rpc.cmd gzip" {
+	if !n.OK || strings.Join(n.Feats, " ") != "ev sess tx in.once term.pty term.see rpc.exec rpc.cmd gzip" {
 		t.Fatalf("feats %v", n.Feats)
 	}
 	if got := offered(nil); len(got) != 0 {
@@ -41,7 +41,7 @@ func TestProductFeatsNeverOfferTermInRpc(t *testing.T) {
 	if got := strings.Join(offeredAll(nil, true, true, false), " "); got != "in.once rpc.exec rpc.cmd" {
 		t.Fatalf("both handlers, offered %q", got)
 	}
-	if got := strings.Join(offeredAll(nil, true, true, true), " "); got != "in.once term.pty rpc.exec rpc.cmd" {
+	if got := strings.Join(offeredAll(nil, true, true, true), " "); got != "in.once term.pty term.see rpc.exec rpc.cmd" {
 		t.Fatalf("all handlers, offered %q", got)
 	}
 }

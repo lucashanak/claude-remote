@@ -6,13 +6,13 @@ import com.jediterm.terminal.TerminalColor
 import com.jediterm.terminal.ui.JediTermWidget
 
 /**
- * Snapshot the bottom [rowCount] rows of the JediTerm widget with per-cell
+ * Snapshot the whole screen of the JediTerm widget with per-cell
  * foreground color info for [com.clauderemote.session.ScreenStateClassifier].
  *
  * [com.jediterm.terminal.model.TerminalTextBuffer] has an internal lock, so
  * this can be called from any thread — we acquire the lock ourselves.
  */
-fun readJediTermSnapshot(widget: JediTermWidget?, rowCount: Int): ScreenStateSnapshot? {
+fun readJediTermSnapshot(widget: JediTermWidget?): ScreenStateSnapshot? {
     val w = widget ?: return null
     val buffer = try { w.terminalTextBuffer } catch (_: Throwable) { return null } ?: return null
     buffer.lock()
@@ -20,9 +20,8 @@ fun readJediTermSnapshot(widget: JediTermWidget?, rowCount: Int): ScreenStateSna
         val cols = buffer.width
         val rows = buffer.height
         if (cols <= 0 || rows <= 0) return null
-        val startRow = (rows - rowCount).coerceAtLeast(0)
-        val result = ArrayList<RowSnapshot>(rows - startRow)
-        for (r in startRow until rows) {
+        val result = ArrayList<RowSnapshot>(rows)
+        for (r in 0 until rows) {
             val line = buffer.getLine(r) ?: continue
             val text = CharArray(cols) { ' ' }
             val reds = BooleanArray(cols)
@@ -41,7 +40,7 @@ fun readJediTermSnapshot(widget: JediTermWidget?, rowCount: Int): ScreenStateSna
             }
             result.add(RowSnapshot(String(text), reds))
         }
-        return ScreenStateSnapshot(result, cols, w.terminal.cursorY - 1 - startRow) // JediTerm counts from 1
+        return ScreenStateSnapshot(result, cols, w.terminal.cursorY - 1) // JediTerm counts from 1
     } finally {
         buffer.unlock()
     }

@@ -9,6 +9,7 @@ import (
 
 	"github.com/lucashanak/claude-remote/crd/internal/crp"
 	"github.com/lucashanak/claude-remote/crd/internal/daemon"
+	"github.com/lucashanak/claude-remote/crd/internal/tmuxgate"
 )
 
 // The vectors of term.pty (B7): modelInput.steps go through the daemon's own TermTable and TermGen. The frames they send
@@ -171,6 +172,17 @@ func playTerm(t *testing.T, v *Vector) (trace, took []any) {
 	return trace, took
 }
 
+func rankJSON() (all []any) {
+	for _, g := range daemon.TermRank() {
+		group := []any{}
+		for _, c := range g {
+			group = append(group, c)
+		}
+		all = append(all, group)
+	}
+	return all
+}
+
 func init() {
 	celekPresent["celek7"] = true
 	for id, row := range owners {
@@ -222,15 +234,39 @@ func init() {
 		}
 	})
 	register("celek7", "53-term-pty-input", "rank", func(t *testing.T, v *Vector) {
-		var got []any
-		for _, g := range daemon.TermRank() {
-			group := []any{}
-			for _, c := range g {
-				group = append(group, c)
+		all := rankJSON()
+		sameJSON(t, "rank", all[:len(all)-1], expectJSON(t, v, "rank"))
+	})
+	register("celek7", "70-term-pty-see", "rank", func(t *testing.T, v *Vector) { // what comes behind that of 53
+		all := rankJSON()
+		sameJSON(t, "rank", all[len(all)-1:], expectJSON(t, v, "rank"))
+	})
+	register("celek7", "70-term-pty-see", "screens", func(t *testing.T, v *Vector) {
+		for _, c := range expectJSON(t, v, "screens").([]any) {
+			c := c.(map[string]any)
+			var rows []string
+			for _, r := range c["rows"].([]any) {
+				rows = append(rows, r.(string))
 			}
-			got = append(got, group)
+			see, _ := c["see"].(string)
+			sum, _ := c["sum"].(string)
+			if gotSee, got := tmuxgate.DialogSum(rows); got != sum || gotSee != see {
+				t.Errorf("%s: %q %q, want %q %q", c["note"], gotSee, got, see, sum)
+			}
 		}
-		sameJSON(t, "rank", got, expectJSON(t, v, "rank"))
+	})
+	register("celek7", "70-term-pty-see", "codes", func(t *testing.T, v *Vector) {
+		rec := expectJSON(t, v, "codes").(map[string]any)[crp.InRefused].(map[string]any)
+		if _, ok := rec[crp.ETermSeen]; !ok || len(rec) != 1 {
+			t.Error(rec)
+		}
+	})
+	register("celek7", "70-term-pty-see", "negotiation", func(t *testing.T, v *Vector) {
+		n := negotiateRef(t, v, firstHello(t, v, "A"))
+		sameJSON(t, "negotiation", negJSON(n), expectJSON(t, v, "negotiation"))
+		if n := daemon.Negotiate(firstHello(t, v, "A"), 1, 1, daemon.ProductFeats, crp.DefaultMaxFrame); strings.Join(n.Feats, " ") != "ev tx in.once term.pty term.see rpc.exec gzip" {
+			t.Fatalf("crd negotiates %v", n.Feats)
+		}
 	})
 	register("celek7", "57-term-pty-end", "reasons", func(t *testing.T, v *Vector) {
 		var got []string

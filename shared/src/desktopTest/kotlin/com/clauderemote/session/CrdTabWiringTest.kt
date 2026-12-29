@@ -751,6 +751,27 @@ class CrdTabWiringTest {
         assertEquals(SessionActivity.WORKING, o.sessionActivities.value["a"]); assertFalse(latch())
     }
 
+    /**
+     * What is meant for the terminal as it is shown says so (`term.see`), also while a dialog is known: the keyboard, the mode button and the other
+     * keys of the bar and the palette, a message. An Escape and an arrow from outside the terminal go in any case, and so does a command typed key by key.
+     */
+    @Test fun whatMayAnswerSaysWhatTheTerminalShowed() {
+        two()
+        val status = service<com.clauderemote.session.service.StatusService>("statusService")
+        fun typed(send: () -> Unit): Set<Boolean> { link("a").fromUser.clear(); send(); return link("a").fromUser.toSet() }
+        for (key in listOf("\u001b[Z", "\r", "\u0003")) assertEquals(setOf(true), typed { o.sendClaudeCommand("a", key) })
+        assertEquals(setOf(true), typed { o.sendMessage("a", "ahoj"); eventually("typed") { link("a").typed.endsWith("ahoj\r") } })
+        for ((key, says) in listOf("\u001b[Z" to true, "\r" to true, "\u001b" to false, "\u001b[A" to false))
+            assertEquals(setOf(says), typed { o.sendChatKey("a", key); eventually("typed") { link("a").typed.endsWith(key) } })
+        assertEquals(setOf(false), typed { o.sendMessage("a", "/compact"); eventually("typed") { link("a").typed.endsWith("/compact\r") } })
+        for (activity in listOf(SessionActivity.WAITING_FOR_INPUT, SessionActivity.APPROVAL_NEEDED)) {
+            status.updateActivity("a", activity)
+            assertEquals(setOf(true), typed { o.sendInput("a", "1") }, "$activity")
+            status.updateActivity("a", activity)
+            assertEquals(setOf(true), typed { o.sendBytes("a", "1".toByteArray()) }, "$activity")
+        }
+    }
+
     /** Only what the user types into the emulator may wait for the image, and only while no dialog is known. */
     @Test fun onlyKeysOfTheEmulatorMayWaitForTheImage() {
         two()
@@ -776,7 +797,7 @@ class CrdTabWiringTest {
         two(); val emulator = jediTerm(); val rule = "\u2500".repeat(80)
         o.screenReader = { id ->
             assertEquals("a", id)
-            readJediTermSnapshot(jedi, 16)
+            readJediTermSnapshot(jedi)
         }
         fun asked(): Boolean {
             emulator.done()

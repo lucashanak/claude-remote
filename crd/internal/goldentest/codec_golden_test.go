@@ -124,6 +124,8 @@ var owners = map[string]map[string]string{
 	"66-rpc-cmd-template":              {"templates": "celekR", "cases": "celekR"},
 	"67-rpc-cmd-stdin":                 {"cases": "celekR"},
 	"68-rpc-cmd-exp":                   {"cases": "celekR", "admit": "celekR"},
+	"70-term-pty-see":                  {"negotiation": "celek7", "trace": "celek7", "client": "out: the client's machine (Kotlin CrdTerminals)", "took": "celek7", "codes": "celek7", "rank": "celek7", "screens": "celek7"},
+	"71-neg-term-pty-see":              {"trace": "celek7", "client": "out: the client's machine (Kotlin CrdTerminals)"},
 	"69-rpc-cmd-output":                {"stdoutLimit": "celekR", "ran": "out: the handler (package rpc) and the client's crpNext (Kotlin)"},
 	"90-neg-frame-too-large":           {"error": "celek1", "decoded": "celek1"},
 	"91-neg-reserved-flags":            {"error": "celek1", "decoded": "celek1"},
@@ -184,8 +186,8 @@ func loadAll(t *testing.T) []*Vector {
 // B5: the vectors are enumerated from the directory; index.json must agree (79, same ids).
 func TestGoldenDirectoryAndIndex(t *testing.T) {
 	vs := loadAll(t)
-	if len(vs) != 79 {
-		t.Fatalf("%d vectors, want 79", len(vs))
+	if len(vs) != 81 {
+		t.Fatalf("%d vectors, want 81", len(vs))
 	}
 	var idx struct {
 		Count   int `json:"count"`
@@ -209,7 +211,7 @@ func TestGoldenDirectoryAndIndex(t *testing.T) {
 	}
 	sort.Strings(a)
 	sort.Strings(c)
-	if idx.Count != 79 || strings.Join(a, ",") != strings.Join(c, ",") {
+	if idx.Count != 81 || strings.Join(a, ",") != strings.Join(c, ",") {
 		t.Fatalf("index.json (%d) does not match the directory", idx.Count)
 	}
 }

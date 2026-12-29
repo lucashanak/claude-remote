@@ -19,8 +19,8 @@ const (
 
 // ProductFeats is what crd may offer, in daemon order (spec §2.3 order; term and in are B3). The daemon offers the
 // subset whose stream is registered (stream.go), rpc.exec and rpc.cmd when package rpc is linked in (rpc.go), in.once when
-// package input is (input.go) and term.pty when package term is (term.go).
-var ProductFeats = []string{"ev", "sess", "tx", crp.FeatInOnce, crp.FeatTermPty, "rpc.exec", crp.FeatRpcCmd, "gzip"}
+// package input is (input.go) and term.pty with term.see when package term is (term.go).
+var ProductFeats = []string{"ev", "sess", "tx", crp.FeatInOnce, crp.FeatTermPty, crp.FeatTermSee, "rpc.exec", crp.FeatRpcCmd, "gzip"}
 
 // Negotiation is the result of negotiate (gen.py negotiate).
 type Negotiation struct {

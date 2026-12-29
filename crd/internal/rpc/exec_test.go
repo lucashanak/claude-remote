@@ -455,6 +455,13 @@ func TestStopEndsChildrenWithoutAnswer(t *testing.T) {
 	}
 }
 
+// held is what the answers not sent yet hold; a job is gone from running before that.
+func (g *rig) held() int64 {
+	g.h.mu.Lock()
+	defer g.h.mu.Unlock()
+	return g.h.hostBuf
+}
+
 func (g *rig) running() int {
 	g.h.mu.Lock()
 	defer g.h.mu.Unlock()

@@ -3,7 +3,7 @@
   "revision": 2,
   "magicHex": "894352500d0a1a0a",
   "generator": "gen.py",
-  "count": 79,
+  "count": 81,
   "vectors": [
     {
       "id": "01-preamble-junk",
@@ -486,6 +486,20 @@
       "title": "rpc.cmd: stdout over 128 KiB is E_OUTPUT",
       "spec": "6.1, 6.2",
       "frames": 2,
+      "expectError": null
+    },
+    {
+      "id": "70-term-pty-see",
+      "title": "term.see: a key goes in only while the screen shows what the user saw",
+      "spec": "B7 12 §2",
+      "frames": 45,
+      "expectError": null
+    },
+    {
+      "id": "71-neg-term-pty-see",
+      "title": "term.see: another value of see, saw or sum, and see on a mouse event or a reply, end the connection",
+      "spec": "B7 12 §2",
+      "frames": 54,
       "expectError": null
     },
     {

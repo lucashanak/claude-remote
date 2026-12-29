@@ -6,6 +6,7 @@ import com.clauderemote.session.service.LinkState
 import com.clauderemote.session.service.crp.FakeAttemptStore
 import com.clauderemote.session.service.crp.FakeCrd
 import com.clauderemote.session.service.crp.codec.CrpFrame
+import com.clauderemote.session.service.crp.codec.CrpSee
 import com.clauderemote.session.service.crp.codec.CrpType
 import com.clauderemote.session.service.crp.conn.CrpStreamDeps
 import com.clauderemote.session.service.crp.ev.CrpEvSource
@@ -148,6 +149,13 @@ internal class CrpTermRig(val ts: TestScope, evFactory: (CrpStreamDeps) -> CrpEv
         var asks = 0
         var onAsk: ((Boolean) -> Unit) -> Unit = { it(true) }
         override fun takesText(answer: (Boolean) -> Unit) { asks++; onAsk(answer) }
+
+        /** What the display shows, and how the question is answered. */
+        var box = false
+        var other: CrpSee? = null
+        var looks = 0
+        var onLook: ((CrpSee?) -> Unit) -> Unit = { it(if (box) CrpSee.BOX else other) }
+        override fun shows(answer: (CrpSee?) -> Unit) { looks++; onLook(answer) }
         var arrivals = 0
         override fun arrived() { arrivals++ }
         override fun ended(state: String?, reason: String?) { ended += state to reason; onEnded() }

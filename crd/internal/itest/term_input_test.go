@@ -179,19 +179,21 @@ func TestTermFuzzKeys(t *testing.T) {
 	keys := []string{"\x02", "&", "y", ")", ":", "d", ";", "#", "'", "\"", "$", "\\", "ž", "👍", "漢", "a", "Z", " ", "\r", "\t", "\x7f", "\x00", "\x01", "\x04",
 		"\x1a", "\x1c", "\x1f", "\x1b[A", "\x1b[D", "\x1b[3~", "\x1b[5~", "\x1b[15~", "\x1b[1;5C", "\x1bb", "\x1bž", "\x1b\r"}
 	n := scaled(300, 20000) // several processes of tmux an input: 100 000 would take hours
-	want := strings.Builder{}
+	want, at := strings.Builder{}, map[int64]time.Time{}
 	for i := range n {
 		s := ""
 		for range 1 + rnd.IntN(6) {
 			s += keys[rnd.IntN(len(keys))]
 		}
 		want.WriteString(s)
-		if id := a.keys(s); i%8 == 7 || i == n-1 { // few on the way: a key waits 5 s at most
+		id := a.keys(s)
+		at[id] = time.Now()
+		if i%4 == 3 || i == n-1 { // few on the way: a key waits 5 s at most, and one of several batches that runs out of them is unknown:E_IN_PARTIAL
 			a.result(id)
 			a.see(func() {
-				for k := id - 7; k <= id; k++ {
+				for k := id - 3; k <= id; k++ {
 					if st := a.res[k]; k > 0 && st != "applied" {
-						t.Fatalf("TIN %d: %s", k, st)
+						t.Fatalf("TIN %d: %s, sent %v ago", k, st, time.Since(at[k]))
 					}
 				}
 			})
