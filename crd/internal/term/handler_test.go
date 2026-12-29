@@ -22,6 +22,10 @@ import (
 
 // tmuxFake is a tmux server with one pane a session; a client draws a whole image at its start and at every SIGWINCH.
 type tmuxFake struct {
+	moves    bool     // the program of the pane asks for moves of the mouse
+	noBox    int      // so many writes with See find something else
+	asked    []string // for what: See and Saw
+	boxed    []string // what asked for the screen, typed or not
 	mu       sync.Mutex
 	h        *Handler
 	ses      map[string]*tmuxgate.TermSession
@@ -131,6 +135,9 @@ func (f *tmuxFake) TermLook() (tmuxgate.TermLook, error) {
 			x.WinCols, x.WinRows = c.win[0], c.win[1]
 		}
 		x.Panes = [][4]int{{0, 0, x.WinCols - 1, x.WinRows - 1}}
+		if f.moves {
+			x.Moves = x.Panes
+		}
 		l.Clients = append(l.Clients, x)
 	}
 	return l, f.lookErr
@@ -146,6 +153,14 @@ func (f *tmuxFake) TermWrite(w tmuxgate.TermWrite) (bool, error) {
 	s := string(w.Text)
 	if w.Paste {
 		s = "<" + s + ">"
+	}
+	if w.See != "" {
+		f.asked = append(f.asked, strings.TrimSuffix(w.See+" "+strings.ReplaceAll(w.Saw, "\n", "|")+" "+w.Sum, " "))
+		f.boxed = append(f.boxed, strings.TrimSpace(s+" "+strings.Join(w.Keys, " ")))
+		if f.noBox > 0 {
+			f.noBox--
+			return false, tmuxgate.ErrNotSeen
+		}
 	}
 	f.wrote = append(f.wrote, strings.TrimSpace(s+" "+strings.Join(w.Keys, " ")))
 	return true, nil
@@ -385,6 +400,8 @@ func (c *conn) ack() bool {
 	return news
 }
 
+type see string
+
 func (c *conn) send(k, sid string, gen int64, blob string, extra ...any) {
 	c.b.t.Helper()
 	c.n[gen]++
@@ -395,6 +412,12 @@ func (c *conn) send(k, sid string, gen int64, blob string, extra ...any) {
 			h["exp"] = time.Now().Add(x).UnixMilli()
 		case string:
 			h[x] = true
+		case see:
+			h["see"] = string(x)
+		case rows:
+			h["saw"] = string(x)
+		case sum:
+			h["sum"] = strings.Repeat(string(x), 64)
 		}
 	}
 	c.frame(crp.TIN, sid, gen, h, blob)
@@ -1399,6 +1422,20 @@ func TestMarker(t *testing.T) {
 			}
 		}
 		put := func(s string) { os.WriteFile(m, []byte(s), 0o600) }
+		// tmux does not answer in time once, on a loaded box: the client is found all the same
+		slow, _ := b.f.Open("$0", 80, 24, false)
+		put(slow.TTY() + "\n")
+		looks := 0
+		b.f.set(func() {
+			b.f.on = func(s string) {
+				if s == "look" {
+					looks++
+					b.f.set(func() { b.f.lookErr = map[bool]error{true: tmuxgate.ErrTimeout}[looks == 1] })
+				}
+			}
+		})
+		try("a slow tmux!")
+		b.f.set(func() { b.f.on, b.f.lookErr = nil, nil })
 		put(other.TTY() + "\n\n")
 		try("two newlines")
 		put("x" + other.TTY())
@@ -1636,7 +1673,7 @@ func TestStatsAndLog(t *testing.T) {
 		got := map[string]string{}
 		b.h.Stats(func(k, v string) { got[k] = v })
 		want := map[string]string{"term": "1", "term_opened": "1", "term_drops": "0", "term_backups": "0", "term_halts": "1", "term_applied": "1",
-			"term_refused": "2", "term_unknown": "0", "term_codes": "E_IN_UTF8:1,E_TERM_HALT:1"}
+			"term_refused": "2", "term_refused_kinds": "k:2,p:0,m:0,r:0", "term_unknown": "0", "term_codes": "E_IN_UTF8:1,E_TERM_HALT:1"}
 		if fmt.Sprint(got) != fmt.Sprint(want) {
 			t.Error(got)
 		}

@@ -87,6 +87,9 @@ internal class CrpTermServer(
 
     fun log(text: String) = env.log("CRP $serverId term $text")
 
+    /** The daemon knows [CrpTermPty.SEE]. */
+    val sees: Boolean get() = link?.feats?.contains(CrpTermPty.SEE) == true
+
     fun ready(): Boolean = link?.isEnded == false && env.enabled()
 
     fun attach(sid: String, marker: String, cols: Int, rows: Int, quiet: Boolean, sink: CrdTermSink): CrpTermLink =

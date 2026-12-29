@@ -77,7 +77,7 @@ internal enum class CrpType(val code: Int, val dirs: Set<CrpDir>, val blobAllowe
         )
         val STR_FIELDS = setOf(
             "st", "ep", "sid", "dev", "link", "ie", "code", "re", "tag", "cmd", "m", "wid", "u", "enc", "reason",
-            "state", "app", "srv", "conn", "inGen", "owner", "via", "orig", "rule", "msg", "k", "marker",
+            "state", "app", "srv", "conn", "inGen", "owner", "via", "orig", "rule", "msg", "k", "marker", "see", "saw", "sum",
         )
 
         /** `resume` has no type here: in HELLO it is an object. */
@@ -135,9 +135,50 @@ internal object CrpCmd {
     const val EXPIRED = "E_EXPIRED"
 }
 
+/**
+ * What the display shows, as `TIN.see` says it. [saw], of a dialog only: some of its rows, by LF, each as its words of ASCII letters and digits
+ * with one space between, at most [CrpTermPty.MAX_SAW] bytes and [CrpTermPty.MAX_SAW_ROWS]. [sum], of a dialog only: of all of its rows that are
+ * on the display; null = there is nothing to tell it by, and the daemon lets nothing in.
+ */
+internal data class CrpSee(val see: String, val saw: String? = null, val sum: String? = null) {
+    val partly: Boolean get() = see == PART
+
+    /**
+     * The pointer of the dialog is on an option that holds the user's own words, so a digit belongs to them and answers nothing. Only for the
+     * app: it is not on the wire, and two that differ in it alone are the same dialog.
+     */
+    var words = false
+
+    companion object {
+        /** Claude's input box. */
+        val BOX = CrpSee("box")
+
+        /** Neither the box nor a dialog. */
+        val NONE = CrpSee("none")
+        fun dialog(rows: String, sum: String?) = CrpSee("dialog", rows, sum)
+
+        /** A dialog whose top edge is out of sight: two that differ only up there are the same. */
+        fun part(rows: String, sum: String?) = CrpSee(PART, rows, sum)
+        private const val PART = "part"
+    }
+}
+
 /** Feature `term.pty` (batch B7, golden vectors 51–64): the terminal of a tab over crd, one subscription = one `gen`. */
 internal object CrpTermPty {
     const val FEAT = "term.pty"
+
+    /**
+     * Feature `term.see` (golden vectors 70, 71), crd 0.5.0: `TIN.see` = what the display showed when the user typed ([CrpSee]); while the
+     * screen of the pane shows something else the daemon writes nothing of it. The same daemons take moves of the mouse.
+     */
+    const val SEE = "term.see"
+
+    /** Largest `TIN.saw`. */
+    const val MAX_SAW = 1_024
+    const val MAX_SAW_ROWS = 16
+
+    /** What `TIN.see` says was on this display, but is not on the screen of the pane any more. */
+    const val SEEN = "E_TERM_SEEN"
 
     /** Largest blob of one TIN or TOUT in bytes. */
     const val MAX_BLOB = 16_384
@@ -170,7 +211,7 @@ internal object CrpTermPty {
     /** Codes of [REFUSED]: not one byte went into the pane. */
     val REFUSED_CODES: Map<String, Resume> = mapOf(
         "E_TERM_LOCKED" to Resume.SELF, "E_TERM_SCROLL" to Resume.SELF, "E_TERM_PANE" to Resume.SELF,
-        "E_TERM_HALT" to Resume.CAUSE, "E_TERM_GEN" to Resume.GEN,
+        SEEN to Resume.SELF, "E_TERM_HALT" to Resume.CAUSE, "E_TERM_GEN" to Resume.GEN,
         "E_PANE_MODE" to Resume.BUTTON, "E_BUSY" to Resume.BUTTON, "E_IN_EXPIRED" to Resume.BUTTON,
         "E_IN_SIZE" to Resume.BUTTON, "E_IN_UNSUPPORTED" to Resume.BUTTON, "E_IN_UTF8" to Resume.BUTTON,
         "E_NO_SESSION" to Resume.END, "E_TMUX_SOCKET" to Resume.END, "E_OFF" to Resume.END, "E_SHUTDOWN" to Resume.END,

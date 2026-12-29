@@ -1,6 +1,7 @@
 package com.clauderemote.session.service.crp.term
 
 import com.clauderemote.session.service.crp.codec.CrpFrame
+import com.clauderemote.session.service.crp.codec.CrpSee
 import com.clauderemote.session.service.crp.codec.CrpTermPty
 import com.clauderemote.session.service.crp.codec.CrpTermPty.Resume
 import com.clauderemote.session.service.crp.codec.CrpType
@@ -28,7 +29,7 @@ import java.io.ByteArrayOutputStream
  * A key is either sent, or dropped and told; a dropped, refused or unknown one leaves a [hole]: the next key goes in only after
  * [QUIET_MS] without any, so the Enter behind a lost letter does not send the rest of a command. Ctrl-C is exempt.
  *
- * The one thing kept for later is printable text without a digit the user types before the image is here ([early]): at most [HOLD_MS] and [HOLD_BYTES],
+ * The one thing kept for later is printable text the user types before the image is here ([early]): at most [HOLD_MS] and [HOLD_BYTES],
  * and it goes in only when the image shows Claude's input box ([CrdTermSink.takesText]), where text without an Enter confirms nothing.
  * Any other key, a hole or a no drops all of it.
  *
@@ -63,6 +64,22 @@ internal class CrpTermLink(
         const val HOLD_MS = 2_000L
         const val HOLD_BYTES = 1_024
 
+        /** So long after a dialog has come on the display, or the box has gone, a key still counts as typed into what was there before. */
+        const val SEE_MS = 300L
+
+        /** The display is read at most that often. */
+        const val LOOK_MS = 100L
+
+        /**
+         * Refusals because the screen shows something else, one after the other, while the display goes on showing the same box or no dialog: the
+         * emulator and tmux do not agree. Then keys that answer nothing go in without, until one is let in or the display changes; by then it has
+         * shown the same for two [QUIET_MS]. A digit or an Enter never does, and neither does a key for a dialog.
+         */
+        const val MAX_SEEN = 2
+
+        /** Between two moves of the mouse; one at a time is on its way. */
+        const val HOVER_MS = 100L
+
         /** Keys typed and not answered yet, in bytes; the daemon keeps as many. */
         const val MAX_KEYS = 65_536
 
@@ -78,7 +95,7 @@ internal class CrpTermLink(
     }
 
     /** A TIN without an answer. [told] = the user knows already that it may be lost. [lost]: of its keys, as in [CrpTermRun]. */
-    private class Sent(val n: Long, val kind: TermKind, val keys: Int, val blob: ByteArray, val at: Long, val lost: List<() -> Unit>, var told: Boolean = false)
+    private class Sent(val n: Long, val kind: TermKind, val keys: Int, val blob: ByteArray, val at: Long, val lost: List<() -> Unit>, val see: CrpSee?, var told: Boolean = false)
 
     /** Output with the emulator. */
     private class Piece(val o: Long, var done: Boolean = false, var answered: Boolean = false)
@@ -102,6 +119,22 @@ internal class CrpTermLink(
         /** The display was away and lacks what came meanwhile: an image that erases what is there is needed, and it was [asked] for. */
         var blank = false
         var asked = false
+
+        /** What the display shows, as last read, since [shownAt]; null = not read yet, or nothing can be said of it. [before] = what it showed until then. */
+        var shown: CrpSee? = null
+        var shownAt = Long.MIN_VALUE / 2
+        var before: CrpSee? = null
+        var boxLeft = Long.MIN_VALUE / 2
+        var look = false // the emulator has worked in something since the last look
+        var looking = false
+        var lookedAt = Long.MIN_VALUE / 2
+        var seen = 0 // refusals in a row that nothing explains, see [MAX_SEEN]
+        var doubt: CrpSee? = null // what the last of them was said to have seen
+        var doubtN = 0L // the last TIN that was out when a refusal came
+        var answered: CrpSee? = null // the dialog shown in part that has got an answer, until the display changes by itself or [QUIET_MS] pass
+        var answeredAt = 0L
+        var entered: CrpSee? = null // the dialog the last key was an Enter for
+        var words = false // [CrpSee.words] of [shown], until a key that may have left them
 
         /** SUB or the last frame; null = the SUB has not gone out. */
         var heard: Long? = null
@@ -130,11 +163,15 @@ internal class CrpTermLink(
     private val callers = ArrayList<() -> Unit>() // the `lost` of the calls whose bytes are still in [keys]
     private val pending = ArrayDeque<CrpTermRun>()
     private val early = ArrayDeque<CrpTermRun>() // typed before the image, goes behind [pending]; never while there is a [hole]
+    private var seeing: CrpSee? = null // what the user saw at the last call; null also when it did not come from the emulator
+    private var hover: ByteArray? = null // the last move of the mouse, not sent yet
+    private var hoverAt = Long.MIN_VALUE / 2
     private var asking = false // [CrdTermSink.takesText] has not answered yet
     private var pasteAt = 0 // how much of the paste at the head of [pending] is out
     private val replies = ArrayDeque<ByteArray>()
     private var hole = false
     private var lastKeyAt = Long.MIN_VALUE / 2
+    private var sizedAt = Long.MIN_VALUE / 2 // the display got another size
     private var stuck = false // an answer is missing: only the button and a new gen go on
     private var wantRenew = false
     private var renewAsked = false
@@ -167,14 +204,17 @@ internal class CrpTermLink(
 
     // ---- the tab ----
 
-    override fun text(data: String, hold: Boolean, lost: () -> Unit) = bytes(data.toByteArray(), hold, lost)
+    override fun text(data: String, hold: Boolean, typed: Boolean, lost: () -> Unit) = bytes(data.toByteArray(), hold, typed, lost)
 
-    override fun bytes(data: ByteArray, hold: Boolean, lost: () -> Unit): Boolean = server.op {
+    override fun bytes(data: ByteArray, hold: Boolean, typed: Boolean, lost: () -> Unit): Boolean = server.op {
         callers += lost
+        seeing = if (typed) saw() else null
         val live = stands == TermPhase.LIVE
         // before the image nothing waits for its rest: an Escape pressed now must not go in when the image is there
         val runs = owned(keys.feed(data, server.now())) + if (live) emptyList() else finish()
         if (runs.isNotEmpty() && keys.deadline() != null) callers += lost
+        keys.hover?.let { if (live && server.sees) hover = it }
+        keys.hover = null
         val fits = keysWaiting() + runs.sumOf { if (it.kind == TermKind.KEYS) it.blob.size else 0 } <= MAX_KEYS
         val refused = runs.count { !take(it, fits, hold) && it.kind.typed }
         refused == 0 && (runs.any { it.kind.typed } || (live && keys.deadline() != null))
@@ -188,6 +228,7 @@ internal class CrpTermLink(
         if (c == this.cols && r == this.rows) return@op
         this.cols = c
         this.rows = r
+        sizedAt = server.now()
         if (gen?.shadow != null) end("shadow-resize")
     }
 
@@ -374,6 +415,7 @@ internal class CrpTermLink(
             return
         }
         p.done = true
+        g.look = true
         while (g.pieces.firstOrNull()?.done == true) g.done = g.pieces.removeFirst().o
     }
 
@@ -389,6 +431,15 @@ internal class CrpTermLink(
             if (s.kind.typed && !s.told) answered += s
         }
         if (g !== gen && g.untold().isEmpty()) old.remove(g)
+        if (code == CrpTermPty.SEEN) {
+            val s = answered.lastOrNull()
+            // not when the display has changed under the key, nor for one that was on its way when the refusal before it came
+            if (s?.see != null && s.see.saw == null && s.n > g.doubtN && s.see == (g.shown ?: CrpSee.NONE)) {
+                g.doubt = s.see
+                if (++g.seen == MAX_SEEN) server.log("see off cause=mismatch")
+            }
+            g.doubtN = g.rules.n
+        } else if (st == CrpTermPty.APPLIED && answered.isNotEmpty()) g.seen = 0
         if (st == CrpTermPty.APPLIED) { if (answered.isNotEmpty()) server.call(sink::arrived); return }
         val current = g === gen && g.rules.phase == TermPhase.HALTED
         if (st == CrpTermPty.REFUSED) {
@@ -429,10 +480,14 @@ internal class CrpTermLink(
     private fun keysWaiting(): Int =
         (gen?.sent?.sumOf { if (it.kind == TermKind.KEYS) it.blob.size else 0 } ?: 0) + pending.sumOf { if (it.kind == TermKind.KEYS) it.blob.size else 0 }
 
-    /** What [keys] gave, with the calls it came from. */
+    /** What [keys] gave, with the calls it came from, and what the user saw at the last of them. A dialog matters only to what answers one. */
     private fun owned(runs: List<CrpTermRun>): List<CrpTermRun> {
         val by = callers.toList()
-        runs.forEach { it.lost = by }
+        runs.forEach { r ->
+            r.lost = by
+            r.see = seeing?.takeIf { it.saw == null || r.answers }
+            gen?.let { g -> if (g.seen >= MAX_SEEN && !r.answers) r.see = null }
+        }
         if (runs.isNotEmpty() || keys.deadline() == null) callers.clear()
         return runs
     }
@@ -451,7 +506,7 @@ internal class CrpTermLink(
         if (early.isEmpty()) return if (mayWait(r, hold)) early.also { hole = false; lastKeyAt = r.at } else pending.takeIf { accept(r, fits) }
         if (r.kind == TermKind.MOUSE) return null // it must not overtake what waits
         lastKeyAt = r.at
-        if (hold && r.holdable && early.sumOf { it.blob.size } + r.blob.size <= HOLD_BYTES) return early
+        if (hold && holdable(r) && early.sumOf { it.blob.size } + r.blob.size <= HOLD_BYTES) return early
         dropEarly("key", "E_TERM_LOCKED")
         if (r.ctrlC) return pending.takeIf { accept(r, fits) }
         notSent(r.keys, r.code ?: "E_TERM_LOCKED", false)
@@ -460,8 +515,64 @@ internal class CrpTermLink(
 
     /** [r] is the first key to wait for the image: of the SUB that is out, or of the one that comes with the platform's kick. */
     private fun mayWait(r: CrpTermRun, hold: Boolean): Boolean =
-        hold && r.holdable && r.blob.size <= HOLD_BYTES && !leaving && gen?.shadow == null && !(hole && r.at - lastKeyAt < QUIET_MS) &&
+        hold && holdable(r) && r.blob.size <= HOLD_BYTES && !leaving && gen?.shadow == null && !(hole && r.at - lastKeyAt < QUIET_MS) &&
             stands.let { it == TermPhase.LOCKED || it == TermPhase.IDLE }
+
+    /** In a dialog a digit answers without an Enter, and only a daemon that looks for the box itself keeps it out of one. */
+    private fun holdable(r: CrpTermRun) = r.printable && (server.sees || r.blob.decodeToString().codePoints().noneMatch(Character::isDigit))
+
+    /**
+     * What the user has taken in of the display: not a dialog of the last [SEE_MS], nor that the box has gone within them. A display that has
+     * not been read shows no dialog the user could answer: behind a new image the first key comes sooner than the first look.
+     */
+    private fun saw(): CrpSee? {
+        val g = gen?.takeIf { server.sees } ?: return null
+        val now = server.now()
+        return when {
+            g.shown != CrpSee.BOX && now - g.boxLeft <= SEE_MS -> CrpSee.BOX
+            g.shown?.saw != null && now - g.shownAt <= SEE_MS -> g.before ?: CrpSee.NONE
+            else -> g.shown ?: CrpSee.NONE
+        }
+    }
+
+    /** Reads the display behind what the emulator has worked in. No key waits for the answer. */
+    private fun look(now: Long) {
+        val g = gen ?: return
+        if (!g.look || g.looking || !server.sees || !onDisplay || leaving || g.shadow != null || now < g.lookedAt + LOOK_MS) return
+        g.look = false
+        g.looking = true
+        g.lookedAt = now
+        val answer = { s: CrpSee? ->
+            server.op {
+                if (!g.looking) return@op
+                g.looking = false
+                if ((s ?: CrpSee.NONE) != g.doubt) g.seen = 0
+                val was = g.shown
+                g.shown = s
+                g.words = s?.words == true
+                if (s == was) return@op
+                if (!resized(g)) g.answered = null
+                if (was?.words == true && g.words) return@op // a new row of his own words has pushed the others up: he sees what he types
+                if (was == CrpSee.BOX) g.boxLeft = server.now()
+                g.before = was
+                g.shownAt = server.now()
+            }
+        }
+        server.call { try { sink.shows(answer) } catch (e: Exception) { answer(null) } }
+    }
+
+    /** Another size shows another part of the same dialog: around the answer it does not tell of a new one. */
+    private fun resized(g: Gen) = sizedAt >= g.answeredAt - QUIET_MS
+
+    /**
+     * [r] is a second press right behind one that may have ended the dialog, and the next one may look the same as far as it can be seen. An
+     * Enter also when all of it can: the pointer, which is back on the first option there, is not in what is compared. Null = it is not.
+     */
+    private fun again(g: Gen, r: CrpTermRun): String? = when {
+        r.answersPart && g.answered != null && (r.see == g.answered || resized(g)) -> CrdTabs.CUT
+        r.enter && r.see?.saw != null && r.see == g.entered -> CrdTabs.TWICE
+        else -> null
+    }
 
     /** Nothing of [early] goes in: a [hole] like any lost key. */
     private fun dropEarly(why: String, code: String, button: Boolean = false) = notSent(emptyEarly(why), code, button)
@@ -489,6 +600,7 @@ internal class CrpTermLink(
                 if (gen !== g || stands != TermPhase.LIVE || g.rules.o != o || early.isEmpty() || overdue(server.now())) return@op // tick() asks again, or drops
                 if (!yes) return@op dropEarly("screen", "E_TERM_LOCKED")
                 server.log("hold sent n=${early.sumOf { it.keys }}")
+                early.forEach { it.see = if (server.sees) CrpSee.BOX else null }
                 pending += early
                 early.clear()
             }
@@ -506,13 +618,23 @@ internal class CrpTermLink(
         if (r.ctrlC) return (phase == TermPhase.LIVE || (running && gen!!.rules.maySend(r.kind, r.blob))).also { if (!it) dropped(r, phase) }
         val quietFor = r.at - lastKeyAt
         lastKeyAt = r.at
+        val g = gen
+        if (g != null && quietFor >= QUIET_MS) { g.answered = null; g.entered = null }
+        if (g != null && !r.words) g.words = false
+        val again = g?.let { again(it, r) }
         when {
             r.code != null -> notSent(r.keys, r.code, false)
             phase != TermPhase.LIVE -> { dropped(r, phase); hole = true }
             !fits -> notSent(r.keys, "E_BUSY", false)
             hole && quietFor < QUIET_MS -> notSent(r.keys, CrdTabs.PAUSE, false)
             !room(r) -> notSent(r.keys, "E_BUSY", false)
-            else -> { hole = false; return true }
+            again != null -> notSent(r.keys, again, false)
+            else -> {
+                hole = false
+                if (r.answersPart && !g!!.words) { g.answered = r.see; g.answeredAt = r.at }
+                g!!.entered = r.see.takeIf { r.enter }
+                return true
+            }
         }
         return false
     }
@@ -539,7 +661,8 @@ internal class CrpTermLink(
 
     private fun lost(r: CrpTermRun) = r.lost.forEach(server::call)
 
-    private fun tell(n: TermNotice) = told.add(n)
+    /** The server ticks no link that is [gone]: a key typed before the tab has worked in the end is told at once. */
+    private fun tell(n: TermNotice) { told.add(n); if (gone) flushNotices() }
 
     /**
      * Drops what was not sent, except (with [keep]: the gen goes on) a Ctrl-C that may still go. The keys among it, and whether a
@@ -555,6 +678,7 @@ internal class CrpTermLink(
         val n = (drop + held).sumOf { if (it.kind.typed) it.keys else 0 } - (if (cut) 1 else 0) + if (keep) 0 else emptyEarly("gen")
         pasteAt = 0
         replies.clear()
+        hover = null
         return n to cut
     }
 
@@ -644,7 +768,11 @@ internal class CrpTermLink(
             if (pasteAt > 0) return null
             notSent(purge(keep = true).first, "E_BUSY", false)
         }
-        val head = pending.firstOrNull() ?: return null
+        val head = pending.firstOrNull() ?: return hover?.takeIf { r.unanswered == 0 && now >= hoverAt + HOVER_MS && r.maySend(TermKind.MOUSE, it) }?.let {
+            hover = null
+            hoverAt = now
+            input(g, TermKind.MOUSE, it, 0, now, now)
+        }
         if (head.kind == TermKind.PASTE) {
             val to = minOf(head.blob.size, pasteAt + PASTE_PIECE)
             val b = head.blob.copyOfRange(pasteAt, to)
@@ -653,14 +781,15 @@ internal class CrpTermLink(
             val more = to < head.blob.size
             if (more) pasteAt = to else { pending.removeFirst(); pasteAt = 0 }
             g.pieceAt = now
-            return input(g, head.kind, b, if (first) 1 else 0, now, now, more, if (first) head.lost else emptyList())
+            return input(g, head.kind, b, if (first) 1 else 0, now, now, more, if (first) head.lost else emptyList(), head.see)
         }
         val all = ByteArrayOutputStream()
         var n = 0
         val lost = ArrayList<() -> Unit>()
         while (true) {
             val x = pending.firstOrNull() ?: break
-            if (n > 0 && (x.kind != head.kind || x.ctrlC || all.size() + x.blob.size > CrpTermPty.MAX_BLOB)) break
+            if (n > 0 && (x.kind != head.kind || x.see != head.see || head.see?.saw != null || // an answer goes alone: the daemon looks before each
+                x.ctrlC || all.size() + x.blob.size > CrpTermPty.MAX_BLOB)) break
             if (n == 0 && !r.maySend(x.kind, x.blob)) return null
             pending.removeFirst()
             all.write(x.blob)
@@ -668,15 +797,15 @@ internal class CrpTermLink(
             lost += x.lost
             if (x.ctrlC || x.escape) break
         }
-        return input(g, head.kind, all.toByteArray(), n, head.at, now, lost = lost)
+        return input(g, head.kind, all.toByteArray(), n, head.at, now, lost = lost, see = head.see.takeIf { !head.ctrlC })
     }
 
-    private fun input(g: Gen, kind: TermKind, blob: ByteArray, keys: Int, at: Long, now: Long, more: Boolean = false, lost: List<() -> Unit> = emptyList()): CrpTermOut {
+    private fun input(g: Gen, kind: TermKind, blob: ByteArray, keys: Int, at: Long, now: Long, more: Boolean = false, lost: List<() -> Unit> = emptyList(), see: CrpSee? = null): CrpTermOut {
         val n = g.rules.n + 1
         val exp = (server.link?.daemonTime() ?: 0) - (now - at) + CrpTermPty.EXP_MS
         g.rules.sent(n, kind, more)
-        g.sent += Sent(n, kind, keys, blob, now, lost)
-        return CrpTermOut(CrpType.TIN, header(g) { put("n", n); put("k", kind.wire); put("exp", exp); if (more) put("more", true) }, blob)
+        g.sent += Sent(n, kind, keys, blob, now, lost, see)
+        return CrpTermOut(CrpType.TIN, header(g) { put("n", n); put("k", kind.wire); put("exp", exp); if (more) put("more", true); see?.let { put("see", it.see); it.saw?.let { rows -> put("saw", rows) }; it.sum?.let { sum -> put("sum", sum) } } }, blob)
     }
 
     // ---- time ----
@@ -710,6 +839,7 @@ internal class CrpTermLink(
         if (retryAt?.let { now >= it } == true && server.ready()) back()
         renew()
         askScreen()
+        look(now)
         told.take(now, ::holds)?.let { n -> server.call { sink.notice(n) } }
         if (state == TermPhase.DEAD) flushNotices()
         val p = stands
@@ -727,6 +857,8 @@ internal class CrpTermLink(
         gen?.let { g ->
             g.heard?.takeIf { g.waiting }?.let { if (g.pingT == null) it + PROBE_MS else if (g.ponged) it + GIVE_UP_MS else null }
         },
+        gen?.takeIf { it.look && !it.looking && server.sees && onDisplay && !leaving && it.shadow == null }?.let { it.lookedAt + LOOK_MS },
+        hover?.let { hoverAt + HOVER_MS }?.takeIf { stands == TermPhase.LIVE && gen!!.rules.unanswered == 0 },
         leaveAt,
         healSince?.let { it + HEALING_MS - healed },
         retryAt?.takeIf { server.ready() && onDisplay },

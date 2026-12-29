@@ -250,6 +250,38 @@ func TestTermHandlerGetsOnlyAcceptedInput(t *testing.T) {
 	}
 }
 
+// TIN.see binds keys and pastes to what the user saw; a Ctrl-C alone always goes. Anything else in it ends the connection.
+func TestTermSeeOfTheInput(t *testing.T) {
+	r := newTermRig()
+	r.open(t, 1)
+	for i, text := range []string{"a", "\x03", "a\x03"} {
+		_ = r.tab.Frame(tinFrame(1, int64(i)+1, "k", text, "see", "box"))
+	}
+	_ = r.tab.Frame(tinFrame(1, 4, "p", "a", "see", "box"))
+	_ = r.tab.Frame(tinFrame(1, 5, "k", "a"))
+	_ = r.tab.Frame(tinFrame(1, 6, "k", "a", "see", "none"))
+	_ = r.tab.Frame(tinFrame(1, 7, "k", "1", "see", "dialog", "saw", "Bash command\nDo you want to proceed", "sum", strings.Repeat("0a", 32)))
+	_ = r.tab.Frame(tinFrame(1, 8, "k", "\x03", "see", "dialog", "saw", "a"))
+	var see []string
+	for _, in := range r.h.in {
+		see = append(see, in.See+":"+in.Saw+in.Sum)
+	}
+	if want := []string{"box:", ":", "box:", "box:", ":", "none:", "dialog:Bash command\nDo you want to proceed" + strings.Repeat("0a", 32), ":"}; !slices.Equal(see, want) {
+		t.Fatalf("see %q", see)
+	}
+	for i, bad := range [][]any{{"k", "see", ""}, {"k", "see", "x"}, {"k", "saw", "a"}, {"k", "see", "box", "saw", "a"}, {"k", "see", "none", "saw", "a"},
+		{"k", "see", "dialog"}, {"k", "see", "dialog", "saw", ""}, {"k", "see", "dialog", "saw", "a#{b}"}, {"k", "see", "dialog", "saw", "a \nb"},
+		{"k", "see", "dialog", "saw", strings.Repeat("a", 1025)},
+		{"k", "see", "dialog", "saw", strings.Repeat("a\n", 16) + "a"}, {"k", "see", "dialog", "saw", "a", "sum", ""}, {"k", "see", "dialog", "saw", "a", "sum", strings.Repeat("A", 64)},
+		{"k", "see", "dialog", "saw", "a", "sum", strings.Repeat("a", 65)}, {"k", "see", "box", "sum", strings.Repeat("a", 64)}, {"k", "sum", strings.Repeat("a", 64)}, {"m", "see", "none"}, {"r", "see", "box"}} {
+		r := newTermRig()
+		r.open(t, 1)
+		if err := r.tab.Frame(tinFrame(1, 1, bad[0].(string), "\x03", bad[1:]...)); err == nil || len(r.h.in) != 0 {
+			t.Errorf("%d %q: %v", i, bad, err)
+		}
+	}
+}
+
 // Nothing goes out on an ended or not yet attached gen, nor an output outside 1 B to 16 KiB; painted only ends an image.
 func TestTermOutLimits(t *testing.T) {
 	r := newTermRig()
