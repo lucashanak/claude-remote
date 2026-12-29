@@ -300,6 +300,9 @@ class VelinModelTest {
         assertEquals(ApprovalMode.HOLD, Velin.approvalMode(item(null)), "no verdict is never a one-tap approval")
         assertEquals(ApprovalMode.NONE, Velin.approvalMode(item(PermRisk.classify("Bash: ls"), prompt = null)))
         assertEquals(ApprovalMode.NONE, Velin.approvalMode(item(null, kind = InboxKind.QUESTION, prompt = PromptFingerprint("q", PromptKind.QUESTION))))
+        // the server could never tell these dialogs by their event: no "Ano" that it would refuse
+        for (t in listOf("WebFetch: https://example.com", "mcp__mail__send", "Bash: " + "x".repeat(600)))
+            assertEquals(ApprovalMode.NO_ONLY, Velin.approvalMode(item(PermRisk.classify(t)).copy(text = t)), t)
         // what the model builds for a permission with no text at all
         val built = Velin.inboxItemFor(
             "s", "s", VelinState.APPROVAL, p, promptText = null, promptAtMs = null, hookNamed = true,

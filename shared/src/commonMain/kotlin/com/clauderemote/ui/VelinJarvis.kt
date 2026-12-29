@@ -378,13 +378,14 @@ internal fun JarvisPane(
     val c = CRTheme.colors
     var pulled by remember { mutableStateOf(false) }
     BoxWithConstraints(modifier.fillMaxSize()) {
-    val upperMax = if (jarvisTab != null) maxHeight / 2 else 2000.dp
-    Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+    // A phone lying on its side: half of the little height cut the buttons of a proposal off, so the two stand side by side.
+    val beside = jarvisTab != null && maxHeight < 420.dp && maxWidth >= 600.dp
+    PaneHalves(beside, conversation = jarvisTab != null) {
         // Around the scrolled part only: the conversation below scrolls (and loads) by itself.
         PullToRefreshBox(
             isRefreshing = pulled,
             onRefresh = { scope.launch { pulled = true; try { onRefresh() } finally { pulled = false } } },
-            modifier = Modifier.fillMaxWidth().heightIn(max = upperMax),
+            modifier = Modifier.fillMaxWidth(),
         ) {
         Column(
             Modifier.fillMaxWidth().verticalScroll(rememberScrollState()),
@@ -394,7 +395,7 @@ internal fun JarvisPane(
             val noticeAbove = state.noticeOfProposal && state.proposals.isNotEmpty()
             if (noticeAbove) state.notice?.let { Text(it, style = CRType.bodyDim, color = c.textDim) }
             state.proposals.forEach { p ->
-                ProposalCard(p, now, state.skewMs, busy = p.id in state.deciding) { approve -> scope.launch { state.decide(server, p, approve) } }
+                ProposalCard(p, now, state.skewMs, busy = p.id in state.deciding, lines = if (beside) 4 else 8) { approve -> scope.launch { state.decide(server, p, approve) } }
             }
             CRCard {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -457,7 +458,7 @@ internal fun JarvisPane(
             // Once per tab, not per recomposition: transcriptFlow nudges a poll each time it is called.
             val flow = remember(jarvisTab.id) { orch.transcriptFlow(jarvisTab.id) }
             val entries by flow.collectAsState()
-            TranscriptView(entries = entries, modifier = Modifier.fillMaxWidth().weight(1f), claudeSessionId = jarvisTab.claudeSessionId)
+            TranscriptView(entries = entries, modifier = Modifier.fillMaxSize(), claudeSessionId = jarvisTab.claudeSessionId)
         } else {
             CRCard {
                 Text(
@@ -469,6 +470,25 @@ internal fun JarvisPane(
     }
     }
 }
+
+/**
+ * The settings with the proposals, then the [conversation]: above each other, the upper one at most half as high as the pane,
+ * or [beside] each other. One layout for both, so turning the phone keeps the state of either.
+ */
+@Composable
+private fun PaneHalves(beside: Boolean, conversation: Boolean, content: @Composable () -> Unit) =
+    androidx.compose.ui.layout.Layout(content, Modifier.fillMaxSize()) { parts, box ->
+        val gap = 8.dp.roundToPx()
+        val w = if (beside) (box.maxWidth - gap) / 2 else box.maxWidth
+        val upper = parts[0].measure(androidx.compose.ui.unit.Constraints(w, w, 0, if (conversation && !beside) box.maxHeight / 2 else box.maxHeight))
+        val top = if (beside) 0 else upper.height + gap
+        val room = (box.maxHeight - top).coerceAtLeast(0)
+        val lower = parts[1].measure(androidx.compose.ui.unit.Constraints(w, w, if (conversation) room else 0, room))
+        layout(box.maxWidth, box.maxHeight) {
+            upper.place(0, 0)
+            lower.place(if (beside) w + gap else 0, top)
+        }
+    }
 
 @Composable
 private fun ModeSelector(mode: JarvisMode?, setting: JarvisMode.Kind?, now: Long, onSet: (JarvisMode.Kind, Int?) -> Unit) {
@@ -496,7 +516,7 @@ private fun ModeSelector(mode: JarvisMode?, setting: JarvisMode.Kind?, now: Long
 }
 
 @Composable
-private fun ProposalCard(p: JarvisProposal, now: Long, skewMs: Long?, busy: Boolean, onDecide: (Boolean) -> Unit) {
+private fun ProposalCard(p: JarvisProposal, now: Long, skewMs: Long?, busy: Boolean, lines: Int, onDecide: (Boolean) -> Unit) {
     val c = CRTheme.colors
     CRCard(background = c.tintAccent) {
         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -511,7 +531,7 @@ private fun ProposalCard(p: JarvisProposal, now: Long, skewMs: Long?, busy: Bool
             var overflows by remember(p.id) { mutableStateOf(true) }
             Text(
                 p.text.ifBlank { "(text neznámý)" }, style = CRType.mono, color = c.text,
-                maxLines = if (expanded) Int.MAX_VALUE else 8, overflow = TextOverflow.Ellipsis,
+                maxLines = if (expanded) Int.MAX_VALUE else lines, overflow = TextOverflow.Ellipsis,
                 onTextLayout = { if (!expanded) overflows = it.hasVisualOverflow },
             )
             if (overflows && !expanded) {

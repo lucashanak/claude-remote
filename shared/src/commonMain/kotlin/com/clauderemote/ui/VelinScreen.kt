@@ -596,6 +596,9 @@ private fun InboxCard(
             if (item.prompt == null) {
                 Text("Odpověď jen v aplikaci — dialog nepotvrdil žádný hook.", style = CRType.bodyDim, color = c.textDim)
             }
+            if (approval == ApprovalMode.NO_ONLY) {
+                Text("Povolit jde jen v session: odsud nejde ověřit, na co se Claude ptá.", style = CRType.bodyDim, color = c.textDim)
+            }
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 if (approval != ApprovalMode.NONE) {
                     OutlinedButton(enabled = !busy, onClick = { onAnswer(item, ReplyGuard.Reply.APPROVE, "n") }) {
@@ -606,7 +609,7 @@ private fun InboxCard(
                             HoldToConfirmButton("Podržet pro schválení", enabled = !busy) { onAnswer(item, ReplyGuard.Reply.APPROVE, "y") }
                         ApprovalMode.TAP ->
                             Button(enabled = !busy, onClick = { onAnswer(item, ReplyGuard.Reply.APPROVE, "y") }) { Text("Ano") }
-                        ApprovalMode.NONE -> {}
+                        ApprovalMode.NO_ONLY, ApprovalMode.NONE -> {}
                     }
                 }
                 TextButton(onClick = { onOpen(item.sessionId) }) { Text("Otevřít ›", color = c.accent) }
