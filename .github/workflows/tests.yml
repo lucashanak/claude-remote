@@ -31,7 +31,7 @@ jobs:
   # Every job compiles :shared for itself. The Gradle cache makes that cheap when little changed; only part 1 of a matrix
   # writes it, the other parts would store the same again and push useful entries out of the 10 GB.
   # Number of parts, the exact commands and "no part is optional" are checked by scripts/ci/test-tests-gate.sh.
-  # GitHub runs 20 jobs of an account at once; Tests (16) and the release builds together sit around that.
+  # GitHub runs 20 jobs of an account at once; Tests (17) and the release builds together sit around that.
   unit:
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -225,10 +225,15 @@ jobs:
   # are exactly one plain command: no `--tests`, `-x`, `|| true`, `set +e`/`exit 0`, `shell` or `continue-on-error`.
   # -PcrItHeavy=only with no class matching fails ("No tests found"): this job is red until the round 2 classes exist.
   # That is intended: C0i-5 goes to main only together with those classes (B2 lead checks it when merging), and a
-  # green job that ran nothing would let a release through without them.
+  # green job that ran nothing would let a release through without them. The same holds for each of its two parts
+  # (-PtestShard=<i>/2, as in the job `integration`): a part left without a class fails.
   integration-crd:
     runs-on: ubuntu-latest
     timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2]
     steps:
       - uses: actions/checkout@v4
 
@@ -240,6 +245,8 @@ jobs:
 
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v4
+        with:
+          cache-read-only: ${{ matrix.shard != 1 || github.ref != 'refs/heads/main' }}
 
       # :shared applies com.android.library (see the job `unit`).
       - name: Setup Android SDK
@@ -268,13 +275,13 @@ jobs:
       - name: Heavy crd integration tests
         env:
           CRD_BIN: ${{ runner.temp }}/crd-it/crd-linux-amd64
-        run: ./gradlew :shared:integrationTest -PcrItHeavy=only
+        run: ./gradlew :shared:integrationTest -PcrItHeavy=only -PtestShard=${{ matrix.shard }}/2
 
       - name: Upload test reports
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: test-results-integration-crd
+          name: test-results-integration-crd-${{ matrix.shard }}
           path: |
             shared/build/reports/tests/
             shared/build/test-results/
@@ -284,7 +291,7 @@ jobs:
         if: failure()
         uses: actions/upload-artifact@v4
         with:
-          name: integration-diagnostics-crd
+          name: integration-diagnostics-crd-${{ matrix.shard }}
           path: shared/build/integration-logs/
           if-no-files-found: ignore
 
