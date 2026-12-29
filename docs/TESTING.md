@@ -101,7 +101,7 @@ just them (CI job `integration-crd`, beside `integration`, so neither pushes the
 run past the release gate's 55 min). Any other value fails the build; `only`
 fails with "No tests found" when none of those classes exists. The filter, the
 two CI calls (exactly `./gradlew :shared:integrationTest -PcrItHeavy=false` /
-`=only`) and "each pattern names one `<Name>.kt`" are checked by
+`=only`, each with its `-PtestShard`) and "each pattern names one `<Name>.kt`" are checked by
 `scripts/ci/test-tests-gate.sh`.
 
 ## Source-set layout
@@ -274,7 +274,7 @@ Tests live in their own workflow, `.github/workflows/tests.yml`, split into jobs
 |---|---|
 | `unit` 1..4 | `:shared:desktopTest -PtestShard=<i>/4` |
 | `integration` 1..5 | `:shared:integrationTest -PcrItHeavy=false -PtestShard=<i>/5` |
-| `integration-crd` | the heavy crd classes, `-PcrItHeavy=only` |
+| `integration-crd` 1..2 | the heavy crd classes, `:shared:integrationTest -PcrItHeavy=only -PtestShard=<i>/2` |
 | `compile` | the release-variant compiles and the Jarvis CLI tests |
 | `crd` | Go checks, `go test` with `CGO_ENABLED=0` |
 | `crd-race`, `crd-install` 1..3 | `go test -race`; the installer tests both ways (`scripts/ci/crd-go-test.sh`) |
