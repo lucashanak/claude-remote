@@ -1,6 +1,7 @@
 package com.clauderemote.session.transcript
 
 import com.clauderemote.model.SshServer
+import com.clauderemote.session.SteppedTime
 import com.clauderemote.session.service.TabChannel
 import com.clauderemote.session.service.TabChannels
 import com.clauderemote.testsupport.safeDeleteTree
@@ -23,7 +24,8 @@ import kotlin.test.assertTrue
 
 /**
  * [TranscriptStream]'s own polling over a real file: its shell command runs in a local `sh` with a private HOME
- * ([LocalExecChannel]), so what is tested is the command, the offsets and the loop together. Real time, real dispatchers.
+ * ([LocalExecChannel]), so what is tested is the command, the offsets and the loop together. Real dispatchers; real time too, except in a
+ * test that steps the loop's own ([stepped]).
  */
 class TranscriptStreamPollTest {
     private val home: File = Files.createTempDirectory("txpoll").toFile()
@@ -42,6 +44,13 @@ class TranscriptStreamPollTest {
     private val scope = CoroutineScope(job + Dispatchers.Default)
     private val a = "aaaaaaaa-0000-4000-8000-000000000001"
     private val b = "bbbbbbbb-0000-4000-8000-000000000002"
+
+    /** Set by [stepped]: the time the pauses between the polls run on. */
+    private var time: SteppedTime? = null
+
+    /** From here on the loops of this test wait on a time that [until] and [pass] step. Not for a test of the least gap between two polls: the stream measures that on the machine's clock. */
+    private fun stepped() { time = SteppedTime() }
+    private fun pass(ms: Long) = time!!.pass(ms)
 
     @AfterTest fun end() {
         runBlocking { job.cancelAndJoin() }
@@ -68,11 +77,12 @@ class TranscriptStreamPollTest {
     }
 
     private fun stream(background: Boolean = false, active: Boolean = !background, daemon: Boolean = false) = TranscriptStream(
-        SshServer(id = "s", name = "s", host = "127.0.0.1", port = 1, username = "u"), "/w", scope,
+        SshServer(id = "s", name = "s", host = "127.0.0.1", port = 1, username = "u"), "/w", time?.let { CoroutineScope(job + it) } ?: scope,
         liveSession = { session }, isBackground = { background }, isActiveTab = { active }, daemonActive = { daemon }, tabChannels = channels,
     )
 
     private fun until(ms: Long = 10_000, cond: () -> Boolean): Boolean {
+        time?.let { return it.until(ms, cond) }
         val end = System.currentTimeMillis() + ms
         while (System.currentTimeMillis() < end) { if (cond()) return true; Thread.sleep(20) }
         return cond()
@@ -189,6 +199,7 @@ class TranscriptStreamPollTest {
 
     /** 12 MB of pictures behind a prompt: without their base64 the prompt is still within the 6 MB, and the records stay. */
     @Test fun picturesDoNotPushTheConversationOut() {
+        stepped()
         file(a).writeText(user("1", "zacatek") + (1..20).joinToString("") { picture("i$it", 300_000, typeFirst = it % 2 == 0) } + user("2", "konec"))
         val out = shell(TranscriptReadCommand.body(0, 2_001))
         assertTrue(out.length < 20_000, "${out.length} characters came")
@@ -253,6 +264,7 @@ class TranscriptStreamPollTest {
     // ---- offsets ----
 
     @Test fun aRecordCaughtHalfWrittenIsReadWholeLater() {
+        stepped()
         val two = user("2", "dva \u017elu\u0165"); val cutAt = two.length - 20
         val four = user("4", "four")
         file(a).writeText(user("1", "one") + two.take(cutAt))
@@ -269,6 +281,7 @@ class TranscriptStreamPollTest {
     }
 
     @Test fun aFileThatShrankIsReadFromItsStart() {
+        stepped()
         file(a).writeText((1..50).joinToString("") { user("u$it", "m$it") })
         val s = stream(); s.start(a)
         assertTrue(until { s.texts().size == 50 })
@@ -368,13 +381,14 @@ class TranscriptStreamPollTest {
     }
 
     @Test fun aSessionWithNothingToShowPollsFastOnlyWhereItIsWatched() {
+        stepped()
         val hidden = stream(background = true).also { it.start(a) }
-        Thread.sleep(6_000)
+        pass(6_000)
         assertTrue(polls.size in 1..2, "in the background: ${polls.size} polls in 6 s")
         runBlocking { hidden.stop() }
         polls.clear()
         val other = stream(active = false).also { it.start(a) }
-        Thread.sleep(6_000)
+        pass(6_000)
         assertTrue(polls.size in 1..2, "in another tab: ${polls.size} polls in 6 s")
         runBlocking { other.stop() }
         polls.clear()
@@ -384,6 +398,7 @@ class TranscriptStreamPollTest {
 
     /** A tick that found no room read nothing: it comes again soon in every tab, and only a tick that did read slows down. */
     @Test fun aTickWithoutRoomIsRepeatedSoonAndTheFirstReadEndsThat() {
+        stepped()
         room = false
         val s = stream(active = false); s.start(a)
         assertTrue(until(6_000) { asked.size >= 3 }, "without room: ${asked.size} tries in 6 s")
@@ -391,15 +406,16 @@ class TranscriptStreamPollTest {
         assertTrue(s.status.value != TranscriptStream.NO_DATA_YET, "it never used the link: ${s.status.value}")
         room = true
         assertTrue(until(3_000) { polls.size == 1 })
-        Thread.sleep(5_000)
+        pass(5_000)
         assertEquals(1, polls.size, "nothing to show, but it was read: the slow cadence")
     }
 
     /** Nobody looks and the link is away (a phone without a network): the tries thin out. */
     @Test fun inTheBackgroundTheTriesWithoutRoomThinOut() {
+        stepped()
         room = false
         stream(background = true).start(a)
-        Thread.sleep(12_000) // at 0, 1.5, 4.5, 9 s
+        pass(12_000) // at 0, 1.5, 4.5, 9 s
         assertTrue(asked.size in 3..4, "${asked.size} tries in 12 s")
     }
 
@@ -442,6 +458,7 @@ class TranscriptStreamPollTest {
     // ---- the rest ----
 
     @Test fun aCompactionDropsTheContextFigure() {
+        stepped()
         file(a).writeText(
             """{"type":"assistant","uuid":"x","message":{"model":"m","usage":{"input_tokens":190000},"content":[{"type":"text","text":"hi"}]}}""" + "\n"
         )
@@ -449,7 +466,7 @@ class TranscriptStreamPollTest {
         assertTrue(until { s.contextTokens.value == 190_000L })
         file(a).appendText("""{"type":"system","subtype":"compact_boundary","uuid":"y","content":"Conversation compacted"}""" + "\n")
         assertTrue(until { s.entries.value.size == 2 })
-        Thread.sleep(200)
+        until(200) { s.contextTokens.value == null }
         assertEquals(null, s.contextTokens.value)
     }
 

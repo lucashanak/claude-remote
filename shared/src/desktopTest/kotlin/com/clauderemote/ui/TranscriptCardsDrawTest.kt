@@ -8,6 +8,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.InternalComposeUiApi
 import androidx.compose.ui.Modifier
@@ -64,7 +65,7 @@ import org.jetbrains.skia.Surface
 @OptIn(InternalComposeUiApi::class)
 class TranscriptCardsDrawTest {
 
-    internal class Drawn(val width: Int, val height: Int, density: Density, content: @Composable () -> Unit) : AutoCloseable {
+    internal class Drawn(val width: Int, val height: Int, density: Density, private val clock: FrameTime? = null, content: @Composable () -> Unit) : AutoCloseable {
         private val owners = mutableListOf<SemanticsOwner>()
         private val platform = object : PlatformContext by PlatformContext.Empty {
             override val semanticsOwnerListener = object : PlatformContext.SemanticsOwnerListener {
@@ -80,7 +81,7 @@ class TranscriptCardsDrawTest {
         private val scene = CanvasLayersComposeScene(
             density = density,
             size = IntSize(width, height),
-            coroutineContext = object : CoroutineDispatcher() {
+            coroutineContext = clock ?: object : CoroutineDispatcher() {
                 override fun dispatch(context: CoroutineContext, block: Runnable) { work.add(block) }
             },
             composeSceneContext = object : ComposeSceneContext { override val platformContext = platform },
@@ -99,14 +100,22 @@ class TranscriptCardsDrawTest {
 
         fun settle() = repeat(12) { frame() }
 
-        /** One frame, 16 ms of the scene's own time. */
+        /** One frame, 16 ms of the scene's own time. With a [clock] its `delay` runs on that time too, and as in a window it is drawn only when something asks for it. */
         fun frame() {
+            if (clock != null) {
+                Snapshot.sendApplyNotifications() // else what the test wrote waits for the next frame drawn
+                clock.run()
+                if (scene.hasInvalidations()) draw()
+                time += 16_000_000
+                return clock.passNanos(16_000_000)
+            }
             while (true) (work.poll() ?: break).run()
-            surface.canvas.clear(0)
-            scene.render(surface.canvas.asComposeCanvas(), time)
+            draw()
             time += 16_000_000
             Thread.sleep(4)
         }
+
+        private fun draw() { surface.canvas.clear(0); scene.render(surface.canvas.asComposeCanvas(), time) }
 
         val nodes: List<SemanticsNode> get() = owners.flatMap { it.getAllSemanticsNodes(mergingEnabled = false) }
         val texts: List<SemanticsNode> get() = nodes.filter { it.config.getOrNull(SemanticsProperties.Text) != null }
@@ -159,7 +168,7 @@ class TranscriptCardsDrawTest {
     }
 
     private fun <T> draw(w: Int = 360, h: Int = 700, font: Float = 1f, content: @Composable () -> Unit, check: Drawn.() -> T): T =
-        Drawn(w, h, Density(1f, font), content).use { it.check() }
+        Drawn(w, h, Density(1f, font), content = content).use { it.check() }
 
     private fun answer(text: String) = TranscriptEntry.AssistantText("a", "2026-01-01T10:00:00.000Z", text, "claude-opus")
     private fun prompt(text: String) = TranscriptEntry.UserPrompt("u", null, text)

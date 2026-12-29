@@ -3,6 +3,7 @@ package com.clauderemote.ui
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.ui.ImageComposeScene
 import androidx.compose.ui.InternalComposeUiApi
 import androidx.compose.ui.Modifier
@@ -22,17 +23,13 @@ import java.awt.image.BufferedImage
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.io.File
-import java.util.concurrent.ConcurrentLinkedQueue
 import javax.imageio.ImageIO
 import javax.swing.SwingUtilities
-import kotlin.coroutines.CoroutineContext
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 import kotlinx.coroutines.CompletableDeferred
-import kotlinx.coroutines.CoroutineDispatcher
-import kotlinx.coroutines.Runnable
 import org.junit.Rule
 import org.junit.rules.TestRule
 import org.junit.runners.model.Statement
@@ -89,15 +86,14 @@ class TranscriptViewTest {
         val sends = mutableStateOf(0)
         var hitColour = 0
         /**
-         * Everything of the scene runs on the test's thread, in [settle]. The
-         * default context resumes a delay() on a thread of its own, which
-         * deadlocks with a frame being rendered here.
+         * Everything of the scene runs on the test's thread, in [settle], its
+         * delay() too. The default context resumes one on a thread of its own,
+         * which deadlocks with a frame being rendered here.
          */
-        private val work = ConcurrentLinkedQueue<Runnable>()
-        private val scene = ImageComposeScene(width, height, coroutineContext = object : CoroutineDispatcher() {
-            override fun dispatch(context: CoroutineContext, block: Runnable) { work.add(block) }
-        })
-        private var clock = 0L
+        private val time = FrameTime()
+        private val scene = ImageComposeScene(width, height, coroutineContext = time)
+        /** An image is decoded on a thread of its own, on the real clock. */
+        private val realTime = loadImage != null
 
         init {
             scene.setContent {
@@ -115,8 +111,15 @@ class TranscriptViewTest {
         }
 
         fun settle(ms: Long = 1200) {
-            val end = clock + ms * 1_000_000
-            while (clock < end) { while (true) (work.poll() ?: break).run(); scene.render(clock).close(); clock += 16_000_000; Thread.sleep(4) }
+            val end = time.nanos + ms * 1_000_000
+            while (time.nanos < end) {
+                Snapshot.sendApplyNotifications() // else what the test wrote waits for the next frame drawn
+                time.run()
+                // As in a window: a frame is drawn only when something asks for one.
+                if (scene.hasInvalidations()) scene.render(time.nanos).close()
+                time.passNanos(16_000_000)
+                if (realTime) Thread.sleep(4)
+            }
         }
 
         fun set(e: List<TranscriptEntry>) { entries.value = e; settle() }
@@ -145,11 +148,11 @@ class TranscriptViewTest {
             for (ch in s) scene.sendKeyEvent(KeyEvent(Key.Unknown, KeyEventType.Unknown, ch.code, nativeEvent = typed(ch)))
             settle()
         }
-        /** The arrows and a pressed button's ripple go away on the real clock. */
-        fun idle() { settle(600); Thread.sleep(1700); settle(300) }
+        /** The arrows and a pressed button's ripple go away. */
+        fun idle() { settle(600); time.pass(1700); settle(300) }
         fun openSearch() = click(width - 54f, 18f)
         fun shot(name: String): Shot {
-            val png = scene.render(clock).use { it.encodeToData()!!.bytes }
+            val png = scene.render(time.nanos).use { it.encodeToData()!!.bytes }
             System.getenv("CR_SHOTS")?.let { File(it, "$name.png").writeBytes(png) }
             return Shot(ImageIO.read(ByteArrayInputStream(png)))
         }

@@ -27,6 +27,9 @@ import com.jcraft.jsch.FakeSession
 import com.jcraft.jsch.Session
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import java.util.concurrent.CopyOnWriteArrayList
@@ -127,6 +130,7 @@ class BackgroundParkTest {
         o.reconnectShellSeam = { s ->
             shellCalls.incrementAndGet()
             beforeShell(s)
+            terminalIO(o).run { if (getBuffer(s.id).isEmpty()) initBuffer(s.id); append(s.id, "$ ") }   // its prompt: the attach waits 3 s for one
             BudgetFixture.connectedManager(storage, FakeSession()).also { shells += it }
         }
         o.connectSeam = { _, s, _, _ ->
@@ -294,6 +298,10 @@ class BackgroundParkTest {
     @Test fun theTabOnScreenGetsAHeadStartButNoMore() {
         val gate = CountDownLatch(1)
         val o = orchestrator(graceMs = 100)
+        val time = SteppedTime()   // the head start ends when this test says so, not while a busy machine keeps it from looking
+        val real = o.javaClass.getDeclaredField("reconnectScope").also { it.isAccessible = true }.let { f ->
+            (f.get(o) as CoroutineScope).also { f.set(o, CoroutineScope(SupervisorJob() + time)) }
+        }
         beforeConnect = { id -> if (id == "t2") gate.await(30, TimeUnit.SECONDS) }
         try {
             attached(o, "t1")
@@ -301,17 +309,23 @@ class BackgroundParkTest {
             attached(o, "t3")
             assertTrue(tabs.switchTab("t2"))
             o.setAppHidden(true)
+            eventually("the grace runs") { 100L in time.left() }
+            time.jump(100)
             eventually("all three let go") { o.bgParkedForTest.size == 3 }
             o.setAppHidden(false)
             eventually("the tab on screen connects") { "t2" in connects }
+            eventually("its head start runs") { 3_000L in time.left() }
+            time.jump(2_999)
             Thread.sleep(400)
             assertEquals(listOf("t2"), connects.toList(), "the others wait for the one on screen")
+            time.jump(1)
             eventually("the others go while it still hangs", ms = 6_000) {
                 status("t1") == SessionStatus.ACTIVE && status("t3") == SessionStatus.ACTIVE
             }
             assertEquals(SessionStatus.CONNECTING, status("t2"))
         } finally {
             gate.countDown()
+            real.cancel()
         }
         eventually("all ACTIVE") { listOf("t1", "t2", "t3").all { status(it) == SessionStatus.ACTIVE } }
     }
@@ -327,6 +341,8 @@ class BackgroundParkTest {
         o.statusService.updateActivity("t2", SessionActivity.DISCONNECTED)           // nothing known: "Offline" must go
         o.setAppHidden(false)
         eventually("both re-attach") { status("t1") == SessionStatus.ACTIVE && status("t2") == SessionStatus.ACTIVE }
+        // the activity comes a moment after the status, with the end of the reconnect
+        eventually("the reconnects have ended") { reconnecting(o).let { synchronized(it) { it.isEmpty() } } }
         assertEquals(SessionActivity.APPROVAL_NEEDED, o.statusService.currentActivity("t1"))
         assertEquals(SessionActivity.IDLE, o.statusService.currentActivity("t2"))
         // any later reconnect is an ordinary one again: connected, nothing heard yet
@@ -760,7 +776,7 @@ class BackgroundParkTest {
             gate.countDown()
         }
         eventually("ACTIVE") { status("t1") == SessionStatus.ACTIVE }
-        // the exec route ends with the return (a live shell delivers from here on; this rig's connect builds none)
-        assertFalse(control.canDeliverNow("t1"))
+        // the exec route ends with the return, a moment after the status (a live shell delivers from here on; this rig's connect builds none)
+        eventually("no exec route any more") { !control.canDeliverNow("t1") }
     }
 }
