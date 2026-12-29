@@ -5,6 +5,7 @@ import com.clauderemote.model.ClaudeModel
 import com.clauderemote.storage.FakeKeyValueStore
 import com.clauderemote.storage.ServerStorage
 import com.clauderemote.storage.SessionStorage
+import com.clauderemote.testsupport.SideBySide
 import kotlin.test.AfterTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -65,7 +66,8 @@ class FreshCreateParseTest {
         assertEquals(FreshCreate.Result.Lost, FreshCreate.parse("${rc}124\n$absent\n", nonce), "cut short: whether it created is unknown, try again")
     }
 
-    @Test fun theServerEndsAHungCreationItselfAndItReadsAsLost() {   // K6-1
+    @Test fun theServerEndsAHungCreationItselfAndItReadsAsLost() = slow.await("theServerEndsAHungCreationItselfAndItReadsAsLost")
+    private fun theServerEndsAHungCreationItselfAndItReadsAsLostCase() {   // K6-1
         FakeServer().use { srv ->
             srv.flag("hang-new")
             val (out, took) = srv.run(createCmd())
@@ -77,7 +79,8 @@ class FreshCreateParseTest {
         }
     }
 
-    @Test fun theServerEndsAHungOwnerCheckItselfAndItReadsAsLost() {   // K6-1
+    @Test fun theServerEndsAHungOwnerCheckItselfAndItReadsAsLost() = slow.await("theServerEndsAHungOwnerCheckItselfAndItReadsAsLost")
+    private fun theServerEndsAHungOwnerCheckItselfAndItReadsAsLostCase() {   // K6-1
         FakeServer().use { srv ->
             srv.flag("hang-has")
             val (out, took) = srv.run(createCmd())
@@ -107,7 +110,8 @@ class FreshCreateParseTest {
 
     // ---- dávka C (C1): the review B-7 holes T7-3 (P10, P11), LOW3, LOW4 ----
 
-    @Test fun theServerEndsAHungOwnerReadItselfAndItReadsAsLost() {   // T7-3 / P10
+    @Test fun theServerEndsAHungOwnerReadItselfAndItReadsAsLost() = slow.await("theServerEndsAHungOwnerReadItselfAndItReadsAsLost")
+    private fun theServerEndsAHungOwnerReadItselfAndItReadsAsLostCase() {   // T7-3 / P10
         FakeServer().use { srv ->
             srv.owner("CR_LAUNCH=$nonce")
             srv.flag("hang-show")
@@ -119,7 +123,8 @@ class FreshCreateParseTest {
         }
     }
 
-    @Test fun theCleanupEndsAHungCheckItselfAndSaysItDoesNotKnow() {   // T7-3 / P11, LOW4
+    @Test fun theCleanupEndsAHungCheckItselfAndSaysItDoesNotKnow() = slow.await("theCleanupEndsAHungCheckItselfAndSaysItDoesNotKnow")
+    private fun theCleanupEndsAHungCheckItselfAndSaysItDoesNotKnowCase() {   // T7-3 / P11, LOW4
         FakeServer().use { srv ->
             srv.owner("CR_LAUNCH=$nonce")
             srv.flag("hang-show")
@@ -156,7 +161,8 @@ class FreshCreateParseTest {
     }
 
     /** Kolo 2 (R15b): the temp file goes on every way out — a normal end, and a client that gave up (SIGPIPE). */
-    @Test fun theTempFileOfACreationOrCleanupNeverStaysBehind() {
+    @Test fun theTempFileOfACreationOrCleanupNeverStaysBehind() = slow.await("theTempFileOfACreationOrCleanupNeverStaysBehind")
+    private fun theTempFileOfACreationOrCleanupNeverStaysBehindCase() {
         FakeServer().use { srv ->
             srv.owner("CR_LAUNCH=$nonce")
             srv.run(ClaudeConfig.buildOwnSessionCleanupCommand("claude-box-work", nonce))
@@ -174,8 +180,8 @@ class FreshCreateParseTest {
     private class FakeServer : AutoCloseable {
         val dir: java.io.File = java.nio.file.Files.createTempDirectory("k7-srv").toFile()
         init {
-            java.io.File(dir, "tmux").apply {
-                writeText(
+            com.clauderemote.testsupport.SideBySide.writeExecutable(
+                java.io.File(dir, "tmux"),
                     """
                     #!/bin/sh
                     D='${dir.absolutePath}'
@@ -192,9 +198,7 @@ class FreshCreateParseTest {
                       *) exit 0 ;;
                     esac
                     """.trimIndent() + "\n",
-                )
-                setExecutable(true)
-            }
+            )
         }
         fun flag(name: String) { java.io.File(dir, name).writeText("") }
         fun owner(line: String) { java.io.File(dir, "owner").writeText(line + "\n") }
@@ -260,5 +264,18 @@ class FreshCreateParseTest {
         assertEquals("claude-box-work-2--my-alias", o.nextFreshName("box", "/work", "claude-box-work--my-alias", setOf("claude-box-work--my-alias")))
         assertEquals("claude-box-work-3", o.nextFreshName("box", "/work", "claude-box-work", setOf("claude-box-work", "claude-box-work-2")))
         assertEquals("some-name-2", o.nextFreshName("box", "/work", "some-name", setOf("some-name")), "a name of another shape: numbered after it")
+    }
+
+    companion object {
+        /** The cases that wait out a script's own limit of several seconds; each has its own server and HOME. */
+        private val slow = SideBySide(
+            "theServerEndsAHungCreationItselfAndItReadsAsLost" to { FreshCreateParseTest().theServerEndsAHungCreationItselfAndItReadsAsLostCase() },
+            "theServerEndsAHungOwnerCheckItselfAndItReadsAsLost" to { FreshCreateParseTest().theServerEndsAHungOwnerCheckItselfAndItReadsAsLostCase() },
+            "theServerEndsAHungOwnerReadItselfAndItReadsAsLost" to { FreshCreateParseTest().theServerEndsAHungOwnerReadItselfAndItReadsAsLostCase() },
+            "theCleanupEndsAHungCheckItselfAndSaysItDoesNotKnow" to { FreshCreateParseTest().theCleanupEndsAHungCheckItselfAndSaysItDoesNotKnowCase() },
+            "theTempFileOfACreationOrCleanupNeverStaysBehind" to { FreshCreateParseTest().theTempFileOfACreationOrCleanupNeverStaysBehindCase() },
+        )
+
+        @JvmStatic @org.junit.AfterClass fun finishSlow() = slow.finish()
     }
 }

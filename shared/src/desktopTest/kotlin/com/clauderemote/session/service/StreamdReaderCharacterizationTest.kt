@@ -2,6 +2,7 @@ package com.clauderemote.session.service
 
 import com.clauderemote.session.service.StreamdK1Harness.Companion.dLine
 import com.clauderemote.session.service.StreamdK1Harness.Companion.userLine
+import com.clauderemote.testsupport.SteppedTime
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.serialization.json.Json
@@ -17,13 +18,13 @@ import kotlin.test.assertTrue
 
 /**
  * B2c K1a (class (c): characterisation, green on the base before any change, green after S1-S4 with THIS FILE byte-identical —
- * only [StreamdK1Harness] may follow the code). Real dispatchers, real time (KCT-6): the watchdog runs on the wall clock and the
- * reader's `readLine` on `LongReads`. What it observes: the stdin lines of the channel, `entries`/`offsetFor`, the channel opens,
- * `bootstrap.invalidate`, the log. Slow cases (~80 s watchdog, ~20 s backoff, ~6 s push bound) are the price of the real clock.
+ * only [StreamdK1Harness] may follow the code). Real dispatchers (KCT-6): the reader's `readLine` runs on `LongReads`. What it observes: the stdin lines of the channel, `entries`/`offsetFor`, the channel opens,
+ * `bootstrap.invalidate`, the log. The long waits (watchdog, backoff, push bound) are `delay`s and time limits of the service's
+ * scope: those cases move them by hand ([SteppedTime]), so they also see that a wait has NOT ended a moment earlier.
  */
 class StreamdReaderCharacterizationTest {
     private var h: StreamdK1Harness? = null
-    private fun harness(unblock: Boolean = true) = StreamdK1Harness(unblock).also { h = it }
+    private fun harness(unblock: Boolean = true, time: SteppedTime? = null) = StreamdK1Harness(unblock, time = time).also { h = it }
 
     @AfterTest fun tearDown() { h?.close() }
 
@@ -203,7 +204,8 @@ class StreamdReaderCharacterizationTest {
     }
 
     @Test fun aPushThatCannotGetThePollMutexIsGivenUpAfterFiveSecondsAndTheNextSessionStillGetsItsDelta() {
-        val x = harness()
+        val time = SteppedTime()
+        val x = harness(time = time)
         val ch = live(x, Triple("s1", "u-1", 100L), Triple("s2", "u-2", 10L))
         // a slow safety poll of s1 holds its pollMutex across a read with no timeout (KCT-21: held 30 s, bound 8 s)
         val mutex = x.stream("s1").let { s ->
@@ -211,14 +213,16 @@ class StreamdReaderCharacterizationTest {
         }
         runBlocking { mutex.lock() }
         try {
-            val t0 = System.currentTimeMillis()
             val blocked = userLine("e1") + "\n"
             ch.feed(dLine("s1", "u-1", 100, 100L + blocked.length, blocked))
             val ok = userLine("e2") + "\n"
             ch.feed(dLine("s2", "u-2", 10, 10L + ok.length, ok))
+            time.awaitWait(5_000)
+            time.advance(4_999)
+            assertEquals(1, time.waiting(5_000), "bounded by 5 s, not instant: the push still waits for the mutex")
+            assertEquals(emptyList(), x.stream("s2").entries.value, "and the next session behind it")
+            time.advance(1)
             assertTrue(x.waitFor(8_000) { x.stream("s2").entries.value.size == 1 }, "the head of the line is released after the bound")
-            val waited = System.currentTimeMillis() - t0
-            assertTrue(waited in 4_500..8_000, "bounded by 5 s, not instant and not unbounded: $waited ms")
             assertTrue(x.logLines.any { it.contains("streamd push timed out for s1 (safety poll will backfill)") }, x.logLines.toString())
             assertEquals(emptyList(), x.stream("s1").entries.value)
             assertEquals(100L, x.stream("s1").offsetFor("u-1"))
@@ -251,32 +255,47 @@ class StreamdReaderCharacterizationTest {
     }
 
     @Test fun theReopenWaitsFiveSecondsThenTenAndAHelloResetsTheBackoff() {
-        val x = harness()
+        val time = SteppedTime()
+        val x = harness(time = time)
         val c0 = x.prepare(); val c1 = x.prepare(); val c2 = x.prepare(); val c3 = x.prepare()
+        /** The reader waits exactly [ms] before it opens [next]: a moment earlier the wait still runs and nothing was opened. */
+        fun reopensAfter(ms: Long, next: com.jcraft.jsch.StreamdScriptedExecChannel, what: String) {
+            time.awaitWait(ms)
+            val before = x.opened.size
+            time.advance(ms - 1)
+            assertEquals(1, time.waiting(ms), "$what: still waiting after ${ms - 1} ms")
+            assertEquals(before, x.opened.size, "$what: nothing opened before the wait is over")
+            time.advance(1)
+            assertTrue(x.waitFor(9_000) { next.connectCalls == 1 }, "$what: reopened after $ms ms")
+        }
         x.addSession("s1", "u-1", 100)
         x.svc.registerStreamWatch("s1")
         assertTrue(x.waitFor(5_000) { c0.connectCalls == 1 })
         c0.endInput()                                              // no hello: attempt 1 -> 5 s
-        assertTrue(x.waitFor(9_000) { c1.connectCalls == 1 })
+        reopensAfter(5_000, c1, "first gap")
         c1.feed("""{"t":"hello","v":1}"""); assertTrue(x.waitFor(5_000) { x.daemonLive() })
         c1.endInput()                                              // hello reset the count: again 5 s, not 10 s
-        assertTrue(x.waitFor(9_000) { c2.connectCalls == 1 })
+        reopensAfter(5_000, c2, "after a hello the wait starts over")
         c2.endInput()                                              // no hello: attempt 2 -> 10 s
-        assertTrue(x.waitFor(14_000) { c3.connectCalls == 1 })
-        val gaps = x.opened.zipWithNext { a, b -> b.atMs - a.atMs }
-        assertEquals(3, gaps.size)
-        assertTrue(gaps[0] in 4_000..6_500, "first gap 5 s: ${gaps[0]}")
-        assertTrue(gaps[1] in 4_000..7_000, "after a hello the wait starts over at 5 s: ${gaps[1]}")
-        assertTrue(gaps[2] in 9_000..12_000, "then 10 s: ${gaps[2]}")
+        reopensAfter(10_000, c3, "then the wait doubles")
+        assertEquals(listOf(5_000L, 5_000L, 10_000L), x.opened.zipWithNext { a, b -> b.atMs - a.atMs }, "the gaps between the opens")
         c3.endInput()
     }
 
     @Test fun sixtySecondsOfSilenceFiresTheWatchdogWhichClearsLiveAtOnceEvenWhileTheReadStillBlocks() {
-        val x = harness(unblock = false)
+        val time = SteppedTime()
+        val x = harness(unblock = false, time = time)
         val ch = live(x, Triple("s1", "u-1", 100L))
         assertTrue(x.daemonLive())
         // no event for 60 s: the watchdog (20 s ticks on the wall clock) disconnects and clears `live` — the read never returns
-        assertTrue(x.waitFor(95_000) { ch.disconnectCalls >= 1 }, "watchdog disconnected the channel")
+        repeat(2) { time.awaitWait(20_000); x.passSilence(20_000) }
+        time.awaitWait(20_000)                                     // the tick at 40 s has looked and waits for the next one
+        assertEquals(0, ch.disconnectCalls, "40 s of silence is no dead channel")
+        assertTrue(x.daemonLive())
+        // the tick at 60 s may find the silence just over or just at the limit; the one at 80 s is past it
+        x.passSilence(20_000)
+        if (!x.waitFor(500) { ch.disconnectCalls >= 1 }) { time.awaitWait(20_000); x.passSilence(20_000) }
+        assertTrue(x.waitFor(15_000) { ch.disconnectCalls >= 1 }, "watchdog disconnected the channel")
         assertTrue(x.logLines.any { it.contains("streamd watchdog fired for server srv-1") })
         assertFalse(x.daemonLive(), "live cleared by the watchdog, not left to the (never returning) finally")
         assertTrue(x.daemonStdinOpen(), "the reader is still stuck in its read: the finally has not run")
@@ -286,7 +305,8 @@ class StreamdReaderCharacterizationTest {
     // ---- unregister ----
 
     @Test fun unregisterSendsUnwatchOnlyWhileLiveAndTheLastSessionStopsTheDaemonForGood() {
-        val x = harness()
+        val time = SteppedTime()
+        val x = harness(time = time)
         val ch = x.prepare()
         x.addSession("s1", "u-1", 100); x.addSession("s2", "u-2", 200)
         x.svc.registerStreamWatch("s1"); x.svc.registerStreamWatch("s2")
@@ -308,16 +328,20 @@ class StreamdReaderCharacterizationTest {
         assertTrue(x.waitFor(5_000) { !x.daemonRegistered() }, "the daemon left the map")
         ch.endInput()
         assertTrue(x.waitFor(5_000) { x.logLines.any { it.contains("streamd stopped for server srv-1") } })
-        Thread.sleep(6_000)
+        // the longest backoff there is, twice over: were a reopen waiting anywhere, it would come now
+        repeat(2) { time.advance(60_000); Thread.sleep(150) }
         assertEquals(1, x.opened.size, "a stopped daemon is not reopened")
     }
 
     @Test fun withoutAnyRouteTheReaderWaitsAndOpensNothing() {
-        val x = harness()
+        val time = SteppedTime()
+        val x = harness(time = time)
         x.registry.execSessions = null
         x.addSession("s1", "u-1", 100)
         x.svc.registerStreamWatch("s1")
-        Thread.sleep(1_000)
+        // it looks for a route again every 5 s, and still opens nothing
+        repeat(3) { time.awaitWait(5_000); time.advance(5_000) }
+        time.awaitWait(5_000)
         assertEquals(0, x.opened.size)
         assertNotNull(x.svc.streamOrNull("s1"))
         x.svc.unregisterStreamWatch("srv-1", "s1")

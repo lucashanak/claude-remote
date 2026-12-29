@@ -173,7 +173,9 @@ class ReconcileParseTest {
             val claudePid = spawn(File(root, "real/claude"))
             val versionPid = spawn(File(root, "share/claude/versions/2.1.316")) // comm 2.1.316, exe under claude/versions/
             val rgPid = spawn(File(root, "share/vendor/2.1.317"))              // comm 2.1.317, exe elsewhere
-            Thread.sleep(500)
+            // each stand-in has started its `sleep`: it runs its script and did not exit for its name
+            val end = System.nanoTime() + 10_000_000_000
+            while (procs.any { it.isAlive && it.toHandle().children().count() == 0L } && System.nanoTime() < end) Thread.sleep(10)
             val alive = procs.map { it.isAlive }
             assertTrue(alive.all { it }, "stand-in claude processes alive=$alive (their output: ${procs.filter { !it.isAlive }.joinToString { it.errorStream.bufferedReader().readText() }})")
 

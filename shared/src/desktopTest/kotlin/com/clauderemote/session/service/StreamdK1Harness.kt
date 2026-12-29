@@ -8,6 +8,7 @@ import com.clauderemote.model.SshServer
 import com.clauderemote.session.TabManager
 import com.clauderemote.storage.FakeKeyValueStore
 import com.clauderemote.storage.ServerStorage
+import com.clauderemote.testsupport.SteppedTime
 import com.clauderemote.util.FileLogger
 import com.jcraft.jsch.Channel
 import com.jcraft.jsch.StreamdScriptedExecChannel
@@ -30,12 +31,14 @@ internal class StreamdK1Harness(
     /** The CRP host seam of `TranscriptService` (B2c S2); null = none, streamd owns the path. */
     streams: () -> com.clauderemote.session.service.crp.layer.CrpStreamHost? = { null },
     txGraceMs: Long = TxOwner.GRACE_MS,
+    /** The service's `delay`s and time limits run on this hand-moved time; null = the real clock. */
+    val time: SteppedTime? = null,
 ) : AutoCloseable {
     val server = SshServer(id = "srv-1", name = "box", host = "127.0.0.1", port = 1, username = "u", password = "p")
     val tabs = TabManager()
     val storage = ServerStorage(FakeKeyValueStore()).also { it.addServer(server) }
     val registry = ConnectionRegistry(storage, tabs)
-    val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    val scope = CoroutineScope(SupervisorJob() + (time ?: Dispatchers.Default))
     val logLines = CopyOnWriteArrayList<String>()
     val invalidated = CopyOnWriteArrayList<String>()
     private val savedLog = FileLogger.platformLog
@@ -63,7 +66,7 @@ internal class StreamdK1Harness(
         registry.execChannels = object : ExecChannels {
             override suspend fun <T> use(serverId: String, kind: ExecKind, acquireTimeoutMs: Long, block: suspend (Channel) -> T): T {
                 val ch = prepared.poll() ?: StreamdScriptedExecChannel(unblockOnDisconnect = unblockOnDisconnect)
-                opened += Opened(kind, System.currentTimeMillis(), ch)
+                opened += Opened(kind, time?.now() ?: System.currentTimeMillis(), ch)
                 try { return block(ch) } finally { try { ch.disconnect() } catch (_: Exception) {} }
             }
             override suspend fun <T> withPermit(serverId: String, kind: ExecKind, acquireTimeoutMs: Long, block: suspend (com.jcraft.jsch.Session) -> T): T =
@@ -102,6 +105,13 @@ internal class StreamdK1Harness(
     }
     private fun field(d: Any, name: String): Any? = d.javaClass.getDeclaredField(name).also { it.isAccessible = true }.get(d)
     fun daemonLive(): Boolean = daemon()?.let { field(it, "live") as Boolean } ?: false
+    /** Moves the hand-moved [time] by [ms]; the silence since the daemon's last event, which the reader measures on the wall clock, grows as much. */
+    fun passSilence(ms: Long) {
+        val d = daemon() ?: error("no daemon")
+        val f = d.javaClass.getDeclaredField("lastEventAt").also { it.isAccessible = true }
+        f.setLong(d, f.getLong(d) - ms)
+        time!!.advance(ms)
+    }
     fun daemonStdinOpen(): Boolean = daemon()?.let { field(it, "stdin") != null } ?: false
     fun daemonRegistered(): Boolean = daemon() != null
     fun daemonRun(): Long = daemon()?.let { field(it, "run") as Long } ?: -1L
