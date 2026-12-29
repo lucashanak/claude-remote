@@ -338,7 +338,8 @@ internal class LiveFileCanary(
         for (root in roots) {
             val rootPath = root.toPath()
             if (!Files.exists(rootPath, nofollow)) continue
-            walk(rootPath, { p, attrs -> p == rootPath || record(p, attrs) == FileVisitResult.CONTINUE }) { p, exc ->
+            // only a root that is a directory goes unrecorded: one that is a symlink is compared by its target like any other
+            walk(rootPath, { p, attrs -> (p == rootPath && attrs.isDirectory) || record(p, attrs) == FileVisitResult.CONTINUE }) { p, exc ->
                 // a file that vanished between the directory listing and its stat (the drift cron's scratch files do
                 // this every minute) or an entry that is not recorded anyway must not appear as "created"
                 if (exc !is NoSuchFileException && tierOf(relOf(p)).let { it != Tier.TRANSIENT && it != Tier.NAMES }) {
