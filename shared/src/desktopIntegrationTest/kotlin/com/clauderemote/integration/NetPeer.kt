@@ -163,7 +163,8 @@ internal class NetPeer private constructor(private val root: File, val port: Int
             repeat(5) { // the port is free when asked, but another process may take it before netin does
                 val port = ServerSocket(0, 1, InetAddress.getByName("127.0.0.1")).use { it.localPort }
                 val root = Files.createTempDirectory("netpeer").toFile()
-                File(root, "crd/net").mkdirs()
+                // 0700 whatever the umask: netin refuses directories that others may write to
+                Files.createDirectories(File(root, "crd/net").toPath(), PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rwx------")))
                 File(root, "netpeer-test").writeText("")
                 write(root, "crd-net.on", "crd-net 1 127.0.0.1:$port\n")
                 write(root, "crd/net/server.key", pem(server))

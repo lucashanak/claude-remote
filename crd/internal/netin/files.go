@@ -12,6 +12,7 @@ import (
 	"io"
 	"net/netip"
 	"os"
+	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
@@ -109,8 +110,8 @@ func ParseOn(b []byte) (addr string, ok bool) {
 	return "", false
 }
 
-// parseKey reads the server key: one PKCS#8 PEM block with a P-256 key and nothing around it.
-func parseKey(b []byte) (*ecdsa.PrivateKey, bool) {
+// ParseKey reads the server key: one PKCS#8 PEM block with a P-256 key and nothing around it.
+func ParseKey(b []byte) (*ecdsa.PrivateKey, bool) {
 	// pem.Decode skips whatever stands before the first good block
 	if b = bytes.TrimSpace(b); !bytes.HasPrefix(b, []byte("-----BEGIN ")) || bytes.Count(b, []byte("-----BEGIN ")) != 1 {
 		return nil, false
@@ -127,12 +128,34 @@ func parseKey(b []byte) (*ecdsa.PrivateKey, bool) {
 	return ec, ok && ec.Curve == elliptic.P256()
 }
 
+// ErrDir: crd or crd/net is not to be trusted.
+var ErrDir = errors.New("not a private directory of ours")
+
+// CheckDirs looks at crd and crd/net below dir (~/.claude-remote): directories, no links, owned by this user, and nobody
+// else may write to them, or he could put his own key and list there. ENOENT when one of them is missing.
+func CheckDirs(dir string) error {
+	for _, d := range []string{"crd", "crd/net"} {
+		st, err := os.Lstat(filepath.Join(dir, d))
+		if errors.Is(err, syscall.ENOENT) {
+			return err
+		}
+		if err != nil {
+			return ErrDir
+		}
+		sys, ok := st.Sys().(*syscall.Stat_t)
+		if !ok || !st.IsDir() || st.Mode().Perm()&0o022 != 0 || int(sys.Uid) != os.Getuid() {
+			return ErrDir
+		}
+	}
+	return nil
+}
+
 var errFile = errors.New("not a private regular file")
 
-// readPrivate reads a file of ours: regular, no link, owned by this user, closed to group and others, at most maxFile.
+// ReadPrivate reads a file of ours: regular, no link, owned by this user, closed to group and others, at most maxFile.
 // O_NONBLOCK keeps a FIFO in its place from holding up the watcher.
-func readPrivate(path string) ([]byte, error) {
-	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+func ReadPrivate(path string) ([]byte, error) {
+	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK|syscall.O_CLOEXEC, 0)
 	if err != nil {
 		return nil, err
 	}

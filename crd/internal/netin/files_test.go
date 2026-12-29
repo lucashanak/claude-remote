@@ -28,7 +28,7 @@ func TestVectorKeys(t *testing.T) {
 			t.Errorf("%s: pin %q, want %q", k.Name, pin, k.PinHex)
 		}
 		pemText, key, _ := vecKey(k.Name)
-		got, ok := parseKey([]byte(pemText))
+		got, ok := ParseKey([]byte(pemText))
 		if !ok || !got.Equal(key) || pinOfKey(t, got) != k.PinHex {
 			t.Errorf("%s: the PEM file does not give the key of the vector", k.Name)
 		}
@@ -81,7 +81,7 @@ func TestKeyFileHoldsOnlyTheKey(t *testing.T) {
 		"x\n" + k: false, k + "x\n": false, k + other: false, "# key\n" + k: false,
 		"-----BEGIN PRIVATE KEY-----\n?\n" + k: false, "-----BEGIN X-----\n" + k: false,
 	} {
-		if _, ok := parseKey([]byte(text)); ok != want {
+		if _, ok := ParseKey([]byte(text)); ok != want {
 			t.Errorf("%q: valid %v, want %v", text, ok, want)
 		}
 	}
@@ -288,4 +288,50 @@ func TestGateSwitchOff(t *testing.T) {
 			t.Errorf("why %q", g.why)
 		}
 	})
+}
+
+// TestGateNeedsItsDirectories: whoever can put another key and list in their place could let himself in.
+func TestGateNeedsItsDirectories(t *testing.T) {
+	for _, d := range []string{"crd", "crd/net"} {
+		for how, mode := range map[string]os.FileMode{"group": 0o770, "world": 0o707, "closed": 0o700, "readable": 0o755} {
+			t.Run(d+" "+how, func(t *testing.T) {
+				f := files(t)
+				if err := os.Chmod(f.path(d), mode); err != nil {
+					t.Fatal(err)
+				}
+				want := ""
+				if mode&0o022 != 0 {
+					want = whyDir
+				}
+				if g := f.s.readGate(); g.why != want {
+					t.Errorf("why %q, want %q", g.why, want)
+				}
+			})
+		}
+		t.Run(d+" link", func(t *testing.T) {
+			f := files(t)
+			if err := os.Rename(f.path(d), f.path("real")); err != nil {
+				t.Fatal(err)
+			}
+			testenv.SafeSymlink(t, f.path("real"), f.path(d))
+			if g := f.s.readGate(); g.why != whyDir {
+				t.Errorf("why %q", g.why)
+			}
+		})
+		t.Run(d+" file", func(t *testing.T) {
+			f := files(t)
+			f.del(d)
+			f.put(d, "")
+			if g := f.s.readGate(); g.why != whyDir {
+				t.Errorf("why %q", g.why)
+			}
+		})
+		t.Run(d+" missing", func(t *testing.T) {
+			f := files(t)
+			f.del(d)
+			if g := f.s.readGate(); g.why != whyKey {
+				t.Errorf("why %q", g.why)
+			}
+		})
+	}
 }

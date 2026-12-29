@@ -344,6 +344,9 @@ jobs:
       - name: Network vectors are what their generator writes
         run: python3 -I ../protocol/crp/net/gen.py --check
 
+      - name: Vectors of crd net are what their generator writes
+        run: python3 -I ../protocol/crp/net/gen_admin.py --check
+
       - name: crdlint (tmux gate, codec writer, signals, test harness rules)
         run: go run ./tools/crdlint .
 

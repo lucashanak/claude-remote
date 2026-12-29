@@ -676,6 +676,62 @@ It does not use `PR_SET_DUMPABLE`: that hides `/proc/<pid>/exe`, which the insta
 - Core dumps piped to a program (`core_pattern` with `|`) are not stopped by the limit 0.
 - Other tmux versions are refused, not guessed: record `list-keys` and run the tests of `internal/term` against a new one first.
 
+## crd net
+
+`crd net …` manages the network entry (package `netin`): who may come in, and whether anybody may. It is a short command
+over SSH, never through crd, and works on the files alone; the daemon need not run. Code: `crd/internal/netadm`. The
+contract with the app (input, every answer, every refusal and what the client does with it, the files after each step)
+is `protocol/crp/net/admin.json`, written by `gen_admin.py`; the shape of the files is `vectors.json` beside it.
+
+| Command | What it does |
+|---|---|
+| `crd net on <ip:port> <switch>` | makes the server key when there is none yet, writes `crd-net.on`, then deletes `crd-net.off`, but only the one named by `<switch>` |
+| `crd net off` | puts a new `crd-net.off` there at once, in any state of the rest; then waits for the lock and makes sure it still lies there |
+| `crd net pair` | reads the device's pin, `dev` and name from stdin and puts them on the list |
+| `crd net list` | the pin, the address, which switch lies there (`CRD_NET_SWITCH`), the state of every file, the devices; reads only |
+| `crd net revoke <dev> <pin>` | takes the device off the list; refused (`changed`) when the two do not belong together any more |
+| `crd net reset` | switches off, deletes the devices and the server key: every pairing is void |
+
+- **A paired device can do whatever the owner can.** There are no lesser rights.
+- **Only `on` opens the entry.** Pairing while it is off leaves it off. `crd.off` is never touched.
+- **Who switches off last wins.** Every `off` and `reset` writes a `crd-net.off` with new random content, 16 hex digits. `list`
+  shows them as `CRD_NET_SWITCH` (`-` = no switch, `?` = one that cannot be read or was not written by `off`), and `on` has to
+  name what the user saw when they decided. Another one there means that somebody switched off or on since: `changed`, and it
+  stays. So no `on` confirmed before the last `off` wrote its switch opens the entry, wherever it was held up: in SSH, in a
+  queue, before its start. That moment counts, not the answer of `off`: an `on` that names the new switch, read while `off` still
+  waited for the lock, is the later decision and opens when it comes after the answer. By hand: `crd net list`, then
+  `crd net on 10.0.0.5:8443 <what it shows>` (quote a `?`).
+- **`off` says `off` only when it is certain.** Without the lock it answers `unknown busy`, or `unknown io` when the lock cannot be
+  had at all (rights, `bad-dir`): the switch lies there, but a running `on` may still delete it.
+- **On a full disk** `off` empties the switch that lies there, or makes an empty one. Without a free inode it renames `crd-net.on`
+  to `crd-net.off`, and the address is lost. The switch is `?` then. One `?` cannot be told from another, whoever left it:
+  an `on` with `?` deletes whatever switch is `?` at that time, also one that an `off` on a full disk left after the
+  user confirmed. `revoke` has to write a new list and answers `io` there; `off` is what helps.
+- **A command held up begins no change later than 6 s after its input** (`busy`); only `off` and `reset` may still close the
+  entry later. It looks at the clock right before each change, so a process stopped, or a machine suspended, just
+  between the two still makes that one change when it goes on. A `pair` that finds another list or another server key than at
+  its beginning answers `changed`, unless its device is listed with this key already: it never brings back a device that `revoke`
+  or `reset` took off.
+- **`crd` and `crd/net` must be private:** a link, another owner or write rights for others close the entry (`bad-dir`), for
+  `netin` and for these commands alike. When the rights are put right, the entry opens again by itself, without `on`: switch
+  off first if that is not wanted. The rights of `~/.claude-remote` itself are not checked; who may write there can delete
+  `crd-net.off`.
+- **Losing a device:** first end its SSH login (its key in `authorized_keys`, or the password), then `revoke`, then look
+  through both lists. In the other order the device can pair itself again. What it had started goes on running.
+- **Nothing is written from a cut input**, and an answer without `CRD_END` proves nothing. `CRD_NET_BEGIN` comes before any
+  work, so a crash is told from a crd without `net`. `refused` always means that nothing was changed; `unknown` that
+  something was or may have been, and not all is done or certain.
+- **Files are written whole:** a temp file, fsync, rename, fsync of the directory, then the answer. `flock` on
+  `crd/net/lock` keeps commands apart. A command killed anywhere leaves the old or the new state, and the same command
+  again finishes it.
+- **Never delete `crd/net/lock` while a command runs;** no command does. The next one would make a new lock and work beside the
+  one that holds the old, and an answered `off`, `reset` or `revoke` may be undone. A command that only waited for the deleted
+  lock notices and takes the new one.
+- **A list or a key that cannot be used is never overwritten** (content, owner, rights, a link). Only `reset` deletes it, and
+  nothing deletes a directory that stands in the place of a file (`bad-file`).
+  A list without a key is `key-lost`: a new key would look like an attack to the devices, so it is never made silently.
+- **The shape of `devices` never changes;** a new shape would be a new file, or an older crd would shut everybody out.
+
 ## Installer
 
 `crd/install/crd-install.sh` installs, upgrades, rolls back, removes and reports the unit; `crd/install/claude-remote-crd.service`

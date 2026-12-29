@@ -51,12 +51,15 @@ var stripped = []string{"TMUX", "TMUX_PANE", "NOTIFY_SOCKET", "INVOCATION_ID", "
 
 // Main runs the tests of one package inside the harness and exits.
 func Main(m *testing.M, o Options) {
-	os.Exit(run(m, o))
+	os.Exit(run(m.Run, o))
 }
 
-func run(m *testing.M, o Options) int {
+// homeOf is replaced only by this package's own test.
+var homeOf = passwdHome
+
+func run(tests func() int, o Options) int {
 	var err error
-	if realHome, err = passwdHome(); err != nil {
+	if realHome, err = homeOf(); err != nil {
 		fmt.Fprintln(os.Stderr, "testenv:", err)
 		return 2
 	}
@@ -65,7 +68,6 @@ func run(m *testing.M, o Options) int {
 		return 2
 	}
 	shimDir = filepath.Join(repoRoot, "scripts", "test-shims")
-	canaryBefore := takeCanary()
 	if err := prepare(); err != nil {
 		fmt.Fprintln(os.Stderr, "testenv: refusing to run:", err)
 		return 2
@@ -82,7 +84,9 @@ func run(m *testing.M, o Options) int {
 			return 2
 		}
 	}
-	code := m.Run()
+	// Only now: the wait for the lock can take an hour, and what others do on the box meanwhile is not the tests' doing.
+	canaryBefore := takeCanary()
+	code := tests()
 	if orphans := sweep(); len(orphans) > 0 {
 		fmt.Fprintf(os.Stderr, "testenv: FAIL: %d orphan process(es) of this run killed: %s\n", len(orphans), strings.Join(orphans, "; "))
 		code = 1
