@@ -103,7 +103,7 @@ class ComposeOnTopRepaintManager(
  * public API; a scene that does not exist yet is not created here). If that path is gone (a Compose upgrade), every
  * moment counts as covered: menus stay correct and only the CPU saving is lost; the log says so once.
  */
-class ComposeLayerProbe(private val panel: androidx.compose.ui.awt.ComposePanel) {
+class ComposeLayerProbe(private val panel: javax.swing.JComponent) {
     internal class Path(
         val container: java.lang.reflect.Field,
         val mediator: java.lang.reflect.Field,
@@ -111,14 +111,14 @@ class ComposeLayerProbe(private val panel: androidx.compose.ui.awt.ComposePanel)
         val layersOf: (Any) -> java.lang.reflect.Field,
     )
 
-    private val path: Path? = resolve()
+    private val path: Path? = resolve(panel.javaClass)
 
     @Volatile private var broken = path == null
 
     companion object {
         /** The reflective path into Compose, or null when this Compose version no longer has it. */
-        internal fun resolve(): Path? = runCatching {
-            val container = androidx.compose.ui.awt.ComposePanel::class.java.getDeclaredField("_composeContainer")
+        internal fun resolve(host: Class<*> = androidx.compose.ui.awt.ComposePanel::class.java): Path? = runCatching {
+            val container = host.getDeclaredField("_composeContainer")
                 .apply { isAccessible = true }
             val mediator = Class.forName("androidx.compose.ui.scene.ComposeContainer").getDeclaredField("mediator")
                 .apply { isAccessible = true }
@@ -131,27 +131,38 @@ class ComposeLayerProbe(private val panel: androidx.compose.ui.awt.ComposePanel)
             }
         }.onFailure { logFallback(it) }.getOrNull()
 
+        /** The probe of a window's own Compose panel (a `ComposeWindow`'s or an embedded `ComposePanel`); null without one. */
+        fun of(window: java.awt.Container): ComposeLayerProbe? = window.components.firstNotNullOfOrNull { c ->
+            if (c is javax.swing.JComponent && c.javaClass.declaredFields.any { it.name == "_composeContainer" }) ComposeLayerProbe(c)
+            else (c as? java.awt.Container)?.let(::of)
+        }
+
         private fun logFallback(t: Throwable) = FileLogger.log(
             "Desktop",
-            "native Wayland: Compose layers not readable (${t.javaClass.simpleName}: ${t.message}) — the terminal " +
-                "repaints under Compose all the time",
+            "Compose layers not readable (${t.javaClass.simpleName}: ${t.message}) — open menus are not recognized",
         )
     }
 
-    fun anyOpen(): Boolean {
+    fun anyOpen(): Boolean = layers()?.isNotEmpty() ?: true
+
+    /** A layer that takes the keys (a menu, a dialog; not a tooltip); null when the layers are not readable. */
+    @OptIn(androidx.compose.ui.InternalComposeUiApi::class)
+    fun focusableOpen(): Boolean? = layers()?.any { (it as? androidx.compose.ui.scene.ComposeSceneLayer)?.focusable == true }
+
+    private fun layers(): List<*>? {
         val p = path
-        if (broken || p == null) return true
+        if (broken || p == null) return null
         return try {
-            val container = p.container.get(panel) ?: return false  // not shown yet
+            val container = p.container.get(panel) ?: return emptyList<Any>()  // not shown yet
             val lazyScene = p.scene.get(p.mediator.get(container)) as Lazy<*>
-            if (!lazyScene.isInitialized()) return false
-            val scene = lazyScene.value ?: return false
+            if (!lazyScene.isInitialized()) return emptyList<Any>()
+            val scene = lazyScene.value ?: return emptyList<Any>()
             // Read off the EDT too: a stale size costs at most one frame.
-            (p.layersOf(scene).get(scene) as List<*>).isNotEmpty()
+            p.layersOf(scene).get(scene) as List<*>
         } catch (t: Throwable) {
             broken = true
             logFallback(t)
-            true
+            null
         }
     }
 }

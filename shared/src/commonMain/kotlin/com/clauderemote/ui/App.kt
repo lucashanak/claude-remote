@@ -118,6 +118,7 @@ fun App(
     onKeyboardModeChange: ((Boolean) -> Unit)? = null,
     /** Move keyboard focus into the terminal view; false while it doesn't exist yet. */
     onFocusTerminal: (() -> Boolean)? = null,
+    tabFocus: TabFocus? = null,
     /**
      * Quick-access requests from outside the composition (Android launcher shortcuts and the quick-settings tile):
      * App takes each non-null value, sets it back to null and opens Jarvis or the Velín. A StateFlow, so a request
@@ -345,6 +346,14 @@ fun App(
         // re-subscribe and a 2 KB tail replay. onFocusPane already guards this;
         // match that here so switching to what's already active doesn't churn.
         if (id != activeTabId) sessionOrchestrator.switchTab(id)
+    }
+
+    // Hoisted over the screens: a session picked on another one gets the keys when the terminal's screen comes up.
+    val focusMoves = remember(tabFocus) { tabFocus?.let { FocusMoves(it) } }
+    fun openPicked(id: String) {
+        focusMoves?.picked(id)
+        switchActiveSession(id)
+        currentScreen = Screen.TERMINAL
     }
 
     // Tabs by their last use, the latest first: a closed tab gives way to the one used before it.
@@ -1117,8 +1126,7 @@ fun App(
         if (!com.clauderemote.session.RecentlyClosed.canGoTo(tmuxName)) return
         closedListDialog = false
         tabManager.tabs.value.firstOrNull { it.server.id == entry.serverId && it.tmuxSessionName == tmuxName }?.let {
-            switchActiveSession(it.id)
-            currentScreen = Screen.TERMINAL
+            openPicked(it.id)
             return
         }
         val server = serverList.firstOrNull { it.id == entry.serverId } ?: return
@@ -1444,10 +1452,7 @@ fun App(
                             serverStorage.updateServer(server.copy(favorite = !server.favorite))
                             refreshServers()
                         },
-                        onResumeSession = { session ->
-                            switchActiveSession(session.id)
-                            currentScreen = Screen.TERMINAL
-                        },
+                        onResumeSession = { session -> openPicked(session.id) },
                         onSessionLongPress = { session -> sessionMenuId = session.id },
                         priorities = priorities,
                         onTogglePriority = { serverId, name -> sessionOrchestrator.favorites.toggle(serverId, name) },
@@ -1890,6 +1895,7 @@ fun App(
                         hardwareKeyboard = hardwareKeyboard,
                         externalShortcuts = externalShortcuts,
                         onFocusTerminal = onFocusTerminal,
+                        focusMoves = focusMoves,
                         onKeyboardModeChange = onKeyboardModeChange,
                         onOpenLoginUrl = { url -> onOpenUrl?.invoke(url) },
                         onSubmitLoginCode = { code ->
@@ -2140,8 +2146,7 @@ fun App(
                         // still in its undo window is "Vrátit".
                         onOpenSession = { session ->
                             sessionOrchestrator.reclaimPendingClose(session.id)
-                            switchActiveSession(session.id)
-                            currentScreen = Screen.TERMINAL
+                            openPicked(session.id)
                         },
                         onAttachRemote = { remote -> attachRemote(remote) },
                         onAccountUsage = { currentScreen = Screen.ACCOUNT_USAGE },
@@ -2241,8 +2246,7 @@ fun App(
                             val tab = tabs.firstOrNull { it.claudeSessionId == hist.uuid }
                             if (tab != null) {
                                 sessionOrchestrator.reclaimPendingClose(tab.id)
-                                switchActiveSession(tab.id)
-                                currentScreen = Screen.TERMINAL
+                                openPicked(tab.id)
                             }
                             // No remote-tmux fallback here: if uuid is in liveUuids
                             // there must be an open tab. If none, fall through silently

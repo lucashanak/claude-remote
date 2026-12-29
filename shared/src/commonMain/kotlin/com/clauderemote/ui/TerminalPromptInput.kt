@@ -99,6 +99,8 @@ internal fun PromptInputBar(
     /** The phone's camera, gallery and files instead of [onAttachFile]; bound to the session of [draft] by the caller. */
     onAttach: ((AttachKind) -> Unit)? = null,
     inputFocusRequester: FocusRequester? = null,
+    /** The bar takes the focus as it comes to the screen. */
+    takesFocus: Boolean = true,
     onExpand: (() -> Unit)? = null,
     onSendChatCommand: (String) -> Unit = { onSendCommand(it + "\r") },
     /** A message the user takes back from [OutgoingStrip]: joins the draft, then [onRestored]. */
@@ -135,8 +137,8 @@ internal fun PromptInputBar(
     )
 
     // Another draft has a field of its own (below): it takes the focus over if the old one had it, else the phone would
-    // open its keyboard on every switch. A bar that comes to the screen takes the focus.
-    val fieldFocused = remember { booleanArrayOf(true) }
+    // open its keyboard on every switch. A bar that comes to the screen takes the focus ([takesFocus]).
+    val fieldFocused = remember { booleanArrayOf(takesFocus) }
     val takeFocus = remember(draft) { fieldFocused[0] }
     LaunchedEffect(draft) {
         if (takeFocus) try { inputFocusRequester?.requestFocus() } catch (_: Exception) {}

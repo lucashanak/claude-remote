@@ -323,7 +323,6 @@ private fun runApp() = application {
             // repaint() here ensures the clear+buffer replay is always
             // rendered without waiting for the next user-input event.
             widget.terminalPanel.repaint()
-            widget.terminalPanel.requestFocusInWindow()
             val buffer = widget.terminalTextBuffer
             val cols = buffer?.width?.takeIf { it > 0 }
                 ?: connector.lastTermSize?.columns
@@ -640,6 +639,14 @@ private fun runApp() = application {
         }
         // The other shortcuts, only for the terminal: everywhere else Compose has them.
         val shortcuts = androidx.compose.runtime.remember { com.clauderemote.desktop.DesktopShortcuts() }
+        // Where the keys go after a switch of the tab or the view; the only one here that moves the focus to the terminal.
+        val tabFocus = androidx.compose.runtime.remember(window) {
+            com.clauderemote.ui.terminal.DesktopTabFocus(window) { termWidget?.terminalPanel }
+        }
+        DisposableEffect(tabFocus) {
+            tabFocus.install()
+            onDispose { tabFocus.uninstall() }
+        }
         DisposableEffect(window) {
             val chord = QuickAccessChord()
             val dispatcher = java.awt.KeyEventDispatcher { e ->
@@ -712,7 +719,8 @@ private fun runApp() = application {
                 quickAccessRequests = quickAccessRequests,
                 openSessionRequests = openSessionRequests,
                 externalShortcuts = shortcuts.requests,
-                onFocusTerminal = { termWidget?.terminalPanel?.let { it.isShowing && it.requestFocusInWindow() } == true },
+                onFocusTerminal = tabFocus::focusTerminal,
+                tabFocus = tabFocus,
                 serverStorage = serverStorage,
                 appSettings = appSettings,
                 folderPolicyStorage = folderPolicyStorage,
