@@ -2,21 +2,24 @@ package com.clauderemote.testsupport
 
 import java.io.File
 import java.io.IOException
+import java.nio.file.DirectoryIteratorException
 import java.nio.file.FileSystems
-import java.nio.file.FileVisitOption
 import java.nio.file.FileVisitResult
 import java.nio.file.Files
 import java.nio.file.LinkOption
 import java.nio.file.NoSuchFileException
 import java.nio.file.Path
-import java.nio.file.SimpleFileVisitor
 import java.nio.file.StandardWatchEventKinds
 import java.nio.file.WatchKey
 import java.nio.file.WatchService
 import java.nio.file.attribute.BasicFileAttributes
 import java.security.MessageDigest
 import java.util.Base64
-import java.util.EnumSet
+import java.util.Collections
+import java.util.HexFormat
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.ForkJoinPool
+import java.util.concurrent.RecursiveAction
 import java.util.concurrent.TimeUnit
 
 /**
@@ -269,10 +272,11 @@ internal class LiveFileCanary(
 
     /** [token] null = BEFORE snapshot (no token search); else AFTER (the token search piggybacks the read). */
     private fun snapshot(token: String?): Snapshot {
-        val needles = if (token == null) emptyList() else needles(token)
-        val entries = HashMap<String, Entry>()
-        val hits = ArrayList<String>()
-        val locks = HashSet<String>()
+        val needles = NeedleSearch(if (token == null) emptyList() else needles(token))
+        // filled by several threads at once: the trees are walked in parallel ([walk])
+        val entries = ConcurrentHashMap<String, Entry>()
+        val hits = Collections.synchronizedList(ArrayList<String>())
+        val locks: MutableSet<String> = ConcurrentHashMap.newKeySet()
         val nofollow = LinkOption.NOFOLLOW_LINKS
 
         fun record(p: Path, attrs: BasicFileAttributes): FileVisitResult {
@@ -334,18 +338,13 @@ internal class LiveFileCanary(
         for (root in roots) {
             val rootPath = root.toPath()
             if (!Files.exists(rootPath, nofollow)) continue
-            Files.walkFileTree(rootPath, EnumSet.noneOf(FileVisitOption::class.java), Int.MAX_VALUE, object : SimpleFileVisitor<Path>() {
-                override fun preVisitDirectory(dir: Path, attrs: BasicFileAttributes): FileVisitResult =
-                    if (dir == rootPath) FileVisitResult.CONTINUE else record(dir, attrs)
-                override fun visitFile(file: Path, attrs: BasicFileAttributes): FileVisitResult = record(file, attrs)
-                override fun visitFileFailed(file: Path, exc: IOException): FileVisitResult {
-                    // a file that vanished between the directory listing and its stat (the drift cron's scratch files do
-                    // this every minute) or an entry that is not recorded anyway must not appear as "created"
-                    if (exc is NoSuchFileException || tierOf(relOf(file)).let { it == Tier.TRANSIENT || it == Tier.NAMES }) return FileVisitResult.CONTINUE
-                    entries[file.toString()] = Entry(Tier.STRICT, "unreadable", "")
-                    return FileVisitResult.CONTINUE
+            walk(rootPath, { p, attrs -> p == rootPath || record(p, attrs) == FileVisitResult.CONTINUE }) { p, exc ->
+                // a file that vanished between the directory listing and its stat (the drift cron's scratch files do
+                // this every minute) or an entry that is not recorded anyway must not appear as "created"
+                if (exc !is NoSuchFileException && tierOf(relOf(p)).let { it != Tier.TRANSIENT && it != Tier.NAMES }) {
+                    entries[p.toString()] = Entry(Tier.STRICT, "unreadable", "")
                 }
-            })
+            }
         }
         // ~/.claude.json is rewritten by every live Claude: existence and type only (+ the token scan).
         val cj = File(liveHome, ".claude.json").toPath()
@@ -356,7 +355,33 @@ internal class LiveFileCanary(
                 hits.add("canary: test token found in LIVE file $cj")
             }
         }
-        return Snapshot(entries, hits, tmuxState(), tmuxSocket?.let { inodeOf(it) }, watchedDirs.associate { it.path to inodeOf(it) }, locks)
+        return Snapshot(entries, hits.sorted(), tmuxState(), tmuxSocket?.let { inodeOf(it) }, watchedDirs.associate { it.path to inodeOf(it) }, locks)
+    }
+
+    /**
+     * `Files.walkFileTree` without following links, a directory at a time on [WALKERS]: the live home has some 80 000 entries, and
+     * reading their attributes one after the other was most of what a guard took. The same calls in the same case: a
+     * directory is opened before [visit] sees it, [visit] = false skips what is below it, an entry whose attributes cannot
+     * be read or a directory that cannot be opened goes to [failed], a listing that breaks off throws. Both are called
+     * from several threads at once.
+     */
+    private fun walk(root: Path, visit: (Path, BasicFileAttributes) -> Boolean, failed: (Path, IOException) -> Unit) {
+        class Visit(val p: Path) : RecursiveAction() {
+            override fun compute() {
+                val attrs = try {
+                    Files.readAttributes(p, BasicFileAttributes::class.java, LinkOption.NOFOLLOW_LINKS)
+                } catch (e: IOException) { return failed(p, e) }
+                if (!attrs.isDirectory) { visit(p, attrs); return }
+                val listing = try { Files.newDirectoryStream(p) } catch (e: IOException) { return failed(p, e) }
+                val below = listing.use { if (visit(p, attrs)) it.map { child -> Visit(child) } else return }
+                invokeAll(below)
+            }
+        }
+        try {
+            WALKERS.invoke(Visit(root))
+        } catch (e: DirectoryIteratorException) {
+            throw e.cause ?: e
+        }
     }
 
     /** `~/.claude` or `~/.claude-remote/accounts/<a>`: the dirs where Claude keeps `.credentials.json` and its refresh lock. */
@@ -464,11 +489,11 @@ internal class LiveFileCanary(
     private class Read(val hash: String, val headHash: String, val found: Boolean, val failed: Boolean, val vanished: Boolean = false)
 
     /** One streaming pass: SHA-256 of the whole content, of its first [headBytes] bytes, and the token search. */
-    private fun readFile(p: Path, needles: List<ByteArray>, headBytes: Int): Read {
+    private fun readFile(p: Path, needles: NeedleSearch, headBytes: Int): Read {
         val md = MessageDigest.getInstance("SHA-256")
         val head = MessageDigest.getInstance("SHA-256")
         var headLeft = headBytes
-        val carryLen = (needles.maxOfOrNull { it.size } ?: 1) - 1
+        val carryLen = needles.longest - 1
         var carry = ByteArray(0)
         var found = false
         try {
@@ -479,9 +504,9 @@ internal class LiveFileCanary(
                     if (n < 0) break
                     md.update(buf, 0, n)
                     if (headLeft > 0) { val h = minOf(headLeft, n); head.update(buf, 0, h); headLeft -= h }
-                    if (needles.isNotEmpty() && !found) {
+                    if (!needles.isEmpty && !found) {
                         val window = carry + buf.copyOf(n)
-                        if (needles.any { indexOf(window, it) >= 0 }) found = true
+                        if (needles.foundIn(window)) found = true
                         carry = window.copyOfRange(maxOf(0, window.size - carryLen), window.size)
                     }
                 }
@@ -507,7 +532,7 @@ internal class LiveFileCanary(
         hex(md.digest())
     } catch (_: IOException) { "?" }
 
-    private fun hex(b: ByteArray) = b.joinToString("") { "%02x".format(it) }
+    private fun hex(b: ByteArray) = HexFormat.of().formatHex(b)
 
     /**
      * Run [block] (which must use [GuardEnv.home] as its HOME for any child process, start children
@@ -668,16 +693,11 @@ internal class LiveFileCanary(
         return out.filter { it.isNotEmpty() }.distinctBy { it.toList() }
     }
 
-    private fun indexOf(hay: ByteArray, needle: ByteArray): Int {
-        outer@ for (i in 0..hay.size - needle.size) {
-            for (j in needle.indices) if (hay[i + j] != needle[j]) continue@outer
-            return i
-        }
-        return -1
-    }
-
     companion object {
         const val TAG_VARIABLE = "CRIT_CANARY_TAG"
+
+        /** The threads of [walk], shared by every canary of the JVM (daemon threads). */
+        private val WALKERS = ForkJoinPool(Runtime.getRuntime().availableProcessors().coerceIn(2, 8))
 
         /**
          * Claude Code's OAuth refresh lock in a config dir: `.oauth_refresh.lock` (a proper-lockfile directory) and
@@ -771,5 +791,49 @@ internal class LiveFileCanary(
             }
             return false
         }
+    }
+}
+
+/**
+ * "Does any of [needles] occur in these bytes": the canary asks it of every byte of the live home, for nine needles, after
+ * every guarded block, and comparing at each position was most of the time of the tests that use the canary. One pass for
+ * all needles (Wu-Manber): the last two bytes of a window as long as the shortest needle say how far the window can move
+ * without skipping an occurrence, and only where they end a needle's own first window are the needles compared.
+ * The answer is exactly that of the plain comparison (`LiveFileCanaryTest` checks it against one).
+ */
+internal class NeedleSearch(needles: List<ByteArray>) {
+    private val needles = needles.filter { it.isNotEmpty() }
+    val isEmpty: Boolean = this.needles.isEmpty()
+    /** Length of the longest needle, 1 without any. */
+    val longest: Int = this.needles.maxOfOrNull { it.size } ?: 1
+    private val shortest = this.needles.minOfOrNull { it.size } ?: 0
+    private val shifts: IntArray? = if (shortest < 2) null else IntArray(1 shl 16) { shortest - 1 }.also { t ->
+        for (n in this.needles) for (end in 1 until shortest) {
+            val pair = pairAt(n, end)
+            t[pair] = minOf(t[pair], shortest - 1 - end)
+        }
+    }
+
+    /** The bytes at [end] - 1 and [end] as one table index. */
+    private fun pairAt(b: ByteArray, end: Int): Int = ((b[end - 1].toInt() and 0xff) shl 8) or (b[end].toInt() and 0xff)
+
+    fun foundIn(hay: ByteArray): Boolean {
+        if (isEmpty) return false
+        val t = shifts ?: return hay.indices.any { at -> needles.any { startsAt(hay, at, it) } } // a one-byte needle: no pair to look at
+        var end = shortest - 1
+        while (end < hay.size) {
+            val shift = t[pairAt(hay, end)]
+            if (shift > 0) { end += shift; continue }
+            val at = end - shortest + 1
+            for (n in needles) if (startsAt(hay, at, n)) return true
+            end++
+        }
+        return false
+    }
+
+    private fun startsAt(hay: ByteArray, at: Int, needle: ByteArray): Boolean {
+        if (at + needle.size > hay.size) return false
+        for (j in needle.indices) if (hay[at + j] != needle[j]) return false
+        return true
     }
 }

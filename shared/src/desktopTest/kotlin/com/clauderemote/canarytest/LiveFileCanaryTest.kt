@@ -1,6 +1,7 @@
 package com.clauderemote.canarytest
 
 import com.clauderemote.testsupport.LiveFileCanary
+import com.clauderemote.testsupport.NeedleSearch
 import com.clauderemote.testsupport.safeDeleteTree
 import java.io.File
 import java.nio.file.Files
@@ -961,6 +962,39 @@ class LiveFileCanaryTest {
         val root = Files.createTempDirectory("canary-real").toFile()
         try { LiveFileCanary().guard(LiveFileCanary.newToken(), File(root, "h").apply { mkdirs() }, root) {} }
         finally { safeDeleteTree(root) }
+    }
+
+    // ---- the token search: one pass for all needles answers like the plain comparison ----
+
+    private fun plainSearch(hay: ByteArray, needles: List<ByteArray>): Boolean =
+        needles.any { n -> (0..hay.size - n.size).any { at -> n.indices.all { hay[at + it] == n[it] } } }
+
+    @Test fun theNeedleSearchAnswersLikeThePlainComparisonOnRandomBytes() {
+        val rnd = java.util.Random(20261228)
+        var found = 0
+        val rounds = 60_000
+        repeat(rounds) { round ->
+            // few letters and short needles: near misses, overlaps and hits at both ends are common
+            val letters = 2 + rnd.nextInt(3)
+            fun bytes(n: Int) = ByteArray(n) { (rnd.nextInt(letters) * 85 - 128).toByte() }
+            val needles = List(1 + rnd.nextInt(4)) { bytes(1 + rnd.nextInt(9)) }
+            val hay = bytes(rnd.nextInt(40))
+            val want = plainSearch(hay, needles)
+            if (want) found++
+            assertEquals(want, NeedleSearch(needles).foundIn(hay), "round $round: ${needles.map { it.toList() }} in ${hay.toList()}")
+        }
+        assertTrue(found in rounds / 10..rounds * 9 / 10, "both answers are exercised: $found of $rounds")
+    }
+
+    @Test fun theNeedleSearchFindsEachNeedleAtEveryPosition() {
+        val needles = listOf("tok123456789", "b64-of-the-token-is-longer", "n\u0000u\u0000l\u0000").map { it.toByteArray() }
+        for (n in needles) for (at in 0..70) {
+            val hay = ByteArray(100) { 'x'.code.toByte() }
+            n.copyInto(hay, at)
+            assertTrue(NeedleSearch(needles).foundIn(hay), "${String(n)} at $at")
+            hay[at + n.size - 1] = '!'.code.toByte()
+            assertEquals(false, NeedleSearch(needles).foundIn(hay), "${String(n)} at $at without its last byte")
+        }
     }
 }
 
