@@ -50,7 +50,8 @@ class ChatHistoryViewTest {
         val entries = mutableStateOf(entries)
         val phase = mutableStateOf(phase)
         val asked = ArrayList<String>()
-        val d = Drawn(w, h, Density(1f, font)) {
+        val clock = FrameTime()
+        val d = Drawn(w, h, Density(1f, font), clock) {
             CompositionLocalProvider(LocalLoadEarlier provides { id: String -> asked += id; this.phase.value = HistoryPhase.LOADING }.takeIf { wired }) {
                 Box(Modifier.size(w.dp, h.dp)) {
                     TranscriptView(this@Chat.entries.value, claudeSessionId = "conv", imageScope = "tab-1", history = this@Chat.phase.value, activity = activity)
@@ -184,7 +185,8 @@ class ChatHistoryViewTest {
             assertFalse(c.has("Claude is working"))
         }
     }
-    private fun Chat.stale() { Thread.sleep(46_000); settle() }
+    /** The view reads the machine's clock, so these seconds are real ones; its `delay` runs on the clock of the frames. */
+    private fun Chat.stale() { Thread.sleep(46_000); clock.pass(46_000); settle() }
 
     @Test fun eachPhaseSaysWhatItIsAndOnlySomeCanBeTapped() {
         val said = mapOf(

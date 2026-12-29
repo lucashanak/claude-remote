@@ -57,6 +57,8 @@ class CrdTabWiringTest {
     private val shells = CopyOnWriteArrayList<ByteArrayOutputStream>()
     /** What the shells may write passes only while it is 0. */
     @Volatile private var hold = java.util.concurrent.CountDownLatch(0)
+    /** How much longer than in fact the terminals have been there: one lost within its first 5 s is connected again only after 4 s. */
+    @Volatile private var older = 0L
     /** Runs while a tab's shell is being built. */
     private var building = {}
     private lateinit var o: SessionOrchestrator
@@ -77,8 +79,10 @@ class CrdTabWiringTest {
             }
         }
         o.tmuxCommandSeam = { _, _, _ -> true }
-        o.reconnectShellSeam = {
+        o.earlyDeathClockSeam = { System.currentTimeMillis() + older }
+        o.reconnectShellSeam = { s ->
             building()
+            service<TerminalIOService>("terminalIO").append(s.id, "$ ") // its prompt: the attach waits 3 s for one
             val typed = object : ByteArrayOutputStream() {
                 override fun write(b: ByteArray, off: Int, len: Int) { hold.await(); super.write(b, off, len) }
             }.also { b -> shells += b }
@@ -131,6 +135,7 @@ class CrdTabWiringTest {
         tab("a"); tab("b"); tabs.switchTab("a")
         connect("a"); connect("b")
         assertEquals(2, crd.links.size)
+        older += 10_000
     }
 
     @Test fun aConnectedTabHasNoShellAndItsTerminalGoesThroughCrd() {
@@ -264,7 +269,7 @@ class CrdTabWiringTest {
     @Test fun aTabFromBeforeCrdGoesOverAtItsFirstSwitch() {
         beforeCrd()
         crd.up = true; o.crdReady("srv")
-        Thread.sleep(3_000)
+        eventually("its input landed, unasked by any switch") { queued("a", "landed") == queued("a", "taken") }
         o.switchTab("a")
         assertEquals(1, crd.links.count { it.sid == "claude-server-a" }, "the image is asked for at once")
         link("a").out("image")

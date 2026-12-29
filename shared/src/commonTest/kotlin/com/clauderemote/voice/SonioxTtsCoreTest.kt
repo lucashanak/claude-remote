@@ -135,7 +135,7 @@ class SonioxTtsCoreTest {
         assertContentEquals(expected, h.sink.nonSilentPcm())
         assertNull(TtsPlayback.state.value, "detached")
         assertTrue(sock.closed, "socket closed at the end")
-        assertTrue(h.sink.released)
+        assertTrue(h.sink.awaitReleased(), "the player thread releases the sink as it exits, after onFinish")
         assertTrue(h.errors.isEmpty())
     }
 
@@ -525,9 +525,11 @@ internal class FakeSink : TtsAudioSink {
     val out = ByteArrayOutputStream()
     val calls = CopyOnWriteArrayList<String>()
     @Volatile var paused = true
-    @Volatile var released = false
+    private val released = CountDownLatch(1)
     @Volatile var failOpen = false
     @Volatile var opened = false
+    /** A write was tried, also while paused. */
+    @Volatile private var asked = false
     /** >0: accept at most this many bytes per write, like a line with little room left. */
     @Volatile var maxPerWrite = 0
 
@@ -537,14 +539,16 @@ internal class FakeSink : TtsAudioSink {
         return 4000
     }
 
+    fun awaitReleased(): Boolean = released.await(3, TimeUnit.SECONDS)
+
     fun awaitOpen() {
         val until = System.currentTimeMillis() + 3000
-        while (!opened && System.currentTimeMillis() < until) Thread.sleep(5)
-        // The session flags the sink usable right after open() returns.
-        Thread.sleep(20)
-        assertTrue(opened, "sink never opened")
+        // The session flags the sink usable after open() returned and before its first write.
+        while (!asked && System.currentTimeMillis() < until) Thread.sleep(5)
+        assertTrue(opened && asked, "sink never opened")
     }
     override fun write(pcm: ByteArray, off: Int, len: Int): Int {
+        asked = true
         if (paused) { Thread.sleep(2); return 0 }
         val n = if (maxPerWrite > 0) minOf(len, maxPerWrite) else len
         synchronized(out) { out.write(pcm, off, n) }
@@ -556,7 +560,7 @@ internal class FakeSink : TtsAudioSink {
     override fun pause() { calls += "pause"; paused = true }
     override fun flush() { calls += "flush" }
     override fun halt() { calls += "halt"; paused = true }
-    override fun release() { calls += "release"; released = true }
+    override fun release() { calls += "release"; released.countDown() }
 
     /** Written PCM without the lead-in and drain silence (test audio is never silent). */
     fun nonSilentPcm(): ByteArray {
