@@ -15,6 +15,7 @@ its own tmux socket, `HOME`, `CLAUDE_CONFIG_DIR` and a made-up API key, and the 
 | `RIG_CLAUDE` | the binary to check (default: the newest one in `~/.local/share/claude/versions`) |
 | `RIG_DIR` | where the runs live (default: a new directory in the temp dir; its path must stay short, tmux sockets end at 108 bytes) |
 | `RIG_SCRIPT` | a script file to check instead of the one in `DialogScript.kt` (mutations, prototypes) |
+| `RIG_CRD` | a directory with crd's `common.sh`, `read.sh` and `step.sh`: the cards are checked with those templates instead |
 | `RIG_REPLY` | a directory with other `reply-perm.sh` and `reply-ask.sh` to check |
 
 - `mock.py` — the API: a prompt `SCEN=<name>` makes the model "call" the tools of that scenario; every tool result goes to
@@ -35,7 +36,7 @@ its own tmux socket, `HOME`, `CLAUDE_CONFIG_DIR` and a made-up API key, and the 
 | `u5_every_width` | every kind is read in all widths from 30 to 200 columns |
 | `u6_long_own_answer` | an own answer goes whole, or is refused before it is typed, or stands there and is said not to be sent |
 | `u7_backslash_at_the_end` | a text ending with a backslash is refused (Claude makes the Enter a new line) |
-| `u8_a_step_cut_off_before_its_key` | a step whose channel closed or shell was killed leaves the dialog free; after the key its mark stays |
+| `u8_a_step_cut_off_before_its_key` | a step whose channel closed or shell was ended by TERM, HUP, INT or PIPE leaves the dialog free; after the key its mark stays (as after a SIGKILL, which no case tries) |
 | `kd1_a_message_half_written` | with a message in Claude's input box the dialog is neither gone nor answerable |
 | `j1_a_long_name_over_the_input_box` | a session with a name, short or covering the whole rule: the rule with it under a dialog and over the input box hides neither |
 | `v3_a_row_that_repeats` | a dialog with a row that stands there twice takes the Yes; its twin that differs in another row does not |

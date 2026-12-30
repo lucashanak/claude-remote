@@ -30,7 +30,11 @@ def hook_script():
 
 
 def dialog_script():
-    p = os.environ.get('RIG_SCRIPT')
+    p, crd = os.environ.get('RIG_SCRIPT'), os.environ.get('RIG_CRD')
+    if crd:  # the templates of crd say the same lines; what crd writes before them comes from the parameters of a step
+        common, read, step = (open(f'{crd}/{f}.sh').read() for f in ('common', 'read', 'step'))
+        return (f'export CRD_OP=rig; CR_SOCK={SOCK}; CR_NAME=$S; CR_EV=$EV; CR_PANE=$PN; CR_FP=$FP; CR_ACT=$ACT; CR_N=$N; CR_TEXT=$X\n'
+                f'if [ "$ACT" = read ]; then\n{common}{read}else\n{common}{step}fi\n')
     return open(p).read() if p else raw_string(KT + 'DialogScript.kt', 'BODY')
 
 
@@ -104,8 +108,10 @@ class Rig:
         for p in (s.H + '/.claude/.claude.json', s.H + '/.claude.json'):
             json.dump(cfg, open(p, 'w'))
         s.script(s.H + '/.claude-remote/hook-ev.sh', hook_script())
-        # every tmux call of the scripts goes to the private server, logged with its time
-        s.script(s.R + '/bin/tmux', f'#!/bin/bash\necho "$EPOCHREALTIME $*" >> {s.R}/tmux.log\n[ -x {s.R}/before ] && {s.R}/before "$@"\nexec {TMUX} -S {SOCK} "$@"\n')
+        # every tmux call of the scripts goes to the private server, logged with its time and with what `source-file -` reads
+        s.script(s.R + '/bin/tmux', f'#!/bin/bash\nin=; case "$*" in *"source-file -") IFS= read -rd "" in;; esac\n'
+                 f'echo "$EPOCHREALTIME $* $in" >> {s.R}/tmux.log\n[ -x {s.R}/before ] && {s.R}/before "$@" "$in"\n'
+                 f'[ -n "$in" ] && {{ printf %s "$in" | {TMUX} -S {SOCK} "$@"; exit $?; }}\nexec {TMUX} -S {SOCK} "$@"\n')
         ev = lambda m, e: {'matcher': m, 'hooks': [{'type': 'command', 'command': f'{s.H}/.claude-remote/hook-ev.sh {e}'}]}
         json.dump({'hooks': {'UserPromptSubmit': [ev('', 'work')], 'PreToolUse': [ev('AskUserQuestion', 'ask')], 'PostToolUse': [ev('AskUserQuestion', 'askdone')],
                              'PermissionRequest': [ev('', 'perm')], 'Stop': [ev('', 'stop')], 'SessionStart': [ev('', 'start')], 'SessionEnd': [ev('', 'end')]}},
