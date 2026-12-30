@@ -238,6 +238,10 @@ class FolderPolicyStorageTest {
         storage.importFromServer("dev", """{"~/nekrachni.plus":{"defaultAccountSlug":"np"}}""")
         assertEquals("np", storage.get("dev", "nekrachni_plus", home).defaultAccountSlug)
         assertEquals("np", storage.get("dev", "nekrachni.plus", home).defaultAccountSlug, "a segment not yet in tmux's spelling")
+        // a folder whose `#` the session's name does not keep (TmuxNameParser.newName), and one from before that rule
+        storage.importFromServer("dev", """{"~/C#Projects":{"defaultAccountSlug":"cs"}}""")
+        assertEquals("cs", storage.get("dev", "C_Projects", home).defaultAccountSlug)
+        assertEquals("cs", storage.get("dev", "C#Projects", home).defaultAccountSlug, "a stored older name")
     }
 
     @Test

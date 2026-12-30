@@ -426,6 +426,12 @@ caller (`ClaudeConfig.OnExisting`, V14), who knows what it sends (`TmuxLaunchDec
   other names stand in; every creation fails with "timeout: not found"). A name with a backslash (a folder `a\b`):
   tmux stores it altered, the owner check finds no session of the requested name and reads status 0 as ours, so the
   created session stays under tmux's name and the tab's attach rebuilds another (R3, `sanitize` keeps `\`; not fixed).
+  A name with a `#`: tmux reads the name of `new-session -s` and the new name of `rename-session` as a format, so every
+  command of the app writes it through `TmuxNameParser.formatLiteral`, and a target (`-t`) as it is. restore.sh does not
+  escape, therefore a name the app or Jarvis makes up goes through `newName` (`_` for a `#` that tmux would interpret:
+  `C#Projects` → `C_Projects`; `C#` stays) and `cr-session` refuses the others. Not fixed until the next marker of
+  restore.sh: it does not escape the start folder either, so a session of a folder with such a `#` comes back in another
+  directory, and older or foreign names with it come back under another name.
 The detached login pane keeps the usual path (`kill-session` + `new-session`: its point is a fresh login).
 
 Limit: a drift tick captures tmux output (`$(tmux …)`); a server that freezes after the tick's guard holds the

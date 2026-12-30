@@ -382,6 +382,11 @@ def sanitize(name):
     return name.replace(".", "_").replace(":", "_")
 
 
+def new_name(name):
+    """TmuxNameParser.newName: a name we make up holds no `#` that tmux takes as a format when restore.sh starts it."""
+    return re.sub(r"#(?=[(#,{}DFHIPSTWh])", "_", sanitize(name))
+
+
 def build_name(folder, alias="", yolo=True, server=SERVER):
     """TmuxNameParser.build: claude-<server>-<folder basename>[-yolo][--<alias>], only the folder part is ever cut."""
     part = folder.rstrip("/").rsplit("/", 1)[-1] or folder
@@ -390,7 +395,7 @@ def build_name(folder, alias="", yolo=True, server=SERVER):
     budget = 64 - len(prefix) - len(suffix)
     if 1 <= budget < len(part):
         part = part[:budget]
-    return sanitize(prefix + part + suffix)
+    return new_name(prefix + part + suffix)
 
 
 def fresh_name(folder, alias, taken, yolo=True, server=SERVER):
@@ -1891,7 +1896,7 @@ class Ops:
                 msg += " Claude ještě nenaběhl."
             return True, msg, {"status": word, "name": name}
         if word == "EXISTS" and len(parts) > 1 and not a.get("newName"):
-            sug = parts[1]
+            sug = new_name(parts[1])
             p = self.propose("restore", sug, f"Vrátit {J.short_name(a['name'])} jako {J.short_name(sug)}.",
                              f"Jméno {J.short_name(a['name'])} už nese jiná běžící session. "
                              + (a.get("detail") or ""), dict(a, newName=sug),

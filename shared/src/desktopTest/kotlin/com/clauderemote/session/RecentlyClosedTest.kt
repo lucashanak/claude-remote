@@ -177,6 +177,8 @@ class RecentlyClosedTest {
         assertEquals(RestoreAction.OpenTab(false), act(RestoreResult.Restored(null, null, false)))
         assertEquals(RestoreAction.OpenTab(true), act(RestoreResult.LoginRequired))
         assertEquals(RestoreAction.OfferName("claude-box-kontexta--pdf-sloupce-2"), act(RestoreResult.Exists("claude-box-kontexta--pdf-sloupce-2")))
+        // a new name, so without a format (TmuxNameParser.newName), also when the closed session was called so
+        assertEquals(RestoreAction.OfferName("claude-box-x_(id)--a#b-2"), act(RestoreResult.Exists("claude-box-x#(id)--a#b-2")))
         assertIs<RestoreAction.Message>(act(RestoreResult.Exists(null)))
         assertEquals(RestoreAction.GoTo("claude-server-other"), act(RestoreResult.RunningElsewhere("claude-server-other")))
         // not one of ours: no "Přejít na ni" (a tab there would push it into the manifest, its close would kill it)

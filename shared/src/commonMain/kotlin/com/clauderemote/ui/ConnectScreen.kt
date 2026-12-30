@@ -968,7 +968,7 @@ internal fun willRunPreview(
     model: ClaudeModel,
     accountSlug: String?,
 ): String {
-    val q = "'" + tmuxSessionName.replace("'", "'\\''") + "'"
+    val q = "'" + com.clauderemote.model.TmuxNameParser.formatLiteral(tmuxSessionName).replace("'", "'\\''") + "'"
     if (!newSession) return "$ tmux attach-session -t '=" + tmuxSessionName.replace("'", "'\\''") + "'"
     return "$ tmux new-session -d -s $q\n$ " +
         com.clauderemote.session.ClaudeConfig.buildLaunchCommand(folder, mode, model, accountSlug = accountSlug)

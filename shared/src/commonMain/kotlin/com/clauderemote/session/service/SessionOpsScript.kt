@@ -3,6 +3,7 @@ package com.clauderemote.session.service
 import com.clauderemote.model.ClaudeAccount
 import com.clauderemote.model.ClaudeMode
 import com.clauderemote.model.ClaudeModel
+import com.clauderemote.model.TmuxNameParser
 import com.clauderemote.session.ClaudeConfig
 
 /**
@@ -33,7 +34,7 @@ internal object SessionOpsScript {
      * `tools/jarvis/jarvisops.py` works with every version from its `CR_SESSION_MIN` up: options and output lines may
      * be added, never renamed or removed.
      */
-    const val VERSION = 7
+    const val VERSION = 8
     const val PATH = "~/.claude-remote/bin/cr-session"
     /** How old a `facts` token `close` still accepts. */
     const val TOKEN_MAX_AGE_S = 120
@@ -129,8 +130,9 @@ internal object SessionOpsScript {
         }
         refuse_off() { [ -e "§D/jarvis/off" ] && { echo REFUSED_OFF; exit 1; }; return 0; }
         need() { [ "§1" -ge 2 ] || { echo "INVALID missing value for §2"; exit 2; }; }
-        # a new name: ours, and one drift's word-split listing reads back whole
-        valid_new_name() { case "§1" in claude-server-*) ;; *) return 1 ;; esac; case "§1" in *[./:]*|*[[:space:]]*) return 1 ;; esac; return 0; }
+        # a new name: ours, one drift's word-split listing reads back whole, and no `#` that tmux would take as a
+        # format when restore.sh starts the name again (TmuxNameParser.newName)
+        valid_new_name() { case "§1" in claude-server-*) ;; *) return 1 ;; esac; case "§1" in *[./:]*|*[[:space:]]*) return 1 ;; esac; case "§1" in *'#'['${TmuxNameParser.FORMAT_AFTER_HASH}']*) return 1 ;; esac; return 0; }
         has() { timeout 3 tmux has-session -t "=§1" 2>/dev/null; }
         cr_tombstone() ( N=§1
         @@TOMBSTONE@@
