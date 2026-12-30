@@ -1252,7 +1252,7 @@ PY
 # edits of the times: NAME|sed script (each must be refused, and must have changed the file)
 for c in "one class left|/^    \"TermCrdInt/,/^).filterKeys/{/^)/!d};/^).filterKeys/i\\    \"TermCrdIntegrationTest\" to 655," \
     "no heavy times|/^    \"TermCrdInt/,/^).filterKeys/{/^)/!d}" \
-    "a heavy class among the others|s/^    \"SshTransportIntegrationTest\" to 232,/    \"TermCrdIntegrationTest\" to 655,&/" \
+    "a heavy class among the others|s/^    \"SshTransportIntegrationTest\" to 443,/    \"TermCrdIntegrationTest\" to 655,&/" \
     "another class among the heavy ones|s/^    \"TermCrdIntegrationTest\" to 655,/    \"CrdIntegrationTest\" to 81,&/" \
     "zero times|/^    \"TermCrdInt/,/^).filterKeys/s/ to [0-9]*/ to 0/g" \
     "a missing class takes room|s/^)\.filterKeys .*/))/"; do
