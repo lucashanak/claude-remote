@@ -785,7 +785,8 @@ class SnapshotTest(unittest.TestCase):
                 f.write("[2026-11-01T08:00:00Z] drift: REFUSING 5 tombstones\n[2026-11-01T08:00:01Z] drift: self-heal — x\n")
             with open(os.path.join(srv, "forget.log"), "w") as f:
                 f.write(FORGET)
-            env = dict(os.environ, RELAY_LOGS_DIR=logs, RELAY_SERVER_DIR=srv)
+            # TMUX_TMPDIR: the canary line asks tmux for its server pid, here never the live one
+            env = dict(os.environ, RELAY_LOGS_DIR=logs, RELAY_SERVER_DIR=srv, TMUX_TMPDIR=tmp)
             for _ in range(2):  # second run: dedup, one more canary line
                 r = subprocess.run(["bash", os.path.join(here, "snapshot.sh"), root], env=env,
                                    capture_output=True, text=True, timeout=60)

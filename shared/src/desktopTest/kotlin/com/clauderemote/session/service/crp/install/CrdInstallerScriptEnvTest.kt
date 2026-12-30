@@ -51,7 +51,7 @@ class CrdInstallerScriptEnvTest {
             env["XDG_RUNTIME_DIR"] = xdg.absolutePath
             env["DBUS_SESSION_BUS_ADDRESS"] = "unix:path=" + File(root, "no-such-bus").absolutePath
             env["CRD_TEST_ROOT"] = root.absolutePath
-            env["TMUX_TMPDIR"] = File(root, "tmux").absolutePath
+            env["TMUX_TMPDIR"] = File(root, "tmux").also { it.mkdirs() }.absolutePath // missing = tmux takes /tmp, the live socket
             env["LC_ALL"] = "C.UTF-8"
             pb.redirectError(ProcessBuilder.Redirect.DISCARD)
         }.start()

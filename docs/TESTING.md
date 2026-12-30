@@ -152,6 +152,20 @@ when that socket lives in `/tmp/tmux-<uid>/` or when `-L default` is used;
 otherwise it execs the next real `tmux`. It stops a child that clears or
 rewrites its environment (`ProcessBuilder.environment().clear()`,
 `unset TMUX_TMPDIR`, `TMUX_TMPDIR=/tmp`, `-S /tmp/tmux-<uid>/default`).
+
+A missing `TMUX_TMPDIR` is the live socket: when tmux (3.5a) cannot resolve that path (not created yet, a dangling link, a
+relative path that is not there, a parent without search permission) it silently takes `/tmp`. So the shim also exits 97 when
+the socket would come from `TMUX_TMPDIR` (no `-S` and no usable `$TMUX`, or `-L`) and that is not an absolute path of an
+existing directory with search permission. It is stricter than tmux for a file, for a directory without that permission (tmux
+fails on its own there) and for a relative path that exists. It then hands tmux the resolved socket as `-S`, so tmux does not
+resolve `TMUX_TMPDIR` a second time and a directory removed in between is an error, never `/tmp`. tmux checks `tmux-<uid>`
+only without `-S`, so the shim does it for it: created with mode 700, refused in tmux's words (exit 1) when it is a link,
+somebody else's or open to others (the one difference left: with `-S` tmux makes the socket file 600, not 660). A hard link
+to a live socket, an empty `-S`/`-L` and a `PATH` without the coreutils the shim needs exit 97; another copy of the shim on
+`PATH` is skipped. A wrapper that adds `-L` must run before the shim: behind it the shim's `-S` wins. A script of your own
+creates the directory first, checks it, gives every tmux call an explicit `-S <own path>`, and never runs `kill-session` in a
+loop over `list-sessions`; it cleans up with `kill-server` on its own `-S`.
+
 `TmuxShimTest` runs it against a fake tmux that prints `REACHED`, so the test
 cannot touch the live server even when the shim is broken. The shim knows the
 global flags that take a value (`-S`, `-L`, `-f`, `-T`, `-c`) so a `-S` after them is still seen. The
@@ -160,7 +174,7 @@ test model "a link to the live directory" with a fake directory inside its own t
 
 *Limit, stated plainly:* the shim is a PATH entry. A child that calls the real
 binary by absolute path (`/usr/local/bin/tmux`) or rebuilds `PATH` without it
-(`env -i PATH=/usr/bin tmux ...`) AND has no private `TMUX_TMPDIR` still reaches
+(`env -i PATH=/usr/bin tmux ...`) AND has no private `TMUX_TMPDIR` that exists still reaches
 the live server. Closing that needs another UID or a mount namespace; nothing
 short of that can. Test code must start `tmux` by name and keep the environment
 it was given (or the one `LiveFileCanary.GuardEnv` provides).
