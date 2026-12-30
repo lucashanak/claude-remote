@@ -1250,11 +1250,11 @@ open(out, "w").write(s)
 PY
 }
 # edits of the times: NAME|sed script (each must be refused, and must have changed the file)
-for c in "one class left|/^    \"CmdCrdInt/,/^).filterKeys/{/^)/!d};/^).filterKeys/i\\    \"TermCrdIntegrationTest\" to 252," \
-    "no heavy times|/^    \"CmdCrdInt/,/^).filterKeys/{/^)/!d}" \
-    "a heavy class among the others|s/^    \"SshTransportIntegrationTest\" to 232,/    \"TermCrdIntegrationTest\" to 252,&/" \
-    "another class among the heavy ones|s/^    \"CmdCrdIntegrationTest\" to 400,/    \"CrdIntegrationTest\" to 81,&/" \
-    "zero times|/^    \"CmdCrdInt/,/^).filterKeys/s/ to [0-9]*/ to 0/g" \
+for c in "one class left|/^    \"TermCrdInt/,/^).filterKeys/{/^)/!d};/^).filterKeys/i\\    \"TermCrdIntegrationTest\" to 655," \
+    "no heavy times|/^    \"TermCrdInt/,/^).filterKeys/{/^)/!d}" \
+    "a heavy class among the others|s/^    \"SshTransportIntegrationTest\" to 232,/    \"TermCrdIntegrationTest\" to 655,&/" \
+    "another class among the heavy ones|s/^    \"TermCrdIntegrationTest\" to 655,/    \"CrdIntegrationTest\" to 81,&/" \
+    "zero times|/^    \"TermCrdInt/,/^).filterKeys/s/ to [0-9]*/ to 0/g" \
     "a missing class takes room|s/^)\.filterKeys .*/))/"; do
   sed "${c#*|}" "$SHARED_BUILD" > "$TMP/fx-build.gradle.kts"
   r=$(crd_heavy_parts "$TMP/fx-build.gradle.kts" "$IT_SRC" 2); bad=0
