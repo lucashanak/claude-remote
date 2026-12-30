@@ -144,6 +144,10 @@ internal class CrpTermRig(val ts: TestScope, evFactory: (CrpStreamDeps) -> CrpEv
         }
         val notices = ArrayList<TermNotice>()
         override fun notice(n: TermNotice) { notices += n }
+        /** The questions about Claude's box, and how each is answered. */
+        var asks = 0
+        var onAsk: ((Boolean) -> Unit) -> Unit = { it(true) }
+        override fun takesText(answer: (Boolean) -> Unit) { asks++; onAsk(answer) }
         var arrivals = 0
         override fun arrived() { arrivals++ }
         override fun ended(state: String?, reason: String?) { ended += state to reason; onEnded() }

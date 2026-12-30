@@ -11,6 +11,14 @@ import java.nio.charset.CharacterCodingException
 internal class CrpTermRun(val kind: TermKind, val blob: ByteArray, val keys: Int, val at: Long, val code: String? = null) {
     val ctrlC: Boolean get() = isCtrlC(kind, blob)
 
+    /**
+     * May wait for the image: whole characters of text, none that confirms anything in a dialog of Claude or a shell: no control character,
+     * no DEL, no Alt, and no digit of any script. A digit answers a dialog without an Enter, and one may be drawn right behind the image.
+     */
+    val holdable: Boolean get() = kind == TermKind.KEYS && code == null && blob.isNotEmpty() && blob.decodeToString().let { text ->
+        text.none { it < ' ' || it in '\u007f'..'\u009f' } && text.codePoints().noneMatch(Character::isDigit)
+    }
+
     /** Ends with a lone Escape: whatever came behind it in one frame would make Alt of it. */
     var escape = false
 

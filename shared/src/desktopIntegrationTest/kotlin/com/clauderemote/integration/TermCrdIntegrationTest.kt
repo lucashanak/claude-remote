@@ -14,7 +14,14 @@ import com.clauderemote.storage.ServerStorage
 import com.clauderemote.ui.App
 import com.clauderemote.ui.DesktopRuntime
 import com.clauderemote.ui.TerminalOnDisplay
+import com.clauderemote.ui.terminal.SshTerminalStarter
+import com.clauderemote.ui.terminal.SshTtyConnector
+import com.clauderemote.ui.terminal.readJediTermSnapshot
 import com.clauderemote.ui.theme.CRTerminalView
+import com.jediterm.terminal.TtyConnector
+import com.jediterm.terminal.model.JediTerminal
+import com.jediterm.terminal.ui.JediTermWidget
+import com.jediterm.terminal.ui.settings.DefaultSettingsProvider
 import org.junit.Assume.assumeTrue
 import org.junit.ClassRule
 import org.junit.Rule
@@ -54,11 +61,32 @@ class TermCrdIntegrationTest {
     private class Display(val app: InputCrdRig.App) {
         private val text = ConcurrentHashMap<String, String>()
 
+        /** The emulator says so late that a piece is worked in: the image takes that long, as on a slow link. */
+        @Volatile var slowMs = 0L
+
         init {
             app.orch.onTerminalOutput = { id, data -> text.merge(id, data, String::plus) }
-            app.orch.onTerminalPiece = { id, data, processed -> text.merge(id, data, String::plus); processed(true) }
-            app.orch.onTabSwitched = { id, tail -> text[id] = tail; app.orch.kickRedraw(id, 100, 30) }
+            app.orch.onTerminalPiece = { id, data, processed -> text.merge(id, data, String::plus)
+                val done = { ok: Boolean -> slowMs.let { ms -> if (ms == 0L) processed(ok) else kotlin.concurrent.thread { Thread.sleep(ms); processed(ok) } }; Unit }
+                emulator?.feedOutput(id, data, done) ?: done(true)
+            }
+            app.orch.onTabSwitched = { id, tail -> text[id] = tail; emulator?.replay(tail); app.orch.kickRedraw(id, 100, 30) }
             app.orch.setTerminalShown(true)
+        }
+
+        private var emulator: SshTtyConnector? = null
+
+        /** From now on the desktop's emulator shows the active tab, and the app reads the screen from it. */
+        fun real() {
+            val connector = SshTtyConnector(app.orch, app.tabs)
+            val widget = object : JediTermWidget(100, 30, DefaultSettingsProvider()) {
+                override fun createTerminalStarter(terminal: JediTerminal, connector: TtyConnector) =
+                    SshTerminalStarter(terminal, connector, typeAheadManager, executorServiceManager)
+            }
+            widget.createTerminalSession(connector)
+            widget.start()
+            emulator = connector
+            app.orch.screenReader = { id -> if (app.tabs.activeTabId.value != id || app.orch.terminalIsStale(id)) null else readJediTermSnapshot(widget, 16) }
         }
 
         fun of(id: String) = text[id].orEmpty()
@@ -316,6 +344,114 @@ class TermCrdIntegrationTest {
             d.awaits(a.name, "\u276f")
         }
         assertEquals(typed, a.raw()); assertEquals("", b.raw())
+    }
+
+    /**
+     * Back on the tab and typing at once, 7 keys a second, while the image takes its time: into Claude's box every key goes, once and in
+     * order; into a dialog the app knows nothing of not one, and the line above the terminal counts them all. Nor into a program that
+     * waits for one key below a box somebody printed (N1). The screen is read as on the desktop, from its emulator.
+     */
+    @Test fun typingOnRightAfterTheWayBackArrivesWholeOrNotAtAll() {
+        val r = rig()
+        val first = r.Tui("claude-server-first"); val a = r.Tui("claude-server-a"); val b = r.Tui("claude-server-b")
+        val app = r.App(); val d = Display(app)
+        val ask = File(r.f.root, "ask.sh").apply {
+            val rule = "\u2500".repeat(40)
+            writeText("""printf '%s\n' "$(seq 40)" '$rule' '${"\u276f\u00a0"}' '$rule' '  manual mode on'; printf 'Delete all files? [y/N] '; : >"${'$'}2/ready"
+                |read -rn1 k; printf %s "${'$'}k" >"${'$'}2/raw"; sleep 600""".trimMargin())
+        }
+        val c = r.Tui("claude-server-c", "exec bash '$ask' %s")
+        app.open(d, first, a, b, c)
+        d.real()
+        fun type(word: String, ms: Long, to: InputCrdRig.Tui = a) {
+            d.slowMs = 0; app.orch.switchTab(b.name); waitUntil(20_000, "b") { app.live(b.name) }
+            d.slowMs = ms; app.orch.switchTab(to.name)
+            assertFalse(app.live(to.name), "the image is not here yet")
+            for (k in word) { app.orch.sendInput(to.name, k.toString()); Thread.sleep(143) }
+        }
+        fun bar(t: InputCrdRig.Tui = a) = app.orch.terminalBars.value[t.name]?.text
+        var typed = ""
+        for (round in 0 until rounds) for (ms in listOf(200L, 300L, 400L)) {
+            val word = "abcdefghijklmnopqrst"; type(word, ms); typed += word
+            waitUntil(10_000, "$ms ms #$round: ${a.raw()} (${bar()})") { a.raw().length >= typed.length }
+            assertEquals(typed, a.raw(), "$ms ms #$round"); assertNull(bar())
+        }
+        a.openDialog()
+        for (ms in listOf(200L, 300L, 400L)) {
+            type("1y2n1y2n1y2n1y2n1y2n", ms)
+            waitUntil(10_000, "all 20 are told: ${bar()}") { bar()?.startsWith("Neodesláno (20×)") == true }
+            assertEquals(typed, a.raw(), "nothing into the dialog"); assertFalse(a.approved())
+            waitUntil(10_000, "the line is gone") { bar() == null }
+        }
+        for (ms in listOf(200L, 300L, 400L)) {
+            type("y", ms, c)
+            waitUntil(10_000, "the y is told: ${bar(c)}, the question got '${c.raw()}'") { bar(c)?.startsWith("Neodesláno") == true }
+            assertEquals("", c.raw(), "$ms ms: nobody has seen the question")
+            waitUntil(10_000, "the line is gone") { bar(c) == null }
+        }
+        app.orch.sendInput(c.name, "n")
+        waitUntil(10_000, "it did wait for one key, and a live one goes in") { c.raw() == "n" }
+    }
+
+    /**
+     * The dialog is drawn after the screen was read and before the held keys arrive (the daemon stands still that long, as over a slow
+     * link). A digit would approve it without an Enter, so a text with one is lost whole; letters do get there and approve nothing.
+     * Then the chat: what waits is lost when it covers the terminal, and the card of the dialog answers with its own key alone.
+     */
+    @Test fun aHeldDigitNeverAnswersADialogDrawnBehindTheImage() {
+        val r = rig()
+        val texts = listOf("1", "ab1", "1a", "mam 2 body", "abc")
+        val first = r.Tui("claude-server-first"); val b = r.Tui("claude-server-b")
+        val tuis = texts.indices.map { r.Tui("claude-server-t$it") } // one each: no text finds the app knowing of the dialog before
+        val app = r.App(); val d = Display(app)
+        app.open(d, first, b, *tuis.toTypedArray())
+        d.real()
+        val read = app.orch.screenReader!!
+        val armed = java.util.concurrent.atomic.AtomicReference<InputCrdRig.Tui?>()
+        app.orch.screenReader = { id ->
+            read(id).also {
+                val t = armed.get()
+                if (t != null && id == t.name && app.live(id) && armed.compareAndSet(t, null)) {
+                    r.fx.signalOwnDaemon("STOP")
+                    try { t.openDialog() } finally { kotlin.concurrent.thread { Thread.sleep(300); r.fx.signalOwnDaemon("CONT") } }
+                }
+            }
+        }
+        fun bar(t: InputCrdRig.Tui) = app.orch.terminalBars.value[t.name]?.text
+        for ((keys, t) in texts.zip(tuis)) {
+            d.slowMs = 0; app.orch.switchTab(b.name); waitUntil(20_000, "b") { app.live(b.name) }
+            d.slowMs = 1_000; armed.set(t); app.orch.switchTab(t.name)
+            for (k in keys) { app.orch.sendInput(t.name, k.toString()); Thread.sleep(60) }
+            assertFalse(app.live(t.name), "all of it before the image")
+            if (keys == "abc") {
+                waitUntil(20_000, "the letters") { t.raw() == keys }
+                assertNull(armed.get(), "the dialog was there"); assertNull(bar(t))
+            } else {
+                val told = if (keys.length == 1) "Neodesláno:" else "Neodesláno (${keys.length}×):"
+                waitUntil(10_000, "$keys: told or sent") { t.raw().isNotEmpty() || bar(t)?.startsWith(told) == true }
+                waitUntil(20_000, "the image") { app.live(t.name) }
+                Thread.sleep(700)
+                assertEquals("", t.raw(), "$keys: what the pane got")
+            }
+            assertFalse(t.approved(), keys)
+            armed.set(null)
+        }
+        // the chat comes over the terminal while keys wait
+        d.slowMs = 0; app.orch.switchTab(first.name); waitUntil(20_000, "first") { app.live(first.name) }
+        d.slowMs = 1_000; app.orch.switchTab(b.name)
+        app.orch.sendInput(b.name, "c"); app.orch.sendInput(b.name, "d")
+        app.orch.setTerminalShown(false)
+        b.openDialog()
+        val name = java.util.Base64.getEncoder().encodeToString(b.name.toByteArray())
+        File(r.f.home, ".cache/claude-remote/events").apply { parentFile.mkdirs() }.appendText("claude-remote-ev perm $name ${System.currentTimeMillis()} 1\n")
+        val control = app.orch.claudeControlForTest
+        val shown = kotlinx.coroutines.runBlocking { control.readDialog(b.name, periodic = false) }
+        assertTrue(shown?.view is com.clauderemote.session.DialogView.Permission, "${shown?.view}")
+        val reply = kotlinx.coroutines.runBlocking { control.dialogStep(b.name, shown!!.token, com.clauderemote.session.service.DialogAct.Yes) }
+        assertEquals(com.clauderemote.session.service.DialogOutcome.SENT, reply.outcome)
+        waitUntil(10_000, "the card's yes") { b.approved() }
+        app.orch.setTerminalShown(true); waitUntil(20_000, "b again") { app.live(b.name) }; Thread.sleep(500)
+        assertEquals("\r", b.raw(), "the card's Enter and nothing that waited")
     }
 
     /** The daemon does not answer within the second: the chat says so, and the key is not sent again. */

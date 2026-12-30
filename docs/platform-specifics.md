@@ -362,6 +362,41 @@ inside `AppleMetalOpenGLRenderer`. A probe drawing a screen of text 30 times a s
 starts, unless Settings "Metal rendering for the terminal (after restart)" is off or `-Dsun.java2d.metal` was given.
 The log line `java2d pipeline:` and Settings ("Now: Java2D Metal") show the pipeline that actually runs.
 
+## Desktop: where the keys go after a switch
+
+The raw terminal is a Swing component next to the Compose canvas, so the two can take the keyboard focus from each other.
+After a switch of the tab or the view one place asks for it, checks the outcome a few times in a row (the terminal loses the
+focus when it moves into another pane) and tries again for ~3 s: `FocusMoves` and
+`focusShownView` (`shared/.../ui/TabFocus.kt`), with `DesktopTabFocus` for what only AWT knows. `Main.kt` never calls
+`requestFocus` itself (`DesktopWindowTest`).
+
+- **The user switches** (arrow, tab, list, palette, Ctrl+Tab, pane or the session picked into it, Raw/Chat button or
+  Ctrl+Shift+R, "Open terminal", a session with a tab here tapped in the Launcher, the Velín or the history): the keys go to
+  the shown view, the terminal in Raw and the message field in Chat. A click into the window after the switch ends it: the
+  focus is where the user put it. It waits while a dialog, menu or the palette is open, and while a key that belonged to the
+  previous place is down. A pick that is not on the screen within 0.8 s is lost (`PICK_MS`): the app may show that tab by
+  itself much later.
+- **Any other switch** never gives the keys to the terminal: a session closed, a launch or an attach that finished, a
+  restored or adopted session, also as the first tab, a notification, the Jarvis shortcut, "Vrátit", Back from another
+  screen. A text field that has the keys keeps them, the message field of the new tab takes over from the old one's, and who
+  was typing in the terminal goes on in that field. So the rest of a text and its Enter do not go to the Claude of another
+  session (two exceptions below).
+- **The palette closes**: the terminal gets the keys back only over the tab and the view it was opened over.
+
+Known limits:
+- Keys typed before the terminal has the focus (some tens of ms after a click on an arrow, more on a loaded machine; also the
+  first key typed at once after a pick in the palette) are lost without a message.
+- Ctrl+Tab over two panes: before the repeated checks the terminal missed some or all of the keys, without a message, in 22 of 24
+  switches of the real app. The test window has never shown it, and the app has not been measured since.
+- Between the switch and the next frame a key typed straight into the terminal still goes to the new tab: the terminal is one
+  shared component.
+- In the message field Ctrl+Enter after a switch of the app sends to the tab that is shown then; over the terminal with an
+  empty draft it presses Enter there.
+- A held key is known by its repeats: one that was silent for 2 s counts as released (its release may have gone to another
+  window).
+- An open Compose menu is found by reflection into Compose 1.7.3 (`ComposeLayerProbe`); after an upgrade that breaks it
+  the log says so, and a menu may lose the keys to the terminal.
+
 ## Shared Code Distribution
 
 Approximate code distribution across modules:

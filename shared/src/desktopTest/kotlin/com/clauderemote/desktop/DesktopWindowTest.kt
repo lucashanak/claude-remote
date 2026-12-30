@@ -149,7 +149,29 @@ class DesktopWindowTest {
     @Test fun theTerminalsKeysGoThroughTheShortcuts() {
         val dispatcher = main.substringAfter("KeyEventDispatcher { e ->").substringBefore("\n            }\n")
         assertTrue(dispatcher.trim().endsWith("chord.swallowed || inTerminal && shortcuts.consume(e)"), dispatcher)
+        assertTrue("val inTerminal = termWidget?.let { javax.swing.SwingUtilities.isDescendingFrom(e.component, it) } == true" in dispatcher, dispatcher)
         assertTrue("externalShortcuts = shortcuts.requests," in main)
+    }
+
+    /** K-2: one place moves the focus after a switch ([com.clauderemote.ui.TabFocusWindowTest] has the behaviour). */
+    @Test fun nothingButTheTabFocusMovesTheFocusToTheTerminal() {
+        assertFalse("requestFocus" in main)
+        assertTrue("DesktopTabFocus(window) { termWidget?.terminalPanel }" in main)
+        val effect = main.substringAfter("DisposableEffect(tabFocus) {").substringBefore("\n        }\n")
+        assertTrue("tabFocus.install()" in effect && "onDispose { tabFocus.uninstall() }" in effect, effect)
+        assertTrue("onFocusTerminal = tabFocus::focusTerminal," in main && "tabFocus = tabFocus," in main)
+    }
+
+    /** A session picked on another screen gets the keys; everything else that opens the terminal's screen does not. */
+    @Test fun aSessionPickedOnAnotherScreenIsThePickOfTheUser() {
+        val app = File("src/commonMain/kotlin/com/clauderemote/ui/App.kt").readText()
+        assertTrue("tabFocus?.let { FocusMoves(it) }" in app && "focusMoves = focusMoves," in app)
+        assertEquals(1, app.split("focusMoves?.picked(").size - 1)
+        assertTrue("focusMoves?.picked(id)\n        switchActiveSession(id)" in app)
+        assertTrue("onResumeSession = { session -> openPicked(session.id) }" in app)
+        for (rest in listOf("onOpenSession = { session ->", "onAttachLive = { hist ->", "fun goToRunning("))
+            assertTrue("openPicked(" in app.substringAfter(rest).substringBefore("\n        }"), rest)
+        assertEquals(5, app.split("openPicked(").size - 1)
     }
 
     /** TERM-6 */

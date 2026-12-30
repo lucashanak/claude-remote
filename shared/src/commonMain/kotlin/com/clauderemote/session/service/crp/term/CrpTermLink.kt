@@ -28,6 +28,10 @@ import java.io.ByteArrayOutputStream
  * A key is either sent, or dropped and told; a dropped, refused or unknown one leaves a [hole]: the next key goes in only after
  * [QUIET_MS] without any, so the Enter behind a lost letter does not send the rest of a command. Ctrl-C is exempt.
  *
+ * The one thing kept for later is printable text without a digit the user types before the image is here ([early]): at most [HOLD_MS] and [HOLD_BYTES],
+ * and it goes in only when the image shows Claude's input box ([CrdTermSink.takesText]), where text without an Enter confirms nothing.
+ * Any other key, a hole or a no drops all of it.
+ *
  * The way back from SSH (`quiet`): the first image is kept here and ACKed as it is stored, up to the frame that completes it.
  * The FIRST [CrdTermSink.output] is then that whole image: the moment for the tab to take this path, clear the emulator and close
  * the SSH shell. Before it a key, another size or leaving the display ends the link, and the tab stays on SSH.
@@ -54,6 +58,10 @@ internal class CrpTermLink(
         const val HEALING_MS = 10_000L
         const val RETRY_MS = 1_000L
         const val LEAVE_MS = 1_000L
+
+        /** Of the first key typed before the image; and how much may wait with it. */
+        const val HOLD_MS = 2_000L
+        const val HOLD_BYTES = 1_024
 
         /** Keys typed and not answered yet, in bytes; the daemon keeps as many. */
         const val MAX_KEYS = 65_536
@@ -121,6 +129,8 @@ internal class CrpTermLink(
     private val keys = CrpTermKeys()
     private val callers = ArrayList<() -> Unit>() // the `lost` of the calls whose bytes are still in [keys]
     private val pending = ArrayDeque<CrpTermRun>()
+    private val early = ArrayDeque<CrpTermRun>() // typed before the image, goes behind [pending]; never while there is a [hole]
+    private var asking = false // [CrdTermSink.takesText] has not answered yet
     private var pasteAt = 0 // how much of the paste at the head of [pending] is out
     private val replies = ArrayDeque<ByteArray>()
     private var hole = false
@@ -157,16 +167,16 @@ internal class CrpTermLink(
 
     // ---- the tab ----
 
-    override fun text(data: String, lost: () -> Unit) = bytes(data.toByteArray(), lost)
+    override fun text(data: String, hold: Boolean, lost: () -> Unit) = bytes(data.toByteArray(), hold, lost)
 
-    override fun bytes(data: ByteArray, lost: () -> Unit): Boolean = server.op {
+    override fun bytes(data: ByteArray, hold: Boolean, lost: () -> Unit): Boolean = server.op {
         callers += lost
         val live = stands == TermPhase.LIVE
         // before the image nothing waits for its rest: an Escape pressed now must not go in when the image is there
         val runs = owned(keys.feed(data, server.now())) + if (live) emptyList() else finish()
         if (runs.isNotEmpty() && keys.deadline() != null) callers += lost
         val fits = keysWaiting() + runs.sumOf { if (it.kind == TermKind.KEYS) it.blob.size else 0 } <= MAX_KEYS
-        val refused = runs.count { !take(it, fits) && it.kind.typed }
+        val refused = runs.count { !take(it, fits, hold) && it.kind.typed }
         refused == 0 && (runs.any { it.kind.typed } || (live && keys.deadline() != null))
     }
 
@@ -182,6 +192,7 @@ internal class CrpTermLink(
     }
 
     override fun shown(on: Boolean) = server.op {
+        if (!on) dropEarly("hidden", CrdTabs.HIDDEN)
         if (on == onDisplay || state == TermPhase.DEAD) return@op
         if (!on && running && gen?.shadow == null) finish().forEach { take(it) }
         onDisplay = on
@@ -231,7 +242,7 @@ internal class CrpTermLink(
 
     override fun close() = server.op {
         closed = true
-        if (running) leave("E_TERM_GEN", last = true)
+        if (running) leave("E_TERM_GEN", last = true) else dropEarly("gen", "E_TERM_GEN")
         state = TermPhase.DEAD
     }
 
@@ -249,7 +260,7 @@ internal class CrpTermLink(
     fun lost() {
         uncertain((old + listOfNotNull(gen)).flatMap { it.untold() })
         old.clear()
-        if (!running) return
+        if (!running) return dropEarly("lost", CrdTabs.HEALING)
         gen!!.rules.end()
         val shadow = gen!!.shadow != null
         gen = null
@@ -429,15 +440,67 @@ internal class CrpTermLink(
     private fun finish(paste: Boolean = false) = owned(keys.finish(server.now(), paste))
 
     /** False = refused, and told. */
-    private fun take(r: CrpTermRun, fits: Boolean = true): Boolean {
-        val ok = accept(r, fits)
-        if (ok) pending += r else lost(r)
-        return ok
+    private fun take(r: CrpTermRun, fits: Boolean = true, hold: Boolean = false): Boolean {
+        val queue = accept(r, fits, hold)
+        if (queue != null) queue += r else lost(r)
+        return queue != null
     }
+
+    /** The queue [r] goes to; null = none. */
+    private fun accept(r: CrpTermRun, fits: Boolean, hold: Boolean): ArrayDeque<CrpTermRun>? {
+        if (early.isEmpty()) return if (mayWait(r, hold)) early.also { hole = false; lastKeyAt = r.at } else pending.takeIf { accept(r, fits) }
+        if (r.kind == TermKind.MOUSE) return null // it must not overtake what waits
+        lastKeyAt = r.at
+        if (hold && r.holdable && early.sumOf { it.blob.size } + r.blob.size <= HOLD_BYTES) return early
+        dropEarly("key", "E_TERM_LOCKED")
+        if (r.ctrlC) return pending.takeIf { accept(r, fits) }
+        notSent(r.keys, r.code ?: "E_TERM_LOCKED", false)
+        return null
+    }
+
+    /** [r] is the first key to wait for the image: of the SUB that is out, or of the one that comes with the platform's kick. */
+    private fun mayWait(r: CrpTermRun, hold: Boolean): Boolean =
+        hold && r.holdable && r.blob.size <= HOLD_BYTES && !leaving && gen?.shadow == null && !(hole && r.at - lastKeyAt < QUIET_MS) &&
+            stands.let { it == TermPhase.LOCKED || it == TermPhase.IDLE }
+
+    /** Nothing of [early] goes in: a [hole] like any lost key. */
+    private fun dropEarly(why: String, code: String, button: Boolean = false) = notSent(emptyEarly(why), code, button)
+
+    private fun emptyEarly(why: String): Int {
+        val n = early.sumOf { it.keys }
+        if (n > 0) server.log("hold dropped why=$why n=$n")
+        early.forEach(::lost)
+        early.clear()
+        return n
+    }
+
+    /** The image is here and worked in: does it show the box? One question at a time, and an answer counts only for the screen it was asked of. */
+    private fun askScreen() {
+        val g = gen ?: return
+        val o = g.rules.o
+        if (early.isEmpty() || asking || stands != TermPhase.LIVE || g.done != o) return
+        asking = true
+        var open = true
+        val answer = { yes: Boolean ->
+            server.op {
+                if (!open) return@op
+                open = false
+                asking = false
+                if (gen !== g || stands != TermPhase.LIVE || g.rules.o != o || early.isEmpty() || overdue(server.now())) return@op // tick() asks again, or drops
+                if (!yes) return@op dropEarly("screen", "E_TERM_LOCKED")
+                server.log("hold sent n=${early.sumOf { it.keys }}")
+                pending += early
+                early.clear()
+            }
+        }
+        server.call { try { sink.takesText(answer) } catch (e: Exception) { answer(false) } }
+    }
+
+    private fun overdue(now: Long) = early.firstOrNull()?.let { now - it.at >= HOLD_MS } == true
 
     private fun accept(r: CrpTermRun, fits: Boolean): Boolean {
         val phase = stands
-        if (leaving) { if (r.kind.typed) notSent(r.keys, r.code ?: CrdTabs.HIDDEN, false); return false }
+        if (leaving) { if (r.kind.typed) { lastKeyAt = r.at; notSent(r.keys, r.code ?: CrdTabs.HIDDEN, false) }; return false }
         if (r.kind == TermKind.MOUSE) return phase == TermPhase.LIVE && r.code == null
         if (gen?.shadow != null) { dropped(r, TermPhase.LOCKED); hole = true; end("shadow-key"); return false }
         if (r.ctrlC) return (phase == TermPhase.LIVE || (running && gen!!.rules.maySend(r.kind, r.blob))).also { if (!it) dropped(r, phase) }
@@ -447,7 +510,7 @@ internal class CrpTermLink(
             r.code != null -> notSent(r.keys, r.code, false)
             phase != TermPhase.LIVE -> { dropped(r, phase); hole = true }
             !fits -> notSent(r.keys, "E_BUSY", false)
-            hole && quietFor < QUIET_MS -> tell(TermNotice.Pause)
+            hole && quietFor < QUIET_MS -> notSent(r.keys, CrdTabs.PAUSE, false)
             !room(r) -> notSent(r.keys, "E_BUSY", false)
             else -> { hole = false; return true }
         }
@@ -480,7 +543,7 @@ internal class CrpTermLink(
 
     /**
      * Drops what was not sent, except (with [keep]: the gen goes on) a Ctrl-C that may still go. The keys among it, and whether a
-     * paste was cut: its first piece is out and so its answer tells about it. [last]: no input comes any more, not even the rest of
+     * paste was cut: its first piece is out and so its answer tells about it. With [keep] also [early] waits on. [last]: no input comes any more, not even the rest of
      * an open paste.
      */
     private fun purge(keep: Boolean, last: Boolean = false): Pair<Int, Boolean> {
@@ -489,7 +552,7 @@ internal class CrpTermLink(
         val drop = pending.filter { !(keep && it.ctrlC && gen?.rules?.maySend(it.kind, it.blob) == true) }
         pending.removeAll(drop)
         (drop.drop(if (cut) 1 else 0) + held).forEach { lost(it) }
-        val n = (drop + held).sumOf { if (it.kind.typed) it.keys else 0 } - if (cut) 1 else 0
+        val n = (drop + held).sumOf { if (it.kind.typed) it.keys else 0 } - (if (cut) 1 else 0) + if (keep) 0 else emptyEarly("gen")
         pasteAt = 0
         replies.clear()
         return n to cut
@@ -637,11 +700,16 @@ internal class CrpTermLink(
             gone.forEach { lost(it) }
             notSent(gone.sumOf { it.keys }, "E_IN_EXPIRED", false)
         }
+        if (early.isNotEmpty() && (hole || overdue(now))) {
+            val halted = stands == TermPhase.HALTED
+            dropEarly(if (hole) "hole" else "late", (if (halted) gen?.rules?.cause else null) ?: "E_TERM_LOCKED", halted && button)
+        }
         if (leaving && (!keysUnderWay() || now >= leaveAt!!)) depart()
         gen?.let { watch(it, now) }
         heal(now)
         if (retryAt?.let { now >= it } == true && server.ready()) back()
         renew()
+        askScreen()
         told.take(now, ::holds)?.let { n -> server.call { sink.notice(n) } }
         if (state == TermPhase.DEAD) flushNotices()
         val p = stands
@@ -655,6 +723,7 @@ internal class CrpTermLink(
         keys.deadline(),
         (old + listOfNotNull(gen)).flatMap { g -> g.untold().map(g::due) }.minOrNull(),
         pending.firstOrNull { it.kind == TermKind.KEYS }?.let { it.at + CrpTermPty.EXP_MS },
+        early.firstOrNull()?.let { it.at + HOLD_MS },
         gen?.let { g ->
             g.heard?.takeIf { g.waiting }?.let { if (g.pingT == null) it + PROBE_MS else if (g.ponged) it + GIVE_UP_MS else null }
         },

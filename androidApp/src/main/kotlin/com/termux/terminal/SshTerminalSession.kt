@@ -186,7 +186,7 @@ class SshTerminalSession(
             // null row (unallocated) → keep the all-space / all-false defaults, preserve alignment
             result.add(RowSnapshot(String(text), reds))
         }
-        return ScreenStateSnapshot(result, cols)
+        return ScreenStateSnapshot(result, cols, emu.cursorRow - startRow)
     }
 
     /**
