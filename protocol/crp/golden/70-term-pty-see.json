@@ -1773,66 +1773,66 @@
         "rows": [
           "────────────────────────",
           " touch 'příloha ế ạ́'",
-          " о́ ́ q̃ １́ ≠ กั 1",
+          " ǘ о́ ́ q̃ １́ ≠ กั 1",
           "  ❯ 1. Yes"
         ],
         "see": "dialog",
-        "sum": "b874df2bff812bf5a804254a202cd2c099ca764202117ea60e2127a1d5cb436b"
+        "sum": "c4b2a57c39b3c224a722283d6b471694d6c52064cde83d6a2a16450f25d8380f"
       },
       {
         "note": "the same ones, one sign each where there is one",
         "rows": [
           "────────────────────────",
           " touch 'příloha ế ạ́'",
-          " о́  q １ = ก 1",
+          " ǘ о́  q １ = ก 1",
           "  ❯ 1. Yes"
         ],
         "see": "dialog",
-        "sum": "b874df2bff812bf5a804254a202cd2c099ca764202117ea60e2127a1d5cb436b"
+        "sum": "c4b2a57c39b3c224a722283d6b471694d6c52064cde83d6a2a16450f25d8380f"
       },
       {
         "note": "a letter with another mark",
         "rows": [
           "────────────────────────",
           " touch 'příloha ề ạ́'",
-          " о́  q １ = ก 1",
+          " ǘ о́  q １ = ก 1",
           "  ❯ 1. Yes"
         ],
         "see": "dialog",
-        "sum": "b52255a92a5c4d884970202096a922e0c4143f6d09f08cd82282770ddb1d3eed"
+        "sum": "98fd768663a006901a094ad83ea87010247773042256b9076ca775141ca03fd0"
       },
       {
         "note": "a letter without its mark",
         "rows": [
           "────────────────────────",
           " touch 'priloha ế ạ́'",
-          " о́  q １ = ก 1",
+          " ǘ о́  q １ = ก 1",
           "  ❯ 1. Yes"
         ],
         "see": "dialog",
-        "sum": "ab11e9865b87714dc49754dd99157ec0f6d4694df425c3be3c52276a11fd4a9b"
+        "sum": "dac25129e5957c6f7c121e536cd8eaafb6eac094ab54b2491242d49463f88fe3"
       },
       {
         "note": "a letter without its second mark",
         "rows": [
           "────────────────────────",
           " touch 'příloha ế ạ'",
-          " о́  q １ = ก 1",
+          " ǘ о́  q １ = ก 1",
           "  ❯ 1. Yes"
         ],
         "see": "dialog",
-        "sum": "426f8d42e6ee0767a6f7a02d334c7e7f48d928b8d6d75875eb580f8232834067"
+        "sum": "674a3fade90779355419feb96a575000884abdd714dbfbe5b355f4acd0e21dda"
       },
       {
         "note": "a letter whose only mark is one no letter has",
         "rows": [
           "────────────────────────",
           " touch 'příloha ế ạ́'",
-          " о  q １ = ก 1",
+          " ǘ о  q １ = ก 1",
           "  ❯ 1. Yes"
         ],
         "see": "dialog",
-        "sum": "732616849cefc8e6e2b518cd993835d456dbf7fef5f46f327f10fca11f460213"
+        "sum": "3ac8faea4740a82f686bed5e00f84e3c4594ca615f6bf56296628f7640243912"
       },
       {
         "note": "without its top edge",

@@ -685,7 +685,7 @@ def letter_marks():
     pairs = [d.split() for d in map(unicodedata.decomposition, chars) if len(d.split()) == 2 and d[0] != "<"]
     first, second = ({chr(int(p[i], 16)) for p in pairs} for i in (0, 1))
     first |= {c for c in chars if unicodedata.normalize("NFD", c) != c}  # a mark that belongs before one the letter has: \u00fa and \u031b are \u1ee9
-    second |= {c for c in chars if unicodedata.normalize("NFC", c) in second}
+    second |= {c for c in chars if unicodedata.normalize("NFC", c)[0] in second}  # also two marks in one: u and \u0344 are \u01d8
     each = ((a, m, unicodedata.normalize("NFC", a + m)) for a in sorted(first) if unicodedata.category(a)[0] == "L"
             for m in sorted(second) if unicodedata.category(m)[0] == "M")
     return [(a, m, one) for a, m, one in each if len(one) == 1]
@@ -3231,7 +3231,7 @@ def build_vectors():
     edit = lambda n, new: [bar, " Edit file", " a.txt", "", dots, f" {n} -x", f" {n} +{new}", dots, "", " Do you want to make this edit to a.txt?"] + opts
     ask = lambda first, focus, own="Type something else", note="all of it": [bar, "  Ask · Data", "", "  What about it?"] + \
         [f"  {'❯' if n == focus else ' '} {n}. {o}" if n else "       " + o for n, o in ((1, first), (0, note), (2, "Cancel"), (0, "nothing"), (3, own))] + ["", "  esc to cancel"]
-    marks_left = " \u043e\u0301  q \uff11 = \u0e01 1"  # what counts of a mark that is no part of a letter
+    marks_left = " \u01d8 \u043e\u0301  q \uff11 = \u0e01 1"  # a letter of two marks in one, and what counts of a mark that is no part of a letter
     seen_screens = [
         ("a command", [" ● before", bar, " Bash command", " make file", "", dots, " touch ./x  y", dots, "", " Do you want to proceed?"] + opts),
         ("the same one, its second option chosen, other text around it", ["● else", bar, " Bash command", " make file", "", dots, " touch ./x  y", dots, "",
@@ -3263,7 +3263,7 @@ def build_vectors():
         ("wide signs and what some terminals draw behind them", [bar, " 人人 a 🚀 b e\u0301 f", " " + opts[0]]),
         ("the same with blank second halves", [bar, " 人 人  a 🚀  b é f", " " + opts[0]]),
         ("letters and their marks apart, as macOS writes names of files", [bar, " touch 'pr\u030ci\u0301loha e\u0302\u0301 a\u0323\u0301'",
-         " \u043e\u0301 \u0301 q\u0303 \uff11\u0301 =\u0338 \u0e01\u0e31 1", " " + opts[0]]),
+         " u\u0344 \u043e\u0301 \u0301 q\u0303 \uff11\u0301 =\u0338 \u0e01\u0e31 1", " " + opts[0]]),
         ("the same ones, one sign each where there is one", [bar, " touch 'příloha ế ạ\u0301'", marks_left, " " + opts[0]]),
         ("a letter with another mark", [bar, " touch 'příloha ề ạ\u0301'", marks_left, " " + opts[0]]),
         ("a letter without its mark", [bar, " touch 'priloha ế ạ\u0301'", marks_left, " " + opts[0]]),

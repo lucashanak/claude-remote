@@ -173,12 +173,13 @@ var allow = map[string][]string{
 	"internal/itest/rpc_exec_test.go:TestProbeRPCMix":                    {ruleTmuxVerb},
 	// in.once (B6): messages whose text looks like a tmux command, the "tmux" key of the vectors, and the private pane
 	// the tests' claude runs in
-	"internal/input/input_test.go:TestAppliedText":              {ruleTmuxVerb},
-	"internal/tmuxgate/input_test.go:TestBuffersAreOnlyOurs":    {ruleTmuxVerb},
-	"internal/tmuxgate/box_test.go:TestBoxOfTheRecordedScreens": {ruleTmuxVerb}, // a private server, one session a screen
-	"internal/goldentest/input_golden_test.go:init":             {ruleTmuxLit},
-	"internal/itest/input_test.go:TestInputIsDelivered":         {ruleTmuxVerb},
-	"internal/itest/input_test.go:claude":                       {ruleTmuxVerb},
+	"internal/input/input_test.go:TestAppliedText":                        {ruleTmuxVerb},
+	"internal/tmuxgate/input_test.go:TestBuffersAreOnlyOurs":              {ruleTmuxVerb},
+	"internal/tmuxgate/box_test.go:TestBoxOfTheRecordedScreens":           {ruleTmuxVerb}, // a private server, one session a screen
+	"internal/tmuxgate/box_test.go:TestATallDialogOfLettersAndMarksApart": {ruleTmuxVerb}, // a private server, a session wider than those of StartTmux
+	"internal/goldentest/input_golden_test.go:init":                       {ruleTmuxLit},
+	"internal/itest/input_test.go:TestInputIsDelivered":                   {ruleTmuxVerb},
+	"internal/itest/input_test.go:claude":                                 {ruleTmuxVerb},
 }
 
 var tmuxVerbs = []string{"new-session", "start-server", "kill-server", "kill-session", "set-option", "resize-window", "window-size"}

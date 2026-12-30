@@ -270,7 +270,11 @@ func (g *Gate) TermWrite(w TermWrite) (wrote bool, err error) {
 		case err != nil || see != w.See || sum != w.Sum:
 			return false, ErrNotSeen
 		}
-		if guard, ok = seeGuard(w.See, sawAs(w.Saw, out)); !ok {
+		saw := sawAs(w.Saw, out)
+		for len(saw) > crp.MaxTermSaw { // longer in tmux: the lowest rows stay; a single row too long leaves "", which seeGuard refuses
+			_, saw, _ = strings.Cut(saw, "\n")
+		}
+		if guard, ok = seeGuard(w.See, saw); !ok {
 			return false, ErrNotSeen
 		}
 	}
