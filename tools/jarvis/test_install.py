@@ -35,12 +35,13 @@ class InstallTest(unittest.TestCase):
         cur = os.path.realpath(os.path.join(lib, "current"))
         self.assertTrue(cur.startswith(os.path.realpath(lib) + os.sep))
         self.assertEqual(sorted(os.listdir(cur)), ["SHA256SUMS", "cr_approve.py", "cr_digest.py", "cr_goal.py", "cr_jarvis.py",
-                                                   "cr_mail.py", "cr_rules.py", "cr_sessions.py", "cr_task.py",
+                                                   "cr_mail.py", "cr_rules.py", "cr_sessions.py", "cr_task.py", "cr_voice.py",
                                                    "jarvis_d.py", "jarvisacct.py", "jarvisalert.py", "jarvisapprove.py", "jarvisdecide.py", "jarvisfresh.py", "jarvisgoal.py",
                                                    "jarvisguard.py", "jarvislib.py", "jarvismail.py", "jarvisops.py", "jarvisswitch.py",
-                                                   "jarviswatch.py"])
+                                                   "jarvisvoice.py", "jarviswatch.py"])
         for b, f in (("cr-sessions", "cr_sessions.py"), ("cr-digest", "cr_digest.py"), ("jarvis-d", "jarvis_d.py"),
-                     ("cr-rules", "cr_rules.py"), ("cr-jarvis", "cr_jarvis.py"), ("cr-approve", "cr_approve.py"), ("cr-goal", "cr_goal.py")):
+                     ("cr-rules", "cr_rules.py"), ("cr-jarvis", "cr_jarvis.py"), ("cr-approve", "cr_approve.py"), ("cr-goal", "cr_goal.py"),
+                     ("cr-voice", "cr_voice.py")):
             p = os.path.join(self.prefix, "bin", b)
             self.assertTrue(os.path.islink(p))
             self.assertEqual(os.path.realpath(p), os.path.join(cur, f))

@@ -832,7 +832,14 @@ def briefing_data(env, which, now):
                 stale = [r["short"] for r in JO.stale(env, now, sessions=sessions)]
         except Exception:  # noqa: BLE001
             stale = []
-    return {"which": which, "at": now, "since": since, "warning": warn, "counts": counts, "total": len(vis),
+    todos = []
+    if which == "morning":
+        try:
+            import jarvisvoice as JV
+            todos = [dict(t, text=M.data_text(t["text"], 160)) for t in JV.due_todos(env, now)]
+        except Exception:  # noqa: BLE001
+            pass
+    return {"which": which, "at": now, "since": since, "warning": warn, "todos": todos, "counts": counts, "total": len(vis),
             "stale": stale,
             "inbox": wait, "tasks": tasks, "happened": happened, "alerts": len(alerts),
             "alertsBlock": sum(1 for a in alerts if a["kind"] in ("block", "incident", "jblock")),
@@ -898,6 +905,9 @@ def briefing_say(d):
         r = d["reminders"][0]
         k = len(d["reminders"])
         out.append(f"{'Připomínka' if k == 1 else f'Připomínky: {J.num_f(k)}, první'} v {JA.hm(r['due'])}.")
+    if d["todos"]:  # his own list (cr-voice); the texts are for the eyes only
+        k, late = len(d["todos"]), sum(1 for t in d["todos"] if t["overdue"])
+        out.append(f"Tvoje úkoly na dnešek: {JW._num(k, 'm')}" + (f", z toho {JW._num(late, 'm')} po termínu." if late else "."))
     if d["mode"] != "normal":
         out.append(JA.mode_say(d["mode"], d["until"], d["at"]))
     u = usage_say(d["usage"])
@@ -939,6 +949,10 @@ def briefing_text(d):
         lines.append("  zavřené: " + ", ".join(c["short"] for c in d["closed"][:10]))
     for r in d["reminders"][:5]:
         lines.append(f"Připomínka {JA.when_cz(r['due'], d['at'])}: «{r['text']}»")
+    if d["todos"]:
+        k = len(d["todos"])
+        lines.append(f"Lukášovy vlastní úkoly na dnešek a po termínu: {k}" + (", prvních 5:" if k > 5 else ""))
+        lines += [f"  {'po termínu ' if t['overdue'] else ''}{_day(t)} «{t['text']}»" for t in d["todos"][:5]]
     ul = usage_line(d["usage"])
     if ul:
         lines.append("Limity: " + ul)
@@ -946,6 +960,12 @@ def briefing_text(d):
         lines.append(" ".join(_stale_say(d)) + " (týden nečinné, bez změn, úkolu a pošty: "
                      + ", ".join(d["stale"][:10]) + "; cr-sessions stale, zavřít jen po Lukášově ano)")
     return "\n".join(lines)
+
+
+def _day(t):
+    import jarvisvoice as JV
+    x = JV.local(t["due"])
+    return f"{x.day}. {x.month}." + ("" if t["allDay"] else f" {x.hour}:{x.minute:02d}")
 
 
 def summary_counts(d):

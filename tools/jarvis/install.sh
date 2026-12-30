@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
 # Install Jarvis's tools (cr-sessions, cr-digest, jarvis-d; F2a: cr-mail, cr-task; F3: cr-rules, cr-jarvis; F5e: cr-approve;
-# F6b: cr-goal) for the current user.
+# F6b: cr-goal; cr-voice, the voice assistant) for the current user.
 #
 #   tools/jarvis/install.sh [--prefix DIR] [--no-test] [--dry-run]
 #
 # PREFIX defaults to ~/.local. Layout:
 #   PREFIX/lib/jarvis/<UTC stamp>-<sha>/   a COPY of the runtime files (never the test files)
 #   PREFIX/lib/jarvis/current              -> that release, swapped atomically (ln + mv -T)
-#   PREFIX/bin/{cr-sessions,cr-digest,jarvis-d,cr-mail,cr-task,cr-rules,cr-jarvis,cr-approve,cr-goal} -> PREFIX/lib/jarvis/current/<script>.py
+#   PREFIX/bin/{cr-sessions,cr-digest,jarvis-d,cr-mail,cr-task,cr-rules,cr-jarvis,cr-approve,cr-goal,cr-voice} -> PREFIX/lib/jarvis/current/<script>.py
 #   PREFIX/lib/jarvis/<release>/SHA256SUMS  what was installed; jarvis-d and `cr-digest brief` report a file that no
 #                                           longer matches ("Jarvisovy nástroje se změnily mimo instalaci", F2a
 #                                           decision 5: every session has this uid, so this is a tripwire, not a wall)
@@ -38,14 +38,16 @@ while [ $# -gt 0 ]; do
 done
 
 FILES=(jarvislib.py jarvismail.py jarviswatch.py jarvisalert.py jarvisops.py jarvisacct.py jarvisguard.py jarvisfresh.py jarvisswitch.py jarvisapprove.py jarvisdecide.py jarvisgoal.py cr_sessions.py cr_digest.py jarvis_d.py cr_mail.py
-       cr_task.py cr_rules.py cr_jarvis.py cr_approve.py cr_goal.py)
+       cr_task.py cr_rules.py cr_jarvis.py cr_approve.py cr_goal.py jarvisvoice.py cr_voice.py)
 declare -A BIN=([cr-sessions]=cr_sessions.py [cr-digest]=cr_digest.py [jarvis-d]=jarvis_d.py [cr-mail]=cr_mail.py
-                [cr-task]=cr_task.py [cr-rules]=cr_rules.py [cr-jarvis]=cr_jarvis.py [cr-approve]=cr_approve.py [cr-goal]=cr_goal.py)
+                [cr-task]=cr_task.py [cr-rules]=cr_rules.py [cr-jarvis]=cr_jarvis.py [cr-approve]=cr_approve.py [cr-goal]=cr_goal.py
+                [cr-voice]=cr_voice.py)
 state="${JARVIS_STATE_DIR:-$HOME/.claude-remote/jarvis}"
 ALLOW_DEFAULT="claude-server-jarvis-test--jarvis-test"
 
 command -v python3 >/dev/null || { echo "install.sh: python3 not found" >&2; exit 1; }
 python3 -c 'import sys; sys.exit(0 if sys.version_info >= (3, 9) else 1)' || { echo "install.sh: python3 >= 3.9 needed" >&2; exit 1; }
+python3 -c 'import zoneinfo; zoneinfo.ZoneInfo("Europe/Prague")' 2>/dev/null || { echo "install.sh: python3 knows no Europe/Prague (install tzdata)" >&2; exit 1; }
 
 if [ "$run_tests" = 1 ]; then
   # hermetic: temp HOME, fake tmux and liveness; TMUX/TMUX_PANE dropped all the same (two F0 incidents came from them)

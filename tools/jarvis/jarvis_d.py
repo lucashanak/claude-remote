@@ -55,6 +55,9 @@ has to decide: a line of the code's own, without a wake; its state is `morning` 
 F6b: jarvisgoal.GoalWorker tells Lukáš about every approval of a goal and pushes the approved goals on (at most one a
 tick), by the rules of jarvisgoal.check; its state is `goals` in d-state.json, its verdicts `<state>/goal-push.json`.
 
+Voice assistant: jarvisvoice.FlushTrigger starts a detached `cr-voice flush` when a dictated note is due for the wiki
+(a stat per tick, nothing waits for the wiki).
+
 F5g: jarvisguard.Guard looks at Jarvis himself in every tick (dialog, not running, no registry record, tmux silent) and
 tells Lukáš once per outage, with the reason when three wakes in a row did not get through (F6a); its state is `guard` in
 d-state.json.
@@ -191,6 +194,13 @@ class Daemon:
                                        persist=self._write_dstate)
         except Exception:
             self.log("goals off: " + traceback.format_exc(limit=3))
+        # the voice assistant: starts a detached flusher when a dictated note is due for the wiki; lazy like the rest
+        self.voice = None
+        try:
+            import jarvisvoice as JV
+            self.voice = JV.FlushTrigger(env)
+        except Exception:
+            self.log("voice off: " + traceback.format_exc(limit=3))
         self.time_left = lambda: 60.0
         self.integrity, self.integrity_at = [], 0
         self.archive_pruned = False
@@ -316,6 +326,11 @@ class Daemon:
                     self._write_dstate()
             except Exception:
                 self.log("switch: " + traceback.format_exc(limit=3))
+        if self.voice:
+            try:
+                self.voice.tick(now)
+            except Exception as e:  # only the type: its files hold what Lukáš dictated
+                self.log("voice: " + type(e).__name__)
         # F4, last: proposals past their 10 minutes expire, and an approved action whose detached runner never
         # started (the prompt hook could not spawn it) runs here, only with time left for cr-session's wait
         if self.time_left() >= JO_MIN_TIME_LEFT_S:
