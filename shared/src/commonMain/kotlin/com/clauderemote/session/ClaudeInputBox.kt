@@ -3,6 +3,7 @@ package com.clauderemote.session
 import com.clauderemote.session.service.crp.codec.CrpSee
 import com.clauderemote.session.service.crp.codec.CrpTermPty
 import java.security.MessageDigest
+import java.text.Normalizer
 
 /**
  * Whether printable text typed now lands in Claude's input box and nowhere else, read from the rows of the screen by the rules
@@ -28,6 +29,7 @@ internal object ClaudeInputBox {
     private val AMENDED = Regex("^ [ ❯] 1\\. Yes,") // a permission; the options of a question and of a plan are further in
     private const val YES = "1. Yes"
     private val REFUSED = Regex("^ ❯ [0-9]{1,3}\\. No,") // the last option of a permission behind Tab
+    private const val EMPTY_FIELD = "No,andtellClaudewhattododifferently" // what that field says while it is empty, and what the permission of a page always says there
     private const val EDITOR = "ctrl+gtoedit" // below a question while the pointer is on the free answer, below a plan always
     private val WORDS = Regex("[A-Za-z0-9]+")
     private val MORE = Regex("^ [↑↓] [0-9]+ m")
@@ -91,9 +93,16 @@ internal object ClaudeInputBox {
         val saw = saw(about) ?: option(focus).toString()
         val sum = sum(about)
         val see = if (edge < 0 && sum != null) CrpSee.part(saw, sum) else CrpSee.dialog(saw, sum)
-        see.words = if (focus == last) REFUSED.containsMatchIn(rows[focus]) || (column > 3 && EDITOR in squeeze(rows.drop(focus + 1).joinToString("")))
+        val below = squeeze(rows.drop(focus + 1).joinToString(""))
+        see.words = if (focus == last) (REFUSED.containsMatchIn(rows[focus]) && field(rows[focus], below)) || (column > 3 && EDITOR in below)
         else amended && focus == first
         return see
+    }
+
+    /** The option [row] of a permission is a text field, with words in it or by what stands [below]: no "enter to confirm". That out of sight = no. */
+    private fun field(row: String, below: String): Boolean {
+        val keys = below.lowercase()
+        return !EMPTY_FIELD.startsWith(squeeze(row).substringAfter('.')) || ("esctocancel" in keys && "entertoconfirm" !in keys)
     }
 
     private fun numberOf(row: String): MatchGroup? = NUMBER.find(row)?.groups?.get(1)
@@ -115,20 +124,38 @@ internal object ClaudeInputBox {
 
     /**
      * What a terminal cannot draw otherwise than tmux holds it: the signs of ASCII, the letters and digits of the basic plane. Of a wide sign
-     * an emulator shows a second half or none, so white space counts only between two ASCII signs.
+     * an emulator shows a second half or none, so white space counts only between two ASCII signs. A mark that is no part of a letter does not
+     * count, but one of U+0300 to U+036F right behind a letter outside ASCII does: it tells that letter from the bare one.
      */
     private fun signs(row: String): String {
         val out = StringBuilder()
         var space = false
         var before = false
-        for (c in row) {
-            if (c.category in MARKS) continue
+        for (c in composed(row)) {
+            if (c.category in MARKS) {
+                if (c in '\u0300'..'\u036f' && !space && out.isNotEmpty() && out.last() > '\u007f' && !out.last().isDigit()) out.append(c)
+                continue
+            }
             if (c <= ' ' || c == '\u007f' || c.isWhitespace()) { space = true; continue }
             val ascii = c < '\u007f'
             if (space && before && ascii) out.append(' ')
             space = false
             before = ascii
             if (ascii || c.isLetterOrDigit()) out.append(c)
+        }
+        return out.toString()
+    }
+
+    /**
+     * A letter and the marks behind it (NFD, as macOS writes names of files) as the one letter Unicode has for them, mark by mark: tmux holds them
+     * apart, an emulator that got them in one piece draws the one. A mark that does not fit stays, and what comes behind it stays with it.
+     */
+    private fun composed(row: String): String {
+        if (row.none { it.category in MARKS }) return row
+        val out = StringBuilder()
+        for (c in row) {
+            val one = if (c.category in MARKS && out.isNotEmpty() && out.last().isLetter()) Normalizer.normalize("${out.last()}$c", Normalizer.Form.NFC) else ""
+            if (one.length == 1) out.setCharAt(out.length - 1, one[0]) else out.append(c)
         }
         return out.toString()
     }

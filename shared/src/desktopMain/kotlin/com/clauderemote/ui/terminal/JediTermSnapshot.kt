@@ -4,6 +4,7 @@ import com.clauderemote.session.RowSnapshot
 import com.clauderemote.session.ScreenStateSnapshot
 import com.jediterm.terminal.TerminalColor
 import com.jediterm.terminal.ui.JediTermWidget
+import com.jediterm.terminal.util.CharUtils
 
 /**
  * Snapshot the whole screen of the JediTerm widget with per-cell
@@ -32,7 +33,7 @@ fun readJediTermSnapshot(widget: JediTermWidget?): ScreenStateSnapshot? {
                 val len = entry.length
                 var i = 0
                 while (i < len && col < cols) {
-                    if (i < s.length) text[col] = s[i]
+                    if (i < s.length && s[i] != CharUtils.NUL_CHAR) text[col] = s[i] // an erased cell nothing was written into since
                     reds[col] = isRed
                     i++
                     col++

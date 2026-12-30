@@ -123,6 +123,7 @@ class CrpTermKeysTest {
         assertEquals(setOf("BSpace", "C-h", "C-j", "M-Enter", "DC", "C-DC", "S-DC", "Home", "End", "Left", "Right"), stay.filterNot { Regex(".*-(Left|Right|Home|End)").matches(it) }.toSet())
         assertEquals(6 * 4, stay.count { Regex(".*-(Left|Right|Home|End)").matches(it) } + 4)
         for (n in 0..9) assertEquals(n > 0, runs("$n").single().answers, "$n")
+        for (c in '\uff10'..'\uff1a') assertEquals(c in '\uff11'..'\uff19', runs("$c").single().answers, "Claude takes a digit of full width, ${c.code}")
         for (k in listOf("a1", "1\u001b[6~", "\u001b[6~2", "\u001b[Z", "x\u001b[Z", "\u001b[6~\r", "\u001b[200~a1\u001b[201~", "\u001b[200~\r\u001b[201~")) assertTrue(runs(k).single().answers, k.drop(1))
         for (k in listOf("a0", "\u001b[6~", "\u001b[1;5A\u001b[3~", "\u001bOP", "\u001b[<0;1;2M", "\u001b[200~a\n\u001b[201~")) assertFalse(runs(k).single().answers, k.drop(1))
         assertTrue(runs("a 1").single().words); assertTrue(runs("\u001b[200~a 1\u001b[201~").single().words)

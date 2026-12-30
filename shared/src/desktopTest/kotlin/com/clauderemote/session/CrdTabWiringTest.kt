@@ -753,7 +753,7 @@ class CrdTabWiringTest {
 
     /**
      * What is meant for the terminal as it is shown says so (`term.see`), also while a dialog is known: the keyboard, the mode button and the other
-     * keys of the bar and the palette, a message. An Escape and an arrow from outside the terminal go in any case, and so does a command typed key by key.
+     * keys of the bar and the palette, a message, a command typed key by key, the code of a login. An Escape and an arrow from outside the terminal go in any case.
      */
     @Test fun whatMayAnswerSaysWhatTheTerminalShowed() {
         two()
@@ -763,7 +763,8 @@ class CrdTabWiringTest {
         assertEquals(setOf(true), typed { o.sendMessage("a", "ahoj"); eventually("typed") { link("a").typed.endsWith("ahoj\r") } })
         for ((key, says) in listOf("\u001b[Z" to true, "\r" to true, "\u001b" to false, "\u001b[A" to false))
             assertEquals(setOf(says), typed { o.sendChatKey("a", key); eventually("typed") { link("a").typed.endsWith(key) } })
-        assertEquals(setOf(false), typed { o.sendMessage("a", "/compact"); eventually("typed") { link("a").typed.endsWith("/compact\r") } })
+        assertEquals(setOf(true), typed { o.sendMessage("a", "/compact"); eventually("typed") { link("a").typed.endsWith("/compact\r") } })
+        assertEquals(setOf(true), typed { assertNull(runBlocking { o.submitLoginCode("a", "k1") }); assertTrue(link("a").typed.endsWith("k1\r")) })
         for (activity in listOf(SessionActivity.WAITING_FOR_INPUT, SessionActivity.APPROVAL_NEEDED)) {
             status.updateActivity("a", activity)
             assertEquals(setOf(true), typed { o.sendInput("a", "1") }, "$activity")
@@ -818,6 +819,16 @@ class CrdTabWiringTest {
         }
         link("a").out("\u001b[24;1H\u001b[2K  Esc to cancel\u001b[22;3H")
         assertFalse(asked())
+    }
+
+    /** tmux skips the blanks of a row it has erased: the emulator has no space there, and the words below a dialog must be found all the same. */
+    @Test fun anErasedCellIsASpaceOfTheScreen() {
+        two(); val emulator = jediTerm(); val rule = "\u2500".repeat(80); val c = "\u001b[C"
+        fun page(last: String) = "\u001b[2J\u001b[15;1H$rule\u001b[16;1H\u001b[K Do you want to allow it?\u001b[17;1H\u001b[K   1. Yes\u001b[18;1H\u001b[K \u276f 2. No, and tell Claude\u001b[20;1H\u001b[K$last"
+        fun seen(): com.clauderemote.session.service.crp.codec.CrpSee { emulator.done(); return ClaudeInputBox.seen(readJediTermSnapshot(jedi)!!)!! }
+        link("a").out(page("${c}enter${c}to${c}confirm")); assertFalse(seen().words, "a digit answers this one")
+        assertTrue(readJediTermSnapshot(jedi)!!.rows.none { '\u0000' in it.text })
+        link("a").out(page("${c}esc${c}to${c}cancel")); assertTrue(seen().words, "a field")
     }
 
     /** A taken key that did not go in after all: the state before it is back, dialog and all, unless something changed it since. */
