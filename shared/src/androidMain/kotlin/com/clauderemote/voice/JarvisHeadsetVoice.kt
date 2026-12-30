@@ -104,7 +104,9 @@ object JarvisHeadsetVoice {
     }
 
     /** Another reading or a conversation holds the audio: wait for it, never cut it off. */
-    private fun busy(): Boolean = TtsPlayback.controller != null || JarvisTalk.state.value.phase != TalkPhase.OFF
+    private fun busy(): Boolean = TtsPlayback.controller != null || JarvisTalk.state.value.phase != TalkPhase.OFF ||
+        // not into a dictation
+        Microphone.shared.owner.value != null
 
     private fun pump() {
         val ctx = appContext ?: return

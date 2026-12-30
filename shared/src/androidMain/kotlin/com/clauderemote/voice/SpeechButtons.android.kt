@@ -128,9 +128,13 @@ actual fun MicButton(
     var serverDictation by remember { mutableStateOf<ServerDictation?>(null) }
     var sonioxDictation by remember { mutableStateOf<SonioxDictation?>(null) }
     val sessionId = remember { AtomicInteger(0) }
+    val lease = remember { java.util.concurrent.atomic.AtomicReference<Microphone.Lease?>(null) }
+    // a dictation that ends before the next frame leaves [listening] as it was: the start itself has to run the release
+    var starts by remember { mutableStateOf(0) }
 
     DisposableEffect(Unit) {
         onDispose {
+            lease.getAndSet(null)?.release()
             recognizer?.let {
                 runCatching { it.cancel() }
                 runCatching { it.destroy() }
@@ -402,12 +406,20 @@ actual fun MicButton(
     }
 
     fun startListening() {
+        val mine = Microphone.shared.take(MicUser.CHAT)
+        if (mine == null) {
+            Toast.makeText(context, Microphone.shared.busyText(), Toast.LENGTH_SHORT).show()
+            return
+        }
         when (engine) {
             SttEngine.SERVER -> startServer()
             SttEngine.WHISPER -> startWhisper()
             SttEngine.SYSTEM -> startSr()
             SttEngine.SONIOX -> startSoniox()
         }
+        // an engine that could not start said why and left [listening] alone
+        if (listening) lease.set(mine) else mine.release()
+        starts++
     }
 
     // Whether the permission now being asked for is for a wake word, and whether its refusal was already said.
@@ -429,7 +441,10 @@ actual fun MicButton(
     // Report the mic state upward so the caller can pause competing listeners
     // (the wake word grabs the same mic) while a dictation is running.
     val onListeningChangeState = rememberUpdatedState(onListeningChange)
-    LaunchedEffect(listening) { onListeningChangeState.value(listening) }
+    LaunchedEffect(listening, starts) {
+        if (!listening) lease.getAndSet(null)?.release()
+        onListeningChangeState.value(listening)
+    }
 
     // Hands-free start: when the wake word bumps the signal, begin dictation
     // exactly like a tap — request the mic permission if we don't have it yet.

@@ -50,6 +50,9 @@ internal class ServerDictation(
     // only after end-of-utterance. Whisper is batch, so this re-transcribes
     // the audio-so-far on a cadence — a few extra calls per utterance.
     private val onPartial: ((String) -> Unit)? = null,
+    // Fired (on main) when the capture is over and every transcript has been
+    // delivered — also when there was none.
+    private val onEnd: (() -> Unit)? = null,
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var job: Job? = null
@@ -74,7 +77,7 @@ internal class ServerDictation(
         }
         if (job != null) return
         stopped = false
-        job = scope.launch { runLoop() }
+        job = scope.launch { try { runLoop() } finally { onEnd?.let { postOnMain(it) } } }
     }
 
     /** Stop listening AND flush whatever is buffered as a final utterance. */

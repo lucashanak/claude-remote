@@ -40,10 +40,14 @@ internal class WhisperDictation(
     private val continuous: Boolean,
     private val onFinal: (String) -> Unit,
     private val onError: (String) -> Unit,
+    // Fired (on main) when the capture is over and every transcript has been
+    // delivered — also when there was none.
+    private val onEnd: (() -> Unit)? = null,
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var job: Job? = null
     @Volatile private var stopped = false
+    @Volatile private var finishing = false
 
     fun start() {
         if (!WhisperModelManager.isModelReady(context)) {
@@ -59,7 +63,13 @@ internal class WhisperDictation(
         }
         if (job != null) return
         stopped = false
-        job = scope.launch { runLoop() }
+        job = scope.launch { try { runLoop() } finally { onEnd?.let { postOnMain(it) } } }
+    }
+
+    /** Stop listening and transcribe what was said since the last pause; [stop] drops it. */
+    fun finish() {
+        finishing = true
+        stopped = true
     }
 
     fun stop() {
@@ -136,6 +146,15 @@ internal class WhisperDictation(
                         }
                     }
                 }
+            }
+            if (finishing) {
+                vad.flush()
+                val tail = StringBuilder()
+                while (!vad.empty()) {
+                    tail.append(' ').append(transcribe(recognizer, vad.front().samples))
+                    vad.pop()
+                }
+                if (tail.isNotBlank()) postOnMain { onFinal(tail.toString().trim()) }
             }
         } catch (_: Throwable) {
             // Fall through to cleanup.
