@@ -228,12 +228,12 @@ AT_RE = re.compile(r"(?:(\d{4}-\d{2}-\d{2})[ T])?([01]?\d|2[0-3])[:.]([0-5]\d)")
 IN_RE = re.compile(r"(?:(\d{1,3})d)?(?:(\d{1,3})h)?(?:(\d{1,4})m)?")
 
 
-def parse_at(s, now):
-    """HH:MM -> ms of its next occurrence in local time (today, or tomorrow when it has passed); YYYY-MM-DD HH:MM -> that
-    very moment, only ahead of now. An hour the spring skips moves on by it. ValueError."""
+def parse_at(s, now, dated=False):
+    """HH:MM -> ms of its next occurrence in local time (today, or tomorrow when it has passed); with
+    `dated` also YYYY-MM-DD HH:MM -> that very moment, only ahead of now. An hour the spring skips moves on by it. ValueError."""
     m = AT_RE.fullmatch((s or "").strip())
-    if not m:
-        raise ValueError("čas je HH:MM, např. 15:30, nebo YYYY-MM-DD HH:MM")
+    if not m or m.group(1) and not dated:
+        raise ValueError("čas je HH:MM, např. 15:30" + (", nebo YYYY-MM-DD HH:MM" if dated else ""))
     n = datetime.datetime.fromtimestamp(now / 1000)
     t = n.replace(hour=int(m.group(2)), minute=int(m.group(3)), second=0, microsecond=0)
     if m.group(1):

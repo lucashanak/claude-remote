@@ -1037,6 +1037,10 @@ class NeighboursTest(Base):
         for bad in ("2026-12-30 01:00", "2027-02-30 10:00", "2028-12-30 10:00", "2027-1-3 10:00", "2027-01-03"):
             self.assertEqual(self.remind("x", "--at", bad)[0], 2, bad)
 
+    def test_only_a_reminder_takes_a_date(self):
+        with self.assertRaises(ValueError):  # cr-mail --after and cr-jarvis --until stay within a day
+            JA.parse_at("2027-01-03 10:00", NOW)
+
     def test_the_limits_of_jarvis_stay_his_own(self):
         m = type("M", (), {"last_prompt": lambda s: {"id": "p", "at": NOW}})()
         args = lambda **kw: type("A", (), {"text": "x", "at": None, "in_": "1h", **kw})()  # noqa: E731

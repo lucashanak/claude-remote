@@ -377,7 +377,7 @@ def cmd_remind(env, a, now, by, m=None):
     if bool(a.at) == bool(getattr(a, "in_")):
         raise Refused("řekni jedno: --at HH:MM (nebo --at \"YYYY-MM-DD HH:MM\"), nebo --in 2h")
     try:
-        due = JA.parse_at(a.at, now) if a.at else now + JA.parse_in(a.in_)
+        due = JA.parse_at(a.at, now, dated=True) if a.at else now + JA.parse_in(a.in_)
     except ValueError as e:
         raise Refused(str(e))
     ahead, room = (JA.REMIND_LUKAS_MAX_MS, JA.REMIND_LUKAS_OPEN) if by == "lukas" else (JA.REMIND_MAX_MS, 50)
