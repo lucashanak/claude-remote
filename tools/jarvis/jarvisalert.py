@@ -179,6 +179,9 @@ RULE_TTL_MS = 7 * 86400 * 1000
 RULES_MAX = 50
 REMIND_MAX_MS = 7 * 86400 * 1000
 REMIND_TEXT_MAX = 200
+# Lukáš's own ones, by cr-task or by voice (jarvisvoice)
+REMIND_LUKAS_MAX_MS = 400 * 86400 * 1000
+REMIND_LUKAS_OPEN = 200
 # a prompt of Lukáš's that asks for silence; cr-rules from Jarvis's pane needs one (see cr_rules.py). Imperatives
 # only (rev-f3 MED2): "Proč jsi mi to nehlásil?" or "nechci teď nic měnit" are not a request to be silent.
 SILENCE_WORDS = re.compile(r"\bnehl[aá]s(?:te)?\b|\bnehlásit\b|přesta[nň]\w*\s+(?:to\s+|mi\s+)?hl[aá]sit"
@@ -209,29 +212,39 @@ def hm(ms):
 
 
 def when_cz(ms, now):
-    """'15:30', 'zítra 7:00', '14. 11. 9:00' (local time)."""
+    """'15:30', 'zítra 7:00', '14. 11. 9:00', with the year when it is nearly a year away (local time)."""
     d, n = datetime.datetime.fromtimestamp(ms / 1000), datetime.datetime.fromtimestamp(now / 1000)
     t = f"{d.hour}:{d.minute:02d}"
     if d.date() == n.date():
         return t
     if d.date() == (n + datetime.timedelta(days=1)).date():
         return "zítra " + t
-    return f"{d.day}. {d.month}. {t}"
+    return f"{d.day}. {d.month}. {f'{d.year} ' if abs((d - n).days) > 300 else ''}{t}"
 
 
 # ---------------------------------------------------------------------------------------------------------- time
 
-AT_RE = re.compile(r"([01]?\d|2[0-3])[:.]([0-5]\d)")
+AT_RE = re.compile(r"(?:(\d{4}-\d{2}-\d{2})[ T])?([01]?\d|2[0-3])[:.]([0-5]\d)")
 IN_RE = re.compile(r"(?:(\d{1,3})d)?(?:(\d{1,3})h)?(?:(\d{1,4})m)?")
 
 
 def parse_at(s, now):
-    """HH:MM -> ms of its next occurrence in local time (today, or tomorrow when it has passed). ValueError."""
+    """HH:MM -> ms of its next occurrence in local time (today, or tomorrow when it has passed); YYYY-MM-DD HH:MM -> that
+    very moment, only ahead of now. An hour the spring skips moves on by it. ValueError."""
     m = AT_RE.fullmatch((s or "").strip())
     if not m:
-        raise ValueError("čas je HH:MM, např. 15:30")
+        raise ValueError("čas je HH:MM, např. 15:30, nebo YYYY-MM-DD HH:MM")
     n = datetime.datetime.fromtimestamp(now / 1000)
-    t = n.replace(hour=int(m.group(1)), minute=int(m.group(2)), second=0, microsecond=0)
+    t = n.replace(hour=int(m.group(2)), minute=int(m.group(3)), second=0, microsecond=0)
+    if m.group(1):
+        try:
+            y, mo, d = map(int, m.group(1).split("-"))
+            t = t.replace(year=y, month=mo, day=d, fold=0)
+        except ValueError:
+            raise ValueError(f"datum {m.group(1)} neexistuje") from None
+        if t.timestamp() * 1000 <= now:
+            raise ValueError("tenhle čas už minul")
+        return int(t.timestamp() * 1000)
     if t.timestamp() * 1000 <= now:
         t += datetime.timedelta(days=1)
     return int(t.timestamp() * 1000)
@@ -342,9 +355,11 @@ class Store:
         self.path = env.path(name)
         self.lock_path = env.path(name + ".lock")
 
+    TAIL = 1024 * 1024
+
     def lines(self):
         out = []
-        for line in J.read_tail(self.path, 1024 * 1024):
+        for line in J.read_tail(self.path, self.TAIL):
             try:
                 d = json.loads(line)
             except ValueError:
@@ -366,6 +381,7 @@ class Store:
         fd = os.open(self.path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
         try:
             os.write(fd, (json.dumps(d, ensure_ascii=False, separators=(",", ":")) + "\n").encode())
+            os.fsync(fd)
         finally:
             os.close(fd)
 
@@ -434,7 +450,8 @@ def session_keys(name, s=None):
 
 class Reminders(Store):
     """`<state>/reminders.jsonl`: events add (cr-task remind), cancelled (cr-task unremind), fired (jarvis-d).
-    A reminder's state is the fold of its events, as in tasks.jsonl."""
+    A reminder's state is the fold of its events, as in tasks.jsonl. Lukáš's may lie 400 days ahead, so more of it is read."""
+    TAIL = 16 * 1024 * 1024
 
     def __init__(self, env):
         super().__init__(env, "reminders.jsonl")

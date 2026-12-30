@@ -12,7 +12,8 @@
     cr-task watches [--all] [--json] [--say]                              open watches (--all: also fired/expired)
     cr-task unwatch <w-id>
     cr-task log [<t-id>] [--since 24h] [--json] [--say]                   the audit: tasks, mail, watches
-    cr-task remind "<text>" --at HH:MM | --in 2h                          F3: a reminder, told by jarvis-d (app alert)
+    cr-task remind "<text>" --at HH:MM | --at "YYYY-MM-DD HH:MM" | --in 2h  F3: a reminder, told by jarvis-d (app alert);
+                                                                          Jarvis up to 7 days ahead, Lukáš up to 400
     cr-task reminders [--all] [--json]                                    open reminders (--all: also fired/cancelled)
     cr-task unremind <r-id>
     cr-task nudge <t-id>                                                  F5c, Jarvis without "ano": a code-written
@@ -374,18 +375,21 @@ def cmd_remind(env, a, now, by, m=None):
         if not lp.get("id") or not at or not (-60000 <= now - at <= M.PROMPT_FRESH_MS):
             raise Refused("připomínku zakládáš jen na čerstvý Lukášův pokyn (do 10 minut)")
     if bool(a.at) == bool(getattr(a, "in_")):
-        raise Refused("řekni jedno: --at HH:MM, nebo --in 2h")
+        raise Refused("řekni jedno: --at HH:MM (nebo --at \"YYYY-MM-DD HH:MM\"), nebo --in 2h")
     try:
         due = JA.parse_at(a.at, now) if a.at else now + JA.parse_in(a.in_)
     except ValueError as e:
         raise Refused(str(e))
-    if due - now > JA.REMIND_MAX_MS:
-        raise Refused("připomínka nejvýš 7 dní dopředu")
+    ahead, room = (JA.REMIND_LUKAS_MAX_MS, JA.REMIND_LUKAS_OPEN) if by == "lukas" else (JA.REMIND_MAX_MS, 50)
+    if due - now > ahead:
+        raise Refused(f"připomínka nejvýš {ahead // 86400000} dní dopředu")
     store = JA.Reminders(env)
 
     def guard(rs):
-        if sum(1 for r in rs.values() if r["state"] == "open") >= 50:
-            return "už je 50 čekajících připomínek; nějakou zruš: cr-task unremind r-…"
+        # Jarvis's 50 are his own ones: Lukáš's many (by voice) must not take his room, nor his theirs beyond the total
+        open_ = [r for r in rs.values() if r["state"] == "open"]
+        if len(open_) >= JA.REMIND_LUKAS_OPEN or sum(1 for r in open_ if by == "lukas" or r.get("by") != "lukas") >= room:
+            return f"už je {room} čekajících připomínek; nějakou zruš: cr-task unremind r-…"
         if lp and sum(1 for e in store.lines() if e.get("ev") == "add" and e.get("prompt") == lp.get("id")) >= 3:
             return "na jeden Lukášův pokyn nejvýš 3 připomínky"
         return None
