@@ -714,6 +714,7 @@ seen. `TIN.see` on a `k` or `p` says what the client's display showed; `Gate.Ter
 - Nothing to tell a dialog by (no `sum`) = nothing goes in. A key without `see` is never the way out: the app sends no answer without it.
 - `TIN.saw` is the second bar, for what is drawn between that look and the write: rows of the same dialog without its last option,
   as words of ASCII letters and digits, at most 1024 B and 16 rows (tmux gives up a longer format). Every one must be on the screen.
+  Letters that tmux holds apart from their marks make the rows longer than the client sent them: crd then asks for the lowest ones, as many as fit.
   Only such words get into the format, never a character tmux would take for a command.
 - The sign of the box is a first column of `❯` or `!` and a no-break space, or the line over a clipped box. Only the box has it: a message in
   the history has a plain space, an option of a dialog is indented. A dialog put aside above the box leaves the box, which has the keys.
@@ -795,6 +796,10 @@ It does not use `PR_SET_DUMPABLE`: that hides `/proc/<pid>/exe`, which the insta
   terminal and Ctrl-C. The replies of the emulator and the mouse (above) come without it too. "Submit" of a question with check boxes has no number, so such a screen counts as `"none"`.
 - Letters and their marks: a Korean syllable in parts and a sign with a mark (`≠` in two) are not joined, and a terminal
   that draws one sign of them is told the screen has changed. Nothing is approved then; the dialog card of the chat still answers.
+  So it is when the lowest row of a dialog alone has more than 1024 B of words as tmux holds it; that takes a terminal of several hundred columns.
+- The screen of the Android terminal, as the app reads it, has a wide letter twice (`人` as `人人`), and tmux has it once. So a dialog with Chinese or Japanese in it most likely
+  takes no "1" and no Enter from a phone over crd: they are refused, and nothing is approved. This is computed from the emulator in a test, not
+  tried on a phone, and the phone has no terminal over crd yet.
 - The last option of a permission that says "No, and tell Claude what to do differently" with nothing below it in sight counts as no text field (the permission of a page
   says the same and has none): of two digits typed there within 1 s the second is refused until the first one is on the display.
 - tmux does not tell whether a menu, a popup or its prompt is open on a client. Keys then still go into the pane.

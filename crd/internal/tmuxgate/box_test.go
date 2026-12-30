@@ -237,6 +237,60 @@ func TestALetterAndItsMarksApart(t *testing.T) {
 	}
 }
 
+// The words of a tall dialog are longer in tmux than TIN.saw may be: its lowest rows are asked for, as many as fit. Never none.
+func TestATallDialogOfLettersAndMarksApart(t *testing.T) {
+	g, show, got := shown(t)
+	// a pane wide enough for a row that is too long alone: %1, in the place of the one of shown
+	for _, args := range [][]string{{"rename-session", "-t", "s:", "narrow"}, {"new-session", "-d", "-s", "s", "-x", "1300", "-y", "50", "sleep 3600"}} {
+		if out, err := testenv.Tmux(t, g.Sock, args...); err != nil {
+			t.Fatal(out)
+		}
+	}
+	// n times 2 B for the client, 4 B in tmux
+	both := func(n int) string { return strings.Repeat("e\u0301e ", n) }
+	words := func(row string) string { return strings.Join(dialogWordRe.FindAllString(composed(row), -1), " ") }
+	for name, tc := range map[string]struct {
+		about      []string
+		wrong      int // this row of saw is not on the screen
+		want, long bool
+	}{
+		"11 rows":                                   {slices.Repeat([]string{both(24)}, 11), -1, true, true},
+		"16 rows":                                   {slices.Repeat([]string{both(24)}, 16), -1, true, true},
+		"a wrong row that has no room":              {slices.Repeat([]string{both(24)}, 11), 0, true, true},
+		"the first wrong row that has room":         {slices.Repeat([]string{both(24)}, 11), 1, false, true},
+		"a wrong lowest row":                        {slices.Repeat([]string{both(24)}, 11), 10, false, true},
+		"just what fits, 1024 B":                    {[]string{strings.Repeat("a ", 256), both(126) + "ab"}, -1, true, false},
+		"just what fits, a wrong top row":           {[]string{strings.Repeat("a ", 256), both(126) + "ab"}, 0, false, false},
+		"a row too long over one that fits":         {[]string{both(300), both(24)}, -1, true, true},
+		"only a row too long":                       {[]string{both(300)}, -1, false, true},
+		"a lowest row too long, others that do fit": {[]string{both(24), both(300)}, -1, false, true},
+	} {
+		var rows, saw, held []string
+		for i, r := range tc.about {
+			rows = append(rows, fmt.Sprint(" ", i+10, " ", strings.TrimSpace(r)))
+			saw, held = append(saw, words(rows[i])), append(held, strings.Join(dialogWordRe.FindAllString(rows[i], -1), " "))
+		}
+		if tc.wrong >= 0 {
+			saw[tc.wrong] = saw[tc.wrong][:len(saw[tc.wrong])-1] + "x"
+		}
+		w := TermWrite{Pane: "%1", Buf: "crp-in-0123456789abcdef", Text: []byte("1"), Saw: strings.Join(saw, "\n")}
+		if len(w.Saw) > crp.MaxTermSaw || len(strings.Join(held, "\n")) > crp.MaxTermSaw != tc.long {
+			t.Fatal(name, len(w.Saw), len(strings.Join(held, "\n")))
+		}
+		rows = append(append([]string{"────"}, rows...), " ❯ 1. Yes", "   2. No")
+		w.See, w.Sum = DialogSum(rows)
+		show(rows)
+		if ok, err := g.TermWrite(w); ok != tc.want || !ok && !errors.Is(err, ErrNotSeen) {
+			t.Errorf("%s: %v %v", name, ok, err)
+		}
+		typed := ""
+		if tc.want {
+			typed = "1"
+		}
+		until(t, name, func() bool { return got() == typed })
+	}
+}
+
 // shown is a pane that shows rows; got is what was typed into it.
 func shown(t *testing.T) (g *Gate, show func([]string), got func() string) {
 	testenv.RequireTmux(t)
