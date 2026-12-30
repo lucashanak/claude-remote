@@ -210,7 +210,7 @@ abstract class NetCarrierCases internal constructor() {
     }
 
     @Test
-    fun crdOffLeavesTwoSecondsForTheBye() = case {
+    fun crdOffLeavesFiveSecondsForTheBye() = case {
         withPeer { peer ->
             val c = open(peer).talk("echo").apply { echoes("a") }
             val m = peer.mark()
@@ -221,7 +221,7 @@ abstract class NetCarrierCases internal constructor() {
             val next = attempt(peer)
             peer.command("say BYE")
             assertContentEquals("BYE\n".toByteArray(), c.take(4))
-            assertEquals("end", soon(5_000) { c.end() })
+            assertEquals("end", soon(8_000) { c.end() })
             val lived = (System.nanoTime() - line.at) / 1_000_000
             val ms = msSince(t)
             peer.remove("crd.off")
@@ -229,7 +229,7 @@ abstract class NetCarrierCases internal constructor() {
             note("3 crd.off: log $line after ${line.msAfter(t)} ms; next attempt $next; BYE read; live client 'end' $lived ms after the line ($ms ms after the file); file gone: in after $back ms")
             assertEquals(closedDoor, next)
             assertTrue(line.msAfter(t) < 1_000, "closed after ${line.msAfter(t)} ms")
-            assertTrue(lived in 1_500..3_000, "a live connection ended $lived ms after the door closed")
+            assertTrue(lived in 4_500..6_000, "a live connection ended $lived ms after the door closed")
         }
     }
 

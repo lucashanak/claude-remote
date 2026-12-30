@@ -30,14 +30,15 @@ const ALPN = "crp/1"
 const (
 	handshakeTime   = 5 * time.Second
 	maxUnknownBytes = 16 << 10
-	maxUnknown      = 8
-	evictAge        = time.Second // an unknown connection older than this gives way to a new one
-	maxPerAddr      = 3           // unknown ones from one address, but for loopback
-	maxPerDev       = 4           // one more replaces the oldest of the same device
-	maxHanging      = 4           // replaced connections of one device whose handler has not returned
+	maxSilent       = 256                    // connections without a whole ClientHello: through the tunnel, and as many direct ones
+	maxGreeted      = 32                     // those behind it, the same way
+	maxPerAddr      = 16                     // of each kind from one direct address
+	minStay         = 500 * time.Millisecond // with the tunnel's places taken nobody younger is closed for a new one
+	maxPerDev       = 4                      // one more replaces the oldest of the same device
+	maxHanging      = 4                      // replaced connections of one device whose handler has not returned
 	maxKnown        = 16
 	tick            = 500 * time.Millisecond
-	offGrace        = 2 * time.Second // after crd.off the daemon may still say BYE E_OFF
+	offGrace        = 5 * time.Second // after crd.off the daemon ends its work and says BYE E_OFF
 	stopWait        = time.Second     // how long Run waits for handlers when it ends
 	closeWait       = time.Second     // for the end of TLS after the handler returned
 	logEvery        = 10 * time.Second
@@ -52,6 +53,7 @@ type Config struct {
 	Dir    string
 	Handle func(*Conn)
 	Log    func(ev string, kv ...any)
+	Limits Limits // of new connections; zero is the default
 }
 
 // Status of the entry now. Why is empty when it is open.
@@ -62,6 +64,8 @@ type Status struct {
 	Devices int
 	Unknown int
 	Known   int
+	// Throttled counts the connections closed by Limits since the start. They leave no line in the log.
+	Throttled int64
 }
 
 // Run serves until ctx ends.
@@ -71,6 +75,7 @@ func Run(ctx context.Context, c Config) error { return New(c).Run(ctx) }
 type Server struct {
 	c    Config
 	rep  *reporter
+	rate *throttle
 	beat atomic.Int64
 	ran  atomic.Bool
 	wg   sync.WaitGroup
@@ -86,7 +91,7 @@ type Server struct {
 	mu      sync.Mutex
 	why     string
 	door    *door
-	unknown []*unknown // oldest first
+	unknown []*unknown // of each kind the oldest first
 	known   map[*entry]struct{}
 	hanging map[string]int // pin -> replaced connections whose handler still runs
 	seq     int
@@ -104,7 +109,8 @@ type door struct {
 type unknown struct {
 	raw   *rawConn
 	from  netip.Addr
-	since time.Time
+	hello bool      // its whole ClientHello came and Limits let it on to the cryptography
+	since time.Time // it is silent, or behind its ClientHello
 }
 
 type entry struct {
@@ -117,7 +123,7 @@ type entry struct {
 // New prepares an entry; Run starts it.
 func New(c Config) *Server {
 	return &Server{
-		c: c, rep: newReporter(c.Log), why: whyStart, known: map[*entry]struct{}{}, hanging: map[string]int{},
+		c: c, rep: newReporter(c.Log), rate: newThrottle(c.Limits), why: whyStart, known: map[*entry]struct{}{}, hanging: map[string]int{},
 		lstat:    os.Lstat,
 		listen:   func(addr string) (net.Listener, error) { return net.Listen("tcp4", addr) },
 		verified: func() {},
@@ -131,7 +137,8 @@ func (s *Server) Heartbeat() time.Time { return time.Unix(0, s.beat.Load()) }
 func (s *Server) Status() Status {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	st := Status{Open: s.door != nil, Why: s.why, Unknown: len(s.unknown), Known: len(s.known)}
+	st := Status{Open: s.door != nil, Why: s.why, Unknown: len(s.unknown), Known: len(s.known),
+		Throttled: s.rate.refused.Load()}
 	if s.door != nil {
 		st.Addr, st.Devices = s.door.ln.Addr().String(), len(s.door.devices)
 	}
@@ -251,6 +258,7 @@ func (s *Server) setDevices(d *door, devices map[string]string) {
 	n := 0
 	s.locked(func() {
 		d.devices = devices
+		s.rate.revoked(devices)
 		for e := range s.known {
 			if dev, ok := devices[e.conn.Pin]; !ok || dev != e.conn.Dev {
 				s.drop(e)
@@ -344,9 +352,13 @@ func (s *Server) accept(d *door) {
 			time.Sleep(50 * time.Millisecond)
 			continue
 		}
-		u := &unknown{raw: newRaw(c), from: addrOf(c), since: time.Now()}
+		u := &unknown{raw: newRaw(c), from: addrOf(c)}
+		if s.rate.exhausted(u.from, time.Now()) {
+			u.raw.kill()
+			continue
+		}
 		if !s.admit(d, u) {
-			_ = c.Close()
+			u.raw.kill() // a reset: a closed one would stay in TIME_WAIT
 			continue
 		}
 		s.wg.Add(1)
@@ -359,35 +371,80 @@ func addrOf(c net.Conn) netip.Addr {
 	return a.Addr().Unmap()
 }
 
-// admit gives an unknown connection a place. When all are taken, the oldest one gives way if it had its time. An
-// address has maxPerAddr places and makes room only among its own, so one machine in the LAN cannot shut out the
-// others. Through a tunnel everybody comes from loopback, where this says nothing: there Access has to stand in front.
+// admit gives a new connection a place among the silent ones, if there is one.
 func (s *Server) admit(d *door, u *unknown) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.door != d {
 		return false
 	}
-	rivals, full := s.unknown, len(s.unknown) >= maxUnknown
-	if !u.from.IsLoopback() {
-		var own []*unknown
-		for _, o := range s.unknown {
-			if o.from == u.from {
-				own = append(own, o)
-			}
-		}
-		if len(own) >= maxPerAddr {
-			rivals, full = own, true
+	return s.place(u)
+}
+
+// greeted is asked when the whole ClientHello of u came, right before the cryptography. Here Limits count: a
+// connection that says nothing costs next to nothing and must not use them up for the others.
+func (s *Server) greeted(u *unknown) bool {
+	if !s.rate.allow(u.from, time.Now()) {
+		return false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !s.leave(u) {
+		return false
+	}
+	u.hello = true
+	return s.place(u)
+}
+
+// place puts u among those of its kind that came the same way, so a flood through the tunnel takes no place of the
+// direct ones, nor the other way round. When there are too many, one gives way, never one with a proved key:
+//   - A direct address with all of its places taken loses its oldest one. With all direct places taken it is the oldest
+//     one of the address that holds the most, so whoever fills the places loses his own. An address a listed key came
+//     from lately is passed over while it holds no more than one device may, or many strangers with one connection each
+//     would push a device out. With more it is like any other: two such addresses could take all places behind a
+//     ClientHello.
+//   - In the tunnel nobody can tell them apart. The oldest one goes, but not before minStay: it may be a device that
+//     waits for its next packet. Until then u is refused.
+//
+// Called with mu held.
+func (s *Server) place(u *unknown) bool {
+	most, tunnel := maxSilent, tunneled(u.from)
+	if u.hello {
+		most = maxGreeted
+	}
+	var kind []*unknown // oldest first
+	held := map[netip.Addr]int{}
+	for _, o := range s.unknown {
+		if o.hello == u.hello && tunneled(o.from) == tunnel {
+			kind = append(kind, o)
+			held[o.from]++
 		}
 	}
-	if full {
+	u.since = time.Now()
+	var pick *unknown
+	switch {
+	case !tunnel && held[u.from] >= maxPerAddr:
+		pick = kind[slices.IndexFunc(kind, func(o *unknown) bool { return o.from == u.from })]
+	case len(kind) < most:
+	case tunnel:
+		pick = kind[0]
+	default:
+		for _, o := range kind {
+			if (pick == nil || held[o.from] > held[pick.from]) && (held[o.from] > maxPerDev || !s.rate.known(o.from, u.since)) {
+				pick = o
+			}
+		}
+		if pick == nil { // all of them are passed over
+			pick = kind[0]
+		}
+	}
+	if pick != nil {
 		s.rep.reject(rejFull, "")
-		old := rivals[0]
-		if u.since.Sub(old.since) <= evictAge {
+		if tunnel && u.since.Sub(pick.since) < minStay {
 			return false
 		}
-		old.raw.kill()
-		s.leave(old)
+		pick.raw.kill()
+		s.leave(pick)
 	}
 	s.unknown = append(s.unknown, u)
 	return true
@@ -429,7 +486,7 @@ func (s *Server) serve(d *door, u *unknown) {
 			}
 		})
 	}()
-	c, pin, reject := authenticate(u.raw, d.cert)
+	c, pin, reject := authenticate(u.raw, d.cert, func() bool { return s.greeted(u) })
 	if reject == "" {
 		s.verified()
 		e, reject = s.register(d, u, c, pin)
@@ -490,6 +547,7 @@ func (s *Server) register(d *door, u *unknown, c *tls.Conn, pin string) (*entry,
 		s.drop(oldest)
 		s.rep.reject(logReplaced, pin)
 	}
+	s.rate.passed(u.from, pin, time.Now())
 	u.raw.known.Store(true)
 	s.leave(u)
 	s.seq++

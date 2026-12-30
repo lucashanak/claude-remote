@@ -193,10 +193,15 @@ func files(t testing.TB) *fix {
 	f.put(onFile, onText)
 	f.put(keyFile, keyPEM)
 	f.put(devicesFile, twoDevices())
-	f.s = New(Config{Dir: f.dir, Handle: echo, Log: f.log})
-	listen := f.s.listen
-	f.s.listen = func(addr string) (net.Listener, error) { return listen("127.0.0.1:0") }
+	f.s = withLimits(f, Limits{PerAddr: Rate{1e6, 1e6}, Total: Rate{1e6, 1e6}}) // the tests knock fast, all from one address
 	return f
+}
+
+func withLimits(f *fix, l Limits) *Server {
+	s := New(Config{Dir: f.dir, Handle: echo, Log: f.log, Limits: l})
+	listen := s.listen
+	s.listen = func(addr string) (net.Listener, error) { return listen("127.0.0.1:0") }
+	return s
 }
 
 // start runs the entry, after set had a chance to change it.

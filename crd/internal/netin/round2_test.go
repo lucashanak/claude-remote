@@ -6,6 +6,9 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"net/netip"
+	"os"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -193,39 +196,37 @@ func (f *fix) waitUnknown(n int) {
 	eventually(f.t, 2*time.Second, "unknown connections", func() bool { return f.s.Status().Unknown == n })
 }
 
-// TestOneAddressHasThreeUnknown: the fourth one is refused, or takes the place of the oldest of the same address; the
-// places of others are not touched.
-func TestOneAddressHasThreeUnknown(t *testing.T) {
-	var from atomic.Value
+// TestPlacesOfTheSilent: a direct address with too many silent ones loses its oldest, and no other does.
+func TestPlacesOfTheSilent(t *testing.T) {
+	f, from := rated(t, Limits{})
 	from.Store("192.168.7.8")
-	f := start(t, func(f *fix) {
-		listen := f.s.listen
-		f.s.listen = func(addr string) (net.Listener, error) { ln, err := listen(addr); return fromListener{ln, &from}, err }
-	})
 	addr := f.addr()
-	other := silent(t, addr)
+	known := mustConnect(t, addr, deviceConfig(t, "device-1"))
+	other := silent(t, addr) // the oldest of all
 	f.waitUnknown(1)
 	from.Store("192.168.7.9")
-	var own []net.Conn
-	for i := range maxPerAddr {
-		own = append(own, silent(t, addr))
-		f.waitUnknown(2 + i)
-	}
-	if stillOpen(silent(t, addr)) {
-		t.Error("a fourth unknown connection of one address was let in")
-	}
-	f.waitRejected(rejFull, 1)
-	time.Sleep(evictAge)
+	own := f.silents(1, maxPerAddr)
 	next := silent(t, addr)
-	f.waitRejected(rejFull, 2)
-	if stillOpen(own[0]) || !stillOpen(own[1]) || !stillOpen(own[2]) || !stillOpen(next) || !stillOpen(other) {
-		t.Error("not the oldest of the same address gave way")
+	f.waitRejected(rejFull, 1)
+	if stillOpen(own[0]) || !stillOpen(own[1]) || !stillOpen(next) || !stillOpen(other) {
+		t.Error("not the oldest of its own address gave way")
 	}
-	from.Store("192.168.7.10")
-	mustConnect(t, addr, deviceConfig(t, "device-1")).echoes(t)
 	if n := f.s.Status().Unknown; n != 1+maxPerAddr {
 		t.Errorf("%d unknown connections", n)
 	}
+	from.Store("192.168.7.10")
+	mustConnect(t, addr, deviceConfig(t, "device-1")).echoes(t)
+	known.echoes(t)
+}
+
+// silents opens n connections that say nothing beside the have others.
+func (f *fix) silents(have, n int) (all []net.Conn) {
+	f.t.Helper()
+	for range n {
+		all = append(all, silent(f.t.(*testing.T), f.addr()))
+	}
+	f.waitUnknown(have + n)
+	return all
 }
 
 // TestLogThatPanics: each panic costs its own line.
@@ -288,43 +289,52 @@ func TestSilenceOfAKnownDevice(t *testing.T) {
 	c.echoes(t)
 }
 
-func TestYoungUnknownStay(t *testing.T) {
+// TestFullTunnel: in the tunnel the oldest silent one goes, but not before it had its time; until then new ones are refused.
+func TestFullTunnel(t *testing.T) {
 	f := start(t, nil)
-	var all []net.Conn
-	for i := range maxUnknown {
-		all = append(all, silent(t, f.addr()))
-		f.waitUnknown(i + 1)
+	all := f.silents(0, maxSilent)
+	stay := func(d time.Duration) { // all of them came so long ago, the first one d
+		f.s.locked(func() {
+			for _, u := range f.s.unknown {
+				u.since = time.Now()
+			}
+			f.s.unknown[0].since = time.Now().Add(-d)
+		})
 	}
-	if stillOpen(silent(t, f.addr())) {
-		t.Error("a ninth unknown connection was let in")
+	stay(300 * time.Millisecond)
+	c, err := net.Dial("tcp4", f.addr()) // the reset may come before Dial is done
+	if err == nil {
+		defer c.Close()
 	}
-	// looked at together: one after the other they would grow old meanwhile
-	if n := f.s.Status().Unknown; n != maxUnknown {
+	if err == nil && stillOpen(c) || !stillOpen(all[0]) {
+		t.Error("a young one gave way")
+	}
+	stay(500 * time.Millisecond) // a second would refuse a device from 256 silent ones a second on
+	if !stillOpen(silent(t, f.addr())) || stillOpen(all[0]) || !stillOpen(all[1]) || !stillOpen(all[maxSilent-1]) {
+		t.Error("not the oldest gave way")
+	}
+	if n := f.s.Status().Unknown; n != maxSilent {
 		t.Errorf("%d unknown connections", n)
-	}
-	for i, c := range all {
-		if !stillOpen(c) {
-			t.Errorf("number %d had to go within its first second", i)
-		}
 	}
 }
 
-func TestOldestUnknownGoes(t *testing.T) {
-	f := start(t, nil)
-	var all []net.Conn
-	for i := range maxUnknown {
-		all = append(all, silent(t, f.addr()))
-		f.waitUnknown(i + 1)
+// TestTunnelAndDirectPlacesAreApart: a full tunnel costs the direct addresses no place, nor the other way round.
+func TestTunnelAndDirectPlacesAreApart(t *testing.T) {
+	f, from := rated(t, Limits{})
+	from.Store("127.0.0.1")
+	f.silents(0, maxSilent)
+	for i := range maxSilent / maxPerAddr {
+		from.Store(fmt.Sprintf("192.168.7.%d", 1+i))
+		f.silents(maxSilent+i*maxPerAddr, maxPerAddr)
 	}
-	time.Sleep(evictAge)
-	if !stillOpen(silent(t, f.addr())) {
-		t.Error("nobody gave way")
+	if n := f.rejected(rejFull); n != 0 {
+		t.Fatalf("%d closed", n)
 	}
-	for i, c := range all {
-		if stillOpen(c) != (i > 0) {
-			t.Errorf("number %d: open %v", i, i == 0)
-		}
-	}
+	from.Store("192.168.9.9")
+	mustConnect(t, f.addr(), deviceConfig(t, "device-1")).echoes(t)
+	f.s.locked(func() { f.s.unknown[0].since = time.Now().Add(-minStay) })
+	from.Store("127.0.0.1")
+	mustConnect(t, f.addr(), deviceConfig(t, "device-2")).echoes(t)
 }
 
 // TestPanicsAreSummed: a panic that peers can cause makes one line in 10 s, like a refusal.
@@ -404,26 +414,142 @@ func TestEndedHandlersGiveNoCredit(t *testing.T) {
 	f.waitRejected(rejHanging, 1)
 }
 
-// TestEightUnknownFromTheLAN: the common limit holds for nine different addresses of the LAN too.
-func TestEightUnknownFromTheLAN(t *testing.T) {
-	var from atomic.Value
-	from.Store("192.168.7.1")
-	f := start(t, func(f *fix) {
-		listen := f.s.listen
-		f.s.listen = func(addr string) (net.Listener, error) { ln, err := listen(addr); return fromListener{ln, &from}, err }
-	})
-	addr := f.addr()
-	for i := range maxUnknown {
-		from.Store(fmt.Sprintf("192.168.7.%d", 1+i))
-		silent(t, addr)
-		f.waitUnknown(i + 1)
+// TestSilentOnesFromManyAddresses: with all direct places taken the address that holds the most loses its oldest one, at
+// any age; one that holds a single older one keeps it.
+func TestSilentOnesFromManyAddresses(t *testing.T) {
+	f, from := rated(t, Limits{})
+	single := f.silents(0, 1)[0]
+	var first net.Conn
+	for i := range 17 {
+		from.Store(fmt.Sprintf("192.168.8.%d", 1+i))
+		if c := f.silents(1+15*i, 15)[0]; i == 0 {
+			first = c
+		}
 	}
 	from.Store("192.168.7.99")
-	silent(t, addr)
-	// refused, or let in for the oldest when this took over a second: either way the limit was met and is kept
+	next := silent(t, f.addr())
 	f.waitRejected(rejFull, 1)
-	if n := f.s.Status().Unknown; n != maxUnknown {
+	if n := f.s.Status().Unknown; n != maxSilent {
 		t.Errorf("%d unknown connections", n)
+	}
+	if stillOpen(first) || !stillOpen(single) || !stillOpen(next) {
+		t.Error("not the oldest of the address with the most gave way")
+	}
+}
+
+// dribble is a socket whose peer reads slowly: every write takes a while, then the deadline is over and take(i) bytes went.
+type dribble struct {
+	memConn
+	take   func(i int) int
+	got    []byte
+	writes int
+	fresh  bool // a deadline was set since the last write
+	end    time.Time
+}
+
+func (d *dribble) SetWriteDeadline(time.Time) error { d.fresh = true; return nil }
+
+func (d *dribble) Write(p []byte) (int, error) {
+	if !d.fresh || time.Now().After(d.end) { // the first write without a new deadline fails, and no test hangs
+		return 0, net.ErrClosed
+	}
+	time.Sleep(20 * time.Millisecond)
+	d.fresh = false
+	d.writes++
+	n := min(d.take(d.writes), len(p))
+	d.got = append(d.got, p[:n]...)
+	if n == len(p) {
+		return n, nil
+	}
+	return n, os.ErrDeadlineExceeded
+}
+
+// TestSlowReaderIsNotCutOff: a write goes on as long as the peer takes a little now and then, sends every byte once, and
+// ends when nothing went for the whole time. The time of the test is far from both limits: a busy box may slow it down.
+func TestSlowReaderIsNotCutOff(t *testing.T) {
+	said := make([]byte, 5000)
+	for i := range said {
+		said[i] = byte(i % 251)
+	}
+	write := func(wait time.Duration, take func(i int) int) (*dribble, int, error, time.Duration) {
+		d := &dribble{take: take, end: time.Now().Add(20 * time.Second)}
+		raw := newRaw(d)
+		_ = raw.SetWriteDeadline(time.Now().Add(wait))
+		from := time.Now()
+		n, err := raw.Write(said)
+		return d, n, err, time.Since(from)
+	}
+	slowly := func(i int) int { return 100 * (i % 2) } // nothing every other time: 100 writes, 2 s
+	if d, n, err, took := write(1500*time.Millisecond, slowly); err != nil || n != len(said) || !bytes.Equal(d.got, said) || took < 1500*time.Millisecond {
+		t.Errorf("a slow reader: %d bytes, %v after %v, %d of them arrived", n, err, took, len(d.got))
+	}
+	stops := func(i int) int { return 100 * max(0, 4-i) } // 600 bytes, then nothing
+	if d, n, err, took := write(300*time.Millisecond, stops); !errors.Is(err, os.ErrDeadlineExceeded) || n != 600 || len(d.got) != 600 || took < 300*time.Millisecond {
+		t.Errorf("one that stopped: %d bytes, %v after %v", n, err, took)
+	}
+	d := &dribble{take: slowly, end: time.Now().Add(20 * time.Second)}
+	raw := newRaw(d)
+	_ = raw.SetWriteDeadline(time.Now().Add(time.Minute))
+	_ = raw.SetWriteDeadline(time.Time{}) // no limit: the error of the socket is the caller's
+	if n, err := raw.Write(said); n != 100 || !errors.Is(err, os.ErrDeadlineExceeded) || d.writes != 1 {
+		t.Errorf("without a limit: %d bytes, %v, %d writes", n, err, d.writes)
+	}
+}
+
+// TestKnownAddressesDoNotTakeAllPlaces: one that holds more than a device may is passed over no longer, so a new device
+// behind its ClientHello stays.
+func TestKnownAddressesDoNotTakeAllPlaces(t *testing.T) {
+	s := New(Config{})
+	s.rate.passed(addrN(1), "a", time.Now())
+	s.rate.passed(addrN(2), "b", time.Now())
+	put := func(from netip.Addr) *unknown {
+		u := &unknown{raw: newRaw(&memConn{}), from: from, hello: true}
+		if !s.place(u) {
+			t.Fatal("refused")
+		}
+		return u
+	}
+	device := put(addrN(3))
+	first := put(addrN(1))
+	for range maxPerAddr - 1 {
+		put(addrN(1))
+	}
+	for len(s.unknown) < maxGreeted {
+		put(addrN(2))
+	}
+	put(addrN(2))
+	if len(s.unknown) != maxGreeted || !slices.Contains(s.unknown, device) || slices.Contains(s.unknown, first) {
+		t.Fatalf("%d places, the device has its own: %v, the oldest of the crowd too: %v", len(s.unknown),
+			slices.Contains(s.unknown, device), slices.Contains(s.unknown, first))
+	}
+}
+
+// TestKnownAddressKeepsItsPlace: many strangers with one connection each do not push out a device that waits, whoever is
+// older. When every address is known, the oldest connection goes.
+func TestKnownAddressKeepsItsPlace(t *testing.T) {
+	for _, all := range []bool{false, true} {
+		f, from := rated(t, Limits{})
+		from.Store("192.168.9.9")
+		mustConnect(t, f.addr(), deviceConfig(t, "device-1")).echoes(t)
+		device := f.silents(0, maxPerDev)
+		var strangers []net.Conn
+		for i := range maxSilent - maxPerDev {
+			from.Store(fmt.Sprintf("192.168.7.%d", i))
+			strangers = append(strangers, f.silents(maxPerDev+i, 1)...)
+		}
+		if all {
+			f.s.rate.mu.Lock()
+			for _, u := range f.s.unknown {
+				f.s.rate.friends[u.from] = friend{"a", time.Now()}
+			}
+			f.s.rate.mu.Unlock()
+		}
+		from.Store("192.168.8.1")
+		next := silent(t, f.addr())
+		f.waitRejected(rejFull, 1)
+		if stillOpen(device[0]) == all || !stillOpen(device[1]) || !stillOpen(device[2]) || stillOpen(strangers[0]) != all || !stillOpen(strangers[1]) || !stillOpen(next) {
+			t.Errorf("all known %v: the wrong one gave way", all)
+		}
 	}
 }
 

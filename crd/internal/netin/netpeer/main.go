@@ -61,9 +61,10 @@ func run() error {
 	event("tunnel", "addr", tun.addr())
 
 	t := newTalker()
+	many := netin.Rate{PerSecond: 1e6, Burst: 1e6} // the tests knock fast, all from 127.0.0.1
 	srv := netin.New(netin.Config{Dir: dir, Handle: t.handle, Log: func(ev string, kv ...any) {
 		event("log", append([]any{"line", ev}, kv...)...)
-	}})
+	}, Limits: netin.Limits{PerAddr: many, Total: many}})
 	ctx, stop := context.WithCancel(context.Background())
 	defer stop()
 	done := make(chan error, 1)

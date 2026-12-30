@@ -14,6 +14,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -208,7 +209,7 @@ func TestRevokedBetweenHandshakeAndRegistration(t *testing.T) {
 	}
 }
 
-// TestCrdOffLeavesTimeForBye: crd.off closes the listener at once; a live connection may still be told, for 2 s.
+// TestCrdOffLeavesTimeForBye: crd.off closes the listener at once; a live connection may still be told, for offGrace.
 func TestCrdOffLeavesTimeForBye(t *testing.T) {
 	bye := make(chan struct{})
 	f := start(t, func(f *fix) {
@@ -237,14 +238,14 @@ func TestCrdOffLeavesTimeForBye(t *testing.T) {
 	if _, err := silent.Read(make([]byte, 1)); errors.Is(err, os.ErrDeadlineExceeded) {
 		t.Error("an unknown connection survived crd.off")
 	}
-	time.Sleep(time.Until(from.Add(1500 * time.Millisecond)))
+	time.Sleep(time.Until(from.Add(4500 * time.Millisecond)))
 	close(bye)
 	if s, err := c.r.ReadString('\n'); s != "BYE\n" {
 		t.Fatalf("got %q, %v", s, err)
 	}
 	f.del("crd.off") // the way back does not save who has been told to go
 	c.ends(t, 3*time.Second)
-	if took := time.Since(from); took < 1900*time.Millisecond || took > 3*time.Second {
+	if took := time.Since(from); took < offGrace-100*time.Millisecond || took > offGrace+time.Second {
 		t.Errorf("ended after %v", took)
 	}
 	mustConnect(t, f.addr(), deviceConfig(t, "device-1"))
@@ -264,18 +265,22 @@ func TestCrdOffIsNoGraceForOthers(t *testing.T) {
 	}
 }
 
-// TestSilentCrowd: 100 connections that say nothing do not keep a device out for longer than 2 s.
+// TestSilentCrowd: more connections than there are places do not keep a device out for longer than 2 s
+// when none of them says anything.
 func TestSilentCrowd(t *testing.T) {
 	f := start(t, nil)
 	addr := f.addr()
-	for range 100 {
+	for range maxSilent + 100 {
 		c, err := net.Dial("tcp4", addr)
+		if errors.Is(err, syscall.ECONNRESET) { // refused before Dial was done
+			continue
+		}
 		if err != nil {
 			t.Fatal(err)
 		}
 		defer c.Close()
 	}
-	if n := f.s.Status().Unknown; n > maxUnknown {
+	if n := f.s.Status().Unknown; n > maxSilent {
 		t.Errorf("%d unknown connections at once", n)
 	}
 	cfg := deviceConfig(t, "device-1")
@@ -287,7 +292,7 @@ func TestSilentCrowd(t *testing.T) {
 	})
 	c.echoes(t)
 	t.Logf("in after %v", took)
-	if f.rejected(rejFull) < 92 {
+	if f.rejected(rejFull) < 100 {
 		t.Errorf("%d refused for want of a place", f.rejected(rejFull))
 	}
 }

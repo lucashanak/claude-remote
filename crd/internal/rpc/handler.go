@@ -21,6 +21,7 @@ import (
 const (
 	maxPerConn   = 6
 	maxPerHost   = 16
+	maxPerDev    = 10 // of them for all connections of one device
 	maxPids      = 192
 	maxHeader    = 32 << 10
 	maxStdin     = 256 << 10
@@ -208,7 +209,7 @@ func (h *Handler) Exec(c daemon.RPCConn, f crp.Frame) error {
 		h.mu.Unlock()
 		return nil
 	}
-	busy := len(h.byConn[c]) >= maxPerConn || len(h.jobs) >= maxPerHost
+	busy := len(h.byConn[c]) >= maxPerConn || len(h.jobs) >= maxPerHost || h.ofDev(c.Dev()) >= maxPerDev
 	if !busy {
 		if n := h.pidsOf(); n > maxPids {
 			busy = true
@@ -425,6 +426,17 @@ func lcName(k string) bool {
 		}
 	}
 	return true
+}
+
+// ofDev counts the running rpcs of a device (h.mu held).
+func (h *Handler) ofDev(dev string) int {
+	n := 0
+	for c, jobs := range h.byConn {
+		if c.Dev() == dev {
+			n += len(jobs)
+		}
+	}
+	return n
 }
 
 // childEnv is the environment of an rpc child (spec §6.4): the unit's environment minus dropEnv and CRD_*, HOME USER

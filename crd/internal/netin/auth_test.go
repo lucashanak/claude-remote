@@ -304,7 +304,7 @@ func FuzzHandshake(f *testing.F) {
 	cert := testServerCert(f)
 	f.Fuzz(func(t *testing.T, b []byte) {
 		m := &memConn{r: bytes.NewReader(b)}
-		c, pin, reject := authenticate(newRaw(m), cert)
+		c, pin, reject := authenticate(newRaw(m), cert, func() bool { return true })
 		if c != nil || pin != "" || reject == "" {
 			t.Fatalf("let in: pin %q", pin)
 		}
@@ -351,7 +351,7 @@ func FuzzClientCertificate(f *testing.F) {
 			}
 			b.Close()
 		}()
-		_, pin, reject := authenticate(newRaw(a), cert)
+		_, pin, reject := authenticate(newRaw(a), cert, func() bool { return true })
 		a.Close()
 		<-done
 		if (reject == "") != (pin != "") || reject == "" && pin != want {

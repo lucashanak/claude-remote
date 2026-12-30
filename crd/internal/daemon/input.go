@@ -8,6 +8,9 @@ import "github.com/lucashanak/claude-remote/crd/internal/crp"
 type InputConn interface {
 	ID() string
 	Send(f crp.Frame)
+	// Revoked is closed when the network entry gave the connection up (a device taken off the list), nil on the
+	// socket. An input that has not begun to write by then must not begin.
+	Revoked() <-chan struct{}
 }
 
 // InputHandler serves the IN frames of every connection.

@@ -52,6 +52,8 @@ func (c *Conn) Read(p []byte) (int, error) {
 	}
 }
 
+var errRefused = errors.New("over the limit of handshakes")
+
 var errTooBig = errors.New("too many bytes before the peer is known")
 
 // rawConn counts what the peer sends before it is known.
@@ -60,6 +62,8 @@ type rawConn struct {
 	known  atomic.Bool
 	n      int // bytes read so far; the handshake is the only reader until known is set
 	tooBig bool
+
+	wait atomic.Int64 // the time a write may stand still (nanoseconds), from the last SetWriteDeadline; 0: no limit
 
 	once sync.Once
 	done chan struct{} // closed when kill begins
@@ -85,6 +89,43 @@ func (r *rawConn) Read(p []byte) (int, error) {
 	return n, err
 }
 
+// SetWriteDeadline limits how long a write may stand still, not how long it may take: see Write.
+func (r *rawConn) SetWriteDeadline(t time.Time) error {
+	wait := time.Duration(0)
+	if !t.IsZero() {
+		wait = max(time.Until(t), 1)
+	}
+	r.wait.Store(int64(wait))
+	if wait == 0 {
+		return r.Conn.SetWriteDeadline(t)
+	}
+	return r.Conn.SetWriteDeadline(time.Now().Add(step(wait)))
+}
+
+// step is how often a write that stands still tries again.
+func step(wait time.Duration) time.Duration { return wait/8 + 1 }
+
+// Write fails with os.ErrDeadlineExceeded when nothing went for the time SetWriteDeadline gave. The deadline of a TCP
+// socket alone would cut off a peer that reads slowly but all the time: the kernel wakes a writer only when a third of
+// its buffer is free, and that buffer grows to megabytes. It takes more as soon as anything is free, so asking again is
+// enough. TLS cannot go on after a write that timed out, therefore this is done below it.
+func (r *rawConn) Write(p []byte) (int, error) {
+	wait := time.Duration(r.wait.Load())
+	done, last := 0, time.Now()
+	for {
+		n, err := r.Conn.Write(p[done:])
+		if done += n; wait == 0 || !errors.Is(err, os.ErrDeadlineExceeded) {
+			return done, err
+		}
+		if n > 0 {
+			last = time.Now()
+		} else if time.Since(last) >= wait {
+			return done, err
+		}
+		_ = r.Conn.SetWriteDeadline(time.Now().Add(step(wait)))
+	}
+}
+
 func (r *rawConn) kill() {
 	r.once.Do(func() {
 		close(r.done)
@@ -98,9 +139,12 @@ func (r *rawConn) kill() {
 // authenticate runs the handshake on raw and returns the pin of the key the peer has PROVED to hold, or the reason of
 // the refusal. The key is read only after Handshake returned nil: Go calls VerifyConnection before it checks the
 // client's signature, so there anybody could show the certificate of a listed device.
-func authenticate(raw *rawConn, cert tls.Certificate) (c *tls.Conn, pin, reject string) {
+//
+// greeted is asked once, when the whole ClientHello was read and nothing was computed yet. When it says no, the
+// connection ends with a reset (a closed one would stay in TIME_WAIT, and there may be thousands) and without a reason.
+func authenticate(raw *rawConn, cert tls.Certificate, greeted func() bool) (c *tls.Conn, pin, reject string) {
 	_ = raw.SetDeadline(time.Now().Add(handshakeTime)) // for the whole handshake, never prolonged
-	wrongALPN := false
+	wrongALPN, refused := false, false
 	c = tls.Server(raw, &tls.Config{
 		MinVersion:   tls.VersionTLS13,
 		MaxVersion:   tls.VersionTLS13,
@@ -108,6 +152,10 @@ func authenticate(raw *rawConn, cert tls.Certificate) (c *tls.Conn, pin, reject 
 		ClientAuth:   tls.RequireAnyClientCert,
 		Certificates: []tls.Certificate{cert},
 		GetConfigForClient: func(h *tls.ClientHelloInfo) (*tls.Config, error) {
+			if refused = !greeted(); refused {
+				raw.kill()
+				return nil, errRefused
+			}
 			wrongALPN = !slices.Contains(h.SupportedProtos, ALPN) // only names the class; the check is below
 			return nil, nil
 		},
@@ -115,6 +163,8 @@ func authenticate(raw *rawConn, cert tls.Certificate) (c *tls.Conn, pin, reject 
 	})
 	if err := c.Handshake(); err != nil {
 		switch {
+		case refused:
+			return nil, "", ""
 		case raw.tooBig:
 			return nil, "", rejTooBig
 		case errors.Is(err, os.ErrDeadlineExceeded):
