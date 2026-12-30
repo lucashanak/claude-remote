@@ -36,7 +36,7 @@ internal interface CrdTermLink {
      * here; it goes in only when [CrdTermSink.takesText] says so of that image, else it is told as lost.
      *
      * [typed]: it is meant for what the terminal shows, whatever the app knows of a dialog: from the emulator, or a key of the bar or the palette
-     * that may approve. False = it goes in any case (an Escape, a command the app types key by key).
+     * that may approve, a message, a command, the code of a login. False = it goes in any case (an Escape or an arrow from outside the emulator).
      * Only what was typed may be bound to what the display shows ([CrdTermSink.shows]).
      */
     fun text(data: String, hold: Boolean = false, typed: Boolean = hold, lost: () -> Unit = {}): Boolean

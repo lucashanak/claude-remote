@@ -270,6 +270,9 @@ func (g *Gate) TermWrite(w TermWrite) (wrote bool, err error) {
 		case err != nil || see != w.See || sum != w.Sum:
 			return false, ErrNotSeen
 		}
+		if guard, ok = seeGuard(w.See, sawAs(w.Saw, out)); !ok {
+			return false, ErrNotSeen
+		}
 	}
 	cmd, no := "", ""
 	var args []string

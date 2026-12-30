@@ -92,6 +92,17 @@ class ClaudeInputBoxTest {
         }
     }
 
+    /** What tmux holds as a letter and a mark an emulator draws as one letter: the same dialog, and no other one. */
+    @Test fun aLetterAndItsMarksAreOneSign() {
+        fun seen(text: String) = ClaudeInputBox.seen(snap(listOf(rule, " touch '$text' b", " ❯ 1. Yes", "   2. No"), 0))!!
+        for ((apart, one) in listOf("e\u0301" to "é", "e\u0302\u0301" to "ế", "r\u030c" to "ř", "\u0438\u0306" to "й", "\u304b\u3099" to "\u304c", "a\u0323\u0301" to "ạ\u0301")) {
+            assertEquals(seen(one).sum, seen(apart).sum, one); assertTrue(seen(one).sum != seen(apart.take(1)).sum, "$one without its marks")
+        }
+        val all = listOf("e", "é", "è", "ê", "ế", "ề", "ạ", "ạ\u0301", "a", "á", "r", "ř").map { seen(it).sum }
+        assertEquals(all.size, all.toSet().size)
+        assertEquals("touch b", seen("é").saw, "the daemon knows how tmux holds that row")
+    }
+
     @Test fun aDialogIsToldByWhatItAsks() {
         fun seen(vararg rows: String) = ClaudeInputBox.seen(snap(rows.toList(), 0))
         for (none in listOf(arrayOf("$ ls", "a 1. b", "$ "), arrayOf("❯ echo"), arrayOf("  1. a list", "$ "), arrayOf("  Esc to cancel"), arrayOf("text", "❯ 1. a message that was sent")))
@@ -133,6 +144,13 @@ class ClaudeInputBoxTest {
         assertTrue(words(*plan)); assertFalse(words("   ❯ 1. Yes, and use auto mode", "     2. Yes, by hand", "     3. ano", "   ctrl+g to edit in VS Code"))
         assertFalse(words("  ❯ 1. Submit", "    2. Cancel")); assertFalse(words("    1. Submit", "  ❯ 2. Cancel"), "no field of its own")
         assertFalse(words("   1. Yes", " ❯ 2. No", " ctrl+g to edit in VS Code"))
+        assertFalse(words("     ctrl+g to edit in VS Code", "     1. Keep", "   ❯ 2. Cancel", "", "   esc to cancel"), "said by the question, not below it")
+        // "No, and tell Claude …" of a page is no field: a digit answers there, an Enter says no
+        val page = arrayOf("   1. Yes", "   2. Yes, and don't ask again for example.com", " ❯ 3. No, and tell Claude what to do differently")
+        assertFalse(words(*page, "", " enter to confirm · esc to cancel")); assertFalse(words(*page, " ↑ 8 more lines", " Enter to confirm · Esc to cancel"))
+        assertFalse(words(*page), "the row below out of sight"); assertFalse(words(" ❯ 1. No, and tell Claude what to", "      do differently"), "wrapped")
+        for (hint in listOf(" esc to cancel", " Esc to cancel")) assertTrue(words(*page, "", hint), "Tab has made a field of it")
+        page[2] = " ❯ 3. No, and tell Claude 2"; assertTrue(words(*page), "his own words, whatever stands below")
     }
 
     /** The name of the session over the whole upper rule: the screens of `InputBoxAwkTest`, which reads the colours as well. */

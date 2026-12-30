@@ -202,6 +202,41 @@ func TestRowsOfADialog(t *testing.T) {
 	}
 }
 
+// A letter and its marks apart in tmux (NFD, as macOS writes names of files), one sign on the display of the client.
+func TestALetterAndItsMarksApart(t *testing.T) {
+	g, show, got := shown(t)
+	dialog := func(row string) []string {
+		return []string{"────", " Bash command", " │ " + row, " Do you want to proceed?", " ❯ 1. Yes", "   2. No"}
+	}
+	write := func(row, saw string) error {
+		w := TermWrite{Pane: "%0", Buf: "crp-in-0123456789abcdef", Text: []byte("1"), Saw: saw}
+		w.See, w.Sum = DialogSum(dialog(row))
+		ok, err := g.TermWrite(w)
+		if ok != (err == nil) {
+			t.Fatal(ok, err)
+		}
+		return err
+	}
+	show(dialog("rm pr\u030ci\u0301loha e\u0302\u0301 a.txt"))
+	for _, other := range [][2]string{{"rm priloha e a.txt", "rm priloha e a txt"}, {"rm příloha ê a.txt", "rm p loha a txt"}, {"rm příloha ế a.txt", "rm p loha b txt"},
+		{"rm příloha ế a.txt", "rm pr i loha e a txt\nno such row"}} {
+		if err := write(other[0], other[1]); !errors.Is(err, ErrNotSeen) {
+			t.Errorf("%q: %v", other, err)
+		}
+	}
+	if err := write("rm příloha ế a.txt", "Bash command\nrm p loha a txt\nDo you want to proceed"); err != nil {
+		t.Error(err)
+	}
+	until(t, "typed", func() bool { return got() == "1" })
+	show(dialog("rm příloha ế a.txt"))
+	if err := write("rm příloha ế a.txt", "rm p loha a txt"); err != nil {
+		t.Error("one letter in tmux as well:", err)
+	}
+	if as := sawAs("e x\np loha\nrest", []string{"e\u0301 x", " pr\u030ci\u0301loha", "příloha 2"}); as != "e x\npr i loha\nrest" {
+		t.Errorf("%q", as)
+	}
+}
+
 // shown is a pane that shows rows; got is what was typed into it.
 func shown(t *testing.T) (g *Gate, show func([]string), got func() string) {
 	testenv.RequireTmux(t)

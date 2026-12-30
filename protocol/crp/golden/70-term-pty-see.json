@@ -1756,17 +1756,83 @@
           "  ❯ 1. Yes"
         ],
         "see": "dialog",
-        "sum": "c1c79d0a38bb22de055a75351bc1e1ec7879850b891b211626bb11b28a0408f7"
+        "sum": "fcfe4cdc7523b13f5fec9d1ff88378bb37d8172b6d6a15d070a5a466d9f0f1d6"
       },
       {
         "note": "the same with blank second halves",
         "rows": [
           "────────────────────────",
-          " 人 人  a 🚀  b e f",
+          " 人 人  a 🚀  b é f",
           "  ❯ 1. Yes"
         ],
         "see": "dialog",
-        "sum": "c1c79d0a38bb22de055a75351bc1e1ec7879850b891b211626bb11b28a0408f7"
+        "sum": "fcfe4cdc7523b13f5fec9d1ff88378bb37d8172b6d6a15d070a5a466d9f0f1d6"
+      },
+      {
+        "note": "letters and their marks apart, as macOS writes names of files",
+        "rows": [
+          "────────────────────────",
+          " touch 'příloha ế ạ́'",
+          " о́ ́ q̃ １́ ≠ กั 1",
+          "  ❯ 1. Yes"
+        ],
+        "see": "dialog",
+        "sum": "b874df2bff812bf5a804254a202cd2c099ca764202117ea60e2127a1d5cb436b"
+      },
+      {
+        "note": "the same ones, one sign each where there is one",
+        "rows": [
+          "────────────────────────",
+          " touch 'příloha ế ạ́'",
+          " о́  q １ = ก 1",
+          "  ❯ 1. Yes"
+        ],
+        "see": "dialog",
+        "sum": "b874df2bff812bf5a804254a202cd2c099ca764202117ea60e2127a1d5cb436b"
+      },
+      {
+        "note": "a letter with another mark",
+        "rows": [
+          "────────────────────────",
+          " touch 'příloha ề ạ́'",
+          " о́  q １ = ก 1",
+          "  ❯ 1. Yes"
+        ],
+        "see": "dialog",
+        "sum": "b52255a92a5c4d884970202096a922e0c4143f6d09f08cd82282770ddb1d3eed"
+      },
+      {
+        "note": "a letter without its mark",
+        "rows": [
+          "────────────────────────",
+          " touch 'priloha ế ạ́'",
+          " о́  q １ = ก 1",
+          "  ❯ 1. Yes"
+        ],
+        "see": "dialog",
+        "sum": "ab11e9865b87714dc49754dd99157ec0f6d4694df425c3be3c52276a11fd4a9b"
+      },
+      {
+        "note": "a letter without its second mark",
+        "rows": [
+          "────────────────────────",
+          " touch 'příloha ế ạ'",
+          " о́  q １ = ก 1",
+          "  ❯ 1. Yes"
+        ],
+        "see": "dialog",
+        "sum": "426f8d42e6ee0767a6f7a02d334c7e7f48d928b8d6d75875eb580f8232834067"
+      },
+      {
+        "note": "a letter whose only mark is one no letter has",
+        "rows": [
+          "────────────────────────",
+          " touch 'příloha ế ạ́'",
+          " о  q １ = ก 1",
+          "  ❯ 1. Yes"
+        ],
+        "see": "dialog",
+        "sum": "732616849cefc8e6e2b518cd993835d456dbf7fef5f46f327f10fca11f460213"
       },
       {
         "note": "without its top edge",

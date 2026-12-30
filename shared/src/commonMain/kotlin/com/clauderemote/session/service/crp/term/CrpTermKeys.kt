@@ -16,11 +16,12 @@ internal class CrpTermRun(val kind: TermKind, val blob: ByteArray, val keys: Int
     val printable: Boolean get() = kind == TermKind.KEYS && code == null && blob.isNotEmpty() && blob.decodeToString().none { it < ' ' || it in '\u007f'..'\u009f' }
 
     /**
-     * What may say yes to a dialog of Claude: a digit 1 to 9, an Enter, and of the escape sequences [CONFIRM]. A digit inside of any other
-     * one (Page Down is `ESC[6~`) is no answer. Every key the app sends was tried on every kind of dialog, see "What answers a dialog" in docs/crd.md.
+     * What may say yes to a dialog of Claude: a digit 1 to 9 (Claude takes one of full width, `\uff11`, for the same), an Enter, and of the
+     * escape sequences [CONFIRM]. A digit inside of any other one (Page Down is `ESC[6~`) is no answer. Every key the app sends was tried on
+     * every kind of dialog, see "What answers a dialog" in docs/crd.md.
      */
     val answers: Boolean get() = when (kind) {
-        TermKind.KEYS -> blob.decodeToString().let { keys -> CONFIRM.any { it in keys } || SEQUENCE.replace(keys, "").any { it in '1'..'9' || it == '\r' } }
+        TermKind.KEYS -> blob.decodeToString().let { keys -> CONFIRM.any { it in keys } || SEQUENCE.replace(keys, "").any { it in '1'..'9' || it in '\uff11'..'\uff19' || it == '\r' } }
         TermKind.PASTE -> blob.any { it in '1'.code..'9'.code || it == CR }
         else -> false
     }
