@@ -72,6 +72,32 @@ class DriftV20IntegrationTest {
     }
 
     /**
+     * A session of the folder `C#Projects` is created by the app, dies, and self-heal starts it once under the same
+     * name. Named after the folder to the letter it came back as `claude-server-Crojects-yolo`: drift adopted that one
+     * and relaunched the missing name again every tick.
+     */
+    @Test fun aFolderWithAHashComesBackUnderItsNameOnce() = world {
+        installCurrent(TmuxNameParser.DEFAULT_PREFIX)
+        val folder = File(home, "w/C#Projects").apply { mkdirs() }.absolutePath
+        val name = TmuxNameParser.build("server", folder, isYolo = true)
+        live("claude-server-ok")
+        val r = fixture.run(
+            "bash", "-c",
+            com.clauderemote.session.ClaudeConfig.buildFreshCreateCommand(
+                name, folder, com.clauderemote.model.ClaudeMode.YOLO, com.clauderemote.model.ClaudeModel.DEFAULT, uuid1, nonce = "abc",
+            ),
+            path = fixture.sandboxPath,
+        )
+        assertEquals(listOf(name, "claude-server-ok").sorted(), sessions(), r.out)
+        manifest(entry(name, folder = folder, sid = uuid1), entry("claude-server-ok"))
+        fixture.tmux("kill-session", "-t", "=$name")
+        repeat(3) { tick() }
+        assertEquals(listOf(name, "claude-server-ok").sorted(), sessions(), read("drift.log"))
+        assertEquals(2, restoreRows().size, read("sessions.restore.json"))
+        assertEquals(1, Regex("relaunching missing").findAll(read("drift.log")).count(), read("drift.log"))
+    }
+
+    /**
      * E1 (b): a real `claude-server-My` next to `claude-server-My Project`, a manifest without either. v19 wrote
      * `claude-server-My` twice and `claude-server-My Project` not at all (a reboot never brings it back).
      * E1 (c), KK1: both are adoptions the manifest does not know, so each must get its own folder, never `""`.

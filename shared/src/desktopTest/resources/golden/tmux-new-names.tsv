@@ -1,0 +1,123 @@
+// TmuxNameParser.newName / build and jarvisops new_name / build_name (server `server`). The app's test, Jarvis's test and the
+// integration test (each result given to tmux as it is) read it. name<TAB>raw<TAB>new, build<TAB>folder<TAB>yolo|-<TAB>alias<TAB>name
+name	claude-server-a# b	claude-server-a# b
+name	claude-server-a#!b	claude-server-a#!b
+name	claude-server-a#"b	claude-server-a#"b
+name	claude-server-a##b	claude-server-a_#b
+name	claude-server-a#$b	claude-server-a#$b
+name	claude-server-a#%b	claude-server-a#%b
+name	claude-server-a#&b	claude-server-a#&b
+name	claude-server-a#'b	claude-server-a#'b
+name	claude-server-a#(b	claude-server-a_(b
+name	claude-server-a#)b	claude-server-a#)b
+name	claude-server-a#*b	claude-server-a#*b
+name	claude-server-a#+b	claude-server-a#+b
+name	claude-server-a#,b	claude-server-a_,b
+name	claude-server-a#-b	claude-server-a#-b
+name	claude-server-a#.b	claude-server-a#_b
+name	claude-server-a#0b	claude-server-a#0b
+name	claude-server-a#1b	claude-server-a#1b
+name	claude-server-a#2b	claude-server-a#2b
+name	claude-server-a#3b	claude-server-a#3b
+name	claude-server-a#4b	claude-server-a#4b
+name	claude-server-a#5b	claude-server-a#5b
+name	claude-server-a#6b	claude-server-a#6b
+name	claude-server-a#7b	claude-server-a#7b
+name	claude-server-a#8b	claude-server-a#8b
+name	claude-server-a#9b	claude-server-a#9b
+name	claude-server-a#:b	claude-server-a#_b
+name	claude-server-a#;b	claude-server-a#;b
+name	claude-server-a#<b	claude-server-a#<b
+name	claude-server-a#=b	claude-server-a#=b
+name	claude-server-a#>b	claude-server-a#>b
+name	claude-server-a#?b	claude-server-a#?b
+name	claude-server-a#@b	claude-server-a#@b
+name	claude-server-a#Ab	claude-server-a#Ab
+name	claude-server-a#Bb	claude-server-a#Bb
+name	claude-server-a#Cb	claude-server-a#Cb
+name	claude-server-a#Db	claude-server-a_Db
+name	claude-server-a#Eb	claude-server-a#Eb
+name	claude-server-a#Fb	claude-server-a_Fb
+name	claude-server-a#Gb	claude-server-a#Gb
+name	claude-server-a#Hb	claude-server-a_Hb
+name	claude-server-a#Ib	claude-server-a_Ib
+name	claude-server-a#Jb	claude-server-a#Jb
+name	claude-server-a#Kb	claude-server-a#Kb
+name	claude-server-a#Lb	claude-server-a#Lb
+name	claude-server-a#Mb	claude-server-a#Mb
+name	claude-server-a#Nb	claude-server-a#Nb
+name	claude-server-a#Ob	claude-server-a#Ob
+name	claude-server-a#Pb	claude-server-a_Pb
+name	claude-server-a#Qb	claude-server-a#Qb
+name	claude-server-a#Rb	claude-server-a#Rb
+name	claude-server-a#Sb	claude-server-a_Sb
+name	claude-server-a#Tb	claude-server-a_Tb
+name	claude-server-a#Ub	claude-server-a#Ub
+name	claude-server-a#Vb	claude-server-a#Vb
+name	claude-server-a#Wb	claude-server-a_Wb
+name	claude-server-a#Xb	claude-server-a#Xb
+name	claude-server-a#Yb	claude-server-a#Yb
+name	claude-server-a#Zb	claude-server-a#Zb
+name	claude-server-a#[b	claude-server-a#[b
+name	claude-server-a#\b	claude-server-a#\b
+name	claude-server-a#]b	claude-server-a#]b
+name	claude-server-a#^b	claude-server-a#^b
+name	claude-server-a#_b	claude-server-a#_b
+name	claude-server-a#`b	claude-server-a#`b
+name	claude-server-a#ab	claude-server-a#ab
+name	claude-server-a#bb	claude-server-a#bb
+name	claude-server-a#cb	claude-server-a#cb
+name	claude-server-a#db	claude-server-a#db
+name	claude-server-a#eb	claude-server-a#eb
+name	claude-server-a#fb	claude-server-a#fb
+name	claude-server-a#gb	claude-server-a#gb
+name	claude-server-a#hb	claude-server-a_hb
+name	claude-server-a#ib	claude-server-a#ib
+name	claude-server-a#jb	claude-server-a#jb
+name	claude-server-a#kb	claude-server-a#kb
+name	claude-server-a#lb	claude-server-a#lb
+name	claude-server-a#mb	claude-server-a#mb
+name	claude-server-a#nb	claude-server-a#nb
+name	claude-server-a#ob	claude-server-a#ob
+name	claude-server-a#pb	claude-server-a#pb
+name	claude-server-a#qb	claude-server-a#qb
+name	claude-server-a#rb	claude-server-a#rb
+name	claude-server-a#sb	claude-server-a#sb
+name	claude-server-a#tb	claude-server-a#tb
+name	claude-server-a#ub	claude-server-a#ub
+name	claude-server-a#vb	claude-server-a#vb
+name	claude-server-a#wb	claude-server-a#wb
+name	claude-server-a#xb	claude-server-a#xb
+name	claude-server-a#yb	claude-server-a#yb
+name	claude-server-a#zb	claude-server-a#zb
+name	claude-server-a#{b	claude-server-a_{b
+name	claude-server-a#|b	claude-server-a#|b
+name	claude-server-a#}b	claude-server-a_}b
+name	claude-server-a#~b	claude-server-a#~b
+name	claude-server-a#	claude-server-a#
+name	claude-server-a##	claude-server-a_#
+name	claude-server-a###	claude-server-a__#
+name	claude-server-a###b	claude-server-a__#b
+name	claude-server-a##(b	claude-server-a__(b
+name	claude-server-a###{b	claude-server-a___{b
+name	claude-server-a##[b	claude-server-a_#[b
+name	claude-server-a###[b	claude-server-a__#[b
+name	claude-server-a#[#Pb	claude-server-a#[_Pb
+name	claude-server-C#	claude-server-C#
+name	claude-server-C#-yolo	claude-server-C#-yolo
+name	claude-server-C##-yolo	claude-server-C_#-yolo
+name	claude-server-C#Projects	claude-server-C_Projects
+name	claude-server-F#	claude-server-F#
+name	claude-server-x#á	claude-server-x#á
+name	claude-server-#Projects	claude-server-_Projects
+name	claude-server-#	claude-server-#
+name	claude-server-a#(b)#{c}#,d#}e#Sf	claude-server-a_(b)_{c}_,d_}e_Sf
+build	/w/C#	yolo	a#b	claude-server-C#-yolo--a#b
+build	/w/C#Projects	yolo		claude-server-C_Projects-yolo
+build	/w/C#Projects	-	F#Sharp	claude-server-C_Projects--F_Sharp
+build	/w/p##(id)	yolo	a#{pid}	claude-server-p__(id)-yolo--a_{pid}
+build	/w/C.#H	-	x: y	claude-server-C__H--x_-y
+build	/w/p#	-	(id)	claude-server-p#--(id)
+build	/w/p	-	a# Projects	claude-server-p--a#-Projects
+build	/w/ffffffffffffffffffffffffffffffffffffffffffff#Projects	yolo		claude-server-ffffffffffffffffffffffffffffffffffffffffffff#-yolo
+build	/w/fffffffffffffffffffffffffffffffffffffffffff#Projects	yolo		claude-server-fffffffffffffffffffffffffffffffffffffffffff_P-yolo

@@ -143,7 +143,7 @@ object TmuxManager {
         // text back to the terminal via OSC 52 after a mouse-drag selection, which
         // both the desktop app (custom interceptor) and Termux on Android honor.
         val escapedName = sessionName.replace("'", "'\\''")
-        return "tmux new-session -A -s '$escapedName' \\; " +
+        return "tmux new-session -A -s '${com.clauderemote.model.TmuxNameParser.formatLiteral(escapedName)}' \\; " +
             "set-option -g mouse on \\; " +
             "set-option -g set-clipboard on \\; " +
             "set-option -g history-limit 100000 \\; " +

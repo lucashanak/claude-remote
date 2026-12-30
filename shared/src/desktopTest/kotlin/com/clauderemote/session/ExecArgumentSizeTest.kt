@@ -194,7 +194,7 @@ class ExecArgumentSizeTest {
         // kolo 5 W5: the rename and its check with the longest names TmuxNameParser.build makes — the alias at
         // ALIAS_MAX, the folder (a 255-byte basename) cut to what the name leaves it, a server name of 64 characters
         // (no limit in the app: an assumption), and in the worst bytes: `'`, which the shell quoting makes 4 bytes
-        for ((what, ch) in listOf("ASCII" to "a", "apostrophes" to "'", "3-byte" to "„")) {
+        for ((what, ch) in listOf("ASCII" to "a", "apostrophes" to "'", "3-byte" to "„", "hashes" to "#")) {
             val server = "s".repeat(64)
             val longest = { alias: String -> TmuxNameParser.build(server, "/home/u/" + ch.repeat(255), isYolo = true, alias = alias) }
             val a = longest(ch.repeat(200)); val b = longest("b" + ch.repeat(199))

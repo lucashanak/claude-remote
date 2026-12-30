@@ -156,9 +156,23 @@ class NamesTest(unittest.TestCase):
         self.assertEqual(JO.build_name("/home/u/kontexta", "pdf sloupce"), "claude-server-kontexta-yolo--pdf-sloupce")
         self.assertEqual(JO.build_name("/home/u/kontexta", ""), "claude-server-kontexta-yolo")
         self.assertEqual(JO.build_name("/home/u/nekrachni.plus", "a:b"), "claude-server-nekrachni_plus-yolo--a_b")
+        self.assertEqual(JO.build_name("/w/C#", "a#b"), "claude-server-C#-yolo--a#b")
         long = JO.build_name("/w/" + "f" * 80, "alias")
         self.assertTrue(long.endswith("-yolo--alias"))
         self.assertEqual(len(long), 64)
+
+    def test_new_names_match_the_apps(self):
+        """The table TmuxNewNamesTest reads too."""
+        path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "shared", "src", "desktopTest",
+                            "resources", "golden", "tmux-new-names.tsv")
+        if not os.path.exists(path):
+            self.skipTest("not in the repo")
+        with open(path, encoding="utf-8") as f:
+            rows = [x.rstrip("\n").split("\t") for x in f if not x.startswith("//")]
+        self.assertGreater(len(rows), 100)
+        for r in rows:
+            got = JO.new_name(r[1]) if r[0] == "name" else JO.build_name(r[1], r[3], r[2] == "yolo")
+            self.assertEqual(got, r[-1], r)
 
     def test_fresh_name_numbers_before_the_tail(self):
         taken = {"claude-server-kontexta-yolo--pdf", "claude-server-kontexta-2-yolo--pdf"}
@@ -739,6 +753,19 @@ class ReopenTest(Base):
         self.resp("restore", "CR_RESTORE RESTORED 1 a a\n")
         self.ops.decide(p["id"], True, "app:x")
         self.assertEqual(self.actions()[-1][:4], ["restore", "2026-11-06T17:20:03Z", "--name", self.name + "-2"])
+
+    def test_exists_suggests_a_name_cr_session_takes(self):
+        self.named(closed=[self.name])
+        self.resp("restore", f"CR_RESTORE EXISTS {self.name}#(id)-C#--2\n")
+        self.sessions_cli("reopen", "pdf-sloupce")
+        p = [x for x in self.ops.proposals(self.fx.clock.ms) if x["kind"] == "restore"][0]
+        self.assertEqual(p["target"], self.name + "_(id)-C#--2")
+        self.resp("restore", "CR_RESTORE RESTORED 1 a a\n")
+        self.ops.decide(p["id"], True, "app:x")
+        self.assertEqual(self.actions()[-1][2:4], ["--name", self.name + "_(id)-C#--2"])
+        rc, _, err = self.sessions_cli("reopen", "pdf-sloupce", "--name", "claude-server-C#Projects")
+        self.assertNotEqual(rc, 0)
+        self.assertIn("--name je celé", err)
 
     def test_running_elsewhere_and_not_named(self):
         self.named(closed=[self.name])

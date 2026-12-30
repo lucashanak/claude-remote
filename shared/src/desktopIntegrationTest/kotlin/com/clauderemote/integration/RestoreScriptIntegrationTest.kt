@@ -3,6 +3,7 @@ package com.clauderemote.integration
 import com.clauderemote.connection.SshManager
 import com.clauderemote.model.ClaudeMode
 import com.clauderemote.model.ClaudeModel
+import com.clauderemote.model.TmuxNameParser
 import com.clauderemote.session.service.SessionPersistenceService
 import com.clauderemote.storage.PersistedSession
 import com.clauderemote.storage.ServerStorage
@@ -157,6 +158,35 @@ class RestoreScriptIntegrationTest {
             "a second restore.sh must not create or duplicate sessions. log:\n${fixture.restoreLog()}",
         )
         assertRestoreLogIsClean(fixture.restoreLog())
+    }
+
+    /**
+     * restore.sh hands the manifest's name to `new-session -s` as it is. The names the app makes up of a folder and an
+     * alias with a tmux format in them hold none: each comes back to the letter. The entries' folder is a plain one:
+     * this is about the name only.
+     */
+    @Test
+    fun aNameMadeOfAFolderOrAnAliasWithAFormatComesBackToTheLetter() {
+        install()
+        val ran = File(fixture.home.absolutePath + "-ran")
+        val format = "#(touch\${IFS}\$HOME-ran)"
+        val names = listOf(
+            TmuxNameParser.build("server", "/w/p$format", isYolo = false),
+            TmuxNameParser.build("server", "/w/p#$format", isYolo = true),
+            TmuxNameParser.build("server", "/w/q", isYolo = true, alias = "a$format"),
+            TmuxNameParser.build("server", "/w/r#{pid}", isYolo = true, alias = "a#{pid}"),
+            TmuxNameParser.build("server", "/w/C#Projects", isYolo = true, alias = "F#Sharp"),
+        )
+        val folder = File(fixture.home, "plain").apply { mkdirs() }
+        uploadManifest("sessions.json", serializeWithApp(*names.mapIndexed { i, n -> persisted(id = "s$i", tmux = n, folder = folder) }.toTypedArray()))
+        fixture.startTmuxServer()
+        assertEquals(0, runRestore().exit, "restore.sh should exit 0. log:\n${fixture.restoreLog()}")
+        assertEquals(
+            (names + SshdFixture.KEEPALIVE_SESSION).sorted(), fixture.tmuxSessions().sorted(),
+            "every name to the letter. log:\n${fixture.restoreLog()}",
+        )
+        Thread.sleep(300)
+        assertFalse(ran.exists(), "tmux interpreted a name")
     }
 
     /**

@@ -247,14 +247,15 @@ internal object SessionRestore {
      * Inputs: `$N` (the name to restore under), `$S` (session id), `$S2` (fallback id, may be empty), `$F` (folder, for
      * the marker and the candidate search), `$A` (account slug, empty = default), `$CMD` / `$CMD2` (the pane's launch
      * command resuming `$S` / `$S2`), `$FRESH` (1 = a new conversation: no transcript checks), `$AT_EPOCH` (close
-     * time, may be empty), `$WAIT`. Prints exactly one `CR_RESTORE <RESULT> [args]` line ([parse]).
+     * time, may be empty), `$WAIT`. Prints exactly one `CR_RESTORE <RESULT> [args]` line ([parse]). [nameFormat]: the
+     * word of `$NAME` for `new-session -s` ([ClaudeConfig.createBody]).
      */
-    fun restoreBody(): String = RESTORE
+    fun restoreBody(nameFormat: String = ClaudeConfig.NAME_FORMAT_WORD): String = RESTORE
         .replace("@@JSON@@", ManifestCommands.JSON_SH)
         .replace("@@MANIFEST@@", ManifestCommands.MANIFEST_SH)
         .replace("@@RUNNING@@", RUNNING_SH)
         .replace("@@CLEAR@@", ManifestCommands.clearTombstoneBody())
-        .replace("@@SPAWN@@", ClaudeConfig.detachedCreateBody())
+        .replace("@@SPAWN@@", ClaudeConfig.detachedCreateBody(nameFormat))
         .replace("@@MARKER@@", ManifestCommands.openedMarkerBody())
         .replace("@@WAIT@@", WAIT_REGISTRY)
 
@@ -281,7 +282,7 @@ internal object SessionRestore {
         return "N=${sq(tmuxName)}; S=${sq(s)}; S2=${sq(s2.orEmpty())}; F=${sq(folder)}; A=${sq(record.account.orEmpty())}; " +
             "CMD=${sq(launch(s, resume = freshSessionId == null))}; CMD2=${sq(s2?.let { launch(it, true) }.orEmpty())}; " +
             "FRESH=${if (freshSessionId != null) 1 else 0}; AT_EPOCH=${record.atEpochSeconds ?: ""}; WAIT=$waitS\n" +
-            restoreBody()
+            restoreBody(ClaudeConfig.nameFormatWord(tmuxName, ClaudeConfig.NAME_WORD))
     }
 
     /** The [RestoreResult] of a restore's output (the last `CR_RESTORE` line). */

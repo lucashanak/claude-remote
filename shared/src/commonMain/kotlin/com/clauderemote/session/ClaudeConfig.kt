@@ -385,7 +385,7 @@ object ClaudeConfig {
                 "else " +
                 optionsPreludeBody() +
                 (if (onExisting is OnExisting.Refuse) "" else killExistingBody(target)) +
-                createBody(sq(tmuxSessionName), sq(claudeCmd), detached, launchNonce, paneTarget = sq("=$tmuxSessionName:")) +
+                createBody(sq(TmuxNameParser.formatLiteral(tmuxSessionName)), sq(claudeCmd), detached, launchNonce, paneTarget = sq("=$tmuxSessionName:")) +
                 "; fi"
     }
 
@@ -399,6 +399,20 @@ object ClaudeConfig {
 
     /** `"$NAME"`: the session name as `cr-session` holds it. */
     internal const val NAME_WORD = "\"\$NAME\""
+    /**
+     * [NAME_WORD] for `new-session -s`, which expands it as a format: [TmuxNameParser.formatLiteral] in sed (the runs of
+     * `#` before a `[` are set aside as newlines, the rest is doubled). A name never holds a newline.
+     */
+    internal const val NAME_FORMAT_WORD =
+        "\"\$(printf '%s' $NAME_WORD | sed ':a;s/#\\(\\n*\\)\\[/\\n\\1[/;ta;s/#/##/g;s/\\n/#/g')\""
+
+    /**
+     * The word for an argument tmux expands as a format, when the command holds [name] in a variable: [plain], that
+     * variable's own word, unless the name has a `#`; then the escaped name itself.
+     */
+    internal fun nameFormatWord(name: String, plain: String): String =
+        if ('#' in name) "'" + TmuxNameParser.formatLiteral(name).replace("'", "'\\''") + "'" else plain
+
     /** `"=$NAME"`: exact-match target of [NAME_WORD]. */
     internal const val TARGET_WORD = "\"=\$NAME\""
     /** `"=$NAME:"`: exact-match pane target of [NAME_WORD] (its first window's active pane). */
@@ -473,9 +487,10 @@ object ClaudeConfig {
     /**
      * `cr-session`'s create (open, restore): the socket guard, the prelude and [createBody] over `$NAME` / `$CMD`,
      * detached, with no kill — what [buildTmuxRunCommand] sends for a detached fresh launch, over variables. A taken
-     * name makes it fail; the caller then reports EXISTS.
+     * name makes it fail; the caller then reports EXISTS. [name] as in [createBody].
      */
-    internal fun detachedCreateBody(): String = socketGuardHead() + "else " + optionsPreludeBody() + createBody() + "; fi"
+    internal fun detachedCreateBody(name: String = NAME_FORMAT_WORD): String =
+        socketGuardHead() + "else " + optionsPreludeBody() + createBody(name) + "; fi"
 
     /**
      * Kill a session of the name before creating it (the app's relaunch path, to avoid `-A` reattaching and sending
@@ -485,12 +500,12 @@ object ClaudeConfig {
     internal fun killExistingBody(target: String = TARGET_WORD): String = "tmux kill-session -t $target 2>/dev/null; "
 
     /**
-     * `new-session` of [name] (a shell word: `'name'` or [NAME_WORD]) and `send-keys` of [cmd] (`'cmd'` or [CMD_WORD])
-     * into its pane. [detached] for an exec channel (no TTY); [launchNonce] sets [LAUNCH_ENV] (V16). A taken name
+     * `new-session` of [name] (a shell word of the name escaped as a format: `'name'` or [NAME_FORMAT_WORD]) and
+     * `send-keys` of [cmd] (`'cmd'` or [CMD_WORD]) into its pane. [detached] for an exec channel (no TTY); [launchNonce] sets [LAUNCH_ENV] (V16). A taken name
      * makes `new-session` fail atomically.
      */
     internal fun createBody(
-        name: String = NAME_WORD,
+        name: String = NAME_FORMAT_WORD,
         cmd: String = CMD_WORD,
         detached: Boolean = true,
         launchNonce: String? = null,

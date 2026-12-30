@@ -176,7 +176,7 @@ internal object RecentlyClosed {
         return when (result) {
             is RestoreResult.Restored -> RestoreAction.OpenTab(loginRequired = false)
             RestoreResult.LoginRequired -> RestoreAction.OpenTab(loginRequired = true)
-            is RestoreResult.Exists -> result.suggestedName?.takeIf { it.isNotBlank() }?.let { RestoreAction.OfferName(it) }
+            is RestoreResult.Exists -> result.suggestedName?.takeIf { it.isNotBlank() }?.let { RestoreAction.OfferName(com.clauderemote.model.TmuxNameParser.newName(it)) }
                 ?: RestoreAction.Message("Jméno je obsazené", "Jméno „$name“ je obsazené a volné náhradní jméno se nenašlo.")
             RestoreResult.PendingSelfHeal -> RestoreAction.Message(
                 "Čeká na self-heal",
