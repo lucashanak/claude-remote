@@ -2,6 +2,7 @@ package com.termux.terminal
 
 import com.clauderemote.session.RowSnapshot
 import com.clauderemote.session.ScreenStateSnapshot
+import java.text.Normalizer
 
 /**
  * A [TerminalSession] that is *not* backed by a local subprocess. Instead, SSH bytes
@@ -178,6 +179,9 @@ class SshTerminalSession(
                 for (c in 0 until cols) {
                     val idx = termRow.findStartOfColumn(c)
                     if (idx < termRow.mText.size) text[c] = termRow.mText[idx]
+                    // a letter with its marks behind it (NFD) is one sign, as JediTerm keeps it: `ClaudeInputBox.seen` tells it from the bare letter
+                    val end = termRow.findStartOfColumn(c + 1)
+                    if (end > idx + 1 && text[c].isLetter()) text[c] = Normalizer.normalize(String(termRow.mText, idx, end - idx), Normalizer.Form.NFC)[0]
                     val fg = TextStyle.decodeForeColor(termRow.getStyle(c))
                     reds[c] = isReddishFg(fg)
                 }

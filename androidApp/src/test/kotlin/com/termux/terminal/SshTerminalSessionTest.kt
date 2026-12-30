@@ -36,6 +36,14 @@ class SshTerminalSessionTest {
         live("\u001b[H"); session.readScreenSnapshot()!!.let { assertEquals(0, it.cursorRow); assertTrue(it.bottom(16).cursorRow < 0, "above them") }
     }
 
+    /** tmux sends a letter and its marks (NFD) as it holds them; the sum of a dialog has the one letter. */
+    @Test fun aLetterAndItsMarksAreOneSignOfTheSnapshot() {
+        live("\u001b[Hpr\u030ci\u0301loha e\u0302\u0301 q \u2764\ufe0f =\u0338 x\u001b[2;79He\u0301")
+        val rows = session.readScreenSnapshot()!!.rows.map { it.text }
+        assertTrue(rows[0].startsWith("příloha ế q \u2764"), rows[0]); assertEquals('x', rows[0].trimEnd().last()); assertTrue('=' in rows[0], "no letter: the sum has the bare sign"); assertEquals(78, rows[1].indexOf('é'))
+        assertTrue(rows.all { it.length == 80 })
+    }
+
     @Test fun storedOutputShownAgainAnswersNothingAndLiveOutputAroundItDoes() {
         live("\u001b[H\u001b[6n")
         assertEquals("\u001b[1;1R", replies.toString())

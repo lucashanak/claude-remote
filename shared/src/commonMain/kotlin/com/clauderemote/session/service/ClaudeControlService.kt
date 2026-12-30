@@ -102,7 +102,7 @@ internal class ClaudeControlService(
 
     /**
      * User input [data]; false (nothing sent, said so) without a route, or when the terminal refused it. [hold] and [typed]: as in
-     * [CrdTermLink.text], only for keys of the emulator; what the app composes itself never waits for a screen.
+     * [CrdTermLink.text]; what the app composes itself never waits for a screen, but whatever can answer a dialog is `typed`.
      */
     private fun typeUser(sessionId: String, data: String, hold: Boolean = false, typed: Boolean = false): Boolean {
         registry.crdTabs?.typed(sessionId)
@@ -746,13 +746,13 @@ internal class ClaudeControlService(
             if (dialogWaits(sessionId)) return if (i == 0) Typed.DIALOG else Typed.DIALOG_PART
             val next = command.offsetByCodePoints(i, 1) // half of a surrogate pair is no character
             // kolo 6 (F5): one "not sent", the rest and Enter stay
-            if (!typeUser(sessionId, command.substring(i, next))) return if (i == 0) Typed.NOTHING else Typed.PART
+            if (!typeUser(sessionId, command.substring(i, next), typed = true)) return if (i == 0) Typed.NOTHING else Typed.PART
             i = next
             kotlinx.coroutines.delay(15)
         }
         kotlinx.coroutines.delay(60)
         if (dialogWaits(sessionId)) return Typed.DIALOG_PART
-        return if (typeUser(sessionId, "\r")) Typed.ALL else Typed.PART
+        return if (typeUser(sessionId, "\r", typed = true)) Typed.ALL else Typed.PART
     }
 
     /**
@@ -767,10 +767,10 @@ internal class ClaudeControlService(
             val (had, typed) = inTurn(sessionId, CrpInOnce.TEXT_EXP_MS) {
                 when {
                     dialogWaits(sessionId) -> Typed.DIALOG
-                    !typeUser(sessionId, code) -> Typed.NOTHING // kolo 6: no Enter alone
+                    !typeUser(sessionId, code, typed = true) -> Typed.NOTHING // kolo 6: no Enter alone
                     else -> {
                         kotlinx.coroutines.delay(120)
-                        if (dialogWaits(sessionId)) Typed.DIALOG_PART else if (typeUser(sessionId, "\r")) Typed.ALL else Typed.PART
+                        if (dialogWaits(sessionId)) Typed.DIALOG_PART else if (typeUser(sessionId, "\r", typed = true)) Typed.ALL else Typed.PART
                     }
                 }
             }

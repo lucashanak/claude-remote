@@ -703,8 +703,10 @@ seen. `TIN.see` on a `k` or `p` says what the client's display showed; `Gate.Ter
   `"dialog"`: the very dialog of the display, all of it. `TIN.sum` is the SHA-256 of its rows from the top edge (a rule at the first column, or
   `▔▔▔`) down to its last option, so also of a long script, a diff and the options. Right before the write crd reads the screen, takes the same sum
   (`tmuxgate.DialogSum`; `ClaudeInputBox.seen` in the app; `expect.screens` of vector 70 are the screens both must agree on) and refuses
-  any other. The signs of ASCII, the letters and the digits count; frames, emoji and accents of their own do not, as an emulator may draw
-  them otherwise. Not in it is what the user changes himself: the pointer, the check boxes, the last option with all below it (in a question and a plan it
+  any other. The signs of ASCII, the letters and the digits count; frames, emoji and marks of their own do not, as an emulator may draw
+  them otherwise. A letter and the marks behind it (NFD, as macOS writes names of files) count as the one letter Unicode has for them: an emulator
+  draws that one, tmux holds the others. The table of these letters (`tmuxgate/marks.go`) is written by `protocol/crp/golden/gen.py`, and `--check`
+  compares it. A mark of U+0300 to U+036F that is left behind a letter outside ASCII counts by itself. Not in it is what the user changes himself: the pointer, the check boxes, the last option with all below it (in a question and a plan it
   holds his own words), and what Tab lets him add behind the first "Yes" of a permission.
 - `"part"`: a dialog whose top edge is out of sight. Its `sum` is of the rows from the top of the screen down to the last option, and crd wants the
   same part on its screen. Two dialogs that differ only out of sight are the same to it (Known limits), so the app lets one digit or Enter into
@@ -729,12 +731,13 @@ seen. `TIN.see` on a `k` or `p` says what the client's display showed; `Gate.Ter
 
 **What answers a dialog.** Every key the app can send (the 344 of `term/testdata/keys.tsv` and printable ASCII; the plan 256, the check boxes 289) was
 pressed on the first option of each kind of dialog, and nearly as many on the last one, with Claude 2.1.358 against a false API. What approves is what the app sends only with
-`see` (`CrpTermRun.answers`), also behind the mode button, "y" and Enter of the bar (`sendClaudeCommand`) and in the palette:
+`see` (`CrpTermRun.answers`), also behind the mode button, "y" and Enter of the bar (`sendClaudeCommand`), in the palette, in a command typed key by key
+(`/compact`) and with the code of a login:
 
 | Key | Bash | Edit | Plan | Question | Check boxes |
 |---|---|---|---|---|---|
 | Enter, Ctrl+Enter (`ESC[13;5u`) | takes the option | takes the option | takes the option | takes the option | ticks |
-| Digit | 1 to 3 approve, 4 = No | 1 and 2 approve, 3 = No | 1 and 2 approve, 3 = own words | 1 and 2 answer, 3 = own words | ticks |
+| Digit, also of full width (`１`) | 1 to 3 approve, 4 = No | 1 and 2 approve, 3 = No | 1 and 2 approve, 3 = own words | 1 and 2 answer, 3 = own words | ticks |
 | Shift+Tab (`ESC[Z`) | opens own words | **approves, and accepts all later edits** | **approves** | nothing | moves |
 | Digit on an option with own words | text | text | text | text | text |
 | Enter there | No, with the words | No, with the words | not approved, with the words | answers with the words | goes on to "Submit" |
@@ -781,13 +784,19 @@ It does not use `PR_SET_DUMPABLE`: that hides `/proc/<pid>/exe`, which the insta
   counts as the box. Over SSH nothing of this can be asked: a live digit may answer a dialog that came up to about 0.15 s behind it.
 - A click is not bound to what the user saw: `see` on `m` is a violation. Measured: two clicks on the first option of a Bash, Edit, plan or question
   dialog approve it (the first one may do nothing), and so does one click on the second option behind another click. A click aimed at A that comes when B
-  has just taken its place can approve B.
+  has just taken its place can approve B. Measured with a client of its own against the real crd: 3 to 6 clicks on the first option, 0.5 and 0.8 s apart,
+  approved the next script as well, which nobody had seen, in 18 of 18 tries; 0.2 s apart in 0 of 9. Through the app it is not measured.
 - The app's rule against a second answer (`CrpTermLink.again`) knows only its own keys and 1 s without one. A display that gets another size in that second
   keeps the rule also when a really new dialog comes: its first answer is then refused, and told. A second Enter or Ctrl+Enter within 1 s for a dialog the
   same to the letter is refused, so two equal questions, or an option with a check box ticked and unticked by Enter, want a second between
-  them, or another key. Digits are not held back so when all of the dialog is on the display.
-- A key by key command (`/compact`) and the code of a login are typed without `see`; the app looks for a dialog before each key instead. "Submit" of a question with check
-  boxes has no number, so such a screen counts as `"none"`.
+  them, or another key. Digits are not held back so when all of the dialog is on the display. The rule does not outlive the connection: behind a new image
+  (a reconnect, a renew) the next answer goes in at once, also into a part of a dialog that looks the same.
+- What comes without `see` goes in whatever the screen shows. Of keys the app sends only such as approve nothing: an Escape or an arrow from outside the
+  terminal and Ctrl-C. The replies of the emulator and the mouse (above) come without it too. "Submit" of a question with check boxes has no number, so such a screen counts as `"none"`.
+- Letters and their marks: a Korean syllable in parts and a sign with a mark (`≠` in two) are not joined, and a terminal
+  that draws one sign of them is told the screen has changed. Nothing is approved then; the dialog card of the chat still answers.
+- The last option of a permission that says "No, and tell Claude what to do differently" with nothing below it in sight counts as no text field (the permission of a page
+  says the same and has none): of two digits typed there within 1 s the second is refused until the first one is on the display.
 - tmux does not tell whether a menu, a popup or its prompt is open on a client. Keys then still go into the pane.
 - With `extended-keys on` in a program, Alt and a character may be coded otherwise than tmux itself would.
 - Core dumps piped to a program (`core_pattern` with `|`) are not stopped by the limit 0.

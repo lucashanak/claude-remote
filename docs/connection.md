@@ -1848,13 +1848,14 @@ terminals within a second and leaves the rest of crd; `crd.off` ends all. A serv
   - `box`: Claude's input box with the cursor in it (any height, clipped, `!` mode, below a dialog put aside). `none`: no dialog
     the user could answer: a shell, an editor, a screen it does not know, or a display not read yet. So the first key behind a new image, which
     comes before the first look, answers no dialog. Keys and pastes say both.
-  - `dialog` with the sum of its rows and options, `part` when its top edge is not on the display (`docs/crd.md`): only what may approve says it (`CrpTermRun.answers`): a digit 1 to 9 outside of an escape sequence, an Enter, Ctrl+Enter,
+  - `dialog` with the sum of its rows and options, `part` when its top edge is not on the display (`docs/crd.md`): only what may approve says it (`CrpTermRun.answers`): a digit 1 to 9 (also of full width) outside of an escape sequence, an Enter, Ctrl+Enter,
     Shift+Tab, and a paste with a digit or an Enter. Shift+Tab approves an edit and a plan. Every key was tried on every kind of dialog of Claude 2.1.358, the table is in
     `docs/crd.md` ("What answers a dialog"); a click of the mouse can approve too and is not covered. `j`, `k` and the arrows move the choice and a space ticks one, so those may still reach a dialog that came meanwhile.
   - A dialog counts as seen 300 ms after it came on the display (`SEE_MS`); a key before that names what was there before it. So the box
     counts that long after it has gone. The box itself, or that a dialog is gone, counts at once.
   - The keys of the bar and the palette say the same as the keyboard: the mode button (Shift+Tab), "y" and Enter, and so does the text of a message with its Enter
-    (`ClaudeControlService.sendClaudeCommand`, `typeKey`). Ctrl-C alone, an Escape or an arrow from outside the terminal, a command typed key by key and the code of a login say nothing.
+    (`ClaudeControlService.sendClaudeCommand`, `typeKey`), a command typed key by key (`sendSlashCommand`) and the code of a login (`submitLoginCode`). Ctrl-C alone and an Escape or an arrow
+    from outside the terminal say nothing.
   - `E_TERM_SEEN`: "obrazovka se mezitím změnila", counted and handled like any refused key: a new image by itself, 1 s without a key,
     nothing sent again. So an answer within 300 to 400 ms of a dialog's appearance is refused.
   - An answer to a `part` is one: a further digit or Enter is not sent ("dialog není vidět celý a jednu klávesu už dostal…", `CrdTabs.CUT`) until the display
