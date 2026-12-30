@@ -421,10 +421,10 @@ val testSeconds = listOf(mapOf(
     "DriftV22IntegrationTest" to 21, "CrdRetryNowIntegrationTest" to 17, "StreamdCharacterizationIntegrationTest" to 10,
     "LazyAttachIntegrationTest" to 9, "FreshLaunchIntegrationTest" to 8,
 ), mapOf(
-    // integrationTest -PcrItHeavy=only (run 52426480909). CmdCrdIntegrationTest comes with crd 0.5.0 (~400 s on the dev
-    // box); a class whose file is not there yet takes no room in the balance.
-    "CmdCrdIntegrationTest" to 400, "TermCrdIntegrationTest" to 252, "StartCrdIntegrationTest" to 122,
-    "InputCrdIntegrationTest" to 98, "CrdEvIntegrationTest" to 95, "TxCrdIntegrationTest" to 79,
+    // integrationTest -PcrItHeavy=only, measured on GHA with crd 0.5.0 (run 52498814761); a class without a file takes no
+    // room in the balance.
+    "TermCrdIntegrationTest" to 655, "CmdCrdIntegrationTest" to 394, "StartCrdIntegrationTest" to 127,
+    "InputCrdIntegrationTest" to 104, "CrdEvIntegrationTest" to 95, "TxCrdIntegrationTest" to 79,
     "TxHandoverIntegrationTest" to 74,
 ).filterKeys { file("src/desktopIntegrationTest/kotlin/com/clauderemote/integration/$it.kt").exists() })
 
