@@ -731,6 +731,9 @@ class RestoreScriptIntegrationTest {
         for (socketGone in listOf(true, false)) {
             if (socketGone) assertTrue(fixture.tmuxSocket.delete(), "could not delete the private socket")
             assertEquals(0, fixture.run("chmod", "755", dir.absolutePath).exit)
+            // the shim hands a plain client's socket over as -S and judges the directory itself, as tmux would
+            val refused = fixture.run("tmux", "list-sessions")
+            assertTrue(refused.exit != 0 && "unsafe permissions" in refused.out, "socketGone=$socketGone: 755 must be refused: $refused")
             assertEquals(0, runDrift().exit, "drift should exit 0. log:\n${fixture.driftLog()}")
             assertEquals("700", modeOf(dir), "socketGone=$socketGone: the socket directory must be private again")
             val plain = fixture.run("tmux", "list-sessions", "-F", "#{session_name}")

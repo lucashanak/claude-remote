@@ -12,14 +12,26 @@
 # $TMUX_TMPDIR/tmux-<uid>/default), resolves symlinks and `..`, and refuses (exit 97) when that is
 # the live socket directory. Otherwise it execs the next real tmux on PATH.
 #
+# tmux itself falls back to /tmp, silently, when it cannot resolve $TMUX_TMPDIR (a directory that does not exist
+# yet, a dangling link, a parent without search permission): the private-looking path is then the LIVE socket.
+# So whenever the socket comes from $TMUX_TMPDIR (no -S and no usable $TMUX, or -L), the shim refuses unless that is
+# an absolute path of an existing directory we may enter. That is stricter than the fallback on purpose: a relative
+# path is private or live depending on the caller's cwd. Then the shim does tmux's make_label() itself and hands the
+# result over as -S, so tmux never looks at $TMUX_TMPDIR: a directory removed after the check is an error, not /tmp.
+#
 # What it CANNOT stop (needs another UID or a mount namespace): a child that calls the real binary
 # by absolute path (/usr/local/bin/tmux) or rebuilds PATH without this directory
-# (`env -i PATH=/usr/bin tmux ...`, a login shell that resets PATH) AND has no private TMUX_TMPDIR.
+# (`env -i PATH=/usr/bin tmux ...`, a login shell that resets PATH) AND has no private TMUX_TMPDIR that exists.
 
-uid=$(id -u)
+refuse() { echo "test-shim tmux: refusing$1" >&2; exit 97; }
+
+shopt -u nocasematch # an exported BASHOPTS would make `-c` and `-C` one flag below
+for tool in realpath dirname mkdir stat; do
+  type -P "$tool" >/dev/null || refuse ": no $tool on PATH, cannot tell which socket this is"
+done
+uid=$UID # not id(1): the caller's PATH decides which one that is
 # TMUX_SHIM_LIVE_DIR is a test seam: the shim's own test points it at a fake directory inside its temp root.
 live_dir=${TMUX_SHIM_LIVE_DIR:-/tmp/tmux-$uid}
-self_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)
 
 canon() { realpath -m -- "$1" 2>/dev/null || printf '%s\n' "$1"; }
 
@@ -39,6 +51,7 @@ while [ "$i" -lt "$n" ]; do
         case "$c" in
           S|L|f|T|c)
             if [ -n "$rest" ]; then val=$rest; rest=""; else i=$((i + 1)); val=${args[$i]:-}; fi
+            case "$c$val" in S|L) refuse ": empty -$c" ;; esac
             [ "$c" = S ] && sock=$val
             [ "$c" = L ] && lname=$val
             ;;
@@ -51,24 +64,60 @@ while [ "$i" -lt "$n" ]; do
   esac
 done
 
+by_tmpdir=0
 if [ "$version_only" = 0 ]; then
   if [ -n "$sock" ]; then eff=$sock
-  elif [ -n "$lname" ]; then eff="${TMUX_TMPDIR:-/tmp}/tmux-$uid/$lname"
-  elif [ -n "${TMUX:-}" ] && [ "${TMUX:0:1}" != "," ]; then eff=${TMUX%%,*}
-  else eff="${TMUX_TMPDIR:-/tmp}/tmux-$uid/default"
+  elif [ -z "$lname" ] && [ -n "${TMUX:-}" ] && [ "${TMUX:0:1}" != "," ]; then eff=${TMUX%%,*}
+  else
+    by_tmpdir=1
+    bad=""
+    case "${TMUX_TMPDIR:-}" in
+      /*) if [ ! -d "$TMUX_TMPDIR" ]; then bad="is not an existing directory"
+          elif [ ! -x "$TMUX_TMPDIR" ]; then bad="is a directory without search permission"
+          # -ef: $( ) drops a newline at the end of the name, which could name another directory
+          elif ! root=$(realpath -e -- "$TMUX_TMPDIR" 2>/dev/null) || [ ! "$root" -ef "$TMUX_TMPDIR" ]; then bad="cannot be resolved"; fi ;;
+      *) bad="is not an absolute path" ;;
+    esac
+    [ -z "$bad" ] ||
+      refuse ": TMUX_TMPDIR '${TMUX_TMPDIR:-}' $bad, tmux could fall back to /tmp, the live server; create the directory first or use a private -S socket"
+    eff=${root%/}/tmux-$uid/${lname:-default}
   fi
-  if [ "$(dirname "$(canon "$eff")")" = "$(canon "$live_dir")" ] || [ "$lname" = default ]; then
-    echo "test-shim tmux: refusing to talk to the live tmux server (socket '$eff'); tests must use a private -S/TMUX_TMPDIR socket" >&2
-    exit 97
-  fi
+  live=0
+  [ "$(dirname "$(canon "$eff")")" = "$(canon "$live_dir")" ] && live=1
+  [ "$lname" = default ] && live=1
+  for f in "$live_dir"/*; do [ "$eff" -ef "$f" ] && live=1; done # a hard link has a path of its own
+  [ "$live" = 0 ] ||
+    refuse " to talk to the live tmux server (socket '$eff'); tests must use a private -S/TMUX_TMPDIR socket"
+fi
+
+if [ "$by_tmpdir" = 1 ]; then
+  # What tmux checks only without -S. No `mkdir -p`: it would bring back a root that somebody just removed.
+  dir=$root/tmux-$uid
+  mkdir -m 700 -- "$dir" 2>/dev/null
+  st=$(stat -c '%u %a %F' -- "$dir" 2>/dev/null) || refuse ": cannot create $dir"
+  # tmux's own words and exit code: a script under test must see what it would see on a real box
+  case "$st" in
+    *" directory") ;;
+    *) echo "$dir is not a directory" >&2; exit 1 ;;
+  esac
+  case "$st" in
+    "$uid "*"0 directory") ;; # nothing for others
+    *) echo "directory $dir has unsafe permissions" >&2; exit 1 ;;
+  esac
+  set -- -S "$eff" "$@"
 fi
 
 real=""
 IFS=: read -r -a dirs <<< "${PATH:-}"
 for d in "${dirs[@]}"; do
   [ -n "$d" ] || continue
-  [ "$(canon "$d")" = "$self_dir" ] && continue
-  if [ -x "$d/tmux" ] && [ ! -d "$d/tmux" ]; then real=$d/tmux; break; fi
+  if [ -x "$d/tmux" ] && [ ! -d "$d/tmux" ]; then
+    # this file, or a copy of it from another checkout: two of them would call each other for ever
+    line=""
+    { read -r _; read -r line; } 2>/dev/null < "$d/tmux"
+    [[ $line == "# Test-only \`tmux\` shim"* ]] && continue
+    real=$d/tmux; break
+  fi
 done
 if [ -z "$real" ]; then
   echo "test-shim tmux: no real tmux on PATH" >&2

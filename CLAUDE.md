@@ -115,6 +115,9 @@ Details live in `docs/`; this file only points at the places of truth and at the
   (root `build.gradle.kts`, `scripts/test-shims/tmux`, keep its exec bit). Never call tmux on the default socket from a test.
   A tmux server a test starts (`SshdFixture`, `DriftWorld`) gets the shims first on its PATH, so a pane never runs the real
   `~/.local/bin/claude`; keep it that way in any new fixture.
+  A `TMUX_TMPDIR` that does not exist (yet) = the LIVE socket: tmux silently takes `/tmp`. Create the directory first and check
+  it (`[ -d "$TMUX_TMPDIR" ] || exit 1`), give every tmux call of your own script an explicit `-S <own path>`, and never run
+  `kill-session` in a loop over `list-sessions`; clean up with `kill-server` on your own `-S`.
 - **Never create a symlink in a test that points outside the test's own temp root, and never use `File.deleteRecursively()` in tests**
   — Kotlin follows directory symlinks. On 2026-11-02 a test with `dirlink -> /tmp` deleted the live tmux socket; drift then relaunched
   all 51 sessions as duplicates. Use `testsupport/safeDeleteTree`; a syntax test enforces it.

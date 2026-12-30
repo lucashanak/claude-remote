@@ -725,7 +725,10 @@ class ReplyServerCommandTest {
             environment().remove("TMUX_PANE")
             redirectErrorStream(true)
         }
-        val start = tmuxEnv(ProcessBuilder("tmux", "-u", "new-session", "-d", "-s", tmux, "-x", "80", "-y", "10", "cat > '${out.absolutePath}'"))
+        // The wrapper by its path: ProcessBuilder looks a bare name up in the JVM's own PATH and would start the shim first,
+        // which hands the wrapper a finished -S, and that wins over the wrapper's -L.
+        val wrapper = File(bin, "tmux").absolutePath
+        val start = tmuxEnv(ProcessBuilder(wrapper, "-u", "new-session", "-d", "-s", tmux, "-x", "80", "-y", "10", "cat > '${out.absolutePath}'"))
             .start()
         val started = start.waitFor(20, java.util.concurrent.TimeUnit.SECONDS)
         if (!started) start.destroyForcibly()
@@ -742,7 +745,7 @@ class ReplyServerCommandTest {
             assertEquals("přidej test; pak commitni;\n", out.readText(Charsets.UTF_8))
         } finally {
             // the private named socket only (wrapper adds -L cr-reply-test, TMUX_TMPDIR is ours)
-            tmuxEnv(ProcessBuilder("tmux", "kill-server")).start().waitFor(20, java.util.concurrent.TimeUnit.SECONDS)
+            tmuxEnv(ProcessBuilder(wrapper, "kill-server")).start().waitFor(20, java.util.concurrent.TimeUnit.SECONDS)
         }
     }
 
