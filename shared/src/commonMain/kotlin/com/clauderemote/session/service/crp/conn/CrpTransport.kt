@@ -1,5 +1,7 @@
 package com.clauderemote.session.service.crp.conn
 
+import kotlinx.coroutines.awaitCancellation
+
 /**
  * The byte pipe of one CRP connection attempt (B0-spec §9.4): in production one exec channel running
  * `crd --stdio` on the exec transport (wired in celek 2, `ExecKind.CRP`); in tests an in-memory pipe.
@@ -82,4 +84,11 @@ internal fun interface CrpTransport {
      * channel — nor counts a strike or a failed open — while one is held. Default: nothing held (a pipe without a lease).
      */
     suspend fun awaitReleased(onHeld: () -> Unit) {}
+
+    /**
+     * Suspends until the transport of the last opened channel is gone and another one is there to open on. [awaitUp]
+     * suspends until the server's transport says it is up. Returns at most once per transport something was opened on, so
+     * whoever cuts its backoff short by it makes one attempt per new transport. Default: never.
+     */
+    suspend fun awaitReplaced(awaitUp: suspend () -> Unit) { awaitCancellation() }
 }

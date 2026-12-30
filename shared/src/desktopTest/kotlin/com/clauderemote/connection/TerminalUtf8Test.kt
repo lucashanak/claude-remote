@@ -105,7 +105,7 @@ class TerminalUtf8Test {
         }
         val ssh = code("src/commonMain/kotlin/com/clauderemote/connection/SshManager.kt").substringAfter("readJob = ").substringBefore("} catch")
         assertTrue("= Utf8Chunks(buf.size) while (" in ssh, "SSH: a new decoder for each read loop")
-        assertTrue(ssh.endsWith("val text = decoder.decode(buf, n) if (text.isNotEmpty()) onOutput(text) } "), "SSH: $ssh")
+        assertTrue(ssh.endsWith("val text = decoder.decode(buf, n) if (text.isNotEmpty() && !ended.get()) onOutput(text) } "), "SSH: $ssh")
         assertEquals(1, Regex("""\bonOutput\(""").findAll(ssh).count(), "SSH: no other way out")
         val perRead = Regex("""\bString\(\s*\w+\s*,\s*0\s*,|\.decodeToString\(\s*0\s*,""")
         val roots = listOf("src/commonMain", "src/desktopMain", "src/androidMain", "../androidApp/src/main", "../desktopApp/src/main")

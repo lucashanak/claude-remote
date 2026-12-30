@@ -12,7 +12,7 @@ import kotlin.test.assertTrue
  */
 class ChannelMeterSitesTest {
     private val roots = listOf("src/commonMain", "src/androidMain", "src/desktopMain", "../androidApp/src/main", "../desktopApp/src/main")
-    private val channelVar = Regex("""\b(?:val|var)\s+(\w+)(?:\s*:[^=\n]+)?\s*=\s*[^\n]*(?:openChannel\(|\bas\??\s+(?:com\.jcraft\.jsch\.)?Channel\w*)""")
+    private val channelVar = Regex("""\b(?:val|var)\s+(\w+)(?:\s*:[^=\n]+)?\s*=\s*[^\n]*(?:openChannel\(|WatchedShell\.open\(|\bas\??\s+(?:com\.jcraft\.jsch\.)?Channel\w*)""")
     private val direct = Regex("""(?:openChannel\([^)]*\)|as\??\s+(?:com\.jcraft\.jsch\.)?Channel\w*\))\s*(?:\.\w+\s*\{[^}]*\}\s*)?\.connect\(""")
     /** The one bare connect each: the meter's own, and the detached opener of ChannelOpen. */
     private val own = setOf("ChannelMeter.kt", "ChannelOpen.kt")
@@ -51,8 +51,8 @@ class ChannelMeterSitesTest {
         return code.substring(open)
     }
 
-    /** Opens the channel and hands it, unconnected, to a block (`use`) that connects it. */
-    private val handsOver = setOf("RemoteExec.kt")
+    /** Opens the channel and hands it, unconnected, to a block (`use`) or a caller that connects it. */
+    private val handsOver = setOf("RemoteExec.kt", "WatchedShell.kt")
 
     private val sources = roots.map(::File).filter { it.isDirectory }.flatMap { d -> d.walkTopDown().filter { it.isFile && it.extension == "kt" } }
 
@@ -69,6 +69,7 @@ class ChannelMeterSitesTest {
         assertEquals(1, hit("(s.openChannel(\"sftp\") as ChannelSftp).connect(5000)"))
         assertEquals(1, hit("val ch = s.openChannel(\"exec\") as ChannelExec\nChannelOpen.connect(ch, 5000)"))
         assertEquals(1, hit("run(s.openChannel(\"exec\"))"))
+        assertEquals(1, hit("val c = com.jcraft.jsch.WatchedShell.open(s)\nc.connect(5000)"))
         assertEquals(0, hit("val ch = s.openChannel(\"exec\") as ChannelExec\nChannelMeter.connect(ch, 5000, \"x\")"))
         assertEquals(0, hit("val ch = s.openChannel(\"exec\") as ChannelExec\nChannelOpen.connect(ch, 5000, ChannelUse(\"x\"))\nsession.connect(9)"))
     }

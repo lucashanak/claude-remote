@@ -164,6 +164,12 @@ internal object ExecTransportPolicy {
     /** Probes in a row that must offer the direct endpoint before the transport moves (hysteresis). */
     const val REROUTE_GOOD_PROBES = 2
 
+    /** Between two moves a new network asks for; the network's news waits that long. */
+    const val REROUTE_EDGE_SPACING_MS = 30_000L
+
+    /** How long a move lets a transfer that runs on the old transport finish before the transport goes. */
+    const val REROUTE_TRANSFER_MS = 600_000L
+
     /** After a move (or a failed try) the route of that server is not touched for this long. */
     const val REROUTE_COOLDOWN_MS = 300_000L
 
@@ -267,6 +273,10 @@ internal class PoolExecTransportManager(
         @Volatile var pendingLessee: Any? = null
         /** When the route of this server last moved, or a move was tried (clock); the F1 cooldown counts from it. */
         @Volatile var lastRerouteAt = Long.MIN_VALUE / 2
+        /** A new default network appeared: whoever sits on the fallback looks for the direct endpoint now. */
+        val networkEdge = java.util.concurrent.atomic.AtomicBoolean(false)
+        /** The lessees of transports moved away from that still let a transfer finish; [close] ends them too. */
+        val draining = java.util.concurrent.CopyOnWriteArrayList<Any>()
         @Volatile var closed = false
         @Volatile var wanted = false
         @Volatile var networkLost = false
@@ -336,9 +346,9 @@ internal class PoolExecTransportManager(
         val e = entries[serverId] ?: return
         // All of it under the entry lock: a concurrent ensure() either ran before (and its run is the one
         // released here) or runs after (and owns a fresh run this close never touches).
-        val lessee: Any
+        val lessees: List<Any>
         synchronized(e) {
-            lessee = e.lessee
+            lessees = e.draining + e.lessee
             e.closed = true
             e.wanted = false
             e.generation.incrementAndGet()
@@ -349,7 +359,7 @@ internal class PoolExecTransportManager(
             poolOf(serverId).setExecForwardsOwned(serverId, false)
             e.wake.trySend(Unit)
         }
-        scope.launch(kotlinx.coroutines.NonCancellable) { poolOf(serverId).release(lessee) }
+        scope.launch(kotlinx.coroutines.NonCancellable) { lessees.forEach { poolOf(serverId).release(it) } }
     }
 
     override fun onNetworkLost() {
@@ -367,7 +377,12 @@ internal class PoolExecTransportManager(
 
     override fun onNetworkAvailable() {
         for (e in entries.values) {
-            synchronized(e) { if (!e.closed && e.wanted) e.wake.trySend(Unit) }
+            synchronized(e) {
+                if (!e.closed && e.wanted) {
+                    e.networkEdge.set(true)
+                    e.wake.trySend(Unit)
+                }
+            }
         }
     }
 
@@ -561,7 +576,11 @@ internal class PoolExecTransportManager(
                     if (unbound.isNotEmpty() && !e.closed && !e.networkLost && pool.isUsable(session!!)) {
                         unbound = registerForwards(session!!, eff!!, unbound, again = true)
                     }
-                    if (e.closed || e.networkLost || !ExecTransportPolicy.onFallback(server, via)) continue
+                    if (e.closed || e.networkLost) continue
+                    if (!ExecTransportPolicy.onFallback(server, via)) {
+                        e.networkEdge.set(false)   // nothing to look for; a fallback much later is no new network
+                        continue
+                    }
                     val target = reroute.tick(e, server, upAt) ?: continue
                     val moved = moveTo(e, token, server, session, lessee, eff!!, via, target, unbound) ?: continue
                     com.clauderemote.connection.ChannelOpen.watch(session!!, null)
@@ -611,6 +630,11 @@ internal class PoolExecTransportManager(
     private fun msSince(startNs: Long): Long = (nanoTime() - startNs) / 1_000_000
 
     /**
+     * A new default network ([Entry.networkEdge]) is asked about at once, in the foreground, whatever the schedule and
+     * the cooldown say, and one good answer moves: what the periodic probes guard against, a direct path that comes and goes
+     * on an unchanged network, is not the question then. One probe per edge; a bad one counts as the periodic probe of its
+     * minute. Within [ExecTransportPolicy.REROUTE_EDGE_SPACING_MS] of the last move the edge waits (a Wi-Fi that flaps).
+     *
      * F1 schedule of one transport on the fallback: a probe (a fresh resolve, as the exec transport) at most every
      * [ExecTransportPolicy.REROUTE_PROBE_EVERY_MS], the first after [ExecTransportPolicy.REROUTE_DWELL_MS], only in the
      * foreground and outside the cooldown after a move; [ExecTransportPolicy.REROUTE_GOOD_PROBES] good ones in a row make a
@@ -621,6 +645,7 @@ internal class PoolExecTransportManager(
         private var lastTick = upAt
         private var good = 0
         private var probe: kotlinx.coroutines.Job? = null
+        private var onEdge = false
         /** What the last probe's resolve offered (null: it failed or was cancelled). Written by the probe, read after it ended. */
         @Volatile private var offered: com.clauderemote.model.SshServer? = null
 
@@ -646,14 +671,18 @@ internal class PoolExecTransportManager(
                 val direct = offered != null && ExecTransportPolicy.viaOf(server, offered) == ExecTransportPolicy.VIA_TS
                 good = if (direct) good + 1 else 0
                 FileLogger.log(TAG, "Exec transport ${server.name} reroute probe: " +
-                    (if (direct) "direct endpoint offered" else "still the fallback") + " ($good/${ExecTransportPolicy.REROUTE_GOOD_PROBES})")
-                if (good < ExecTransportPolicy.REROUTE_GOOD_PROBES) return null
+                    (if (direct) "direct endpoint offered" else "still the fallback") +
+                    if (onEdge) " (new network)" else " ($good/${ExecTransportPolicy.REROUTE_GOOD_PROBES})")
+                if (if (onEdge) !direct else good < ExecTransportPolicy.REROUTE_GOOD_PROBES) return null
                 good = 0
                 return offered
             }
-            if (now - upAt < ExecTransportPolicy.REROUTE_DWELL_MS) return null
-            if (now - lastProbeAt < ExecTransportPolicy.REROUTE_PROBE_EVERY_MS) return null
-            if (now - e.lastRerouteAt < ExecTransportPolicy.REROUTE_COOLDOWN_MS) return null
+            onEdge = now - e.lastRerouteAt >= ExecTransportPolicy.REROUTE_EDGE_SPACING_MS && e.networkEdge.getAndSet(false)
+            if (!onEdge) {
+                if (now - upAt < ExecTransportPolicy.REROUTE_DWELL_MS) return null
+                if (now - lastProbeAt < ExecTransportPolicy.REROUTE_PROBE_EVERY_MS) return null
+                if (now - e.lastRerouteAt < ExecTransportPolicy.REROUTE_COOLDOWN_MS) return null
+            }
             lastProbeAt = now
             offered = null
             probe = scope.launch {
@@ -665,7 +694,7 @@ internal class PoolExecTransportManager(
                 } catch (_: Exception) {
                     null
                 }
-            }
+            }.also { if (onEdge) it.invokeOnCompletion { e.wake.trySend(Unit) } }
             return null
         }
     }
@@ -731,8 +760,17 @@ internal class PoolExecTransportManager(
         unregisterForwards(oldSession, oldEff, oldEff.portForwards - oldUnbound.toSet())
         val unbound = registerForwards(newSession, target, tries = ExecTransportPolicy.FORWARD_BIND_TRIES)
         FileLogger.log(TAG, "Exec transport ${server.name} rerouted $oldVia -> $newVia in ${msSince(m0)}ms route=${pool.routeOf(newSession)}")
+        e.draining.add(oldLessee)
         scope.launch(kotlinx.coroutines.NonCancellable) {
             delay(rerouteDrainMs)
+            // an upload or an SFTP copy on it goes on to its end, the answer to its last byte included
+            kotlinx.coroutines.withTimeoutOrNull(ExecTransportPolicy.REROUTE_TRANSFER_MS) {
+                while (TransportBusy.busy(oldSession) && oldSession.isConnected) {
+                    while (TransportBusy.busy(oldSession) && oldSession.isConnected) delay(200)
+                    delay(rerouteDrainMs)
+                }
+            }
+            e.draining.remove(oldLessee)
             pool.release(oldLessee)
         }
         return Moved(newSession, newLessee, newVia, unbound)

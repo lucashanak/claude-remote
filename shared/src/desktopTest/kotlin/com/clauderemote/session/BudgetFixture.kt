@@ -45,6 +45,23 @@ object BudgetFixture {
         (f.get(pool) as MutableList<Any>).add(t)
     }
 
+    /** [connectedManager] with a shell sshd can close ([sshdCloses]) and that types into [target]; [m] rides [session] in [pool]. */
+    internal fun watchedShell(m: SshManager, session: Session, pool: ServerTransportPool, target: ServerTransportPool.Target): com.jcraft.jsch.WatchedShell {
+        val shell = com.jcraft.jsch.WatchedShell::class.java.getDeclaredConstructor().also { it.isAccessible = true }.newInstance()
+        fun set(name: String, v: Any) = SshManager::class.java.getDeclaredField(name).also { it.isAccessible = true }.set(m, v)
+        injectTransport(pool, session, 1)
+        set("session", session); set("channel", shell); set("leased", true)
+        m.into = target
+        return shell
+    }
+
+    internal fun sshdCloses(shell: com.jcraft.jsch.WatchedShell) =
+        com.jcraft.jsch.WatchedShell::class.java.getDeclaredField("closedBySshd").also { it.isAccessible = true }.setBoolean(shell, true)
+
+    /** Our CLOSE was asked for. */
+    internal fun closeAsked(shell: com.jcraft.jsch.WatchedShell): Boolean =
+        com.jcraft.jsch.Channel::class.java.getDeclaredField("close").also { it.isAccessible = true }.getBoolean(shell)
+
     /** An [SshManager] whose session is [session] and whose shell reads connected: what a connected tab looks like to the registry. */
     fun connectedManager(storage: ServerStorage, session: Session, pool: ServerTransportPool? = null): SshManager {
         val m = SshManager(storage, transportPool = pool)

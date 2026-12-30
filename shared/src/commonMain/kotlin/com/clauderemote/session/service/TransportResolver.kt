@@ -95,6 +95,9 @@ internal class TransportResolver(
     private val resolvedTransportCache = java.util.concurrent.ConcurrentHashMap<String, ResolvedTransport>()
     private val RESOLVE_TTL_MS = 10_000L
 
+    /** When the last new network came ([clock]): the exec transport, which asks because of it, takes no older decision. */
+    @Volatile private var availableAt = Long.MIN_VALUE
+
     /**
      * How long a caller of AUTO waits for the probe before it takes Cloudflare (dávka Q0a), counted from its own
      * arrival. From the phone log (9.-24. 12.): first attempt median 38 ms, p99 1 251 ms (a lost SYN retransmitted
@@ -508,7 +511,7 @@ internal class TransportResolver(
     private fun cached(serverId: String, forExec: Boolean): com.clauderemote.model.SshServer? =
         resolvedTransportCache[serverId]?.takeIf {
             clock() - it.at in 0 until RESOLVE_TTL_MS && wallClock() - it.wallAt in 0 until RESOLVE_TTL_MS &&
-                !(forExec && it.probeFailed)
+                !(forExec && (it.probeFailed || it.at < availableAt))
         }?.eff
 
     private fun cacheDecision(serverId: String, eff: com.clauderemote.model.SshServer, probeFailed: Boolean) {
@@ -613,6 +616,7 @@ internal class TransportResolver(
      * probe could not reach a moment ago may be reachable now. A direct decision stays.
      */
     fun onNetworkAvailable(): Unit = synchronized(lock) {
+        availableAt = clock()
         probes.filterValues { clock() - it.startedAt >= YOUNG_PROBE_MS }.keys.toList().forEach(::discardProbe)
         resolvedTransportCache.values.removeIf { it.probeFailed }
     }

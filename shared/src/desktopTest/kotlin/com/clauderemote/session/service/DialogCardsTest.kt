@@ -460,6 +460,28 @@ class DialogCardsTest {
             "CR_DLG KIND ${DialogFixtures.kindLine(fixture)}\nCR_DLG SCREEN\n${java.util.Base64.getEncoder().encodeToString(z.toByteArray())}\n"
     }
 
+    /** An answer checks the dialog it goes to; what the tab's old shell may still deliver would land in the next one. */
+    @Test fun noAnswerGoesOutWhileTheOldShellMayStillType() = app { a ->
+        val replies = Collections.synchronizedList(mutableListOf<String>())
+        a.control.replyExecOverride = { _, cmd -> replies += cmd; "CR_REPLY SENT\n" }
+        a.says = { printed(DialogOutcome.SENT, "box", "perm 1") }
+        val token = DialogToken("perm 1", "%1:2", "bash")
+        var closed = false
+        a.registry.transportPool("srv").closing(
+            com.clauderemote.connection.ServerTransportPool.Target("another tab", a.tmux), com.jcraft.jsch.FakeSession(),
+        ) { closed }
+        try {
+            assertEquals(DialogOutcome.OLD_INPUT, a.control.dialogStep(a.sid, token, DialogAct.Yes).outcome)
+            for (approve in listOf(true, false)) {
+                assertEquals(RefuseReason.OLD_INPUT, a.control.sendCheckedReply(a.sid, ServerExpectation.Idle, "y", approve = approve))
+            }
+            assertTrue(a.execs.isEmpty() && replies.isEmpty(), "nothing ran")
+        } finally { closed = true }
+        assertEquals(DialogOutcome.SENT, a.control.dialogStep(a.sid, token, DialogAct.Yes).outcome)
+        assertEquals(null, a.control.sendCheckedReply(a.sid, ServerExpectation.Idle, "text"))
+        assertEquals(1, replies.size)
+    }
+
     /** The plain case: the chat is open, the hook comes and then the detector's sighting. The card's answer needs neither's key. */
     @Test fun aDialogOfTheSessionOnTheDisplayIsAnswered() = app { a ->
         val t = System.currentTimeMillis()

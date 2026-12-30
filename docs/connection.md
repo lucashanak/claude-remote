@@ -413,8 +413,8 @@ suspend fun launchSession(
     answer) and then:
     - no answer and silence of 5 s + (bytes written in the last 30-60 s) / 20 kB/s, at most 30 s (any incoming byte
       starts it anew; `LinkPulse`: the socket streams of `TransportWriteGuard`, the pipe of `CloudflareProxy`): the
-      transport is dead. Only this verdict reports the pooled transport dead, and closes its socket (else the pool's disconnect
-      waits behind the write stuck in it). A key into a dead link: about 5 s; but the
+      transport is dead. Only this verdict reports the pooled transport dead, and closes its socket (else whatever writes on
+      it next waits behind the stuck write). It is given also when the tab was closed meanwhile ("Coming back sooner"). A key into a dead link: about 5 s; but the
       bytes counted include delivered ones, so within a minute of an upload or a paste over ~500 kB (also in the middle
       of one) it takes up to 30 s;
     - answered, and the piece still does not move 5 s later: the program does not read. Only this tab's channel is closed
@@ -759,7 +759,7 @@ Tailscale strike rule and reconnects after a backoff.
   - Accepted limits: a direct path that is slower than 1.8 s without a freeze (phone log 9.-24. 12.: 4 of 436
     successful probes) goes over Cloudflare for whoever gives up; a wave can then split over both paths (channels are
     counted per transport, so it costs transports only). On a mobile-to-Wi-Fi start the exec transport may already have
-    taken Cloudflare before Wi-Fi appeared; it returns by its reroute probes.
+    taken Cloudflare before Wi-Fi appeared; it returns by the probe that `onAvailable` starts.
   The exec transport resolves inside `withContext(ResolveForExec)` and does not take a cached decision that
   came from a FAILED probe (the tabs take it for 10 s): it joins the running probe or starts one, and every attempt
   may wait its 1.8 s again. Its reroute probe adds `ResolveFully` and waits for the probe's own answer (it runs
@@ -769,8 +769,8 @@ Tailscale strike rule and reconnects after a backoff.
   it has lived 60 s, at most one probe (a fresh `resolve` as the exec transport) per 60 s, only in the foreground,
   never within 5 min of the last move or tried move (`ExecTransportPolicy.REROUTE_*`). Two probes IN A ROW that
   offer the direct endpoint move it, make-before-break: lease the new transport, publish it (`generation++`, state
-  `Up(newVia)`), move the port forwards, and let the old transport go 5 s later. A failed move keeps the old transport
-  and is no strike. The probe runs detached, so a death is still noticed while it runs; a gap of more than 30 s
+  `Up(newVia)`), move the port forwards, and let the old transport go 5 s later (later while a transfer runs on it). A failed move keeps the old transport
+  and is no strike. A new default network is asked about at once ("Coming back sooner"). The probe runs detached, so a death is still noticed while it runs; a gap of more than 30 s
   between two watch passes (a wake from Doze) restarts the schedule, so the wake adds no probe to its reconnect wave.
 - A `DownNetwork` nudge (from `session()`/`await()`) is limited to once per 2 s in the foreground
   and once per half retry period in the background, so a poller does not turn the slow
@@ -808,6 +808,89 @@ Tailscale strike rule and reconnects after a backoff.
   sshd frees both in one cancel), the forward would be bound on the other family only: jsch counts it bound, nothing
   retries it, and clients of the held family are refused until the transport ends. It is not bound on `127.0.0.1`
   explicitly, because that would drop the ::1 listener that `localhost` clients may try first.
+
+### Coming back sooner
+
+- **A new connection takes no input before the old one's surely ended.** Both type into the same tmux session, so a late "1" or
+  Enter of the old one could confirm another dialog. `SshManager.connect` gets what it types into (`into`: tab and tmux session;
+  either one names it) and, once its channel is open and before anything is written to it, waits in
+  `ServerTransportPool.awaitOldInput` until every closed shell of the same target is over. Over means:
+  - sshd closed the channel. It does so only once the pty took all input that came before our CLOSE. JSch's `Channel.disconnect`
+    forgets the channel before the answer comes, so shells are `com.jcraft.jsch.WatchedShell`: it sends the CLOSE, is read on
+    until sshd answers and tells sshd's CLOSE from the end of its own session;
+  - or the transport's socket is closed. All our sockets have `SO_LINGER 0` (`TransportWriteGuard`, the WebSocket of
+    `CloudflareProxy`): closed, they drop what was not sent, where the kernel would go on delivering it for minutes.
+    **Over Cloudflare or another tunnel (Tailscale) this is not certain:** what the tunnel has taken over it may still deliver
+    after the new connection's input, a single key too. Only sshd's CLOSE is certain there.
+  An end not confirmed 5 s after the close (`OLD_INPUT_WAIT_MS`, counted from the close, not from the new connection) costs the
+  whole transport: its socket is closed, and the tabs that ride it reconnect (their input stood in the same socket). When not
+  even that can be done the connect fails. Meanwhile the tab is not ACTIVE: it shows "Reconnecting", what is typed is refused with
+  "Not connected — not sent", nothing is kept for later. ET, mosh and a terminal over crd wait at the same place
+  (`SessionOrchestrator.awaitOldInput`). The closed shells are kept per process, not per pool: a recreated Android activity builds a
+  new orchestrator with pools of its own, and `shutdown()` announces the replaced one's shells (`announceEnd`) before it lets their
+  last input land. The 5 s count from that announcement, so a big paste over a slow link has 5 s to land instead of 10 s when the
+  new activity opens the same session again; counted from the close itself, the new shell would wait up to 15 s.
+  An old shell belongs to the machine, not to the server entry: one saved twice (its LAN address and its tunnel) is
+  known by its host key (`Machine`), or by the address when the two entries saved keys of different types. Another machine with a
+  session of the same name does not wait. An ordinary reconnect takes no longer for it: the old shell's end is confirmed while the new channel opens.
+- **What goes in another way is refused while an old shell may still type** (`ConnectionRegistry.oldInputPending`): a chat message
+  or Escape over crd, a checked reply (notification, watch, Velín, Jarvis) and a step of the dialog card. All of them work without
+  the tab's terminal, so nothing else holds them back. It is one look, no wait: nothing is sent, put off or sent another way, a
+  message stays in the strip as "Nedošlo", from where it can go back into the field. An end not confirmed after 5 s is closed by that
+  look too, so the next try passes. A shell counts as old from its loss (a write given up, a full input queue), not only from its
+  `disconnect()`, which for a tab parked in the background comes with the return. The 5 s run from the loss too, for sshd is asked
+  to close the shell right then; by themselves they cost nobody anything. Only a new connection to that very session, or an answer
+  or message for it, closes the transport over an unconfirmed end, and its neighbours with it. That the card and "Ano"
+  compare the screen in the same step as the key is not enough: it proves which dialog this key goes to, while the old input
+  comes behind it, into the next one. A text reply does not compare the screen at all.
+- **A tab closed while it connects keeps nothing.** `disconnect()` may come before the pool has a lease to give back; the connect
+  gives it back itself once the handshake ends (`SshManager.giveUp`), also when its caller was cancelled.
+- **Closing a tab never waits for a dead link.** A tab's CLOSE is a packet, and it waits behind a write stuck in the socket.
+  `SshManager.disconnect` waits 1 s for it to go out (`CLOSE_WAIT_MS`; not at all when another tab of the transport already waits),
+  then leaves the closing to the background and tells the pool (`ServerTransportPool.abandon`):
+  - other tabs still ride the transport: it stays, and the closed one keeps its slot until sshd confirmed its close. Nobody
+    new is leased onto it meanwhile. It is closed on the write watchdog's verdict, which the closed tab's own stuck write still
+    gives, so a quiet sibling learns of the dead link: "dead" (silence, see "One input queue"), or a piece still not written after
+    60 s although the server is heard, for nothing else would end the closed shell; or when a new connection to the closed tab's
+    session needs it (above);
+  - only such tabs are left: the pool forgets the transport and closes its socket at once.
+  A transport of the tab's own (no pool) loses its socket the same way. The next connection of the same `SshManager` shares nothing
+  with the one still closing (end flag, write lock, lease, session), and nothing the closed one still reads is shown or answered.
+- **The last tab's last input still lands.** A CLOSE that went out is not yet an input that arrived, and closing the socket would
+  drop it. So a transport whose last tab was closed stays until sshd confirmed the close, at most 30 s (`LANDING_MS`), out of the pool.
+- **No `disconnect()` under the pool's lock.** Under it a transport is only taken off the list; the disconnect runs in the
+  background, and after 300 ms (`CUT_WAIT_MS`) its socket is closed (`LinkPulse.abort`): a dead link nobody reported yet still looks
+  usable, and a `disconnect()` waits behind a write stuck in it (an upload on the exec transport), once for over 90 s. Transports
+  known to be dead, and all of them in `teardownAll`, lose their socket first. Over Cloudflare `abort` cancels the WebSocket.
+- **A new exec transport ends the CRP backoff** (`CrpTransport.awaitReplaced`): another transport than the one of the last attempt
+  runs now (a look, no lease). One attempt per transport: the next failure on the same
+  one waits the whole backoff. Not cut: the waits the daemon asked for (`busy`, `shutdown`, `superseded`), `proto`, `stale`,
+  `gap`, `daemon-down`, and the cap of 6 attempts in 10 min, which also keeps a relay that kills its transport from looping.
+- **A new default network while the exec transport is on the fallback** (`onNetworkAvailable`): one probe at once, whatever the
+  60 s dwell, the pace and the 5 min cooldown say, and one good answer moves it (make-before-break as in F1). It takes no decision
+  made before the network came. A burst of `onAvailable` makes one move, and within 30 s of a move the next edge waits
+  (`REROUTE_EDGE_SPACING_MS`: a Wi-Fi that flaps); in the background the probe waits for the foreground; an edge seen on the direct
+  path is forgotten. A bad answer counts as the periodic probe of its minute. Every move lets a transfer on the old transport (stdin
+  pump, SFTP: `TransportBusy`) finish, at most 10 min (`REROUTE_TRANSFER_MS`); closing the server ends that transport too.
+- Known limits:
+  - what has already left for a tunnel (cloudflared, Tailscale) or is on its way in the network cannot be taken back. A closed
+    socket's reset goes the same way behind it, so on a direct path it normally arrives before the new connection is through;
+  - two entries of one machine that saved host keys of different types and reach it at different addresses are not known to be one;
+    two machines with the same host key (a clone) count as one, and at worst wait for each other;
+  - a restart of Claude, an account switch and the confirmation of "This session belongs to another account" after it (`OwnerDialog`)
+    do not ask about old input;
+  - an end is unconfirmed also when all input had landed before the link died: then up to 5 s of refusals for nothing. `endInput` is no
+    proof of the contrary: it goes by a time measured for sshd to pass the input on, not by sshd's word;
+  - an old shell is known by its tab or its session's name: a session renamed and then opened in another tab is not recognised;
+  - only shells are watched, not an ET client's input that is already in its forwarded port. The way from crd to SSH needs no watch:
+    a key over crd expires 5 s after it was sent, by the daemon's clock, and the tab falls back to SSH only after 10 s;
+  - input still in the socket when its transport is closed is lost, that of the sibling tabs too;
+  - the write watchdog of a closed tab ends after 60 s with the server heard: where the closed tab wrote nothing, a link that dies
+    is noticed by the keepalive or by the next tab that types;
+  - a stuck write that is no tab input (an upload on a tab's transport) has no watchdog, so with a quiet sibling left the transport
+    stays until that one types;
+  - a command without stdin that runs longer than 5 s on the old exec transport is still cut by a move, and so is the CRP connection,
+    which then reconnects at once.
 
 ### Why a transport ended
 
@@ -1595,7 +1678,8 @@ their own way, "Chat messages over crd" below), and
   costs only the relay for that tag (review B2a-1 RK-12).
 - **Fallback causes and Off.** `absent` (exit 127 before the magic), `version`, `off` (`~/.claude-remote/crd.off`)
   park the connection until the next bootstrap or app start; `hung`, `proto` are strikes (3 in 10 min ⇒ Off until the
-  app restarts, as a repeated `superseded` is); `eof`, `daemon-down`, `timeout` back off; `shim-held` waits for the
+  app restarts, as a repeated `superseded` is); `eof`, `daemon-down`, `timeout` back off (a new exec transport ends some of
+  these waits, "Coming back sooner"); `shim-held` waits for the
   stuck shim's permit (Permit above) without an attempt or a strike. Strike-Off, the `E_DENIED`
   counts and the parity switches live as long as the process (`CrpProcessState`), not the orchestrator an activity
   recreation replaces; switching crd off and on again does not lift them. Without the JSch window field (below), or
@@ -1666,6 +1750,8 @@ is what it was before (`ChatThroughCrdTest.withCrdInOffEveryWriteIsTodays`).
   `/login` and its code, `/limit-reset`, terminal keys, an empty Enter (only the terminal view sends one), the "y"/"n"
   buttons, the dialog card (its own script over exec, [architecture.md](architecture.md#dialog-cards)), the command palette,
   Jarvis, the watch and the notifications.
+- **Not beside an old shell.** While a closed shell of the session may still deliver what was typed into it, the message is
+  refused, never put off or typed into the terminal instead ("Coming back sooner").
 - **The frame.** One IN = one whole message (`<text>\r`) or one Escape byte, at most 32 768 bytes with the Enter
   (`CrpInputText`; a longer message takes the terminal). Line ends become `\n`, other control characters go. `iseq` counts per
   connection across all sessions and is allocated and written under one lock (`CrpLink.input`); `exp` is the daemon's clock

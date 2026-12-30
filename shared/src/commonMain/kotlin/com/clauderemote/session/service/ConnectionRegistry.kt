@@ -191,7 +191,14 @@ internal class ConnectionRegistry(
      * [ExecTransportManager.keepsShellCap]), so a wave in that window does not open a transport per 3 tabs.
      */
     fun transportPool(serverId: String): ServerTransportPool =
-        transportPools.getOrPut(serverId) { ServerTransportPool(serverStorage, execWired = { execUp(it.id) || execKeepsShellCap(it.id) }) }
+        transportPools.getOrPut(serverId) { ServerTransportPool(serverStorage, execWired = { execUp(it.id) || execKeepsShellCap(it.id) }, serverId = serverId) }
+
+    /**
+     * A closed shell may still bring input into [tab]'s session: what goes in another way than through the tab's terminal (the chat over
+     * crd, a checked answer over exec) is refused then, for the old input would come behind it, into the next dialog. Waits for nothing.
+     */
+    suspend fun oldInputPending(tab: com.clauderemote.model.ClaudeSession): Boolean =
+        transportPool(tab.server.id).oldInputPending(com.clauderemote.connection.ServerTransportPool.Target(tab.id, tab.tmuxSessionName))
 
     /** C1 (H7): the exec transport of [serverId] is being replaced for channel health; the shells keep the cap of 8. */
     internal fun execKeepsShellCap(serverId: String): Boolean =

@@ -15,6 +15,7 @@ import java.net.Socket
 import java.util.concurrent.CopyOnWriteArrayList
 import kotlin.test.AfterTest
 import kotlin.test.Test
+import kotlin.test.assertEquals
 import kotlin.test.assertTrue
 
 /**
@@ -52,6 +53,30 @@ class TransportResolverDeadlineGoalTest {
         val tookMs = (System.nanoTime() - t0) / 1_000_000
         assertTrue(eff.useCloudflareProxy)
         assertTrue(tookMs < 3_000, "the SSH connect could start only after ${tookMs}ms")
+    }
+
+    /** The exec transport asks because of the new network, so a decision made before it is no answer. */
+    @Test fun aNewNetworkIsNotAnsweredWithAnOlderDecision() {
+        val asked = java.util.concurrent.atomic.AtomicInteger()
+        ServerSocket(0, 50, java.net.InetAddress.getLoopbackAddress()).use { sshd ->
+            Thread {
+                while (true) runCatching { sshd.accept().use { asked.incrementAndGet(); it.getOutputStream().write("SSH-2.0-test\r\n".toByteArray()); Thread.sleep(50) } }
+                    .getOrNull() ?: if (sshd.isClosed) break else continue
+            }.apply { isDaemon = true; start() }
+            val r = resolver()
+            val s = server.copy(port = sshd.localPort)
+            fun ask(forExec: Boolean) = runBlocking { kotlinx.coroutines.withContext(if (forExec) ResolveForExec else kotlin.coroutines.EmptyCoroutineContext) { r.resolveTransport(s) } }
+            ask(true); ask(true)
+            assertEquals(1, asked.get(), "one probe for both")
+            Thread.sleep(400)
+            r.onNetworkAvailable()
+            ask(false)
+            assertEquals(1, asked.get(), "a tab takes the decision that is there")
+            ask(true)
+            assertEquals(2, asked.get(), "the exec transport asks again")
+            ask(true)
+            assertEquals(2, asked.get())
+        }
     }
 
     /** The orchestrator has no unit seam for this: the resolver forgets "probe failed" BEFORE the exec transports wake. */

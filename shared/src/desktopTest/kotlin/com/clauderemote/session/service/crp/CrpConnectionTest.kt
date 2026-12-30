@@ -923,6 +923,26 @@ class CrpConnectionTest {
         }
     }
 
+    /** A new transport ends a backoff, but not the wait the daemon asked for. */
+    @Test
+    fun aNewTransportEndsABackoffButNotAWaitTheDaemonAskedFor() = runTest {
+        val fake = FakeCrd()
+        val h = newConn(fake, transport = object : CrpTransport by fake {
+            override suspend fun awaitReplaced(awaitUp: suspend () -> Unit) {}   // another transport is always there
+        })
+        h.conn.start()
+        val a = fake.next(1)
+        a.expect(CrpType.HELLO)
+        a.raw(Crp.MAGIC); a.frame(CrpType.BYE, bye("E_BUSY", 2_000)); runCurrent()
+        val wait = down(h).retryInMs!!
+        advanceTimeBy(wait - 1); runCurrent()
+        assertEquals(1, fake.all.size, "an attempt before the time the daemon asked for")
+        advanceTimeBy(2); runCurrent()
+        val b = fake.next(1)
+        b.expect(CrpType.HELLO); b.eof(); runCurrent()
+        assertEquals(3, fake.all.size, "the new transport is tried without the backoff")
+    }
+
     @Test
     fun vector44OffParksAndShutdownWaitsRetryMsOnceThenBackoff() = runTest {
         val h = newConn()

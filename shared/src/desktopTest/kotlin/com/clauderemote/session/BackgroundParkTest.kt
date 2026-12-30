@@ -458,6 +458,32 @@ class BackgroundParkTest {
         assertTrue(shells.isEmpty(), "no reconnect started")
     }
 
+    /** Nobody disconnects the shell of a parked tab before the return, while its notification can be answered. */
+    @Test fun aReplyToAParkedTabIsRefusedWhileItsLostShellMayStillType() {
+        val o = orchestrator(graceMs = 60_000)
+        val t = tab("t1", SessionStatus.ACTIVE)
+        val pool = o.connectionRegistry.transportPool(server.id)
+        val m = SshManager(storage, transportPool = pool, maxQueuedBytes = 10)
+        val shell = BudgetFixture.watchedShell(m, FakeSession(), pool, com.clauderemote.connection.ServerTransportPool.Target("t1", t.tmuxSessionName))
+        o.connectionRegistry.putSsh("t1", m)
+        val gate = CountDownLatch(1)
+        m.openInputForTest(object : java.io.OutputStream() { override fun write(b: Int) { gate.await() } })
+        m.onLostForTest { o.onShellLost(t, {}) }
+        val sent = CopyOnWriteArrayList<String>()
+        o.claudeControlForTest.replyExecOverride = { _, cmd -> sent += cmd; "CR_REPLY SENT\n" }
+        fun reply() = runBlocking { o.claudeControlForTest.sendCheckedReply("t1", com.clauderemote.session.service.ServerExpectation.Idle, "ano") }
+        try {
+            o.setAppHidden(true)
+            repeat(4) { m.sendInput("12345") }
+            eventually("the tab is parked") { "t1" in o.bgParkedForTest }
+            assertEquals(com.clauderemote.session.service.RefuseReason.OLD_INPUT, reply())
+            assertTrue(sent.isEmpty())
+            BudgetFixture.sshdCloses(shell)
+            assertNull(reply())
+            assertEquals(1, sent.size)
+        } finally { gate.countDown(); BudgetFixture.sshdCloses(shell) }
+    }
+
     @Test fun theRetryLoopStopsWhenItWakesWhileHidden() {
         val o = orchestrator(graceMs = 60_000)
         var failNext = true

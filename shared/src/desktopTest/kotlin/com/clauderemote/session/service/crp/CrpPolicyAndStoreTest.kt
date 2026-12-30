@@ -101,6 +101,18 @@ class CrpPolicyAndStoreTest {
         assertEquals(Decision.Retry(20_000), p.decide(CrpCause.EOF, null, 11 * min, true)) // the window moved on
     }
 
+    /** What a dead transport brought about; never a wait the daemon asked for, a strike of the protocol or the cap. */
+    @Test
+    fun aNewTransportCutsOnlyTheWaitsOfADeadOneAndNotTheCap() {
+        val p = CrpRetryPolicy(Random(1))
+        val cut = setOf(CrpCause.EOF, CrpCause.TIMEOUT, CrpCause.NO_CHANNEL, CrpCause.TERM_SILENT, CrpCause.HUNG)
+        for (c in CrpCause.entries) assertEquals(c in cut, p.cutByTransport(c, 0, false), "$c")
+        repeat(6) { p.onAttempt(it * 1_000L) }
+        assertEquals(false, p.cutByTransport(CrpCause.EOF, 7_000, false), "the cap holds")
+        assertEquals(true, p.cutByTransport(CrpCause.EOF, 7_000, true), "a terminal's cap is its own")
+        assertEquals(true, p.cutByTransport(CrpCause.EOF, 11 * min, false), "the window moved on")
+    }
+
     // ---- store ----
 
     @Test

@@ -19,6 +19,8 @@ import kotlin.random.Random
  * - `gap` (B2b V1 a): at once (a durable stream lost its place; the daemon is fine), but a 4th within [windowMs] — after
  *   [gapLimit] — takes the normal backoff, without a strike (the wait is the lease and the watcher's bounce, KBK-11);
  * - cap: at most [reconnectCap] attempts within [windowMs], else the next waits at least [capDelayMs].
+ * - a new exec transport ends the wait after an `eof`, `timeout`, `no-channel`, `term-silent` or `hung` at once, one
+ *   attempt per transport ([CrpTransport.awaitReplaced]), but not a wait the cap below or the daemon asked for;
  * - with a terminal on the display (`terminal`, batch B7): `eof`, `timeout`, `no-channel`, `term-silent` are retried within
  *   0–500 ms, then after 1, 2 and 4 s, then by the backoff; from the start again when the transport came back or a terminal was
  *   shown ([terminalFresh]) or a connection held [termHealthyMs]. Such attempts have a cap of their own, [termCap] within
@@ -50,6 +52,9 @@ internal class CrpRetryPolicy(
     companion object {
         /** The ends a waiting terminal is retried quickly after. */
         val TERM_QUICK = setOf(CrpCause.EOF, CrpCause.TIMEOUT, CrpCause.NO_CHANNEL, CrpCause.TERM_SILENT)
+
+        /** The ends a dead transport brings about; their wait is not for the daemon. */
+        val TRANSPORT_ENDS = TERM_QUICK + CrpCause.HUNG
     }
 
     sealed interface Decision {
@@ -128,12 +133,17 @@ internal class CrpRetryPolicy(
             CrpCause.SHIM_HELD, CrpCause.TERM_SILENT ->
                 backoff(foreground)
         }
+        return Decision.Retry(if (atCap(now, terminal)) maxOf(base, capDelayMs) else base)
+    }
+
+    private fun atCap(now: Long, terminal: Boolean): Boolean {
         trim(attempts, now)
         trim(termAttempts, now)
-        val full = if (terminal) termAttempts.size >= termCap else attempts.size >= reconnectCap
-        val capped = if (full) maxOf(base, capDelayMs) else base
-        return Decision.Retry(capped)
+        return if (terminal) termAttempts.size >= termCap else attempts.size >= reconnectCap
     }
+
+    /** Whether a new transport ends the wait after [cause]: not one the daemon asked for, nor once the attempts reached their cap. */
+    @Synchronized fun cutByTransport(cause: CrpCause, now: Long, terminal: Boolean): Boolean = cause in TRANSPORT_ENDS && !atCap(now, terminal)
 
     private fun backoff(foreground: Boolean): Long {
         val i = step++

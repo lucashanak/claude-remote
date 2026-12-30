@@ -320,8 +320,11 @@ class CrpLayerTest {
                 }
             }
             out.incrementAndGet()
-            ExecLease(id, session, 1) { out.decrementAndGet() }
+            val mine = gen
+            ExecLease(id, session, mine, replaced = { gen != mine }) { out.decrementAndGet() }
         }
+        /** The generation of the transport a lease is given on. */
+        @Volatile var gen = 1L
     }
 
     /** Runs the scheduler's due work (never advancing its clock) until [cond] holds; the JSch side runs in real time. */
@@ -412,6 +415,62 @@ class CrpLayerTest {
         assertEquals(2, side.leases.get())
         assertTrue(l.layer.status(server).cause != "shim-held", "${l.layer.status(server)}")
         assertEquals(emptyList(), synchronized(l.m.stuck) { l.m.stuck.toList() })
+    }
+
+    // ---- a new exec transport ends the backoff ----
+
+    /** The scheduler's time until the HELLO of attempt [i] went out, at most [ms]; the JSch side runs in real time meanwhile. */
+    private fun TestScope.helloWithin(side: ShimSide, i: Int, ms: Long): Long? {
+        val t0 = testScheduler.currentTime
+        while (true) {
+            repeat(10) { runCurrent(); if ((side.chan(i)?.written ?: 0) > 0) return testScheduler.currentTime - t0; Thread.sleep(2) }
+            if (testScheduler.currentTime - t0 >= ms) return null
+            advanceTimeBy(100)
+        }
+    }
+
+    /** The end of the channel of attempt [i] was seen: the connection is in its backoff and the lease is back. */
+    private fun TestScope.ends(l: L, side: ShimSide, i: Int) {
+        side.chan(i)!!.end()
+        until("the end of attempt $i") { stateCause(l) == "eof" && side.out.get() == 0 }
+    }
+
+    private fun TestScope.upOnTheFirstTransport(l: L, side: ShimSide) {
+        until("the first HELLO") { (side.chan(0)?.written ?: 0) > 0 }
+        side.chan(0)!!.daemonSays(welcome())
+        until("up") { l.layer.connection(server)?.state?.value is CrpState.Up }
+    }
+
+    /** The backoffs are 5, 10, 20 s: each new transport is tried at once, and none twice. */
+    @Test fun aNewExecTransportEndsTheBackoffAtOnceAndOnlyOnce() = runTest {
+        val side = ShimSide()
+        val l = layer(lease = side.lease)
+        assertIs<CrpRouted.StageA>(l.layer.route(server, "health", "echo pong", null, 3_000, false))
+        upOnTheFirstTransport(l, side)
+        repeat(3) { i ->
+            l.m.link.value = LinkState.Down
+            ends(l, side, i)
+            l.m.gen++; side.gen++
+            assertNull(helloWithin(side, i + 1, 2_000), "no attempt while the transport is down")
+            l.m.link.value = LinkState.Up("test")
+            val took = helloWithin(side, i + 1, 2_000)
+            assertTrue(took != null && took <= 1_000, "attempt ${i + 2} after the new transport was up: ${took}ms")
+        }
+        ends(l, side, 3)
+        assertNull(helloWithin(side, 4, 30_000), "a second attempt on the same transport within its backoff of 40 s")
+    }
+
+    /** The state still says "up" of the transport that has just died: no attempt is wasted on it. */
+    @Test fun aTransportThatIsGoneButStillSaidToBeUpIsNoNewOne() = runTest {
+        val side = ShimSide()
+        val l = layer(lease = side.lease)
+        assertIs<CrpRouted.StageA>(l.layer.route(server, "health", "echo pong", null, 3_000, false))
+        upOnTheFirstTransport(l, side)
+        ends(l, side, 0)
+        l.m.gen++                                    // gone; no other runs yet
+        assertNull(helloWithin(side, 1, 3_000), "an attempt although no other transport runs")
+        side.gen++
+        assertTrue((helloWithin(side, 1, 1_500) ?: 9_999) <= 1_000, "the new one is tried at once")
     }
 
     // ---- dodatek B2a-5 S3, S4, S5 ---------------------------------------------------------------------------------------

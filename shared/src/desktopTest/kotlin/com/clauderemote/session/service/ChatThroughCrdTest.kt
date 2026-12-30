@@ -619,6 +619,32 @@ class ChatThroughCrdTest {
         }
     }
 
+    /** The tab's last connection may still deliver what was typed into it: behind the message it could answer the next dialog. */
+    @Test fun aMessageOverCrdIsRefusedWhileTheOldShellMayStillType() = runTest {
+        val r = Rig(this, SessionStatus.DISCONNECTED)
+        r.control.reachableWhileDown = { true }
+        val tab = r.tabs.getTab(sid)!!
+        var closed = false
+        r.registry.transportPool("srv").closing(
+            com.clauderemote.connection.ServerTransportPool.Target(sid, tmux), com.jcraft.jsch.FakeSession(),
+        ) { closed }
+        try {
+            for (s in listOf(SessionStatus.DISCONNECTED, SessionStatus.ACTIVE)) for (escape in listOf(false, true)) {
+                r.status(s)
+                if (escape) r.control.sendChatEscape(sid) else r.control.sendMessage(sid, "ano")
+                val end = System.nanoTime() + 5_000_000_000
+                while (r.lines().none { ChatOutbound.OLD_INPUT in it.toString() } && System.nanoTime() < end) { Thread.sleep(10); runCurrent() }
+                assertTrue(r.lines().any { ChatOutbound.OLD_INPUT in it.toString() }, "$s: ${r.lines()}")
+                assertTrue(r.crd.sent.isEmpty(), "$s"); assertEquals("", r.text, "$s: nor another way")
+                r.control.outbound.state.value[sid].orEmpty().forEach { r.control.outbound.drop(sid, it.id) }
+            }
+        } finally { closed = true }   // the closed shells are kept per process
+        assertFalse(r.registry.oldInputPending(tab))
+        r.crd.answers += InOutcome.Applied
+        r.control.sendMessage(sid, "b"); r.run(100)
+        assertEquals(listOf("b\r"), r.crd.sent.map { it.third }, "only the new message, the refused ones are never sent")
+    }
+
     @Test fun anUncertainRenameKeepsAnActiveTabOnItsOwnTerminal() = runTest {
         val r = Rig(this)
         r.control.nameUncertain = { true }

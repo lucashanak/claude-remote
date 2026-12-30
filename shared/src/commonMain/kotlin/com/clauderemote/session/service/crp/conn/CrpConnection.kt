@@ -303,6 +303,14 @@ internal class CrpConnection(
         }
     }
 
+    /** [pause], ended at once by a new transport: a backoff says nothing about one nobody has tried. */
+    private suspend fun pauseForTransport(ms: Long, cause: CrpCause) = coroutineScope {
+        val wait = launch { pause(ms, cause) }
+        val replaced = launch { transport.awaitReplaced(awaitTransport); wait.cancel() }
+        wait.join()
+        replaced.cancel()
+    }
+
     private fun setState(s: CrpState) {
         synchronized(this) { if (stopped != null) return }
         _state.value = s
@@ -350,7 +358,8 @@ internal class CrpConnection(
                 }
                 is CrpRetryPolicy.Decision.Retry -> {
                     setState(CrpState.Down(end.cause, d.delayMs))
-                    pause(d.delayMs, end.cause)
+                    if (policy.cutByTransport(end.cause, clock(), watched())) pauseForTransport(d.delayMs, end.cause)
+                    else pause(d.delayMs, end.cause)
                 }
             }
         }

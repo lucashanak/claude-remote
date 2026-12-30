@@ -34,6 +34,7 @@ import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.isActive
+import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.sync.withLock
@@ -2378,10 +2379,19 @@ class SessionOrchestrator(
         transportResolver.setConnectionLabel(sessionId, via, "crd")
     }
 
+    private fun inputTarget(session: ClaudeSession) = com.clauderemote.connection.ServerTransportPool.Target(session.id, session.tmuxSessionName)
+
+    /** For a terminal that takes another way than an SSH shell (whose connect does it itself): the tab's last shell delivers nothing any more. */
+    private suspend fun awaitOldInput(session: ClaudeSession) =
+        connectionRegistry.transportPool(session.server.id).awaitOldInput(inputTarget(session))
+
     /** The tab's terminal goes through crd, and no shell is built. False = SSH: crd is off, not ready, or the tab has just lost it. */
-    private fun attachOverCrd(session: ClaudeSession): Boolean {
+    private suspend fun attachOverCrd(session: ClaudeSession): Boolean {
+        val ready = connectionRegistry.crdTerminals?.ready(session.server.id) == true
+        if (ready) awaitOldInput(session)
         crdEmitters.remove(session.id) // the row may have changed since (the account)
         if (!crdTabs.attach(session.id)) return false
+        if (!ready) awaitOldInput(session) // crd came just now; the tab takes no input before it is ACTIVE
         labelCrd(session.id)
         FileLogger.log(TAG, "Terminal of ${session.id} goes through crd")
         return true
@@ -2425,6 +2435,7 @@ class SessionOrchestrator(
                     onConnectionLost = { onShellLost(session, emit) },
                     initialCols = terminalIO.effectiveSize(session.id).first,
                     initialRows = terminalIO.effectiveSize(session.id).second,
+                    into = inputTarget(session),
                 )
             }
         } catch (e: Exception) {
@@ -3023,6 +3034,7 @@ class SessionOrchestrator(
                                 onConnectionLost = { onShellLost(session, emit) },
                                 initialCols = terminalIO.effectiveSize(session.id).first,
                                 initialRows = terminalIO.effectiveSize(session.id).second,
+                                into = inputTarget(session),
                             )
                         }
                     } catch (e: Exception) {
@@ -3204,6 +3216,7 @@ class SessionOrchestrator(
             if (AttachExitDetector.sawAttachExit(text)) onAttachExited(session)
         }
 
+        awaitOldInput(session)
         val success = moshManager.connect(
             effectiveServer,
             startupCommand = tmuxCmd,
@@ -3385,6 +3398,7 @@ class SessionOrchestrator(
 
         val (cols, rows) = terminalIO.effectiveSize(session.id)
         val etManager = com.clauderemote.connection.EtManager()
+        awaitOldInput(session)
         val ok = etManager.connect(
             idpasskey = idpasskey,
             host = "127.0.0.1",
@@ -4170,7 +4184,10 @@ class SessionOrchestrator(
             return com.clauderemote.session.service.RenameOutcome.DONE
         }
         val outcome = persistence.renameTmuxSession(sessionId, from, newName, alias) { serverId, set -> favorites.afterRename(serverId, from, newName, set) }
-        if (tabManager.getTab(sessionId)?.tmuxSessionName != from) crdTabs.renamed(sessionId)
+        tabManager.getTab(sessionId)?.takeIf { it.tmuxSessionName != from }?.let {
+            crdTabs.renamed(sessionId)
+            connectionRegistry.ssh(sessionId)?.let { ssh -> if (ssh.into != null) ssh.into = inputTarget(it) }
+        }
         return outcome
     }
 
@@ -4854,6 +4871,7 @@ class SessionOrchestrator(
         released = true
         crdTabs.releaseAll()
         val shells = connectionRegistry.allSsh().toList()
+        shells.forEach { it.announceEnd() }   // the new orchestrator's shells of these tabs wait for them
         // the native mosh / ET clients of its tabs too: each would stay attached to tmux as a stale client
         val natives = connectionRegistry.takeMoshAndEt()
         FileLogger.log(TAG, "Orchestrator replaced — stopping its loops and detaching ${shells.size} shell(s) and ${natives.size} mosh/ET client(s); tmux sessions stay")
@@ -4861,11 +4879,13 @@ class SessionOrchestrator(
         reconnectScope.coroutineContext[kotlinx.coroutines.Job]?.cancel()
         kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.IO).launch {
             for (n in natives) try { n() } catch (e: Exception) { FileLogger.log(TAG, "Stopping a replaced mosh/ET client failed: ${e.message}") }
-            // typed just before the activity was recreated: the end of a big paste may still be on its way
-            kotlinx.coroutines.withTimeoutOrNull(RELEASE_LANDING_MS) {
-                while (shells.count { it.isConnected && !it.inputLanded() } > 0) kotlinx.coroutines.delay(100)
-            }
-            for (m in shells) try { m.disconnect() } catch (e: Exception) { FileLogger.log(TAG, "Detaching a replaced shell failed: ${e.message}") }
+            // typed just before the activity was recreated: the end of a big paste may still be on its way; the others go at once
+            shells.map { m ->
+                launch {
+                    kotlinx.coroutines.withTimeoutOrNull(RELEASE_LANDING_MS) { while (m.isConnected && !m.inputLanded()) kotlinx.coroutines.delay(100) }
+                    try { m.disconnect() } catch (e: Exception) { FileLogger.log(TAG, "Detaching a replaced shell failed: ${e.message}") }
+                }
+            }.joinAll()
             connectionRegistry.clearSsh()
             connectionRegistry.teardownAllTransports()
         }

@@ -527,6 +527,11 @@ daemon counts as unhealthy when the rpc heartbeat (1 s) stalls.
 `probe.has-session`, byte for byte; goldentest checks it) every interval and prints `rpc <tag> rc=… ms=… parts=…` or
 `rpcerr <tag> <code> <rule>`; `-rpc tag=cmd` replaces the mix (tests on the host use only synthetic commands).
 
+**Reconnect on a new SSH connection** (client side only). The app's backoff after a lost connection ends early when the
+exec transport under it was replaced: one attempt per new transport, within the client's cap of 6 attempts in 10 min. The
+waits the daemon asks for (`retryMs` of BUSY and SHUTDOWN, `superseded`) are kept whole (`docs/connection.md`, "Coming back
+sooner").
+
 **Closes without BYE** (normative, dodatek 2 KH-1). A connection ends without a BYE in exactly these cases, and the
 client treats them as a lost link (`hung`/EOF → reconnect with `resume`):
 1. idle: nothing received for `max(45 s, 3 × pingMs)`;

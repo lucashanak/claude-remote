@@ -134,6 +134,8 @@ class ChatOutbound internal constructor(private val scope: CoroutineScope) {
             "$hidden× není terminál zobrazený".takeIf { hidden > 0 }, asking.joinToString(", ", prefix = "čeká dialog: ").takeIf { asking.isNotEmpty() },
         ).joinToString(", ", prefix = "vynechané záložky: ")
 
+        const val OLD_INPUT = "staré spojení ještě dobíhá, zkus to za chvíli"
+
         const val EARLIER_UNCLEAR = "předchozí zpráva možná došla, nejdřív ji vyřiď (Vrátit do pole nebo Zahodit)"
 
         /** Why the daemon refused, in the user's words. */

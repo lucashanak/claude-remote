@@ -262,9 +262,13 @@ internal class ClaudeControlService(
         val tab = tabManager.getTab(sessionId) ?: return CheckedReply(RefuseReason.NOT_CONNECTED)
         val cmd = ReplyGuard.serverCommand(tab.tmuxSessionName, expect, text, approve, emptyInput)
         val exec = replyExecOverride
+        var oldInput = false
         val out = try {
             inTurnOfChat(sessionId) {
+                // the server checks the dialog this answer goes to, not the next one, where the old input would land
+                oldInput = registry.oldInputPending(tab)
                 when {
+                    oldInput -> null
                     exec != null -> exec(tab.server.id, cmd)
                     approve -> registry.execRun(tab.server.id, StdinScript.EXEC, stdin = StdinScript.stdin(cmd), totalMs = REPLY_EXEC_MS)?.stdout
                     else -> registry.execRead(tab.server.id, cmd, totalMs = REPLY_EXEC_MS)
@@ -284,6 +288,7 @@ internal class ClaudeControlService(
             FileLogger.log(TAG, "checked reply exec failed for $sessionId: ${e.message}")
             return CheckedReply(RefuseReason.MAYBE_SENT)
         }
+        if (oldInput) return CheckedReply(RefuseReason.OLD_INPUT)
         val why = if (approve && out != null) ReplyGuard.stdinResult(out) else ReplyGuard.serverResult(out)
         if (why == null) {
             // What sendClaudeCommand does around a PTY send: the dot goes to WORKING, a dialog
@@ -319,11 +324,13 @@ internal class ClaudeControlService(
         val tab = tabManager.getTab(sessionId)
         if (tab == null || !canDeliverNow(sessionId)) return DialogScript.Reply(DialogOutcome.OFFLINE, null)
         val before = status.promptTokens.current(sessionId)?.prompt
+        var oldInput = false
         val reply = try {
             val out = inTurnOfChat(sessionId) {
-                dialogExec(tab.server.id, DialogScript.step(tab.tmuxSessionName, token, act), DIALOG_STEP_MS, periodic = false)
+                oldInput = registry.oldInputPending(tab)   // as for a checked reply
+                if (oldInput) null else dialogExec(tab.server.id, DialogScript.step(tab.tmuxSessionName, token, act), DIALOG_STEP_MS, periodic = false)
             }
-            if (out == null) DialogScript.Reply(DialogOutcome.OFFLINE, null) else DialogScript.parse(out)
+            if (out == null) DialogScript.Reply(if (oldInput) DialogOutcome.OLD_INPUT else DialogOutcome.OFFLINE, null) else DialogScript.parse(out)
         } catch (e: kotlinx.coroutines.CancellationException) {
             throw e
         } catch (e: ExecUnavailable) {
@@ -619,6 +626,7 @@ internal class ClaudeControlService(
         val blob = if (text == null) CrpInputText.ESCAPE else CrpInputText.blobOf(text)
         val input = crdInput.takeIf { crd }
         val outcome = if (blob == null || input == null || !mayUseCrd(tab) || !input.ready(tab.server.id)) InOutcome.NotHanded else {
+            if (registry.oldInputPending(tab)) return shown.notSent(ChatOutbound.OLD_INPUT)
             val hookBefore = notifications.promptDetector.hookEventAtMs(sessionId)
             notifications.promptDetector.onUserInput(sessionId)
             input.send(tab.server.id, tab.tmuxSessionName, blob, left()).also {

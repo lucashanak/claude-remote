@@ -64,6 +64,7 @@ enum class DialogOutcome(val message: String?) {
     FAILED(RefuseReason.NOT_VERIFIABLE.message),
     /** Not from the server: the script never ran. */
     OFFLINE(RefuseReason.NOT_CONNECTED.message),
+    OLD_INPUT(RefuseReason.OLD_INPUT.message),
 }
 
 /**

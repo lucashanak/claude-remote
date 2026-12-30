@@ -21,11 +21,13 @@ import java.util.concurrent.atomic.AtomicBoolean
 internal class TransportWriteGuard(private val connectTimeoutMs: Int) : com.jcraft.jsch.SocketFactory {
     override fun createSocket(host: String, port: Int): Socket {
         val ms = connectTimeoutMs.coerceAtLeast(0)
-        if (ms == 0) return Socket().apply { connect(InetSocketAddress(host, port)) }
+        // Closed, by whomever, it drops what was not sent: the kernel would go on delivering old input for minutes
+        val socket = Socket().apply { setSoLinger(true, 0) }
+        if (ms == 0) return socket.apply { connect(InetSocketAddress(host, port)) }
         val start = System.nanoTime()
         val address = resolve(host, ms.toLong())
         val left = (ms - (System.nanoTime() - start) / 1_000_000).coerceAtLeast(1)
-        return Socket().apply { connect(InetSocketAddress(address, port), left.toInt()) }
+        return socket.apply { connect(InetSocketAddress(address, port), left.toInt()) }
     }
 
     /** The lookup of [host] on a daemon thread of its own, waited for [ms] (a blocking lookup cannot be interrupted). */

@@ -12,7 +12,7 @@ internal class LinkPulse(private val nanos: () -> Long = System::nanoTime) {
     private var current = 0L
     private var previous = 0L
 
-    /** Closes the transport's socket, ending a write blocked in it; nothing where writes never block (the tunnel). */
+    /** Closes the transport's socket (the tunnel's WebSocket) now: ends a write blocked in it and drops what was not sent. */
     @Volatile var abort: () -> Unit = {}
 
     fun inbound() { lastInboundNanos = nanos() }
