@@ -409,9 +409,9 @@ val testSeconds = mapOf(
     "ChannelOpenTest" to 9, "ChannelSuspectTest" to 9, "JschCrpPipeTest" to 9, "AccountsScreenTest" to 8,
     "ExecNoFreshConnectionTest" to 8, "LegacyPollerBudgetTest" to 8, "RenameUncertainTest" to 8,
     // integrationTest (the classes of the job integration-crd run apart from the parts and are not listed)
-    "SshTransportIntegrationTest" to 232, "ChannelHealthIntegrationTest" to 207, "ChannelBudgetIntegrationTest" to 169,
+    "SshTransportIntegrationTest" to 443, "ChannelHealthIntegrationTest" to 207, "ChannelBudgetIntegrationTest" to 169,
     "DriftV20IdentityIntegrationTest" to 144, "DriftV20IntegrationTest" to 113, "ExecRerouteIntegrationTest" to 112,
-    "RestoreScriptIntegrationTest" to 83, "CrdIntegrationTest" to 81, "HasSessionNoServerIntegrationTest" to 76,
+    "RestoreScriptIntegrationTest" to 83, "CrdNewTransportIntegrationTest" to 34, "CrdIntegrationTest" to 81, "HasSessionNoServerIntegrationTest" to 76,
     "ExecWiringIntegrationTest" to 59, "SessionOpsIntegrationTest" to 53, "RenameDriftIntegrationTest" to 50,
     "HookScriptIntegrationTest" to 38, "ExecRoutingIntegrationTest" to 32, "ReconnectLivenessIntegrationTest" to 31,
     "CrdFixtureSelfTest" to 29, "PoolV2IntegrationTest" to 28, "DriftPrefixesIntegrationTest" to 24,
