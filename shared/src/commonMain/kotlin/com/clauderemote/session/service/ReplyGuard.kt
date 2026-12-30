@@ -242,6 +242,9 @@ object ReplyGuard {
     // word-split by zsh, and the login shell of the exec is the server's choice.
     private const val TMUX_CAPPED = "timeout -k 1 2 tmux -u"
 
+    /** Claude takes a longer text for a paste and needs a moment for it; an Enter in that moment would become a part of it. */
+    private const val LONG_TEXT = 700
+
     fun serverCommand(tmux: String, expect: ServerExpectation, text: String, approve: Boolean = false, emptyInput: Boolean = false): String =
         build(tmux, expect, text, approve, emptyInput, checkOnly = false)
 
@@ -337,7 +340,7 @@ object ReplyGuard {
             // only a Stop after it as the answer (a wake's Stop still in flight is older)
             val sent = if (emptyInput) "T=\$(date +%s%3N 2>/dev/null); " else ""
             val sentEcho = if (emptyInput) "echo \"$SERVER_TOKEN SENT \$T\"" else "echo '$SERVER_TOKEN SENT'"
-            "if $TMUX_CAPPED send-keys -t \"\$P\" -l -- $keys 2>/dev/null; then sleep 0.1; rd; " +
+            "if $TMUX_CAPPED send-keys -t \"\$P\" -l -- $keys 2>/dev/null; then sleep ${if (text.length > LONG_TEXT) "0.4" else "0.1"}; rd; " +
                 "if [ \"\$L\" != \"\$L0\" ]; then echo '$SERVER_TOKEN STALE_TYPED'; " +
                 "else ${sent}if $TMUX_CAPPED send-keys -t \"\$P\" Enter 2>/dev/null; then $sentEcho; " +
                 "else echo '$SERVER_TOKEN FAILED'; fi; fi; else echo '$SERVER_TOKEN FAILED'; fi"

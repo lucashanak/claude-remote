@@ -457,12 +457,15 @@ object TalkWords {
      * F5c: the text of "Ano"/"Odpovědět" on Jarvis' notification — the same cleaning and cap as [prompt], without the
      * spoken prefix (it is typed, not heard). Empty = nothing to send.
      */
-    fun plain(typed: String): String {
+    fun plain(typed: String): String = fit(line(typed))
+
+    /** [plain] without the cap: for a caller that sends the whole text or none of it. */
+    internal fun line(typed: String): String {
         val t = typed.replace(INVISIBLE, " ").replace(SPACES, " ").trim()
         if (t.isEmpty()) return t
         // rev-f5c-app M3: a leading "/" is a slash command and "!" the bash mode in Claude Code's input. A space in
         // front might be trimmed by the input box, so a visible neutral mark goes first and keeps it plain text.
-        return fit(if (t[0] == '/' || t[0] == '!') NEUTRAL + t else t)
+        return if (t[0] == '/' || t[0] == '!') NEUTRAL + t else t
     }
 
     /** What goes in front of a typed answer starting with "/" or "!". */

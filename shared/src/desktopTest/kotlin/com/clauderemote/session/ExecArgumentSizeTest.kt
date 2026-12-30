@@ -228,6 +228,28 @@ class ExecArgumentSizeTest {
             )
         }
         sentOnStdin().forEach { (what, s) -> out[what] = s.cmd }
+        // the voice assistant: a long dictation, and the longest text sent into a session
+        SessionOrchestrator(storage, tabs, null).let { v ->
+            tabs.addTab(
+                com.clauderemote.model.ClaudeSession(
+                    id = "jarvis", server = server, folder = "/", mode = ClaudeMode.YOLO, model = ClaudeModel.DEFAULT,
+                    tmuxSessionName = QuickAccess.JARVIS_TMUX_NAME, connectionType = com.clauderemote.model.ConnectionType.SSH,
+                    status = com.clauderemote.model.SessionStatus.ACTIVE,
+                ),
+            )
+            val voice = CapturingExec { _, _ -> "" }.also { v.connectionRegistry.remoteExec = it; v.connectionRegistry.bootstrap = NoBootstrap() }
+            v.voiceExecForTest = { cmd, _ -> out["voice dictation (cr-voice submit)"] = cmd; null }
+            v.claudeControlForTest.routeOverride = { com.clauderemote.session.service.ClaudeControlService.InputRoute({ true }, { true }) }
+            val status = SessionOrchestrator::class.java.getDeclaredField("statusService").also { it.isAccessible = true }.get(v) as com.clauderemote.session.service.StatusService
+            status.updateActivity("jarvis", com.clauderemote.model.SessionActivity.WAITING_FOR_INPUT)
+            try {
+                runBlocking {
+                    v.voiceRun(com.clauderemote.voice.assistant.VoiceCommand.submit("d", "„“…".repeat(20_000), 1))
+                    v.sendVoiceToJarvis("a'".repeat(1_500))
+                }
+            } finally { v.shutdownForTest(); tabs.removeTab("jarvis") }
+            out["voice item into a session"] = voice.sent.firstOrNull { it.stdin?.decodeToString()?.contains("[diktát]") == true }?.cmd ?: fail("not sent: ${voice.commands}")
+        }
         // F5f kontrakt A: the poll, the claim, the give-back and the result, with the longest name and `ops` a request
         // may carry in their worst bytes (3-byte letters; the result's error at its 300-char cap)
         val sw = com.clauderemote.session.service.SessionSwitchRequest(

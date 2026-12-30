@@ -33,6 +33,20 @@ class AppSettingsTest {
 
     // --- defaults on an empty store ---
 
+    @Test
+    fun voiceButton_isOn_andRemembersItsPlaceOnEachScreen() {
+        val (s, store) = settings()
+        assertEquals(true, s.voiceAssistantEnabled)
+        s.voiceAssistantEnabled = false
+        assertEquals(false, AppSettings(store).voiceAssistantEnabled)
+        assertEquals(null, s.voiceButtonPlace(VoiceButtonScreen.CHAT))
+        s.setVoiceButtonPlace(VoiceButtonScreen.CHAT, VoiceButtonPlace(0f, 2f))
+        assertEquals(VoiceButtonPlace(0f, 1f), AppSettings(store).voiceButtonPlace(VoiceButtonScreen.CHAT))
+        assertEquals(null, s.voiceButtonPlace(VoiceButtonScreen.LAUNCHER))
+        s.resetVoiceButtonPlaces()
+        assertEquals(null, s.voiceButtonPlace(VoiceButtonScreen.CHAT))
+    }
+
     /** Power saving is on by default on every platform and the switch persists. */
     @Test
     fun powerSaving_defaultsOn_andPersists() {

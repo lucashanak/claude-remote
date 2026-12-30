@@ -1,0 +1,551 @@
+package com.clauderemote.voice.assistant
+
+import com.clauderemote.util.FileLogger
+import com.clauderemote.voice.MicUser
+import com.clauderemote.voice.Microphone
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Deferred
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.async
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+import java.io.IOException
+import java.util.UUID
+
+/** How a confirmed text went into a session. */
+sealed interface VoiceSendResult {
+    data object Sent : VoiceSendResult
+    /** Nobody knows whether it went in. */
+    data object Unknown : VoiceSendResult
+    /** It did not go; [message] is the Czech reason. */
+    data class Refused(val message: String) : VoiceSendResult
+}
+
+/** The assistant's way to the server. The app's own is [OrchestratorVoiceLink]. */
+interface VoiceLink {
+    /** Runs `cr-voice` where Jarvis lives; the stdout of the exec. */
+    suspend fun run(command: VoiceCommand): VoiceExec
+
+    /** Types [text] into the session and presses Enter, once: only while Claude sits idle at an empty input. */
+    suspend fun toSession(tmuxName: String, text: String): VoiceSendResult
+
+    /** The same into Jarvis' own session, marked as dictated. */
+    suspend fun toJarvis(text: String): VoiceSendResult
+}
+
+sealed interface VoiceExec {
+    data object NoServer : VoiceExec
+    /** [stdout] null = no answer. Not a data class: it holds what was dictated. */
+    class Ran(val stdout: String?) : VoiceExec
+}
+
+/** What the panel or the card over the app shows. */
+sealed interface VoicePhase {
+    data object Idle : VoicePhase
+    /** [finishing] = the microphone is closed, the last words are on their way. */
+    data class Listening(val heard: String = "", val finishing: Boolean = false) : VoicePhase
+    data class Sorting(val id: String, val text: String) : VoicePhase
+    /** [VoiceDictation.state] says how it was sorted; a card with no item of a [VoiceSort.BLOCKED] one is normal. */
+    data class Card(val dictation: VoiceDictation) : VoicePhase
+    /**
+     * [message] is Czech. [text] = what was said, if anything: [queued] it waits on this device and goes by itself later;
+     * not [queued] it is nowhere else (the disk is full), offer [VoiceAssistant.submitText] with it.
+     */
+    data class Problem(val message: String, val text: String? = null, val queued: Boolean = false) : VoicePhase
+}
+
+/** "Odeslat" of one item; an item not in [VoiceAssistant.sends] was not sent from here. */
+sealed interface VoiceSendState {
+    data object Sending : VoiceSendState
+    data object Sent : VoiceSendState
+    /** Nobody knows whether it went: look at the session, then [VoiceAssistant.markSent] or [VoiceAssistant.send] with `again`. */
+    data object Unknown : VoiceSendState
+    /** Nothing was sent; [message] says why. The user may try again, or put the text into the draft of the session. */
+    data class Refused(val message: String) : VoiceSendState
+}
+
+/**
+ * The voice assistant without its screens: takes a dictation, keeps it on the disk until the server has it, and carries out
+ * what the user decides about its items. One per process ([scope] outlives every screen).
+ *
+ * - A text goes into a session only from [send], for the very item the user sees, once for one tap. Nothing here
+ *   repeats a send: a lost answer is [VoiceSendState.Unknown], also after the app was killed in the middle.
+ * - Everything else (submitting, saving, undoing) carries an id, so it is safe to repeat, and is repeated.
+ *
+ * Every function may be called from any thread, except [dictate], [finish] and [cancel]: those from the UI thread. Actions
+ * give a [Deferred] that is true when the server did it; otherwise [notice] says why.
+ */
+class VoiceAssistant(
+    private val scope: CoroutineScope,
+    private val link: VoiceLink,
+    private val queue: VoiceQueue,
+    /** The switch in the app's settings. */
+    private val switchedOn: () -> Boolean = { true },
+    private val microphone: Microphone = Microphone.shared,
+    private val io: CoroutineDispatcher = Dispatchers.IO,
+    private val clock: () -> Long = System::currentTimeMillis,
+    private val newId: () -> String = { UUID.randomUUID().toString() },
+) {
+    private val _phase = MutableStateFlow<VoicePhase>(VoicePhase.Idle)
+    val phase: StateFlow<VoicePhase> = _phase.asStateFlow()
+
+    private val _overview = MutableStateFlow<VoiceOverview?>(null)
+    /** What the server has, as of the last [refresh] and the actions since; null = not read yet. */
+    val overview: StateFlow<VoiceOverview?> = _overview.asStateFlow()
+
+    private val _pending = MutableStateFlow<List<PendingDictation>>(emptyList())
+    /** Dictations that wait on this device for the server. */
+    val pending: StateFlow<List<PendingDictation>> = _pending.asStateFlow()
+
+    private val _sends = MutableStateFlow<Map<String, VoiceSendState>>(emptyMap())
+    /** By item id. */
+    val sends: StateFlow<Map<String, VoiceSendState>> = _sends.asStateFlow()
+
+    private val _busy = MutableStateFlow<Set<String>>(emptySet())
+    /** Ids of the items, tasks, reminders and dictations with an action under way. */
+    val busy: StateFlow<Set<String>> = _busy.asStateFlow()
+
+    private val _serverOff = MutableStateFlow(false)
+    /** `voice.off` on the server: hide the button. */
+    val serverOff: StateFlow<Boolean> = _serverOff.asStateFlow()
+
+    private val _notice = MutableStateFlow<String?>(null)
+    /** Czech: why the last action failed. */
+    val notice: StateFlow<String?> = _notice.asStateFlow()
+
+    fun noticeShown() { _notice.value = null }
+
+    private val lock = Any()
+    private class Dictating(val capture: VoiceCapture, val lease: Microphone.Lease) { var heard = "" }
+    private var dictating: Dictating? = null
+
+    /** Server clock minus this device's. */
+    @Volatile private var clockAhead = 0L
+    /** One submit at a time, in the order of the dictations. */
+    private val submitting = Mutex()
+    /** One reading of the state at a time, so an older one never replaces a newer. */
+    private val reading = Mutex()
+    private var retry: Job? = null
+    private var retries = 0
+    private data class Action(val name: String, val id: String?, val change: VoiceChange?)
+    private class Op(val id: String, val atMs: Long)
+    /** Actions whose answer was lost: the same one again keeps its op, so the server does not do it twice. */
+    private val lost = HashMap<Action, Op>()
+
+    private val loaded: Job = scope.launch {
+        val (dictations, deliveries) = withContext(io) { queue.dictations() to queue.deliveries() }
+        _pending.update { now -> dictations + now.filter { n -> dictations.none { it.id == n.id } } }
+        _sends.update { now -> deliveries.associate { it.item to if (it.sent) VoiceSendState.Sent else VoiceSendState.Unknown } + now }
+    }
+
+    // ── Dictating ──────────────────────────────────────────────────────────────────────────────────────────────
+
+    /** Start listening with [capture]; while a dictation runs, the same as [finish]. */
+    fun dictate(capture: VoiceCapture) {
+        if (synchronized(lock) { dictating != null }) return finish()
+        if (!switchedOn()) return
+        capture.unavailable()?.let { _phase.value = VoicePhase.Problem(it); return }
+        val lease = microphone.take(MicUser.ASSISTANT)
+        if (lease == null) { _phase.value = VoicePhase.Problem(microphone.busyText()); return }
+        val mine = Dictating(capture, lease)
+        synchronized(lock) { dictating = mine; _phase.value = VoicePhase.Listening() }
+        try {
+            capture.start(object : VoiceCaptureListener {
+                override fun onPartial(text: String) = synchronized(lock) {
+                    if (dictating !== mine) return
+                    mine.heard = text
+                    _phase.update { if (it is VoicePhase.Listening) it.copy(heard = text) else it }
+                }
+                override fun onFinishing() = finishing(mine)
+                override fun onFinal(text: String) = ended(mine, text)
+                override fun onError(message: String) = ended(mine, null, message)
+            })
+        } catch (e: Exception) {
+            FileLogger.error(TAG, "dictation not started", e)
+            ended(mine, null, "Diktování se nepodařilo spustit.")
+        }
+    }
+
+    /** End of speech: what was said is sorted. */
+    fun finish() {
+        val mine = synchronized(lock) { dictating } ?: return
+        finishing(mine)
+        mine.capture.finish()
+    }
+
+    /** Throw away the dictation under way. */
+    fun cancel() {
+        val mine = synchronized(lock) { dictating.also { dictating = null } } ?: return
+        mine.lease.release()
+        _phase.value = VoicePhase.Idle
+        mine.capture.cancel()
+    }
+
+    private fun finishing(mine: Dictating) {
+        synchronized(lock) {
+            if (dictating !== mine) return
+            _phase.update { if (it is VoicePhase.Listening) it.copy(finishing = true) else it }
+        }
+        // an engine may never answer: then the words shown so far are the dictation
+        scope.launch { delay(mine.capture.finishMs); ended(mine, null) }
+    }
+
+    /** [text] null = the engine gave none: the last partial stands for it, so that nothing said is lost. */
+    private fun ended(mine: Dictating, text: String?, error: String? = null) {
+        synchronized(lock) {
+            if (dictating !== mine) return
+            dictating = null
+            mine.lease.release()
+        }
+        if (text == null) mine.capture.cancel()
+        val said = text?.takeIf { it.isNotBlank() } ?: mine.heard
+        if (said.isBlank()) { _phase.value = VoicePhase.Problem(error ?: NOTHING_HEARD); return }
+        if (error != null) _notice.value = "$error Zpracuju, co jsem slyšel."
+        submitText(said)
+    }
+
+    /** Close the card or the problem. What is on the card stays in the inbox. */
+    fun dismiss() = _phase.update { if (it is VoicePhase.Listening) it else VoicePhase.Idle }
+
+    /** Show a dictation of the inbox on the card. */
+    fun open(dictation: VoiceDictation) = _phase.update { if (it is VoicePhase.Listening) it else VoicePhase.Card(dictation) }
+
+    // ── Submitting ─────────────────────────────────────────────────────────────────────────────────────────────
+
+    /** A dictation as text: onto the disk, then to the server. */
+    fun submitText(text: String) {
+        val said = text.trim()
+        if (said.isEmpty()) return
+        val dictation = PendingDictation(newId(), said, clock())
+        _phase.value = VoicePhase.Sorting(dictation.id, said)
+        scope.launch {
+            try {
+                withContext(io) { queue.put(dictation) }
+            } catch (e: IOException) {
+                FileLogger.error(TAG, "dictation ${dictation.id} (${said.length} chars) not written", e)
+                show(dictation.id, VoicePhase.Problem("Diktát nejde uložit do zařízení, neodeslal se.", said))
+                return@launch
+            }
+            _pending.update { it + dictation }
+            submit(dictation)
+        }
+    }
+
+    /** Send what waits on this device now, without the wait after a failure. */
+    fun flush() { scope.launch { flushAll() } }
+
+    /** Forget a dictation the server does not have (the user's own decision; it is nowhere else). */
+    fun drop(pendingId: String) {
+        _pending.update { list -> list.filter { it.id != pendingId } }
+        scope.launch(io) { queue.remove(pendingId) }
+    }
+
+    private suspend fun flushAll() {
+        loaded.join()
+        for (d in _pending.value) if (!submit(d)) break
+    }
+
+    /** True = the server has it, or it will never take it: the next one may go. */
+    private suspend fun submit(d: PendingDictation): Boolean = submitting.withLock {
+        if (_pending.value.none { it.id == d.id }) return true
+        val reply = call(VoiceCommand.submit(d.id, d.text, d.atMs)) { o -> VoiceParse.dictation(o)?.takeIf { it.id == d.id } }
+        FileLogger.log(TAG, "dictation ${d.id} (${d.text.length} chars): ${name(reply)}")
+        val got = (reply as? VoiceReply.Ok)?.value
+        val problem = when {
+            got == null -> why(reply)
+            got.state == VoiceSort.OFF -> { _serverOff.value = true; SERVER_OFF }
+            got.state == VoiceSort.BUSY -> "Server má teď plno, zkusím to za chvíli."
+            else -> null
+        }
+        if (got == null || problem != null) {
+            show(d.id, VoicePhase.Problem("$problem $KEPT", d.text, queued = true))
+            val never = reply is VoiceReply.Refused && reply.error in NEVER
+            if (!never && reply !is VoiceReply.Missing && got?.state != VoiceSort.OFF) retryLater()
+            return never
+        }
+        _serverOff.value = false
+        retries = 0
+        // the answer names the id: the server has it on its disk
+        withContext(io) { queue.remove(d.id) }
+        _pending.update { list -> list.filter { it.id != d.id } }
+        val shown = got.copy(text = got.text.ifEmpty { d.text })
+        if (!show(d.id, VoicePhase.Card(shown))) refresh()
+        else if (shown.items.isNotEmpty()) _overview.update { o -> o?.copy(inbox = listOf(shown) + o.inbox.filter { it.id != shown.id }) }
+        true
+    }
+
+    /** Only while the user still waits for that very dictation. */
+    private fun show(id: String, next: VoicePhase): Boolean {
+        while (true) {
+            val now = _phase.value
+            if ((now as? VoicePhase.Sorting)?.id != id) return false
+            if (_phase.compareAndSet(now, next)) return true
+        }
+    }
+
+    @Synchronized private fun retryLater() {
+        if (retry?.isActive == true) return
+        val wait = (RETRY_MS shl retries.coerceAtMost(5)).coerceAtMost(RETRY_MAX_MS)
+        retries++
+        retry = scope.launch { delay(wait); retry = null; flushAll() }
+    }
+
+    // ── What the server has ────────────────────────────────────────────────────────────────────────────────────
+
+    /** Read the tasks, the inbox and the notes again, and submit what waits. True = read; not [quiet], a failure goes to [notice]. */
+    fun refresh(quiet: Boolean = true): Deferred<Boolean> = scope.async {
+        loaded.join()
+        val read = readState(quiet)
+        tellSent()
+        if (read != null && read.enabled) flushAll()
+        read != null
+    }
+
+    private suspend fun readState(quiet: Boolean = true): VoiceOverview? = reading.withLock {
+        val asked = clock()
+        val reply = call(VoiceCommand.state(), VoiceParse::overview)
+        val o = (reply as? VoiceReply.Ok)?.value ?: run { if (!quiet) _notice.value = why(reply); return null }
+        o.nowMs?.let { clockAhead = it - (asked + clock()) / 2 }
+        _overview.value = o
+        _serverOff.value = !o.enabled
+        _phase.update { p -> if (p is VoicePhase.Card) o.inbox.firstOrNull { it.id == p.dictation.id }?.let { VoicePhase.Card(it) } ?: p else p }
+        o
+    }
+
+    /** How long "Vrátit" of [item] still works, 0 = not any more. */
+    fun undoLeftMs(item: VoiceItem): Long =
+        if (item.state != VoiceItemState.SAVED) 0
+        else ((item.undoUntilMs ?: 0) - clock() - clockAhead).coerceIn(0, UNDO_MS)
+
+    // ── Decisions about an item ────────────────────────────────────────────────────────────────────────────────
+
+    fun undo(item: VoiceItem): Deferred<Boolean> = act("undo", item.id)
+
+    /** Another kind, text, time or session; the server saves the item once it lacks nothing. */
+    fun change(item: VoiceItem, change: VoiceChange): Deferred<Boolean> = unlessSending(item) { act("change", item.id, change) }
+
+    fun discard(item: VoiceItem): Deferred<Boolean> = unlessSending(item) { act("discard", item.id) }
+
+    private fun unlessSending(item: VoiceItem, action: () -> Deferred<Boolean>): Deferred<Boolean> =
+        if (_sends.value[item.id] != VoiceSendState.Sending) action() else scope.async { _notice.value = "Zrovna se odesílá."; false }
+
+    /** An `open` item was opened. */
+    fun opened(item: VoiceItem): Deferred<Boolean> = act("sent", item.id)
+
+    /** Ask the model again about a dictation it did not sort. */
+    fun sortAgain(dictationId: String): Deferred<Boolean> = act("retry", dictationId)
+
+    /**
+     * "Odeslat" of [item] exactly as the user sees it: another text or target than the one known here is refused. The server
+     * is asked first whether the item still waits, another device may have sent it. One tap = one send; [again] is the user's
+     * own word after [VoiceSendState.Unknown].
+     */
+    fun send(item: VoiceItem, again: Boolean = false): Deferred<VoiceSendState> = scope.async {
+        loaded.join()
+        val before = synchronized(lock) {
+            val now = _sends.value[item.id]
+            if (now == VoiceSendState.Sending || now == VoiceSendState.Sent || now == VoiceSendState.Unknown && !again) return@async now
+            _sends.update { it + (item.id to VoiceSendState.Sending) }
+            now
+        }
+        // a refusal now says nothing about an earlier try that may have gone in
+        fun refused(message: String) = if (before == VoiceSendState.Unknown) { _notice.value = message; before } else VoiceSendState.Refused(message)
+        val after = try {
+            sendOnce(item, ::refused)
+        } catch (e: Throwable) {
+            _sends.update { it + (item.id to VoiceSendState.Unknown) }
+            throw e
+        }
+        _sends.update { it + (item.id to after) }
+        if (after == VoiceSendState.Sent) tellSent()
+        after
+    }
+
+    private suspend fun sendOnce(item: VoiceItem, refused: (String) -> VoiceSendState): VoiceSendState {
+        if (!switchedOn()) return refused("Hlasový asistent je vypnutý, neposláno.")
+        val known = readState() ?: return refused("Server neodpověděl, neposláno.")
+        if (!known.enabled) return refused("$SERVER_OFF Neposláno.")
+        val there = known.inbox.firstNotNullOfOrNull { d -> d.items.firstOrNull { it.id == item.id } }
+            ?: return refused("Tahle položka už na serveru nečeká, neposláno.")
+        if (there.kind != item.kind || there.text != item.text || there.session != item.session) {
+            return refused("Položka se mezitím změnila, neposláno. Podívej se na ni znovu.")
+        }
+        if (!there.sendable) return refused(if (there.needs != null) "Vyber nejdřív session, neposláno." else "Tahle položka už je vyřízená, neposláno.")
+        return withContext(NonCancellable) {
+            val delivery = VoiceDelivery(item.id, newId(), clock())
+            try {
+                withContext(io) { queue.put(delivery) }
+            } catch (e: IOException) {
+                FileLogger.error(TAG, "delivery of ${item.id} not written", e)
+                return@withContext refused("Do zařízení nejde zapisovat, neposláno.")
+            }
+            val result = try {
+                if (item.kind == VoiceKind.JARVIS) link.toJarvis(item.text) else link.toSession(item.session!!, item.text)
+            } catch (e: Exception) {
+                FileLogger.error(TAG, "delivery of ${item.id} broke off", e)
+                VoiceSendResult.Unknown
+            }
+            FileLogger.log(TAG, "item ${item.id} (${item.text.length} chars): ${result::class.simpleName}")
+            when (result) {
+                VoiceSendResult.Sent -> { keep(delivery.copy(sent = true)); VoiceSendState.Sent }
+                VoiceSendResult.Unknown -> VoiceSendState.Unknown
+                is VoiceSendResult.Refused -> {
+                    // an earlier try that may have gone in stays on record
+                    if (refused(result.message) is VoiceSendState.Refused) withContext(io) { queue.removeDelivery(item.id) }
+                    refused(result.message)
+                }
+            }
+        }
+    }
+
+    /** The user looked: the text of an [VoiceSendState.Unknown] item is in the session. */
+    fun markSent(item: VoiceItem) {
+        if (_sends.value[item.id] != VoiceSendState.Unknown) return
+        _sends.update { it + (item.id to VoiceSendState.Sent) }
+        scope.launch {
+            val old = withContext(io) { queue.deliveries() }.firstOrNull { it.item == item.id }
+            keep((old ?: VoiceDelivery(item.id, newId(), clock())).copy(sent = true))
+            tellSent()
+        }
+    }
+
+    /** A write that fails leaves "nobody knows" on the disk: after a restart the user is asked, nothing goes by itself. */
+    private suspend fun keep(delivery: VoiceDelivery) = withContext(io) {
+        try { queue.put(delivery) } catch (e: IOException) { FileLogger.error(TAG, "delivery of ${delivery.item} not updated", e) }
+    }
+
+    /** Tells the server which items this device sent, until it has heard; forgets those it no longer keeps waiting. */
+    private suspend fun tellSent() {
+        for (d in withContext(io) { queue.deliveries() }) {
+            if (_sends.value[d.item] == VoiceSendState.Sending) continue
+            val waits = _overview.value?.inbox.orEmpty().any { x -> x.items.any { it.id == d.item && it.state == VoiceItemState.WAITING } }
+            if (d.sent && !d.told) {
+                val reply = call(VoiceCommand.act(d.op, "sent", d.item), VoiceParse::changed)
+                if (reply is VoiceReply.Ok) { merge(reply.value); keep(d.copy(told = true)) }
+            } else if (!waits && _overview.value != null && clock() - d.atMs > KEEP_MS) {
+                withContext(io) { queue.removeDelivery(d.item) }
+            }
+        }
+    }
+
+    // ── Tasks, reminders and notes ─────────────────────────────────────────────────────────────────────────────
+
+    /** By hand; [kind] is a todo, a reminder or a note. */
+    fun add(kind: VoiceKind, text: String, whenMs: Long? = null, allDay: Boolean = false): Deferred<Boolean> {
+        require(kind == VoiceKind.TODO || kind == VoiceKind.REMINDER || kind == VoiceKind.NOTE) { "not added by hand: $kind" }
+        return act("add", null, VoiceChange(kind, text, whenMs, allDay), reread = true)
+    }
+
+    fun done(todo: VoiceTodo): Deferred<Boolean> = act("done", todo.id)
+    fun reopen(todo: VoiceTodo): Deferred<Boolean> = act("reopen", todo.id)
+
+    /** [id] of a todo or a reminder; [whenMs] null = without a date. */
+    fun edit(id: String, text: String, whenMs: Long?, allDay: Boolean): Deferred<Boolean> =
+        act("edit", id, VoiceChange(text = text, whenMs = whenMs, allDay = allDay, clearWhen = whenMs == null), reread = true)
+
+    /** [id] of a todo, a reminder or a note that is not in the wiki yet. */
+    fun delete(id: String): Deferred<Boolean> = act("delete", id, reread = true)
+
+    // ── The way to the server ──────────────────────────────────────────────────────────────────────────────────
+
+    private fun act(action: String, id: String?, change: VoiceChange? = null, reread: Boolean = false): Deferred<Boolean> = scope.async {
+        val what = Action(action, id, change)
+        val op = synchronized(lost) {
+            lost.values.removeAll { clock() - it.atMs > LOST_MS }
+            lost[what]?.id
+        } ?: newId()
+        if (id != null) _busy.update { it + id }
+        try {
+            val command = VoiceCommand.act(op, action, id, change)
+            var reply = call(command, VoiceParse::changed)
+            if (reply is VoiceReply.NoAnswer) reply = call(command, VoiceParse::changed)
+            FileLogger.log(TAG, "$action ${id ?: "new"}: ${name(reply)}")
+            synchronized(lost) {
+                if (unsure(reply)) lost.getOrPut(what) { Op(op, clock()) }
+                // what comes after an answered action is a new one, also when it is called the same (done, reopen, done)
+                else lost.keys.removeAll { if (id == null) it == what else it.id == id }
+            }
+            if (reply !is VoiceReply.Ok) { _notice.value = why(reply); return@async false }
+            merge(reply.value)
+            if (action == "discard" && id != null) {
+                withContext(io) { queue.removeDelivery(id) }
+                _sends.update { it - id }
+            }
+            if (reread || reply.value == VoiceChanged()) readState()
+            true
+        } finally {
+            if (id != null) _busy.update { it - id }
+        }
+    }
+
+    /** What an action changed goes into the card and the lists at once. */
+    private fun merge(c: VoiceChanged) {
+        fun VoiceDictation.with(): VoiceDictation = when {
+            c.dictation?.id == id -> c.dictation.copy(text = c.dictation.text.ifEmpty { text }, atMs = c.dictation.atMs ?: atMs)
+            c.item != null -> copy(items = items.map { if (it.id == c.item.id) c.item else it })
+            else -> this
+        }
+        _phase.update { if (it is VoicePhase.Card) VoicePhase.Card(it.dictation.with()) else it }
+        _overview.update { o ->
+            o?.copy(
+                inbox = o.inbox.map { it.with() },
+                todos = o.todos.map { if (it.id == c.todo?.id) c.todo else it },
+                reminders = o.reminders.map { if (it.id == c.reminder?.id) c.reminder else it },
+            )
+        }
+    }
+
+    private suspend fun <T : Any> call(command: VoiceCommand, read: (kotlinx.serialization.json.JsonObject) -> T?): VoiceReply<T> = try {
+        when (val ran = link.run(command)) {
+            VoiceExec.NoServer -> VoiceReply.NoServer
+            is VoiceExec.Ran -> VoiceParse.reply(ran.stdout, read)
+        }
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        FileLogger.error(TAG, "$command failed", e)
+        VoiceReply.NoAnswer
+    }
+
+    /** It may have been done all the same. */
+    private fun unsure(reply: VoiceReply<*>) = reply is VoiceReply.NoAnswer || reply is VoiceReply.Refused && reply.error == "internal"
+
+    private fun why(reply: VoiceReply<*>): String = when (reply) {
+        is VoiceReply.Refused -> reply.message
+        VoiceReply.Missing -> "Na serveru chybí cr-voice."
+        VoiceReply.NoServer -> "Není připojený server s Jarvisem."
+        else -> "Server neodpověděl."
+    }
+
+    private fun name(reply: VoiceReply<*>): String = when (reply) {
+        is VoiceReply.Ok -> ((reply.value as? VoiceDictation)?.let { "${it.state}, ${it.items.size} items" } ?: "ok")
+        is VoiceReply.Refused -> "refused"
+        else -> reply.toString()
+    }
+
+    companion object {
+        private const val TAG = "VoiceAssistant"
+        private const val NOTHING_HEARD = "Nic jsem neslyšel."
+        private const val SERVER_OFF = "Hlasový asistent je na serveru vypnutý."
+        private const val KEPT = "Diktát zůstal uložený v zařízení."
+        /** Refusals of a dictation that asking again cannot change. */
+        private val NEVER = setOf("bad-request", "too-long")
+        private const val UNDO_MS = 10_000L
+        internal const val RETRY_MS = 15_000L
+        internal const val RETRY_MAX_MS = 5 * 60_000L
+        private const val LOST_MS = 10 * 60_000L
+        /** A delivery is remembered at least this long, so another device's old list cannot bring its item back. */
+        private const val KEEP_MS = 24 * 3_600_000L
+    }
+}

@@ -546,6 +546,27 @@ class AppSettings(private val prefs: KeyValueStore) {
         get() = prefs.getString("llm_summary_length", "SENTENCE")
         set(value) = prefs.putString("llm_summary_length", value.trim())
 
+    /** The voice assistant's button (and its tile and shortcut) on this device. */
+    var voiceAssistantEnabled: Boolean
+        get() = prefs.getBoolean("voice_assistant_enabled", true)
+        set(value) = prefs.putBoolean("voice_assistant_enabled", value)
+
+    /** Where the user dragged the voice button on [screen]; null = its own place. */
+    fun voiceButtonPlace(screen: VoiceButtonScreen): VoiceButtonPlace? {
+        val x = prefs.getInt("voice_button_${screen.key}_x", -1)
+        val y = prefs.getInt("voice_button_${screen.key}_y", -1)
+        return if (x < 0 || y < 0) null else VoiceButtonPlace(x.coerceAtMost(1000) / 1000f, y.coerceAtMost(1000) / 1000f)
+    }
+
+    fun setVoiceButtonPlace(screen: VoiceButtonScreen, place: VoiceButtonPlace?) {
+        fun perMille(v: Float?) = if (v == null || v.isNaN()) -1 else (v.coerceIn(0f, 1f) * 1000).toInt()
+        prefs.putInt("voice_button_${screen.key}_x", perMille(place?.x))
+        prefs.putInt("voice_button_${screen.key}_y", perMille(place?.y))
+    }
+
+    /** "Vrátit tlačítko na místo", on every screen. */
+    fun resetVoiceButtonPlaces() = VoiceButtonScreen.entries.forEach { setVoiceButtonPlace(it, null) }
+
     fun loadAppearance(): AppearanceState = AppearanceState(
         variant = crVariant,
         density = crDensity,
@@ -564,6 +585,11 @@ class AppSettings(private val prefs: KeyValueStore) {
         crTerminalScheme = state.terminalScheme
     }
 }
+
+enum class VoiceButtonScreen(internal val key: String) { LAUNCHER("launcher"), CHAT("chat") }
+
+/** A part of the free width and height (0..1), so the place survives a rotation and a resized window. */
+data class VoiceButtonPlace(val x: Float, val y: Float)
 
 internal fun encodeIdSet(ids: Set<String>): String =
     ids.filter { it.isNotEmpty() }.joinToString(",") { it.replace("\\", "\\\\").replace(",", "\\,") }

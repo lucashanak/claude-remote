@@ -4393,6 +4393,86 @@ class SessionOrchestrator(
         else com.clauderemote.voice.conversation.TalkWords.refusal(why)
     }
 
+    // ── The voice assistant (cr-voice) ─────────────────────────────────────────────────────────────────────────
+
+    /** Test seam: replaces the exec of [voiceRun] ((request, stdin) -> stdout, null = no answer). */
+    internal var voiceExecForTest: (suspend (cmd: String, stdin: ByteArray) -> String?)? = null
+
+    /**
+     * One call of `cr-voice` on Jarvis' server. What was said goes on stdin, never in the exec request nor in the log. No
+     * answer may mean that it was done: every call carries an id, so it can be asked again.
+     */
+    internal suspend fun voiceRun(command: com.clauderemote.voice.assistant.VoiceCommand): com.clauderemote.voice.assistant.VoiceExec {
+        val server = jarvisServer(tabManager.tabs.value, emptyList()) ?: return com.clauderemote.voice.assistant.VoiceExec.NoServer
+        val exec = com.clauderemote.session.service.StdinScript.EXEC
+        val stdin = com.clauderemote.session.service.StdinScript.stdin(command.script())
+        voiceExecForTest?.let { return com.clauderemote.voice.assistant.VoiceExec.Ran(it(exec, stdin)) }
+        val out = withContext(Dispatchers.IO) {
+            try {
+                SshSessionHelper.withSession(server, 5_000) { sess ->
+                    com.clauderemote.session.service.PooledRemoteExec(com.clauderemote.session.service.UngatedExecChannels { sess })
+                        .run(server.id, exec, stdin, totalMs = command.totalMs, paceStdin = com.clauderemote.session.service.Pace()).stdout
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                FileLogger.log(TAG, "$command on ${server.name} failed: ${e.javaClass.simpleName}")
+                null
+            }
+        }
+        return com.clauderemote.voice.assistant.VoiceExec.Ran(out)
+    }
+
+    /**
+     * The user's "Odeslat" of a dictated [text] for the session [tmuxName] of Jarvis' server: once, over the checked reply exec
+     * and only while Claude sits idle at an empty input, so never into a dialog. Never sent later. Jarvis' own session gets it as
+     * [sendVoiceToJarvis] does.
+     */
+    suspend fun sendVoiceToSession(tmuxName: String, text: String): com.clauderemote.voice.assistant.VoiceSendResult {
+        val tabs = pendingCloses.state.value.visibleOf(tabManager.tabs.value)
+        val server = jarvisServer(tabs, emptyList())
+        val tab = tabs.firstOrNull { it.tmuxSessionName == tmuxName && it.server.id == server?.id }
+            ?: return com.clauderemote.voice.assistant.VoiceSendResult.Refused("Session není v aplikaci otevřená, neposláno.")
+        if (tab.id == jarvisTabIdForWatch() || tmuxName == QuickAccess.JARVIS_TMUX_NAME) return sendVoiceToJarvis(text)
+        val typed = com.clauderemote.voice.assistant.VoiceText.forSession(text) ?: return VOICE_TOO_LONG
+        return sendVoiceTyped(tab.id, typed, "Session")
+    }
+
+    /** The same for Jarvis; he reads it marked as dictated, so it approves no proposal whatever it says. */
+    suspend fun sendVoiceToJarvis(text: String): com.clauderemote.voice.assistant.VoiceSendResult {
+        val typed = com.clauderemote.voice.assistant.VoiceText.forJarvis(text) ?: return VOICE_TOO_LONG
+        val id = jarvisTabIdForWatch()
+            ?: return com.clauderemote.voice.assistant.VoiceSendResult.Refused("Jarvis není v aplikaci otevřený, neposláno.")
+        return jarvisAnswerLock.withLock { sendVoiceTyped(id, typed, "Jarvis") }
+    }
+
+    private val VOICE_TOO_LONG = com.clauderemote.voice.assistant.VoiceSendResult.Refused("Text je na odeslání moc dlouhý, neposláno.")
+
+    private suspend fun sendVoiceTyped(id: String, typed: String, who: String): com.clauderemote.voice.assistant.VoiceSendResult {
+        val verdict = com.clauderemote.session.service.ReplyGuard.voiceCheck(
+            statusService.promptTokens.current(id), statusService.currentActivity(id), claudeControl.canDeliverNow(id),
+        )
+        val why = when (verdict) {
+            is com.clauderemote.session.service.ReplyGuard.Verdict.Refuse -> verdict.reason
+            // started = finished: a cut between the typing and the Enter would leave the text as a draft
+            is com.clauderemote.session.service.ReplyGuard.Verdict.Send -> withContext(kotlinx.coroutines.NonCancellable) {
+                claudeControl.sendCheckedReplyTimed(id, verdict.expect, typed, emptyInput = true, onStdin = true).why
+            }
+        }
+        FileLogger.log(TAG, "Voice item (${typed.length} chars) to $id: ${why ?: "sent"}")
+        val refused = when (why) {
+            null -> return com.clauderemote.voice.assistant.VoiceSendResult.Sent
+            com.clauderemote.session.service.RefuseReason.MAYBE_SENT -> return com.clauderemote.voice.assistant.VoiceSendResult.Unknown
+            com.clauderemote.session.service.RefuseReason.TYPED_NOT_SENT -> "$who má text ve vstupu, ale neodeslaný. Dokonči to tam."
+            com.clauderemote.session.service.RefuseReason.DRAFT_IN_INPUT -> "$who má ve vstupu rozepsaný text, neposláno."
+            com.clauderemote.session.service.RefuseReason.NOT_CONNECTED -> "$who nemá spojení, neposláno."
+            com.clauderemote.session.service.RefuseReason.PROMPT_CHANGED -> "$who zrovna pracuje nebo čeká na odpověď, neposláno."
+            com.clauderemote.session.service.RefuseReason.OLD_INPUT -> "${why.message}. Neposláno."
+            else -> "Nejde ověřit, jestli $who může přijmout text, neposláno."
+        }
+        return com.clauderemote.voice.assistant.VoiceSendResult.Refused(refused)
+    }
+
     /** Jarvis' tab can be reached now (the conversation mode's route check, every tick). */
     fun jarvisVoiceReachable(): Boolean = jarvisTabIdForWatch()?.let { claudeControl.canDeliverNow(it) } == true
 

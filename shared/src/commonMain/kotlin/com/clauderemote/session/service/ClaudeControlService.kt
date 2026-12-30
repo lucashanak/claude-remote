@@ -256,12 +256,17 @@ internal class ClaudeControlService(
     /** [why] as [sendCheckedReply]; [serverAtMs] = when the server pressed Enter (only with `emptyInput`), else null. */
     data class CheckedReply(val why: RefuseReason?, val serverAtMs: Long? = null)
 
+    /**
+     * [onStdin]: the command goes on stdin also for a text: it may be longer than an exec request, and a lost answer is always
+     * [RefuseReason.MAYBE_SENT], never "not verifiable".
+     */
     suspend fun sendCheckedReplyTimed(
         sessionId: String,
         expect: ServerExpectation,
         text: String,
         approve: Boolean = false,
         emptyInput: Boolean = false,
+        onStdin: Boolean = approve,
     ): CheckedReply {
         val tab = tabManager.getTab(sessionId) ?: return CheckedReply(RefuseReason.NOT_CONNECTED)
         val cmd = ReplyGuard.serverCommand(tab.tmuxSessionName, expect, text, approve, emptyInput)
@@ -274,7 +279,7 @@ internal class ClaudeControlService(
                 when {
                     oldInput -> null
                     exec != null -> exec(tab.server.id, cmd)
-                    approve -> registry.execRun(tab.server.id, StdinScript.EXEC, stdin = StdinScript.stdin(cmd), totalMs = REPLY_EXEC_MS)?.stdout
+                    onStdin -> registry.execRun(tab.server.id, StdinScript.EXEC, stdin = StdinScript.stdin(cmd), totalMs = REPLY_EXEC_MS)?.stdout
                     else -> registry.execRead(tab.server.id, cmd, totalMs = REPLY_EXEC_MS)
                 }
             }
@@ -293,7 +298,7 @@ internal class ClaudeControlService(
             return CheckedReply(RefuseReason.MAYBE_SENT)
         }
         if (oldInput) return CheckedReply(RefuseReason.OLD_INPUT)
-        val why = if (approve && out != null) ReplyGuard.stdinResult(out) else ReplyGuard.serverResult(out)
+        val why = if (onStdin && out != null) ReplyGuard.stdinResult(out) else ReplyGuard.serverResult(out)
         if (why == null) {
             // What sendClaudeCommand does around a PTY send: the dot goes to WORKING, a dialog
             // hold ends, the detector re-arms.
