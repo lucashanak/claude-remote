@@ -825,6 +825,16 @@ server never sends one. `act` changes an item, a todo or a reminder, `state` is 
   Jarvis keeps 7 days and 50 of his own. At most 380 characters, so an alert tells it whole. One the filter for Jarvis would hide or shorten
   ("pošli příkaz…", 12/2026) wakes nobody and goes out as a line in Lukáš's own words (`say` in jarvisalert). The morning briefing counts the todos due today and overdue and shows the first five as data.
 
+**Questions over the wiki** (`jarviswiki.py`): `cr-voice ask` searches a local index and answers at once with at most 5 documents, a
+detached child (`wiki-answer`) then asks the model, `cr-voice answer` is polled; one id is one question and is never run again. The
+index is `voice/wiki.sqlite` (chunks of 1200 characters with the title in front, `bge-m3` vectors, FTS5 on the first five letters
+without diacritics, fused by rank; `config.json` `embedModel`), a cache that is built again when broken or for another model. `state`,
+`ask` and `warm` start a refresh (`wiki-refresh`) when the last one is older than 10 minutes; only new chunks are embedded, and a
+listing that failed or looks partial deletes nothing. `state.wiki` is null until there is an index. The wiki is only read. Excerpts are
+data: the model has no tools, its cites are checked against the numbers it was given, urls are built from the wiki's own base.
+Questions live in `voice/asks.jsonl` for 90 days, the excerpts only until answered; neither they nor the answers are logged.
+`voice.off` stops all of it. numpy is needed (also from the user's own packages, which `-I` of a child leaves out).
+
 ### Voice assistant (app half, `voice/assistant/` + `ui/Voice*.kt`)
 
 `VoiceAssistant` holds the state, one per process (`VoiceHolder` on Android, `Main.kt` on the desktop); the screens only draw it.

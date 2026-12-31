@@ -274,9 +274,10 @@ def post(url, body, headers, seconds, limit):
     return got
 
 
-def chat(cfg, messages, max_tokens, seconds):
+def chat(cfg, messages, max_tokens, seconds, thinking=False):
     return post(cfg["modelUrl"].rstrip("/") + "/chat/completions", {
-        "model": cfg["model"], "temperature": 0, "max_tokens": max_tokens, "chat_template_kwargs": {"enable_thinking": False},
+        "model": cfg["model"], "temperature": 0, "max_tokens": max_tokens,
+        **({} if thinking else {"chat_template_kwargs": {"enable_thinking": False}}),
         "messages": messages}, {"Authorization": "Bearer sk-local"}, seconds, ANSWER_MAX)
 
 
@@ -619,10 +620,11 @@ class Picture:
 
 
 class Voice:
-    def __init__(self, env, spawn=None, ask=ask_model, sessions=live_sessions, sleep=time.sleep, spawn_warm=None):
+    def __init__(self, env, spawn=None, ask=ask_model, sessions=live_sessions, sleep=time.sleep, spawn_warm=None, spawn_wiki=None):
         self.env, self.dir = env, data_dir(env)
         self.spawn = spawn or (lambda: spawn_flush(env))
         self.spawn_warm = spawn_warm or (lambda: spawn_child(env, "warm"))
+        self.spawn_wiki = spawn_wiki or (lambda verb: spawn_child(env, verb))
         self.ask, self.sessions, self.sleep = ask, sessions, sleep
         self.reminders = JA.Reminders(env)
 
