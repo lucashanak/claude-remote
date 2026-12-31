@@ -976,10 +976,10 @@ fun App(
         val off by v.serverOff.collectAsState()
         val keyboard = keyboardOpen()
         if (!voiceButtonShown(voiceOn, off, phase, keyboard && screen == com.clauderemote.storage.VoiceButtonScreen.LAUNCHER, dialog)) return
-        val keys = androidx.compose.ui.platform.LocalSoftwareKeyboardController.current
+        val hideKeyboard = rememberHideKeyboard()
         VoiceButton(
             voicePlaces[screen], onPlace = { voicePlaces[screen] = it; appSettings.setVoiceButtonPlace(screen, it) },
-            onDictate = { if (keyboard) keys?.hide(); v.dictate(voiceCapture) },
+            onDictate = { if (keyboard) hideKeyboard(); v.dictate(voiceCapture) },
             onJarvis = { openQuick(com.clauderemote.session.QuickTarget.JARVIS_TALK) },
             modifier = modifier, home = home,
         )

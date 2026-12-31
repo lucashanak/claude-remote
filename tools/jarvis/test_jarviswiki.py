@@ -87,7 +87,8 @@ class WikiAskTest(Base):
         return super().voice(**kw)
 
     def refresh(self):
-        return W.refresh(self.voice())
+        """Its waiting (for a dictation, for an answer) moves the clock of the test, not the real one."""
+        return W.refresh(self.voice(sleep=lambda s: setattr(self.fx.clock, "ms", self.fx.clock.ms + int(s * 1000))))
 
     def ask(self, text="Kdy posíláme faktury klientům?", n=1, ok=True, verb="ask"):
         rc, d = self.run_cli(verb, {"v": 1, "id": uid(n), "text": text})
@@ -200,7 +201,7 @@ class WikiAskTest(Base):
             self.fx.clock.ms += int(s * 1000)
         self.fake.on = {"embeddings": lambda: sent.append(self.fx.clock.ms)}
         for verb in ("warm", "submit"):
-            start = self.fx.clock.ms = self.fx.clock.ms + 100000
+            start = self.fx.clock.ms = self.fx.clock.ms + 200000
             self.fake.doc(1, "Fakturace", f"Znění po {verb}.")
             if verb == "warm":
                 self.run_cli("warm")
@@ -208,8 +209,20 @@ class WikiAskTest(Base):
                 self.submit("koupit mléko", [{"kind": "todo", "text": "koupit mléko"}])
             sent.clear()
             W.refresh(self.voice(sleep=sleep))
-            self.assertGreaterEqual(min(sent), start + 30000, verb)
+            self.assertGreaterEqual(min(sent), start + 120000, verb)
         self.assertTrue(slept)
+
+    def test_a_refresh_waits_while_a_question_is_being_answered(self):
+        self.refresh()
+        self.ask()
+        start, sent = self.fx.clock.ms, []
+
+        def sleep(s):
+            self.fx.clock.ms += int(s * 1000)
+        self.fake.doc(1, "Fakturace", "Jiné znění.")
+        self.fake.on = {"embeddings": lambda: sent.append(self.fx.clock.ms)}
+        self.assertEqual(W.refresh(self.voice(sleep=sleep)), 1)
+        self.assertGreater(min(sent), start + W.STALE_MS)
 
     def test_a_refresh_that_waits_too_long_ends_and_goes_on_next_time(self):
         def dictate():
@@ -225,7 +238,7 @@ class WikiAskTest(Base):
         self.assertEqual((len(self.fake.calls("/embeddings")), self.sql("SELECT COUNT(*) FROM cache")), (1, [(1,)]))
         self.assertFalse(os.path.exists(self.file("wiki.problem")))
         self.fake.on = {}
-        self.fx.clock.ms += 31000
+        self.fx.clock.ms += 121000
         self.assertEqual(self.refresh(), 2)
 
     def test_a_refresh_ends_after_half_an_hour(self):

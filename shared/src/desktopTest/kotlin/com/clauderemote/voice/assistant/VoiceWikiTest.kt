@@ -209,7 +209,8 @@ class VoiceWikiTest {
         assertEquals("Kde je smlouva?", a.questionDraft, "nothing was heard")
         a.askByVoice(capture)
         capture.listener!!.onPartial("kolik")
-        assertEquals("", a.questionDraft)
+        a.cancel()
+        assertEquals("Kde je smlouva?", a.questionDraft, "one misheard word is not a new question")
         a.typeQuestion("Co platíme?")
         runCurrent()
         link.loseAnswers = 1
@@ -218,6 +219,8 @@ class VoiceWikiTest {
         assertEquals("Co platíme?", a.questionDraft, "the server's word that it has it never came")
         a.typeQuestion(); a.ask(a.questionDraft); runCurrent()
         assertEquals("", a.questionDraft)
+        a.ask("Co platíme?"); a.typeQuestion("Co platíme?"); runCurrent()
+        assertEquals("Co platíme?", a.questionDraft, "a late reply leaves the field alone")
     }
 
     @Test fun theShortcutOverAWrittenQuestionLosesNothing() = runTest {

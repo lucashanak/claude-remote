@@ -34,7 +34,7 @@ import jarvisvoice as V  # noqa: E402
 
 EMBED_MODEL = "bge-m3"
 EMBED_BATCH = 16  # 0.3 s of the server (measured); a running one is what a dictation waits for
-DICTATION_MS = 30 * 1000  # this long after the last sign of a dictation nothing new is sent
+DICTATION_MS = 120 * 1000  # this long after the last sign of a dictation nothing new is sent; one has a sign only at its start and end
 WAIT_MAX_MS = 5 * 60 * 1000
 DEADLINE_MS = 30 * 60 * 1000
 PASSING = {5, 6, 8, 10, 13, 14}  # sqlite: busy, locked, read only, I/O, full, cannot open: the file may well be fine
@@ -275,8 +275,13 @@ def _ms(iso):
         return 0
 
 
+def _answering(v, now):
+    """A question whose answer the model is still writing."""
+    return any(r.get("state") == "found" and 0 <= now - V.JA._i(r.get("at")) <= STALE_MS for r in _rows(v))
+
+
 def _gate(v):
-    """What a refresh asks before each request: may it go on? It waits out a dictation, or NoAnswer."""
+    """What a refresh asks before each request: may it go on? It waits out a dictation and an answer, or NoAnswer."""
     env, start, waited = v.env, v.env.now_ms(), 0
 
     def gate(model=True):
@@ -287,7 +292,7 @@ def _gate(v):
             now = env.now_ms()
             if now - start > DEADLINE_MS:
                 raise V.NoAnswer("deadline")
-            if not model or not 0 <= now - V.dictated(env) < DICTATION_MS:
+            if not model or not (0 <= now - V.dictated(env) < DICTATION_MS or _answering(v, now)):
                 return
             if waited >= WAIT_MAX_MS:
                 raise V.NoAnswer("busy")

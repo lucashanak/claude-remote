@@ -194,7 +194,7 @@ internal class AndroidVoiceCapture(private val context: Context) : VoiceCapture 
             override fun onBeginningOfSpeech() {}
             override fun onRmsChanged(rmsdB: Float) {}
             override fun onBufferReceived(buffer: ByteArray?) {}
-            override fun onEndOfSpeech() {}
+            override fun onEndOfSpeech() { if (running === mine) mine.listener.onFinishing() }
             override fun onEvent(eventType: Int, params: Bundle?) {}
             override fun onPartialResults(partial: Bundle?) {
                 val phrase = partial.phrase()

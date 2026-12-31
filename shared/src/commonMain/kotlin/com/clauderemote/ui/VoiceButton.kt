@@ -88,8 +88,8 @@ internal fun VoiceButton(
     val c = CRTheme.colors
     val haptic = LocalHapticFeedback.current
     BoxWithConstraints(modifier.fillMaxSize().padding(horizontal = EDGE, vertical = 8.dp)) {
-        // a keyboard over a phone on its side leaves a strip the button would fill
-        if (maxHeight < BUTTON * 2) return@BoxWithConstraints
+        // in a strip above the keyboard too low for its own place it would slide down onto the input
+        if (maxHeight < BUTTON * 2 || maxHeight < home - 8.dp + BUTTON) return@BoxWithConstraints
         val density = LocalDensity.current
         val free = with(density) { Offset((maxWidth - BUTTON).toPx().coerceAtLeast(0f), (maxHeight - BUTTON).toPx().coerceAtLeast(0f)) }
         val floor = (free.y - with(density) { (home - 8.dp).toPx() }).coerceAtLeast(0f)

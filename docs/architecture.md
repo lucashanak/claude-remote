@@ -895,7 +895,7 @@ Questions live in `voice/asks.jsonl` for 90 days, the excerpts only until answer
   `App` draws over its screens needs a `Box` as the parent (`HostKeyBannerLayout`): in a column the button took the whole height and left
   every screen empty (v1.0.631; Android's snackbar did it since v1.0.612; `WholeAppTest`, `HostKeyUiTest`). Never over a question of
   Claude, over the Launcher with the keyboard up, or when it is off here or on the server (`voiceButtonShown`). In a session it stays above
-  the keyboard; a tap closes the keyboard, and a strip lower than two buttons shows none. It is a tap or a long press or a drag,
+  the keyboard; a tap closes the keyboard, and a strip too low for its place shows none. It is a tap or a long press or a drag,
   never two of them. The chat keeps an empty strip at its end for it (`voiceButtonRoom`) and the Launcher's list ends above it, so nothing stays under it.
 - **The panel** (`VoicePanel`) is drawn in the window, except over a raw terminal on the desktop, which would cover it: there it is a window
   (`TerminalScreen.onTerminalCovers`). Closing it, also with Back, loses nothing; only "Zrušit" while listening throws words away.

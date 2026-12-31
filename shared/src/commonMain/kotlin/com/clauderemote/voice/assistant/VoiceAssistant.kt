@@ -230,7 +230,6 @@ class VoiceAssistant(
                 override fun onPartial(text: String) = synchronized(lock) {
                     if (dictating !== mine) return
                     mine.heard = text
-                    if (mine.question && text.isNotBlank()) questionDraft = ""
                     _phase.update { if (it is VoicePhase.Listening) it.copy(heard = text) else it }
                 }
                 override fun onOpen() = synchronized(lock) {
@@ -336,7 +335,6 @@ class VoiceAssistant(
     fun asQuestion() = synchronized(lock) {
         val mine = dictating ?: return
         mine.question = true
-        if (mine.heard.isNotBlank()) questionDraft = ""
         _phase.update { if (it is VoicePhase.Listening) it.copy(question = true) else it }
     }
 
@@ -381,7 +379,9 @@ class VoiceAssistant(
         val now = _phase.value as? VoicePhase.Wiki ?: return
         if (now.problem == null && now.ask?.state != VoiceAnswerState.FAILED) return
         val again = if (now.lost) now.copy(problem = null, lost = false) else VoicePhase.Wiki(newId(), now.text)
-        if (_phase.compareAndSet(now, again)) follow(again)
+        if (!_phase.compareAndSet(now, again)) return
+        questionDraft = again.text
+        follow(again)
     }
 
     /** The documents, then the answer: asked for every [POLL_EVERY_MS], for [POLL_MS] at most and only while it is looked at. */
@@ -391,7 +391,8 @@ class VoiceAssistant(
             FileLogger.log(TAG, "ask ${q.id} (${q.text.length} chars): ${name(reply)}")
             val found = (reply as? VoiceReply.Ok)?.value
                 ?: run { onQuestion(q.id) { it.copy(problem = why(reply), lost = unsure(reply)) }; return@launch }
-            if (questionDraft == q.text) questionDraft = ""
+            // not under the hands of someone who has gone back to change it
+            if (questionDraft == q.text && _phase.value !is VoicePhase.Question) questionDraft = ""
             if (!onQuestion(q.id) { it.copy(ask = found) } || found.state != VoiceAnswerState.FOUND) return@launch
             val ended = withTimeoutOrNull(POLL_MS) {
                 var missed = false

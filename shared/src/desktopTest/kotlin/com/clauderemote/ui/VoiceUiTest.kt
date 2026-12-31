@@ -294,7 +294,7 @@ class VoiceUiTest {
 
     /** With the keyboard up a session is as high as what is left above it. */
     @Test fun aboveTheKeyboardTheButtonStaysWholeAndWorksAndOnlyAStripHidesIt() {
-        for ((w, h) in listOf(400 to 330, 320 to 180)) {
+        for ((w, h) in listOf(400 to 330, 320 to 200)) {
             val calls = ArrayList<String>()
             SceneRig.run(w, h, {
                 Box(androidx.compose.ui.Modifier.fillMaxSize()) { VoiceButton(null, {}, { calls += "dictate" }, {}, home = VOICE_BUTTON_TERMINAL) }
@@ -306,9 +306,9 @@ class VoiceUiTest {
             }
             assertEquals(listOf("dictate"), calls)
         }
-        SceneRig.run(800, 90, {
-            Box(androidx.compose.ui.Modifier.fillMaxSize()) { VoiceButton(null, {}, {}, {}, home = VOICE_BUTTON_CHAT) }
-        }) { frames(); assertFalse(shows("Diktovat. Podržením hovor s Jarvisem.")) }
+        for ((h, home) in listOf(90 to VOICE_BUTTON_CHAT, 170 to VOICE_BUTTON_TERMINAL)) SceneRig.run(800, h, {
+            Box(androidx.compose.ui.Modifier.fillMaxSize()) { VoiceButton(null, {}, {}, {}, home = home) }
+        }) { frames(); assertFalse(shows("Diktovat. Podržením hovor s Jarvisem."), "$h") }
     }
 
     private class Pressed { val calls = ArrayList<String>(); var place: VoiceButtonPlace? = null }
