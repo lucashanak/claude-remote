@@ -1,5 +1,7 @@
 package com.clauderemote.voice.assistant
 
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.Json
 import com.clauderemote.session.service.StdinScript
 import com.clauderemote.voice.conversation.TalkWords
 import kotlin.test.Test
@@ -95,5 +97,66 @@ class VoiceDataTest {
             val t = VoiceText.forJarvis(said)!!
             assertTrue(t.startsWith("[diktát] ") && t.endsWith("„$said“"), t)
         }
+    }
+
+    // ── Questions for the wiki ─────────────────────────────────────────────────────────────────────────────────
+
+    private fun answerOf(json: String) = VoiceParse.ask(Json.parseToJsonElement(json) as JsonObject)
+
+    @Test fun anAnswerWithFieldsMissingOrUnknownIsStillRead() {
+        assertEquals(VoiceAsk("q", VoiceAnswerState.FOUND, emptyList(), null, emptyList()), answerOf("""{"ask":{"id":"q"}}"""))
+        val a = answerOf(
+            """{"ask":{"id":"q","new":1,"state":"answered","answer":"Ano.","cites":[1,7,-1,"0",1.5,null,1],
+              "docs":[{"url":"https://wiki.hanaktech.org/doc/a","score":3},{"title":"B","url":"https://wiki.hanaktech.org/doc/b","updated":"x","excerpt":null}]}}""",
+        )!!
+        assertEquals(VoiceAnswerState.ANSWERED, a.state)
+        assertEquals(listOf(1), a.cites, "only numbers of documents there are, each once")
+        assertEquals(VoiceDoc("", "https://wiki.hanaktech.org/doc/a", null, ""), a.docs[0])
+        assertEquals(VoiceDoc("B", "https://wiki.hanaktech.org/doc/b", null, ""), a.docs[1])
+        // a row that is no document keeps its place, the cites are positions
+        assertEquals(listOf("", "B"), answerOf("""{"ask":{"id":"q","docs":[5,{"title":"B"}]}}""")!!.docs.map { it.title })
+        assertNull(answerOf("""{"ok":true}"""))
+        assertNull(answerOf("""{"ask":{"state":"found"}}"""))
+    }
+
+    @Test fun anAnswerIsShownOnlyWhenTheServerSaysItIsOne() {
+        fun of(state: String, answer: String) = answerOf("""{"ask":{"id":"q","state":"$state","answer":$answer}}""")!!.let { it.state to it.answer }
+        assertEquals(VoiceAnswerState.UNKNOWN to null, of("unknown", "\"NEVIM\""))
+        assertEquals(VoiceAnswerState.FAILED to null, of("failed", "\"x\""))
+        assertEquals(VoiceAnswerState.FAILED to null, of("answered", "null"))
+        assertEquals(VoiceAnswerState.FAILED to null, of("something-new", "\"x\""))
+        assertEquals(VoiceAnswerState.FOUND to null, of("found", "\"x\""))
+    }
+
+    @Test fun whatTheServerSendsIsKeptShort() {
+        val long = "x".repeat(50_000)
+        val doc = """{"title":"$long","excerpt":"$long"}"""
+        val a = answerOf("""{"ask":{"id":"q","state":"answered","answer":"$long","docs":[$doc,$doc,$doc,$doc,$doc,$doc,$doc]}}""")!!
+        assertEquals(5, a.docs.size)
+        assertTrue(a.answer!!.length <= 6_000 && a.docs[0].title.length <= 200 && a.docs[0].excerpt.length <= 300)
+    }
+
+    @Test fun onlyTheWikiOverHttpsIsEverOpened() {
+        listOf("https://wiki.hanaktech.org/doc/smlouva-aB3", "https://WIKI.hanaktech.org:443/doc/x").forEach { assertEquals(it, wikiLink(it)) }
+        listOf(
+            "http://wiki.hanaktech.org/doc/x", "http://192.168.1.9:3000/doc/x", "https://wiki.hanaktech.org.evil.cz/doc/x", "https://evil.cz/wiki.hanaktech.org",
+            "https://wiki.hanaktech.org@evil.cz/", "https://u:p@wiki.hanaktech.org/", "https://wiki.hanaktech.org:8443/", "https://evil.cz\\@wiki.hanaktech.org/",
+            "javascript:alert(1)", "file:///etc/passwd", "intent://wiki.hanaktech.org/#Intent;end", "//wiki.hanaktech.org/doc/x", "/doc/x", "https://wiki.hanaktech.org/a b", "",
+        ).forEach { assertNull(wikiLink(it), it) }
+    }
+
+    @Test fun theStateSaysWhetherTheWikiCanBeAsked() {
+        fun wiki(json: String) = VoiceParse.overview(Json.parseToJsonElement(json) as JsonObject).wiki
+        assertTrue(wiki("""{"ok":true,"wiki":{"docs":752,"indexed":1,"new":true}}"""))
+        assertTrue(wiki("""{"ok":true,"wiki":{}}"""))
+        assertFalse(wiki("""{"ok":true,"wiki":null}"""))
+        assertFalse(wiki("""{"ok":true}"""), "an older server")
+    }
+
+    @Test fun aQuestionIsNeverAPartOfACommand() {
+        val script = VoiceCommand.ask("q1", "kolik stojí hosting; rm -rf").script()
+        assertFalse("hosting" in script)
+        assertTrue("cr-voice ask" in script)
+        assertTrue("cr-voice answer" in VoiceCommand.answer("q1").script())
     }
 }

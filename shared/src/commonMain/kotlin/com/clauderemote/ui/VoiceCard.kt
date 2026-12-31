@@ -146,6 +146,8 @@ internal class VoiceItemForm {
 
 /** The forms of one card by item: held by the panel, they survive its move between the window and one of its own. */
 internal class VoiceCardForms {
+    /** The typed question for the wiki. */
+    var question by mutableStateOf("")
     private val forms = HashMap<String, VoiceItemForm>()
     fun of(item: VoiceItem): VoiceItemForm = forms.getOrPut(item.id) { VoiceItemForm() }
 }

@@ -21,6 +21,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import java.io.IOException
 import java.util.UUID
 import kotlin.contracts.ExperimentalContracts
@@ -62,7 +63,18 @@ sealed interface VoiceExec {
 sealed interface VoicePhase {
     data object Idle : VoicePhase
     /** [finishing] = the microphone is closed, the last words are on their way. */
-    data class Listening(val heard: String = "", val finishing: Boolean = false) : VoicePhase
+    data class Listening(
+        val heard: String = "", val finishing: Boolean = false,
+        /** What is being said is a question for the wiki, it is not sorted. */
+        val question: Boolean = false,
+    ) : VoicePhase
+    /** A question for the wiki is being typed; [note] = why it is not dictated. */
+    data class Question(val note: String? = null) : VoicePhase
+    /**
+     * The question [text] on its way: [ask] null = the wiki is being searched. [problem] (Czech) = it stopped there,
+     * [VoiceAssistant.askAgain].
+     */
+    data class Wiki(val id: String, val text: String, val ask: VoiceAsk? = null, val problem: String? = null) : VoicePhase
     data class Sorting(val id: String, val text: String) : VoicePhase
     /** [VoiceDictation.state] says how it was sorted; a card with no item of a [VoiceSort.BLOCKED] one is normal. */
     data class Card(val dictation: VoiceDictation) : VoicePhase
@@ -145,7 +157,7 @@ class VoiceAssistant(
     fun noticeShown() { _notice.value = null }
 
     private val lock = Any()
-    private class Dictating(val capture: VoiceCapture, val lease: Microphone.Lease) { var heard = "" }
+    private class Dictating(val capture: VoiceCapture, val lease: Microphone.Lease) { var heard = ""; var question = false }
     private var dictating: Dictating? = null
 
     /** Server clock minus this device's. */
@@ -178,12 +190,18 @@ class VoiceAssistant(
     /** Start listening with [capture]; while a dictation runs, the same as [finish]. */
     fun dictate(capture: VoiceCapture) {
         if (synchronized(lock) { dictating != null }) return finish()
+        listen(capture, question = false)
+    }
+
+    private fun listen(capture: VoiceCapture, question: Boolean) {
         if (!switchedOn()) return
-        capture.unavailable()?.let { _phase.value = VoicePhase.Problem(it); return }
+        // a question can also be typed
+        fun failed(why: String) { _phase.value = if (question) VoicePhase.Question(why) else VoicePhase.Problem(why) }
+        capture.unavailable()?.let { failed(it); return }
         val lease = microphone.take(MicUser.ASSISTANT)
-        if (lease == null) { _phase.value = VoicePhase.Problem(microphone.busyText()); return }
-        val mine = Dictating(capture, lease)
-        synchronized(lock) { dictating = mine; _phase.value = VoicePhase.Listening() }
+        if (lease == null) { failed(microphone.busyText()); return }
+        val mine = Dictating(capture, lease).also { it.question = question }
+        synchronized(lock) { dictating = mine; _phase.value = VoicePhase.Listening(question = question) }
         try {
             capture.start(object : VoiceCaptureListener {
                 override fun onPartial(text: String) = synchronized(lock) {
@@ -216,7 +234,8 @@ class VoiceAssistant(
         } catch (e: Exception) {
             FileLogger.log(TAG, "model not warmed: ${e::class.simpleName}")
         }
-        if (!clockKnown) readState()
+        // the question entry is offered only once the server has said it can answer
+        if (!clockKnown || _overview.value?.wiki != true) readState()
     }
 
     /** End of speech: what was said is sorted. */
@@ -228,10 +247,15 @@ class VoiceAssistant(
 
     /** Throw away the dictation under way. */
     fun cancel() {
-        val mine = synchronized(lock) { dictating.also { dictating = null } } ?: return
+        if (stopListening()) _phase.value = VoicePhase.Idle
+    }
+
+    /** The microphone is closed and what it heard is not used. False = it was not open. */
+    private fun stopListening(): Boolean {
+        val mine = synchronized(lock) { dictating.also { dictating = null } } ?: return false
         mine.lease.release()
-        _phase.value = VoicePhase.Idle
         mine.capture.cancel()
+        return true
     }
 
     private fun finishing(mine: Dictating) {
@@ -256,9 +280,12 @@ class VoiceAssistant(
         }
         if (text == null) mine.capture.cancel()
         val said = text?.takeIf { it.isNotBlank() && !cutShort(it, mine.heard) } ?: mine.heard
-        if (said.isBlank()) { _phase.value = VoicePhase.Problem(error ?: NOTHING_HEARD); return }
+        if (said.isBlank()) {
+            _phase.value = if (mine.question) VoicePhase.Question(error ?: NOTHING_HEARD) else VoicePhase.Problem(error ?: NOTHING_HEARD)
+            return
+        }
         if (error != null) _notice.value = "$error Zpracuju, co jsem slyšel."
-        submitText(said)
+        if (mine.question) ask(said) else submitText(said)
     }
 
     /** The engine gave up on the last words the user has already seen: [final] is only the beginning of [heard]. */
@@ -273,6 +300,82 @@ class VoiceAssistant(
 
     /** Show a dictation of the inbox on the card. */
     fun open(dictation: VoiceDictation) = _phase.update { if (it is VoicePhase.Listening) it else VoicePhase.Card(dictation) }
+
+    // ── Questions for the wiki ─────────────────────────────────────────────────────────────────────────────────
+
+    /** The dictation under way is a question; what was said so far is its beginning. */
+    fun asQuestion() = synchronized(lock) {
+        val mine = dictating ?: return
+        mine.question = true
+        _phase.update { if (it is VoicePhase.Listening) it.copy(question = true) else it }
+    }
+
+    /** Dictate a question. UI thread. */
+    fun askByVoice(capture: VoiceCapture) {
+        if (synchronized(lock) { dictating != null }) return asQuestion()
+        listen(capture, question = true)
+    }
+
+    /** Type the question instead: an open microphone is closed. UI thread. */
+    fun typeQuestion() {
+        stopListening()
+        _phase.value = VoicePhase.Question()
+    }
+
+    /** One request: only a question being typed or dictated is sent, so a second tap finds nothing to send. UI thread. */
+    fun ask(text: String) {
+        val said = text.trim().take(MAX_QUESTION)
+        if (said.isEmpty()) return
+        val now = _phase.value
+        if (now !is VoicePhase.Question && !(now is VoicePhase.Listening && now.question)) return
+        stopListening()
+        val asked = VoicePhase.Wiki(newId(), said)
+        _phase.value = asked
+        follow(asked)
+    }
+
+    /** The user's "Zkusit znovu": the same question with the same id. */
+    fun askAgain() {
+        val now = _phase.value as? VoicePhase.Wiki ?: return
+        if (now.problem == null) return
+        val again = now.copy(problem = null)
+        if (_phase.compareAndSet(now, again)) follow(again)
+    }
+
+    /** The documents, then the answer: asked for every [POLL_EVERY_MS], for [POLL_MS] at most and only while it is looked at. */
+    private fun follow(q: VoicePhase.Wiki) {
+        scope.launch {
+            val reply = call(VoiceCommand.ask(q.id, q.text)) { o -> VoiceParse.ask(o)?.takeIf { it.id == q.id } }
+            FileLogger.log(TAG, "ask ${q.id} (${q.text.length} chars): ${name(reply)}")
+            val found = (reply as? VoiceReply.Ok)?.value ?: run { onQuestion(q.id) { it.copy(problem = why(reply)) }; return@launch }
+            if (!onQuestion(q.id) { it.copy(ask = found) } || found.state != VoiceAnswerState.FOUND) return@launch
+            val ended = withTimeoutOrNull(POLL_MS) {
+                var missed = false
+                while (true) {
+                    delay(POLL_EVERY_MS)
+                    if ((_phase.value as? VoicePhase.Wiki)?.id != q.id) break
+                    // a poll gives way to what else the app does; after a miss it may also open a connection
+                    val next = call(VoiceCommand.answer(q.id), background = !missed) { o -> VoiceParse.ask(o)?.takeIf { it.id == q.id } }
+                    missed = unsure(next)
+                    if (missed) continue
+                    val got = (next as? VoiceReply.Ok)?.value
+                    onQuestion(q.id) { if (got != null) it.copy(ask = got) else it.copy(problem = why(next)) }
+                    if (got == null || got.state != VoiceAnswerState.FOUND) break
+                }
+            }
+            if (ended == null) onQuestion(q.id) { it.copy(problem = "Odpověď zatím nepřišla.") }
+            FileLogger.log(TAG, "ask ${q.id}: ${(_phase.value as? VoicePhase.Wiki)?.takeIf { it.id == q.id }?.ask?.state ?: "closed"}")
+        }
+    }
+
+    /** Only while the user still looks at that very question. */
+    private fun onQuestion(id: String, change: (VoicePhase.Wiki) -> VoicePhase.Wiki): Boolean {
+        while (true) {
+            val now = _phase.value as? VoicePhase.Wiki ?: return false
+            if (now.id != id) return false
+            if (_phase.compareAndSet(now, change(now))) return true
+        }
+    }
 
     // ── Submitting ─────────────────────────────────────────────────────────────────────────────────────────────
 
@@ -673,6 +776,10 @@ class VoiceAssistant(
         private const val UNDO_MS = 10_000L
         /** So many times the state is read when actions keep coming in between. */
         private const val READS = 3
+        internal const val POLL_EVERY_MS = 2_000L
+        internal const val POLL_MS = 60_000L
+        /** Far more than anybody asks; the exec and the server have their limits. */
+        private const val MAX_QUESTION = 2_000
         internal const val RETRY_MS = 15_000L
         internal const val RETRY_MAX_MS = 5 * 60_000L
         private const val LOST_MS = 10 * 60_000L

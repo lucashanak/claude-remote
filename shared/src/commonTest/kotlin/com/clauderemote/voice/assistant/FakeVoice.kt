@@ -36,6 +36,20 @@ class FakeVoiceLink(private val now: () -> Long = { 1_800_000_000_000 }) : Voice
     /** Runs when the work is done and the answer not yet given, by verb. */
     var beforeAnswer: suspend (String) -> Unit = {}
 
+    /** The server can answer from the wiki (`state` says so). */
+    var wiki = false
+    /** What a search finds, and what `answer` then says. */
+    var docs: List<FakeDoc> = emptyList()
+    var answerState = "found"
+    var answerText: String? = null
+    var cites: List<Int> = emptyList()
+    /** Every `ask` and `answer` that reached the server: verb and id. */
+    val asked = ArrayList<Pair<String, String>>()
+    /** The text of each question the server stored, by id: the same id is never a second run. */
+    val questions = LinkedHashMap<String, String>()
+
+    data class FakeDoc(val title: String, val url: String?, val excerpt: String = "", val updatedMs: Long? = null)
+
     val dictations = LinkedHashMap<String, VoiceDictation>()
     val todos = ArrayList<VoiceTodo>()
     val reminders = ArrayList<VoiceReminder>()
@@ -76,12 +90,25 @@ class FakeVoiceLink(private val now: () -> Long = { 1_800_000_000_000 }) : Voice
         val answer = when (command.verb) {
             "submit" -> { calls += "submit"; submit(q.str("id")!!, q.str("text")!!) }
             "state" -> { calls += "state"; state() }
+            "ask" -> {
+                val id = q.str("id")!!
+                calls += "ask"; asked += "ask" to id; questions.getOrPut(id) { q.str("text")!! }
+                ask(id, "found")
+            }
+            "answer" -> { val id = q.str("id")!!; calls += "answer"; asked += "answer" to id; ask(id, answerState) }
             else -> answered.getOrPut(q.str("op")!!) { calls += q.str("do")!!; act(q) }
         }
         beforeAnswer(command.verb)
         if (loseAnswers > 0) { loseAnswers--; return VoiceExec.Ran(null) }
         return VoiceExec.Ran("$answer\n\n${StdinScript.MARK}0\n")
     }
+
+    private fun ask(id: String, state: String) = ok("ask", buildJsonObject {
+        put("id", id); put("text", questions[id]); put("state", state); put("indexed", now())
+        put("docs", JsonArray(docs.map { d -> buildJsonObject { put("title", d.title); put("url", d.url); put("excerpt", d.excerpt); put("updated", d.updatedMs) } }))
+        put("answer", answerText.takeIf { state == "answered" })
+        put("cites", JsonArray(if (state == "answered") cites.map { JsonPrimitive(it) } else emptyList()))
+    })
 
     private fun submit(id: String, text: String): JsonObject {
         if (!enabled) return dictation(VoiceDictation(id, text, VoiceSort.OFF, emptyList()))
@@ -135,6 +162,7 @@ class FakeVoiceLink(private val now: () -> Long = { 1_800_000_000_000 }) : Voice
 
     private fun state() = buildJsonObject {
         put("ok", true); put("enabled", enabled); put("now", now())
+        put("wiki", if (wiki) buildJsonObject { put("docs", 752); put("indexed", now()) } else JsonNull)
         put("todos", JsonArray(todos.map(::todo)))
         put("reminders", JsonArray(reminders.map(::reminder)))
         put("inbox", JsonArray(dictations.values.reversed().filter { d -> d.items.any { it.state == VoiceItemState.WAITING } }.map(::dictation)))

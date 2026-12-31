@@ -870,6 +870,13 @@ server never sends one. `act` changes an item, a todo or a reminder, `state` is 
 - **Both halves together**: `VoiceServerEndToEndTest` installs the real `cr-voice` into a temp home and runs the app's commands against it with
   a made-up model and wiki. Run it after a change of either side of the format.
 - Pictures of all states: `CR_SHOTS=<folder> CR_SHOTS_ONLY='^hlas'` with `ScreenGalleryTest`.
+- **Questions for the wiki** (`ask`/`answer`, `VoiceAssistant.ask`, `ui/VoiceWikiViews.kt`). The entry is offered only while the last
+  `state` had `wiki`. "Zeptat se wiki" while listening turns that dictation into the question (never sorted, not kept in `VoiceQueue`;
+  a dictation without that tap goes as ever); the field takes a typed one, and a finger in it closes the microphone. One `ask` per
+  tap, "Zkusit znovu" sends the same id. The answer is polled every 2 s for at most 60 s and only while the panel shows that question;
+  a poll is a background call, the one after a miss is not (else without a pooled transport none would ever get through).
+  Titles, excerpts and the answer are plain text; a link opens only as `https://wiki.hanaktech.org/…` (`wikiLink`, the host is fixed
+  in the app). `VoiceWikiUiTest` draws every state at 320 px and font 1.6 (`CR_SHOTS=<folder>` keeps the pictures).
 
 ### Reading Claude's input box
 
