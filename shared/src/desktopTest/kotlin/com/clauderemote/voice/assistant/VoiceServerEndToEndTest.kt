@@ -1,5 +1,6 @@
 package com.clauderemote.voice.assistant
 
+import com.clauderemote.session.service.ReplyGuard
 import com.clauderemote.session.service.StdinScript
 import com.clauderemote.testsupport.safeDeleteTree
 import com.clauderemote.voice.Microphone
@@ -214,6 +215,13 @@ class VoiceServerEndToEndTest {
         assertEquals(listOf(d), s.inbox)
     }
 
+    @Test fun warmingAnswersAtOnceAndADateOfTodayIsTaken() {
+        val reply = VoiceParse.reply(exec(VoiceCommand.warm())) { it["warming"]?.jsonPrimitive?.content }
+        assertEquals("true", assertIs<VoiceReply.Ok<String>>(reply).value)
+        act("add", change = VoiceChange(VoiceKind.TODO, "dnes", prague(today), true))
+        assertEquals(prague(today) to true, state().todos.single().let { it.dueMs to it.allDay })
+    }
+
     @Test fun aSessionThatFitsTwoAsksWhich() {
         val text = "Řekni webu, ať běží"
         // the model names one that was not said
@@ -398,14 +406,14 @@ class VoiceServerEndToEndTest {
         /** So many next answers are lost, after the server did its work. */
         @Volatile var lose = 0
         @Volatile var loseState = false
-        override suspend fun run(command: VoiceCommand): VoiceExec {
+        override suspend fun run(command: VoiceCommand, background: Boolean): VoiceExec {
             val out = kotlinx.coroutines.withContext(Dispatchers.IO) { exec(command) }
             if (loseState && command.verb == "state") return VoiceExec.Ran(null)
             if (lose > 0) { lose--; return VoiceExec.Ran(null) }
             return VoiceExec.Ran(out)
         }
-        override suspend fun toSession(tmuxName: String, text: String): VoiceSendResult { typed += tmuxName to text; return VoiceSendResult.Sent }
-        override suspend fun toJarvis(text: String): VoiceSendResult { typed += "jarvis" to text; return VoiceSendResult.Sent }
+        override suspend fun toSession(tmuxName: String, text: String, once: ReplyGuard.Once): VoiceSendResult { typed += tmuxName to text; return VoiceSendResult.Sent }
+        override suspend fun toJarvis(text: String, once: ReplyGuard.Once): VoiceSendResult { typed += "jarvis" to text; return VoiceSendResult.Sent }
     }
 
     private fun CoroutineScope.app(device: String) = VoiceAssistant(this, link, VoiceQueue(File(root, device)), microphone = Microphone())

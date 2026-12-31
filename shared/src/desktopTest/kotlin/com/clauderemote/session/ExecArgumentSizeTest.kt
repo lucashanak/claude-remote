@@ -245,7 +245,7 @@ class ExecArgumentSizeTest {
             try {
                 runBlocking {
                     v.voiceRun(com.clauderemote.voice.assistant.VoiceCommand.submit("d", "„“…".repeat(20_000), 1))
-                    v.sendVoiceToJarvis("a'".repeat(1_500))
+                    v.sendVoiceToJarvis("a'".repeat(1_500), com.clauderemote.session.service.ReplyGuard.Once("d-1"))
                 }
             } finally { v.shutdownForTest(); tabs.removeTab("jarvis") }
             out["voice item into a session"] = voice.sent.firstOrNull { it.stdin?.decodeToString()?.contains("[diktát]") == true }?.cmd ?: fail("not sent: ${voice.commands}")

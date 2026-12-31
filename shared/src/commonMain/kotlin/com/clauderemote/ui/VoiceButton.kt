@@ -44,8 +44,19 @@ import com.clauderemote.ui.theme.CRTheme
 import com.clauderemote.voice.assistant.VoicePhase
 import kotlin.math.roundToInt
 
-private val BUTTON = 56.dp
+internal val VOICE_BUTTON_SIZE = 56.dp
+private val BUTTON = VOICE_BUTTON_SIZE
 private val EDGE = 16.dp
+
+/** Its own place in the Launcher, above the "+", and in the chat: so far from the bottom edge. */
+internal val VOICE_BUTTON_LAUNCHER = 84.dp
+internal val VOICE_BUTTON_CHAT = 8.dp
+
+/**
+ * The empty space the chat keeps under its last message for the button, so that the newest answer is never under it. None when the
+ * user has put the button higher: what it covers there can be scrolled down.
+ */
+internal fun voiceButtonRoom(place: VoiceButtonPlace?): Dp = if (place == null || place.y > 0.8f) VOICE_BUTTON_CHAT + VOICE_BUTTON_SIZE + 8.dp else 0.dp
 
 /** The on-screen keyboard is up. */
 @Composable

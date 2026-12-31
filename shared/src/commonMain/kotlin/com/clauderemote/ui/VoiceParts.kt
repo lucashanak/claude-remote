@@ -288,14 +288,18 @@ private fun VoiceMonth(day: LocalDate, today: LocalDate, onDay: (LocalDate) -> U
     }
 }
 
+/** What is being written in a [VoiceEditDialog]: kept outside it, it outlives the dialog's window. */
+internal class VoiceEditDraft(text: String, at: VoiceWhen) {
+    var words by mutableStateOf(text)
+    var at by mutableStateOf(at)
+}
+
 /** Text and time of an item, a todo or a reminder. [hourNeeded] null = it has no time (a note, a message). */
 @Composable
 internal fun VoiceEditDialog(
-    title: String, text: String, start: VoiceWhen, hourNeeded: Boolean?, now: Long, onSave: (String, VoiceWhen) -> Unit, onDismiss: () -> Unit,
+    title: String, draft: VoiceEditDraft, hourNeeded: Boolean?, now: Long, onSave: (String, VoiceWhen) -> Unit, onDismiss: () -> Unit,
 ) {
     val c = CRTheme.colors
-    var words by remember { mutableStateOf(text) }
-    var at by remember { mutableStateOf(start) }
     var picking by remember { mutableStateOf(false) }
     FloatingDialog(
         visible = true, onDismiss = onDismiss, theme = CRThemeSnapshot.current(),
@@ -303,16 +307,16 @@ internal fun VoiceEditDialog(
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 OutlinedTextField(
-                    words, { words = it }, minLines = 2, maxLines = 8, textStyle = CRType.cardTitle.copy(fontWeight = FontWeight.Normal),
+                    draft.words, { draft.words = it }, minLines = 2, maxLines = 8, textStyle = CRType.cardTitle.copy(fontWeight = FontWeight.Normal),
                     colors = voiceFieldColors(), modifier = Modifier.fillMaxWidth().semantics { contentDescription = "Text" },
                 )
                 if (hourNeeded != null) VoiceAction(
-                    at.ms?.let { VoiceTime.whenText(it, at.allDay, now) } ?: "bez termínu", { picking = true }, style = VoiceButtonStyle.OUTLINED, icon = Icons.Default.CalendarToday,
+                    draft.at.ms?.let { VoiceTime.whenText(it, draft.at.allDay, now) } ?: "bez termínu", { picking = true }, style = VoiceButtonStyle.OUTLINED, icon = Icons.Default.CalendarToday,
                 )
             }
         },
-        confirmButton = { VoiceAction("Uložit", { onSave(words.trim(), at) }, enabled = words.isNotBlank() && !(hourNeeded == true && (at.ms == null || at.allDay))) },
+        confirmButton = { VoiceAction("Uložit", { onSave(draft.words.trim(), draft.at) }, enabled = draft.words.isNotBlank() && !(hourNeeded == true && (draft.at.ms == null || draft.at.allDay))) },
         dismissButton = { VoiceAction("Zrušit", onDismiss, color = c.textDim) },
     )
-    if (picking) VoiceWhenDialog(at, now, hourNeeded == true, onPick = { at = it; picking = false }, onDismiss = { picking = false })
+    if (picking) VoiceWhenDialog(draft.at, now, hourNeeded == true, onPick = { draft.at = it; picking = false }, onDismiss = { picking = false })
 }

@@ -834,20 +834,31 @@ server never sends one. `act` changes an item, a todo or a reminder, `state` is 
   `VoiceParse` skips what it does not know; a server without the tool answers `Missing` ("Na serveru chybí cr-voice").
 - **No dictation is lost** (`VoiceQueue`, a file per dictation, `noBackupFilesDir/voice` on Android, `~/.claude-remote/voice-queue` on the
   desktop): it is on the device's disk before the exec and goes only after an answer that names its id. Submits repeat by themselves
-  with the same id, a lost answer to an action with the same `op`; the server does neither twice.
+  with the same id, a lost answer to an action with the same `op`; the server does neither twice. The retry by itself, also of what was
+  left from before a restart, is a background call (`voiceRun(background = true)`: a poller's permit, no connection of its own).
+- **When a dictation starts**, `cr-voice warm` gets the model loaded and, once per process, `state` tells the server's clock (else "Vrátit"
+  of the first note would be cut by the clocks' difference). Nothing waits for either, a failure is only in the log. A submit has 30 s
+  (15 s of the model, up to 8 s behind another dictation); after 3 s the panel says that the model is loading, closing it loses nothing.
 - **One owner of the microphone** (`Microphone`): this dictation, the button of the message field or the conversation with Jarvis. The
-  second one is refused in words, the wake word waits. `VoiceCapture` uses the engine chosen in Settings → Voice.
+  second one is refused in words, the wake word waits. `VoiceCapture` uses the engine chosen in Settings → Voice. With every engine a dictation
+  ends at "Hotovo", after the silence set there, or after 12 s in which nobody spoke, never at a breath: the own server and Whisper record the
+  whole (`wholeSilenceMs`, `SpeechEnd`). On the phone it also ends 3 s after the app went to the background. A final that is only the
+  beginning of what was already shown does not replace it.
 - **Without the button** (`VoiceStarter`): the quick-settings tile "Diktovat" (`DictateTileService`) and Ctrl+Shift+S (`QuickTarget.DICTATE`).
   The tile only opens the app, which starts to listen once it is in the foreground (at most 5 s later, else never: Android gives no
   microphone to the background) and asks for the permission if it is missing. `MainActivity` is exported, so an intent that
   opens the microphone needs a one-time token of this process (`QuickAccess.authorize`). A held key counts once.
 - **A text goes to a session only from a tap on "Odeslat"** (`VoiceAssistant.send`, `handOff` for "Předat session"), once for a tap, over the
-  checked reply exec. A lost answer is `Unknown` ("nejisté"): it goes again only with `again = true`, from its own button. "Vložit do
+  checked reply exec. A lost answer, or a tmux that did not answer after the first key, is `Unknown` ("nejisté"): it goes again only with
+  `again = true`, from its own button. `Typed` = it stands in the input without its Enter: finished there, never offered again. Right before the first key
+  the script takes the item's claim on the server (`ReplyGuard.Once`, an empty directory in `~/.claude-remote/voice/sends/`), so a second device that
+  does not know of an uncertain send gets `CLAIMED` and shows "nejisté" too. The Enter waits 0.4 s (0.1 s stayed a draft when Claude was held up for
+  0.15 s, measured with 2.1.358); a Claude held up longer than that still leaves a draft although the script says `SENT`. "Vložit do
   konceptu" (`VoiceDesk.draft`) writes behind what the message field holds and sends nothing; for Jarvis it keeps the `[diktát]` frame,
   else a dictated "ano" would approve his proposal.
 - **The button** (`VoiceButton`) stands in the Launcher and in the chat of a single pane, never in the raw terminal, over a question of
   Claude, with the keyboard up, or when it is off here or on the server (`voiceButtonShown`). It is a tap or a long press or a drag,
-  never two of them.
+  never two of them. The chat keeps an empty strip at its end for it (`voiceButtonRoom`) and the Launcher's list ends above it, so nothing stays under it.
 - **The panel** (`VoicePanel`) is drawn in the window, except over a raw terminal on the desktop, which would cover it: there it is a window
   (`TerminalScreen.onTerminalCovers`). Closing it, also with Back, loses nothing; only "Zrušit" while listening throws words away.
 - **"Úkoly a poznámky"** reads the server once for each look, the entry in the Launcher and the Velín at most once a minute. Never on a

@@ -224,7 +224,7 @@ object ReplyGuard {
      * so the gap between them is milliseconds instead of a round trip.
      *
      * [approve] (`y` / `n`): text and Enter in ONE tmux call, no gap at all. Free text is typed
-     * first and Enter follows 0.1 s later (a paste needs to settle); the newest line is read
+     * first and Enter follows 0.1 s later, 0.4 s with [emptyInput] (a paste needs to settle); the newest line is read
      * again right before Enter, and if it moved (a dialog opened meanwhile) Enter is not sent —
      * the typed text stays in the input, but no selector default gets picked.
      *
@@ -236,17 +236,36 @@ object ReplyGuard {
      * [HookCommands.EVENTS_PATH]; legacy Stop markers (`claude-remote-notify <name> <epoch_s>`)
      * from both marker files the notify watcher tails (the newest epoch wins). A switched-off or
      * full events file counts as "no hooks". Prints `CR_REPLY SENDING` before the first key and
-     * then `CR_REPLY SENT`, or one of `STALE|STALE_TYPED|QUEUED|UNPROVEN|NOHOOKS|NOPANE|DRAFT|FAILED`.
+     * then `CR_REPLY SENT`, or one of `STALE|STALE_TYPED|QUEUED|UNPROVEN|NOHOOKS|NOPANE|DRAFT|FAILED|CLAIMED|NOCLAIM`.
+     *
+     * [once] (the voice assistant): right before the first key the server takes the claim of this very message, so of two
+     * devices that send it only one types it; the other one gets `CLAIMED`. A key whose tmux call failed is then no `FAILED`:
+     * tmux may still carry it out when it wakes up, so `SENDING` stays the last word ([RefuseReason.MAYBE_SENT]).
      */
     // Spelled out at every call, not kept in a shell variable: an unquoted `$TM` is not
     // word-split by zsh, and the login shell of the exec is the server's choice.
     private const val TMUX_CAPPED = "timeout -k 1 2 tmux -u"
 
-    /** Claude takes a longer text for a paste and needs a moment for it; an Enter in that moment would become a part of it. */
-    private const val LONG_TEXT = 700
+    /**
+     * How long the Enter waits for a text said aloud, in seconds. Claude must have read the text by then: an Enter it reads together with
+     * the text becomes a part of it, and the message stays an unsent draft. Measured with Claude 2.1.358 held for 0.15-0.35 s: with 0.1 s
+     * a text of any length mostly stayed, with 0.4 s none did. Longer than that nothing here helps.
+     */
+    private const val SPOKEN_ENTER_S = "0.4"
 
-    fun serverCommand(tmux: String, expect: ServerExpectation, text: String, approve: Boolean = false, emptyInput: Boolean = false): String =
-        build(tmux, expect, text, approve, emptyInput, checkOnly = false)
+    /** One message of the voice assistant: [id] names it on the server, [again] = the user's own word to send it once more. */
+    data class Once(val id: String, val again: Boolean = false) {
+        init { require(ID.matches(id)) { "not an id" } }
+
+        private companion object { val ID = Regex("[A-Za-z0-9-]{1,80}") }
+    }
+
+    /** Where the claims of [Once] lie: an empty directory each, `mkdir` makes it for one of those who ask. */
+    internal const val CLAIMS_PATH = ".claude-remote/voice/sends"
+
+    fun serverCommand(
+        tmux: String, expect: ServerExpectation, text: String, approve: Boolean = false, emptyInput: Boolean = false, once: Once? = null,
+    ): String = build(tmux, expect, text, approve, emptyInput, checkOnly = false, once = once)
 
     /**
      * F5d: the same checks as [serverCommand] with `emptyInput` against an idle session — the last hook event is
@@ -293,6 +312,7 @@ object ReplyGuard {
         emptyInput: Boolean,
         checkOnly: Boolean,
         onIdle: String? = null,
+        once: Once? = null,
     ): String {
         val decide = when (expect) {
             is ServerExpectation.Dialog -> {
@@ -340,10 +360,11 @@ object ReplyGuard {
             // only a Stop after it as the answer (a wake's Stop still in flight is older)
             val sent = if (emptyInput) "T=\$(date +%s%3N 2>/dev/null); " else ""
             val sentEcho = if (emptyInput) "echo \"$SERVER_TOKEN SENT \$T\"" else "echo '$SERVER_TOKEN SENT'"
-            "if $TMUX_CAPPED send-keys -t \"\$P\" -l -- $keys 2>/dev/null; then sleep ${if (text.length > LONG_TEXT) "0.4" else "0.1"}; rd; " +
+            val failed = if (once == null) "echo '$SERVER_TOKEN FAILED'" else ":"
+            "if $TMUX_CAPPED send-keys -t \"\$P\" -l -- $keys 2>/dev/null; then sleep ${if (emptyInput) SPOKEN_ENTER_S else "0.1"}; rd; " +
                 "if [ \"\$L\" != \"\$L0\" ]; then echo '$SERVER_TOKEN STALE_TYPED'; " +
                 "else ${sent}if $TMUX_CAPPED send-keys -t \"\$P\" Enter 2>/dev/null; then $sentEcho; " +
-                "else echo '$SERVER_TOKEN FAILED'; fi; fi; else echo '$SERVER_TOKEN FAILED'; fi"
+                "else $failed; fi; fi; else $failed; fi"
         }
         // tac reads the file from its end: the pane's newest line is found without scanning
         // 20 MB of other panes' history.
@@ -369,6 +390,10 @@ object ReplyGuard {
             "P=\$($TMUX_CAPPED list-panes -s -t ${sq("=$tmux:")} -F '#{pane_id}' 2>/dev/null | head -n 1); " +
             "if [ -z \"\$P\" ]; then echo '$SERVER_TOKEN NOPANE'; " +
             (if (emptyInput) "elif [ \"\$($TMUX_CAPPED capture-pane -p -e -t \"\$P\" 2>/dev/null | $DRAFT_AWK)\" != 0 ]; then echo '$SERVER_TOKEN DRAFT'; " else "") +
+            // the claim stays whatever comes of the keys: from here on nobody can be sure that nothing went in
+            (if (once != null) "elif CL=\"\$HOME/$CLAIMS_PATH/${once.id}\"; (umask 077; mkdir -p \"\${CL%/*}\") 2>/dev/null; " +
+                "! mkdir \"\$CL\" 2>/dev/null${if (once.again) " && [ ! -d \"\$CL\" ]" else ""}; then " +
+                "if [ -d \"\$CL\" ]; then echo '$SERVER_TOKEN CLAIMED'; else echo '$SERVER_TOKEN NOCLAIM'; fi; " else "") +
             (if (checkOnly) "else echo '$SERVER_TOKEN IDLE'; ${onIdle?.let { "$it; " }.orEmpty()}fi; " else "else echo '$SERVER_TOKEN SENDING'; $send; fi; ") +
             "else echo \"$SERVER_TOKEN \$W\"; fi"
     }
@@ -633,6 +658,8 @@ object ReplyGuard {
             "UNPROVEN" -> RefuseReason.NOT_VERIFIABLE
             "NOHOOKS" -> RefuseReason.NO_HOOKS
             "DRAFT" -> RefuseReason.DRAFT_IN_INPUT
+            // this message was typed before, from here or from another device
+            "CLAIMED" -> RefuseReason.ALREADY_ANSWERED
             else -> RefuseReason.NOT_VERIFIABLE
         }
     }

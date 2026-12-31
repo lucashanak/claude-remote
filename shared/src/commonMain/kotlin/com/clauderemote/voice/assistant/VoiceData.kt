@@ -151,13 +151,16 @@ class VoiceCommand internal constructor(internal val verb: String, internal val 
     internal companion object {
         const val BIN = "~/.local/bin/cr-voice"
         const val MISSING = "__cr_voice_missing__"
-        /** The model has 5 s of it. */
-        private const val SUBMIT_MS = 20_000L
+        /** The server gives the model 15 s, and up to 8 s more to another dictation that is being sorted. */
+        internal const val SUBMIT_MS = 30_000L
         private const val SHORT_MS = 10_000L
 
         /** [atMs] = when it was said: a dictation that waited on the device still means its own "zítra". */
         fun submit(id: String, text: String, atMs: Long) =
             VoiceCommand("submit", buildJsonObject { put("v", 1); put("id", id); put("text", text); put("at", atMs) }, SUBMIT_MS)
+
+        /** A dictation starts: have the model loaded by the time it ends. A server that does not know it says nothing. */
+        fun warm() = VoiceCommand("warm", buildJsonObject { put("v", 1) }, SHORT_MS)
 
         fun state() = VoiceCommand("state", buildJsonObject { put("v", 1) }, SHORT_MS)
 

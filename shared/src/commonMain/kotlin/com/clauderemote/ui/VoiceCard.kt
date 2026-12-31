@@ -64,6 +64,7 @@ import com.clauderemote.voice.assistant.VoiceKind
 import com.clauderemote.voice.assistant.VoiceNeeds
 import com.clauderemote.voice.assistant.VoiceSendState
 import com.clauderemote.voice.assistant.VoiceSort
+import com.clauderemote.voice.assistant.mayBeThere
 import kotlinx.coroutines.delay
 
 /** What the user decides on the card. Each call is one tap. */
@@ -136,6 +137,19 @@ internal fun voiceCardTitle(d: VoiceDictation, sends: Map<String, VoiceSendState
     }
 }
 
+/** What is open over one item of the card. */
+internal class VoiceItemForm {
+    var editing by mutableStateOf<VoiceEditDraft?>(null)
+    var picking by mutableStateOf(false)
+    var timing by mutableStateOf(false)
+}
+
+/** The forms of one card by item: held by the panel, they survive its move between the window and one of its own. */
+internal class VoiceCardForms {
+    private val forms = HashMap<String, VoiceItemForm>()
+    fun of(item: VoiceItem): VoiceItemForm = forms.getOrPut(item.id) { VoiceItemForm() }
+}
+
 /** The items of one dictation under each other, and what was heard. */
 @Composable
 internal fun VoiceCard(
@@ -147,6 +161,7 @@ internal fun VoiceCard(
     undoLeftMs: (VoiceItem) -> Long,
     acts: VoiceCardActs,
     modifier: Modifier = Modifier,
+    forms: VoiceCardForms = remember { VoiceCardForms() },
 ) {
     val c = CRTheme.colors
     Column(modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -158,7 +173,7 @@ internal fun VoiceCard(
             }
         }
         dictation.items.forEach { item ->
-            androidx.compose.runtime.key(item.id) { ItemCard(dictation, item, sends[item.id], item.id in busy || dictation.id in busy, targets, now, undoLeftMs, acts) }
+            androidx.compose.runtime.key(item.id) { ItemCard(dictation, item, sends[item.id], item.id in busy || dictation.id in busy, targets, now, undoLeftMs, acts, forms.of(item)) }
         }
         if (dictation.text.isNotBlank()) Heard(dictation.text)
     }
@@ -193,7 +208,7 @@ private fun Frame(border: Color, modifier: Modifier = Modifier, content: @Compos
 @Composable
 private fun ItemCard(
     dictation: VoiceDictation, item: VoiceItem, send: VoiceSendState?, busy: Boolean, targets: List<VoiceTarget>, now: Long,
-    undoLeftMs: (VoiceItem) -> Long, acts: VoiceCardActs,
+    undoLeftMs: (VoiceItem) -> Long, acts: VoiceCardActs, form: VoiceItemForm,
 ) {
     val c = CRTheme.colors
     if (item.state == VoiceItemState.UNDONE || item.state == VoiceItemState.DISCARDED) {
@@ -205,16 +220,15 @@ private fun ItemCard(
     }
     val waiting = item.state == VoiceItemState.WAITING
     val sent = item.state == VoiceItemState.SENT || send == VoiceSendState.Sent
-    val unknown = waiting && send == VoiceSendState.Unknown
+    val unknown = waiting && send.mayBeThere()
+    val typed = waiting && send == VoiceSendState.Typed
     val refused = (send as? VoiceSendState.Refused)?.takeIf { waiting }
     val sending = waiting && send == VoiceSendState.Sending
     var left by remember(item) { mutableLongStateOf(undoLeftMs(item)) }
     LaunchedEffect(item) {
         while (left > 0) { delay(200); left = undoLeftMs(item) }
     }
-    var editing by remember { mutableStateOf(false) }
-    var picking by remember { mutableStateOf(false) }
-    var timing by remember { mutableStateOf(false) }
+    val edit = { form.editing = VoiceEditDraft(item.text, VoiceWhen(item.whenMs, item.allDay)) }
     val free = !busy && !sending
 
     Frame(
@@ -233,6 +247,7 @@ private fun ItemCard(
             val (word, color) = when {
                 sending -> "odesílám…" to c.textDim
                 sent -> "odesláno" to c.ready
+                typed -> "ve vstupu" to c.approval
                 unknown -> "nejisté" to c.approval
                 refused != null -> "neodesláno" to c.disconnected
                 item.state == VoiceItemState.SAVED -> "uloženo" to c.ready
@@ -253,7 +268,7 @@ private fun ItemCard(
             VoiceKind.JARVIS -> Meta(VoiceKind.JARVIS.icon(), "přečte si to jako tvůj nadiktovaný vzkaz")
             VoiceKind.PROMPT -> if (item.session != null) {
                 val t = targets.firstOrNull { it.name == item.session }
-                TargetChip(t?.label ?: item.sessionLabel ?: item.session, t?.status, enabled = waiting && free && !unknown && !sent) { picking = true }
+                TargetChip(t?.label ?: item.sessionLabel ?: item.session, t?.status, enabled = waiting && free && !unknown && !sent) { form.picking = true }
                 if (waiting && !sent && t == null) Text("Session není v aplikaci otevřená, zprávu tam teď neodešlu.", style = CRType.bodyDim, color = c.approval)
             }
             VoiceKind.OPEN, VoiceKind.UNSORTED -> {}
@@ -263,8 +278,18 @@ private fun ItemCard(
             sent || item.state == VoiceItemState.DONE || item.state == VoiceItemState.OTHER -> Spacer(Modifier.height(4.dp))
 
             item.state == VoiceItemState.SAVED -> Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                VoiceAction("Upravit", { editing = true }, enabled = free, color = c.textDim)
+                VoiceAction("Upravit", edit, enabled = free, color = c.textDim)
                 if (left > 0) VoiceAction("Vrátit · ${(left + 999) / 1000} s", { acts.undo(item) }, enabled = free, style = VoiceButtonStyle.OUTLINED)
+            }
+
+            // it is there already: nothing here may put it there a second time
+            typed -> {
+                Text("Text stojí ve vstupu session, ale neodeslal se. Dokonči to tam.", style = CRType.bodyDim, color = c.approval)
+                VoiceActions {
+                    VoiceAction("Zahodit", { acts.discard(item) }, enabled = free, color = c.textDim)
+                    VoiceAction("Už odesláno", { acts.markSent(item) }, enabled = free)
+                    VoiceAction("Otevřít session", { acts.look(item.session.takeIf { item.kind == VoiceKind.PROMPT }) }, style = VoiceButtonStyle.FILLED)
+                }
             }
 
             unknown -> {
@@ -283,7 +308,7 @@ private fun ItemCard(
                 )
                 Choices {
                     VoiceTime.quick(now).forEach { (label, ms) -> VoiceChoice(label) { if (free) acts.change(item, VoiceChange(whenMs = ms, allDay = false)) } }
-                    VoiceChoice("Vybrat…") { timing = true }
+                    VoiceChoice("Vybrat…") { form.timing = true }
                 }
                 VoiceActions {
                     VoiceAction("Zahodit", { acts.discard(item) }, enabled = free, color = c.textDim)
@@ -295,7 +320,7 @@ private fun ItemCard(
                 Text("Které session to mám poslat?", style = CRType.bodyDim, color = c.approval)
                 Choices {
                     item.candidates.take(4).forEach { s -> VoiceChoice(s.label) { if (free) acts.change(item, VoiceChange(session = s.name)) } }
-                    VoiceChoice(if (item.candidates.isEmpty()) "Vybrat session…" else "Jiná…") { picking = true }
+                    VoiceChoice(if (item.candidates.isEmpty()) "Vybrat session…" else "Jiná…") { form.picking = true }
                 }
                 VoiceActions { VoiceAction("Zahodit", { acts.discard(item) }, enabled = free, color = c.textDim) }
             }
@@ -307,7 +332,7 @@ private fun ItemCard(
                 }
                 VoiceActions {
                     VoiceAction("Zahodit", { acts.discard(item) }, enabled = free, color = c.textDim)
-                    VoiceAction("Upravit", { editing = true }, enabled = free)
+                    VoiceAction("Upravit", edit, enabled = free)
                     VoiceAction(
                         "Odeslat", { acts.send(item) }, enabled = free, icon = Icons.AutoMirrored.Filled.Send,
                         style = if (refused != null && acts.hasDraft(item)) VoiceButtonStyle.OUTLINED else VoiceButtonStyle.FILLED,
@@ -327,26 +352,28 @@ private fun ItemCard(
                 )
                 VoiceActions {
                     VoiceAction("Zahodit", { acts.discard(item) }, enabled = free, color = c.textDim)
-                    VoiceAction("Upravit", { editing = true }, enabled = free)
+                    VoiceAction("Upravit", edit, enabled = free)
                     if (dictation.state == VoiceSort.UNSORTED) VoiceAction("Zkusit znovu", { acts.sortAgain(dictation.id) }, enabled = free, style = VoiceButtonStyle.OUTLINED)
                 }
             }
         }
     }
 
-    if (editing) VoiceEditDialog(
-        title = "Upravit", text = item.text, start = VoiceWhen(item.whenMs, item.allDay), now = now,
-        hourNeeded = when (item.kind) { VoiceKind.TODO -> false; VoiceKind.REMINDER -> true; else -> null },
-        onSave = { text, at ->
-            editing = false
-            val timed = item.kind == VoiceKind.TODO || item.kind == VoiceKind.REMINDER
-            acts.change(item, if (timed) VoiceChange(text = text, whenMs = at.ms, allDay = at.allDay, clearWhen = at.ms == null) else VoiceChange(text = text))
-        },
-        onDismiss = { editing = false },
-    )
-    if (picking) VoiceTargetDialog(targets, item.session, onPick = { picking = false; acts.change(item, VoiceChange(session = it.name)) }, onDismiss = { picking = false })
-    if (timing) VoiceWhenDialog(
-        VoiceWhen(null, false), now, hourNeeded = true, onPick = { timing = false; acts.change(item, VoiceChange(whenMs = it.ms, allDay = false)) }, onDismiss = { timing = false },
+    form.editing?.let { draft ->
+        VoiceEditDialog(
+            title = "Upravit", draft = draft, now = now,
+            hourNeeded = when (item.kind) { VoiceKind.TODO -> false; VoiceKind.REMINDER -> true; else -> null },
+            onSave = { text, at ->
+                form.editing = null
+                val timed = item.kind == VoiceKind.TODO || item.kind == VoiceKind.REMINDER
+                acts.change(item, if (timed) VoiceChange(text = text, whenMs = at.ms, allDay = at.allDay, clearWhen = at.ms == null) else VoiceChange(text = text))
+            },
+            onDismiss = { form.editing = null },
+        )
+    }
+    if (form.picking) VoiceTargetDialog(targets, item.session, onPick = { form.picking = false; acts.change(item, VoiceChange(session = it.name)) }, onDismiss = { form.picking = false })
+    if (form.timing) VoiceWhenDialog(
+        VoiceWhen(null, false), now, hourNeeded = true, onPick = { form.timing = false; acts.change(item, VoiceChange(whenMs = it.ms, allDay = false)) }, onDismiss = { form.timing = false },
     )
 }
 

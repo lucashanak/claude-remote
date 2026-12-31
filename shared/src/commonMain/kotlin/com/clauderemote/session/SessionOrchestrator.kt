@@ -4400,16 +4400,17 @@ class SessionOrchestrator(
 
     /**
      * One call of `cr-voice` on Jarvis' server. What was said goes on stdin, never in the exec request nor in the log. No
-     * answer may mean that it was done: every call carries an id, so it can be asked again.
+     * answer may mean that it was done: every call carries an id, so it can be asked again. [background] = nobody waits for it:
+     * it gives way to what the user does, and opens no connection of its own.
      */
-    internal suspend fun voiceRun(command: com.clauderemote.voice.assistant.VoiceCommand): com.clauderemote.voice.assistant.VoiceExec {
+    internal suspend fun voiceRun(command: com.clauderemote.voice.assistant.VoiceCommand, background: Boolean = false): com.clauderemote.voice.assistant.VoiceExec {
         val server = jarvisServer(tabManager.tabs.value, emptyList()) ?: return com.clauderemote.voice.assistant.VoiceExec.NoServer
         val exec = com.clauderemote.session.service.StdinScript.EXEC
         val stdin = com.clauderemote.session.service.StdinScript.stdin(command.script())
         voiceExecForTest?.let { return com.clauderemote.voice.assistant.VoiceExec.Ran(it(exec, stdin)) }
         val out = withContext(Dispatchers.IO) {
             try {
-                SshSessionHelper.withSession(server, 5_000) { sess ->
+                SshSessionHelper.withSession(server, 5_000, allowFresh = !background, periodic = background) { sess ->
                     com.clauderemote.session.service.PooledRemoteExec(com.clauderemote.session.service.UngatedExecChannels { sess })
                         .run(server.id, exec, stdin, totalMs = command.totalMs, paceStdin = com.clauderemote.session.service.Pace()).stdout
                 }
@@ -4426,29 +4427,31 @@ class SessionOrchestrator(
     /**
      * The user's "Odeslat" of a dictated [text] for the session [tmuxName] of Jarvis' server: once, over the checked reply exec
      * and only while Claude sits idle at an empty input, so never into a dialog. Never sent later. Jarvis' own session gets it as
-     * [sendVoiceToJarvis] does.
+     * [sendVoiceToJarvis] does. [once] names the message on the server, so that two devices do not both type it.
      */
-    suspend fun sendVoiceToSession(tmuxName: String, text: String): com.clauderemote.voice.assistant.VoiceSendResult {
+    internal suspend fun sendVoiceToSession(tmuxName: String, text: String, once: com.clauderemote.session.service.ReplyGuard.Once): com.clauderemote.voice.assistant.VoiceSendResult {
         val tabs = pendingCloses.state.value.visibleOf(tabManager.tabs.value)
         val server = jarvisServer(tabs, emptyList())
         val tab = tabs.firstOrNull { it.tmuxSessionName == tmuxName && it.server.id == server?.id }
             ?: return com.clauderemote.voice.assistant.VoiceSendResult.Refused("Session není v aplikaci otevřená, neposláno.")
-        if (tab.id == jarvisTabIdForWatch() || tmuxName == QuickAccess.JARVIS_TMUX_NAME) return sendVoiceToJarvis(text)
+        if (tab.id == jarvisTabIdForWatch() || tmuxName == QuickAccess.JARVIS_TMUX_NAME) return sendVoiceToJarvis(text, once)
         val typed = com.clauderemote.voice.assistant.VoiceText.forSession(text) ?: return VOICE_TOO_LONG
-        return sendVoiceTyped(tab.id, typed, "Session")
+        return sendVoiceTyped(tab.id, typed, "Session", once)
     }
 
     /** The same for Jarvis; he reads it marked as dictated, so it approves no proposal whatever it says. */
-    suspend fun sendVoiceToJarvis(text: String): com.clauderemote.voice.assistant.VoiceSendResult {
+    internal suspend fun sendVoiceToJarvis(text: String, once: com.clauderemote.session.service.ReplyGuard.Once): com.clauderemote.voice.assistant.VoiceSendResult {
         val typed = com.clauderemote.voice.assistant.VoiceText.forJarvis(text) ?: return VOICE_TOO_LONG
         val id = jarvisTabIdForWatch()
             ?: return com.clauderemote.voice.assistant.VoiceSendResult.Refused("Jarvis není v aplikaci otevřený, neposláno.")
-        return jarvisAnswerLock.withLock { sendVoiceTyped(id, typed, "Jarvis") }
+        return jarvisAnswerLock.withLock { sendVoiceTyped(id, typed, "Jarvis", once) }
     }
 
     private val VOICE_TOO_LONG = com.clauderemote.voice.assistant.VoiceSendResult.Refused("Text je na odeslání moc dlouhý, neposláno.")
 
-    private suspend fun sendVoiceTyped(id: String, typed: String, who: String): com.clauderemote.voice.assistant.VoiceSendResult {
+    private suspend fun sendVoiceTyped(
+        id: String, typed: String, who: String, once: com.clauderemote.session.service.ReplyGuard.Once,
+    ): com.clauderemote.voice.assistant.VoiceSendResult {
         val verdict = com.clauderemote.session.service.ReplyGuard.voiceCheck(
             statusService.promptTokens.current(id), statusService.currentActivity(id), claudeControl.canDeliverNow(id),
         )
@@ -4456,14 +4459,16 @@ class SessionOrchestrator(
             is com.clauderemote.session.service.ReplyGuard.Verdict.Refuse -> verdict.reason
             // started = finished: a cut between the typing and the Enter would leave the text as a draft
             is com.clauderemote.session.service.ReplyGuard.Verdict.Send -> withContext(kotlinx.coroutines.NonCancellable) {
-                claudeControl.sendCheckedReplyTimed(id, verdict.expect, typed, emptyInput = true, onStdin = true).why
+                claudeControl.sendCheckedReplyTimed(id, verdict.expect, typed, emptyInput = true, onStdin = true, once = once).why
             }
         }
         FileLogger.log(TAG, "Voice item (${typed.length} chars) to $id: ${why ?: "sent"}")
         val refused = when (why) {
             null -> return com.clauderemote.voice.assistant.VoiceSendResult.Sent
-            com.clauderemote.session.service.RefuseReason.MAYBE_SENT -> return com.clauderemote.voice.assistant.VoiceSendResult.Unknown
-            com.clauderemote.session.service.RefuseReason.TYPED_NOT_SENT -> "$who má text ve vstupu, ale neodeslaný. Dokonči to tam."
+            com.clauderemote.session.service.RefuseReason.MAYBE_SENT,
+            // another device, or this one before its data were lost, has typed it: how that ended nobody knows here
+            com.clauderemote.session.service.RefuseReason.ALREADY_ANSWERED -> return com.clauderemote.voice.assistant.VoiceSendResult.Unknown
+            com.clauderemote.session.service.RefuseReason.TYPED_NOT_SENT -> return com.clauderemote.voice.assistant.VoiceSendResult.Typed
             com.clauderemote.session.service.RefuseReason.DRAFT_IN_INPUT -> "$who má ve vstupu rozepsaný text, neposláno."
             com.clauderemote.session.service.RefuseReason.NOT_CONNECTED -> "$who nemá spojení, neposláno."
             com.clauderemote.session.service.RefuseReason.PROMPT_CHANGED -> "$who zrovna pracuje nebo čeká na odpověď, neposláno."

@@ -296,6 +296,8 @@ fun TerminalScreen(
     liveModelId: String? = null,
     /** Over the chat of a single pane, above the message field: the voice assistant's button. */
     chatOverlay: (@Composable () -> Unit)? = null,
+    /** What [chatOverlay] needs empty at the end of the chat. */
+    chatEndRoom: androidx.compose.ui.unit.Dp = 0.dp,
     /** Told when a raw terminal starts and stops hiding what is drawn in the window (desktop). */
     onTerminalCovers: (Boolean) -> Unit = {},
     /** What is written for each session and not sent yet. */
@@ -1523,6 +1525,7 @@ fun TerminalScreen(
                                     fontScale = transcriptFontScale,
                                     onFontScaleChange = onTranscriptFontScaleChange,
                                     dialogCard = dialogCardOf(activeTabId),
+                                    endRoom = chatEndRoom,
                                 )
                                 chatOverlay?.invoke()
                             }

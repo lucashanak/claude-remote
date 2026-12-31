@@ -281,7 +281,7 @@ class ScreenGalleryTest {
         loading: Boolean = false, health: Map<String, ServerHealth> = emptyMap(), closed: RecentlyClosedUi? = null, priorities: Map<String, Set<String>> = emptyMap(),
         silent: List<String> = emptyList(), filter: SessionFilter = SessionFilter.All, voiceTasks: (@Composable () -> Unit)? = null,
     ) = LauncherScreen(
-        voiceTasks = voiceTasks,
+        voiceTasks = voiceTasks, voiceButton = voiceTasks != null,
         search = androidx.compose.runtime.remember { LauncherSearch().also { it.filter = filter } }, onNewSession = {},
         servers = servers, activeSessions = tabs, sessionActivities = activities, remoteSessions = remotes, remoteSessionsLoading = loading,
         onRefreshRemote = {}, onConnectAll = {}, onSwitchModelAll = {}, onSwitchEffortAll = {}, onRestartAllSessions = {}, onAttachRemote = {},
@@ -698,7 +698,7 @@ class ScreenGalleryTest {
     /** The whole terminal screen with a drawn stand-in for the terminal itself. */
     private fun terminal(tabs: List<ClaudeSession>, act: Map<String, SessionActivity>, active: Int, keys: MutableSharedFlow<AppShortcut>? = null, reconnect: Map<String, ReconnectInfo> = emptyMap(), login: LoginFlowState? = null, grid: GridLayout = GridLayout.ONE, chatOverlay: (@Composable () -> Unit)? = null, entries: List<com.clauderemote.session.transcript.TranscriptEntry> = emptyList()): @Composable () -> Unit = {
         TerminalScreen(
-            chatOverlay = chatOverlay, transcriptEntries = entries,
+            chatOverlay = chatOverlay, chatEndRoom = if (chatOverlay != null) voiceButtonRoom(null) else 0.dp, transcriptEntries = entries,
             tabs = tabs, activeTabId = tabs.getOrNull(active)?.id, appSettings = settings(), onTabSwitch = {}, onTabClose = {}, onSessionLongPress = {}, onUsage = {}, onNewTab = {}, onMenuOpen = {},
             onSendCommand = {}, onSwitchModel = {}, onSwitchEffort = {}, onSendEscape = {}, onReconnect = {}, onRestartClaude = {}, onRenameSession = { _, _ -> }, onAttachFile = { null }, onDownloadFile = { _, _ -> null },
             onSaveFile = { _, _ -> }, onFetchClaudeMd = { null }, onFetchCommands = { commands }, onAttachRemote = {}, remoteSessions = if (tabs.size > 1) D.remotes else emptyList(), contextPercent = 34, gitStatus = git, sessionUsagePercent = 42, weekUsagePercent = 91,
@@ -822,15 +822,16 @@ class ScreenGalleryTest {
         }
         shot("hlas-tlacitko", "launcher", voiceSizes) {
             launcher()
-            VoiceButton(null, {}, {}, {}, Modifier.padding(top = 64.dp), home = 84.dp)
+            VoiceButton(null, {}, {}, {}, Modifier.padding(top = 64.dp), home = VOICE_BUTTON_LAUNCHER)
         }
-        shot("hlas-tlacitko", "chat", voiceSizes.map { it.copy(look = it.look.copy(terminalView = CRTerminalView.Transcript)) }, content = terminal(D.sessions.take(1), emptyMap(), 0, entries = D.voiceChat, chatOverlay = { VoiceButton(null, {}, {}, {}, home = 64.dp) }))
+        shot("hlas-tlacitko", "chat", voiceSizes.map { it.copy(look = it.look.copy(terminalView = CRTerminalView.Transcript)) }, content = terminal(D.sessions.take(1), emptyMap(), 0, entries = D.voiceChat, chatOverlay = { VoiceButton(null, {}, {}, {}, home = VOICE_BUTTON_CHAT) }))
         fun panel(state: String, at: List<Size>, phase: VoicePhase, sends: Map<String, VoiceSendState> = emptyMap(), act: suspend Stage.() -> Unit = {}) =
             shot("hlas-panel", state, at, act = act) { VoiceOver(launcher, phase, sends) }
         panel("ceka-na-rec", voiceBasic, VoicePhase.Listening())
         panel("posloucham", voiceSizes, VoicePhase.Listening(D.VOICE_SAID))
         panel("posloucham-dlouhe", listOf(phone, narrow), VoicePhase.Listening(List(12) { D.VOICE_SAID }.joinToString(" ")))
         panel("tridim", voiceBasic, VoicePhase.Sorting("d1", D.VOICE_SAID))
+        panel("tridim-dlouho", voiceBasic + narrow, VoicePhase.Sorting("d1", List(12) { D.VOICE_SAID }.joinToString(" "))) { frames(250) }
         panel("karta", voiceSizes + phone.tall(1700), VoicePhase.Card(D.voiceCard))
         panel("karta-cas", voiceBasic + narrow, VoicePhase.Card(D.voiceNoTime))
         panel("karta-vyber-dne", voiceBasic + narrow, VoicePhase.Card(D.voiceNoTime)) { click("Vybrat…") }
@@ -840,6 +841,7 @@ class ScreenGalleryTest {
         panel("karta-upravit", voiceBasic, VoicePhase.Card(D.voiceMessage)) { click("Upravit") }
         panel("karta-neodeslano", voiceSizes, VoicePhase.Card(D.voiceMessage), mapOf("m" to VoiceSendState.Refused("Session má ve vstupu rozepsaný text, neposláno.")))
         panel("karta-nejiste", voiceSizes, VoicePhase.Card(D.voiceMessage), mapOf("m" to VoiceSendState.Unknown))
+        panel("karta-ve-vstupu", voiceBasic, VoicePhase.Card(D.voiceMessage), mapOf("m" to VoiceSendState.Typed))
         panel("karta-odeslano", listOf(phone), VoicePhase.Card(D.voiceMessage), mapOf("m" to VoiceSendState.Sent))
         panel("karta-nezarazeno", voiceBasic, VoicePhase.Card(D.voiceUnsorted))
         panel("karta-dialog", voiceBasic, VoicePhase.Card(D.voiceBlocked))

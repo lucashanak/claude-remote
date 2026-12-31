@@ -958,15 +958,21 @@ fun App(
             VoiceTasksRow(overview, waiting.size, System.currentTimeMillis(), onOpen = { currentScreen = Screen.VOICE_TASKS })
         }
     }
+    // where the user has put the button, by screen
+    val voicePlaces = remember(currentScreen) {
+        mutableStateMapOf<com.clauderemote.storage.VoiceButtonScreen, com.clauderemote.storage.VoiceButtonPlace>().apply {
+            com.clauderemote.storage.VoiceButtonScreen.entries.forEach { s -> appSettings.voiceButtonPlace(s)?.let { put(s, it) } }
+        }
+    }
+    val voiceButtonOn = voiceOn && voice?.serverOff?.collectAsState()?.value == false
     @Composable
     fun VoiceButtonOn(screen: com.clauderemote.storage.VoiceButtonScreen, dialog: Boolean, home: androidx.compose.ui.unit.Dp, modifier: Modifier = Modifier) {
         val v = voice ?: return
         val phase by v.phase.collectAsState()
         val off by v.serverOff.collectAsState()
         if (!voiceButtonShown(voiceOn, off, phase, keyboardOpen(), dialog)) return
-        var place by remember(screen) { mutableStateOf(appSettings.voiceButtonPlace(screen)) }
         VoiceButton(
-            place, onPlace = { place = it; appSettings.setVoiceButtonPlace(screen, it) },
+            voicePlaces[screen], onPlace = { voicePlaces[screen] = it; appSettings.setVoiceButtonPlace(screen, it) },
             onDictate = { v.dictate(voiceCapture) },
             onJarvis = { openQuick(com.clauderemote.session.QuickTarget.JARVIS_TALK) },
             modifier = modifier, home = home,
@@ -1551,6 +1557,7 @@ fun App(
                                 onHistory = { currentScreen = Screen.HISTORY })
                         },
                         voiceTasks = voiceTasksRow,
+                        voiceButton = voiceButtonOn,
                     )
                 }
 
@@ -2044,8 +2051,10 @@ fun App(
                         awaitingChoice = awaitingChoice,
                         // never over a question of Claude: the button would cover its answers
                         chatOverlay = {
-                            VoiceButtonOn(com.clauderemote.storage.VoiceButtonScreen.CHAT, dialog = awaitingChoice, home = 64.dp)
+                            VoiceButtonOn(com.clauderemote.storage.VoiceButtonScreen.CHAT, dialog = awaitingChoice, home = VOICE_BUTTON_CHAT)
                         },
+                        // not while the button only hides for a moment (a dictation, a dialog): the chat would jump
+                        chatEndRoom = if (voiceButtonOn && !keyboardOpen()) voiceButtonRoom(voicePlaces[com.clauderemote.storage.VoiceButtonScreen.CHAT]) else 0.dp,
                         onTerminalCovers = { terminalOverVoice = it },
                         dialogs = dialogs,
                         onDialogAct = { sid, shown, act -> sessionOrchestrator.dialogCards.answer(sid, shown, act) },
@@ -2504,7 +2513,7 @@ fun App(
 
         // above the "+", never over it nor over the top bar
         if (currentScreen == Screen.LAUNCHER) VoiceButtonOn(
-            com.clauderemote.storage.VoiceButtonScreen.LAUNCHER, dialog = false, home = 84.dp, modifier = Modifier.windowInsetsPadding(insets).padding(top = 64.dp),
+            com.clauderemote.storage.VoiceButtonScreen.LAUNCHER, dialog = false, home = VOICE_BUTTON_LAUNCHER, modifier = Modifier.windowInsetsPadding(insets).padding(top = 64.dp),
         )
         if (voice != null && voiceDesk != null) VoicePanel(
             voice, voiceCapture, voiceTargets, voiceDesk, onTasks = { currentScreen = Screen.VOICE_TASKS }, overTerminal = terminalOverVoice,

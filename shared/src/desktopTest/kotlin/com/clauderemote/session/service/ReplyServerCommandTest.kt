@@ -87,8 +87,8 @@ class ReplyServerCommandTest {
         f.writeText(lines.joinToString("") { "$it\n" })
     }
 
-    private fun run(expect: ServerExpectation, text: String = "ahoj", approve: Boolean = false, emptyInput: Boolean = false): String {
-        val pb = ProcessBuilder("bash", "-c", ReplyGuard.serverCommand(tmux, expect, text, approve, emptyInput))
+    private fun run(expect: ServerExpectation, text: String = "ahoj", approve: Boolean = false, emptyInput: Boolean = false, once: ReplyGuard.Once? = null): String {
+        val pb = ProcessBuilder("bash", "-c", ReplyGuard.serverCommand(tmux, expect, text, approve, emptyInput, once))
         pb.environment()["HOME"] = home.absolutePath
         pb.environment()["PATH"] = bin.absolutePath + ":" + System.getenv("PATH")
         pb.redirectErrorStream(true)
@@ -681,6 +681,45 @@ class ReplyServerCommandTest {
         assertEquals("a\\;", ReplyGuard.tmuxLiteral("a;"))
         assertEquals("a\\\\;", ReplyGuard.tmuxLiteral("a\\;"))
         assertEquals("a;b", ReplyGuard.tmuxLiteral("a;b"))
+    }
+
+    /** A message of the voice assistant: of all who send it, whatever device, one types it. */
+    @Test fun aClaimedMessageIsTypedOnceAndAgainOnlyOnTheUsersWord() {
+        events(ev("stop", 1_000))
+        fun send(again: Boolean = false) = run(ServerExpectation.Idle, "ahoj", emptyInput = true, once = ReplyGuard.Once("d1-1", again)).replace(Regex(" \\d+$"), "")
+        val typed = "send-keys -t %3 -l -- ahoj\nsend-keys -t %3 Enter\n"
+        // refused before any key: no claim, the next tap may send
+        drawScreen("rozepsané")
+        assertEquals("CR_REPLY DRAFT", send())
+        assertTrue(!File(home, ReplyGuard.CLAIMS_PATH).exists())
+        drawScreen(null)
+        assertEquals("CR_REPLY SENT", send())
+        assertEquals(typed, keys())
+        assertEquals("CR_REPLY CLAIMED", send())
+        assertEquals(typed, keys())
+        assertEquals(RefuseReason.ALREADY_ANSWERED, ReplyGuard.serverResult("CR_REPLY CLAIMED"))
+        assertEquals("CR_REPLY SENT", send(again = true))
+        assertEquals(typed + typed, keys())
+        assertTrue(runCatching { ReplyGuard.Once("../x") }.isFailure)
+    }
+
+    @Test fun aClaimThatCannotBeWrittenTypesNothing() {
+        events(ev("stop", 1_000))
+        drawScreen(null)
+        File(home, ".claude-remote").writeText("a file where the directory should be")
+        assertEquals("CR_REPLY NOCLAIM", run(ServerExpectation.Idle, "ahoj", emptyInput = true, once = ReplyGuard.Once("d1-1")))
+        assertEquals("", keys())
+        assertEquals(RefuseReason.NOT_VERIFIABLE, ReplyGuard.serverResult("CR_REPLY NOCLAIM"))
+    }
+
+    /** `timeout` kills only the client: the tmux server carries out the queued key once it wakes up. */
+    @Test fun aKeyTmuxDidNotAnswerForMayHaveGone() {
+        events(ev("stop", 1_000))
+        drawScreen(null)
+        File(bin, "tmux").apply { writeText(readText().replace("printf '%s\\n' \"\$*\" >>", "case \"\$*\" in *Enter) exit 124;; esac\nprintf '%s\\n' \"\$*\" >>")) }
+        assertEquals("", run(ServerExpectation.Idle, "ahoj", emptyInput = true, once = ReplyGuard.Once("d1-1")), "SENDING stays the last word")
+        assertEquals("send-keys -t %3 -l -- ahoj\n", keys())
+        assertEquals("CR_REPLY FAILED", run(ServerExpectation.Idle, "ahoj", emptyInput = true), "the other callers as before")
     }
 
     @Test fun anExecThatStopsAfterSendingMaySentTheKeys() {

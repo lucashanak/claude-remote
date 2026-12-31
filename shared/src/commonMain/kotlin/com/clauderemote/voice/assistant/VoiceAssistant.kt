@@ -1,5 +1,6 @@
 package com.clauderemote.voice.assistant
 
+import com.clauderemote.session.service.ReplyGuard
 import com.clauderemote.util.FileLogger
 import com.clauderemote.voice.MicUser
 import com.clauderemote.voice.Microphone
@@ -22,26 +23,33 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.io.IOException
 import java.util.UUID
+import kotlin.contracts.ExperimentalContracts
+import kotlin.contracts.contract
 
 /** How a confirmed text went into a session. */
 sealed interface VoiceSendResult {
     data object Sent : VoiceSendResult
     /** Nobody knows whether it went in. */
     data object Unknown : VoiceSendResult
+    /** It stands in the input of the session, but the Enter did not go: something had changed there meanwhile. */
+    data object Typed : VoiceSendResult
     /** It did not go; [message] is the Czech reason. */
     data class Refused(val message: String) : VoiceSendResult
 }
 
 /** The assistant's way to the server. The app's own is [OrchestratorVoiceLink]. */
 interface VoiceLink {
-    /** Runs `cr-voice` where Jarvis lives; the stdout of the exec. */
-    suspend fun run(command: VoiceCommand): VoiceExec
+    /** Runs `cr-voice` where Jarvis lives; the stdout of the exec. [background] = nobody waits for it, so it may be skipped. */
+    suspend fun run(command: VoiceCommand, background: Boolean = false): VoiceExec
 
-    /** Types [text] into the session and presses Enter, once: only while Claude sits idle at an empty input. */
-    suspend fun toSession(tmuxName: String, text: String): VoiceSendResult
+    /**
+     * Types [text] into the session and presses Enter, once: only while Claude sits idle at an empty input. What another device
+     * has typed under the id of [once] is not typed again, that is [VoiceSendResult.Unknown].
+     */
+    suspend fun toSession(tmuxName: String, text: String, once: ReplyGuard.Once): VoiceSendResult
 
     /** The same into Jarvis' own session, marked as dictated. */
-    suspend fun toJarvis(text: String): VoiceSendResult
+    suspend fun toJarvis(text: String, once: ReplyGuard.Once): VoiceSendResult
 }
 
 sealed interface VoiceExec {
@@ -72,8 +80,17 @@ sealed interface VoiceSendState {
     data object Sent : VoiceSendState
     /** Nobody knows whether it went: look at the session, then [VoiceAssistant.markSent] or [VoiceAssistant.send] with `again`. */
     data object Unknown : VoiceSendState
+    /** It stands in the input of the session, unsent: the user finishes it there. Never sent again without his word, as [Unknown]. */
+    data object Typed : VoiceSendState
     /** Nothing was sent; [message] says why. The user may try again, or put the text into the draft of the session. */
     data class Refused(val message: String) : VoiceSendState
+}
+
+/** The text is, or may be, in the session already. */
+@OptIn(ExperimentalContracts::class)
+internal fun VoiceSendState?.mayBeThere(): Boolean {
+    contract { returns(true) implies (this@mayBeThere != null) }
+    return this == VoiceSendState.Unknown || this == VoiceSendState.Typed
 }
 
 /**
@@ -137,6 +154,10 @@ class VoiceAssistant(
     private val submitting = Mutex()
     /** One reading of the state at a time, so an older one never replaces a newer. */
     private val reading = Mutex()
+    /** Grows with every answer that changed what is shown; under [lock]. A reading that began before it is out of date. */
+    private var changes = 0
+    /** [clockAhead] was read from the server. */
+    @Volatile private var clockKnown = false
     private var retry: Job? = null
     private var retries = 0
     private data class Action(val name: String, val id: String?, val change: VoiceChange?)
@@ -147,7 +168,9 @@ class VoiceAssistant(
     private val loaded: Job = scope.launch {
         val (dictations, deliveries) = withContext(io) { queue.dictations() to queue.deliveries() }
         _pending.update { now -> dictations + now.filter { n -> dictations.none { it.id == n.id } } }
-        _sends.update { now -> deliveries.associate { it.item to if (it.sent) VoiceSendState.Sent else VoiceSendState.Unknown } + now }
+        _sends.update { now -> deliveries.associate { it.item to it.state() } + now }
+        // what was said before the app was killed goes by itself, whatever screen the user came back to
+        if (dictations.isNotEmpty() && switchedOn()) retryLater()
     }
 
     // ── Dictating ──────────────────────────────────────────────────────────────────────────────────────────────
@@ -175,7 +198,25 @@ class VoiceAssistant(
         } catch (e: Exception) {
             FileLogger.error(TAG, "dictation not started", e)
             ended(mine, null, "Diktování se nepodařilo spustit.")
+            return
         }
+        scope.launch { prepare() }
+    }
+
+    /**
+     * What makes the end of a dictation faster, while the user speaks: the model gets loaded, and the server's clock is known before
+     * something with an undo is saved. Nothing waits for it and a failure is not shown.
+     */
+    private suspend fun prepare() {
+        if (_serverOff.value) return
+        try {
+            link.run(VoiceCommand.warm(), background = true)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            FileLogger.log(TAG, "model not warmed: ${e::class.simpleName}")
+        }
+        if (!clockKnown) readState()
     }
 
     /** End of speech: what was said is sorted. */
@@ -199,7 +240,11 @@ class VoiceAssistant(
             _phase.update { if (it is VoicePhase.Listening) it.copy(finishing = true) else it }
         }
         // an engine may never answer: then the words shown so far are the dictation
-        scope.launch { delay(mine.capture.finishMs); ended(mine, null) }
+        scope.launch {
+            // one that still brings words is given time for the rest
+            do { val before = mine.heard; delay(mine.capture.finishMs) } while (mine.heard != before)
+            ended(mine, null)
+        }
     }
 
     /** [text] null = the engine gave none: the last partial stands for it, so that nothing said is lost. */
@@ -210,10 +255,17 @@ class VoiceAssistant(
             mine.lease.release()
         }
         if (text == null) mine.capture.cancel()
-        val said = text?.takeIf { it.isNotBlank() } ?: mine.heard
+        val said = text?.takeIf { it.isNotBlank() && !cutShort(it, mine.heard) } ?: mine.heard
         if (said.isBlank()) { _phase.value = VoicePhase.Problem(error ?: NOTHING_HEARD); return }
         if (error != null) _notice.value = "$error Zpracuju, co jsem slyšel."
         submitText(said)
+    }
+
+    /** The engine gave up on the last words the user has already seen: [final] is only the beginning of [heard]. */
+    private fun cutShort(final: String, heard: String): Boolean {
+        val start = final.trim().trimEnd('.', ',', '!', '?', '…', ' ')
+        val all = heard.trim()
+        return all.startsWith(start, ignoreCase = true) && all.drop(start.length).any { it.isLetterOrDigit() }
     }
 
     /** Close the card or the problem. What is on the card stays in the inbox. */
@@ -264,15 +316,17 @@ class VoiceAssistant(
         scope.launch(io) { queue.remove(pendingId) }
     }
 
-    private suspend fun flushAll() {
+    /** [background] = the retry by itself, see [VoiceLink.run]. */
+    private suspend fun flushAll(background: Boolean = false) {
         loaded.join()
-        for (d in _pending.value) if (!submit(d)) break
+        if (background && !switchedOn()) return
+        for (d in _pending.value) if (!submit(d, background)) break
     }
 
     /** True = the server has it, or it will never take it: the next one may go. */
-    private suspend fun submit(d: PendingDictation): Boolean = submitting.withLock {
+    private suspend fun submit(d: PendingDictation, background: Boolean = false): Boolean = submitting.withLock {
         if (_pending.value.none { it.id == d.id }) return true
-        val reply = call(VoiceCommand.submit(d.id, d.text, d.atMs)) { o -> VoiceParse.dictation(o)?.takeIf { it.id == d.id } }
+        val reply = call(VoiceCommand.submit(d.id, d.text, d.atMs), background) { o -> VoiceParse.dictation(o)?.takeIf { it.id == d.id } }
         FileLogger.log(TAG, "dictation ${d.id} (${d.text.length} chars): ${name(reply)}")
         val got = (reply as? VoiceReply.Ok)?.value
         val problem = when {
@@ -294,7 +348,10 @@ class VoiceAssistant(
         _pending.update { list -> list.filter { it.id != d.id } }
         val shown = got.copy(text = got.text.ifEmpty { d.text })
         if (!show(d.id, VoicePhase.Card(shown))) refresh()
-        else if (shown.items.isNotEmpty()) _overview.update { o -> o?.copy(inbox = listOf(shown) + o.inbox.filter { it.id != shown.id }) }
+        else if (shown.items.isNotEmpty()) synchronized(lock) {
+            changes++
+            _overview.update { o -> o?.copy(inbox = listOf(shown) + o.inbox.filter { it.id != shown.id }) }
+        }
         true
     }
 
@@ -311,7 +368,7 @@ class VoiceAssistant(
         if (retry?.isActive == true) return
         val wait = (RETRY_MS shl retries.coerceAtMost(5)).coerceAtMost(RETRY_MAX_MS)
         retries++
-        retry = scope.launch { delay(wait); retry = null; flushAll() }
+        retry = scope.launch { delay(wait); retry = null; flushAll(background = true) }
     }
 
     // ── What the server has ────────────────────────────────────────────────────────────────────────────────────
@@ -326,14 +383,23 @@ class VoiceAssistant(
     }
 
     private suspend fun readState(quiet: Boolean = true): VoiceOverview? = reading.withLock {
-        val asked = clock()
-        val reply = call(VoiceCommand.state(), VoiceParse::overview)
-        val o = (reply as? VoiceReply.Ok)?.value ?: run { if (!quiet) _notice.value = why(reply); return null }
-        o.nowMs?.let { clockAhead = it - (asked + clock()) / 2 }
-        _overview.value = o
-        _serverOff.value = !o.enabled
-        _phase.update { p -> if (p is VoicePhase.Card) o.inbox.firstOrNull { it.id == p.dictation.id }?.let { VoicePhase.Card(it) } ?: p else p }
-        o
+        repeat(READS) { n ->
+            val before = synchronized(lock) { changes }
+            val asked = clock()
+            val reply = call(VoiceCommand.state(), read = VoiceParse::overview)
+            val o = (reply as? VoiceReply.Ok)?.value ?: run { if (!quiet) _notice.value = why(reply); return null }
+            o.nowMs?.let { clockAhead = it - (asked + clock()) / 2; clockKnown = true }
+            synchronized(lock) {
+                // an action answered meanwhile: this picture may be from before it, and would bring back what the user has just settled
+                if (changes == before || n == READS - 1) {
+                    _overview.value = o
+                    _serverOff.value = !o.enabled
+                    _phase.update { p -> if (p is VoicePhase.Card) o.inbox.firstOrNull { it.id == p.dictation.id }?.let { VoicePhase.Card(it) } ?: p else p }
+                    return o
+                }
+            }
+        }
+        null
     }
 
     /** How long "Vrátit" of [item] still works, 0 = not any more. */
@@ -368,14 +434,14 @@ class VoiceAssistant(
         loaded.join()
         val before = synchronized(lock) {
             val now = _sends.value[item.id]
-            if (now == VoiceSendState.Sending || now == VoiceSendState.Sent || now == VoiceSendState.Unknown && !again) return@async now
+            if (now == VoiceSendState.Sending || now == VoiceSendState.Sent || now.mayBeThere() && !again) return@async now
             _sends.update { it + (item.id to VoiceSendState.Sending) }
             now
         }
         // a refusal now says nothing about an earlier try that may have gone in
-        fun refused(message: String) = if (before == VoiceSendState.Unknown) { _notice.value = message; before } else VoiceSendState.Refused(message)
+        fun refused(message: String) = if (before.mayBeThere()) { _notice.value = message; before } else VoiceSendState.Refused(message)
         val after = try {
-            sendOnce(item, ::refused)
+            sendOnce(item, again, ::refused)
         } catch (e: Throwable) {
             _sends.update { it + (item.id to VoiceSendState.Unknown) }
             throw e
@@ -385,7 +451,7 @@ class VoiceAssistant(
         after
     }
 
-    private suspend fun sendOnce(item: VoiceItem, refused: (String) -> VoiceSendState): VoiceSendState {
+    private suspend fun sendOnce(item: VoiceItem, again: Boolean, refused: (String) -> VoiceSendState): VoiceSendState {
         if (!switchedOn()) return refused("Hlasový asistent je vypnutý, neposláno.")
         val known = readState() ?: return refused("Server neodpověděl, neposláno.")
         if (!known.enabled) return refused("$SERVER_OFF Neposláno.")
@@ -396,7 +462,8 @@ class VoiceAssistant(
         }
         if (!there.sendable) return refused(if (there.needs != null) "Vyber nejdřív session, neposláno." else "Tahle položka už je vyřízená, neposláno.")
         return deliver(VoiceDelivery(item.id, newId(), clock()), item.text.length, refused) {
-            if (item.kind == VoiceKind.JARVIS) link.toJarvis(item.text) else link.toSession(item.session!!, item.text)
+            val once = ReplyGuard.Once(item.id, again)
+            if (item.kind == VoiceKind.JARVIS) link.toJarvis(item.text, once) else link.toSession(item.session!!, item.text, once)
         }
     }
 
@@ -419,6 +486,7 @@ class VoiceAssistant(
         FileLogger.log(TAG, "item ${record.item} ($chars chars): ${result::class.simpleName}")
         when (result) {
             VoiceSendResult.Sent -> { keep(record.copy(sent = true)); VoiceSendState.Sent }
+            VoiceSendResult.Typed -> { keep(record.copy(typed = true)); VoiceSendState.Typed }
             VoiceSendResult.Unknown -> VoiceSendState.Unknown
             is VoiceSendResult.Refused -> refused(result.message).also {
                 // an earlier try that may have gone in stays on record
@@ -429,18 +497,18 @@ class VoiceAssistant(
 
     /**
      * "Předat session": [text] of [todo] into [session], once for one tap; the todo itself stays as it is. How it went is
-     * also in [sends] under [handOffKey]: an [VoiceSendState.Unknown] one goes again only with [again], also after a restart.
+     * also in [sends] under [handOffKey]: one that may be there already goes again only with [again], also after a restart.
      */
     fun handOff(todo: VoiceTodo, session: String, text: String, again: Boolean = false): Deferred<VoiceSendState> = scope.async {
         loaded.join()
         val key = handOffKey(todo.id)
         val before = synchronized(lock) {
             val now = _sends.value[key]
-            if (now == VoiceSendState.Sending || now == VoiceSendState.Unknown && !again) return@async now
+            if (now == VoiceSendState.Sending || now.mayBeThere() && !again) return@async now
             _sends.update { it + (key to VoiceSendState.Sending) }
             now
         }
-        fun refused(message: String) = if (before == VoiceSendState.Unknown) { _notice.value = message; before } else VoiceSendState.Refused(message)
+        fun refused(message: String) = if (before.mayBeThere()) { _notice.value = message; before } else VoiceSendState.Refused(message)
         val after = try {
             val known = if (switchedOn()) readState() else null
             when {
@@ -449,7 +517,10 @@ class VoiceAssistant(
                 !known.enabled -> refused("$SERVER_OFF Neposláno.")
                 known.todos.none { it.id == todo.id && !it.done } -> refused("Tenhle úkol už není otevřený, neposláno.")
                 // nothing to tell the server: it knows no hand-over, the record is for this device
-                else -> deliver(VoiceDelivery(key, newId(), clock(), told = true), text.length, ::refused) { link.toSession(session, text) }
+                else -> VoiceDelivery(key, newId(), clock(), told = true).let { d ->
+                    // the same todo may be handed over again on purpose: the claim is this tap's own
+                    deliver(d, text.length, ::refused) { link.toSession(session, text, ReplyGuard.Once("handoff-${d.op}")) }
+                }
             }
         } catch (e: Throwable) {
             _sends.update { it + (key to VoiceSendState.Unknown) }
@@ -459,16 +530,18 @@ class VoiceAssistant(
         after
     }
 
-    /** The user looked: the text of an [VoiceSendState.Unknown] item is in the session. */
+    /** The user looked: the text of an [VoiceSendState.Unknown] item is in the session, or he has sent a [VoiceSendState.Typed] one there. */
     fun markSent(item: VoiceItem) {
-        if (_sends.value[item.id] != VoiceSendState.Unknown) return
+        if (!_sends.value[item.id].mayBeThere()) return
         _sends.update { it + (item.id to VoiceSendState.Sent) }
         scope.launch {
             val old = withContext(io) { queue.deliveries() }.firstOrNull { it.item == item.id }
-            keep((old ?: VoiceDelivery(item.id, newId(), clock())).copy(sent = true))
+            keep((old ?: VoiceDelivery(item.id, newId(), clock())).copy(sent = true, typed = false))
             tellSent()
         }
     }
+
+    private fun VoiceDelivery.state(): VoiceSendState = if (sent) VoiceSendState.Sent else if (typed) VoiceSendState.Typed else VoiceSendState.Unknown
 
     /** A write that fails leaves "nobody knows" on the disk: after a restart the user is asked, nothing goes by itself. */
     private suspend fun keep(delivery: VoiceDelivery) = withContext(io) {
@@ -481,7 +554,7 @@ class VoiceAssistant(
             if (_sends.value[d.item] == VoiceSendState.Sending) continue
             val waits = _overview.value?.inbox.orEmpty().any { x -> x.items.any { it.id == d.item && it.state == VoiceItemState.WAITING } }
             if (d.sent && !d.told) {
-                val reply = call(VoiceCommand.act(d.op, "sent", d.item), VoiceParse::changed)
+                val reply = call(VoiceCommand.act(d.op, "sent", d.item), read = VoiceParse::changed)
                 if (reply is VoiceReply.Ok) { merge(reply.value); keep(d.copy(told = true)) }
             } else if (!waits && _overview.value != null && clock() - d.atMs > KEEP_MS) {
                 withContext(io) { queue.removeDelivery(d.item) }
@@ -518,8 +591,8 @@ class VoiceAssistant(
         if (id != null) _busy.update { it + id }
         try {
             val command = VoiceCommand.act(op, action, id, change)
-            var reply = call(command, VoiceParse::changed)
-            if (reply is VoiceReply.NoAnswer) reply = call(command, VoiceParse::changed)
+            var reply = call(command, read = VoiceParse::changed)
+            if (reply is VoiceReply.NoAnswer) reply = call(command, read = VoiceParse::changed)
             FileLogger.log(TAG, "$action ${id ?: "new"}: ${name(reply)}")
             synchronized(lost) {
                 if (unsure(reply)) lost.getOrPut(what) { Op(op, clock()) }
@@ -540,7 +613,8 @@ class VoiceAssistant(
     }
 
     /** What an action changed goes into the card and the lists at once. */
-    private fun merge(c: VoiceChanged) {
+    private fun merge(c: VoiceChanged) = synchronized(lock) {
+        changes++
         fun VoiceDictation.with(): VoiceDictation = when {
             c.dictation?.id == id -> c.dictation.copy(text = c.dictation.text.ifEmpty { text }, atMs = c.dictation.atMs ?: atMs)
             c.item != null -> copy(items = items.map { if (it.id == c.item.id) c.item else it })
@@ -556,8 +630,10 @@ class VoiceAssistant(
         }
     }
 
-    private suspend fun <T : Any> call(command: VoiceCommand, read: (kotlinx.serialization.json.JsonObject) -> T?): VoiceReply<T> = try {
-        when (val ran = link.run(command)) {
+    private suspend fun <T : Any> call(
+        command: VoiceCommand, background: Boolean = false, read: (kotlinx.serialization.json.JsonObject) -> T?,
+    ): VoiceReply<T> = try {
+        when (val ran = link.run(command, background)) {
             VoiceExec.NoServer -> VoiceReply.NoServer
             is VoiceExec.Ran -> VoiceParse.reply(ran.stdout, read)
         }
@@ -595,6 +671,8 @@ class VoiceAssistant(
         /** Refusals of a dictation that asking again cannot change. */
         private val NEVER = setOf("bad-request", "too-long")
         private const val UNDO_MS = 10_000L
+        /** So many times the state is read when actions keep coming in between. */
+        private const val READS = 3
         internal const val RETRY_MS = 15_000L
         internal const val RETRY_MAX_MS = 5 * 60_000L
         private const val LOST_MS = 10 * 60_000L

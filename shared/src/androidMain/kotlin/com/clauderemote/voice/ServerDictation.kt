@@ -53,6 +53,11 @@ internal class ServerDictation(
     // Fired (on main) when the capture is over and every transcript has been
     // delivered — also when there was none.
     private val onEnd: (() -> Unit)? = null,
+    // Null = an utterance ends at [SILENCE_MS]. Set (only without [continuous]): the whole dictation is one
+    // recording, a breath does not end it, only this much silence or nobody speaking at all.
+    private val wholeSilenceMs: Int? = null,
+    // Fired (on main) when the microphone is closed and the last transcription is still to come.
+    private val onRecorded: (() -> Unit)? = null,
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var job: Job? = null
@@ -120,6 +125,13 @@ internal class ServerDictation(
         var framesSinceInterim = 0
         val buf = ShortArray(FRAME)
         val silenceFrameLimit = (SILENCE_MS / FRAME_MS)
+        val end = wholeSilenceMs?.let { SpeechEnd(it, minSpeechMs = MIN_SPEECH_MS) }
+        // the silence that ended a whole recording is not sent: Whisper makes up a subtitle for it
+        fun recorded(): ByteArray {
+            val pcm = captured.toByteArray()
+            val extra = if (end == null) 0 else (silenceFrames - silenceFrameLimit).coerceAtLeast(0) * FRAME * 2
+            return if (extra == 0) pcm else pcm.copyOf((pcm.size - extra).coerceAtLeast(0))
+        }
         val minSpeechFrames = (MIN_SPEECH_MS / FRAME_MS)
         val interimEveryFrames = (INTERIM_MS / FRAME_MS).coerceAtLeast(1)
         try {
@@ -156,11 +168,19 @@ internal class ServerDictation(
 
                 // Progressive transcription: while still speaking, re-transcribe
                 // the audio-so-far on a cadence and surface it as a partial.
+                // A whole recording may be minutes long: the longer it is, the rarer (else the sum of the
+                // uploads grows with its square), and never for more silence.
                 if (onPartial != null && inSpeech && speechFrames >= minSpeechFrames &&
-                    framesSinceInterim >= interimEveryFrames
+                    framesSinceInterim >= (if (end == null) interimEveryFrames else maxOf(interimEveryFrames, captured.size() / (FRAME * 2 * 4))) &&
+                    (end == null || silenceFrames < silenceFrameLimit)
                 ) {
                     framesSinceInterim = 0
                     maybeInterim(captured.toByteArray())
+                }
+
+                if (end != null) {
+                    if (end.heard(voiced, n * 1000 / SAMPLE_RATE)) stopped = true
+                    continue
                 }
 
                 val endOfUtterance = inSpeech &&
@@ -177,9 +197,14 @@ internal class ServerDictation(
                     }
                 }
             }
+            if (onRecorded != null) {
+                // nobody has to wait for the transcription with the microphone open
+                runCatching { recorder.stop() }
+                postOnMain { onRecorded.invoke() }
+            }
             // On manual stop with buffered speech, transcribe the tail.
             if (captured.size() > 0 && speechFrames >= minSpeechFrames) {
-                flush(captured.toByteArray())
+                flush(recorded())
             }
         } catch (_: Throwable) {
             // fall through to cleanup
@@ -244,7 +269,9 @@ internal class ServerDictation(
     /** Drop the canonical Whisper hallucinations that survive prompt biasing. */
     private fun isHallucination(text: String): Boolean {
         val t = text.lowercase().trim().trim('.', ',', '!', '?', ' ')
-        return t.isEmpty() || HALLUCINATIONS.any { t == it || t.contains(it) }
+        return t.isEmpty() ||
+            // in a whole dictation those words may be the user's own, among many others
+            HALLUCINATIONS.any { t.contains(it) && (wholeSilenceMs == null || t.length <= it.length + 20) }
     }
 
     private fun rms(buf: ShortArray, n: Int): Double {

@@ -14,10 +14,12 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
 import androidx.compose.ui.platform.LocalContext
 import androidx.core.content.ContextCompat
 import com.clauderemote.model.SttEngine
+import com.clauderemote.session.AppBackground
 import com.clauderemote.voice.CZECH_LOCALE_TAG
 import com.clauderemote.voice.MicPermission
 import com.clauderemote.voice.ServerDictation
@@ -41,6 +43,8 @@ actual fun rememberVoiceCapture(): VoiceCapture {
     val dialog = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
         capture.dialogAnswered(result.data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)?.firstOrNull().orEmpty())
     }
+    // Android mutes the microphone of an app nobody sees, and it would go live again by itself hours later
+    LaunchedEffect(capture) { AppBackground.background.whenAway(AWAY_MS) { capture.away() } }
     DisposableEffect(capture) {
         capture.askPermission = { permission.launch(Manifest.permission.RECORD_AUDIO) }
         capture.openDialog = { intent -> runCatching { dialog.launch(intent) }.isSuccess }
@@ -48,6 +52,9 @@ actual fun rememberVoiceCapture(): VoiceCapture {
     }
     return capture
 }
+
+/** So long the app may be away (a glance at another one, the screen turned off by mistake) before a dictation ends. */
+private const val AWAY_MS = 3_000L
 
 private tailrec fun Context.activity(): Activity? = when (this) {
     is Activity -> this
@@ -63,6 +70,8 @@ internal class AndroidVoiceCapture(private val context: Context) : VoiceCapture 
     private class Running(val listener: VoiceCaptureListener) {
         var finish: () -> Unit = {}
         var cancel: () -> Unit = {}
+        /** An engine of ours records; not while Android asks for the permission or has its own voice dialog open. */
+        var recording = false
     }
     private var running: Running? = null
 
@@ -107,6 +116,9 @@ internal class AndroidVoiceCapture(private val context: Context) : VoiceCapture 
         mine.finish()
     }
 
+    /** The app went to the background: what was said so far is the dictation. */
+    fun away() { if (running?.recording == true) leave() }
+
     /** The first end counts: an engine may give a final and an error both, or an end after either. */
     private fun end(mine: Running, tell: (VoiceCaptureListener) -> Unit) {
         if (running !== mine) return
@@ -120,25 +132,31 @@ internal class AndroidVoiceCapture(private val context: Context) : VoiceCapture 
         val final: (String) -> Unit = { text -> end(mine) { it.onFinal(text) } }
         val error: (String) -> Unit = { message -> end(mine) { it.onError(message) } }
         val over = { end(mine) { it.onFinal("") } }
+        val recorded = { if (running === mine) mine.listener.onFinishing() }
+        val silenceMs = context.getSharedPreferences("claude_remote", Context.MODE_PRIVATE).getInt("dictation_silence_ms", 4000).coerceIn(1000, 10000)
+        mine.recording = true
         when (selectedSttEngine(context)) {
             SttEngine.SERVER -> {
                 val cfg = sttServerConfig(context)
                 val d = ServerDictation(
                     context, cfg.url, cfg.model, cfg.apiKey, continuous = false, onFinal = final, onError = error, onPartial = partial, onEnd = over,
+                    wholeSilenceMs = silenceMs, onRecorded = recorded,
                 )
                 mine.finish = d::stop; mine.cancel = d::stop
                 d.start()
             }
             SttEngine.WHISPER -> {
-                val d = WhisperDictation(context, continuous = false, onFinal = final, onError = error, onEnd = over)
+                val d = WhisperDictation(
+                    context, continuous = false, onFinal = final, onError = error, onEnd = over,
+                    wholeSilenceMs = silenceMs, onPartial = partial, onRecorded = recorded,
+                )
                 mine.finish = d::finish; mine.cancel = d::stop
                 d.start()
             }
             SttEngine.SONIOX -> {
-                val silenceMs = context.getSharedPreferences("claude_remote", Context.MODE_PRIVATE).getInt("dictation_silence_ms", 4000)
                 val d = SonioxDictation(
                     context, sonioxConfig(context).apiKey, continuous = false, onFinal = final, onError = error, onPartial = partial,
-                    silenceMs = silenceMs.coerceIn(1000, 10000),
+                    silenceMs = silenceMs,
                 )
                 mine.finish = d::stop; mine.cancel = d::stop
                 d.start()
@@ -157,6 +175,7 @@ internal class AndroidVoiceCapture(private val context: Context) : VoiceCapture 
     private fun dialog(mine: Running) {
         mine.cancel()
         mine.cancel = {}
+        mine.recording = false
         // the dialog closes by itself; a user who goes away leaves it without an answer
         mine.finish = { end(mine) { it.onFinal("") } }
         if (!openDialog(intent().putExtra(RecognizerIntent.EXTRA_PROMPT, "Mluvte česky…"))) {

@@ -1,5 +1,6 @@
 package com.clauderemote.voice.assistant
 
+import com.clauderemote.session.service.ReplyGuard
 import com.clauderemote.session.service.StdinScript
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
@@ -32,6 +33,8 @@ class FakeVoiceLink(private val now: () -> Long = { 1_800_000_000_000 }) : Voice
     var whileSending: suspend () -> Unit = {}
     /** Runs while the server works, by verb. */
     var whileRunning: suspend (String) -> Unit = {}
+    /** Runs when the work is done and the answer not yet given, by verb. */
+    var beforeAnswer: suspend (String) -> Unit = {}
 
     val dictations = LinkedHashMap<String, VoiceDictation>()
     val todos = ArrayList<VoiceTodo>()
@@ -44,20 +47,30 @@ class FakeVoiceLink(private val now: () -> Long = { 1_800_000_000_000 }) : Voice
     private val answered = HashMap<String, JsonObject>()
     private var added = 0
 
-    override suspend fun toSession(tmuxName: String, text: String) = type(tmuxName, text)
-    override suspend fun toJarvis(text: String) = type("jarvis", text)
+    /** What the server keeps of the messages somebody has typed. */
+    private val claimed = HashSet<String>()
+    /** How often the model was warmed. */
+    var warmed = 0
+    /** The calls nobody waited for, by verb. */
+    val inBackground = ArrayList<String>()
 
-    private suspend fun type(where: String, text: String): VoiceSendResult {
+    override suspend fun toSession(tmuxName: String, text: String, once: ReplyGuard.Once) = type(tmuxName, text, once)
+    override suspend fun toJarvis(text: String, once: ReplyGuard.Once) = type("jarvis", text, once)
+
+    private suspend fun type(where: String, text: String, once: ReplyGuard.Once): VoiceSendResult {
         whileSending()
+        if (once.id in claimed && !once.again) return VoiceSendResult.Unknown
         val result = sends()
-        if (result !is VoiceSendResult.Refused) typed += where to text
+        if (result !is VoiceSendResult.Refused) { typed += where to text; claimed += once.id }
         return result
     }
 
-    override suspend fun run(command: VoiceCommand): VoiceExec {
+    override suspend fun run(command: VoiceCommand, background: Boolean): VoiceExec {
+        if (background) inBackground += command.verb
         if (!server) return VoiceExec.NoServer
         if (!installed) return VoiceExec.Ran(VoiceCommand.MISSING + "\n\n" + StdinScript.MARK + "0\n")
         whileRunning(command.verb)
+        if (command.verb == "warm") { warmed++; return VoiceExec.Ran("""{"v":1,"ok":true,"warming":true}""" + "\n\n${StdinScript.MARK}0\n") }
         refuse?.let { calls += it; return VoiceExec.Ran("""{"ok":false,"error":"$it","message":"Nejde to."}""" + "\n\n${StdinScript.MARK}0\n") }
         val q = command.json
         val answer = when (command.verb) {
@@ -65,6 +78,7 @@ class FakeVoiceLink(private val now: () -> Long = { 1_800_000_000_000 }) : Voice
             "state" -> { calls += "state"; state() }
             else -> answered.getOrPut(q.str("op")!!) { calls += q.str("do")!!; act(q) }
         }
+        beforeAnswer(command.verb)
         if (loseAnswers > 0) { loseAnswers--; return VoiceExec.Ran(null) }
         return VoiceExec.Ran("$answer\n\n${StdinScript.MARK}0\n")
     }

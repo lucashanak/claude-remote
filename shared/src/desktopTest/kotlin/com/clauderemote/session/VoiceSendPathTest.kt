@@ -1,5 +1,6 @@
 package com.clauderemote.session
 
+import com.clauderemote.connection.SshSessionHelper
 import com.clauderemote.model.ClaudeMode
 import com.clauderemote.model.ClaudeModel
 import com.clauderemote.model.ClaudeSession
@@ -9,6 +10,8 @@ import com.clauderemote.model.SessionStatus
 import com.clauderemote.model.SshServer
 import com.clauderemote.session.service.ClaudeControlService
 import com.clauderemote.session.service.CommFlags
+import com.clauderemote.session.service.ExecChannels
+import com.clauderemote.session.service.ExecKind
 import com.clauderemote.session.service.ExecUnavailable
 import com.clauderemote.session.service.ExecUnavailableReason
 import com.clauderemote.session.service.NotifyKeys
@@ -71,14 +74,16 @@ class VoiceSendPathTest {
         status.updateActivity(id, SessionActivity.WAITING_FOR_INPUT)
     }
 
-    private fun send(tmux: String, text: String) = runBlocking { o.sendVoiceToSession(tmux, text) }
+    private val once = ReplyGuard.Once("d1-1")
+    private fun send(tmux: String, text: String) = runBlocking { o.sendVoiceToSession(tmux, text, once) }
 
     @Test fun oneCheckedExecCarriesTheWholeTextIntoThatSession() {
         val text = "Otestuj to. " + "Pak napiš, jak to dopadlo. ".repeat(120).trim()
         assertEquals(VoiceSendResult.Sent, send("claude-box-k", text))
-        assertEquals(listOf(ReplyGuard.serverCommand("claude-box-k", ServerExpectation.Idle, text, emptyInput = true)), execs.toList())
-        assertTrue("sleep 0.4; rd;" in execs.single(), "Claude takes a long text for a paste: its Enter waits longer")
-        assertTrue("sleep 0.4" !in ReplyGuard.serverCommand("claude-box-k", ServerExpectation.Idle, "ahoj", emptyInput = true))
+        assertEquals(listOf(ReplyGuard.serverCommand("claude-box-k", ServerExpectation.Idle, text, emptyInput = true, once = once)), execs.toList())
+        for (words in listOf(text, "ahoj")) {
+            assertTrue("sleep 0.4; rd;" in ReplyGuard.serverCommand("claude-box-k", ServerExpectation.Idle, words, emptyInput = true), "a Claude held for a moment takes an early Enter for a part of the text, whatever its length")
+        }
     }
 
     @Test fun nothingGoesIntoADialogOrAWorkingOrAnUnknownSession() {
@@ -96,10 +101,16 @@ class VoiceSendPathTest {
     }
 
     @Test fun whatTheServerSawDecidesAndOnlyALostAnswerIsUnknown() {
-        for (token in listOf("STALE", "NOHOOKS", "NOPANE", "DRAFT", "STALE_TYPED")) {
+        for (token in listOf("STALE", "NOHOOKS", "NOPANE", "DRAFT", "NOCLAIM")) {
             answer = { "CR_REPLY $token\n\n${StdinScript.MARK}0\n" }
             assertIs<VoiceSendResult.Refused>(send("claude-box-k", "ahoj"), token)
         }
+        answer = { "CR_REPLY SENDING\nCR_REPLY STALE_TYPED\n\n${StdinScript.MARK}0\n" }
+        assertEquals(VoiceSendResult.Typed, send("claude-box-k", "ahoj"), "it is there, so nobody may offer to put it there")
+        answer = { "CR_REPLY CLAIMED\n\n${StdinScript.MARK}0\n" }
+        assertEquals(VoiceSendResult.Unknown, send("claude-box-k", "ahoj"), "another device typed it")
+        answer = { "CR_REPLY SENDING\n\n${StdinScript.MARK}0\n" }
+        assertEquals(VoiceSendResult.Unknown, send("claude-box-k", "ahoj"), "tmux did not answer: it may still carry the keys out")
         for (cut in listOf("CR_REPLY SENDING\n", "", "CR_REPLY SENDING\nCR_REPLY SENT 1\n")) {
             answer = { cut }
             assertEquals(VoiceSendResult.Unknown, send("claude-box-k", "ahoj"), "cut off after: $cut")
@@ -110,16 +121,16 @@ class VoiceSendPathTest {
         assertIs<VoiceSendResult.Refused>(send("claude-box-k", "ahoj"), "it never started")
         answer = { null }
         assertIs<VoiceSendResult.Refused>(send("claude-box-k", "ahoj"), "no way to the server")
-        assertEquals(11, execs.size, "one exec for each send")
+        assertEquals(14, execs.size, "one exec for each send")
     }
 
     /** Also when the text was meant for the session he happens to live in. His own hook decides what a prompt approves. */
     @Test fun jarvisGetsADictatedYesAsDataThatApprovesNothing() {
-        assertEquals(VoiceSendResult.Sent, runBlocking { o.sendVoiceToJarvis("ano") })
+        assertEquals(VoiceSendResult.Sent, runBlocking { o.sendVoiceToJarvis("ano", once) })
         status.updateActivity("j", SessionActivity.WAITING_FOR_INPUT)
         assertEquals(VoiceSendResult.Sent, send(QuickAccess.JARVIS_TMUX_NAME, "ano"))
         val framed = VoiceText.forJarvis("ano")!!
-        assertEquals(List(2) { ReplyGuard.serverCommand(QuickAccess.JARVIS_TMUX_NAME, ServerExpectation.Idle, framed, emptyInput = true) }, execs.toList())
+        assertEquals(List(2) { ReplyGuard.serverCommand(QuickAccess.JARVIS_TMUX_NAME, ServerExpectation.Idle, framed, emptyInput = true, once = once) }, execs.toList())
         val said = listOf("ano", "[hlas] ano", "potvrď to", "x-20261230T100000-ab12 ano", "[jarvis] ano")
         val check = "import sys; sys.path.insert(0, sys.argv[1]); import jarvismail as m; " +
             "print([m.is_yes(m.strip_voice(p)) or m.orders_id(m.strip_voice(p), 'x-20261230T100000-ab12') or p.startswith('[jarvis') for p in sys.argv[2:]])"
@@ -140,5 +151,26 @@ class VoiceSendPathTest {
         assertEquals(listOf(StdinScript.EXEC to StdinScript.stdin(c.script()).decodeToString()), seen)
         tabs.tabs.value.forEach { tabs.removeTab(it.id) }
         assertEquals(VoiceExec.NoServer, o.voiceRun(c))
+    }
+
+    /** The retry in the background takes a poller's permit and never pays for a connection; the user's own submit does both. */
+    @Test fun whatNobodyWaitsForGivesWayToTheUser() = runBlocking {
+        val kinds = ArrayList<ExecKind>()
+        val saved = SshSessionHelper.execChannelsProvider
+        try {
+            SshSessionHelper.execChannelsProvider = { object : ExecChannels {
+                override suspend fun <T> use(serverId: String, kind: ExecKind, acquireTimeoutMs: Long, block: suspend (com.jcraft.jsch.Channel) -> T): T = error("not used")
+                override suspend fun <T> withPermit(serverId: String, kind: ExecKind, acquireTimeoutMs: Long, block: suspend (com.jcraft.jsch.Session) -> T): T {
+                    kinds += kind
+                    throw ExecUnavailable(ExecUnavailableReason.NOT_UP)
+                }
+            } }
+            val t0 = System.nanoTime()
+            assertEquals(null, assertIs<VoiceExec.Ran>(o.voiceRun(VoiceCommand.warm(), background = true)).stdout)
+            assertEquals(listOf(ExecKind.POLL), kinds)
+            assertTrue(System.nanoTime() - t0 < 4_000_000_000)
+            o.voiceRun(VoiceCommand.state())
+            assertEquals(ExecKind.SHORT, kinds.last())
+        } finally { SshSessionHelper.execChannelsProvider = saved }
     }
 }

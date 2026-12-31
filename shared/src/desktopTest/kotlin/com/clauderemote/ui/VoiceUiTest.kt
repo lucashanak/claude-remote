@@ -2,6 +2,7 @@ package com.clauderemote.ui
 
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.semantics.SemanticsActions
@@ -114,6 +115,89 @@ class VoiceUiTest {
             click("Odeslat znovu"); awaitShown("odesláno")
         }
         assertEquals(2, link.typed.size)
+    }
+
+    @Test fun aTextLeftInTheInputIsNotOfferedForTheDraftNorForAnotherSend() {
+        sorted(message)
+        link.sends = { VoiceSendResult.Typed }
+        assistant.submitText("eshopu řekni")
+        panel {
+            awaitShown("Odeslat"); click("Odeslat"); awaitShown("ve vstupu")
+            assertFalse(shows("Vložit do konceptu") || shows("Odeslat") || shows("Odeslat znovu"))
+            click("Otevřít session")
+        }
+        assertEquals(listOf("s1"), shown.toList())
+        assertEquals(1, link.typed.size)
+    }
+
+    /** A question of Claude brings the terminal to the front by itself while the user is writing. */
+    @Test fun whatIsBeingWrittenSurvivesTheMoveOfThePanelIntoItsOwnWindow() {
+        sorted(message)
+        assistant.submitText("eshopu řekni")
+        val over = androidx.compose.runtime.mutableStateOf(false)
+        SceneRig.run(500, 1200, { VoicePanel(assistant, capture, targets, desk, onTasks = {}, overTerminal = over.value, clock = { now }) }) {
+            awaitShown("Odeslat"); click("Upravit"); awaitShown("Uložit")
+            type("Oprav košík a otestuj ho.")
+            over.value = true
+            frames(20)
+            assertTrue(shows("Uložit") && shows("Oprav košík a otestuj ho."))
+            click("Uložit")
+            until("change") { link.dictations.values.single().items.single().text == "Oprav košík a otestuj ho." }
+            frames(5)
+            assertFalse(shows("Uložit"))
+        }
+    }
+
+    @Test fun aSlowSortingSaysWhyAndMayBeClosed() {
+        val gate = CompletableDeferred<Unit>()
+        link.whileRunning = { if (it == "submit") gate.await() }
+        assistant.submitText(List(600) { "slovo" }.joinToString(" "))
+        panel {
+            awaitShown("Třídím…")
+            assertFalse(shows("Načítám model"))
+            frames(250)
+            awaitShown("Načítám model")
+            click("Zavřít")
+            until("closed") { assistant.phase.value == VoicePhase.Idle }
+            gate.complete(Unit)
+            until("sorted") { assistant.pending.value.isEmpty() && link.dictations.size == 1 }
+        }
+    }
+
+    /** The end of a list scrolled as far as it goes, and the button at its home over it. */
+    @Test fun nothingStaysUnderTheButtonAtTheEndOfTheLauncherAndOfTheChat() {
+        val label = "Diktovat"
+        val list = androidx.compose.foundation.lazy.LazyListState()
+        SceneRig.run(400, 800, {
+            Box(Modifier.fillMaxSize()) {
+                LauncherScreen(
+                    emptyList(), GalleryData.sessions, onConnectServer = {}, onAddServer = {}, onEditServer = {}, onDeleteServer = {}, onResumeSession = {},
+                    onNewSession = {}, onSettings = {}, listState = list, voiceButton = true,
+                )
+                VoiceButton(null, {}, {}, {}, home = VOICE_BUTTON_LAUNCHER)
+            }
+        }) {
+            list.scrollToItem(list.layoutInfo.totalItemsCount - 1); frames(5)
+            assertFalse(list.canScrollForward)
+            val end = list.layoutInfo.let { l -> l.visibleItemsInfo.last().let { it.offset + it.size } + (800 - list.layoutInfo.viewportSize.height) }
+            assertTrue(end <= find(label).last().boundsInWindow.top, "$end under ${find(label).last().boundsInWindow}")
+        }
+        SceneRig.run(400, 800, {
+            Box(Modifier.fillMaxSize()) {
+                TranscriptView(GalleryData.voiceChat, Modifier.fillMaxSize(), endRoom = voiceButtonRoom(null))
+                VoiceButton(null, {}, {}, {}, home = VOICE_BUTTON_CHAT)
+            }
+        }) {
+            awaitShown("Košík se teď"); frames(20)
+            val last = find("Košík se teď").maxOf { it.boundsInWindow.bottom }
+            assertTrue(last > 500 && last <= find(label).last().boundsInWindow.top, "$last under ${find(label).last().boundsInWindow}")
+        }
+    }
+
+    @Test fun theChatKeepsRoomForTheButtonOnlyWhereItStandsAtTheEnd() {
+        assertEquals(72.dp(), voiceButtonRoom(null))
+        assertEquals(72.dp(), voiceButtonRoom(VoiceButtonPlace(0f, 1f)))
+        assertEquals(0.dp(), voiceButtonRoom(VoiceButtonPlace(1f, 0.4f)))
     }
 
     @Test fun aRefusedTextGoesIntoTheDraftBehindWhatIsThere() {
@@ -278,6 +362,21 @@ class VoiceUiTest {
             click("Hotovo: Koupit kabel"); until("it is done") { link.todos.single().done }
             awaitShown("Hotové"); click("Další možnosti"); click("Smazat"); until("it is deleted") { link.todos.isEmpty() }
         }
+    }
+
+    @Test fun aTaskAddedOnTodayIsForTodayAndOneWithoutADateIsShownWhereItIs() {
+        fun add(words: String, before: suspend SceneRig.() -> Unit = {}) = tasks(VoiceTab.TODAY) {
+            awaitShown("Na dnes nic nemáš.")
+            before()
+            type(words); click("Přidat")
+            until("added") { link.todos.isNotEmpty() }
+            awaitShown(words)
+        }
+        add("koupit mléko")
+        link.todos.single().let { assertEquals(VoiceTime.date(now) to true, VoiceTime.date(it.dueMs!!) to it.allDay) }
+        link.todos.clear()
+        add("koupit chleba") { click("dnes"); click("Bez termínu") }
+        assertNull(link.todos.single().dueMs)
     }
 
     @Test fun whatTheServerDidNotTakeStaysInTheField() {

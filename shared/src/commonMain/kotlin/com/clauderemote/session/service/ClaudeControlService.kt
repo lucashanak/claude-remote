@@ -258,7 +258,7 @@ internal class ClaudeControlService(
 
     /**
      * [onStdin]: the command goes on stdin also for a text: it may be longer than an exec request, and a lost answer is always
-     * [RefuseReason.MAYBE_SENT], never "not verifiable".
+     * [RefuseReason.MAYBE_SENT], never "not verifiable". [once]: see [ReplyGuard.serverCommand].
      */
     suspend fun sendCheckedReplyTimed(
         sessionId: String,
@@ -267,9 +267,10 @@ internal class ClaudeControlService(
         approve: Boolean = false,
         emptyInput: Boolean = false,
         onStdin: Boolean = approve,
+        once: ReplyGuard.Once? = null,
     ): CheckedReply {
         val tab = tabManager.getTab(sessionId) ?: return CheckedReply(RefuseReason.NOT_CONNECTED)
-        val cmd = ReplyGuard.serverCommand(tab.tmuxSessionName, expect, text, approve, emptyInput)
+        val cmd = ReplyGuard.serverCommand(tab.tmuxSessionName, expect, text, approve, emptyInput, once)
         val exec = replyExecOverride
         var oldInput = false
         val out = try {

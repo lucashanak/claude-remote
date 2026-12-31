@@ -91,6 +91,7 @@ import com.clauderemote.voice.assistant.VoicePhase
 import com.clauderemote.voice.assistant.VoiceReminder
 import com.clauderemote.voice.assistant.VoiceSendState
 import com.clauderemote.voice.assistant.VoiceTodo
+import com.clauderemote.voice.assistant.mayBeThere
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
@@ -153,8 +154,12 @@ internal fun VoiceTasksScreen(
             )
         },
         bottomBar = {
-            if (tab != VoiceTab.INBOX && !serverOff) AddBar(tab == VoiceTab.NOTES, now, onDictate) { text, at ->
-                if (tab == VoiceTab.NOTES) assistant.add(VoiceKind.NOTE, text).await() else assistant.add(VoiceKind.TODO, text, at.ms, at.allDay).await()
+            if (tab != VoiceTab.INBOX && !serverOff) AddBar(tab == VoiceTab.NOTES, tab == VoiceTab.TODAY, now, onDictate) { text, at ->
+                if (tab == VoiceTab.NOTES) assistant.add(VoiceKind.NOTE, text).await()
+                else assistant.add(VoiceKind.TODO, text, at.ms, at.allDay).await().also { ok ->
+                    // where it can be seen: it is not one of today's
+                    if (ok && tab == VoiceTab.TODAY && at.ms?.let(VoiceTime::date) != VoiceTime.date(clock())) tab = VoiceTab.TODOS
+                }
             }
         },
     ) { inner ->
@@ -216,7 +221,7 @@ internal fun VoiceTasksScreen(
 
     editing?.let { e ->
         VoiceEditDialog(
-            if (e.hourNeeded) "Upravit připomínku" else "Upravit úkol", e.text, e.at, e.hourNeeded, now,
+            if (e.hourNeeded) "Upravit připomínku" else "Upravit úkol", e.draft, e.hourNeeded, now,
             onSave = { text, at -> editing = null; assistant.edit(e.id, text, at.ms, at.allDay) }, onDismiss = { editing = null },
         )
     }
@@ -232,7 +237,7 @@ internal fun VoiceTasksScreen(
     }
 }
 
-private class VoiceEdited(val id: String, val text: String, val at: VoiceWhen, val hourNeeded: Boolean)
+private class VoiceEdited(val id: String, text: String, at: VoiceWhen, val hourNeeded: Boolean) { val draft = VoiceEditDraft(text, at) }
 
 private fun <T> LazyListScope.group(title: String, of: List<T>, key: (T) -> Any, late: Boolean = false, row: @Composable (T) -> Unit) {
     if (of.isEmpty()) return
@@ -278,13 +283,15 @@ private fun Tabs(selected: VoiceTab, counts: Map<VoiceTab, Int>, onTab: (VoiceTa
     }
 }
 
-/** What to add by hand; [onAdd] true = the server has it, and only then the field empties. */
+/** What to add by hand; [onAdd] true = the server has it, and only then the field empties. [today] = for today, until the user says otherwise. */
 @Composable
-private fun AddBar(note: Boolean, now: Long, onDictate: () -> Unit, onAdd: suspend (String, VoiceWhen) -> Boolean) {
+private fun AddBar(note: Boolean, today: Boolean, now: Long, onDictate: () -> Unit, onAdd: suspend (String, VoiceWhen) -> Boolean) {
     val c = CRTheme.colors
     val scope = rememberCoroutineScope()
     var text by rememberSaveable(note) { mutableStateOf("") }
-    var at by remember(note) { mutableStateOf(VoiceWhen(null, false)) }
+    // null = the user has not chosen a time
+    var chosen by remember(note) { mutableStateOf<VoiceWhen?>(null) }
+    val at = chosen ?: if (today) VoiceWhen(VoiceTime.ms(VoiceTime.date(now), null), true) else VoiceWhen(null, false)
     var picking by remember { mutableStateOf(false) }
     var adding by remember { mutableStateOf(false) }
     val add = {
@@ -293,7 +300,7 @@ private fun AddBar(note: Boolean, now: Long, onDictate: () -> Unit, onAdd: suspe
             val words = text
             scope.launch {
                 try {
-                    if (onAdd(words.trim(), at)) { if (text == words) text = ""; at = VoiceWhen(null, false) }
+                    if (onAdd(words.trim(), at)) { if (text == words) text = ""; chosen = null }
                 } finally { adding = false }
             }
         }
@@ -314,7 +321,7 @@ private fun AddBar(note: Boolean, now: Long, onDictate: () -> Unit, onAdd: suspe
             }
         }
     }
-    if (picking) VoiceWhenDialog(at, now, hourNeeded = false, onPick = { at = it; picking = false }, onDismiss = { picking = false })
+    if (picking) VoiceWhenDialog(at, now, hourNeeded = false, onPick = { chosen = it; picking = false }, onDismiss = { picking = false })
 }
 
 @Composable
@@ -349,6 +356,7 @@ private fun TodoRow(
             when (handOff) {
                 VoiceSendState.Sent -> Text("předáno session", style = CRType.monoTiny, color = c.ready)
                 VoiceSendState.Unknown -> Text("předání nejisté", style = CRType.monoTiny, color = c.approval)
+                VoiceSendState.Typed -> Text("ve vstupu session, neodesláno", style = CRType.monoTiny, color = c.approval)
                 else -> {}
             }
         }
@@ -438,7 +446,7 @@ internal fun VoiceHandOffDialog(assistant: VoiceAssistant, todo: VoiceTodo, targ
     var text by remember { mutableStateOf(todo.text) }
     var to by remember { mutableStateOf<VoiceTarget?>(null) }
     val sending = waiting || state == VoiceSendState.Sending
-    val unknown = state == VoiceSendState.Unknown
+    val unknown = state.mayBeThere()
     FloatingDialog(
         visible = true, onDismiss = onDismiss, theme = CRThemeSnapshot.current(),
         title = { Text("Předat session", style = CRType.cardTitle.copy(fontSize = CRType.xl), color = c.text) },
@@ -449,7 +457,8 @@ internal fun VoiceHandOffDialog(assistant: VoiceAssistant, todo: VoiceTodo, targ
                     colors = voiceFieldColors(), modifier = Modifier.fillMaxWidth().semantics { contentDescription = "Zpráva pro session" },
                 )
                 VoiceTargetList(targets, to?.name, onPick = { if (!sending) to = it })
-                if (unknown) Text("Nevím, jestli předchozí předání odešlo. Podívej se do session, než to pošleš znovu.", style = CRType.bodyDim, color = c.approval)
+                if (state == VoiceSendState.Typed) Text("Text stojí ve vstupu session, neodeslaný. Dokonči to tam.", style = CRType.bodyDim, color = c.approval)
+                else if (unknown) Text("Nevím, jestli předchozí předání odešlo. Podívej se do session, než to pošleš znovu.", style = CRType.bodyDim, color = c.approval)
                 else if (tapped && !sending && state is VoiceSendState.Refused) Text(state.message, style = CRType.bodyDim, color = c.disconnected)
                 else Text("Úkol zůstane otevřený, odškrtneš ho sám.", style = CRType.monoTiny, color = c.textDim)
             }

@@ -175,6 +175,8 @@ fun TranscriptView(
     ownSendTick: Int = 0,
     /** Claude's dialog with its buttons, instead of the plain "open the terminal" card. */
     dialogCard: DialogCardSlot? = null,
+    /** Kept empty under the last entry, for what the caller draws over the bottom of the chat. */
+    endRoom: androidx.compose.ui.unit.Dp = 0.dp,
 ) {
     // Key list+scroll state on the session uuid so switching tabs resets
     // scroll position and stickiness — otherwise the new session inherits
@@ -765,7 +767,7 @@ fun TranscriptView(
                             }
                         },
                         verticalArrangement = Arrangement.spacedBy(cardGap),
-                        contentPadding = PaddingValues(vertical = 8.dp)
+                        contentPadding = PaddingValues(top = 8.dp, bottom = maxOf(8.dp, endRoom))
                     ) {
                         items(
                             items = rendered,
@@ -874,7 +876,8 @@ fun TranscriptView(
                         onClick = { jumpToBottom() },
                         modifier = Modifier
                             .align(Alignment.BottomEnd)
-                            .padding(12.dp)
+                            // beside what stands in that corner
+                            .padding(end = if (endRoom > 0.dp) 84.dp else 12.dp, bottom = 12.dp)
                     )
                 }
             }

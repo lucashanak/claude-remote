@@ -22,6 +22,8 @@ internal data class VoiceDelivery(
     val atMs: Long,
     /** False = nobody knows whether it went. */
     val sent: Boolean = false,
+    /** It stands in the input of the session, without the Enter. */
+    val typed: Boolean = false,
     /** The server knows. */
     val told: Boolean = false,
 )

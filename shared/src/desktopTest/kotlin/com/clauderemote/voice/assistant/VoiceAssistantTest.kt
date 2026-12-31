@@ -10,6 +10,7 @@ import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.currentTime
 import kotlinx.coroutines.test.runCurrent
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.runTest
 import java.io.File
 import java.nio.file.Files
@@ -107,7 +108,7 @@ class VoiceAssistantTest {
         assertEquals(VoicePhase.Idle, a.phase.value)
         assertEquals("cancel", capture.calls.last())
         assertNull(mic.owner.value)
-        assertTrue(link.calls.isEmpty() && files().isEmpty())
+        assertTrue("submit" !in link.calls && files().isEmpty())
     }
 
     @Test fun theMicrophoneOfAnotherIsNotTaken() = runTest {
@@ -472,6 +473,162 @@ class VoiceAssistantTest {
         assertEquals(VoiceKind.NOTE, again.items.single().kind)
         a.dismiss()
         assertEquals(VoicePhase.Idle, a.phase.value)
+    }
+
+    // ── What came out of the review ────────────────────────────────────────────────────────────────────────────
+
+    @Test fun aTextLeftInTheInputIsNeverOfferedAgainAlsoAfterARestart() = runTest {
+        val a = app()
+        val item = waiting(a)
+        link.sends = { VoiceSendResult.Typed }
+        a.send(item); runCurrent()
+        assertEquals(VoiceSendState.Typed, a.sends.value[item.id])
+        a.send(item); runCurrent()
+        val b = app()
+        assertEquals(VoiceSendState.Typed, b.sends.value[item.id])
+        b.send(item); runCurrent()
+        assertEquals(1, link.typed.size)
+        b.markSent(item); runCurrent()
+        assertEquals(VoiceItemState.SENT, link.dictations.values.single().items.single().state)
+    }
+
+    @Test fun anotherDeviceDoesNotTypeWhatThisOneMayHaveSent() = runTest {
+        val phone = app()
+        val item = waiting(phone)
+        link.sends = { VoiceSendResult.Unknown }
+        phone.send(item); runCurrent()
+        link.sends = { VoiceSendResult.Sent }
+        val desktop = VoiceAssistant(
+            backgroundScope, link, VoiceQueue(File(root, "desktop")), { true }, Microphone(), StandardTestDispatcher(testScheduler), { T0 + currentTime }, { "x${++ids}" },
+        )
+        runCurrent()
+        assertNull(desktop.sends.value[item.id], "it cannot know yet")
+        desktop.send(item); runCurrent()
+        assertEquals(1, link.typed.size)
+        assertEquals(VoiceSendState.Unknown, desktop.sends.value[item.id])
+        desktop.send(item, again = true); runCurrent()
+        assertEquals(2, link.typed.size, "only on the user's word")
+    }
+
+    @Test fun aReadingFromBeforeAnActionDoesNotBringTheItemBack() = runTest {
+        val a = app()
+        link.sort = { id, _ -> listOf(VoiceItem("$id-1", VoiceKind.JARVIS, "jedna"), VoiceItem("$id-2", VoiceKind.JARVIS, "dva")) }
+        a.submitText("jedna a dva"); runCurrent()
+        val (_, second) = assertIs<VoicePhase.Card>(a.phase.value).dictation.items
+        // the server has read its files, its answer is still on the way
+        val gate = CompletableDeferred<Unit>()
+        link.beforeAnswer = { if (it == "state") gate.await() }
+        a.refresh(); runCurrent()
+        a.discard(second); runCurrent()
+        link.beforeAnswer = {}
+        gate.complete(Unit); runCurrent()
+        assertEquals(VoiceItemState.DISCARDED, assertIs<VoicePhase.Card>(a.phase.value).dictation.items[1].state)
+        assertEquals(VoiceItemState.DISCARDED, a.overview.value!!.inbox.single().items[1].state)
+    }
+
+    @Test fun aFinalThatLostItsEndDoesNotTakeAwayWordsAlreadyShown() = runTest {
+        val a = app()
+        fun said(partial: String, final: String): String {
+            a.dictate(capture)
+            capture.listener!!.onPartial(partial); capture.listener!!.onFinal(final); runCurrent()
+            return link.dictations.values.last().text
+        }
+        assertEquals("připomeň mi zítra zavolat Petrovi", said("připomeň mi zítra zavolat Petrovi", "připomeň mi zítra zavolat."))
+        assertEquals("Koupit mléko.", said("koupit mléko", "Koupit mléko."))
+        assertEquals("koupit chleba", said("koupit chleby dnes", "koupit chleba"), "corrected, not cut")
+    }
+
+    @Test fun anEngineThatStillWritesIsWaitedFor() = runTest {
+        val a = app()
+        a.dictate(capture); a.finish()
+        advanceTimeBy(capture.finishMs - 1); capture.listener!!.onPartial("první věta")
+        advanceTimeBy(capture.finishMs - 1); capture.listener!!.onPartial("první věta druhá věta")
+        advanceTimeBy(capture.finishMs - 1); runCurrent()
+        assertIs<VoicePhase.Listening>(a.phase.value)
+        capture.listener!!.onFinal("první věta druhá věta třetí"); runCurrent()
+        assertEquals("první věta druhá věta třetí", link.dictations.values.single().text)
+    }
+
+    @Test fun theRetryByItselfIsABackgroundCallAndWhatTheUserAsksForIsNot() = runTest {
+        val a = app()
+        link.loseAnswers = 1
+        a.submitText("mléko"); runCurrent()
+        assertTrue(link.inBackground.isEmpty())
+        advanceTimeBy(VoiceAssistant.RETRY_MS + 1); runCurrent()
+        assertEquals(listOf("submit"), link.inBackground)
+        assertTrue(a.pending.value.isEmpty())
+    }
+
+    @Test fun aDictationFromBeforeTheRestartGoesByItself() = runTest {
+        link.server = false
+        app().submitText("za hodinu mi připomeň zubaře"); runCurrent()
+        link.server = true
+        var on = false
+        val off = app { on }
+        advanceTimeBy(VoiceAssistant.RETRY_MS - 1_000); runCurrent()
+        assertEquals(1, off.pending.value.size)
+        on = true
+        val b = app()
+        advanceTimeBy(VoiceAssistant.RETRY_MS + 1); runCurrent()
+        assertTrue(b.pending.value.isEmpty(), "nobody opened the Launcher")
+        assertEquals(1, link.dictations.size)
+    }
+
+    @Test fun theModelIsWarmedWhileTheUserSpeaksAndNothingWaitsForIt() = runTest {
+        val a = app()
+        val gate = CompletableDeferred<Unit>()
+        link.whileRunning = { if (it == "warm") gate.await() }
+        a.dictate(capture)
+        assertEquals(listOf("start"), capture.calls)
+        runCurrent()
+        capture.listener!!.onFinal("koupit mléko"); runCurrent()
+        assertIs<VoicePhase.Card>(a.phase.value)
+        gate.complete(Unit); runCurrent()
+        assertEquals(1, link.warmed)
+        assertEquals(listOf("warm"), link.inBackground)
+        // a server without it, or none at all: nothing is seen of that
+        for (broken in listOf({ link.installed = false }, { link.server = false }, { link.refuse = "bad-request" })) {
+            a.dismiss(); link.installed = true; link.server = true
+            broken()
+            a.dictate(capture); runCurrent()
+            assertEquals(VoicePhase.Listening(), a.phase.value)
+            assertNull(a.notice.value)
+            a.cancel()
+        }
+    }
+
+    /** The phone's clock is 11 s ahead and nothing has read the server's state yet. */
+    @Test fun theUndoOfTheFirstDictationKnowsTheServersClock() = runTest {
+        val a = VoiceAssistant(
+            backgroundScope, link, VoiceQueue(dir), { true }, mic, StandardTestDispatcher(testScheduler), { T0 + 11_000 + currentTime }, { "id${++ids}" },
+        )
+        runCurrent()
+        a.dictate(capture); runCurrent()
+        capture.listener!!.onFinal("nápad"); runCurrent()
+        assertEquals(10_000, a.undoLeftMs(assertIs<VoicePhase.Card>(a.phase.value).dictation.items.single()))
+    }
+
+    @Test fun aPanelClosedWhileSortingLosesNothing() = runTest {
+        val a = app()
+        val gate = CompletableDeferred<Unit>()
+        link.whileRunning = { if (it == "submit") gate.await() }
+        a.submitText("koupit mléko"); runCurrent()
+        a.dismiss()
+        gate.complete(Unit); runCurrent()
+        assertEquals(VoicePhase.Idle, a.phase.value)
+        assertEquals("koupit mléko", link.dictations.values.single().text)
+        assertTrue(a.pending.value.isEmpty() && a.overview.value != null)
+    }
+
+    @Test fun onlyAnAppThatStaysAwayEndsTheDictation() = runTest {
+        val away = kotlinx.coroutines.flow.MutableStateFlow(false)
+        var ended = 0
+        backgroundScope.launch { away.whenAway(3_000) { ended++ } }
+        runCurrent()
+        away.value = true; advanceTimeBy(2_000); away.value = false; advanceTimeBy(10_000)
+        assertEquals(0, ended)
+        away.value = true; advanceTimeBy(3_001)
+        assertEquals(1, ended)
     }
 
     private companion object { const val T0 = 1_800_000_000_000L }

@@ -1,12 +1,15 @@
 package com.clauderemote.voice.assistant
 
 import androidx.compose.runtime.Composable
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.collectLatest
 
 /** What a [VoiceCapture] hears. Any thread; after [onFinal] or [onError] nothing more comes. */
 interface VoiceCaptureListener {
     /** Everything heard so far (not only the new words). */
     fun onPartial(text: String)
-    /** The capture ends by itself (its screen went away): what was said still comes, as after [VoiceCapture.finish]. */
+    /** The capture ended by itself (a silence, its screen went away): what was said still comes, as after [VoiceCapture.finish]. */
     fun onFinishing()
     /** Blank = nothing was said. */
     fun onFinal(text: String)
@@ -33,3 +36,6 @@ interface VoiceCapture {
  */
 @Composable
 expect fun rememberVoiceCapture(): VoiceCapture
+
+/** Runs [act] each time this (the app is in the background) has been true for [ms] without a break. */
+internal suspend fun Flow<Boolean>.whenAway(ms: Long, act: () -> Unit) = collectLatest { away -> if (away) { delay(ms); act() } }

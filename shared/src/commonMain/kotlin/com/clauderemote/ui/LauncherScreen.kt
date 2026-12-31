@@ -109,6 +109,8 @@ internal fun LauncherScreen(
     recentlyClosed: (@Composable () -> Unit)? = null,
     /** "Úkoly a poznámky" of the voice assistant, first in the list; null = not shown. */
     voiceTasks: (@Composable () -> Unit)? = null,
+    /** The voice assistant's button stands above the "+": the end of the list can be scrolled out from under both. */
+    voiceButton: Boolean = false,
     /** Priority sessions (★) per server: serverId → tmux names; shown in their own section ([LauncherPriority]). */
     priorities: Map<String, Set<String>> = emptyMap(),
     /** Mark / unmark an un-attached session (it has no context menu); a tab's mark is in [onSessionLongPress]'s menu. */
@@ -211,7 +213,7 @@ internal fun LauncherScreen(
             LazyColumn(
                 state = listState,
                 modifier = Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(start = m.sectionPad, end = m.sectionPad, top = 0.dp, bottom = 80.dp),
+                contentPadding = PaddingValues(start = m.sectionPad, end = m.sectionPad, top = 0.dp, bottom = if (voiceButton) VOICE_BUTTON_LAUNCHER + VOICE_BUTTON_SIZE + 12.dp else 80.dp),
                 verticalArrangement = Arrangement.spacedBy(m.cardGap),
             ) {
                 if (voiceTasks != null && !search.active) item(key = "voice_tasks") { voiceTasks() }

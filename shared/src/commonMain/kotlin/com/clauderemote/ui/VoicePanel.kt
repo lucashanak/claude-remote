@@ -43,6 +43,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -74,6 +75,12 @@ import kotlinx.coroutines.delay
 /** A window at least this wide shows the panel in its corner, over a screen that stays in use; a narrower one at its bottom. */
 private val WIDE = 840.dp
 
+/** The height of the panel in a window of its own: it grows with its content, and a long dictation must not push its buttons off a small screen. */
+private val OWN_WINDOW = 560.dp
+
+/** Sorting that takes longer than this is explained. */
+private const val SLOW_MS = 3_000L
+
 /**
  * The voice assistant over whatever screen is shown: nothing while it is idle, else the dictation, the sorting, the card or
  * what went wrong. Closing it loses nothing: what waits stays in the inbox. [overTerminal] = a raw terminal covers what is
@@ -93,13 +100,15 @@ internal fun VoicePanel(
     if (phase == VoicePhase.Idle) return
     val sends by assistant.sends.collectAsState()
     val busy by assistant.busy.collectAsState()
+    // above both forms of the panel: a terminal that comes to the front by itself must not throw away what is being written
+    val forms = remember((phase as? VoicePhase.Card)?.dictation?.id) { VoiceCardForms() }
     val body: @Composable () -> Unit = {
         VoicePanelBody(
             phase, sends, busy, targets, clock, assistant::undoLeftMs, acts,
             onFinish = assistant::finish, onCancel = assistant::cancel, onClose = assistant::dismiss,
             onDictate = { assistant.dismiss(); assistant.dictate(capture) },
             onTryAgain = { p -> if (p.queued && p.id != null) assistant.tryAgain(p.id) else p.text?.let(assistant::submitText) },
-            onTasks = { assistant.dismiss(); onTasks() },
+            onTasks = { assistant.dismiss(); onTasks() }, forms = forms,
         )
     }
     // Leaving is never "throw it away": only "Zrušit" is. What was said so far is sorted.
@@ -110,7 +119,7 @@ internal fun VoicePanel(
             FloatingSheet(onDismiss = leave, theme = CRThemeSnapshot.current(), maxWidth = 440.dp, widthFraction = 1f) { card ->
                 val shape = RoundedCornerShape(16.dp)
                 // the card grows when an item asks for something: room for that from the start
-                Box(card.then(if (phase is VoicePhase.Card) Modifier.height(600.dp) else Modifier).panel(shape), contentAlignment = Alignment.TopCenter) { body() }
+                Box(card.then(if (phase is VoicePhase.Card) Modifier.height(OWN_WINDOW) else Modifier.heightIn(max = OWN_WINDOW)).panel(shape), contentAlignment = Alignment.TopCenter) { body() }
             }
         }
         return
@@ -164,6 +173,7 @@ internal fun VoicePanelBody(
     onDictate: () -> Unit,
     onTryAgain: (VoicePhase.Problem) -> Unit,
     onTasks: () -> Unit,
+    forms: VoiceCardForms = remember { VoiceCardForms() },
 ) {
     val c = CRTheme.colors
     when (phase) {
@@ -191,8 +201,14 @@ internal fun VoicePanelBody(
 
         is VoicePhase.Sorting -> Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             TitleBar("Třídím…", onClose)
-            Quoted(phase.text)
-            Text("Přepis je uložený, nic se neztratí.", style = CRType.monoTiny, color = c.textDim)
+            Quoted(phase.text, Modifier.weight(1f, fill = false))
+            // a model that was not loaded needs some ten seconds
+            var slow by remember(phase.id) { mutableStateOf(false) }
+            LaunchedEffect(phase.id) { delay(SLOW_MS); slow = true }
+            Text(
+                if (slow) "Načítám model, chvilku to potrvá. Klidně to zavři, přepis je uložený a roztřídím ho i tak." else "Přepis je uložený, nic se neztratí.",
+                style = CRType.monoTiny, color = c.textDim, modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+            )
             Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) { Bars(4, moving = true) }
         }
 
@@ -202,7 +218,7 @@ internal fun VoicePanelBody(
             LaunchedEffect(phase.dictation) { while (true) { delay(30_000); now = clock() } }
             TitleBar(voiceCardTitle(phase.dictation, sends), onClose, Modifier.padding(start = 16.dp, end = 4.dp, top = 8.dp))
             Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()).padding(horizontal = 12.dp, vertical = 8.dp)) {
-                VoiceCard(phase.dictation, sends, busy, targets, now, undoLeftMs, acts)
+                VoiceCard(phase.dictation, sends, busy, targets, now, undoLeftMs, acts, forms = forms)
             }
             Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                 VoiceAction("Úkoly a poznámky", onTasks, Modifier.weight(1f, fill = false))
