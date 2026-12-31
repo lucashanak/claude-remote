@@ -37,6 +37,15 @@ def request(stream):
     return d
 
 
+def beside(fn, v):
+    """The wiki's part of a verb that is not about it: whatever goes wrong there, the verb answers."""
+    try:
+        return fn(v)
+    except Exception as e:  # noqa: BLE001
+        sys.stderr.write(f"cr-voice: wiki: {type(e).__name__}\n")
+        return None
+
+
 def main(argv=None, env=None, stdin=None, out=None, voice=None):
     argv = sys.argv[1:] if argv is None else argv
     out = out or sys.stdout
@@ -54,13 +63,9 @@ def main(argv=None, env=None, stdin=None, out=None, voice=None):
             ans = W.answer(v, request(stdin or sys.stdin.buffer))
         elif argv[0] == "state":
             ans = v.state()
-            W.prune(v)
-            W.maybe_refresh(v)
-            ans["wiki"] = W.status(v.env)
+            ans["wiki"] = beside(W.for_state, v)
         elif argv[0] == "warm":
             ans = {"warming": v.warm(wait="--wait" in argv)}
-            if "--wait" not in argv:
-                W.maybe_refresh(v)
         elif argv[0] == "wiki-refresh":
             ans = {"embedded": W.refresh(v)}
         elif argv[0] == "wiki-answer":
