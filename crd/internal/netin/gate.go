@@ -15,6 +15,7 @@ const (
 	whyOff       = "crd.off"
 	whySwitch    = "switch-error" // a switch-off file whose absence is not certain
 	whyOn        = "crd-net.on"
+	whyDir       = "bad-dir"
 	whyKey       = "server.key"
 	whyDevices   = "devices"
 	whyNoDevices = "no-devices"
@@ -48,7 +49,7 @@ func (s *Server) readGate() gate {
 	if err != nil {
 		return no(whySwitch)
 	}
-	b, err := readPrivate(filepath.Join(s.c.Dir, "crd-net.on"))
+	b, err := ReadPrivate(filepath.Join(s.c.Dir, "crd-net.on"))
 	if err != nil {
 		return no(whyOn)
 	}
@@ -57,15 +58,19 @@ func (s *Server) readGate() gate {
 	if g.addr, ok = ParseOn(b); !ok {
 		return no(whyOn)
 	}
-	if g.keyPEM, err = readPrivate(filepath.Join(s.c.Dir, "crd", "net", "server.key")); err != nil {
+	// a missing one is a missing key
+	if err := CheckDirs(s.c.Dir); err != nil && !errors.Is(err, syscall.ENOENT) {
+		return no(whyDir)
+	}
+	if g.keyPEM, err = ReadPrivate(filepath.Join(s.c.Dir, "crd", "net", "server.key")); err != nil {
 		return no(whyKey)
 	}
 	if s.last.key != nil && bytes.Equal(g.keyPEM, s.last.keyPEM) {
 		g.key = s.last.key
-	} else if g.key, ok = parseKey(g.keyPEM); !ok {
+	} else if g.key, ok = ParseKey(g.keyPEM); !ok {
 		return no(whyKey)
 	}
-	if b, err = readPrivate(filepath.Join(s.c.Dir, "crd", "net", "devices")); err != nil {
+	if b, err = ReadPrivate(filepath.Join(s.c.Dir, "crd", "net", "devices")); err != nil {
 		return no(whyDevices)
 	}
 	list, ok := ParseDevices(b)

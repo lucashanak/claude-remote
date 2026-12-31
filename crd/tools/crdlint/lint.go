@@ -130,6 +130,7 @@ var allow = map[string][]string{
 	"internal/stream/rotate.go:rotate":                               {ruleFSLink},
 	"internal/stream/rotate.go:cleanRotTemps":                        {ruleFSLink},
 	"internal/daemon/log.go:cut":                                     {ruleFSLink},
+	"internal/netadm/files.go:unlink":                                {ruleFSLink}, // crd net: its temp files, the switches, reset
 	"internal/testenv/testenv.go:Command":                            {ruleExec},
 	"internal/testenv/testenv.go:Tmux":                               {ruleTmuxLit},
 	"internal/testenv/testenv.go:Signal":                             {ruleSignal},
