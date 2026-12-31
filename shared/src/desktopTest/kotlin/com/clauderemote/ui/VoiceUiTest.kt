@@ -4,6 +4,8 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.semantics.SemanticsActions
 import com.clauderemote.model.ClaudeMode
@@ -288,6 +290,25 @@ class VoiceUiTest {
         assertTrue(shown())
         assertFalse(shown(on = false)); assertFalse(shown(off = true)); assertFalse(shown(keyboard = true)); assertFalse(shown(dialog = true))
         assertFalse(shown(phase = VoicePhase.Listening()))
+    }
+
+    /** With the keyboard up a session is as high as what is left above it. */
+    @Test fun aboveTheKeyboardTheButtonStaysWholeAndWorksAndOnlyAStripHidesIt() {
+        for ((w, h) in listOf(400 to 330, 320 to 180)) {
+            val calls = ArrayList<String>()
+            SceneRig.run(w, h, {
+                Box(androidx.compose.ui.Modifier.fillMaxSize()) { VoiceButton(null, {}, { calls += "dictate" }, {}, home = VOICE_BUTTON_TERMINAL) }
+            }) {
+                frames()
+                val b = find("Diktovat. Podržením").first().let { Rect(it.positionInRoot, Size(it.size.width.toFloat(), it.size.height.toFloat())) }
+                assertTrue(b.width >= 56f && b.left >= 0 && b.top >= 0 && b.right <= w && b.bottom <= h, "$w x $h: $b")
+                click("Diktovat. Podržením hovor s Jarvisem."); frames()
+            }
+            assertEquals(listOf("dictate"), calls)
+        }
+        SceneRig.run(800, 90, {
+            Box(androidx.compose.ui.Modifier.fillMaxSize()) { VoiceButton(null, {}, {}, {}, home = VOICE_BUTTON_CHAT) }
+        }) { frames(); assertFalse(shows("Diktovat. Podržením hovor s Jarvisem.")) }
     }
 
     private class Pressed { val calls = ArrayList<String>(); var place: VoiceButtonPlace? = null }

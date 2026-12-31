@@ -215,7 +215,11 @@ jobs:
       # `!cancelled()`: it reports even when the compile above failed.
       - name: Jarvis CLI tests
         if: '!cancelled()'
-        run: python3 -m unittest discover -s tools/jarvis -v
+        # numpy: the wiki search needs it, and without it its tests would be skipped without a word.
+        run: |
+          sudo apt-get install -y -qq python3-numpy
+          /usr/bin/python3 -c 'import numpy'
+          /usr/bin/python3 -m unittest discover -s tools/jarvis -v
 
   # B2 C0i-5: the heavy crd integration classes (CmdCrdIntegrationTest, CrdEvIntegrationTest, InputCrdIntegrationTest, StartCrdIntegrationTest, TermCrdIntegrationTest, TxCrdIntegrationTest, TxHandoverIntegrationTest;
   # list in shared/build.gradle.kts, -PcrItHeavy=only) against the crd binary built from this commit, as the

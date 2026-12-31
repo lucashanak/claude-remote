@@ -974,10 +974,12 @@ fun App(
         val v = voice ?: return
         val phase by v.phase.collectAsState()
         val off by v.serverOff.collectAsState()
-        if (!voiceButtonShown(voiceOn, off, phase, keyboardOpen(), dialog)) return
+        val keyboard = keyboardOpen()
+        if (!voiceButtonShown(voiceOn, off, phase, keyboard && screen == com.clauderemote.storage.VoiceButtonScreen.LAUNCHER, dialog)) return
+        val keys = androidx.compose.ui.platform.LocalSoftwareKeyboardController.current
         VoiceButton(
             voicePlaces[screen], onPlace = { voicePlaces[screen] = it; appSettings.setVoiceButtonPlace(screen, it) },
-            onDictate = { v.dictate(voiceCapture) },
+            onDictate = { if (keyboard) keys?.hide(); v.dictate(voiceCapture) },
             onJarvis = { openQuick(com.clauderemote.session.QuickTarget.JARVIS_TALK) },
             modifier = modifier, home = home,
         )
@@ -1969,7 +1971,7 @@ fun App(
                         },
                         onDictateInBar = if (voiceButtonOn) ({ voiceStarter?.key() }) else null,
                         // not while the button only hides for a moment (a dictation, a dialog): the chat would jump
-                        chatEndRoom = if (voiceButtonOn && !keyboardOpen()) voiceButtonRoom(voicePlaces[com.clauderemote.storage.VoiceButtonScreen.CHAT]) else 0.dp,
+                        chatEndRoom = if (voiceButtonOn) voiceButtonRoom(voicePlaces[com.clauderemote.storage.VoiceButtonScreen.CHAT]) else 0.dp,
                         onTerminalCovers = { terminalOverVoice = it },
                         dialogs = dialogs,
                         onDialogAct = { sid, shown, act -> sessionOrchestrator.dialogCards.answer(sid, shown, act) },

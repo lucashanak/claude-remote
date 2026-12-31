@@ -63,7 +63,10 @@ internal fun voiceButtonRoom(place: VoiceButtonPlace?): Dp = if (place == null |
 @Composable
 internal fun keyboardOpen(): Boolean = WindowInsets.ime.getBottom(LocalDensity.current) > 0
 
-/** Whether the voice button may stand over the screen: never over a dialog of Claude, the keyboard or its own panel. */
+/**
+ * Whether the voice button may stand over the screen: never over a dialog of Claude or its own panel. [keyboard] = the keyboard is
+ * up on a screen that gives the button no place above it (the Launcher's search); in a session it stays, above the keyboard.
+ */
 internal fun voiceButtonShown(on: Boolean, serverOff: Boolean, phase: VoicePhase, keyboard: Boolean, dialog: Boolean): Boolean =
     on && !serverOff && phase == VoicePhase.Idle && !keyboard && !dialog
 
@@ -85,6 +88,8 @@ internal fun VoiceButton(
     val c = CRTheme.colors
     val haptic = LocalHapticFeedback.current
     BoxWithConstraints(modifier.fillMaxSize().padding(horizontal = EDGE, vertical = 8.dp)) {
+        // a keyboard over a phone on its side leaves a strip the button would fill
+        if (maxHeight < BUTTON * 2) return@BoxWithConstraints
         val density = LocalDensity.current
         val free = with(density) { Offset((maxWidth - BUTTON).toPx().coerceAtLeast(0f), (maxHeight - BUTTON).toPx().coerceAtLeast(0f)) }
         val floor = (free.y - with(density) { (home - 8.dp).toPx() }).coerceAtLeast(0f)
