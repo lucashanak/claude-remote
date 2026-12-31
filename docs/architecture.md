@@ -824,6 +824,18 @@ server never sends one. `act` changes an item, a todo or a reminder, `state` is 
 
 `VoiceAssistant` holds the state, one per process (`VoiceHolder` on Android, `Main.kt` on the desktop); the screens only draw it.
 
+- **The way to the server** is one exec of `cr-voice` where Jarvis runs (`SessionOrchestrator.voiceRun`). `VoiceCommand` sends the JSON as
+  base64 in a `StdinScript`, so nothing dictated is in a command, an exec request or a log (ids, counts and lengths only).
+  `VoiceParse` skips what it does not know; a server without the tool answers `Missing` ("Na serveru chybí cr-voice").
+- **No dictation is lost** (`VoiceQueue`, a file per dictation, `noBackupFilesDir/voice` on Android, `~/.claude-remote/voice-queue` on the
+  desktop): it is on the device's disk before the exec and goes only after an answer that names its id. Submits repeat by themselves
+  with the same id, a lost answer to an action with the same `op`; the server does neither twice.
+- **One owner of the microphone** (`Microphone`): this dictation, the button of the message field or the conversation with Jarvis. The
+  second one is refused in words, the wake word waits. `VoiceCapture` uses the engine chosen in Settings → Voice.
+- **Without the button** (`VoiceStarter`): the quick-settings tile "Diktovat" (`DictateTileService`) and Ctrl+Shift+S (`QuickTarget.DICTATE`).
+  The tile only opens the app, which starts to listen once it is in the foreground (at most 5 s later, else never: Android gives no
+  microphone to the background) and asks for the permission if it is missing. `MainActivity` is exported, so an intent that
+  opens the microphone needs a one-time token of this process (`QuickAccess.authorize`). A held key counts once.
 - **A text goes to a session only from a tap on "Odeslat"** (`VoiceAssistant.send`, `handOff` for "Předat session"), once for a tap, over the
   checked reply exec. A lost answer is `Unknown` ("nejisté"): it goes again only with `again = true`, from its own button. "Vložit do
   konceptu" (`VoiceDesk.draft`) writes behind what the message field holds and sends nothing; for Jarvis it keeps the `[diktát]` frame,
@@ -835,6 +847,8 @@ server never sends one. `act` changes an item, a todo or a reminder, `state` is 
   (`TerminalScreen.onTerminalCovers`). Closing it, also with Back, loses nothing; only "Zrušit" while listening throws words away.
 - **"Úkoly a poznámky"** reads the server once for each look, the entry in the Launcher and the Velín at most once a minute. Never on a
   timer: a recurring read would have to be `periodic = true`. Times are shown in Prague time (`VoiceTime`).
+- **Both halves together**: `VoiceServerEndToEndTest` installs the real `cr-voice` into a temp home and runs the app's commands against it with
+  a made-up model and wiki. Run it after a change of either side of the format.
 - Pictures of all states: `CR_SHOTS=<folder> CR_SHOTS_ONLY='^hlas'` with `ScreenGalleryTest`.
 
 ### Reading Claude's input box

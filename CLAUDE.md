@@ -85,6 +85,9 @@ Details live in `docs/`; this file only points at the places of truth and at the
 - **Drafts and attachments** — `ui/PromptDrafts.kt`, `storage/DraftStore.kt`, `ui/AttachFlow.kt`: a local file goes only
   after `PromptDrafts.stored`; login codes and API keys are never written; no `CAMERA` permission.
   `docs/architecture.md` "Drafts and the message field".
+- **Voice assistant** — app `voice/assistant/` + `ui/Voice*.kt`, server `tools/jarvis/{cr_voice,jarvisvoice}.py`: a dictated text goes
+  into a session only from a tap on "Odeslat", is never sent again by itself, and never answers a dialog; the wiki is only
+  appended to. Off: `~/.claude-remote/voice.off`. `docs/architecture.md` "Voice assistant".
 - **Priority sessions (★)** — one file on the server, `~/.claude-remote/favorites` (a tmux name per line; add/remove/move
   in `ManifestCommands` under `favorites.lock`, `grep -a`), read by every reconcile round in its `fav` section; the client side is
   `FavoriteSessionsStore` (wishes queue, ack = server truth). Details: `docs/architecture.md` "Priority sessions".
