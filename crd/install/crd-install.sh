@@ -709,6 +709,8 @@ do_remove() {
 	local u
 	for u in $(our_units); do stop_unit "$u"; done
 	drop_wants
+	# without this a later install would open the port by itself; the paired devices stay, they open nothing alone
+	rm -f "${CRD:?}-net.on" || fail fs
 	CUR=
 	tok CRD_OK
 	report

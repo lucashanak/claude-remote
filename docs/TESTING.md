@@ -93,7 +93,7 @@ Two Gradle properties select the classes (B2 C0i-5; a class filter, so an exclud
 class never shows up as `skipped`). `TxBurstMeasureTest` (P5, ~20 min) runs only
 with `-PcrBurst=true`, e.g. `-PcrBurst=true --tests '*TxBurstMeasureTest'`.
 `-PcrItHeavy` splits the heavy crd classes (`crdHeavy` in the task:
-`CmdCrdIntegrationTest`, `CrdEvIntegrationTest`, `InputCrdIntegrationTest`, `StartCrdIntegrationTest`, `TermCrdIntegrationTest`, `TxCrdIntegrationTest`,
+`CmdCrdIntegrationTest`, `CrdEvIntegrationTest`, `InputCrdIntegrationTest`, `PathCrdIntegrationTest`, `StartCrdIntegrationTest`, `TermCrdIntegrationTest`, `TxCrdIntegrationTest`,
 `TxHandoverIntegrationTest`)
 from the rest: without it or with `true` everything but P5 runs (local runs,
 `full-run.sh`), `false` leaves the heavy classes out (CI job `integration`), `only` runs

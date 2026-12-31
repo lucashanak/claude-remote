@@ -260,6 +260,9 @@ class ExecPortTableTest {
             App.kt#scanRemoteFolders#2 dir.list
             VoiceAssistant.kt#prepare stage-a
             VoiceAssistant.kt#call stage-a
+            NetAdmin.kt#once stage-a
+            SshNetExec.kt#run stage-a
+            SshNetExec.kt#settle stage-a
         """
     }
 }

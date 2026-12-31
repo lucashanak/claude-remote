@@ -14,7 +14,72 @@ import (
 )
 
 // The victim (TestGuardVictim) runs under this binary's lock: it must not wait for it.
-func TestMain(m *testing.M) { Main(m, Options{TmuxLock: os.Getenv(victimEnv) == ""}) }
+func TestMain(m *testing.M) {
+	if home := os.Getenv("TESTENV_FAKE_HOME"); home != "" { // the child of TestCanaryStartsAfterTheLock
+		homeOf = func() (string, error) { return home, nil }
+		os.Exit(run(func() int {
+			if os.Getenv("TESTENV_WRITES") != "" {
+				if err := os.WriteFile(filepath.Join(home, ".claude-remote", "crd", "by-the-tests"), nil, 0o600); err != nil {
+					panic(err)
+				}
+			}
+			return 0
+		}, Options{TmuxLock: true}))
+	}
+	Main(m, Options{TmuxLock: os.Getenv(victimEnv) == ""})
+}
+
+// The canary reports what the tests did, not what others did while this run waited for the lock.
+func TestCanaryStartsAfterTheLock(t *testing.T) {
+	for _, writes := range []string{"", "1"} {
+		r := NewRoot(t)
+		home := filepath.Join(r.Dir, "home")
+		crd := filepath.Join(home, ".claude-remote", "crd")
+		for _, d := range []string{crd, filepath.Join(home, ".cache")} {
+			if err := os.MkdirAll(d, 0o700); err != nil {
+				t.Fatal(err)
+			}
+		}
+		lock, err := os.Create(filepath.Join(home, ".cache", "crit-integration.lock"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX); err != nil {
+			t.Fatal(err)
+		}
+		cmd := Command(t, []string{"TESTENV_FAKE_HOME=" + home, "TESTENV_WRITES=" + writes}, os.Args[0])
+		var out strings.Builder
+		cmd.Stdout, cmd.Stderr = &out, &out
+		if err := cmd.Start(); err != nil {
+			t.Fatal(err)
+		}
+		waits := func() bool {
+			b, _ := os.ReadFile("/proc/locks")
+			for _, l := range strings.Split(string(b), "\n") {
+				if f := strings.Fields(l); len(f) > 5 && f[1] == "->" && f[5] == strconv.Itoa(cmd.Process.Pid) {
+					return true
+				}
+			}
+			return false
+		}
+		for end := time.Now().Add(30 * time.Second); !waits(); time.Sleep(10 * time.Millisecond) {
+			if time.Now().After(end) {
+				t.Fatal("the child does not wait for the lock")
+			}
+		}
+		if err := os.WriteFile(filepath.Join(crd, "by-others"), nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		lock.Close()
+		err = cmd.Wait()
+		if strings.Contains(out.String(), "by-others") {
+			t.Errorf("reported what happened during the wait:\n%s", out.String())
+		}
+		if writes != "" && (err == nil || !strings.Contains(out.String(), "by-the-tests")) {
+			t.Errorf("did not report what the tests wrote: %v\n%s", err, out.String())
+		}
+	}
+}
 
 func TestEnvironmentIsPrivate(t *testing.T) {
 	for _, k := range []string{"TMUX", "TMUX_PANE", "NOTIFY_SOCKET", "INVOCATION_ID", "DBUS_SESSION_BUS_ADDRESS", "XDG_CACHE_HOME"} {

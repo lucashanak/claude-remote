@@ -225,6 +225,8 @@ internal class CrpConnection(
         /** A code the client detected itself (logged `code=`, RK-08). */
         val code: String? = null,
     ) {
+        /** What [CrpRetryPolicy] goes by: a silence that is no strike ([CrpPipe.silenceIsStrike]) counts as a lost connection. */
+        var decided: CrpCause = cause
         val upMs: Long get() = upFor ?: 0
     }
 
@@ -339,7 +341,7 @@ internal class CrpConnection(
                 // §1.4: `att` incremented and persisted, then backoff (the next HELLO increments once more)
                 try { store.nextAttempt(serverId) } catch (e: CancellationException) { throw e } catch (_: Exception) {}
             }
-            val decision = policy.decide(end.cause, end.retryMs, clock(), fg, end.upMs, watched())
+            val decision = policy.decide(end.decided, end.retryMs, clock(), fg, end.upMs, watched())
             closeStreams(end, decision)
             termDown(endKind(end, decision))
             quickAttempt = (decision as? CrpRetryPolicy.Decision.Retry)?.quick == true
@@ -464,6 +466,7 @@ internal class CrpConnection(
                 }
             }
         }
+        var endedAs = CrpCause.IDLE
         try {
             return coroutineScope {
                 launch { delay(WELCOME_TIMEOUT_MS); events.send(HelloTimeout(id)) }
@@ -477,9 +480,12 @@ internal class CrpConnection(
                     End(CrpCause.EOF)
                 }
                 coroutineContext.cancelChildren()
+                endedAs = end.cause
+                if (end.cause == CrpCause.HUNG && !pipe.silenceIsStrike) end.decided = CrpCause.TIMEOUT
                 end
             }
         } finally {
+            try { transport.ended(endedAs) } catch (_: Exception) {}
             // P13: the link first (link() is null, waiting frames give up as not sent), then the pipe — detached
             current?.let { if (it.attempt == id) { it.end(); current = null } }
             streamUp?.let { if (it.id == id) it.link.end() } // a barrier waits for nothing on a link that ended

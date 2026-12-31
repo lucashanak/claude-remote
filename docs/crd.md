@@ -99,7 +99,7 @@ runtime a memory limit (test mode has none, see Limits); outside it every `CRD_*
 | Limit | Value | When exceeded |
 |---|---|---|
 | frame the daemon sends | negotiated `maxFrame`, header ≤ 65535 B | that connection only: `BYE E_FRAME` + log `frame-refused`; never a panic |
-| connections per host | 64 registered or in their handshake; at most 16 handshakes at once (a new one evicts the oldest only when it is ≥ 3 s old, log `hs-evicted`); 4 registered per `dev`, counted after a SUPERSEDED of the same `dev`+`link` | one more gets `BYE E_BUSY{retryMs}` "connection limit reached" before its handshake (log `conn-limit`); `retryMs` has a base of 2 s that doubles with the refusals of the last 10 s up to 50 s, then ±20 % jitter (1.6–60 s; at the cap 40–60 s); the client retries after `retryMs` without a strike. With `crd.off` the answer is `E_OFF` |
+| connections per host | 64 registered or in their handshake; at most 16 handshakes at once (a new one evicts the oldest only when it is ≥ 3 s old, log `hs-evicted`); 4 registered per `dev` (those from the network counted apart), counted after a SUPERSEDED of the same `dev`+`link` | one more gets `BYE E_BUSY{retryMs}` "connection limit reached" before its handshake (log `conn-limit`); `retryMs` has a base of 2 s that doubles with the refusals of the last 10 s up to 50 s, then ±20 % jitter (1.6–60 s; at the cap 40–60 s); the client retries after `retryMs` without a strike. With `crd.off` the answer is `E_OFF` |
 | writer queue per connection | 32 MiB or 16384 frames (any type, PONG and SNAP included) | connection closed without BYE (`conn-overflow`); the client sees `hung`/EOF and resumes |
 | writer queues of the host together | 64 MiB (R-6: queues + 32 MiB rpc buffers + 24 MiB of the terminals + 32 MiB baseline < the runtime's soft limit of 160 MiB ≤ `MemoryMax` 256 MiB − 64 MiB reserve; `crd stats mem_limit_kb`) | the connection that has gone longest without write progress is closed without BYE (`conn-overflow … scope=host stalled_ms=…`), as many as needed, ties to the larger queue; then `debug.FreeOSMemory`. "Without progress" counts from its last written 64 KiB piece, or from the moment its queue filled while no write was in flight: a frame queued behind a write that hangs does not make the connection look fresh |
 | one socket write | 10 s (`WriteTimeout`) per 64 KiB piece of a frame | connection closed, log `cause=write-timeout`: a client that stops reading never pins a goroutine, fd or queue. A slow link gets a large frame through as long as every 64 KiB moves within 10 s |
@@ -153,6 +153,92 @@ within a class, so the SUB/UNSUB/ACK of a stream and the INs keep their order; t
 started is finished first. The oldest waiting frame of a class lets at most 8 others pass (9 when a lower class is due too) and is then next.
 A BYE ends the write side: once it is queued, no other frame starts. Each waiting or later one is refused as "not sent", never
 as an unknown result, because the daemon reads nothing behind a BYE and the client no answer.
+
+## The network entry in the daemon
+
+`crd/internal/netin` decides who gets in from the network and when (its files, its limits, TLS 1.3 with a listed key);
+`crd/internal/daemon/net.go` serves what it lets in. From the magic on such a connection goes the same way as one from the
+socket. **A paired device has the rights of the owner of the account**: it can run what the owner can, and nothing here
+promises less.
+
+| | Socket | Network |
+|---|---|---|
+| who it is | the uid; `HELLO.dev` is a claim | the key; `HELLO.dev` must be the `dev` its line in the list names, else `BYE E_PROTO` (log `conn-dev-refused`) |
+| environment of an rpc child | the shim's prelude over the unit's | the unit's, with `C.UTF-8` in the variable that decides the locale when the unit has no UTF-8 one |
+| places | 64 connections, 16 handshakes; 4 of one `dev` | 16 connections; 4 of one device. Neither takes a place of the other, so a device whose places in the network hang still gets in over SSH |
+| new connections | — | see "Strangers" and "Places" below |
+| writer queues | the host's 64 MiB | within them 16 MiB of its own: over that a connection *of the network* is closed that holds more than an equal share of it, the longest stalled of those first (`conn-overflow … scope=net`). Over the host's sum the rule is the old one, wherever a connection came from |
+
+- **Strangers.** A connection that says nothing costs little and counts against no rate. The limit counts when the whole
+  ClientHello has arrived, before any cryptography: 30 a second in all, as three shares of 10 a second (20 at once) that never
+  lend to each other. One is for the tunnel, that is for everybody who comes from loopback. One is for direct addresses, each of
+  them at most 5 a second (10 at once). One is kept for direct addresses a listed key came from in the last 24 h (64 of them, in
+  memory only: a restart forgets them, and so does the end of that key on the list); loopback is never remembered. A new connection of a direct address with nothing left of
+  its limit, or from loopback with nothing left of the share, is not read at all. One over the limit ends with a reset, without a
+  line in the log (`crd stats net_throttled`).
+- **Places** before the key is proved, for the tunnel and for direct addresses apart: 256 silent connections and 32 behind a
+  ClientHello, of each kind at most 16 from one direct address. A direct address with all of its places taken loses its oldest
+  one; with all direct places taken it is the oldest one of the address that holds the most, passing over an address a
+  listed key came from in the last 24 h while it holds at most 4 (when all are such, simply the oldest). In the tunnel the oldest one goes,
+  but not in its first 0.5 s: until then the new one is refused. A connection whose key was proved is never among them. A silent
+  one takes about 6 kB of the daemon's memory, one with 15 kB of an unfinished ClientHello 27 kB, so all 512 silent places at most
+  about 14 MB (without the kernel's buffers).
+- **What holds, as measured** on loopback, one device trying 20 times, with an answer delayed by 0, 150 and 400 ms:
+  - An attack through the tunnel of up to 400 connections a second, silent or with whole ClientHellos, does not keep a direct
+    device out, nor a new one, whether or not a device came through the tunnel before (20 of 20). The other way round it is
+    the same: one direct address with 400 a second or 40 with 10 each do not keep a device in the tunnel out.
+  - Up to 400 silent connections a second through the tunnel do not keep a device in the tunnel out (20 of 20).
+  - Silent direct connections do not keep out a device from another direct address: a new one got in 20 of 20 beside 40 addresses
+    with up to 3200 a second in all, and beside 300 with up to 800 (1600 with at most 150 ms). A remembered one also got in beside
+    300 addresses that hold one connection each and open it again at once (7500 a second at 150 ms, 1100 at 400 ms). More
+    addresses were not measured.
+  - Whole ClientHellos from one direct address (400 a second) keep nobody at another address out, those from 40 addresses no
+    remembered device.
+  - The time of a short rpc over the socket (p90) beside attackers that knock without a pause: 1.01 to 1.12 times that of a box as
+    busy with something else while 16 paired connections send a PING every 50 ms; 1.17 to 1.25 while they send without a pause
+    (1.40 once on a busier box).
+- **What does not hold.**
+  - **A tunnel without Access in front of it does not withstand whole ClientHellos.** Its share is 10 a second, and just above
+    it devices in the tunnel begin to fail. Tries of 20 that got in, the worst and the best of three runs:
+
+    | whole ClientHellos a second | 8 | 10 | 12 | 15 | 20 | 30 | 50 | 100 |
+    |---|---|---|---|---|---|---|---|---|
+    | device in the tunnel | 20 | 18–20 | 12–16 | 8–9 | 4–7 | 1–5 | 0–1 | 0 |
+  - Silent connections through the tunnel hold it up from about 450 a second on: 19 of 20 there, 17 to 20 at 500, 15 to 18 at 550
+    (256 places for 0.5 s make 512 a second).
+  - A direct device that is not remembered does not get in beside 300 addresses that hold one connection each and open it again at
+    once (none of 20 at 7500 a second and 150 ms).
+  - Whole ClientHellos over the limit *from the address of a device* (a machine behind the same NAT) mostly keep that device out;
+    so do 100 silent ones a second from there when the device answers late (150 ms: 13 of 20, 400 ms: none).
+  - Beside whole ClientHellos from 40 direct addresses a device from an address that is not remembered got in 0 to 2 times of 20.
+  - A remembered device is not certain to get in while other remembered addresses use up the 10 a second that are kept, and two
+    are enough for that: beside six of them with 20 whole ClientHellos a second each it got in 3 to 16 times of 20.
+  - The end of a key on the list takes its address off the remembered ones when that key came from there last, also for another
+    device behind the same address, until that one connects again.
+  - Only loopback counts as the tunnel. One that runs on another machine is a single direct address with the limits of one.
+- **A slow reader** keeps its connection as long as it goes on reading: `WriteTimeout` counts from the last bytes the kernel
+  took, and it is asked again every eighth of that time (by itself it wakes a writer only when a third of its buffer is free,
+  and the buffer grows to megabytes).
+  Measured with a small receive buffer: readers of 7 to 100 kB/s were still served after 100 s, one of 4 kB/s was cut off
+  (less than 64 KiB in 10 s). Without the asking again all from 7 to 100 kB/s were cut off after 20 s.
+- **Opening.** The daemon starts the entry with itself, and the entry opens a port only when `~/.claude-remote/crd-net.on` and
+  the keys say so. Neither the daemon nor `install` or `upgrade` creates that file; `remove` deletes it, so a later install does
+  not open the port by itself. The paired devices stay.
+- **A revoked device** (also `crd-net.off`, another address or key, a fifth connection of the device) loses its connection
+  within a second, without a BYE, log `cause=net-gone`. An `IN` of it that waits for its turn is refused right before its first
+  write (`E_IN_EXPIRED`); a text that is being written is finished. Frames the daemon had already read are not started: the check in front of
+  every command asks the entry itself. A running rpc child is ended. What was started and lives on its own (tmux, cron) goes on.
+- **The last BYE.** The entry closes a connection when its handler returns, so the handler waits for the writer, at most
+  `WriteTimeout`. A connection that is replaced, or whose writer ended, is cut off after a second at the latest, also when the
+  peer reads nothing. A BYE can still be lost when unread bytes of the client lie in the kernel at that moment (Linux answers them
+  with RST).
+- **Stop.** Everybody gets `BYE E_SHUTDOWN` first; after 2 s the connections of the network that did not take it are killed
+  and the entry ends. One that has not said HELLO yet gets no BYE.
+- **`crd.off`**: the entry lets nobody new in, the live connections get `BYE E_OFF` when the running work has
+  ended (3 s at the most) and are cut off a second later; `netin` closes what is left 5 s after the file appeared.
+- **Log and stats.** `conn-open` and `conn-close` end with `via=net pin=<16 characters>`; never the name of the device or its address.
+  `crd stats` has `net_open`, `net_conns`, `net_throttled` (over the limit since the start) and `net_beat_s` (the age of the entry's last look at its files, -1 before the first). A stuck entry does not
+  stop the watchdog's ping: it is no reason to restart the daemon under the clients of the socket.
 
 ## Running the tests
 
@@ -809,6 +895,62 @@ It does not use `PR_SET_DUMPABLE`: that hides `/proc/<pid>/exe`, which the insta
 - With `extended-keys on` in a program, Alt and a character may be coded otherwise than tmux itself would.
 - Core dumps piped to a program (`core_pattern` with `|`) are not stopped by the limit 0.
 - Other tmux versions are refused, not guessed: record `list-keys` and run the tests of `internal/term` against a new one first.
+
+## crd net
+
+`crd net …` manages the network entry (package `netin`): who may come in, and whether anybody may. It is a short command
+over SSH, never through crd, and works on the files alone; the daemon need not run. Code: `crd/internal/netadm`. The
+contract with the app (input, every answer, every refusal and what the client does with it, the files after each step)
+is `protocol/crp/net/admin.json`, written by `gen_admin.py`; the shape of the files is `vectors.json` beside it.
+
+| Command | What it does |
+|---|---|
+| `crd net on <ip:port> <switch>` | makes the server key when there is none yet, writes `crd-net.on`, then deletes `crd-net.off`, but only the one named by `<switch>` |
+| `crd net off` | puts a new `crd-net.off` there at once, in any state of the rest; then waits for the lock and makes sure it still lies there |
+| `crd net pair` | reads the device's pin, `dev` and name from stdin and puts them on the list |
+| `crd net list` | the pin, the address, which switch lies there (`CRD_NET_SWITCH`), the state of every file, the devices; reads only |
+| `crd net revoke <dev> <pin>` | takes the device off the list; refused (`changed`) when the two do not belong together any more |
+| `crd net reset` | switches off, deletes the devices and the server key: every pairing is void |
+
+- **A paired device can do whatever the owner can.** There are no lesser rights.
+- **Only `on` opens the entry.** Pairing while it is off leaves it off. `crd.off` is never touched.
+- **Who switches off last wins.** Every `off` and `reset` writes a `crd-net.off` with new random content, 16 hex digits. `list`
+  shows them as `CRD_NET_SWITCH` (`-` = no switch, `?` = one that cannot be read or was not written by `off`), and `on` has to
+  name what the user saw when they decided. Another one there means that somebody switched off or on since: `changed`, and it
+  stays. So no `on` confirmed before the last `off` wrote its switch opens the entry, wherever it was held up: in SSH, in a
+  queue, before its start. That moment counts, not the answer of `off`: an `on` that names the new switch, read while `off` still
+  waited for the lock, is the later decision and opens when it comes after the answer. By hand: `crd net list`, then
+  `crd net on 10.0.0.5:8443 <what it shows>` (quote a `?`).
+- **`off` says `off` only when it is certain.** Without the lock it answers `unknown busy`, or `unknown io` when the lock cannot be
+  had at all (rights, `bad-dir`): the switch lies there, but a running `on` may still delete it.
+- **On a full disk** `off` empties the switch that lies there, or makes an empty one. Without a free inode it renames `crd-net.on`
+  to `crd-net.off`, and the address is lost. The switch is `?` then. One `?` cannot be told from another, whoever left it:
+  an `on` with `?` deletes whatever switch is `?` at that time, also one that an `off` on a full disk left after the
+  user confirmed. `revoke` has to write a new list and answers `io` there; `off` is what helps.
+- **A command held up begins no change later than 6 s after its input** (`busy`); only `off` and `reset` may still close the
+  entry later. It looks at the clock right before each change, so a process stopped, or a machine suspended, just
+  between the two still makes that one change when it goes on. A `pair` that finds another list or another server key than at
+  its beginning answers `changed`, unless its device is listed with this key already: it never brings back a device that `revoke`
+  or `reset` took off.
+- **`crd` and `crd/net` must be private:** a link, another owner or write rights for others close the entry (`bad-dir`), for
+  `netin` and for these commands alike. When the rights are put right, the entry opens again by itself, without `on`: switch
+  off first if that is not wanted. The rights of `~/.claude-remote` itself are not checked; who may write there can delete
+  `crd-net.off`.
+- **Losing a device:** first end its SSH login (its key in `authorized_keys`, or the password), then `revoke`, then look
+  through both lists. In the other order the device can pair itself again. What it had started goes on running.
+- **Nothing is written from a cut input**, and an answer without `CRD_END` proves nothing. `CRD_NET_BEGIN` comes before any
+  work, so a crash is told from a crd without `net`. `refused` always means that nothing was changed; `unknown` that
+  something was or may have been, and not all is done or certain.
+- **Files are written whole:** a temp file, fsync, rename, fsync of the directory, then the answer. `flock` on
+  `crd/net/lock` keeps commands apart. A command killed anywhere leaves the old or the new state, and the same command
+  again finishes it.
+- **Never delete `crd/net/lock` while a command runs;** no command does. The next one would make a new lock and work beside the
+  one that holds the old, and an answered `off`, `reset` or `revoke` may be undone. A command that only waited for the deleted
+  lock notices and takes the new one.
+- **A list or a key that cannot be used is never overwritten** (content, owner, rights, a link). Only `reset` deletes it, and
+  nothing deletes a directory that stands in the place of a file (`bad-file`).
+  A list without a key is `key-lost`: a new key would look like an attack to the devices, so it is never made silently.
+- **The shape of `devices` never changes;** a new shape would be a new file, or an older crd would shut everybody out.
 
 ## Installer
 

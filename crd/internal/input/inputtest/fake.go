@@ -215,6 +215,7 @@ func (f *Fake) Keys() []string {
 type Conn struct {
 	Name string
 	Ch   chan crp.Frame
+	Gone chan struct{} // nil: a connection of the socket
 }
 
 // NewConn is a connection named name.
@@ -222,6 +223,9 @@ func NewConn(name string) *Conn { return &Conn{Name: name, Ch: make(chan crp.Fra
 
 func (c *Conn) ID() string       { return c.Name }
 func (c *Conn) Send(f crp.Frame) { c.Ch <- f }
+
+// Revoked implements daemon.InputConn.
+func (c *Conn) Revoked() <-chan struct{} { return c.Gone }
 
 // Ack is the next INACK.
 func (c *Conn) Ack(t testing.TB) crp.Frame {

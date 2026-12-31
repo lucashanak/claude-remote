@@ -92,11 +92,17 @@ class HostKeyPins(private val store: KeyValueStore) {
         return routes.all { blocked(server.id, it.host, it.port) != null }
     }
 
-    /** The user's explicit decision in the server editor: save the very key that was refused and shown. */
-    fun trust(refusal: HostKeyMismatchException) = synchronized(lock) {
-        save(refusal.serverId, refusal.offered)
-        unblock(refusal.serverId)
-        FileLogger.log(TAG, "Host key of ${refusal.serverName} replaced by the user: ${refusal.offered.type} ${refusal.offered.fingerprint}")
+    /**
+     * The user's explicit decision in the server editor: save the very key that was refused and shown. Whatever still runs to
+     * that server under another key is closed ([HostKeyLinks]), in the background.
+     */
+    fun trust(refusal: HostKeyMismatchException) {
+        synchronized(lock) {
+            save(refusal.serverId, refusal.offered)
+            unblock(refusal.serverId)
+            FileLogger.log(TAG, "Host key of ${refusal.serverName} replaced by the user: ${refusal.offered.type} ${refusal.offered.fingerprint}")
+        }
+        HostKeyLinks.closeOthers(refusal.serverId, refusal.offered) // after the save: see connectVerified
     }
 
     /** Lift the blocks and keep the saved key (the user left the network that showed the other one). */
@@ -268,6 +274,13 @@ internal fun Session.connectVerified(
         val refusal = pins.blocked(serverId, host, port) ?: throw e
         try { disconnect() } catch (_: Exception) {}
         throw refusal
+    }
+    // the user may have accepted another key since ours was checked: whoever saves it ends the links registered by then
+    HostKeyLinks.register(this, serverId)
+    val now = pins.saved(serverId)
+    if (now != null && HostKeyLinks.keyOf(this) != now) {
+        try { disconnect() } catch (_: Exception) {}
+        throw JSchException("The saved host key of \"$serverName\" was replaced while connecting")
     }
 }
 

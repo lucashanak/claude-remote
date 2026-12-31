@@ -190,7 +190,7 @@ class ServerTransportPool(
         val occupancy: Int get() = lessees.size + reserved + extraChannels
         /** Write-timeout zombie flag — see [reportDead]. */
         @Volatile var reportedDead = false
-        val usable: Boolean get() = !reportedDead && session.isConnected
+        val usable: Boolean get() = !reportedDead && session.isConnected && !HostKeyLinks.isEnded(session)
     }
 
     /**

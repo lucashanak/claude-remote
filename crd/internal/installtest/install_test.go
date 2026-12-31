@@ -346,6 +346,26 @@ func TestRemoveThenInstallAgain(t *testing.T) {
 	must(t, len(b.wants()) == 1, "wants %v", b.wants())
 }
 
+// The network entry is opened by the owner alone: no mode creates crd-net.on, and remove takes it away, so that a later
+// install does not open the port by itself. What was paired stays.
+func TestRemoveClosesTheNetworkEntry(t *testing.T) {
+	t.Parallel()
+	b, sha := installed(t, "1.0.1")
+	const on, devices = ".claude-remote/crd-net.on", ".claude-remote/crd/net/devices"
+	must(t, !exists(filepath.Join(b.home, on)), "install made crd-net.on")
+	b.writeFile(on, "crd-net 1 127.0.0.1:1\n", 0o600)
+	b.writeFile(devices, "# none\n", 0o600)
+	must(t, b.install("upgrade", "1.0.1", sha, url("1.0.1")).head() != "", "upgrade")
+	must(t, b.readFile(on) != "", "an upgrade took crd-net.on away")
+	r := b.install("remove", "", "", "")
+	b.final(r)
+	must(t, r.head() == "CRD_OK" && !exists(filepath.Join(b.home, on)), "tokens %v, crd-net.on left: %v", r.tokens, exists(filepath.Join(b.home, on)))
+	must(t, exists(filepath.Join(b.home, devices)), "remove took the paired devices away")
+	r = b.install("install", "1.0.1", sha, url("1.0.1"))
+	b.final(r)
+	must(t, r.head() == "CRD_INSTALLED" && !exists(filepath.Join(b.home, on)), "the entry is open after a new install: %v", r.tokens)
+}
+
 func TestRemoveStopsEveryGeneration(t *testing.T) {
 	t.Parallel()
 	b, sha := installed(t, "1.0.1")
