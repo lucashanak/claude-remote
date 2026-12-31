@@ -296,6 +296,10 @@ fun TerminalScreen(
     liveModelId: String? = null,
     /** Over the chat of a single pane, above the message field: the voice assistant's button. */
     chatOverlay: (@Composable () -> Unit)? = null,
+    /** The same over the raw terminal of a single pane, where the terminal lets anything be drawn over it (not the desktop's). */
+    terminalOverlay: (@Composable () -> Unit)? = null,
+    /** The microphone in the top bar, where neither overlay can stand: over the desktop's raw terminal and beside split panes. */
+    onDictateInBar: (() -> Unit)? = null,
     /** What [chatOverlay] needs empty at the end of the chat. */
     chatEndRoom: androidx.compose.ui.unit.Dp = 0.dp,
     /** Told when a raw terminal starts and stops hiding what is drawn in the window (desktop). */
@@ -806,6 +810,7 @@ fun TerminalScreen(
                     priority = activeSession != null &&
                         activeSession.tmuxSessionName in priorities[activeSession.server.id].orEmpty(),
                     slim = keyboardMode,
+                    onDictate = onDictateInBar.takeIf { terminalCovers || (gridLayout != com.clauderemote.model.GridLayout.ONE && wideMode) },
                     onJarvis = onOpenJarvis,
                     onVelin = onOpenVelin,
                 )
@@ -1535,6 +1540,7 @@ fun TerminalScreen(
                                 onClick = { onJumpToLatest?.invoke() },
                                 modifier = Modifier.align(Alignment.BottomCenter),
                             )
+                            if (!terminalCovers) terminalOverlay?.invoke()
                         }
                     }
                 }

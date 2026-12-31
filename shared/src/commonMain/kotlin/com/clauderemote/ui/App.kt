@@ -1455,7 +1455,7 @@ fun App(
         HostKeyBannerColumn(onEditServer = { id ->
             serverStorage.getServer(id)?.let { editingServer = it; showServerDialog = true }
         }) {
-        Box(modifier = Modifier.weight(1f).fillMaxWidth().then(invertModifier).onPreviewKeyEvent { e ->
+        Box(modifier = Modifier.fillMaxSize().then(invertModifier).onPreviewKeyEvent { e ->
             when (AppShortcuts.match(e)) {
                 AppShortcut.JARVIS -> { openJarvis(); true }
                 AppShortcut.VELIN -> { openVelin(); true }
@@ -1963,6 +1963,11 @@ fun App(
                         chatOverlay = {
                             VoiceButtonOn(com.clauderemote.storage.VoiceButtonScreen.CHAT, dialog = awaitingChoice, home = VOICE_BUTTON_CHAT)
                         },
+                        // Claude's questions are answered in the terminal too
+                        terminalOverlay = {
+                            VoiceButtonOn(com.clauderemote.storage.VoiceButtonScreen.TERMINAL, dialog = awaitingChoice, home = VOICE_BUTTON_TERMINAL)
+                        },
+                        onDictateInBar = if (voiceButtonOn) ({ voiceStarter?.key() }) else null,
                         // not while the button only hides for a moment (a dictation, a dialog): the chat would jump
                         chatEndRoom = if (voiceButtonOn && !keyboardOpen()) voiceButtonRoom(voicePlaces[com.clauderemote.storage.VoiceButtonScreen.CHAT]) else 0.dp,
                         onTerminalCovers = { terminalOverVoice = it },
@@ -2272,7 +2277,6 @@ fun App(
             }
         }
 
-        // In the Box, over the screens: as a sibling of the Box they took the whole height of the column and left it none.
         // above the "+", never over it nor over the top bar
         if (currentScreen == Screen.LAUNCHER) VoiceButtonOn(
             com.clauderemote.storage.VoiceButtonScreen.LAUNCHER, dialog = false, home = VOICE_BUTTON_LAUNCHER, modifier = Modifier.windowInsetsPadding(insets).padding(top = 64.dp),

@@ -48,9 +48,10 @@ internal val VOICE_BUTTON_SIZE = 56.dp
 private val BUTTON = VOICE_BUTTON_SIZE
 private val EDGE = 16.dp
 
-/** Its own place in the Launcher, above the "+", and in the chat: so far from the bottom edge. */
+/** Its own place in the Launcher, above the "+", in the chat, and in the terminal, above Claude's input: so far from the bottom edge. */
 internal val VOICE_BUTTON_LAUNCHER = 84.dp
 internal val VOICE_BUTTON_CHAT = 8.dp
+internal val VOICE_BUTTON_TERMINAL = 120.dp
 
 /**
  * The empty space the chat keeps under its last message for the button, so that the newest answer is never under it. None when the

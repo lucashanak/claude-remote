@@ -23,6 +23,7 @@ import com.clauderemote.storage.FolderPolicyStorage
 import com.clauderemote.storage.ServerStorage
 import com.clauderemote.storage.SessionStorage
 import com.clauderemote.testsupport.safeDeleteTree
+import com.clauderemote.ui.components.DesktopWindowing
 import com.clauderemote.ui.theme.CRTerminalView
 import com.clauderemote.util.FileLogger
 import com.clauderemote.voice.assistant.FakeVoiceLink
@@ -37,6 +38,7 @@ import java.nio.file.Files
 import kotlin.test.AfterTest
 import kotlin.test.BeforeTest
 import kotlin.test.Test
+import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
@@ -64,7 +66,7 @@ class WholeAppTest {
         safeDeleteTree(root)
     }
 
-    private fun app(w: Int, h: Int, act: suspend SceneRig.() -> Unit) {
+    private fun app(w: Int, h: Int, view: CRTerminalView, act: suspend SceneRig.() -> Unit) {
         val o = SessionOrchestrator(servers, tabs, SessionStorage(FakeKeyValueStore())).also { orchestrator = it }
         o.connectionRegistry.remoteExec = object : RemoteExec {
             override suspend fun run(serverId: String, cmd: String, stdin: ByteArray?, totalMs: Long, kind: ExecKind, paceStdin: Pace) = ExecResult("", 0)
@@ -73,7 +75,7 @@ class WholeAppTest {
             tabs.addTab(ClaudeSession(id = it, server = server, folder = "/w/$it", mode = ClaudeMode.YOLO, model = ClaudeModel.DEFAULT,
                 connectionType = ConnectionType.SSH, tmuxSessionName = "claude-server-$it", status = SessionStatus.ACTIVE))
         }
-        val settings = AppSettings(FakeKeyValueStore()).also { it.saveAppearance(it.loadAppearance().copy(terminalView = CRTerminalView.Transcript)) }
+        val settings = AppSettings(FakeKeyValueStore()).also { it.saveAppearance(it.loadAppearance().copy(terminalView = view)) }
         SceneRig.run(w, h, content = {
             App(
                 servers, settings, tabs, o, FolderPolicyStorage(FakeKeyValueStore()), AccountColorStorage(FakeKeyValueStore()),
@@ -95,7 +97,7 @@ class WholeAppTest {
         frames(20)
     }
 
-    private fun walk(w: Int, h: Int) = app(w, h) {
+    private fun walk(w: Int, h: Int) = app(w, h, CRTerminalView.Transcript) {
         drawn("start", "Claude Remote", "Settings", "New session", "Úkoly a poznámky", "Diktovat. Podržením")
         tap("Settings")
         assertFalse(shows("New session"), "the settings opened under the button")
@@ -114,7 +116,18 @@ class WholeAppTest {
         assertFalse(shows("New session"), "the tasks opened")
     }
 
-    @Test fun everyScreenIsDrawnUnderTheVoiceButtonOnAPhone() = walk(500, 1100)
+    @Test fun theButtonStandsOverATerminalThatLetsItAndTheBarHasTheMicrophoneOverOneThatDoesNot() = app(1400, 900, CRTerminalView.Raw) {
+        opened.value = "a"; frames(20)
+        drawn("terminal", "Menu", "Diktovat. Podržením")
+        assertEquals(1, find("Diktovat").size, "the button alone")
+        DesktopWindowing.inWindowSurfaces = false
+        opened.value = "b"; frames(20)
+        assertFalse(shows("Diktovat. Podržením"), "it would be under the terminal")
+        drawn("bar", "Menu", "Diktovat")
+        DesktopWindowing.inWindowSurfaces = true
+    }
+
+    @Test fun everyScreenIsDrawnUnderTheVoiceButtonInANarrowWindow() = walk(500, 1100)
 
     @Test fun everyScreenIsDrawnUnderTheVoiceButtonInAWideWindow() = walk(1400, 900)
 }

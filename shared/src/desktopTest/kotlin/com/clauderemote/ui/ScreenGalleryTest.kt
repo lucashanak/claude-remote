@@ -445,7 +445,7 @@ class ScreenGalleryTest {
         shot("server-dialog", "zmeneny-klic", dialogs) { ServerEditDialog(D.atlas, {}, {}, onPickKeyFile = {}, onDelete = {}) }
         shot("server-dialog", "ulozit-klic", listOf(phone), act = { click("Trust new key") }) { ServerEditDialog(D.atlas, {}, {}, onPickKeyFile = {}, onDelete = {}) }
         shot("host-key-banner", "nad-launcherem", dialogs) {
-            HostKeyBannerColumn({}) { Box(Modifier.weight(1f)) { Launcher(D.servers, D.sessions, D.activities, D.remotes, health = healthy) } }
+            HostKeyBannerColumn({}) { Box(Modifier.fillMaxSize()) { Launcher(D.servers, D.sessions, D.activities, D.remotes, health = healthy) } }
         }
         clearRefusals()
     }
