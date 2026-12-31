@@ -214,6 +214,9 @@ class ExecPortTableTest {
             UsageService.kt#fetchRateLimitsOnce stage-a
             CrdInstallService.kt#runOnce stage-a
             CrdInstallService.kt#registryExec stage-a
+            NetAdmin.kt#once stage-a
+            SshNetExec.kt#run stage-a
+            SshNetExec.kt#settle stage-a
         """
     }
 }

@@ -114,9 +114,20 @@ key no password, signature or input is ever sent (`HostKeyIntegrationTest`). `St
   `host:port`: further SSH connects there fail at once without a connection (reachability probes of the transport
   resolver still open TCP). Other routes of the server may be tried against the same key; under AUTO two failures on the
   Tailscale address arm the usual cooldown, which leads to Cloudflare. Once every route is blocked a tab's reconnect loop
-  ends. A banner above the terminal and chat opens Edit server. Live transports, verified earlier, keep running.
+  ends. A banner above the terminal and chat opens Edit server.
 - **Live transports keep running** after a refusal elsewhere: they were verified with the saved key. A pool lease may
   therefore succeed without any new connection; every new connection is checked.
+- **Accepting a new key ends them** (`HostKeyPins.trust` → `HostKeyLinks.closeOthers`; "Keep saved key" ends nothing). Whatever
+  this process has connected to that server entry under another key is closed: pooled, exec and standalone transports, helper
+  sessions, mosh clients (they outlive their SSH session) and direct CRP pipes. What runs inside a transport (CRP over SSH, a
+  terminal over crd, port forwards) falls with it. ET loses its carrier; its client process is not ended and comes back on a new,
+  verified SSH session, so nothing of it goes to the old key's holder any more. A mosh client that comes up only after the
+  decision is ended by its own connect (`endIfRevoked`). The pool leases such a transport to nobody from that moment, the socket is
+  closed first (`LinkPulse.abort`), all in the background, for the decision comes from the UI's thread; `reconnectAfterHostKey`
+  waits for it (at most 3 s) before it connects the dead tabs. A tab that was ACTIVE sees an ordinary loss and reconnects, so the
+  rule of the old input (below, "Coming back sooner") holds unchanged. A connection that was just being made is checked again once
+  it is up (`connectVerified`) and dropped when the saved key is another one by then. Not closed: connections of a second entry
+  of the same machine (its key was not decided about), and those of an entry whose copied key is dropped by editing its address.
 - **Another route:** `TransportResolver.resolveTransport` leaves a refused address for the server's other one at once.
 - **Ways out:** Edit server ("Trust new key", confirmed by a second tap, saves exactly the refused key; "Keep saved key
   and retry"; a damaged record only offers "Save this key"), both reconnect at once. An app restart or a network change
@@ -1738,6 +1749,52 @@ their own way, "Chat messages over crd" below), and
   and hand out an `att` twice; the daemon then answers `STALE` and the client counts past it (review B2a-1 RA-6).
   The workflow gate of the crd pin checks only the workflow text — a safety net against a mistake, not a security
   boundary; checking the pin compiled into the app against `needs.build-crd.outputs` belongs to B2b (RA-3).
+
+### The direct path to crd (not wired yet)
+
+`crp/path`. A device paired with a server (`crp/pair`) can reach crd's network entry (`docs/crd.md`) without SSH. `CrpLayer` does not
+use any of this yet: it still builds `JschCrpTransport` itself, and the app behaves as before.
+
+- **`PathCrpTransport`** is a `CrpTransport` around the one over SSH. `open()` tries the direct path when `PairingStore.paired` has a
+  record that is switched on and `PathPolicy` agrees, otherwise it opens SSH. TCP has 1.5 s, TLS 3 s, the daemon's magic 2 s.
+  Direct counts only once the whole magic is here: in TLS 1.3 a refused device learns of it only after its own handshake. Every
+  failure before that, `closed-before-magic` too, ends on SSH within the same `open()`, with the attempt's socket closed. The bytes read
+  on the way (the magic and what came with it) are what the first `read()` returns.
+- **One path at a time.** The last direct pipe is closed before anything else opens; `awaitReleased` (SSH's) is asked before every
+  attempt, so a shim still held over SSH holds back a direct attempt too. Only a probe has a second connection beside the running
+  one, for at most 8 s from its magic (plus the time to get there), and that one has not said HELLO. A probe that comes during an
+  `open()` opens nothing.
+- **After the magic nothing is repeated.** A command lost with the direct path ends as it does over SSH: `IO` when its frame went out,
+  `NOT_UP` when it did not, and only then does the caller take SSH (`PathCrdIntegrationTest`: 1 000 falls, no command ran twice).
+- **`PathPolicy`** (no IO, no clock of its own) says when:
+  - nothing direct in the background. A connection that is needed tries directly first, at most 4 times a minute;
+  - while SSH carries the connection, one probe after a change of the network or a return to the foreground, at least 60 s after
+    the last attempt (an event that came sooner is kept for that moment). There is no periodic probe;
+  - after a failed attempt a rest: 5 min when nobody answered, 30 min when somebody did but not as crd does (a foreign network
+    where the address belongs to another machine). A change of the network or a return to the foreground ends it;
+  - two losses within 10 min: SSH only for 30 min or until the network changes. **Silence** (`hung`, `term-silent`, no WELCOME)
+    is found by `CrpConnection`, which closes the pipe itself and tells the transport why (`CrpTransport.ended`, once per attempt).
+    It is a loss and a failed attempt at once: already after the first one the next `open()` takes SSH. Two silent losses keep
+    their 30 min over a change of the network as well. A silence on the direct path is no strike (`CrpPipe.silenceIsStrike`),
+    so it never switches CRP off; over SSH strikes count as before. A write stuck on the direct path is the same `hung`; it
+    never closes the SSH exec transport (`DirectPipe.stuckInTransportMs` = 0);
+  - the user's decision (`userDecided`) and a new pairing end every rest, that of two losses too;
+  - at most 2 changes of the path in 24 h without a change of the network. A lost direct path leads to SSH also beyond that;
+  - **another server key closes the direct path until the user decides** (`userDecided`, or a new pairing). Neither time, another
+    network nor a restart of the app opens it (`RefusedPairings`). The key of this device is not used against such a server.
+- **Moving from SSH** (`probe`): the direct connection is made up to the magic, then it waits until 5 s after it for full quiet
+  (`PathPolicy.quiet`: no RPC and no send on its way, no unacknowledged or waiting terminal input, no open dialog, 3 s since the last
+  key). Without quiet it is closed. With it the next `open()` takes it, until 8 s after the magic: crd hangs up on a client that has
+  not said HELLO within 10 s. Before `open()` uses it, the pairing, the refusal of the key and the foreground are looked at again.
+- **A direct connection ends** with its pairing (`recheck` after a switch-off, `forget`, a new pairing), on `endDirect` (the server's
+  list no longer has this device; the direct path then rests like after a refusal) and when another SSH host key is accepted
+  (above). All three also end a pipe nobody has got yet: a probe's, one that waits to be taken, an attempt under way. So does going
+  to the background, which leaves a direct connection that already runs alone.
+- **`SshNetExec`** runs `crd net` for pairing: over SSH on the way of an untagged `execRun`, never through crd. Before a channel opens it
+  compares the host key of the very Session it belongs to with the one the user compared; on another key nothing is sent and the
+  answer is `OtherHostKey`, not "unknown". `settle` keeps all its commands on one such Session.
+- Limits: the policy's times come from the caller's monotonic clock, which on Android stands still in deep sleep if it is
+  `nanoTime` (rests last longer, never shorter). Rests and counters live in memory only; the refusal of a key is saved.
 
 ### Chat messages over crd (`in.once`, batch B6)
 

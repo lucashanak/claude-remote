@@ -389,6 +389,56 @@ class OrchestratorReleaseTest {
         }
     }
 
+    /** The mosh client talks UDP to the server it was started on, long after its SSH session ended. */
+    @Test fun anotherAcceptedHostKeyStopsTheMoshClientsOfThatServerOnly() {
+        fun key(b: Byte) = com.clauderemote.connection.PinnedHostKey.of(byteArrayOf(0, 0, 0, 11) + "ssh-ed25519".toByteArray() + byteArrayOf(b))
+        val o = orchestrator()
+        tabs.addTab(tab("t1"))
+        val server = tab("t1").server.id
+        val pins = com.clauderemote.connection.HostKeyPins.current!!
+        fun trust(id: String, b: Byte) = pins.trust(com.clauderemote.connection.HostKeyMismatchException(id, "x", "h:22", null, key(b)))
+        trust(server, 1)
+        val client = ProcessBuilder("sleep", "60").start()
+        try {
+            val mosh = com.clauderemote.connection.MoshManager().also { setProcess(it, client) }
+            val link = o.holdMosh(tab("t1"), mosh)
+            runBlocking { o.endIfRevoked("t1", mosh, link) } // nothing was accepted yet
+            assertTrue(runBlocking { o.adoptMosh("t1", mosh) })
+            tabs.updateTabStatus("t1", com.clauderemote.model.SessionStatus.ACTIVE)
+            trust(server, 1); trust("another-server", 2)
+            Thread.sleep(300)
+            assertTrue(client.isAlive && !link.revoked && o.connectionRegistry.mosh("t1") === mosh)
+            trust(server, 2)
+            runBlocking { com.clauderemote.connection.HostKeyLinks.awaitClosed(server) }
+            assertTrue(link.revoked && o.connectionRegistry.mosh("t1") == null)
+            eventually("the client ended") { !client.isAlive }
+            assertTrue(tabs.getTab("t1")!!.status == com.clauderemote.model.SessionStatus.DISCONNECTED, "the reconnect after the decision finds the tab")
+        } finally {
+            client.destroyForcibly()
+        }
+    }
+
+    /** Accepted while mosh still starts: the end finds no client yet, so the one that comes up then is ended by its connect. */
+    @Test fun aHostKeyAcceptedWhileMoshStartsEndsTheClientThatComesUp() {
+        val o = orchestrator()
+        tabs.addTab(tab("t1"))
+        val server = tab("t1").server.id
+        val mosh = com.clauderemote.connection.MoshManager()
+        val link = o.holdMosh(tab("t1"), mosh)
+        com.clauderemote.connection.HostKeyLinks.closeOthers(server, com.clauderemote.connection.PinnedHostKey("ssh-ed25519", "AAAA"))
+        runBlocking { com.clauderemote.connection.HostKeyLinks.awaitClosed(server) }
+        val client = ProcessBuilder("sleep", "60").start()
+        try {
+            setProcess(mosh, client)
+            assertTrue(runBlocking { o.adoptMosh("t1", mosh) })
+            assertTrue(runCatching { runBlocking { o.endIfRevoked("t1", mosh, link) } }.exceptionOrNull() is java.io.IOException)
+            eventually("the client ended") { !client.isAlive }
+            assertTrue(o.connectionRegistry.mosh("t1") == null)
+        } finally {
+            client.destroyForcibly()
+        }
+    }
+
     // ---- round 4 (kod L8): the mosh and ET connect paths hand their client over through adoptMosh / adoptEt ----
     // (connectMosh / connectEt start real clients, so this is read off the source: a connect path that puts its client
     // straight into the registry again would keep a client alive past shutdown(); the tests above cover adopt* itself)
@@ -402,6 +452,8 @@ class OrchestratorReleaseTest {
             return src.substring(start, end)
         }
         assertTrue("adoptMosh(session.id, moshManager)" in body("connectMosh"), "connectMosh hands its client to adoptMosh")
+        assertTrue(Regex("""adoptMosh\(session\.id, moshManager\)\) return\s+endIfRevoked\(session\.id, moshManager, link\)""").containsMatchIn(body("connectMosh")),
+            "and asks right after it whether the host key was replaced meanwhile")
         assertTrue("adoptEt(session.id, etManager)" in body("connectEt"), "connectEt hands its client to adoptEt")
         for ((put, adopt) in listOf("putMosh(" to "adoptMosh", "putEt(" to "adoptEt")) {
             val sites = Regex(Regex.escape(put)).findAll(src).count()

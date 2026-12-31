@@ -62,6 +62,12 @@ internal interface CrpPipe {
     fun exitStatus(): Int?
 
     /**
+     * Whether a silence that ended this pipe's attempt (`hung`) counts as a strike against the server's CRP. False when it
+     * speaks only against this way there and the next attempt takes another ([CrpTransport.ended]).
+     */
+    val silenceIsStrike: Boolean get() = true
+
+    /**
      * Close the pipe; a pending [read] then returns null (or throws), a pending [write] returns or throws. Idempotent.
      *
      * The connection calls it detached and never waits for it (dodatek 3 P13, VA-1): a JSch `Channel.close()` sends
@@ -91,4 +97,10 @@ internal fun interface CrpTransport {
      * whoever cuts its backoff short by it makes one attempt per new transport. Default: never.
      */
     suspend fun awaitReplaced(awaitUp: suspend () -> Unit) { awaitCancellation() }
+
+    /**
+     * The attempt on the pipe [open] returned last is over, for [cause] ([CrpCause.IDLE] = stopped by us). Called once per
+     * attempt that had a pipe, before that pipe is closed; must not block. Default: nothing.
+     */
+    fun ended(cause: CrpCause) {}
 }

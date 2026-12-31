@@ -3219,15 +3219,22 @@ class SessionOrchestrator(
             if (AttachExitDetector.sawAttachExit(text)) onAttachExited(session)
         }
 
-        awaitOldInput(session)
-        val success = moshManager.connect(
-            effectiveServer,
-            startupCommand = tmuxCmd,
-            onOutput = { data -> emit(data) },
-            onDisconnect = { onMoshClientEnded(session.id, moshManager) }
-        )
+        val link = holdMosh(session, moshManager)
+        val success = try {
+            awaitOldInput(session)
+            moshManager.connect(
+                effectiveServer,
+                startupCommand = tmuxCmd,
+                onOutput = { data -> emit(data) },
+                onDisconnect = { link.release(); onMoshClientEnded(session.id, moshManager) }
+            )
+        } catch (e: Throwable) {
+            link.release()
+            throw e
+        }
 
         if (!success) {
+            link.release()
             emit("\r\n\u001B[33mMosh connection failed. Falling back to SSH...\u001B[0m\r\n")
             FileLogger.log(TAG, "Mosh failed, falling back to SSH")
             connectSsh(session, isNewTmuxSession, requireAliveAtEnd = requireAliveAtEnd)
@@ -3237,8 +3244,27 @@ class SessionOrchestrator(
         // Store mosh as connection (wrap in a pseudo SshManager interface won't work,
         // so store separately and handle sendInput/sendBytes via mosh)
         if (!adoptMosh(session.id, moshManager)) return
+        endIfRevoked(session.id, moshManager, link)
         transportResolver.setConnectionLabel(session.id, effectiveServer, session.server, "Mosh")
         FileLogger.log(TAG, "Mosh connected for ${session.id}")
+    }
+
+    /** The user accepted another host key while [m] was starting: its end came too early to find the client. */
+    internal suspend fun endIfRevoked(sessionId: String, m: com.clauderemote.connection.MoshManager, link: com.clauderemote.connection.HostKeyLinks.Held) {
+        if (!link.revoked) return
+        if (connectionRegistry.mosh(sessionId) === m) connectionRegistry.removeMosh(sessionId)
+        m.disconnect()
+        throw java.io.IOException("the host key was replaced while mosh connected")
+    }
+
+    /** A mosh client outlives the SSH session that started it, so accepting another host key has to end it by itself. */
+    internal fun holdMosh(session: ClaudeSession, m: com.clauderemote.connection.MoshManager): com.clauderemote.connection.HostKeyLinks.Held {
+        val server = session.server.id
+        val key = com.clauderemote.connection.HostKeyPins.current?.saved(server)?.fingerprint
+        return com.clauderemote.connection.HostKeyLinks.hold(server, key) {
+            kotlinx.coroutines.runBlocking { m.disconnect() }
+            onMoshClientEnded(session.id, m)
+        }
     }
 
     /**
@@ -3957,16 +3983,19 @@ class SessionOrchestrator(
 
     /** The user decided about a refused host key: connect that server's dead tabs now, not at the next backoff. */
     fun reconnectAfterHostKey(serverId: String) {
-        for (tab in tabManager.tabs.value) {
-            if (tab.server.id != serverId || tab.status == SessionStatus.ACTIVE) continue
-            reconnectRetryJobs.remove(tab.id)?.cancel()
-            reconnectScope.launch {
-                try {
-                    reconnectSession(tab.id)
-                } catch (e: kotlinx.coroutines.CancellationException) {
-                    throw e
-                } catch (e: Exception) {
-                    FileLogger.error(TAG, "Reconnect of ${tab.id} after a host key decision failed", e)
+        reconnectScope.launch {
+            com.clauderemote.connection.HostKeyLinks.awaitClosed(serverId)
+            for (tab in tabManager.tabs.value) {
+                if (tab.server.id != serverId || tab.status == SessionStatus.ACTIVE) continue
+                reconnectRetryJobs.remove(tab.id)?.cancel()
+                reconnectScope.launch {
+                    try {
+                        reconnectSession(tab.id)
+                    } catch (e: kotlinx.coroutines.CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        FileLogger.error(TAG, "Reconnect of ${tab.id} after a host key decision failed", e)
+                    }
                 }
             }
         }
