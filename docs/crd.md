@@ -783,6 +783,9 @@ It does not use `PR_SET_DUMPABLE`: that hides `/proc/<pid>/exe`, which the insta
   what is out of sight above a `"part"`. For that last one the app's rule of one answer holds only for its own keys: when another device
   answers A, a key pressed here for A goes into a B with the same lower part (measured with two scripts of 60 rows on 20 rows). And a copy of the box in the first column (`cat` of a recorded screen)
   counts as the box. Over SSH nothing of this can be asked: a live digit may answer a dialog that came up to about 0.15 s behind it.
+- Very fast typing (50 to 120 characters a second) over a link that takes 300 ms there and back can lose a part of a text: what is on its way when
+  crd draws a new image is refused (`E_TERM_LOCKED`). The app says so ("Neodesláno"), the text stays in the box unsent, nothing comes twice.
+  Measured in 6 of 66 texts of 365 characters, with crd 0.4.0 in 4 of 48; on a fast link never.
 - A click is not bound to what the user saw: `see` on `m` is a violation. Measured: two clicks on the first option of a Bash, Edit, plan or question
   dialog approve it (the first one may do nothing), and so does one click on the second option behind another click. A click aimed at A that comes when B
   has just taken its place can approve B. Measured with a client of its own against the real crd: 3 to 6 clicks on the first option, 0.5 and 0.8 s apart,
