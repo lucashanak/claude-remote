@@ -184,13 +184,88 @@ class WikiAskTest(Base):
 
     def test_a_build_that_failed_goes_on_where_it_was(self):
         self.fake.embeds_left = 2
-        with mock.patch.object(W, "EMBED_BATCH", 1), mock.patch.object(W, "EMBED_THREADS", 1), contextlib.redirect_stderr(io.StringIO()):
+        with mock.patch.object(W, "EMBED_BATCH", 1), contextlib.redirect_stderr(io.StringIO()):
             self.assertIsNone(self.refresh())
             self.assertIsNone(W.status(self.env))
             self.assertEqual(self.sql("SELECT COUNT(*) FROM cache"), [(2,)])
             self.fake.embeds_left = None
             self.assertEqual(self.refresh(), 1)
         self.assertEqual(self.sql("SELECT (SELECT COUNT(*) FROM chunks WHERE vec IS NOT NULL), (SELECT COUNT(*) FROM cache)"), [(3, 0)])
+
+    def test_a_refresh_waits_while_something_is_dictated(self):
+        slept, sent = [], []
+
+        def sleep(s):
+            slept.append(s)
+            self.fx.clock.ms += int(s * 1000)
+        self.fake.on = {"embeddings": lambda: sent.append(self.fx.clock.ms)}
+        for verb in ("warm", "submit"):
+            start = self.fx.clock.ms = self.fx.clock.ms + 100000
+            self.fake.doc(1, "Fakturace", f"Znění po {verb}.")
+            if verb == "warm":
+                self.run_cli("warm")
+            else:
+                self.submit("koupit mléko", [{"kind": "todo", "text": "koupit mléko"}])
+            sent.clear()
+            W.refresh(self.voice(sleep=sleep))
+            self.assertGreaterEqual(min(sent), start + 30000, verb)
+        self.assertTrue(slept)
+
+    def test_a_refresh_that_waits_too_long_ends_and_goes_on_next_time(self):
+        def dictate():
+            V.dictating(self.env)
+
+        def sleep(s):
+            self.fx.clock.ms += int(s * 1000)
+            dictate()
+        self.fake.on = {"embeddings": dictate}  # somebody starts to speak during the first batch and does not stop
+        with mock.patch.object(W, "EMBED_BATCH", 1), contextlib.redirect_stderr(io.StringIO()) as err:
+            self.assertIsNone(W.refresh(self.voice(sleep=sleep)))
+        self.assertEqual(err.getvalue(), "cr-voice: wiki refresh: busy\n")
+        self.assertEqual((len(self.fake.calls("/embeddings")), self.sql("SELECT COUNT(*) FROM cache")), (1, [(1,)]))
+        self.assertFalse(os.path.exists(self.file("wiki.problem")))
+        self.fake.on = {}
+        self.fx.clock.ms += 31000
+        self.assertEqual(self.refresh(), 2)
+
+    def test_a_refresh_ends_after_half_an_hour(self):
+        def slow():
+            self.fx.clock.ms += 31 * 60000
+        self.fake.on = {"embeddings": slow}
+        with mock.patch.object(W, "EMBED_BATCH", 1), contextlib.redirect_stderr(io.StringIO()):
+            self.assertIsNone(self.refresh())
+        self.assertEqual((len(self.fake.calls("/embeddings")), self.sql("SELECT COUNT(*) FROM cache")), (1, [(1,)]))
+        self.assertEqual(self.sql("SELECT COUNT(*) FROM docs"), [(0,)])
+        with open(self.file("wiki.problem")) as f:
+            self.assertEqual(f.read(), "deadline")
+
+    def test_a_table_that_lost_a_column_is_built_again(self):
+        self.refresh()
+        self.sql("ALTER TABLE chunks RENAME COLUMN vec TO other")
+        self.assertEqual(self.ask(ok=False)["error"], "no-index")
+        self.assertTrue(os.path.exists(self.file("wiki.rebuild")))
+        self.assertEqual(self.refresh(), 3)
+        self.assertEqual(len(self.ask(n=2)["docs"]), 3)
+
+    def test_a_busy_index_is_not_a_damaged_one(self):
+        def error(said, code=None):
+            e = sqlite3.OperationalError(said)
+            if code is not None:
+                e.sqlite_errorcode = code
+            return e
+        for said, code in (("database is locked", 5), ("x", 6), ("x", 8), ("x", 266), ("x", 13), ("x", 14),
+                           ("database is locked", None), ("database or disk is full", None), ("disk I/O error", None),
+                           ("unable to open database file", None), ("attempt to write a readonly database", None)):
+            self.assertFalse(W.damaged(error(said, code)), (said, code))
+        for said, code in (("no such column: vec", 1), ("x", 11), ("x", 26), ("no such column: vec", None)):
+            self.assertTrue(W.damaged(error(said, code)), (said, code))
+
+    def test_a_question_found_by_stems_alone_says_so(self):
+        self.refresh()
+        self.assertNotIn("by", self.ask())
+        self.fake.broken = {"embed"}
+        self.assertEqual((self.ask(n=2)["by"], self.answer(2)["by"]), ("stems", "stems"))
+        self.assertEqual([r.get("by") for r in self.rows("asks.jsonl")], [None, "stems"])
 
     def test_a_damaged_fts_table_is_built_again(self):
         self.refresh()
