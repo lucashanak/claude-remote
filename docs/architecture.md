@@ -828,9 +828,12 @@ server never sends one. `act` changes an item, a todo or a reminder, `state` is 
 **Questions over the wiki** (`jarviswiki.py`): `cr-voice ask` searches a local index and answers at once with at most 5 documents, a
 detached child (`wiki-answer`) then asks the model, `cr-voice answer` is polled; one id is one question and is never run again. The
 index is `voice/wiki.sqlite` (chunks of 1200 characters with the title in front, `bge-m3` vectors, FTS5 on the first five letters
-without diacritics, fused by rank; `config.json` `embedModel`), a cache that is built again when broken or for another model. `state`,
-`ask` and `warm` start a refresh (`wiki-refresh`) when the last one is older than 10 minutes; only new chunks are embedded, and a
-listing that failed or looks partial deletes nothing. `state.wiki` is null until there is an index. The wiki is only read. Excerpts are
+without diacritics, fused by rank; `config.json` `embedModel`), a cache that is built again when broken or for another model. `state` and
+`ask` (not `warm`: embedding holds up the model that sorts a dictation) start a refresh (`wiki-refresh`) when the last one is older than 10 minutes; only chunks without a vector are
+embedded, kept batch by batch, and one the model rejects is found by its stems alone. A listing that failed or is shorter than
+`pagination.total` changes nothing; a document is dropped after two listings in a row miss it (three when over a fifth are
+missing). Another vector length, a damaged file or FTS table = built again. `state.wiki` is null until there is an index,
+`state.wiki.problem` is the code of what went wrong in the last refresh. The wiki is only read. Excerpts are
 data: the model has no tools, its cites are checked against the numbers it was given, urls are built from the wiki's own base.
 Questions live in `voice/asks.jsonl` for 90 days, the excerpts only until answered; neither they nor the answers are logged.
 `voice.off` stops all of it. numpy is needed (also from the user's own packages, which `-I` of a child leaves out).

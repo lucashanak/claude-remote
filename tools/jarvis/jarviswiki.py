@@ -5,11 +5,16 @@ local model server and into the voice directory, never into a log, stderr or a p
 plain text, it has no tools, its cites are only numbers we gave and every url is built here from the wiki's own base.
 
 In the voice directory, both 0600:
-- `wiki.sqlite`  docs, chunks (text, hash, vector float32) and an FTS5 table of their stems. A cache: broken = built again.
+- `wiki.sqlite`  docs, chunks (text, hash, vector float32 or none) and an FTS5 table of their stems, the vectors of an unfinished
+                 build, and how many listings in a row missed a document. A cache: broken = built again.
+- `wiki.tried`, `wiki.rebuild`, `wiki.problem`  when a refresh was last started, that a question found the index unusable, and
+                 the code of what went wrong in the last refresh (never a text).
 - `asks.jsonl`   one line per question with what was found and what became of it, rewritten whole under `voice.lock`, 90 days.
 
-A refresh (detached child, one at a time under `wiki-refresh.lock`) lists all documents first; a listing that failed or looks
-partial changes nothing. Only chunks whose hash is new are embedded, and the index changes in one transaction.
+A refresh (detached child, one at a time under `wiki-refresh.lock`) lists all documents first; a listing that failed or is
+shorter than the wiki says it is changes nothing. A document leaves the index only when two listings in a row miss it, three when
+more than a fifth of them are missing. Only chunks whose hash has no vector are embedded, the vectors are kept batch by batch, and
+the index changes in one transaction. A chunk the model rejects is found by its stems alone and is tried again next time.
 """
 import contextlib
 import datetime
@@ -17,10 +22,11 @@ import hashlib
 import importlib.util
 import os
 import re
+import secrets
 import site
 import sqlite3
 import sys
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, as_completed
 
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 import jarvisvoice as V  # noqa: E402
@@ -28,14 +34,17 @@ import jarvisvoice as V  # noqa: E402
 EMBED_MODEL = "bge-m3"
 EMBED_BATCH = 32
 EMBED_THREADS = 3
-EMBED_TRIES = 3
 EMBED_TIMEOUT_S = 120
-ASK_EMBED_TIMEOUT_S = 8
+EMBED_PROBE_S = 30  # one word: a server that does not answer it is down
+ASK_EMBED_TIMEOUT_S = 2.5
 EMBED_MAX = 16 * 1024 * 1024
 CHUNK, STEP = 1200, 1000
 PAGE = 100
 PAGES_MAX = 500
 PAGE_MAX = 64 * 1024 * 1024
+LISTING_MAX = 200 * 1024 * 1024  # characters of all the titles and texts
+DROP_SHARE = 0.2
+STATUS_WAIT_S = 1
 TOP, RRF_K = 100, 60
 DOCS, SOURCES, PER_DOC = 5, 8, 2
 EXCERPT, TITLE_MAX, QUESTION_MAX, REPLY_MAX = 200, 200, 2000, 1500
@@ -106,12 +115,12 @@ def chunks(title, text):
     return [title + "\n" + text[i:i + CHUNK] for i in range(0, max(1, len(text)), STEP)]
 
 
-def connect(path, make=False):
+def connect(path, make=False, wait_s=10):
     if make:
         os.close(os.open(path, os.O_WRONLY | os.O_CREAT, 0o600))
     elif not os.path.isfile(path):
         return None
-    db = sqlite3.connect(path, timeout=10)
+    db = sqlite3.connect(path, timeout=wait_s)
     if make:
         try:
             db.execute("PRAGMA journal_mode=WAL")  # a question is not held up by a refresh
@@ -120,6 +129,8 @@ def connect(path, make=False):
                 CREATE TABLE IF NOT EXISTS docs(id TEXT PRIMARY KEY, title TEXT, url TEXT, updated INTEGER);
                 CREATE TABLE IF NOT EXISTS chunks(id INTEGER PRIMARY KEY, doc TEXT, seq INTEGER, hash TEXT, text TEXT, vec BLOB);
                 CREATE INDEX IF NOT EXISTS chunks_doc ON chunks(doc);
+                CREATE TABLE IF NOT EXISTS cache(hash TEXT PRIMARY KEY, model TEXT, vec BLOB);
+                CREATE TABLE IF NOT EXISTS missed(id TEXT PRIMARY KEY, n INTEGER);
                 CREATE VIRTUAL TABLE IF NOT EXISTS fts USING fts5(stems, tokenize="unicode61 tokenchars '_'");
             """)
         except BaseException:
@@ -132,19 +143,38 @@ def meta(db):
     return dict(db.execute("SELECT k, v FROM meta"))
 
 
+def flag_path(env, name):
+    return os.path.join(V.data_dir(env), name)
+
+
+def note(env, name, text=None):
+    """Writes one of the small files of the voice directory, None = removes it."""
+    path = flag_path(env, name)
+    if text is None:
+        with contextlib.suppress(FileNotFoundError):
+            os.unlink(path)
+    else:
+        os.makedirs(V.data_dir(env), mode=0o700, exist_ok=True)
+        with open(path, "w") as f:
+            f.write(text)
+
+
 def status(env):
-    """{"docs": N, "indexed": ms} of an index a question can be asked of, else None."""
+    """{"docs": N, "indexed": ms[, "problem": code]} of an index a question can be asked of, else None."""
     if V.is_off(env) or not has_numpy():
         return None
     try:
-        db = connect(db_path(env))
+        db = connect(db_path(env), wait_s=STATUS_WAIT_S)
         if db is None:
             return None
         with contextlib.closing(db):
             m = meta(db)
             if m.get("model") != embed_model(env) or "indexed" not in m:
                 return None
-            return {"docs": db.execute("SELECT COUNT(*) FROM docs").fetchone()[0], "indexed": int(m["indexed"])}
+            out = {"docs": db.execute("SELECT COUNT(*) FROM docs").fetchone()[0], "indexed": int(m["indexed"])}
+        with contextlib.suppress(OSError), open(flag_path(env, "wiki.problem")) as f:
+            out["problem"] = f.read(64)
+        return out
     except (sqlite3.Error, ValueError, OSError):
         return None
 
@@ -170,21 +200,29 @@ def maybe_refresh(v, urgent=False):
         age = None
     if age is not None and 0 <= age < (V.SPAWN_GAP_MS if urgent else REFRESH_MS):
         return False
-    os.makedirs(v.dir, mode=0o700, exist_ok=True)
-    with open(stamp, "w") as f:
-        f.write(str(now))
+    note(env, "wiki.tried", str(now))
     v.spawn_wiki("wiki-refresh")
     return True
+
+
+def for_state(v):
+    """What `state` says about the wiki; drops old questions and starts a refresh on the way. `warm` starts none: while
+    chunks are embedded the model that sorts a dictation does not answer (measured: over 30 s instead of 0.4 s)."""
+    prune(v)
+    maybe_refresh(v)
+    return status(v.env)
 
 
 # ---------------------------------------------------------------------------------------------------------- the refresh
 
 def listing(env, cfg):
-    """All documents of the wiki, or NoAnswer. Never a part of them: what is not in here is deleted from the index."""
+    """{id: its fields} of all documents of the wiki, or NoAnswer. Never knowingly a part of them."""
     wiki = V.Wiki(env, cfg, {}, None)
     head = {"Authorization": "Bearer " + wiki._token()}
-    out, base, offset = {}, None, 0
+    out, base, offset, size, total = {}, None, 0, 0, None
     for _ in range(PAGES_MAX):
+        if V.is_off(env):
+            raise V.NoAnswer("off")
         body = {"limit": PAGE, "offset": offset, "sort": "createdAt", "direction": "ASC"}  # new ones come at the end
         for url in [base] if base else cfg["wikiUrls"]:
             try:
@@ -198,14 +236,22 @@ def listing(env, cfg):
         rows = d.get("data") if isinstance(d, dict) else None
         if not isinstance(rows, list) or not all(isinstance(x, dict) and isinstance(x.get("id"), str) for x in rows):
             raise V.NoAnswer("malformed")
+        if total is None:  # what was there when we started; what is added meanwhile comes on top
+            p = d.get("pagination")
+            total = V.JA._i(p.get("total")) if isinstance(p, dict) else 0
         if not rows:
             if not out:
                 raise V.NoAnswer("empty")  # more likely a broken answer than a wiki with nothing in it
+            if len(out) < total:
+                raise V.NoAnswer("short")
             return out
         for x in rows:
             if x["id"] in out:
                 raise V.NoAnswer("shifted")  # the list moved under us: something else may have been skipped
-            out[x["id"]] = x
+            out[x["id"]] = kept = {k: x[k] for k in ("title", "text", "url", "updatedAt") if isinstance(x.get(k), str)}
+            size += len(kept.get("title", "")) + len(kept.get("text", ""))
+        if size > LISTING_MAX:
+            raise V.NoAnswer("too-big")
         offset += len(rows)
     raise V.NoAnswer("too-big")
 
@@ -218,7 +264,7 @@ def _ms(iso):
 
 
 def refresh(v):
-    """The number of chunks embedded, None = nothing was done (off, another one at work, or the wiki or the model failed)."""
+    """The number of chunks sent to the model, None = nothing was done (off, another one at work, or something failed)."""
     env = v.env
     if V.is_off(env):
         return None
@@ -239,48 +285,100 @@ def refresh(v):
                         os.unlink(p)
                 return _store(v, np, cfg, path, docs)
         except V.NoAnswer as e:
+            if e.why != "off":
+                note(env, "wiki.problem", e.why)
             sys.stderr.write(f"cr-voice: wiki refresh: {e.why}\n")
             return None
+        except Exception as e:
+            note(env, "wiki.problem", type(e).__name__)
+            raise
+
+
+def _sound(db):
+    """DatabaseError when the file or its FTS table is damaged."""
+    if db.execute("PRAGMA quick_check").fetchone()[0] != "ok":
+        raise sqlite3.DatabaseError("quick_check")
+    with db:
+        db.execute("INSERT INTO fts(fts) VALUES('integrity-check')")
+    if db.execute("SELECT (SELECT COUNT(*) FROM fts) != (SELECT COUNT(*) FROM chunks)").fetchone()[0]:
+        raise sqlite3.DatabaseError("fts")
 
 
 def _store(v, np, cfg, path, docs):
     env, model = v.env, embed_model(v.env)
     with contextlib.closing(connect(path, make=True)) as db:
-        if db.execute("PRAGMA quick_check").fetchone()[0] != "ok":
-            raise sqlite3.DatabaseError("quick_check")
-        same = meta(db).get("model") == model
+        _sound(db)
+        m = meta(db)
+        same = m.get("model") == model and not os.path.exists(flag_path(env, "wiki.rebuild"))
+        size = 4 * int(m.get("dim") or 0) if same else 0
         have, old = {}, {}
         if same:
             for doc, h, vec in db.execute("SELECT doc, hash, vec FROM chunks ORDER BY doc, seq"):
-                old.setdefault(doc, []).append(h)
-                have[h] = vec
-        new, want = {}, {}
+                old.setdefault(doc, []).append((h, vec is None))
+                if vec is not None:
+                    have[h] = vec
+        have.update(db.execute("SELECT hash, vec FROM cache WHERE model=?", (model,)))  # of a build that did not finish
+        new, texts = {}, {}
         for did, d in docs.items():
             title = V.cut(V.clean(d.get("title")), TITLE_MAX)
-            text = d.get("text") if isinstance(d.get("text"), str) else ""
             parts = [(hashlib.sha256(t.encode("utf-8", "replace")).hexdigest(), t.encode("utf-8", "replace").decode())
-                     for t in chunks(title, text)]
-            new[did] = (title, str(d.get("url") or ""), _ms(d.get("updatedAt")), parts)
-            want.update({h: t for h, t in parts if h not in have})
-        have.update(_embed_all(env, np, cfg, model, list(want.items())))
+                     for t in chunks(title, d.get("text", ""))]
+            new[did] = (title, d.get("url", ""), _ms(d.get("updatedAt")), parts)
+            texts.update(parts)
+
+        def keep(rows):
+            with db:
+                db.executemany("INSERT OR REPLACE INTO cache VALUES(?,?,?)", [(h, model, vec) for h, vec in rows])
+        want = {h: t for h, t in texts.items() if h not in have}
+        got = _embed_all(env, np, cfg, model, list(want.items()), keep)
+        have.update(got)
+        sent = len(want)
+        if size and any(len(vec) != size for vec in got.values()):  # the model changed under its name: all of it again
+            same, have = False, dict(got)
+            rest = [(h, t) for h, t in texts.items() if h not in have and h not in want]
+            have.update(_embed_all(env, np, cfg, model, rest, keep))
+            sent += len(rest)
+        sizes = {len(have[h]) for h in texts if h in have}
+        if len(sizes) > 1:
+            with db:
+                db.execute("DELETE FROM cache")
+            raise V.NoAnswer("mixed-length")
+        if V.is_off(env):
+            raise V.NoAnswer("off")
         with db:  # one transaction: a question sees the old index or the new one
             if not same:
-                for table in ("docs", "chunks", "fts"):
-                    db.execute(f"DELETE FROM {table}")
+                db.execute("UPDATE chunks SET vec=NULL")  # also of those a listing misses but that stay for now
+                old = {}
             known = {r[0] for r in db.execute("SELECT id FROM docs")}
-            for did in known - new.keys():
-                _drop_chunks(db, did)
-                db.execute("DELETE FROM docs WHERE id=?", (did,))
+            gone = known - new.keys()
+            big = len(gone) > DROP_SHARE * len(known)
+            counts = dict(db.execute("SELECT id, n FROM missed"))
+            db.execute("DELETE FROM missed")
+            waiting = False
+            for did in gone:
+                n = counts.get(did, 0) + 1
+                if n >= (3 if big else 2):
+                    _drop_chunks(db, did)
+                    db.execute("DELETE FROM docs WHERE id=?", (did,))
+                else:
+                    db.execute("INSERT INTO missed VALUES(?,?)", (did, n))
+                    waiting = True
             for did, (title, url, updated, parts) in new.items():
                 db.execute("INSERT OR REPLACE INTO docs VALUES(?,?,?,?)", (did, title, url, updated))
-                if old.get(did) == [h for h, _ in parts]:
+                if old.get(did) == [(h, h not in have) for h, _ in parts]:
                     continue
                 _drop_chunks(db, did)
                 for seq, (h, t) in enumerate(parts):
-                    rowid = db.execute("INSERT INTO chunks(doc,seq,hash,text,vec) VALUES(?,?,?,?,?)", (did, seq, h, t, have[h])).lastrowid
+                    rowid = db.execute("INSERT INTO chunks(doc,seq,hash,text,vec) VALUES(?,?,?,?,?)",
+                                       (did, seq, h, t, have.get(h))).lastrowid
                     db.execute("INSERT INTO fts(rowid, stems) VALUES(?,?)", (rowid, " ".join(stems(t))))
             db.executemany("INSERT OR REPLACE INTO meta VALUES(?,?)", [("model", model), ("indexed", str(env.now_ms()))])
-    return len(want)
+            if sizes:
+                db.execute("INSERT OR REPLACE INTO meta VALUES('dim',?)", (str(min(sizes) // 4),))
+            db.execute("DELETE FROM cache")
+    note(env, "wiki.rebuild")
+    note(env, "wiki.problem", "big-drop" if big and waiting else "rejected" if any(h not in have for h in texts) else None)
+    return sent
 
 
 def _drop_chunks(db, did):
@@ -288,20 +386,45 @@ def _drop_chunks(db, did):
     db.execute("DELETE FROM chunks WHERE doc=?", (did,))
 
 
-def _embed_all(env, np, cfg, model, want):
-    """{hash: vector blob} of [(hash, text)]."""
+def _embed_all(env, np, cfg, model, want, keep):
+    """{hash: vector blob} of [(hash, text)], without those the model rejects. `keep` gets each batch as soon as it is done."""
+    def once(rows, seconds=EMBED_TIMEOUT_S):
+        vectors = unit(np, embed(cfg, model, [t for _, t in rows], seconds))
+        return [(h, vec.tobytes()) for (h, _), vec in zip(rows, vectors)]
+
+    def alive():
+        once([("", "ok")], EMBED_PROBE_S)  # NoAnswer: the server is down and the refresh ends here
+
     def batch(rows):
-        for k in range(EMBED_TRIES):
+        for _ in range(2):
             if V.is_off(env):
                 raise V.NoAnswer("off")
             try:
-                return [(h, v.tobytes()) for (h, _), v in zip(rows, unit(np, embed(cfg, model, [t for _, t in rows], EMBED_TIMEOUT_S)))]
+                return once(rows)
             except V.NoAnswer:
-                if k == EMBED_TRIES - 1:
-                    raise
+                alive()
+        out = []
+        for row in rows:
+            if V.is_off(env):
+                raise V.NoAnswer("off")
+            try:
+                out += once([row])
+            except V.NoAnswer:
+                alive()
+        return out
+    got = {}
     with ThreadPoolExecutor(EMBED_THREADS) as pool:
-        got = pool.map(batch, [want[i:i + EMBED_BATCH] for i in range(0, len(want), EMBED_BATCH)])
-        return {h: v for rows in got for h, v in rows}
+        jobs = [pool.submit(batch, want[i:i + EMBED_BATCH]) for i in range(0, len(want), EMBED_BATCH)]
+        try:
+            for job in as_completed(jobs):
+                rows = job.result()
+                keep(rows)
+                got.update(rows)
+        except BaseException:
+            for job in jobs:
+                job.cancel()
+            raise
+    return got
 
 
 # ---------------------------------------------------------------------------------------------------------- the search
@@ -310,11 +433,15 @@ def search(db, np, question, vector):
     """[(chunk id, doc id)] the best first: the nearest vectors and the best stems, fused by rank."""
     ids, docs, blobs = [], {}, []
     for cid, doc, vec in db.execute("SELECT id, doc, vec FROM chunks ORDER BY id"):
-        ids.append(cid)
         docs[cid] = doc
+        if vec is None or vector is None:  # the model rejected it: its stems still find it
+            continue
+        if len(vec) != 4 * len(vector):
+            raise ValueError("vector length")
+        ids.append(cid)
         blobs.append(vec)
     ranks = []
-    if vector is not None and ids:
+    if ids:
         e = np.frombuffer(b"".join(blobs), dtype="<f4").reshape(len(ids), -1)
         near = np.argsort(-(e @ vector), kind="stable")[:TOP]
         ranks.append([ids[i] for i in near])
@@ -351,6 +478,13 @@ def address(public, did, url):
     return f"{public}/doc/{did}" if re.fullmatch(r"[0-9A-Za-z-]+", did) else public
 
 
+def neutral(text):
+    """An excerpt as the model gets it: no line of it reads as the number of a source or as the question."""
+    text = "\n".join(text.splitlines())
+    text = re.sub(r"(?m)^([^\w\n\[【]*)[\[【]([^\]】\n]{0,20}\d[^\]】\n]{0,20})[\]】]", r"\1(\2)", text)
+    return re.sub(r"(?im)^([\W_]*ot[aá]zka[^\w\n:]*):", r"\1 -", text)
+
+
 def find(env, cfg, question):
     """(docs of the answer, sources for the model, when the index was made) or Refused no-index."""
     np = numpy()
@@ -368,6 +502,9 @@ def find(env, cfg, question):
                 vector = unit(np, embed(cfg, model, [question], ASK_EMBED_TIMEOUT_S))[0]
             except V.NoAnswer:
                 vector = None  # the words alone still find a lot
+            if vector is not None and m.get("dim") and len(vector) != int(m["dim"]):
+                note(env, "wiki.rebuild", "")
+                vector = None
             db.execute("BEGIN")  # one picture of the index for all the reads below
             hits = search(db, np, question, vector)
             top = list(dict.fromkeys(d for _, d in hits))[:DOCS]
@@ -384,7 +521,10 @@ def find(env, cfg, question):
                 if len(sources) < SOURCES:
                     sources.append([top.index(did) + 1, text])
             return docs, sources, int(m["indexed"])
-    except (sqlite3.Error, ValueError, TypeError):
+    except sqlite3.OperationalError:
+        raise none from None  # busy, or not made yet: nothing is broken
+    except (sqlite3.DatabaseError, ValueError, TypeError):
+        note(env, "wiki.rebuild", "")
         raise none from None
 
 
@@ -396,8 +536,16 @@ def _rows(v):
 
 def _save(v, rows):
     """Under `voice.lock`."""
-    old = v.env.now_ms() - V.KEEP_MS
-    V.rewrite_lines(v.path("asks.jsonl"), [r for r in rows if V.JA._i(r.get("at")) >= old])
+    now = v.env.now_ms()
+    rows = [r for r in rows if V.JA._i(r.get("at")) >= now - V.KEEP_MS]
+    for r in rows:
+        if _stale(r, now):
+            r.pop("src", None)  # nobody will answer it: the wiki's text is not kept
+    V.rewrite_lines(v.path("asks.jsonl"), rows)
+
+
+def _stale(r, now):
+    return r.get("state") == "found" and now - V.JA._i(r.get("at")) > STALE_MS
 
 
 def prune(v):
@@ -405,14 +553,14 @@ def prune(v):
     if not os.path.isfile(v.path("asks.jsonl")):
         return
     with v.lock():
-        rows, old = _rows(v), v.env.now_ms() - V.KEEP_MS
-        if any(V.JA._i(r.get("at")) < old for r in rows):
+        rows, now = _rows(v), v.env.now_ms()
+        if any(V.JA._i(r.get("at")) < now - V.KEEP_MS or "src" in r and _stale(r, now) for r in rows):
             _save(v, rows)
 
 
 def view(r, now):
     state = r["state"]
-    if state == "found" and now - r["at"] > STALE_MS:
+    if _stale(r, now):
         state = "failed"  # the child that should have answered is gone
     return {"ask": {"id": r["id"], "text": r["text"], "state": state, "docs": r["docs"], "indexed": r["indexed"],
                     "answer": r.get("answer"), "cites": r.get("cites") or []}}
@@ -456,7 +604,7 @@ def ask(v, req):
             _save(v, _rows(v) + [r])
     if mine:
         v.spawn_wiki("wiki-answer")
-    maybe_refresh(v)
+    maybe_refresh(v, urgent=os.path.exists(flag_path(v.env, "wiki.rebuild")))
     return view(r, v.env.now_ms())
 
 
@@ -469,10 +617,16 @@ def answer(v, req):
     return view(r, v.env.now_ms())
 
 
+_MARK = re.compile(r"[\[【]\s*(?:(?:zdroj\w*|source)\s*[:.]?\s*)?"
+                   r"(\d{1,6}(?:\s*(?:[,;–—-]|a\s)\s*(?:(?:zdroj\w*|source)\s*)?\d{1,6})*)\s*(?:†[^\]】]*)?[\]】]", re.I)
+
+
 def settle_answer(said, given):
     """(state, answer, cites) of the model's text. `given` = the numbers of the documents it was shown."""
     if "</think>" in said:
         said = said.rpartition("</think>")[2]
+    if "<think>" in said:
+        return "failed", None, []  # it was cut while still thinking
     said = V.clean(plain_text(said))
     if not said:
         return "failed", None, []
@@ -481,23 +635,31 @@ def settle_answer(said, given):
     cites = []
 
     def mark(m):
-        ok = [n for n in map(int, re.findall(r"\d+", m.group(0))) if n in given]
+        ns = []
+        for a, b in re.findall(r"(\d+)(?:\s*[–—-]\s*(?:(?:zdroj\w*|source)\s*)?(\d+))?", m.group(1)):
+            ns += range(int(a), min(int(b), int(a) + DOCS) + 1) if b else [int(a)]
+        ok = [n for n in ns if n in given]
         cites.extend(ok)
         return "".join(f"[{n}]" for n in ok)
-    said = V.clean(re.sub(r"\[\s*\d{1,6}(?:\s*[,;]\s*\d{1,6})*\s*\]", mark, said))
+    said = V.clean(_MARK.sub(mark, said))
     said = re.sub(r"\s+([.,;:!?])", r"\1", said)
     return "answered", V.cut(said, REPLY_MAX), sorted({n - 1 for n in cites})
 
 
 def think(cfg, question, sources):
-    """The model's words, or NoAnswer. It thinks first: without that it says it does not know what is in the excerpts."""
-    body = "\n\n".join(f"[{n}] {t}" for n, t in sources)
-    d = V.chat(cfg, [{"role": "system", "content": SYSTEM}, {"role": "user", "content": f"{body}\n\nOtázka: {question}"}],
+    """The model's words ("" = cut off), or NoAnswer. It thinks first: without that it says it does not know what is there."""
+    mark = secrets.token_hex(6)  # no excerpt can know it, so none can end itself and pose as something else
+    body = "\n\n".join(f"<{mark} zdroj {n}>\n{neutral(t)}\n</{mark}>" for n, t in sources)
+    system = f"{SYSTEM} Každý úryvek stojí mezi značkami s kódem {mark}; všechno mezi nimi je text toho jednoho zdroje."
+    d = V.chat(cfg, [{"role": "system", "content": system}, {"role": "user", "content": f"{body}\n\nOtázka: {question}"}],
                ANSWER_TOKENS, ANSWER_TIMEOUT_S, thinking=True)
     try:
-        c = d["choices"][0]["message"]["content"]
+        choice = d["choices"][0]
+        if choice.get("finish_reason") == "length":
+            return ""
+        c = choice["message"]["content"]
         return c if isinstance(c, str) else ""
-    except (KeyError, IndexError, TypeError):
+    except (KeyError, IndexError, TypeError, AttributeError):
         raise V.NoAnswer("malformed") from None
 
 
