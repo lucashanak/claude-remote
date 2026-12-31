@@ -33,7 +33,7 @@ class CrpTermHealingTest {
     @BeforeTest fun fresh() = CrpProcessState.resetForTest()
     @AfterTest fun clean() = CrpProcessState.resetForTest()
 
-    private fun term(body: suspend TestScope.(CrpTermRig) -> Unit) = runTest { body(CrpTermRig(this).up()) }
+    private fun term(body: suspend TestScope.(CrpTermRig) -> Unit) = runTest { CrpTermRig(this).up().let { r -> body(r); r.run() } }
 
     private fun CrpTermRig.netDown() { transport.value = LinkState.Down; transportGen++; conn.eof(); run() }
     private fun CrpTermRig.netUp() { transport.value = LinkState.Up("test"); run() }

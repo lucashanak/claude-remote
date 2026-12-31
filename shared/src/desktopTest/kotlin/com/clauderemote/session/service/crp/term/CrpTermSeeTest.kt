@@ -24,7 +24,7 @@ class CrpTermSeeTest {
     @AfterTest fun clean() = CrpProcessState.resetForTest()
 
     private fun term(sees: Boolean = true, body: suspend TestScope.(CrpTermRig) -> Unit) =
-        runTest { CrpTermRig(this).let { r -> body(r.up(if (sees) r.feats + "term.see" else r.feats)) } }
+        runTest { CrpTermRig(this).let { r -> body(r.up(if (sees) r.feats + "term.see" else r.feats)); r.run() } }
 
     /** `see>k:text` of the TINs since the last look. */
     private fun CrpTermRig.seen() = take().filter { it.type == CrpType.TIN }.map { "${it.str("see")}>${it.str("k")}:${it.blob!!.decodeToString()}" }
@@ -361,5 +361,49 @@ class CrpTermSeeTest {
         r.pass(200); move(39, 5); t.type("\u001b[<35;5;5m"); assertEquals(1, r.seen().size, "a release is no move; Shift is not for crd")
         t.ack(5, 5); r.pass(200); move(35, 6).also { r.take() }; move(35, 7); t.out("img", redraw = true); move(35, 8); t.ack(6, 6); t.out("x", painted = true)
         r.pass(500); assertEquals(emptyList(), r.seen()); assertEquals(emptyList(), t.notices)
+    }
+
+    private val mouse = listOf("\u001b[<0;5;5M", "\u001b[<0;5;5m", "\u001b[<32;6;5M", "\u001b[<64;5;5M", "\u001b[<65;5;5M")
+
+    /** crd takes no `see` on the mouse, it would end the connection with every terminal on it (2026-12-31). The keys around say what they did. */
+    @Test fun clicksDragsAndTheWheelSayNothingOfTheDisplay() = term { r ->
+        for ((name, d) in listOf("box" to null, "none" to CrpSee.NONE, "dialog" to a, "part" to cut, "unread" to null)) {
+            val t = if (name == "unread") r.term(sid = name).also { it.sink.onLook = {}; it.live() } else r.box(name)
+            if (d != null) { t.dialog(d); r.pass(500) }
+            val key = when (name) { "unread" -> "none/null"; "dialog", "part" -> "$name/${d!!.saw}"; else -> "$name/null" }
+            var n = 0L
+            fun one(at: String) { t.type("1"); assertEquals(listOf("$key>1"), saws(r), "$name, $at"); n++; t.ack(n, n) }
+            for (m in mouse) {
+                one("before")
+                if (name == "part") r.pass(1_100) // one answer to a part, then a second of quiet
+                t.type(m)
+                val f = r.take().single { it.type == CrpType.TIN }
+                assertEquals("m" to m, f.str("k") to f.blob!!.decodeToString(), name)
+                assertEquals(setOf("sid", "gen", "n", "k", "exp"), f.header.keys, name)
+                n++; t.ack(n, n)
+                one("behind"); r.pass(1_100)
+            }
+            assertEquals(emptyList(), t.notices, name)
+        }
+    }
+
+    /** The mouse is no key: it shares no frame with one, and those before and behind another screen share theirs. */
+    @Test fun theMouseKeepsItsPlaceBetweenTheKeys() = term { r ->
+        val t = r.box()
+        r.conn.writeDelayMs = 900
+        t.type("z"); r.pass(50)
+        t.type("a"); t.type(mouse[3]); t.shows(false); r.pass(500); t.type(mouse[4]); t.type("b")
+        r.conn.writeDelayMs = 0; r.pass(1_500)
+        assertEquals(listOf("box>k:z", "box>k:a", "null>m:${mouse[3]}${mouse[4]}", "none>k:b"), r.seen())
+    }
+
+    /** Refusals are counted over the clicks between them: one let in proves nothing of the display. */
+    @Test fun aClickIsNoKeyLetIn() = term { r ->
+        val t = r.box()
+        fun click(n: Long) { t.type(mouse[0]); assertEquals(listOf("null>m:${mouse[0]}"), r.seen()); t.ack(n, n) }
+        r.refused(t, 1, "a", "box/null>a"); click(2); assertFalse(off(r))
+        r.refused(t, 3, "a", "box/null>a"); assertTrue(off(r)); click(4)
+        t.type("a"); assertEquals(listOf("null/null>a"), saws(r)); t.ack(5, 5)
+        t.type("a"); assertEquals(listOf("box/null>a"), saws(r))
     }
 }
