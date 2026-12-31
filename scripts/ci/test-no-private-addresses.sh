@@ -59,6 +59,17 @@ bash "$CHECK" "$d" >/dev/null 2>&1; [ $? = 1 ] || { echo "FAIL a file name passe
 # on CI the value is not printed
 out="$(CI=1 bash "$CHECK" "$d" 2>&1)"
 case "$out" in *"mailbox.org"*) echo "FAIL CI prints the value"; fail=1 ;; *"e-mail address: name of"*) ;; *) echo "FAIL CI names no place: $out"; fail=1 ;; esac
+# the owner's names come from outside: any case, inside a word, in a file name; blank lines and short ones find nothing
+check 0 "see wiki.Some-Firm.org and someFirmy"
+d="$TMP/$n"
+own() { OWN_NAMES="$1" CI="${2:-}" GITHUB_ACTIONS="" bash "$CHECK" "$d" 2>&1; }
+out="$(own $'\n  some-firm.org \n\n' 1)" && { echo "FAIL an own name passes"; fail=1; }
+case "$out" in *[Ff]irm*) echo "FAIL CI prints the own name"; fail=1 ;; *"own name: f:1"*) ;; *) echo "FAIL own name without a place: $out"; fail=1 ;; esac
+own $'somefirm\r\n' >/dev/null && { echo "FAIL a name inside a word passes"; fail=1; }
+own $'\n \nsee\nother-firm.org' >/dev/null || { echo "FAIL blank or short lines find something"; fail=1; }
+: > "$d/Some-Firm.org.txt"; printf 'x\n' > "$d/f"; git -C "$d" add -A
+out="$(own some-firm.org 1)" && { echo "FAIL an own name in a file name passes"; fail=1; }
+case "$out" in *[Ff]irm*) echo "FAIL CI prints the own name of a file: $out"; fail=1 ;; esac
 # a JPEG with EXIF
 check 0 "x"
 d="$TMP/$n"; printf '\377\330\377\340\0\20JFIF\0\377\331' > "$d/a.jpeg"; git -C "$d" add a.jpeg
@@ -71,6 +82,7 @@ d="$TMP/$n"; printf '\0 %s\n' "$H/somebody" > "$d/bin"; git -C "$d" add bin; pri
 bash "$CHECK" "$d" >/dev/null 2>&1 || { echo "FAIL binary or untracked file reported"; fail=1; }
 # the repo itself passes, and tests.yml runs both
 bash "$CHECK" "$HERE/../.." >/dev/null || { echo "FAIL the repo itself"; fail=1; }
+grep -qF 'OWN_NAMES: ${{ secrets.OWN_NAMES }}' "$HERE/../../.github/workflows/tests.yml" || { echo "FAIL tests.yml passes no OWN_NAMES"; fail=1; }
 for s in no-private-addresses test-no-private-addresses; do
   grep -qF "bash scripts/ci/$s.sh" "$HERE/../../.github/workflows/tests.yml" || { echo "FAIL tests.yml does not run $s.sh"; fail=1; }
 done

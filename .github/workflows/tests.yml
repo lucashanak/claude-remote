@@ -19,7 +19,7 @@ concurrency:
   group: tests-${{ github.ref }}
   cancel-in-progress: true
 
-# No job here needs to write anything or read a secret (the Go job below runs on fork PRs too).
+# No job here needs to write anything; the only secret is the list of names the address check looks for (the Go job below runs on fork PRs too).
 permissions:
   contents: read
 
@@ -214,6 +214,8 @@ jobs:
       # The repo is public: nobody's own address, e-mail or home directory in it.
       - name: No private addresses
         if: '!cancelled()'
+        env:
+          OWN_NAMES: ${{ secrets.OWN_NAMES }} # empty on a fork's PR: only the shapes are checked there
         run: |
           bash scripts/ci/test-no-private-addresses.sh
           bash scripts/ci/no-private-addresses.sh

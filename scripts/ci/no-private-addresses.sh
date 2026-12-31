@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
 # The repo is public: fails when a tracked file (its text or its name) holds what looks like somebody's own address.
 # Generic on purpose: it knows only the shapes, never a real value. A PUBLIC HOST NAME cannot be recognised this way (nothing
-# tells somebody's domain from any other one): that stays with review. Test: test-no-private-addresses.sh.
+# tells somebody's domain from any other one): the owner's are in the repository secret OWN_NAMES (one per line, any case, found
+# also inside a word), which reaches the check as the variable of that name. Without it (a fork, a run at home) only the shapes
+# are checked, and the last line says so. Never write a real one here. Test: test-no-private-addresses.sh.
 #   RFC1918 / CGNAT IPv4, private IPv6 (fc00::/7)  other than the invented ones and range bounds below
 #   e-mail addresses (also with %40)               other than under example.*, .example/.invalid/.test/.xx and protocol names
 #   /home/<name>, /Users/<name>, -home-<name>-     other than the placeholder names below
@@ -27,6 +29,7 @@ IP6 = re.compile(r"(?<![0-9A-Za-z:])[fF][cCdD][0-9a-fA-F]{2}:[0-9a-fA-F:]*")
 MAIL = re.compile(r"(?<![A-Za-z0-9._%+-])([A-Za-z0-9._%+-]+)@([A-Za-z0-9.-]+\.[A-Za-z]{2,})")
 HOME = re.compile(r"/(?:home|Users)/([A-Za-z0-9._-]+)|(?<![A-Za-z0-9])-home-([A-Za-z0-9._]+)-")
 EXIF = re.compile(rb"\xff\xe1[\s\S]{2}Exif\x00\x00")
+OWN = [w for w in (l.strip().lower() for l in os.environ.get("OWN_NAMES", "").splitlines()) if len(w) >= 4]
 CI = bool(os.environ.get("CI") or os.environ.get("GITHUB_ACTIONS"))
 
 
@@ -64,6 +67,11 @@ def look(line, name):
         who = (m[1] or m[2]).rstrip(".")
         if who and who not in HOMES:
             hits.append(("home directory", m[0]))
+    low = line.lower()
+    for w in OWN:
+        at = low.find(w)
+        if at >= 0:
+            hits.append(("own name", line[at:at + len(w)]))
     return hits
 
 
@@ -102,5 +110,5 @@ if found:
     print("\n".join(found))
     print(f"no-private-addresses: {len(found)} finding(s); see the head of no-private-addresses.sh", file=sys.stderr)
     sys.exit(1)
-print("no-private-addresses: ok")
+print(f"no-private-addresses: ok ({len(OWN)} own names)" if OWN else "no-private-addresses: ok (shapes only, no OWN_NAMES)")
 PY
