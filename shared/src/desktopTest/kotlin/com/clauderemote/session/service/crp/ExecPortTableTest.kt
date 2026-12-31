@@ -255,11 +255,11 @@ class ExecPortTableTest {
             UsageService.kt#fetchRateLimitsOnce stage-a
             CrdInstallService.kt#runOnce stage-a
             CrdInstallService.kt#registryExec stage-a
-            VoiceAssistant.kt#prepare stage-a
-            VoiceAssistant.kt#call stage-a
             SessionStatusPoller.kt#buildCmd omc.status
             App.kt#scanRemoteFolders dir.list
             App.kt#scanRemoteFolders#2 dir.list
+            VoiceAssistant.kt#prepare stage-a
+            VoiceAssistant.kt#call stage-a
         """
     }
 }
