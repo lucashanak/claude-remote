@@ -97,10 +97,13 @@ class ClaudeInputBoxTest {
         fun seen(text: String) = ClaudeInputBox.seen(snap(listOf(rule, " touch '$text' b", " ❯ 1. Yes", "   2. No"), 0))!!
         for ((apart, one) in listOf("e\u0301" to "é", "e\u0302\u0301" to "ế", "r\u030c" to "ř", "\u0438\u0306" to "й", "\u304b\u3099" to "\u304c", "a\u0323\u0301" to "ạ\u0301")) {
             assertEquals(seen(one).sum, seen(apart).sum, one); assertTrue(seen(one).sum != seen(apart.take(1)).sum, "$one without its marks")
+            assertEquals("touch b", seen(apart).saw, "$one is no word of ASCII, drawn as one sign or as two")
         }
         val all = listOf("e", "é", "è", "ê", "ế", "ề", "ạ", "ạ\u0301", "a", "á", "r", "ř").map { seen(it).sum }
         assertEquals(all.size, all.toSet().size)
         assertEquals("touch b", seen("é").saw, "the daemon knows how tmux holds that row")
+        // only marks are put to their letters, as `composed` of the daemon does it: NFC of the whole row makes a K of the sign of Kelvin
+        assertEquals("touch 5 b", seen("5 \u212a").saw); assertEquals("touch a b", seen("a\u0334\u0301").saw)
     }
 
     @Test fun aDialogIsToldByWhatItAsks() {

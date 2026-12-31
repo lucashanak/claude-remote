@@ -109,7 +109,7 @@ internal object ClaudeInputBox {
 
     /** The second bar: rows the daemon also asks tmux for, the lowest of [about] as their words. Without "Yes", where words may be added any moment. */
     private fun saw(about: List<String>): String? {
-        val all = about.asReversed().map { row -> WORDS.findAll(row).joinToString(" ") { it.value } }.filter { it.isNotEmpty() && it != "1 Yes" }.distinct()
+        val all = about.asReversed().map { row -> WORDS.findAll(composed(row)).joinToString(" ") { it.value } }.filter { it.isNotEmpty() && it != "1 Yes" }.distinct()
         var size = -1
         val fit = all.take(CrpTermPty.MAX_SAW_ROWS).takeWhile { size += it.length + 1; size <= CrpTermPty.MAX_SAW }
         return fit.asReversed().joinToString("\n").ifEmpty { null }
