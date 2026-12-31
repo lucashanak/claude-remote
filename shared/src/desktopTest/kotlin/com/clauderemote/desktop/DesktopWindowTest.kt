@@ -171,7 +171,9 @@ class DesktopWindowTest {
         assertTrue("onResumeSession = { session -> openPicked(session.id) }" in app)
         for (rest in listOf("onOpenSession = { session ->", "onAttachLive = { hist ->", "fun goToRunning("))
             assertTrue("openPicked(" in app.substringAfter(rest).substringBefore("\n        }"), rest)
-        assertEquals(5, app.split("openPicked(").size - 1)
+        // a tap on the voice assistant's card that shows a session
+        assertTrue("showTab = { openPicked(it.id) }" in app)
+        assertEquals(6, app.split("openPicked(").size - 1)
     }
 
     /** TERM-6 */

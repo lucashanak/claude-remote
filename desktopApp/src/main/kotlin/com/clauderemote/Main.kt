@@ -281,6 +281,13 @@ private fun runApp() = application {
     sessionOrchestrator.startSessionSwitchWatch()
     // Jarvis' conversation mode (F5a): desktop Soniox dictation + read-aloud over this orchestrator
     com.clauderemote.voice.DesktopJarvisTalk.install(kotlinx.coroutines.flow.MutableStateFlow(sessionOrchestrator))
+    // Voice assistant; not `voice`: on a server that also runs this app that directory is cr-voice's own
+    val voiceAssistant = com.clauderemote.voice.assistant.VoiceAssistant(
+        kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.Default),
+        com.clauderemote.voice.assistant.OrchestratorVoiceLink(kotlinx.coroutines.flow.MutableStateFlow(sessionOrchestrator)),
+        com.clauderemote.voice.assistant.VoiceQueue(File(System.getProperty("user.home"), ".claude-remote/voice-queue")),
+        switchedOn = { appSettings.voiceAssistantEnabled },
+    )
     val sshKeyManager = com.clauderemote.connection.SshKeyManager(prefs)
 
     // Create connector and wire SSH output → JediTerm
@@ -716,6 +723,7 @@ private fun runApp() = application {
             )
         ) {
             App(
+                voice = voiceAssistant,
                 quickAccessRequests = quickAccessRequests,
                 openSessionRequests = openSessionRequests,
                 externalShortcuts = shortcuts.requests,

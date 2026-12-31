@@ -171,6 +171,7 @@ class ExecPortTableTest {
             SessionOrchestrator.kt#forgetSession stage-a
             SessionOrchestrator.kt#forgetSession#2 stage-a
             SessionOrchestrator.kt#forgetSession#3 stage-a
+            SessionOrchestrator.kt#voiceRun stage-a
             SessionOrchestrator.kt#restoreClosed stage-a
             SessionOrchestrator.kt#fetchCommands stage-a
             SessionOrchestrator.kt#restartClaude stage-a
@@ -214,6 +215,7 @@ class ExecPortTableTest {
             UsageService.kt#fetchRateLimitsOnce stage-a
             CrdInstallService.kt#runOnce stage-a
             CrdInstallService.kt#registryExec stage-a
+            VoiceAssistant.kt#call stage-a
         """
     }
 }

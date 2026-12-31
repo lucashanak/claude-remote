@@ -1,0 +1,276 @@
+package com.clauderemote.ui
+
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.systemBars
+import androidx.compose.foundation.layout.union
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Mic
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.compositeOver
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import com.clauderemote.ui.components.FloatingSheet
+import com.clauderemote.ui.theme.CRTheme
+import com.clauderemote.ui.theme.CRThemeSnapshot
+import com.clauderemote.ui.theme.CRType
+import com.clauderemote.voice.assistant.VoiceAssistant
+import com.clauderemote.voice.assistant.VoiceCapture
+import com.clauderemote.voice.assistant.VoiceItem
+import com.clauderemote.voice.assistant.VoicePhase
+import com.clauderemote.voice.assistant.VoiceSendState
+import kotlinx.coroutines.delay
+
+/** A window at least this wide shows the panel in its corner, over a screen that stays in use; a narrower one at its bottom. */
+private val WIDE = 840.dp
+
+/**
+ * The voice assistant over whatever screen is shown: nothing while it is idle, else the dictation, the sorting, the card or
+ * what went wrong. Closing it loses nothing: what waits stays in the inbox. [overTerminal] = a raw terminal covers what is
+ * drawn in the window, so the panel gets a window of its own.
+ */
+@Composable
+internal fun VoicePanel(
+    assistant: VoiceAssistant,
+    capture: VoiceCapture,
+    targets: List<VoiceTarget>,
+    acts: VoiceCardActs,
+    onTasks: () -> Unit,
+    overTerminal: Boolean = false,
+    clock: () -> Long = System::currentTimeMillis,
+) {
+    val phase by assistant.phase.collectAsState()
+    if (phase == VoicePhase.Idle) return
+    val sends by assistant.sends.collectAsState()
+    val busy by assistant.busy.collectAsState()
+    val body: @Composable () -> Unit = {
+        VoicePanelBody(
+            phase, sends, busy, targets, clock, assistant::undoLeftMs, acts,
+            onFinish = assistant::finish, onCancel = assistant::cancel, onClose = assistant::dismiss,
+            onDictate = { assistant.dismiss(); assistant.dictate(capture) },
+            onTryAgain = { p -> if (p.queued && p.id != null) assistant.tryAgain(p.id) else p.text?.let(assistant::submitText) },
+            onTasks = { assistant.dismiss(); onTasks() },
+        )
+    }
+    // Leaving is never "throw it away": only "Zrušit" is. What was said so far is sorted.
+    val leave = { if (phase is VoicePhase.Listening) assistant.finish() else assistant.dismiss() }
+    if (overTerminal) {
+        // a window is packed to its content once, so each phase gets its own
+        androidx.compose.runtime.key(phase::class) {
+            FloatingSheet(onDismiss = leave, theme = CRThemeSnapshot.current(), maxWidth = 440.dp, widthFraction = 1f) { card ->
+                val shape = RoundedCornerShape(16.dp)
+                // the card grows when an item asks for something: room for that from the start
+                Box(card.then(if (phase is VoicePhase.Card) Modifier.height(600.dp) else Modifier).panel(shape), contentAlignment = Alignment.TopCenter) { body() }
+            }
+        }
+        return
+    }
+    PlatformBackHandler(enabled = true, onBack = leave)
+    VoicePanelFrame(dismissable = phase !is VoicePhase.Listening, onDismiss = assistant::dismiss) { body() }
+}
+
+@Composable
+private fun Modifier.panel(shape: Shape): Modifier = CRTheme.colors.let { c ->
+    // opaque in the Glass look too
+    clip(shape).background(c.surface.compositeOver(c.bg)).border(1.dp, c.border, shape)
+}
+
+/** Where the panel stands: the bottom of a narrow screen with the rest dimmed, or the corner of a wide one. */
+@Composable
+internal fun VoicePanelFrame(dismissable: Boolean, onDismiss: () -> Unit, content: @Composable () -> Unit) = BoxWithConstraints(Modifier.fillMaxSize()) {
+    val insets = Modifier.windowInsetsPadding(WindowInsets.systemBars.union(WindowInsets.ime))
+    val high = maxHeight
+    if (maxWidth >= WIDE) {
+        val shape = RoundedCornerShape(16.dp)
+        Box(
+            Modifier.align(Alignment.BottomEnd).then(insets).padding(end = 24.dp, bottom = 96.dp, top = 16.dp).width(440.dp)
+                .shadow(12.dp, shape).panel(shape).swallowTaps(),
+        ) { content() }
+        return@BoxWithConstraints
+    }
+    Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.6f)).swallowTaps { if (dismissable) onDismiss() })
+    val shape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp)
+    Box(
+        Modifier.align(Alignment.BottomCenter).fillMaxWidth().heightIn(max = high * 0.92f).panel(shape).swallowTaps().then(insets),
+    ) { content() }
+}
+
+/** What is under the panel takes no taps through it. */
+private fun Modifier.swallowTaps(onTap: () -> Unit = {}) = pointerInput(onTap) { detectTapGestures { onTap() } }
+
+/** The panel's inside, from its state alone. */
+@Composable
+internal fun VoicePanelBody(
+    phase: VoicePhase,
+    sends: Map<String, VoiceSendState>,
+    busy: Set<String>,
+    targets: List<VoiceTarget>,
+    clock: () -> Long,
+    undoLeftMs: (VoiceItem) -> Long,
+    acts: VoiceCardActs,
+    onFinish: () -> Unit,
+    onCancel: () -> Unit,
+    onClose: () -> Unit,
+    onDictate: () -> Unit,
+    onTryAgain: (VoicePhase.Problem) -> Unit,
+    onTasks: () -> Unit,
+) {
+    val c = CRTheme.colors
+    when (phase) {
+        VoicePhase.Idle -> {}
+        is VoicePhase.Listening -> Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Title(if (phase.finishing) "Dopisuju…" else "Poslouchám", Modifier.weight(1f))
+                Timer(running = !phase.finishing)
+            }
+            val scroll = rememberScrollState()
+            LaunchedEffect(phase.heard) { scroll.scrollTo(scroll.maxValue) }
+            Box(Modifier.fillMaxWidth().weight(1f, fill = false).heightIn(min = 150.dp).verticalScroll(scroll)) {
+                Text(
+                    phase.heard.ifBlank { "Mluv. Poznámka, úkol, připomínka, vzkaz pro session nebo pro Jarvise." },
+                    style = CRType.cardTitle.copy(fontSize = CRType.h2, lineHeight = CRType.h2 * 1.4f, fontWeight = FontWeight.Normal),
+                    color = if (phase.heard.isBlank()) c.textDim else c.text,
+                )
+            }
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                VoiceAction("Zrušit", onCancel, color = c.textDim)
+                Box(Modifier.weight(1f), contentAlignment = Alignment.Center) { Bars(9, moving = !phase.finishing) }
+                VoiceAction("Hotovo", onFinish, style = VoiceButtonStyle.FILLED, icon = Icons.Default.Check, enabled = !phase.finishing)
+            }
+        }
+
+        is VoicePhase.Sorting -> Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            TitleBar("Třídím…", onClose)
+            Quoted(phase.text)
+            Text("Přepis je uložený, nic se neztratí.", style = CRType.monoTiny, color = c.textDim)
+            Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) { Bars(4, moving = true) }
+        }
+
+        is VoicePhase.Card -> Column(Modifier.fillMaxWidth()) {
+            // "zítra" and what has passed are read when the card opens or changes
+            var now by remember(phase.dictation) { mutableLongStateOf(clock()) }
+            LaunchedEffect(phase.dictation) { while (true) { delay(30_000); now = clock() } }
+            TitleBar(voiceCardTitle(phase.dictation, sends), onClose, Modifier.padding(start = 16.dp, end = 4.dp, top = 8.dp))
+            Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()).padding(horizontal = 12.dp, vertical = 8.dp)) {
+                VoiceCard(phase.dictation, sends, busy, targets, now, undoLeftMs, acts)
+            }
+            Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                VoiceAction("Úkoly a poznámky", onTasks, Modifier.weight(1f, fill = false))
+                VoiceAction("Další", onDictate, style = VoiceButtonStyle.OUTLINED, icon = Icons.Default.Mic)
+            }
+        }
+
+        is VoicePhase.Problem -> Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            val lost = phase.text != null && !phase.queued
+            TitleBar(if (lost) "Diktát se neuložil" else if (phase.queued) "Diktát čeká" else "Nic nemám", onClose)
+            val shape = RoundedCornerShape(12.dp)
+            Column(
+                Modifier.fillMaxWidth().clip(shape).background(c.bg).border(1.dp, c.disconnected, shape).padding(12.dp).semantics { liveRegion = LiveRegionMode.Polite },
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                Text(phase.message, style = CRType.cardTitle, color = c.text)
+                if (phase.queued) Text(
+                    "Roztřídím ho, až to půjde. Zprávu pro session sám neodešlu.", style = CRType.bodyDim, color = c.textDim,
+                )
+                if (lost) Text("Zkus to znovu, nebo si text zkopíruj.", style = CRType.bodyDim, color = c.textDim)
+            }
+            phase.text?.let { Quoted(it, Modifier.weight(1f, fill = false)) }
+            VoiceActions {
+                VoiceAction("Zavřít", onClose, color = c.textDim)
+                if (phase.text == null) VoiceAction("Diktovat znovu", onDictate, style = VoiceButtonStyle.FILLED, icon = Icons.Default.Mic)
+                else VoiceAction("Zkusit znovu", { onTryAgain(phase) }, style = VoiceButtonStyle.FILLED)
+            }
+        }
+    }
+}
+
+@Composable
+private fun Title(text: String, modifier: Modifier = Modifier) = Text(
+    text, style = CRType.cardTitle.copy(fontSize = CRType.xl), color = CRTheme.colors.text, maxLines = 2, overflow = TextOverflow.Ellipsis,
+    modifier = modifier.semantics { liveRegion = LiveRegionMode.Polite },
+)
+
+@Composable
+private fun TitleBar(text: String, onClose: () -> Unit, modifier: Modifier = Modifier) = Row(modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+    Title(text, Modifier.weight(1f))
+    IconButton(onClick = onClose) { Icon(Icons.Default.Close, contentDescription = "Zavřít", tint = CRTheme.colors.textDim) }
+}
+
+@Composable
+private fun Quoted(text: String, modifier: Modifier = Modifier) = SelectionContainer(modifier.verticalScroll(rememberScrollState())) {
+    Text("„$text“", style = CRType.cardTitle.copy(fontWeight = FontWeight.Normal), color = CRTheme.colors.textDim)
+}
+
+@Composable
+private fun Timer(running: Boolean) {
+    var seconds by remember { mutableIntStateOf(0) }
+    LaunchedEffect(running) { while (running) { delay(1_000); seconds++ } }
+    Text("${seconds / 60}:${(seconds % 60).toString().padStart(2, '0')}", style = CRType.mono, color = CRTheme.colors.textDim)
+}
+
+/** Says "it runs", not how loud: the engines report no level. Still in power saving. */
+@Composable
+private fun Bars(n: Int, moving: Boolean) {
+    val c = CRTheme.colors
+    val beat = if (moving && !PowerSaving.enabled) rememberInfiniteTransition().animateFloat(0f, 1f, infiniteRepeatable(tween(900, easing = LinearEasing), RepeatMode.Restart)) else null
+    Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
+        repeat(n) { i ->
+            Box(
+                Modifier.size(width = 4.dp, height = 20.dp).graphicsLayer {
+                    val at = beat?.value ?: 0.25f
+                    scaleY = 0.3f + 0.7f * kotlin.math.abs(kotlin.math.sin((at + i * 0.17f) * Math.PI)).toFloat()
+                }.clip(RoundedCornerShape(2.dp)).background(if (moving) c.accent else c.border),
+            )
+        }
+    }
+}

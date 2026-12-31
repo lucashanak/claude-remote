@@ -820,6 +820,23 @@ server never sends one. `act` changes an item, a todo or a reminder, `state` is 
 - Reminders are Lukáš's own (`by` = lukas): up to 400 days ahead and 200 open, also with `cr-task remind --at "YYYY-MM-DD HH:MM"`;
   Jarvis keeps 7 days and 50 of his own. The morning briefing counts the todos due today and overdue and shows the first five as data.
 
+### Voice assistant (app half, `voice/assistant/` + `ui/Voice*.kt`)
+
+`VoiceAssistant` holds the state, one per process (`VoiceHolder` on Android, `Main.kt` on the desktop); the screens only draw it.
+
+- **A text goes to a session only from a tap on "Odeslat"** (`VoiceAssistant.send`, `handOff` for "Předat session"), once for a tap, over the
+  checked reply exec. A lost answer is `Unknown` ("nejisté"): it goes again only with `again = true`, from its own button. "Vložit do
+  konceptu" (`VoiceDesk.draft`) writes behind what the message field holds and sends nothing; for Jarvis it keeps the `[diktát]` frame,
+  else a dictated "ano" would approve his proposal.
+- **The button** (`VoiceButton`) stands in the Launcher and in the chat of a single pane, never in the raw terminal, over a question of
+  Claude, with the keyboard up, or when it is off here or on the server (`voiceButtonShown`). It is a tap or a long press or a drag,
+  never two of them.
+- **The panel** (`VoicePanel`) is drawn in the window, except over a raw terminal on the desktop, which would cover it: there it is a window
+  (`TerminalScreen.onTerminalCovers`). Closing it, also with Back, loses nothing; only "Zrušit" while listening throws words away.
+- **"Úkoly a poznámky"** reads the server once for each look, the entry in the Launcher and the Velín at most once a minute. Never on a
+  timer: a recurring read would have to be `periodic = true`. Times are shown in Prague time (`VoiceTime`).
+- Pictures of all states: `CR_SHOTS=<folder> CR_SHOTS_ONLY='^hlas'` with `ScreenGalleryTest`.
+
 ### Reading Claude's input box
 
 Several places read the box from `tmux capture-pane -p -e` before a key goes in: `ReplyGuard` (a spoken prompt, the idle

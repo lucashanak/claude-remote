@@ -64,7 +64,7 @@ import kotlinx.coroutines.withContext
 
 enum class Screen {
     LAUNCHER, CONNECT, TERMINAL, SETTINGS, LOG_VIEWER, USAGE_DASHBOARD, HISTORY, ACCOUNTS,
-    ACCOUNT_USAGE, VELIN,
+    ACCOUNT_USAGE, VELIN, VOICE_TASKS,
 }
 
 @Composable
@@ -129,6 +129,8 @@ fun App(
     openSessionRequests: kotlinx.coroutines.flow.MutableStateFlow<String?>? = null,
     /** This session's terminal is on screen with the app in front, so its alert has been seen. */
     onSessionShown: ((String) -> Unit)? = null,
+    /** The voice assistant, one per process; null = this build has none. */
+    voice: com.clauderemote.voice.assistant.VoiceAssistant? = null,
 ) {
     val scope = rememberCoroutineScope()
     // Which chat-mentioned paths the server confirmed are real files.
@@ -879,6 +881,83 @@ fun App(
     val talkProblem by com.clauderemote.voice.conversation.JarvisTalk.problem.collectAsState()
     LaunchedEffect(talkProblem) { if (!onJarvisTab && currentScreen != Screen.VELIN) talkProblem?.let { quickNotice = it } }
 
+    // ── Voice assistant ────────────────────────────────────────────────────────────────────────────────────
+    // At the root: a dictation under way survives every change of the screen.
+    val voiceCapture = com.clauderemote.voice.assistant.rememberVoiceCapture()
+    // the switch and "vrátit tlačítko na místo" are in the settings, so both are read again with the screen
+    val voiceOn = voice != null && remember(currentScreen) { appSettings.voiceAssistantEnabled }
+    val voiceServerId = remember(visibleTabs, remoteSessions) { sessionOrchestrator.jarvisServer(visibleTabs, remoteSessions)?.id }
+    val voiceTargets = remember(visibleTabs, sessionActivities, voiceServerId) {
+        voiceTargets(visibleTabs, sessionActivities, voiceServerId, sessionOrchestrator.jarvisTabIdForWatch())
+    }
+    var terminalOverVoice by remember { mutableStateOf(false) }
+    val voiceDesk = remember(voice) {
+        voice?.let { v ->
+            // the flows' current values: the desk outlives the composition that made it
+            fun shownTabs() = pendingCloses.state.value.visibleOf(tabManager.tabs.value)
+            fun serverId() = sessionOrchestrator.jarvisServer(shownTabs(), remoteSessions)?.id
+            VoiceDesk(
+                v, PromptDrafts.shared,
+                tabOf = { name ->
+                    val jarvis = if (name == null) sessionOrchestrator.jarvisTabIdForWatch() else null
+                    shownTabs().firstOrNull { if (name == null) it.id == jarvis else it.tmuxSessionName == name && it.server.id == serverId() }
+                },
+                showTab = { openPicked(it.id) },
+                attach = { name ->
+                    val remote = remoteSessions.firstOrNull { it.tmuxSession.name == name && it.server.id == serverId() }
+                    if (remote != null) attachRemote(remote)
+                    remote != null
+                },
+                showScreen = { screen ->
+                    when (screen) {
+                        "velin" -> openVelin()
+                        "tasks" -> currentScreen = Screen.VOICE_TASKS
+                        "settings" -> currentScreen = Screen.SETTINGS
+                        "history" -> currentScreen = Screen.HISTORY
+                        "launcher" -> currentScreen = Screen.LAUNCHER
+                    }
+                },
+                notice = { quickNotice = it },
+            )
+        }
+    }
+    if (voice != null) {
+        val said by voice.notice.collectAsState()
+        LaunchedEffect(said) { said?.let { quickNotice = it; voice.noticeShown() } }
+        // What is due and what waits, for the entry in the Launcher and the Velín; it also sends the dictations that wait.
+        val away by com.clauderemote.session.AppBackground.background.collectAsState()
+        val voiceServerUp = visibleTabs.any { it.server.id == voiceServerId && it.status == SessionStatus.ACTIVE }
+        val entryShown = currentScreen == Screen.LAUNCHER || currentScreen == Screen.VELIN
+        var readAtMs by remember { mutableStateOf(0L) }
+        LaunchedEffect(voiceOn, voiceServerUp, entryShown, away) {
+            val now = System.currentTimeMillis()
+            if (!voiceOn || !voiceServerUp || !entryShown || away || now - readAtMs < VOICE_READ_MS) return@LaunchedEffect
+            readAtMs = now
+            voice.refresh()
+        }
+    }
+    val voiceTasksRow: (@Composable () -> Unit)? = if (voice == null || !voiceOn) null else {
+        {
+            val overview by voice.overview.collectAsState()
+            val waiting by voice.pending.collectAsState()
+            VoiceTasksRow(overview, waiting.size, System.currentTimeMillis(), onOpen = { currentScreen = Screen.VOICE_TASKS })
+        }
+    }
+    @Composable
+    fun VoiceButtonOn(screen: com.clauderemote.storage.VoiceButtonScreen, dialog: Boolean, home: androidx.compose.ui.unit.Dp, modifier: Modifier = Modifier) {
+        val v = voice ?: return
+        val phase by v.phase.collectAsState()
+        val off by v.serverOff.collectAsState()
+        if (!voiceButtonShown(voiceOn, off, phase, keyboardOpen(), dialog)) return
+        var place by remember(screen) { mutableStateOf(appSettings.voiceButtonPlace(screen)) }
+        VoiceButton(
+            place, onPlace = { place = it; appSettings.setVoiceButtonPlace(screen, it) },
+            onDictate = { v.dictate(voiceCapture) },
+            onJarvis = { openQuick(com.clauderemote.session.QuickTarget.JARVIS_TALK) },
+            modifier = modifier, home = home,
+        )
+    }
+
     // Requests from outside (launcher shortcuts, the tile): taken once, then cleared.
     LaunchedEffect(quickAccessRequests) {
         val requests = quickAccessRequests ?: return@LaunchedEffect
@@ -1346,25 +1425,7 @@ fun App(
         } else {
             WindowInsets.systemBars.union(WindowInsets.ime)
         }
-        val invertModifier = if (invertColors && !isMobile) {
-            Modifier.drawWithContent {
-                val paint = Paint().apply {
-                    colorFilter = ColorFilter.colorMatrix(
-                        ColorMatrix(floatArrayOf(
-                            -1f, 0f, 0f, 0f, 255f,
-                            0f, -1f, 0f, 0f, 255f,
-                            0f, 0f, -1f, 0f, 255f,
-                            0f, 0f, 0f, 1f, 0f,
-                        ))
-                    )
-                }
-                drawIntoCanvas { canvas ->
-                    canvas.saveLayer(Rect(Offset.Zero, size), paint)
-                    drawContent()
-                    canvas.restore()
-                }
-            }
-        } else Modifier
+        val invertModifier = if (invertColors && !isMobile) Modifier.invertedColors() else Modifier
         // Ctrl+Shift+J / Ctrl+Shift+D on every screen; first, so the terminal's own handler never sees them.
         HostKeyBannerColumn(onEditServer = { id ->
             serverStorage.getServer(id)?.let { editingServer = it; showServerDialog = true }
@@ -1473,6 +1534,14 @@ fun App(
                             recentlyClosedSection(compact = false, showEmpty = false, collapsible = true,
                                 onHistory = { currentScreen = Screen.HISTORY })
                         },
+                        voiceTasks = voiceTasksRow,
+                    )
+                }
+
+                Screen.VOICE_TASKS -> {
+                    if (voice == null) LaunchedEffect(Unit) { currentScreen = Screen.LAUNCHER }
+                    else VoiceTasksScreen(
+                        voice, voiceTargets, onBack = { goBack() }, onDictate = { voice.dictate(voiceCapture) }, onLook = { voiceDesk?.look(it) },
                     )
                 }
 
@@ -1956,6 +2025,11 @@ fun App(
                         transcriptEntries = activeTranscript,
                         transcriptHistory = activeHistory,
                         awaitingChoice = awaitingChoice,
+                        // never over a question of Claude: the button would cover its answers
+                        chatOverlay = {
+                            VoiceButtonOn(com.clauderemote.storage.VoiceButtonScreen.CHAT, dialog = awaitingChoice, home = 64.dp)
+                        },
+                        onTerminalCovers = { terminalOverVoice = it },
                         dialogs = dialogs,
                         onDialogAct = { sid, shown, act -> sessionOrchestrator.dialogCards.answer(sid, shown, act) },
                         autoOpenTerminalOnPrompt = appSettings.autoOpenTerminalOnPrompt,
@@ -2168,6 +2242,7 @@ fun App(
                         openSeq = velinOpenSeq,
                         replies = velinReplies,
                         onNotice = { quickNotice = it },
+                        voiceTasks = voiceTasksRow,
                     )
                 }
 
@@ -2410,6 +2485,14 @@ fun App(
             )
         }
 
+        // above the "+", never over it nor over the top bar
+        if (currentScreen == Screen.LAUNCHER) VoiceButtonOn(
+            com.clauderemote.storage.VoiceButtonScreen.LAUNCHER, dialog = false, home = 84.dp, modifier = Modifier.windowInsetsPadding(insets).padding(top = 64.dp),
+        )
+        if (voice != null && voiceDesk != null) VoicePanel(
+            voice, voiceCapture, voiceTargets, voiceDesk, onTasks = { currentScreen = Screen.VOICE_TASKS }, overTerminal = terminalOverVoice,
+        )
+
         AppErrorDialog(appError, onDismiss = { appError = null })
 
         ExportServersDialog(
@@ -2460,6 +2543,28 @@ fun App(
     }
     }
 }
+
+/** "Invert colours" of the desktop: the light form of the whole window. */
+internal fun Modifier.invertedColors(): Modifier = drawWithContent {
+    val paint = Paint().apply {
+        colorFilter = ColorFilter.colorMatrix(
+            ColorMatrix(floatArrayOf(
+                -1f, 0f, 0f, 0f, 255f,
+                0f, -1f, 0f, 0f, 255f,
+                0f, 0f, -1f, 0f, 255f,
+                0f, 0f, 0f, 1f, 0f,
+            ))
+        )
+    }
+    drawIntoCanvas { canvas ->
+        canvas.saveLayer(Rect(Offset.Zero, size), paint)
+        drawContent()
+        canvas.restore()
+    }
+}
+
+/** The entry of the voice assistant reads its numbers at most this often. */
+private const val VOICE_READ_MS = 60_000L
 
 /** How long the quick-access notice ("Jarvis neběží") stays before it goes by itself. */
 private const val QUICK_NOTICE_MS = 3_500L

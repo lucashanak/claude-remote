@@ -293,6 +293,10 @@ fun TerminalScreen(
     onOpenVelin: (() -> Unit)? = null,
     /** Model id of the active session's newest answer, see [liveModel]. */
     liveModelId: String? = null,
+    /** Over the chat of a single pane, above the message field: the voice assistant's button. */
+    chatOverlay: (@Composable () -> Unit)? = null,
+    /** Told when a raw terminal starts and stops hiding what is drawn in the window (desktop). */
+    onTerminalCovers: (Boolean) -> Unit = {},
     /** What is written for each session and not sent yet. */
     drafts: PromptDrafts = PromptDrafts.shared,
     /** Claude's dialogs by session, as the chat answers them; a session without one is answered in the terminal. */
@@ -341,6 +345,8 @@ fun TerminalScreen(
     val effectiveTerminalView = if (promptAutoSwitch) CRTerminalView.Raw else terminalView
     // The raw terminal on the screen covers every overlay drawn in the window: use a window for it.
     val terminalCovers = effectiveTerminalView == CRTerminalView.Raw && overlaysHideBehindTerminal
+    val tellCovers by rememberUpdatedState(onTerminalCovers)
+    DisposableEffect(terminalCovers) { tellCovers(terminalCovers); onDispose { tellCovers(false) } }
     // the terminal off the display may take no keys (crd), and the chat has to say so
     val sendKey = if (effectiveTerminalView == CRTerminalView.Transcript) onSendChatKey else onSendCommand
 
@@ -1516,6 +1522,7 @@ fun TerminalScreen(
                                     onFontScaleChange = onTranscriptFontScaleChange,
                                     dialogCard = dialogCardOf(activeTabId),
                                 )
+                                chatOverlay?.invoke()
                             }
                         } else {
                             JumpToLatestPill(

@@ -617,6 +617,9 @@ class MainActivity : FragmentActivity() {
         // Not backed up and not moved to another phone: what is not sent stays on this device
         PromptDrafts.shared.install(com.clauderemote.storage.DraftStore(File(noBackupFilesDir, "drafts.json")))
 
+        // Voice assistant: one per process, as the drafts; its waiting dictations stay on this device too
+        val voiceAssistant = VoiceHolder.get(File(noBackupFilesDir, "voice"), appSettings)
+
         // Resurrect persisted tabs from previous app run. Restore is
         // idempotent inside the orchestrator (configuration changes that
         // recreate the Activity won't double-connect).
@@ -649,6 +652,7 @@ class MainActivity : FragmentActivity() {
                 cfg.hardKeyboardHidden == android.content.res.Configuration.HARDKEYBOARDHIDDEN_NO &&
                     cfg.keyboard != android.content.res.Configuration.KEYBOARD_NOKEYS
             App(
+                voice = voiceAssistant,
                 hardwareKeyboard = hardwareKeyboard,
                 externalShortcuts = appShortcutEvents,
                 quickAccessRequests = quickAccessRequests,

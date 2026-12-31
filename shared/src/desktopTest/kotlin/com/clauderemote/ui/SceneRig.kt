@@ -33,6 +33,9 @@ import kotlin.coroutines.ContinuationInterceptor
 /**
  * A screen driven through its semantics, dialogs included (ImageComposeScene hides the semantics of its layers), on a
  * clock that moves only with [frames].
+ *
+ * It runs on the event thread, as the app does: snapshots are applied there, and a scene on another thread now and then never
+ * drew the second of two quick changes.
  */
 @OptIn(ExperimentalComposeUiApi::class, InternalComposeUiApi::class)
 internal class SceneRig private constructor(private val w: Int, private val h: Int, private val scene: androidx.compose.ui.scene.ComposeScene, private val owners: List<SemanticsOwner>) {
@@ -82,7 +85,7 @@ internal class SceneRig private constructor(private val w: Int, private val h: I
     fun key(key: Key, type: KeyEventType) { scene.sendKeyEvent(KeyEvent(key, type)) }
 
     companion object {
-        fun run(w: Int = 500, h: Int = 1600, content: @Composable () -> Unit, act: suspend SceneRig.() -> Unit) = runBlocking {
+        fun run(w: Int = 500, h: Int = 1600, content: @Composable () -> Unit, act: suspend SceneRig.() -> Unit) = runBlocking(kotlinx.coroutines.Dispatchers.Main) {
             val owners = mutableListOf<SemanticsOwner>()
             val platform = object : PlatformContext by PlatformContext.Empty {
                 override val windowInfo = object : WindowInfo {

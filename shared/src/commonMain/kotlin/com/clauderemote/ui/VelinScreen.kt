@@ -80,6 +80,8 @@ internal fun VelinScreen(
     /** Drafts and results of the inbox; App keeps them while the Velín is closed. */
     replies: VelinReplies,
     onNotice: (String) -> Unit = {},
+    /** "Úkoly a poznámky" of the voice assistant, on top of the overview; null = not shown. */
+    voiceTasks: (@Composable () -> Unit)? = null,
 ) {
     val c = CRTheme.colors
     val m = CRTheme.metrics
@@ -299,7 +301,9 @@ internal fun VelinScreen(
                 verticalArrangement = Arrangement.spacedBy(m.cardGap),
             ) {
                 when (tab) {
-                    VelinTab.PREHLED -> overview(
+                    VelinTab.PREHLED -> {
+                      if (voiceTasks != null) item(key = "voice_tasks") { voiceTasks() }
+                      overview(
                         rows = rows, inbox = inbox, tabs = tabs, now = now, loading = remoteSessionsLoading,
                         accountTags = accountTags,
                         usageOf = { serverId, slug ->
@@ -312,7 +316,8 @@ internal fun VelinScreen(
                         onOpen = open,
                         onShowInbox = { key -> tab = VelinTab.CEKA; showItem = key },
                         onAccountUsage = onAccountUsage,
-                    )
+                      )
+                    }
                     VelinTab.CEKA -> inboxList(
                         inbox = inbox, gone = gone.map { it.first }, now = now, replies = replies,
                         rest = Velin.restOf(rows, inbox.size, remoteSessionsLoading, inbox = true),

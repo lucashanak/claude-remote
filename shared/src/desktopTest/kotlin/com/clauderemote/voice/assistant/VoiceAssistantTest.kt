@@ -153,10 +153,75 @@ class VoiceAssistantTest {
         val problem = assertIs<VoicePhase.Problem>(a.phase.value)
         assertTrue(problem.queued && problem.text == "koupit mléko")
         advanceTimeBy(VoiceAssistant.RETRY_MS + 1); runCurrent()
-        assertEquals(listOf("submit", "submit", "state"), link.calls)
+        assertEquals(listOf("submit", "submit"), link.calls)
         assertEquals(listOf("id1"), link.dictations.keys.toList(), "the same id, so the server makes it once")
         assertTrue(files().isEmpty() && a.pending.value.isEmpty())
-        assertIs<VoicePhase.Problem>(a.phase.value, "nobody waits for that card any more")
+        assertEquals("id1", assertIs<VoicePhase.Card>(a.phase.value, "the open panel said that it waits; it does not any more").dictation.id)
+    }
+
+    @Test fun aClosedPanelStaysClosedWhenTheDictationGoesLater() = runTest {
+        val a = app()
+        link.loseAnswers = 1
+        a.submitText("koupit mléko"); runCurrent()
+        a.dismiss()
+        advanceTimeBy(VoiceAssistant.RETRY_MS + 1); runCurrent()
+        assertTrue(a.pending.value.isEmpty())
+        assertEquals(VoicePhase.Idle, a.phase.value)
+    }
+
+    @Test fun tryingAgainShowsHowItEnds() = runTest {
+        val a = app()
+        link.server = false
+        a.submitText("koupit mléko"); runCurrent()
+        val id = assertIs<VoicePhase.Problem>(a.phase.value).id!!
+        a.tryAgain(id); assertEquals(VoicePhase.Sorting(id, "koupit mléko"), a.phase.value)
+        runCurrent()
+        assertIs<VoicePhase.Problem>(a.phase.value)
+        link.server = true
+        a.dismiss(); a.tryAgain(id); runCurrent()
+        assertEquals(id, assertIs<VoicePhase.Card>(a.phase.value).dictation.id)
+        assertEquals(1, link.dictations.size)
+        a.tryAgain(id)
+        assertEquals(VoicePhase.Idle, a.phase.value, "nothing waits any more")
+    }
+
+    // ── "Předat session" (R1) ──────────────────────────────────────────────────────────────────────────────────
+
+    private val todo = VoiceTodo("t1", "Doplnit ceník", null, false, false, 1, null)
+
+    @Test fun aTodoIsHandedOverOnceForOneTapAndStaysOpen() = runTest {
+        link.todos += todo
+        val a = app()
+        val gate = CompletableDeferred<Unit>()
+        link.whileSending = { gate.await() }
+        a.handOff(todo, "claude-box-k", "Doplň ceník."); runCurrent()
+        a.handOff(todo, "claude-box-k", "Doplň ceník."); runCurrent()
+        gate.complete(Unit); runCurrent()
+        assertEquals(listOf("claude-box-k" to "Doplň ceník."), link.typed.toList())
+        assertEquals(VoiceSendState.Sent, a.sends.value[VoiceAssistant.handOffKey("t1")])
+        assertFalse(link.todos.single().done)
+        assertEquals(listOf("state"), link.calls, "the server is told nothing: it knows no hand-over")
+    }
+
+    @Test fun aHandOverNobodyKnowsAboutIsNotRepeatedAlsoAfterARestart() = runTest {
+        link.todos += todo
+        link.sends = { VoiceSendResult.Unknown }
+        app().handOff(todo, "claude-box-k", "Doplň ceník."); runCurrent()
+        val a = app()
+        link.sends = { VoiceSendResult.Sent }
+        a.handOff(todo, "claude-box-k", "Doplň ceník."); runCurrent()
+        assertEquals(1, link.typed.size)
+        a.handOff(todo, "claude-box-k", "Doplň ceník.", again = true); runCurrent()
+        assertEquals(2, link.typed.size, "only on the user's word")
+    }
+
+    @Test fun aTodoThatIsDoneOrUnknownIsNotHandedOver() = runTest {
+        val a = app()
+        a.handOff(todo, "claude-box-k", "Doplň ceník."); runCurrent()
+        link.todos += todo.copy(done = true)
+        a.handOff(todo, "claude-box-k", "Doplň ceník."); runCurrent()
+        assertIs<VoiceSendState.Refused>(a.sends.value[VoiceAssistant.handOffKey("t1")])
+        assertTrue(link.typed.isEmpty() && files().isEmpty())
     }
 
     @Test fun aKilledAppGoesOnWithWhatItHad() = runTest {

@@ -60,9 +60,10 @@ sealed interface VoicePhase {
     data class Card(val dictation: VoiceDictation) : VoicePhase
     /**
      * [message] is Czech. [text] = what was said, if anything: [queued] it waits on this device and goes by itself later;
-     * not [queued] it is nowhere else (the disk is full), offer [VoiceAssistant.submitText] with it.
+     * not [queued] it is nowhere else (the disk is full), offer [VoiceAssistant.submitText] with it. [id] = the queued
+     * dictation, for [VoiceAssistant.tryAgain].
      */
-    data class Problem(val message: String, val text: String? = null, val queued: Boolean = false) : VoicePhase
+    data class Problem(val message: String, val text: String? = null, val queued: Boolean = false, val id: String? = null) : VoicePhase
 }
 
 /** "Odeslat" of one item; an item not in [VoiceAssistant.sends] was not sent from here. */
@@ -245,6 +246,18 @@ class VoiceAssistant(
     /** Send what waits on this device now, without the wait after a failure. */
     fun flush() { scope.launch { flushAll() } }
 
+    /** The user wants a waiting dictation sorted now and looks on: how it ends is shown. */
+    fun tryAgain(pendingId: String) {
+        val d = _pending.value.firstOrNull { it.id == pendingId } ?: return dismiss()
+        val sorting = VoicePhase.Sorting(d.id, d.text)
+        _phase.update { if (it is VoicePhase.Listening) it else sorting }
+        scope.launch {
+            submit(d)
+            // sent meanwhile by the retry in the background: its items are in the inbox
+            _phase.compareAndSet(sorting, VoicePhase.Idle)
+        }
+    }
+
     /** Forget a dictation the server does not have (the user's own decision; it is nowhere else). */
     fun drop(pendingId: String) {
         _pending.update { list -> list.filter { it.id != pendingId } }
@@ -269,7 +282,7 @@ class VoiceAssistant(
             else -> null
         }
         if (got == null || problem != null) {
-            show(d.id, VoicePhase.Problem("$problem $KEPT", d.text, queued = true))
+            show(d.id, VoicePhase.Problem("$problem $KEPT", d.text, queued = true, id = d.id))
             val never = reply is VoiceReply.Refused && reply.error in NEVER
             if (!never && reply !is VoiceReply.Missing && got?.state != VoiceSort.OFF) retryLater()
             return never
@@ -285,11 +298,11 @@ class VoiceAssistant(
         true
     }
 
-    /** Only while the user still waits for that very dictation. */
+    /** Only while the user still looks at that very dictation. */
     private fun show(id: String, next: VoicePhase): Boolean {
         while (true) {
             val now = _phase.value
-            if ((now as? VoicePhase.Sorting)?.id != id) return false
+            if ((now as? VoicePhase.Sorting)?.id != id && (now as? VoicePhase.Problem)?.id != id) return false
             if (_phase.compareAndSet(now, next)) return true
         }
     }
@@ -382,31 +395,68 @@ class VoiceAssistant(
             return refused("Položka se mezitím změnila, neposláno. Podívej se na ni znovu.")
         }
         if (!there.sendable) return refused(if (there.needs != null) "Vyber nejdřív session, neposláno." else "Tahle položka už je vyřízená, neposláno.")
-        return withContext(NonCancellable) {
-            val delivery = VoiceDelivery(item.id, newId(), clock())
-            try {
-                withContext(io) { queue.put(delivery) }
-            } catch (e: IOException) {
-                FileLogger.error(TAG, "delivery of ${item.id} not written", e)
-                return@withContext refused("Do zařízení nejde zapisovat, neposláno.")
-            }
-            val result = try {
-                if (item.kind == VoiceKind.JARVIS) link.toJarvis(item.text) else link.toSession(item.session!!, item.text)
-            } catch (e: Exception) {
-                FileLogger.error(TAG, "delivery of ${item.id} broke off", e)
-                VoiceSendResult.Unknown
-            }
-            FileLogger.log(TAG, "item ${item.id} (${item.text.length} chars): ${result::class.simpleName}")
-            when (result) {
-                VoiceSendResult.Sent -> { keep(delivery.copy(sent = true)); VoiceSendState.Sent }
-                VoiceSendResult.Unknown -> VoiceSendState.Unknown
-                is VoiceSendResult.Refused -> {
-                    // an earlier try that may have gone in stays on record
-                    if (refused(result.message) is VoiceSendState.Refused) withContext(io) { queue.removeDelivery(item.id) }
-                    refused(result.message)
-                }
+        return deliver(VoiceDelivery(item.id, newId(), clock()), item.text.length, refused) {
+            if (item.kind == VoiceKind.JARVIS) link.toJarvis(item.text) else link.toSession(item.session!!, item.text)
+        }
+    }
+
+    /** One [type] of the text, with a [record] on the disk before it: a killed app must not think that nothing went. */
+    private suspend fun deliver(
+        record: VoiceDelivery, chars: Int, refused: (String) -> VoiceSendState, type: suspend () -> VoiceSendResult,
+    ): VoiceSendState = withContext(NonCancellable) {
+        try {
+            withContext(io) { queue.put(record) }
+        } catch (e: IOException) {
+            FileLogger.error(TAG, "delivery of ${record.item} not written", e)
+            return@withContext refused("Do zařízení nejde zapisovat, neposláno.")
+        }
+        val result = try {
+            type()
+        } catch (e: Exception) {
+            FileLogger.error(TAG, "delivery of ${record.item} broke off", e)
+            VoiceSendResult.Unknown
+        }
+        FileLogger.log(TAG, "item ${record.item} ($chars chars): ${result::class.simpleName}")
+        when (result) {
+            VoiceSendResult.Sent -> { keep(record.copy(sent = true)); VoiceSendState.Sent }
+            VoiceSendResult.Unknown -> VoiceSendState.Unknown
+            is VoiceSendResult.Refused -> refused(result.message).also {
+                // an earlier try that may have gone in stays on record
+                if (it is VoiceSendState.Refused) withContext(io) { queue.removeDelivery(record.item) }
             }
         }
+    }
+
+    /**
+     * "Předat session": [text] of [todo] into [session], once for one tap; the todo itself stays as it is. How it went is
+     * also in [sends] under [handOffKey]: an [VoiceSendState.Unknown] one goes again only with [again], also after a restart.
+     */
+    fun handOff(todo: VoiceTodo, session: String, text: String, again: Boolean = false): Deferred<VoiceSendState> = scope.async {
+        loaded.join()
+        val key = handOffKey(todo.id)
+        val before = synchronized(lock) {
+            val now = _sends.value[key]
+            if (now == VoiceSendState.Sending || now == VoiceSendState.Unknown && !again) return@async now
+            _sends.update { it + (key to VoiceSendState.Sending) }
+            now
+        }
+        fun refused(message: String) = if (before == VoiceSendState.Unknown) { _notice.value = message; before } else VoiceSendState.Refused(message)
+        val after = try {
+            val known = if (switchedOn()) readState() else null
+            when {
+                !switchedOn() -> refused("Hlasový asistent je vypnutý, neposláno.")
+                known == null -> refused("Server neodpověděl, neposláno.")
+                !known.enabled -> refused("$SERVER_OFF Neposláno.")
+                known.todos.none { it.id == todo.id && !it.done } -> refused("Tenhle úkol už není otevřený, neposláno.")
+                // nothing to tell the server: it knows no hand-over, the record is for this device
+                else -> deliver(VoiceDelivery(key, newId(), clock(), told = true), text.length, ::refused) { link.toSession(session, text) }
+            }
+        } catch (e: Throwable) {
+            _sends.update { it + (key to VoiceSendState.Unknown) }
+            throw e
+        }
+        _sends.update { it + (key to after) }
+        after
     }
 
     /** The user looked: the text of an [VoiceSendState.Unknown] item is in the session. */
@@ -535,6 +585,9 @@ class VoiceAssistant(
     }
 
     companion object {
+        /** [handOff] of this todo in [sends]. */
+        fun handOffKey(todoId: String) = "handoff-$todoId"
+
         private const val TAG = "VoiceAssistant"
         private const val NOTHING_HEARD = "Nic jsem neslyšel."
         private const val SERVER_OFF = "Hlasový asistent je na serveru vypnutý."

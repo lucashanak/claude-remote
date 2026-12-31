@@ -107,6 +107,8 @@ internal fun LauncherScreen(
     sessionBadges: Map<String, String> = emptyMap(),
     /** "Nedávno zavřené" between Sessions and Servers (§3.9); null = not shown. */
     recentlyClosed: (@Composable () -> Unit)? = null,
+    /** "Úkoly a poznámky" of the voice assistant, first in the list; null = not shown. */
+    voiceTasks: (@Composable () -> Unit)? = null,
     /** Priority sessions (★) per server: serverId → tmux names; shown in their own section ([LauncherPriority]). */
     priorities: Map<String, Set<String>> = emptyMap(),
     /** Mark / unmark an un-attached session (it has no context menu); a tab's mark is in [onSessionLongPress]'s menu. */
@@ -212,6 +214,8 @@ internal fun LauncherScreen(
                 contentPadding = PaddingValues(start = m.sectionPad, end = m.sectionPad, top = 0.dp, bottom = 80.dp),
                 verticalArrangement = Arrangement.spacedBy(m.cardGap),
             ) {
+                if (voiceTasks != null && !search.active) item(key = "voice_tasks") { voiceTasks() }
+
                 // ── Needs attention (pinned) ──────────────────────────
                 // Active sessions awaiting approval from the user only.
                 val needsAttention: List<ClaudeSession> = shownTabs
