@@ -126,6 +126,19 @@ class TranscriptViewTest {
         fun wheel(dy: Float, times: Int = 1, pause: Long = 60) = repeat(times) {
             scene.sendPointerEvent(PointerEventType.Scroll, Offset(300f, height - 60f), scrollDelta = Offset(0f, dy)); settle(pause)
         }
+        /**
+         * The wheel's scroll is over and the view has seen it: the prompt arrows count down (1.5 s, the only long delay here).
+         * Compose holds the scroll open for up to 50 ms after its last step in case another one comes, by the real clock
+         * whatever the scene's is (its dispatcher leaves withTimeout to the default one), and until then refuses a scroll of ours.
+         */
+        fun wheelEnded() {
+            val giveUp = System.nanoTime() + 20_000_000_000
+            while (!time.hasDelay(1000)) {
+                check(System.nanoTime() < giveUp) { "the scroll of the wheel did not end" }
+                Thread.sleep(1)
+                settle(16)
+            }
+        }
         /** A finger pulls the list down by [dy] and is held there for a while. */
         fun drag(dy: Float) {
             fun touch(e: PointerEventType, y: Float) = scene.sendPointerEvent(e, Offset(300f, y), type = PointerType.Touch)
@@ -356,7 +369,7 @@ class TranscriptViewTest {
         Chat(e).use {
             // A prompt's bubble at the top of the list, by the colour of its background.
             fun promptOnTop(s: Shot) = s.image.getRGB(300, 60) == bubble
-            it.wheel(-1f)
+            it.wheel(-1f); it.wheelEnded()
             assertFalse(promptOnTop(it.shot("sipka-pred")))
             it.click(575f, 213f); it.idle()
             val second = it.shot("sipka-druha")
