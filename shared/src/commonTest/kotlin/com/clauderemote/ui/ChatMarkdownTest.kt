@@ -37,7 +37,7 @@ class ChatMarkdownTest {
 
     @Test fun tagsStayInTextAndInInlineCode() {
         assertEquals("Typ List<String> a  Map<K>  a <Foo/>", drawn("Typ List<String> a `Map<K>` a <Foo/>"))
-        assertEquals("piš <a@b.cz>", drawn("piš <a@b.cz>"))
+        assertEquals("piš <a@b.xx>", drawn("piš <a@b.xx>"))
         assertEquals("https://a.cz/~u", drawn("<https://a.cz/~u>"))
     }
 

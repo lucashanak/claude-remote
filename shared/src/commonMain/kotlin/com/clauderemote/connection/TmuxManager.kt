@@ -226,8 +226,8 @@ object TmuxManager {
                     "TmuxManager", "tombstone before kill failed for $sessionName: ${e.message}", e
                 )
             }
-            // `-t '=name'`: plain `-t` prefix-matches, so killing "proj--cashy"
-            // would also hit a live "proj--cashy-2" (measured on tmux 3.5a).
+            // `-t '=name'`: plain `-t` prefix-matches, so killing "proj--kasa"
+            // would also hit a live "proj--kasa-2" (measured on tmux 3.5a).
             // `=` forces an exact-name match for a target-session.
             execCommand(session, "tmux kill-session -t '=${sessionName.replace("'", "'\\''")}'")
             true

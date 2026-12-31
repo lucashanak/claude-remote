@@ -4,7 +4,7 @@
 #
 #   snapshot.sh [ROOT]
 #
-# ROOT defaults to /home/lucas/claude-remote/.omc/research/relay-design/metrics.
+# ROOT defaults to .omc/research/relay-design/metrics of the checkout this script is in.
 # Environment (for tests; defaults are the live paths):
 #   RELAY_LOGS_DIR   directory with <device>.log         (default ~/.claude-remote/logs)
 #   RELAY_SERVER_DIR directory with drift.log/forget.log (default ~/.claude-remote)
@@ -17,7 +17,7 @@
 # The only thing touched outside ROOT is a read-only 'tmux display -p' on the default socket.
 set -u
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-root="${1:-/home/lucas/claude-remote/.omc/research/relay-design/metrics}"
+root="${1:-$(cd "$here/../.." && pwd)/.omc/research/relay-design/metrics}"
 logs="${RELAY_LOGS_DIR:-$HOME/.claude-remote/logs}"
 srv="${RELAY_SERVER_DIR:-$HOME/.claude-remote}"
 

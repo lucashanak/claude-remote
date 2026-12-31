@@ -85,7 +85,11 @@ enum class VoiceSort(val wire: String) {
 }
 
 /** A dictation the server has. */
-data class VoiceDictation(val id: String, val text: String, val state: VoiceSort, val items: List<VoiceItem>, val atMs: Long? = null)
+data class VoiceDictation(
+    val id: String, val text: String, val state: VoiceSort, val items: List<VoiceItem>, val atMs: Long? = null,
+    /** Why it was left unsorted, in the server's words; null = the card's own. */
+    val message: String? = null,
+)
 
 data class VoiceTodo(
     val id: String, val text: String, val dueMs: Long?, val allDay: Boolean, val done: Boolean, val createdAtMs: Long?, val doneAtMs: Long?,
@@ -119,13 +123,12 @@ data class VoiceDoc(val title: String, val url: String?, val updatedMs: Long?, v
 /** `cr-voice ask` and `answer`. [cites] are indexes into [docs]. */
 data class VoiceAsk(val id: String, val state: VoiceAnswerState, val docs: List<VoiceDoc>, val answer: String?, val cites: List<Int>)
 
-/** The only host a link of an answer may lead to. */
-private const val WIKI_HOST = "wiki.hanaktech.org"
-
-/** [url] if it may be opened: https, the wiki's own host, nothing that could make it look like another. */
-internal fun wikiLink(url: String): String? {
+/** [url] if it may be opened: https, the host of [wiki] (the server's `state`; null = none), nothing that could make it look like another. */
+internal fun wikiLink(url: String, wiki: String?): String? {
+    val w = try { wiki?.let(::URI) } catch (_: URISyntaxException) { null }
+    val host = w?.takeIf { it.scheme == "https" }?.host ?: return null
     val u = try { URI(url) } catch (_: URISyntaxException) { return null }
-    return url.takeIf { u.scheme == "https" && WIKI_HOST.equals(u.host, ignoreCase = true) && u.rawUserInfo == null && (u.port == -1 || u.port == 443) }
+    return url.takeIf { u.scheme == "https" && host.equals(u.host, ignoreCase = true) && u.rawUserInfo == null && (u.port == -1 || u.port == 443) }
 }
 
 /** `cr-voice state`: all the tasks screen shows. */
@@ -140,6 +143,8 @@ data class VoiceOverview(
     val notes: List<VoiceNote>,
     /** The server can be asked about the wiki. */
     val wiki: Boolean = false,
+    /** The wiki's own address, the only one links lead to; null = the server names none. */
+    val wikiUrl: String? = null,
 )
 
 /** The answer to one action: whatever the server gave back of the thing it changed. */
@@ -242,7 +247,7 @@ internal object VoiceParse {
     }
 
     fun dictation(o: JsonObject): VoiceDictation? = o.str("id")?.let { id ->
-        VoiceDictation(id, o.str("text").orEmpty(), VoiceSort.of(o.str("state")), o.rows("items", ::item), o.ms("at"))
+        VoiceDictation(id, o.str("text").orEmpty(), VoiceSort.of(o.str("state")), o.rows("items", ::item), o.ms("at"), o.str("message")?.takeIf { it.isNotBlank() })
     }
 
     fun changed(o: JsonObject) = VoiceChanged(
@@ -253,10 +258,10 @@ internal object VoiceParse {
 
     fun overview(o: JsonObject) = VoiceOverview(
         o.flag("enabled") ?: true, o.ms("now"), o.rows("todos", ::todo), o.rows("reminders", ::reminder), o.rows("inbox", ::dictation),
-        o.rows("notes", ::note), wiki = o["wiki"] is JsonObject,
+        o.rows("notes", ::note), wiki = o["wiki"] is JsonObject, wikiUrl = (o["wiki"] as? JsonObject)?.str("url"),
     )
 
-    fun ask(o: JsonObject): VoiceAsk? {
+    fun ask(o: JsonObject, wikiUrl: String?): VoiceAsk? {
         val a = o["ask"] as? JsonObject ?: return null
         val id = a.str("id") ?: return null
         val answer = a.str("answer")?.takeIf { it.isNotBlank() }?.take(MAX_ANSWER)
@@ -270,7 +275,7 @@ internal object VoiceParse {
         val docs = (a["docs"] as? JsonArray).orEmpty().take(MAX_DOCS).map { row ->
             val d = row as? JsonObject
             VoiceDoc(
-                d?.str("title").orEmpty().take(MAX_TITLE), d?.str("url")?.let(::wikiLink), d?.ms("updated"), d?.str("excerpt").orEmpty().take(MAX_EXCERPT),
+                d?.str("title").orEmpty().take(MAX_TITLE), d?.str("url")?.let { wikiLink(it, wikiUrl) }, d?.ms("updated"), d?.str("excerpt").orEmpty().take(MAX_EXCERPT),
             )
         }
         val cites = (a["cites"] as? JsonArray).orEmpty().mapNotNull { c -> (c as? JsonPrimitive)?.takeIf { !it.isString }?.intOrNull }

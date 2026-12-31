@@ -341,7 +341,7 @@ def _usage_watch(env, a, now):
     try:
         below = int(a.value)
     except (TypeError, ValueError):
-        raise Refused("cr-task watch usage <účet> <procenta>, např. usage nekrachni 50")
+        raise Refused("cr-task watch usage <účet> <procenta>, např. usage nordlicht 50")
     if not 1 <= below <= 100:
         raise Refused("procenta jsou 1 až 100")
     usage = J.read_usage(env, now)

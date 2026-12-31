@@ -874,7 +874,7 @@ class ScreenGalleryTest {
             shot("hlas-ukoly", "schranka", voiceSizes, settle = 40, content = screen(full, VoiceTab.INBOX))
             shot("hlas-ukoly", "poznamky", voiceSizes, settle = 40, content = screen(full, VoiceTab.NOTES))
             shot("hlas-ukoly", "nabidka", listOf(phone, desktop), settle = 40, act = { click("Další možnosti") }, content = screen(full, VoiceTab.TODAY))
-            shot("hlas-ukoly", "predat", voiceBasic + narrow, settle = 40, act = { click("Další možnosti"); click("Předat session…"); click("kontexta") }, content = screen(full, VoiceTab.TODAY))
+            shot("hlas-ukoly", "predat", voiceBasic + narrow, settle = 40, act = { click("Další možnosti"); click("Předat session…"); click("korvetta") }, content = screen(full, VoiceTab.TODAY))
             shot("hlas-ukoly", "zahodit", listOf(phone), settle = 40, act = { click("Zahodit") }, content = screen(full, VoiceTab.INBOX))
             shot("hlas-ukoly", "termin", listOf(phone, desktop), settle = 40, act = { click("Termín") }, content = screen(full, VoiceTab.TODOS))
             shot("hlas-ukoly", "prazdne", listOf(phone, desktop), settle = 40, content = screen(assistant("empty", fill = false), VoiceTab.TODAY))

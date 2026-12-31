@@ -65,12 +65,12 @@ class Base(TM.Base):
         super().setUp()
         fx = self.fx
         self.proj = {}
-        for p in ("kontexta", "rag", "kontexta-deploy", "jarvis"):
+        for p in ("korvetta", "rag", "korvetta-deploy", "jarvis"):
             self.proj[p] = os.path.join(fx.home, p)
             os.makedirs(self.proj[p], exist_ok=True)
-        fx.write_manifest([{"tmuxSessionName": "claude-server-kontexta-yolo--a", "folder": self.proj["kontexta"]},
+        fx.write_manifest([{"tmuxSessionName": "claude-server-korvetta-yolo--a", "folder": self.proj["korvetta"]},
                            {"tmuxSessionName": "claude-server-rag-yolo", "folder": self.proj["rag"]},
-                           {"tmuxSessionName": "claude-server-kd-yolo", "folder": self.proj["kontexta-deploy"]},
+                           {"tmuxSessionName": "claude-server-kd-yolo", "folder": self.proj["korvetta-deploy"]},
                            {"tmuxSessionName": "claude-server-jarvis--jarvis", "folder": self.proj["jarvis"]}])
         bin_ = os.path.join(fx.cr, "bin")
         os.makedirs(bin_, exist_ok=True)
@@ -78,15 +78,15 @@ class Base(TM.Base):
             f.write(ATRAPA)
         os.chmod(os.path.join(bin_, "cr-session"), 0o755)
         os.makedirs(os.path.join(fx.home, "cr-resp"), exist_ok=True)
-        for a in ("lukas-kontexta-cz", "hanakl@nekrachni.cz"):
+        for a in ("libor-korvetta-xx", "havell@nordlicht.xx"):
             self.login(a)
         self.login("default")
         with open(os.path.join(fx.cr, "folder-policies.json"), "w") as f:
-            json.dump({"kontexta": {"defaultAccountSlug": "lukas-kontexta-cz",
-                                    "allowedAccountSlugs": ["lukas-kontexta-cz", "hanakl@nekrachni.cz"]}}, f)
-        fx.usage("lukas-kontexta-cz", 20, 50)
-        fx.usage("hanakl@nekrachni.cz", 10, 30)
-        self.allow(TARGET, "claude-server-kontexta-yolo--pdf", "claude-server-kontexta-yolo")
+            json.dump({"korvetta": {"defaultAccountSlug": "libor-korvetta-xx",
+                                    "allowedAccountSlugs": ["libor-korvetta-xx", "havell@nordlicht.xx"]}}, f)
+        fx.usage("libor-korvetta-xx", 20, 50)
+        fx.usage("havell@nordlicht.xx", 10, 30)
+        self.allow(TARGET, "claude-server-korvetta-yolo--pdf", "claude-server-korvetta-yolo")
         self.ops = self.make_ops()
 
     def login(self, slug):
@@ -153,9 +153,9 @@ class Base(TM.Base):
 
 class NamesTest(unittest.TestCase):
     def test_build_matches_the_apps_builder(self):
-        self.assertEqual(JO.build_name("/home/u/kontexta", "pdf sloupce"), "claude-server-kontexta-yolo--pdf-sloupce")
-        self.assertEqual(JO.build_name("/home/u/kontexta", ""), "claude-server-kontexta-yolo")
-        self.assertEqual(JO.build_name("/home/u/nekrachni.plus", "a:b"), "claude-server-nekrachni_plus-yolo--a_b")
+        self.assertEqual(JO.build_name("/home/u/korvetta", "pdf sloupce"), "claude-server-korvetta-yolo--pdf-sloupce")
+        self.assertEqual(JO.build_name("/home/u/korvetta", ""), "claude-server-korvetta-yolo")
+        self.assertEqual(JO.build_name("/home/u/nordlicht.plus", "a:b"), "claude-server-nordlicht_plus-yolo--a_b")
         self.assertEqual(JO.build_name("/w/C#", "a#b"), "claude-server-C#-yolo--a#b")
         long = JO.build_name("/w/" + "f" * 80, "alias")
         self.assertTrue(long.endswith("-yolo--alias"))
@@ -175,11 +175,11 @@ class NamesTest(unittest.TestCase):
             self.assertEqual(got, r[-1], r)
 
     def test_fresh_name_numbers_before_the_tail(self):
-        taken = {"claude-server-kontexta-yolo--pdf", "claude-server-kontexta-2-yolo--pdf"}
-        self.assertEqual(JO.fresh_name("/h/kontexta", "pdf", taken), "claude-server-kontexta-3-yolo--pdf")
-        self.assertEqual(JO.fresh_name("/h/kontexta", "", {"claude-server-kontexta-yolo"}),
-                         "claude-server-kontexta-2-yolo")
-        self.assertEqual(J.parse_name("claude-server-kontexta-3-yolo--pdf"), ("kontexta-3", "pdf", True))
+        taken = {"claude-server-korvetta-yolo--pdf", "claude-server-korvetta-2-yolo--pdf"}
+        self.assertEqual(JO.fresh_name("/h/korvetta", "pdf", taken), "claude-server-korvetta-3-yolo--pdf")
+        self.assertEqual(JO.fresh_name("/h/korvetta", "", {"claude-server-korvetta-yolo"}),
+                         "claude-server-korvetta-2-yolo")
+        self.assertEqual(J.parse_name("claude-server-korvetta-3-yolo--pdf"), ("korvetta-3", "pdf", True))
 
 
 class IdTest(unittest.TestCase):
@@ -232,39 +232,39 @@ class IdTest(unittest.TestCase):
 class PolicyTest(Base):
     def test_canonical_folder(self):
         h = "/home/u"
-        for raw, want in (("kontexta", "~/kontexta"), ("~/kontexta/", "~/kontexta"), ("/home/u/kontexta", "~/kontexta"),
+        for raw, want in (("korvetta", "~/korvetta"), ("~/korvetta/", "~/korvetta"), ("/home/u/korvetta", "~/korvetta"),
                           ("/home/u", "~"), ("/srv//x/", "/srv/x"), (".", "~"), ("./a", "~/a")):
             self.assertEqual(JO.canonical_folder(raw, h), want, raw)
 
     def test_most_specific_rule_wins_and_siblings_are_not_covered(self):
         with open(os.path.join(self.fx.cr, "folder-policies.json"), "w") as f:
-            json.dump({"kontexta": {"defaultAccountSlug": "a", "allowedAccountSlugs": ["a"]},
-                       "~/kontexta/sub": {"defaultAccountSlug": "b", "allowedAccountSlugs": []}}, f)
+            json.dump({"korvetta": {"defaultAccountSlug": "a", "allowedAccountSlugs": ["a"]},
+                       "~/korvetta/sub": {"defaultAccountSlug": "b", "allowedAccountSlugs": []}}, f)
         h = self.fx.home
-        self.assertEqual(JO.policy_for(self.env, h + "/kontexta")[1]["defaultAccountSlug"], "a")
-        self.assertEqual(JO.policy_for(self.env, h + "/kontexta/x/y")[1]["defaultAccountSlug"], "a")
-        self.assertEqual(JO.policy_for(self.env, h + "/kontexta/sub/z")[1]["defaultAccountSlug"], "b")
-        self.assertEqual(JO.policy_for(self.env, h + "/kontexta-deploy"), (None, {}))
+        self.assertEqual(JO.policy_for(self.env, h + "/korvetta")[1]["defaultAccountSlug"], "a")
+        self.assertEqual(JO.policy_for(self.env, h + "/korvetta/x/y")[1]["defaultAccountSlug"], "a")
+        self.assertEqual(JO.policy_for(self.env, h + "/korvetta/sub/z")[1]["defaultAccountSlug"], "b")
+        self.assertEqual(JO.policy_for(self.env, h + "/korvetta-deploy"), (None, {}))
 
     def test_pick_default_then_the_least_loaded_allowed(self):
-        f = self.proj["kontexta"]
+        f = self.proj["korvetta"]
         p = JO.pick_account(self.env, f, self.fx.clock.ms)
-        self.assertEqual((p["account"], p["ok"], p["alternative"]), ("lukas-kontexta-cz", True, None))
-        self.fx.usage("lukas-kontexta-cz", 20, 100)  # the live example: a spent week
+        self.assertEqual((p["account"], p["ok"], p["alternative"]), ("libor-korvetta-xx", True, None))
+        self.fx.usage("libor-korvetta-xx", 20, 100)  # the live example: a spent week
         p = JO.pick_account(self.env, f, self.fx.clock.ms)
-        self.assertEqual((p["account"], p["ok"], p["alternative"]), ("lukas-kontexta-cz", False, "hanakl@nekrachni.cz"))
+        self.assertEqual((p["account"], p["ok"], p["alternative"]), ("libor-korvetta-xx", False, "havell@nordlicht.xx"))
         self.assertIn("týden", p["why"])
-        self.fx.usage("hanakl@nekrachni.cz", 90, 10)  # 5 h over 85 %
+        self.fx.usage("havell@nordlicht.xx", 90, 10)  # 5 h over 85 %
         p = JO.pick_account(self.env, f, self.fx.clock.ms)
         self.assertIsNone(p["alternative"])  # never outside the policy (default / the other accounts are not allowed)
 
     def test_logged_out_is_not_suitable_and_old_usage_is_unknown(self):
-        os.unlink(os.path.join(self.fx.cr, "accounts", "lukas-kontexta-cz", ".credentials.json"))
-        p = JO.pick_account(self.env, self.proj["kontexta"], self.fx.clock.ms)
-        self.assertEqual((p["ok"], p["alternative"], p["why"]), (False, "hanakl@nekrachni.cz", "není přihlášený"))
-        self.login("lukas-kontexta-cz")
-        self.fx.usage("lukas-kontexta-cz", 99, 99, fetched_s=self.fx.clock.ms // 1000 - 3600)
-        p = JO.pick_account(self.env, self.proj["kontexta"], self.fx.clock.ms)
+        os.unlink(os.path.join(self.fx.cr, "accounts", "libor-korvetta-xx", ".credentials.json"))
+        p = JO.pick_account(self.env, self.proj["korvetta"], self.fx.clock.ms)
+        self.assertEqual((p["ok"], p["alternative"], p["why"]), (False, "havell@nordlicht.xx", "není přihlášený"))
+        self.login("libor-korvetta-xx")
+        self.fx.usage("libor-korvetta-xx", 99, 99, fetched_s=self.fx.clock.ms // 1000 - 3600)
+        p = JO.pick_account(self.env, self.proj["korvetta"], self.fx.clock.ms)
         self.assertEqual((p["ok"], p["usage"]["known"]), (True, False))
 
     def test_no_policy_takes_the_first_account(self):
@@ -282,15 +282,15 @@ class ProjectsTest(Base):
                        {"tmuxName": "claude-server-gone-yolo", "at": "2026-11-06T17:20:03Z", "cwd": "/nonexistent"},
                        {"tmuxName": "claude-server-etc-yolo", "at": "2026-11-06T17:20:03Z", "cwd": "/etc"})
         with open(os.path.join(self.fx.cr, "folder-policies.json"), "w") as f:
-            json.dump({"~/frompolicy": {}, "/home/u/x::kontexta": {}}, f)
+            json.dump({"~/frompolicy": {}, "/home/u/x::korvetta": {}}, f)
         k = set(JO.known_projects(self.env).values())
-        self.assertEqual(k, {"kontexta", "rag", "kontexta-deploy", "fromclosed", "frompolicy"})  # no jarvis, /etc, home
+        self.assertEqual(k, {"korvetta", "rag", "korvetta-deploy", "fromclosed", "frompolicy"})  # no jarvis, /etc, home
 
     def test_resolve(self):
-        self.assertEqual(JO.resolve_project(self.env, "Kontexta"), (self.proj["kontexta"], None))
+        self.assertEqual(JO.resolve_project(self.env, "Korvetta"), (self.proj["korvetta"], None))
         self.assertEqual(JO.resolve_project(self.env, self.proj["rag"]), (self.proj["rag"], None))
         self.assertIn("není známý projekt", JO.resolve_project(self.env, "unknown")[1])
-        self.assertIn("myslíš: kontexta, kontexta-deploy", JO.resolve_project(self.env, "konte")[1])
+        self.assertIn("myslíš: korvetta, korvetta-deploy", JO.resolve_project(self.env, "korve")[1])
         self.assertIsNone(JO.resolve_project(self.env, "/etc")[0])
         self.assertIsNone(JO.resolve_project(self.env, "jarvis")[0])
 
@@ -314,12 +314,12 @@ class ProjectsTest(Base):
         self.assertIn("Otevřel jsem research v ~ na účtu", out)
 
     def test_named_projects_and_closed_from_a_prompt(self):
-        self.fx.closed({"tmuxName": "claude-server-kontexta-yolo--pdf-sloupce", "at": "2026-11-06T17:20:03Z",
-                        "cwd": self.proj["kontexta"]})
-        self.assertEqual(JO.named_projects(self.env, "Otevři session v Kontexta, ať opraví PDF"), [self.proj["kontexta"]])
-        self.assertEqual(JO.named_projects(self.env, "nasaď kontexta-deploy"), [self.proj["kontexta-deploy"]])
+        self.fx.closed({"tmuxName": "claude-server-korvetta-yolo--pdf-sloupce", "at": "2026-11-06T17:20:03Z",
+                        "cwd": self.proj["korvetta"]})
+        self.assertEqual(JO.named_projects(self.env, "Otevři session v Korvetta, ať opraví PDF"), [self.proj["korvetta"]])
+        self.assertEqual(JO.named_projects(self.env, "nasaď korvetta-deploy"), [self.proj["korvetta-deploy"]])
         self.assertEqual(JO.named_projects(self.env, "otevři něco"), [])
-        self.assertEqual(JO.named_closed(self.env, "vrať pdf-sloupce"), ["claude-server-kontexta-yolo--pdf-sloupce"])
+        self.assertEqual(JO.named_closed(self.env, "vrať pdf-sloupce"), ["claude-server-korvetta-yolo--pdf-sloupce"])
 
 
 class FactsTest(unittest.TestCase):
@@ -354,41 +354,41 @@ class FactsTest(unittest.TestCase):
 
 class OpenTest(Base):
     def test_named_project_on_the_default_account_opens_at_once(self):
-        self.named(projects=[self.proj["kontexta"]])
-        rc, out, err = self.sessions_cli("open", "kontexta", "--alias", "pdf")
+        self.named(projects=[self.proj["korvetta"]])
+        rc, out, err = self.sessions_cli("open", "korvetta", "--alias", "pdf")
         self.assertEqual(rc, 0, err)
-        self.assertIn("Otevřel jsem pdf v kontexta na účtu lukas-kontexta.", out)
+        self.assertIn("Otevřel jsem pdf v korvetta na účtu libor-korvetta.", out)
         self.assertEqual(self.ledger(), ["approved", "started", "opened", "done"])
 
     def test_a_task_makes_it_a_proposal_and_yes_queues_the_task(self):
         # rev-f4 H1: a new yolo session with work in it: Lukáš sees the task in the question first
-        self.named(projects=[self.proj["kontexta"]])
-        name = "claude-server-kontexta-yolo--pdf"
+        self.named(projects=[self.proj["korvetta"]])
+        name = "claude-server-korvetta-yolo--pdf"
         self.resp("open", 'OPENED {"name":"%s","pane":"%%9","pid":900,"sessionId":"s"}\n' % name)
-        rc, out, err = self.sessions_cli("open", "kontexta", "--alias", "pdf", "--task", "Oprav sloupce v PDF exportu.")
+        rc, out, err = self.sessions_cli("open", "korvetta", "--alias", "pdf", "--task", "Oprav sloupce v PDF exportu.")
         self.assertIn("se zadáním", out)
         self.assertEqual(self.actions(), [])
         p = self.ops.proposals(self.fx.clock.ms)[0]
         self.assertIn("zadání: Oprav sloupce v PDF exportu.", p["detail"])
         rec, out = self.ops.decide(p["id"], True, "app:x")
-        self.assertIn("Otevřel jsem pdf v kontexta na účtu lukas-kontexta.", out)
+        self.assertIn("Otevřel jsem pdf v korvetta na účtu libor-korvetta.", out)
         self.assertIn("čeká ve frontě", out)
         o = self.actions()[0]
-        self.assertEqual(o[:11], ["open", "--name", name, "--folder", self.proj["kontexta"], "--account",
-                                  "lukas-kontexta-cz", "--model", "DEFAULT", "--mode", "yolo"])
+        self.assertEqual(o[:11], ["open", "--name", name, "--folder", self.proj["korvetta"], "--account",
+                                  "libor-korvetta-xx", "--model", "DEFAULT", "--mode", "yolo"])
         self.assertIn("--by", o)
         mails = [r for r in self.m.all() if r["to"] == name]
         self.assertEqual([(r["state"], r["opened"]) for r in mails], [("queued", True)])
         self.assertIn("Oprav sloupce v PDF exportu.", self.m.text_of(mails[0]["id"]))
 
     def test_a_project_jarvis_chose_is_a_proposal_and_yes_runs_it(self):
-        rc, out, _ = self.sessions_cli("open", "kontexta", "--alias", "pdf")
+        rc, out, _ = self.sessions_cli("open", "korvetta", "--alias", "pdf")
         self.assertEqual(rc, 0)
-        self.assertIn("Zeptej se Lukáše doslova a skonči tím: „Otevřu pdf v kontexta na účtu lukas-kontexta. Ano?“", out)
+        self.assertIn("Zeptej se Lukáše doslova a skonči tím: „Otevřu pdf v korvetta na účtu libor-korvetta. Ano?“", out)
         self.assertIn("projekt Lukáš ve zprávě nejmenoval", out)
         self.assertEqual(self.actions(), [])
         p = self.ops.proposals(self.fx.clock.ms)
-        self.assertEqual([(x["kind"], x["target"]) for x in p], [("open", "claude-server-kontexta-yolo--pdf")])
+        self.assertEqual([(x["kind"], x["target"]) for x in p], [("open", "claude-server-korvetta-yolo--pdf")])
         self.assertEqual(set(p[0]), {"id", "kind", "target", "targets", "title", "detail", "created", "expires"})
         self.lukas_says("ano")
         self.assertEqual(self.spawned, [p[0]["id"]])
@@ -400,25 +400,25 @@ class OpenTest(Base):
         self.assertEqual(self.actions()[0][self.actions()[0].index("--wait") + 1], str(JO.APPROVED_WAIT_S))
 
     def test_a_spent_default_account_proposes_the_other_allowed_one(self):
-        self.named(projects=[self.proj["kontexta"]])
-        self.fx.usage("lukas-kontexta-cz", 20, 100)
-        rc, out, _ = self.sessions_cli("open", "kontexta")
+        self.named(projects=[self.proj["korvetta"]])
+        self.fx.usage("libor-korvetta-xx", 20, 100)
+        rc, out, _ = self.sessions_cli("open", "korvetta")
         self.assertEqual(rc, 0)
-        self.assertIn("Kontexta má výchozí účet lukas-kontexta, ten má vyčerpaný týden (100 %). Otevřu kontexta v "
-                      "kontexta na účtu nekrachni. Ano?", out)
+        self.assertIn("Korvetta má výchozí účet libor-korvetta, ten má vyčerpaný týden (100 %). Otevřu korvetta v "
+                      "korvetta na účtu nordlicht. Ano?", out)
         self.assertEqual(self.actions(), [])
 
     def test_no_allowed_account_left_asks_lukas(self):
-        self.named(projects=[self.proj["kontexta"]])
-        self.fx.usage("lukas-kontexta-cz", 20, 100)
-        self.fx.usage("hanakl@nekrachni.cz", 90, 10)
-        rc, _, err = self.sessions_cli("open", "kontexta")
+        self.named(projects=[self.proj["korvetta"]])
+        self.fx.usage("libor-korvetta-xx", 20, 100)
+        self.fx.usage("havell@nordlicht.xx", 90, 10)
+        rc, _, err = self.sessions_cli("open", "korvetta")
         self.assertEqual(rc, 2)
         self.assertIn("Zeptej se Lukáše, na kterém účtu otevřít", err)
 
     def test_another_account_is_always_a_proposal(self):
-        self.named(projects=[self.proj["kontexta"]])
-        rc, out, _ = self.sessions_cli("open", "kontexta", "--account", "hanakl@nekrachni.cz")
+        self.named(projects=[self.proj["korvetta"]])
+        rc, out, _ = self.sessions_cli("open", "korvetta", "--account", "havell@nordlicht.xx")
         self.assertIn("jiný než výchozí účet", out)
         self.assertEqual(self.actions(), [])
 
@@ -455,11 +455,11 @@ class OpenTest(Base):
         h = self.fx.home
         os.makedirs(os.path.join(h, "plna", "x"))
         os.makedirs(os.path.join(h, "prazdna"))
-        for q, want in (("kontexta", "už existuje, otevři ho bez --new"), ("Kontexta", "už existuje, otevři ho bez --new"),
+        for q, want in (("korvetta", "už existuje, otevři ho bez --new"), ("Korvetta", "už existuje, otevři ho bez --new"),
                         ("plna", "session v ní ještě nebyla"),
                         ("Prazdna", "session v ní ještě nebyla"), ("jarvis", "je moje"), ("Jarvis", "je moje"),
                         (".ssh", "nejde"), ("..", "nejde"), ("~", "nejde"), ("", "nejde"), ("a/b", "nejde"),
-                        ("/etc/x", "nejde"), ("~/kontexta/x", "nejde"), ("předprodej", "nejde"), ("a b", "nejde"),
+                        ("/etc/x", "nejde"), ("~/korvetta/x", "nejde"), ("předprodej", "nejde"), ("a b", "nejde"),
                         ("-x", "nejde"), ("a" * 41, "nejde"), ("x\n", None)):
             path, why = JO.new_project(self.env, q)
             if want is None:
@@ -494,30 +494,30 @@ class OpenTest(Base):
         self.assertEqual(self.actions(), [])
 
     def test_refusals(self):
-        self.named(projects=[self.proj["kontexta"], self.proj["kontexta-deploy"]])
+        self.named(projects=[self.proj["korvetta"], self.proj["korvetta-deploy"]])
         for argv, want in ((("open", "unknown"), "není známý projekt"), (("open", "/etc"), "není známý projekt"),
-                           (("open", "kontexta-deploy", "--task", "nasaď"), "PROD/DB-/deploy"),
-                           (("open", "kontexta", "--alias", "jarvis"), "alias jarvis"),
-                           (("open", "kontexta", "--account", "nikdo"), "neznám"),
-                           (("open", "kontexta", "--task", "a\nb"), "řídicí znak")):
+                           (("open", "korvetta-deploy", "--task", "nasaď"), "PROD/DB-/deploy"),
+                           (("open", "korvetta", "--alias", "jarvis"), "alias jarvis"),
+                           (("open", "korvetta", "--account", "nikdo"), "neznám"),
+                           (("open", "korvetta", "--task", "a\nb"), "řídicí znak")):
             rc, _, err = self.sessions_cli(*argv)
             self.assertEqual(rc, 2, argv)
             self.assertIn(want, err, argv)
         self.assertEqual(self.actions(), [])
 
     def test_the_name_avoids_live_manifest_and_just_closed_names(self):
-        self.named(projects=[self.proj["kontexta"]])
-        self.fx.closed({"tmuxName": "claude-server-kontexta-yolo", "at": "2026-11-06T17:20:03Z",
-                        "cwd": self.proj["kontexta"]})
+        self.named(projects=[self.proj["korvetta"]])
+        self.fx.closed({"tmuxName": "claude-server-korvetta-yolo", "at": "2026-11-06T17:20:03Z",
+                        "cwd": self.proj["korvetta"]})
         self.fx.clock.ms = J._ts_ms("2026-11-06T18:00:00Z")
-        self.named(projects=[self.proj["kontexta"]])
-        self.sessions_cli("open", "kontexta")
-        self.assertEqual(self.actions()[0][2], "claude-server-kontexta-2-yolo")
+        self.named(projects=[self.proj["korvetta"]])
+        self.sessions_cli("open", "korvetta")
+        self.assertEqual(self.actions()[0][2], "claude-server-korvetta-2-yolo")
 
     def test_a_newer_cr_session_is_fine(self):
-        self.named(projects=[self.proj["kontexta"]])
+        self.named(projects=[self.proj["korvetta"]])
         self.resp("version", "cr-session v17\n")
-        rc, _, err = self.sessions_cli("open", "kontexta")
+        rc, _, err = self.sessions_cli("open", "korvetta")
         self.assertEqual(rc, 0, err)
 
     def test_the_cr_session_of_this_repo_is_new_enough(self):
@@ -531,28 +531,28 @@ class OpenTest(Base):
         self.assertIsNone(JO.CrSession(self.fx.env(), run=lambda a: (0, f"cr-session v{newest}\n")).check())
 
     def test_wrong_or_missing_cr_session_refuses(self):
-        self.named(projects=[self.proj["kontexta"]])
+        self.named(projects=[self.proj["korvetta"]])
         for v in ("cr-session v5\n", "cr-session v\n", "cr-session v6x\n", "v6\n"):
             self.resp("version", v)
-            rc, _, err = self.sessions_cli("open", "kontexta")
+            rc, _, err = self.sessions_cli("open", "korvetta")
             self.assertEqual(rc, 2, v)
             self.assertIn("jinou verzi", err)
         os.unlink(os.path.join(self.fx.cr, "bin", "cr-session"))
-        rc, _, err = self.sessions_cli("open", "kontexta")
+        rc, _, err = self.sessions_cli("open", "korvetta")
         self.assertIn("připoj aplikaci k serveru", err)
 
     def test_off_and_provenance(self):
-        self.named(projects=[self.proj["kontexta"]], age_s=11 * 60)
-        rc, _, err = self.sessions_cli("open", "kontexta")
+        self.named(projects=[self.proj["korvetta"]], age_s=11 * 60)
+        rc, _, err = self.sessions_cli("open", "korvetta")
         self.assertEqual((rc, "čerstvý Lukášův pokyn" in err), (2, True))
-        self.named(projects=[self.proj["kontexta"]])
+        self.named(projects=[self.proj["korvetta"]])
         other = self.fx.env(environ_extra={"TMUX_PANE": "%2", "CLAUDECODE": "1"}, my_pid=12)
-        rc, _, err = self.sessions_cli("open", "kontexta", env=other)
+        rc, _, err = self.sessions_cli("open", "korvetta", env=other)
         self.assertEqual(rc, 2)
         self.assertIn("jen Jarvis na Lukášův pokyn", err)
         with open(os.path.join(self.fx.state, "off"), "w") as f:
             f.write("{}")
-        rc, _, err = self.sessions_cli("open", "kontexta")
+        rc, _, err = self.sessions_cli("open", "korvetta")
         self.assertIn("vypnutý", err)
         self.assertEqual(self.actions(), [])
 
@@ -730,9 +730,9 @@ class CloseTest(Base):
 class ReopenTest(Base):
     def setUp(self):
         super().setUp()
-        self.name = "claude-server-kontexta-yolo--pdf-sloupce"
-        self.fx.closed({"tmuxName": self.name, "at": "2026-11-06T17:20:03Z", "cwd": self.proj["kontexta"],
-                        "sessionId": "abc", "account": "lukas-kontexta-cz", "by": "jarvis", "title": "Sloupce"})
+        self.name = "claude-server-korvetta-yolo--pdf-sloupce"
+        self.fx.closed({"tmuxName": self.name, "at": "2026-11-06T17:20:03Z", "cwd": self.proj["korvetta"],
+                        "sessionId": "abc", "account": "libor-korvetta-xx", "by": "jarvis", "title": "Sloupce"})
 
     def test_named_restores_at_once_by_its_record(self):
         self.named(closed=[self.name])
@@ -778,7 +778,7 @@ class ReopenTest(Base):
 
     def test_closed_lists_newest_first(self):
         rc, out, _ = self.sessions_cli("closed")
-        self.assertIn("pdf-sloupce · zavřel Jarvis · účet lukas-kontexta · «Sloupce» · at=2026-11-06T17:20:03Z", out)
+        self.assertIn("pdf-sloupce · zavřel Jarvis · účet libor-korvetta · «Sloupce» · at=2026-11-06T17:20:03Z", out)
 
 
 # ------------------------------------------------------------------------------------------------- proposals
@@ -914,13 +914,13 @@ class ProposalsTest(Base):
 
 class PromptAndMailTest(Base):
     def test_the_hook_records_named_projects_and_closed_names_never_the_text(self):
-        self.fx.closed({"tmuxName": "claude-server-kontexta-yolo--pdf-sloupce", "at": "2026-11-06T17:20:03Z",
-                        "cwd": self.proj["kontexta"]})
-        self.lukas_says("Otevři session v kontexta a vrať pdf-sloupce, heslo je tajné")
+        self.fx.closed({"tmuxName": "claude-server-korvetta-yolo--pdf-sloupce", "at": "2026-11-06T17:20:03Z",
+                        "cwd": self.proj["korvetta"]})
+        self.lukas_says("Otevři session v korvetta a vrať pdf-sloupce, heslo je tajné")
         with open(os.path.join(self.fx.state, "last-prompt")) as f:
             lp = json.load(f)
-        self.assertEqual(lp["namedProjects"], [self.proj["kontexta"]])
-        self.assertEqual(lp["namedClosed"], ["claude-server-kontexta-yolo--pdf-sloupce"])
+        self.assertEqual(lp["namedProjects"], [self.proj["korvetta"]])
+        self.assertEqual(lp["namedClosed"], ["claude-server-korvetta-yolo--pdf-sloupce"])
         self.assertNotIn("tajné", json.dumps(lp, ensure_ascii=False))
 
     def test_a_new_sessions_task_waiting_on_the_trust_dialog_is_told_once(self):
@@ -1045,26 +1045,26 @@ class ReviewFixTest(Base):
             self.assertEqual(bool(self.actions()), closes, f)
 
     def test_h1_project_named_in_a_question_is_not_an_open(self):
-        self.lukas_says("co dělá kontexta?")
+        self.lukas_says("co dělá korvetta?")
         self.assertEqual((self.m.last_prompt()["namedProjects"], self.m.last_prompt()["openIntent"]),
-                         ([self.proj["kontexta"]], False))
-        rc, out, _ = self.sessions_cli("open", "kontexta")
+                         ([self.proj["korvetta"]], False))
+        rc, out, _ = self.sessions_cli("open", "korvetta")
         self.assertIn("Lukáš o otevření neřekl", out)
         self.assertEqual(self.actions(), [])
-        self.lukas_says("otevři novou session v kontexta")
-        self.sessions_cli("open", "kontexta")
+        self.lukas_says("otevři novou session v korvetta")
+        self.sessions_cli("open", "korvetta")
         self.assertEqual(self.actions()[0][0], "open")
 
     def test_h1_an_open_without_a_named_project_asks(self):
         self.lukas_says("otevři novou session, ať se podívá na ten bug")
-        rc, out, _ = self.sessions_cli("open", "kontexta")
+        rc, out, _ = self.sessions_cli("open", "korvetta")
         self.assertIn("projekt Lukáš ve zprávě nejmenoval", out)
         self.assertEqual(self.actions(), [])
 
     def test_h1_reopen_needs_intent(self):
-        name = "claude-server-kontexta-yolo--pdf-sloupce"
-        self.fx.closed({"tmuxName": name, "at": "2026-11-06T17:20:03Z", "cwd": self.proj["kontexta"],
-                        "account": "lukas-kontexta-cz"})
+        name = "claude-server-korvetta-yolo--pdf-sloupce"
+        self.fx.closed({"tmuxName": name, "at": "2026-11-06T17:20:03Z", "cwd": self.proj["korvetta"],
+                        "account": "libor-korvetta-xx"})
         self.lukas_says("co dělala pdf-sloupce?")
         self.assertIn("Lukáš o vrácení neřekl", self.sessions_cli("reopen", "pdf-sloupce")[1])
         self.lukas_says("vrať pdf-sloupce")
@@ -1074,7 +1074,7 @@ class ReviewFixTest(Base):
     def test_h1_intent_words(self):
         for text, key, want in (("Zavři RAG", "closeIntent", True), ("zavřít to můžeš", "closeIntent", True),
                                 ("zavřená session", "closeIntent", False), ("kill it", "closeIntent", True),
-                                ("otevři kontexta", "openIntent", True), ("založ novou session", "openIntent", True),
+                                ("otevři korvetta", "openIntent", True), ("založ novou session", "openIntent", True),
                                 ("otevřený úkol", "openIntent", False), ("vrať ji", "reopenIntent", True),
                                 ("obnovení limitu", "reopenIntent", False)):
             self.assertEqual(JO.intents(text)[key], want, text)
@@ -1083,11 +1083,11 @@ class ReviewFixTest(Base):
     def test_m1_probe_ok_thanks_and_a_question_approves_nothing(self):
         for a in ("a", "b", "c"):
             self.sessions_cli("open", "rag", "--alias", a)
-        self.lukas_says("ok díky, a co dělá kontexta?")
+        self.lukas_says("ok díky, a co dělá korvetta?")
         self.assertEqual({r["state"] for r in self.ops.all()}, {"dropped"})
         # and with a lone proposal too: a yes followed by anything is not a bare yes
         self.sessions_cli("open", "rag", "--alias", "d")
-        self.lukas_says("ok díky, a co dělá kontexta?")
+        self.lukas_says("ok díky, a co dělá korvetta?")
         self.assertEqual({r["state"] for r in self.ops.all()}, {"dropped"})
         self.assertEqual(self.spawned, [])
 
@@ -1139,8 +1139,8 @@ class ReviewFixTest(Base):
 
     # ---- L1 (M2: ProposalsTest.test_sweep_expires_and_spawns_what_the_spawn_missed)
     def test_l1_a_restore_proposal_from_a_runner_waits_for_its_id_or_the_card(self):
-        name = "claude-server-kontexta-yolo--pdf-sloupce"
-        self.fx.closed({"tmuxName": name, "at": "2026-11-06T17:20:03Z", "cwd": self.proj["kontexta"]})
+        name = "claude-server-korvetta-yolo--pdf-sloupce"
+        self.fx.closed({"tmuxName": name, "at": "2026-11-06T17:20:03Z", "cwd": self.proj["korvetta"]})
         self.sessions_cli("reopen", "pdf-sloupce")
         self.resp("restore", f"CR_RESTORE EXISTS {name}-2\n")
         self.lukas_says("ano")
@@ -1195,8 +1195,8 @@ class ReviewFixTest(Base):
         os.makedirs(sub)
         self.fx.closed({"tmuxName": "claude-server-sub-yolo", "at": "2026-11-06T17:20:03Z", "cwd": sub})
         self.assertNotIn(os.path.realpath(sub), JO.known_projects(self.env))
-        self.named(projects=[self.proj["kontexta"]])
-        rc, out, _ = self.sessions_cli("open", "kontexta", "--account", "default")
+        self.named(projects=[self.proj["korvetta"]])
+        rc, out, _ = self.sessions_cli("open", "korvetta", "--account", "default")
         self.assertIn("MIMO POLITIKU SLOŽKY", out)
         self.assertIn("MIMO POLITIKU", self.ops.proposals(self.fx.clock.ms)[0]["detail"])
 

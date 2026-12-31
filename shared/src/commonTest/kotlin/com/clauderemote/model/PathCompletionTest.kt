@@ -235,12 +235,12 @@ class PathCompletionTest {
             "~",
             buildString {
                 appendLine(RemoteDirScan.ROOT_MARKER)
-                appendLine("/home/lucas")
+                appendLine("/home/user")
                 appendLine(RemoteDirScan.DIRS_MARKER)
-                appendLine("1700000000.0 /home/lucas/claude-remote")
-                appendLine("1600000000.0 /home/lucas/downloads")
+                appendLine("1700000000.0 /home/user/claude-remote")
+                appendLine("1600000000.0 /home/user/downloads")
                 appendLine(RemoteDirScan.PROJ_MARKER)
-                appendLine("/home/lucas/claude-remote")
+                appendLine("/home/user/claude-remote")
             },
         )
         val suggestions = PathCompletion.suggest("~", tree)

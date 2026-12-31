@@ -211,6 +211,13 @@ jobs:
           :androidApp:compileReleaseKotlin
           :wearApp:compileReleaseKotlin
 
+      # The repo is public: nobody's own address, e-mail or home directory in it.
+      - name: No private addresses
+        if: '!cancelled()'
+        run: |
+          bash scripts/ci/test-no-private-addresses.sh
+          bash scripts/ci/no-private-addresses.sh
+
       # Jarvis read layer (tools/jarvis): stdlib Python, hermetic (temp HOME, fake tmux and liveness), ~1 min.
       # `!cancelled()`: it reports even when the compile above failed.
       - name: Jarvis CLI tests

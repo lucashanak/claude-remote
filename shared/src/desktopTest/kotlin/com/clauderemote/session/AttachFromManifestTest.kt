@@ -25,7 +25,7 @@ import kotlin.test.assertEquals
 
 /**
  * A session opened from the server list takes what its tab holds from the server's manifest entry, not from its name:
- * HA revize (a session in /home/lucas named `claude-server-lucas--HA-revize`) got the folder `lucas` and a fresh
+ * HA revize (a session in /home/user named `claude-server-user--HA-revize`) got the folder `user` and a fresh
  * conversation UUID, and the next push wrote both over the server's entry (2026-12-05).
  */
 class AttachFromManifestTest {
@@ -34,10 +34,10 @@ class AttachFromManifestTest {
     private val tabs = TabManager()
     private val storage = ServerStorage(FakeKeyValueStore())
     private val server = SshServer(id = "srv-1", name = "server", host = "127.0.0.1", port = 1, username = "u", password = "p")
-    private val name = "claude-server-lucas--HA-revize"
+    private val name = "claude-server-user--HA-revize"
     private val conv = "36c5a808-0000-4000-8000-000000000001"
-    private val manifest = """[{"id":"x","serverId":"srv-1","folder":"/home/lucas","mode":"YOLO","model":"OPUS",""" +
-        """"tmuxSessionName":"$name","claudeSessionId":"$conv","accountSlug":"hanakl"}]"""
+    private val manifest = """[{"id":"x","serverId":"srv-1","folder":"/home/user","mode":"YOLO","model":"OPUS",""" +
+        """"tmuxSessionName":"$name","claudeSessionId":"$conv","accountSlug":"havell"}]"""
     private var o: SessionOrchestrator? = null
 
     private inner class Server(val up: Boolean = true, val answer: () -> String?) : RemoteExec {
@@ -75,11 +75,11 @@ class AttachFromManifestTest {
     @Test fun theTabTakesTheManifestEntry() {
         val exec = Server { "tomb-a\n${ManifestCommands.CLOSE_STATE_SEPARATOR}\n$manifest\n" }
         val tab = runBlocking { withTimeout(30_000) { orchestrator(exec).attachRemoteSession(remote()) } }
-        assertEquals("/home/lucas", tab.folder)
+        assertEquals("/home/user", tab.folder)
         assertEquals(ClaudeMode.YOLO, tab.mode)
         assertEquals(ClaudeModel.OPUS, tab.model)
         assertEquals(conv, tab.claudeSessionId, "the session's own conversation, never a fresh UUID")
-        assertEquals("hanakl", tab.accountSlug)
+        assertEquals("havell", tab.accountSlug)
         assertEquals("HA revize", tab.alias)
         assertEquals(1, exec.reads.size)
     }
@@ -101,7 +101,7 @@ class AttachFromManifestTest {
         val exec = Server { "---\n$manifest\n" }
         val tab = runBlocking { withTimeout(30_000) { orchestrator(exec).attachRemoteSession(remote(), com.clauderemote.model.ConnectionType.MOSH) } }
         assertEquals(com.clauderemote.model.ConnectionType.MOSH, tab.connectionType)
-        assertEquals("/home/lucas", tab.folder)
+        assertEquals("/home/user", tab.folder)
     }
 
     @Test fun withoutAnEntryOrAnAnswerTheNameIsTheGuessAsBefore() {
@@ -120,7 +120,7 @@ class AttachFromManifestTest {
         fallbackAnswer = "---\n$manifest\n"
         val tab = runBlocking { withTimeout(30_000) { orchestrator(Server(up = false) { null }).attachRemoteSession(remote()) } }
         assertEquals(1, fallbackReads)
-        assertEquals("/home/lucas", tab.folder)
+        assertEquals("/home/user", tab.folder)
         assertEquals(conv, tab.claudeSessionId)
     }
 
@@ -129,20 +129,20 @@ class AttachFromManifestTest {
         val exec = Server { listed }
         val orch = orchestrator(exec)
         runBlocking { withTimeout(30_000) { orch.attachRemoteSession(remote()) } }
-        listed = "---\n" + manifest.replace(name, "claude-server-new").replace("/home/lucas", "/srv/new") + "\n"
+        listed = "---\n" + manifest.replace(name, "claude-server-new").replace("/home/user", "/srv/new") + "\n"
         val tab = runBlocking { withTimeout(30_000) { orch.attachRemoteSession(remote("claude-server-new")) } }
         assertEquals("/srv/new", tab.folder)
         assertEquals(2, exec.reads.size)
     }
 
     @Test fun connectAllReadsTheManifestOnce() {
-        val two = manifest.removeSuffix("]") + "," + manifest.removePrefix("[").replace(name, name.replace("lucas", "lucas2"))
+        val two = manifest.removeSuffix("]") + "," + manifest.removePrefix("[").replace(name, name.replace("user", "user2"))
         val exec = Server { "---\n$two\n" }
         val orch = orchestrator(exec)
         runBlocking {
             withTimeout(30_000) {
                 orch.attachRemoteSession(remote())
-                orch.attachRemoteSession(remote(name.replace("lucas", "lucas2")))
+                orch.attachRemoteSession(remote(name.replace("user", "user2")))
             }
         }
         assertEquals(1, exec.reads.size, "one read within ${SessionOrchestrator.MANIFEST_READ_TTL_MS} ms")

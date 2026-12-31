@@ -569,7 +569,7 @@ def account_short(slug):
         return "výchozí"
     if "@" in slug:
         return slug.split("@", 1)[1].rsplit(".", 1)[0]
-    # a slug made from an address (`lukas-kontexta-cz`): drop the TLD part
+    # a slug made from an address (`libor-korvetta-xx`): drop the TLD part
     return re.sub(r"-[a-z]{2,3}$", "", slug)
 
 

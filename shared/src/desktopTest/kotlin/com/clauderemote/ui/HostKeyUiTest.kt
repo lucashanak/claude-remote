@@ -31,8 +31,8 @@ class HostKeyUiTest {
 
     private val saved = PinnedHostKey("ssh-ed25519", "AAAAC3NzaC1lZDI1NTE5")
     private val offered = PinnedHostKey("ssh-ed25519", "AAAAC3NzaC1lZDI1NTE2")
-    private val changed = HostKeyMismatchException("a", "devbox", "192.168.1.20:22", saved, offered)
-    private val damaged = HostKeyMismatchException("a", "devbox", "192.168.1.20:22", null, offered)
+    private val changed = HostKeyMismatchException("a", "devbox", "192.0.2.20:22", saved, offered)
+    private val damaged = HostKeyMismatchException("a", "devbox", "192.0.2.20:22", null, offered)
 
     /** Where the content starts and where its own status-bar padding puts its first line, for a 40 px "status bar". */
     private fun layout(refusals: List<HostKeyMismatchException>): Pair<Float, Float> {
@@ -112,8 +112,8 @@ class HostKeyUiTest {
         val pins = HostKeyPins.current!!
         HostKeyPins.clearBlocks()
         try {
-            pins.accept("a", "devbox", "192.168.1.20:22", saved)
-            pins.accept("a", "devbox", "192.168.1.20:22", other)
+            pins.accept("a", "devbox", "192.0.2.20:22", saved)
+            pins.accept("a", "devbox", "192.0.2.20:22", other)
             val decided = mutableListOf<String>()
             formScene(420, 700, content = { HostKeySection("a") { decided += it } }) { act(decided, pins) }
         } finally {

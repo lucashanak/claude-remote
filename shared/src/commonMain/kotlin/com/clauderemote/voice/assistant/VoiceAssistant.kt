@@ -387,7 +387,8 @@ class VoiceAssistant(
     /** The documents, then the answer: asked for every [POLL_EVERY_MS], for [POLL_MS] at most and only while it is looked at. */
     private fun follow(q: VoicePhase.Wiki) {
         scope.launch {
-            val reply = call(VoiceCommand.ask(q.id, q.text)) { o -> VoiceParse.ask(o)?.takeIf { it.id == q.id } }
+            if (_overview.value == null) readState() // it names the wiki's address, the only one an answer's links may lead to
+            val reply = call(VoiceCommand.ask(q.id, q.text)) { o -> VoiceParse.ask(o, _overview.value?.wikiUrl)?.takeIf { it.id == q.id } }
             FileLogger.log(TAG, "ask ${q.id} (${q.text.length} chars): ${name(reply)}")
             val found = (reply as? VoiceReply.Ok)?.value
                 ?: run { onQuestion(q.id) { it.copy(problem = why(reply), lost = unsure(reply)) }; return@launch }
@@ -402,7 +403,7 @@ class VoiceAssistant(
                     // a poll gives way to what else the app does; a missed one may have had no road at all, now and then it makes one
                     val connect = missed && pollConnectMs.let { it == null || clock() - it >= POLL_CONNECT_MS }
                     if (connect) pollConnectMs = clock()
-                    val next = call(VoiceCommand.answer(q.id), background = true, mayConnect = connect) { o -> VoiceParse.ask(o)?.takeIf { it.id == q.id } }
+                    val next = call(VoiceCommand.answer(q.id), background = true, mayConnect = connect) { o -> VoiceParse.ask(o, _overview.value?.wikiUrl)?.takeIf { it.id == q.id } }
                     missed = unsure(next)
                     if (missed) continue
                     val got = (next as? VoiceReply.Ok)?.value

@@ -96,9 +96,9 @@ class SessionStorage(private val prefs: KeyValueStore) {
         //
         // A row whose name we just rewrote wins its group outright: it is the
         // one the launcher created, so it holds the REAL folder
-        // (/home/lucas/nekrachni.plus). The row it collapses with was minted by
+        // (/home/user/nordlicht.plus). The row it collapses with was minted by
         // the scan discovering the renamed session, whose folder could only be
-        // parsed back out of the mangled name (nekrachni_plus) — keeping that
+        // parsed back out of the mangled name (nordlicht_plus) — keeping that
         // one would leave the tab pointing at a directory that does not exist.
         // claudeSessionId needs no such care: the drift/probe refresh re-syncs
         // it from the live pane within a tick.

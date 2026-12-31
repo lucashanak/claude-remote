@@ -96,8 +96,8 @@ class ExecArgumentSizeTest {
 
     private val record = ClosedRecord(
         1, "2026-11-06T17:20:03Z", "claude-server-claude-remote--relay-design-davka-1", "11111111-2222-3333-4444-555555555555",
-        "aaaaaaaa-2222-3333-4444-555555555555", null, "/home/lucas/projects/a-rather-long-folder-name/with/depth",
-        "/home/lucas/projects/a-rather-long-folder-name/with/depth", "hanakl-nekrachni-cz", "SONNET", "AUTO", emptyList(), null, null,
+        "aaaaaaaa-2222-3333-4444-555555555555", null, "/home/user/projects/a-rather-long-folder-name/with/depth",
+        "/home/user/projects/a-rather-long-folder-name/with/depth", "havell-nordlicht-xx", "SONNET", "AUTO", emptyList(), null, null,
         null, null, "app:android-706cbd7b", true, null,
     )
 
@@ -113,7 +113,7 @@ class ExecArgumentSizeTest {
         val o = SessionOrchestrator(storage, tabs, sessions).also { it.connectionRegistry.bootstrap = NoBootstrap() }
         val exec = CapturingExec().also { o.connectionRegistry.remoteExec = it }
         val tab = com.clauderemote.model.ClaudeSession(
-            id = "t1", server = server, folder = "/home/lucas/projects/a-rather-long-folder-name/with/depth", mode = ClaudeMode.YOLO,
+            id = "t1", server = server, folder = "/home/user/projects/a-rather-long-folder-name/with/depth", mode = ClaudeMode.YOLO,
             model = ClaudeModel.DEFAULT, tmuxSessionName = names[0], connectionType = com.clauderemote.model.ConnectionType.SSH,
         )
         tabs.addTab(tab)
@@ -167,7 +167,7 @@ class ExecArgumentSizeTest {
     private fun sent(): Map<String, String> {
         val sessions = SessionStorage(FakeKeyValueStore())
         names.forEachIndexed { i, n ->
-            sessions.upsert(PersistedSession(id = "s$i", serverId = server.id, folder = "/home/lucas/projects/p$i", tmuxSessionName = n))
+            sessions.upsert(PersistedSession(id = "s$i", serverId = server.id, folder = "/home/user/projects/p$i", tmuxSessionName = n))
         }
         val o = SessionOrchestrator(storage, tabs, sessions).also { it.connectionRegistry.bootstrap = NoBootstrap() }
         val exec = CapturingExec().also { o.connectionRegistry.remoteExec = it }
@@ -181,8 +181,8 @@ class ExecArgumentSizeTest {
             out["tombstone clear (clearTombstone)"] = exec.commands.last()
         }
         out["launch (buildFreshCreateCommand)"] = ClaudeConfig.buildFreshCreateCommand(
-            names[0], "/home/lucas/projects/a-rather-long-folder-name/with/depth", ClaudeMode.YOLO, ClaudeModel.DEFAULT,
-            "11111111-2222-3333-4444-555555555555", accountSlug = "hanakl-nekrachni-cz", nonce = "a1b2c3d4e5f6",
+            names[0], "/home/user/projects/a-rather-long-folder-name/with/depth", ClaudeMode.YOLO, ClaudeModel.DEFAULT,
+            "11111111-2222-3333-4444-555555555555", accountSlug = "havell-nordlicht-xx", nonce = "a1b2c3d4e5f6",
         )
         out["launch cleanup (buildOwnSessionCleanupCommand)"] = ClaudeConfig.buildOwnSessionCleanupCommand(names[0], "a1b2c3d4e5f6")
         out["reconcile, 58 sessions (reconcileAll)"] = ManifestCommands.reconcileAll(names)
@@ -254,7 +254,7 @@ class ExecArgumentSizeTest {
         // may carry in their worst bytes (3-byte letters; the result's error at its 300-char cap)
         val sw = com.clauderemote.session.service.SessionSwitchRequest(
             "sw-20261207T070200-3f9a", 1L, 2L, "„".repeat(TmuxNameParser.NAME_MAX), "573641f8-f3de-48dc-9a85-51df9bceeb9f",
-            "default", "lukas-kontexta-cz", "x".repeat(300), "x-" + "a".repeat(80),
+            "default", "libor-korvetta-xx", "x".repeat(300), "x-" + "a".repeat(80),
         )
         out["session switch poll (SessionSwitch.POLL)"] = com.clauderemote.session.service.SessionSwitch.POLL
         out["session switch claim (claimCommand)"] = com.clauderemote.session.service.SessionSwitch.claimCommand(sw)

@@ -114,7 +114,7 @@ class VoiceServerEndToEndTest {
         voiceDir.mkdirs()
         config(4_000)
         File(home, ".config").mkdirs()
-        File(home, ".config/outline-hanaktech.env").writeText("OUTLINE_HANAKTECH_TOKEN=tok-e2e\n")
+        File(home, ".config/outline.env").writeText("OUTLINE_TOKEN=tok-e2e\n")
         // jarvis-d's own picture of the sessions, fresh for the whole test: tmux is not asked
         val sessions = listOf(ESHOP to "eshop", WEB to "web", WEB2 to "web-admin").associate { (n, l) -> n to buildJsonObject { put("short", l); put("state", "idle") } }
         File(home, ".claude-remote/jarvis").mkdirs()
@@ -124,7 +124,7 @@ class VoiceServerEndToEndTest {
     }
 
     private fun config(timeoutMs: Int) =
-        File(voiceDir, "config.json").writeText("""{"modelUrl":"$base/v1","wikiUrls":["$base/api"],"timeoutMs":$timeoutMs}""")
+        File(voiceDir, "config.json").writeText("""{"modelUrl":"$base/v1","wikiUrls":["$base/api"],"collectionId":"c0000000-0000-4000-8000-000000000001","timeoutMs":$timeoutMs}""")
 
     @AfterTest fun cleanup() {
         modelGate?.countDown()

@@ -1142,7 +1142,7 @@ class FlowTest(Base):
 
     def test_no_ano_or_ano_after_12_h_does_nothing(self):
         self.run_cli("propose", TARGET)
-        self.assertEqual(self.approve_and_run("co dělá kontexta?"), [])
+        self.assertEqual(self.approve_and_run("co dělá korvetta?"), [])
         self.assertEqual(self.approve_and_run("ne"), [])
         self.assertEqual(self.pending(), [])
         self.prompt()
@@ -1487,7 +1487,7 @@ class TrustTmux:
     """In-memory tmux for sessions on the folder-trust dialog: per pane a focus (1 = No, exit: the default, checked
     live; 2 = Yes, I trust this folder), Down/Up move it, Enter answers (Yes: the dialog goes; No: claude exits)."""
 
-    FIXTURE, FOLDER = "trust.ansi", "/home/lucas"
+    FIXTURE, FOLDER = "trust.ansi", "/home/user"
 
     def __init__(self, base, screens):
         self.base, self.screens = base, screens  # pane -> (path)
@@ -1535,7 +1535,7 @@ class Trust358Tmux(TrustTmux):
     """The same dialog as Claude 2.1.358 draws it (F6b)."""
 
     def screen(self, pane):
-        raw = J._ANSI.sub("", fixture("trust-358.ansi")).replace("/home/lucas", self.screens[pane])
+        raw = J._ANSI.sub("", fixture("trust-358.ansi")).replace("/home/user", self.screens[pane])
         if self.focus[pane] == 1:
             return raw
         return raw.replace("❯ No, exit", "  No, exit").replace("  Yes, I trust", "❯ Yes, I trust")
@@ -1567,7 +1567,7 @@ class TrustTest(Base):
 
     def test_the_live_screen_its_folder_and_the_fingerprint(self):
         path, text = JAP.trust_screen(fixture("trust.ansi"))
-        self.assertEqual(path, "/home/lucas")
+        self.assertEqual(path, "/home/user")
         self.assertNotIn("❯", text)
         tr, why = JAP.read_trust(self.m, self.NAMES[0])
         self.assertIsNone(why)
@@ -1588,10 +1588,10 @@ class TrustTest(Base):
 
     def test_f6b_the_dialog_of_claude_2_1_358_is_read_and_confirmed(self):
         path, text = JAP.trust_screen(fixture("trust-358.ansi"))
-        self.assertEqual(path, "/home/lucas")
+        self.assertEqual(path, "/home/user")
         self.assertNotIn("❯", text)
         wrapped, _ = JAP.trust_screen(fixture("trust-358-wrap.ansi"))
-        self.assertTrue(wrapped.startswith("/home/lucas/velmi-dlouha-slozka"), wrapped)
+        self.assertTrue(wrapped.startswith("/home/user/velmi-dlouha-slozka"), wrapped)
         self.assertNotRegex(wrapped, r"[│\s]")
         narrow = J._ANSI.sub("", fixture("trust-358.ansi")).replace(" Learn more: https://code.claude.com/docs/en/permissions", "")
         self.assertEqual(JAP.trust_screen(narrow), (path, text))  # a narrow window leaves the address out

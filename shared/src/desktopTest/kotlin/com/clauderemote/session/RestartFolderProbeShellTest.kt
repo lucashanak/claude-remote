@@ -59,11 +59,11 @@ class RestartFolderProbeShellTest {
     }
 
     @Test fun claudeAsAChildOfTheRestartShellIsFound() {
-        val name = "claude-server-lucas"
+        val name = "claude-server-user"
         start(name, "cd ${q(proj.absolutePath)}; if true; then ${q(claude.absolutePath)}; fi")
-        val out = sh(ClaudeConfig.paneFolderProbe(name, "lucas"))
+        val out = sh(ClaudeConfig.paneFolderProbe(name, "user"))
         assertEquals("claude|${proj.canonicalPath}|missing", out.trim())
-        assertEquals(proj.canonicalPath, ClaudeConfig.folderFromPane(out, "lucas"))
+        assertEquals(proj.canonicalPath, ClaudeConfig.folderFromPane(out, "user"))
     }
 
     @Test fun claudeAsThePaneLeaderIsFound() {

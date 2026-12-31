@@ -317,25 +317,25 @@ class GateTest(unittest.TestCase):
             self.assertBlocked(c)
         for c in ("cr-goal list --say", f"cr-goal show {g}", f"cr-goal propose {g} {g}", f"cr-goal push {g} --kind mandate",
                   f"cr-goal push {g} --dry-run", f"cr-goal pause {g}", f'cr-goal drop {g} "už netřeba"',
-                  'cr-goal open "Web Fyzio" --ac "nová verze v main" --lead fyzio'):
+                  'cr-goal open "Web Foton" --ac "nová verze v main" --lead foton'):
             self.assertAllowed(c)
 
     def test_f4_commands_pass(self):
-        for c in ("cr-sessions open kontexta", 'cr-sessions open predprodej --new --task "Nejdřív otázky a návrh."', 'cr-sessions open kontexta --alias pdf-sloupce --task "Oprav sloupce v PDF exportu, hotovo až projdou testy."',
-                  "cr-sessions open /home/lucas/kontexta --account lukashanak@kontexta.cz --model opus",
+        for c in ("cr-sessions open korvetta", 'cr-sessions open predprodej --new --task "Nejdřív otázky a návrh."', 'cr-sessions open korvetta --alias pdf-sloupce --task "Oprav sloupce v PDF exportu, hotovo až projdou testy."',
+                  "cr-sessions open /home/user/korvetta --account liborhavel@korvetta.xx --model opus",
                   "cr-sessions check-close pdf-sloupce", "cr-sessions check-close pdf-sloupce --json",
                   "cr-sessions close pdf-sloupce", 'cr-sessions close a b c --reason "staré, týden nečinné"',
                   "cr-sessions closed", "cr-sessions closed 20 --json", "cr-sessions reopen pdf-sloupce",
-                  "cr-sessions reopen 2026-11-06T17:20:03Z --name claude-server-kontexta-yolo--pdf-2",
-                  "cr-sessions stale", "cr-sessions stale --days 14 --json", "cr-sessions pick-account kontexta",
+                  "cr-sessions reopen 2026-11-06T17:20:03Z --name claude-server-korvetta-yolo--pdf-2",
+                  "cr-sessions stale", "cr-sessions stale --days 14 --json", "cr-sessions pick-account korvetta",
                   "cr-jarvis proposals", "cr-jarvis proposals --json"):
             self.assertAllowed(c)
 
     def test_f5f_switch_account_passes(self):
-        for c in ("cr-sessions switch-account crd-b1b", "cr-sessions switch-account crd-b1b crd-b2 --to lukas-kontexta-cz",
+        for c in ("cr-sessions switch-account crd-b1b", "cr-sessions switch-account crd-b1b crd-b2 --to libor-korvetta-xx",
                   "cr-sessions switch-account 'claude-server-~-yolo--test' --to default",
-                  "cr-sessions switch-account 'claude-server-kontexta-deploy-yolo--směrovani'",
-                  'cr-sessions switch-account hradlo --to lukashanak@kontexta.cz --reason "výchozí účet má týden na 100 %"'):
+                  "cr-sessions switch-account 'claude-server-korvetta-deploy-yolo--směrovani'",
+                  'cr-sessions switch-account hradlo --to liborhavel@korvetta.xx --reason "výchozí účet má týden na 100 %"'):
             self.assertAllowed(c)
 
     def test_f5f_switch_account_attacks_are_blocked(self):
@@ -351,9 +351,9 @@ class GateTest(unittest.TestCase):
         for c in ("cr-jarvis approve x-20261108T081500-abcd --by app:x", "cr-jarvis reject x-1 --by app:x",
                   "cr-jarvis run x-20261108T081500-abcd", "cr-sessions close pdf --force",
                   "cr-session close claude-server-x --token 1.a --force", "cr-session open --name x",
-                  'cr-sessions open kontexta --task "a $(id)"', "cr-sessions open kontexta; id",
+                  'cr-sessions open korvetta --task "a $(id)"', "cr-sessions open korvetta; id",
                   "cr-sessions close *", "cr-sessions open ~/../etc", "cr-sessions kill x",
-                  'cr-sessions open kontexta --task "x" > /tmp/y'):
+                  'cr-sessions open korvetta --task "x" > /tmp/y'):
             self.assertBlocked(c)
 
     def test_f3_commands_pass(self):
@@ -405,7 +405,7 @@ class GateTest(unittest.TestCase):
     def test_f2b_watch_audit_and_log_pass(self):
         for c in ("cr-task watch stop jarvis-test", "cr-task watch waiting soniox --task t-20261108T081500-abcd",
                   "cr-task watch ci jarvis-test --ref main", "cr-task watch ci jarvis-test --ref feature/x-1",
-                  "cr-task watch ci jarvis-test --ref 0123abcd", "cr-task watch usage nekrachni 50 --week",
+                  "cr-task watch ci jarvis-test --ref 0123abcd", "cr-task watch usage nordlicht 50 --week",
                   "cr-task watches", "cr-task watches --all --say", "cr-task unwatch w-20261108T081500-abcd",
                   "cr-task log", "cr-task log t-20261108T081500-abcd --since 2d --json", "cr-task log --say",
                   "cr-mail audit", "cr-mail audit --since 1h --say", "cr-mail audit --json"):

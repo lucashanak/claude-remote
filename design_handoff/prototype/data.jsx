@@ -2,13 +2,13 @@
 
 const SERVERS = [
   {
-    id: 's1', name: 'home-nas', host: '192.168.1.7', port: 22,
+    id: 's1', name: 'home-nas', host: '192.0.2.7', port: 22,
     user: 'lukas', auth: 'KEY', favorite: true,
     recent: ['~/claude-remote', '~/vscode-android', '~/dotfiles'],
     activeSessions: 2,
   },
   {
-    id: 's2', name: 'hetzner-eu', host: 'ax42.lucash.dev', port: 22,
+    id: 's2', name: 'hetzner-eu', host: 'ax42.example.com', port: 22,
     user: 'deploy', auth: 'KEY', favorite: true,
     recent: ['~/actions', '~/music-seeker'],
     activeSessions: 1,
@@ -20,7 +20,7 @@ const SERVERS = [
     activeSessions: 0,
   },
   {
-    id: 's4', name: 'pi-cluster', host: '192.168.1.50', port: 22,
+    id: 's4', name: 'pi-cluster', host: '192.0.2.50', port: 22,
     user: 'pi', auth: 'KEY', favorite: false,
     recent: ['~/dashboards'],
     activeSessions: 0,
@@ -64,7 +64,7 @@ const SESSIONS = [
   { id: 'sess-12', serverId: 's4', folder: '~/yawsp',           alias: '',            mode: 'NORMAL',      model: 'HAIKU',  activity: 'idle',     duration: '14m',    cost: 0.04, tokens: 4200,
     lastLine: '',
     history: ['ready','ready','idle','idle'] },
-  { id: 'sess-13', serverId: 's1', folder: '~/fyzio-trebic',    alias: '',            mode: 'AUTO_ACCEPT', model: 'OPUS',   activity: 'disconnected', duration: '—', cost: 0.18, tokens: 16400,
+  { id: 'sess-13', serverId: 's1', folder: '~/foton-example',    alias: '',            mode: 'AUTO_ACCEPT', model: 'OPUS',   activity: 'disconnected', duration: '—', cost: 0.18, tokens: 16400,
     lastLine: '⨯ ssh: connection closed by remote host',
     history: ['ready','working','disconnected'] },
 ];

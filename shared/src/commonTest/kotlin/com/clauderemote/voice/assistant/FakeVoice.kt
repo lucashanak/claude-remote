@@ -169,7 +169,7 @@ class FakeVoiceLink(private val now: () -> Long = { 1_800_000_000_000 }) : Voice
 
     private fun state() = buildJsonObject {
         put("ok", true); put("enabled", enabled); put("now", now())
-        put("wiki", if (wiki) buildJsonObject { put("docs", 752); put("indexed", now()) } else JsonNull)
+        put("wiki", if (wiki) buildJsonObject { put("docs", 752); put("indexed", now()); put("url", "https://wiki.example.com") } else JsonNull)
         put("todos", JsonArray(todos.map(::todo)))
         put("reminders", JsonArray(reminders.map(::reminder)))
         put("inbox", JsonArray(dictations.values.reversed().filter { d -> d.items.any { it.state == VoiceItemState.WAITING } }.map(::dictation)))

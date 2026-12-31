@@ -553,17 +553,17 @@ class DriftV20IntegrationTest {
     private fun jstr(v: String) = kotlinx.serialization.json.JsonPrimitive(v).toString()
 
     /**
-     * A-ED1 (review E-D adv, pokus 4): the app's file names `claude-box-nekrachni.plus` (an old client's name), one with
+     * A-ED1 (review E-D adv, pokus 4): the app's file names `claude-box-nordlicht.plus` (an old client's name), one with
      * `:` and one with a newline; tmux holds none of them as written (it makes `.`/`:` into `_`). The first manifest
-     * takes none of them: one start (the healthy dead entry), and after `claude-box-nekrachni_plus` (if a version made it)
+     * takes none of them: one start (the healthy dead entry), and after `claude-box-nordlicht_plus` (if a version made it)
      * is closed — tombstones, kill, gone from sessions.json — three ticks start nothing, restore.log stays as it is and
      * the mirror never brings `.plus` back. E-D-1 seeded `.plus`, started it as `_plus` and restarted it after its close.
      */
     @Test fun aNameTmuxDoesNotHoldAsWrittenIsNeverSeeded() = world {
         installCurrent(TmuxNameParser.prefixFor("box"))
         live("claude-box-ok", claude = listOf("--dangerously-skip-permissions"))
-        for (n in listOf("nekrachni.plus", "a:b", "claude-box-dead")) folder(n)
-        val odd = listOf("claude-box-nekrachni.plus", "claude-box-a:b", "claude-box-x\nl")
+        for (n in listOf("nordlicht.plus", "a:b", "claude-box-dead")) folder(n)
+        val odd = listOf("claude-box-nordlicht.plus", "claude-box-a:b", "claude-box-x\nl")
         write("sessions.json", "[" + (odd.map { n ->
             """{"id":"x","serverId":"srv-box","folder":${jstr(File(home, "w/" + n.removePrefix("claude-box-")).absolutePath)},"mode":"YOLO","model":"DEFAULT","tmuxSessionName":${jstr(n)},"connectionType":"SSH","alias":"","claudeSessionId":null,"createdAt":1,"accountSlug":null}"""
         } + entry("claude-box-ok") + entry("claude-box-dead")).joinToString(",") + "]")
@@ -573,10 +573,10 @@ class DriftV20IntegrationTest {
         assertEquals(listOf("claude-box-ok", "claude-box-dead"), names, read("sessions.restore.json"))
         assertEquals(1, launches().size, launches().toString())
         // the user closes the session a version may have made of `.plus`
-        if ("claude-box-nekrachni_plus" in sessions()) {
-            File(cr, "forgotten.d").mkdirs(); File(cr, "forgotten.d/claude-box-nekrachni_plus").writeText("")
-            write("forgotten", "claude-box-nekrachni_plus\n")
-            fixture.tmux("kill-session", "-t", "=claude-box-nekrachni_plus")
+        if ("claude-box-nordlicht_plus" in sessions()) {
+            File(cr, "forgotten.d").mkdirs(); File(cr, "forgotten.d/claude-box-nordlicht_plus").writeText("")
+            write("forgotten", "claude-box-nordlicht_plus\n")
+            fixture.tmux("kill-session", "-t", "=claude-box-nordlicht_plus")
         }
         val before = launches().size to read("restore.log")
         repeat(3) { tick() }

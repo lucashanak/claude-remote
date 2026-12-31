@@ -325,7 +325,7 @@ function ServerEditScreen({ serverId, onBack, onSave }) {
             <div style={{ display: 'grid', gridTemplateColumns: '2fr 1fr', gap: 10 }}>
               <div className="field">
                 <label>Host</label>
-                <input className="input" placeholder="192.168.1.7 or hetzner.dev" value={host} onChange={(e) => setHost(e.target.value)} />
+                <input className="input" placeholder="192.0.2.7 or hetzner.dev" value={host} onChange={(e) => setHost(e.target.value)} />
               </div>
               <div className="field">
                 <label>Port</label>

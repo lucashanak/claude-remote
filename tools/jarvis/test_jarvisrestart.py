@@ -156,7 +156,7 @@ class WhoTest(Base):
                 self.assertEqual(self.groups(), {TARGET: "go"})
 
     def test_high_impact_limit_and_jarvis(self):
-        prod = "claude-server-kontexta-deploy-yolo--PR"
+        prod = "claude-server-korvetta-deploy-yolo--PR"
         self.allow("*")
         self.manifest(TARGET, prod, JARVIS)
         self.before(prod, "work")

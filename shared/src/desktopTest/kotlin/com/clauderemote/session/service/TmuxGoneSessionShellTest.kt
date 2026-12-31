@@ -37,7 +37,7 @@ class TmuxGoneSessionShellTest {
     }
 
     init {
-        write(".claude-remote/accounts/$account/.claude.json", """{"oauthAccount":{"emailAddress":"a@x.cz"}}""")
+        write(".claude-remote/accounts/$account/.claude.json", """{"oauthAccount":{"emailAddress":"a@x.xx"}}""")
         write(".claude-remote/accounts/$account/projects/p/$sid.jsonl", "{}\n")
         write(".claude-remote/jarvis/accounts", "$account\n")
         write(".cache/claude-remote/events", listOf(gone, near).joinToString("") { "claude-remote-ev stop ${b64(it)} 1796611861223 1 \n" })

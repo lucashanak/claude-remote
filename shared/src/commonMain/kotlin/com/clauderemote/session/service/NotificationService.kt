@@ -1199,7 +1199,7 @@ internal class NotificationService(
         // "claude-remote-notify <#S> <epoch>" and ALL sessions on a
         // server share one marker file, so a substring match cross-
         // fired between sessions whose names are prefixes of each
-        // other (e.g. "cashy" matched "cashy-test"). Dispatch on the
+        // other (e.g. "kasa" matched "kasa-test"). Dispatch on the
         // second whitespace token exactly.
         val parts = line.trim().split(Regex("\\s+"))
         val markerTmux = parts.getOrNull(1) ?: return

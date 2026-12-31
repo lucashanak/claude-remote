@@ -30,7 +30,7 @@ class JarvisUndoWiringTest {
     private val savedFallback = SshSessionHelper.fallbackRunner
     private val servers = ServerStorage(FakeKeyValueStore())
     private val server = SshServer(id = "srv-1", name = "box", host = "127.0.0.1", port = 1, username = "u", password = "p")
-    private val tmux = "claude-server-kontexta-yolo--soniox"
+    private val tmux = "claude-server-korvetta-yolo--soniox"
     private var orchestrator: SessionOrchestrator? = null
 
     private class RecordingGate : ExecChannels {

@@ -40,26 +40,26 @@ class ClaudeAccountTest {
     @Test
     fun claudeConfigDirFor_realSlug_returnsAccountsSubdir() {
         assertEquals("~/.claude-remote/accounts/work", claudeConfigDirFor("work"))
-        assertEquals("~/.claude-remote/accounts/nekrachni-cz", claudeConfigDirFor("nekrachni-cz"))
+        assertEquals("~/.claude-remote/accounts/nordlicht-xx", claudeConfigDirFor("nordlicht-xx"))
     }
 
     // --- accountSlugFromEmail ---
 
     @Test
     fun accountSlugFromEmail_normalEmail() {
-        assertEquals("lukashanak@nekrachni.cz", accountSlugFromEmail("lukashanak@nekrachni.cz"))
+        assertEquals("liborhavel@nordlicht.xx", accountSlugFromEmail("liborhavel@nordlicht.xx"))
     }
 
     @Test
     fun accountSlugFromEmail_uppercaseIsLowercased() {
-        assertEquals("lukashanak@nekrachni.cz", accountSlugFromEmail("LukasHanak@Nekrachni.CZ"))
+        assertEquals("liborhavel@nordlicht.xx", accountSlugFromEmail("LiborHavel@Nordlicht.Xx"))
     }
 
     @Test
     fun accountSlugFromEmail_plusAddressing() {
         // '+' isn't in the kept set, so it collapses; '@' survives.
-        val slug = accountSlugFromEmail("lukas+work@nekrachni.cz")
-        assertEquals("lukas-work@nekrachni.cz", slug)
+        val slug = accountSlugFromEmail("libor+work@nordlicht.xx")
+        assertEquals("libor-work@nordlicht.xx", slug)
     }
 
     @Test
@@ -96,14 +96,14 @@ class ClaudeAccountTest {
     @Test
     fun accountSlugFromEmail_neverProducesUnsafeDirectoryNameChars() {
         val inputs = listOf(
-            "lukashanak@nekrachni.cz",
-            "LukasHanak@Nekrachni.CZ",
-            "lukas+work@nekrachni.cz",
+            "liborhavel@nordlicht.xx",
+            "LiborHavel@Nordlicht.Xx",
+            "libor+work@nordlicht.xx",
             "lukáš.hanák@example.com",
             "",
             "...@@@...",
             "a".repeat(100) + "@example.com",
-            "weird chars!#\$%^&*()/\\:;\"'<>|~`\n\t@x.com",
+            "weird chars!#\$%^&*()/\\:;\"'<>|~`\n\t@x.xx",
         )
         // Nothing that would need shell quoting or break a directory path: only
         // lowercase letters/digits/unicode-letters, '-' as separator.
@@ -117,9 +117,9 @@ class ClaudeAccountTest {
 
     // --- allowedAccountsFor ---
 
-    private val accA = ClaudeAccount(slug = "a", email = "a@x.com")
-    private val accB = ClaudeAccount(slug = "b", email = "b@x.com")
-    private val accC = ClaudeAccount(slug = "c", email = "c@x.com")
+    private val accA = ClaudeAccount(slug = "a", email = "a@x.xx")
+    private val accB = ClaudeAccount(slug = "b", email = "b@x.xx")
+    private val accC = ClaudeAccount(slug = "c", email = "c@x.xx")
     private val allAccounts = listOf(accA, accB, accC)
 
     @Test
@@ -183,7 +183,7 @@ class ClaudeAccountTest {
 
     @Test
     fun label_usesEmailWhenPresent() {
-        assertEquals("a@x.com", accA.label)
+        assertEquals("a@x.xx", accA.label)
     }
 
     @Test
@@ -194,14 +194,14 @@ class ClaudeAccountTest {
 
     @Test
     fun subtitle_joinsOrgAndSubscriptionType() {
-        val account = ClaudeAccount(slug = "a", orgName = "Nekrachni", subscriptionType = "team")
-        assertEquals("Nekrachni · team", account.subtitle)
+        val account = ClaudeAccount(slug = "a", orgName = "Nordlicht", subscriptionType = "team")
+        assertEquals("Nordlicht · team", account.subtitle)
     }
 
     @Test
     fun subtitle_omitsBlankParts_withoutDanglingSeparator() {
-        val onlyOrg = ClaudeAccount(slug = "a", orgName = "Nekrachni", subscriptionType = "")
-        assertEquals("Nekrachni", onlyOrg.subtitle)
+        val onlyOrg = ClaudeAccount(slug = "a", orgName = "Nordlicht", subscriptionType = "")
+        assertEquals("Nordlicht", onlyOrg.subtitle)
         assertFalse(onlyOrg.subtitle.contains("·"))
 
         val onlySubscription = ClaudeAccount(slug = "a", orgName = "", subscriptionType = "team")
@@ -225,14 +225,14 @@ class ClaudeAccountTest {
 
     @Test
     fun initialsAreFirstLetterEachSideOfTheAt() {
-        assertEquals("LN", ClaudeAccount("s", email = "lukashanak@nekrachni.cz").initials)
-        assertEquals("LK", ClaudeAccount("s", email = "lukas@kontexta.cz").initials)
+        assertEquals("LN", ClaudeAccount("s", email = "liborhavel@nordlicht.xx").initials)
+        assertEquals("LK", ClaudeAccount("s", email = "libor@korvetta.xx").initials)
     }
 
     @Test
     fun initialsSkipLeadingPunctuationAndUppercase() {
-        assertEquals("AB", ClaudeAccount("s", email = ".a.b@b-corp.io").initials)
-        assertEquals("XY", ClaudeAccount("s", email = "X@yolo.dev").initials)
+        assertEquals("AB", ClaudeAccount("s", email = ".a.b@b-corp.xx").initials)
+        assertEquals("XY", ClaudeAccount("s", email = "X@yolo.xx").initials)
     }
 
     @Test
@@ -270,65 +270,65 @@ class ClaudeAccountTest {
 
     @Test
     fun canonicalPolicyFolder_everySpellingOfAHomeFolderMeets() {
-        val home = "/home/lucas"
+        val home = "/home/user"
         for (spelling in listOf(
-            "kontexta", "kontexta/", "./kontexta", "~/kontexta", "~/kontexta/", "~//kontexta",
-            "/home/lucas/kontexta", "/home/lucas/kontexta/", " /home/lucas//kontexta ",
+            "korvetta", "korvetta/", "./korvetta", "~/korvetta", "~/korvetta/", "~//korvetta",
+            "/home/user/korvetta", "/home/user/korvetta/", " /home/user//korvetta ",
         )) {
-            assertEquals("~/kontexta", canonicalPolicyFolder(spelling, home), spelling)
+            assertEquals("~/korvetta", canonicalPolicyFolder(spelling, home), spelling)
         }
     }
 
     @Test
     fun canonicalPolicyFolder_homeItself() {
-        for (spelling in listOf("~", "~/", "", ".", "/home/lucas", "/home/lucas/")) {
-            assertEquals("~", canonicalPolicyFolder(spelling, "/home/lucas"), spelling)
+        for (spelling in listOf("~", "~/", "", ".", "/home/user", "/home/user/")) {
+            assertEquals("~", canonicalPolicyFolder(spelling, "/home/user"), spelling)
         }
     }
 
     @Test
     fun canonicalPolicyFolder_withoutHome_absoluteStaysAbsolute() {
-        assertEquals("/home/lucas/kontexta", canonicalPolicyFolder("/home/lucas/kontexta/"))
+        assertEquals("/home/user/korvetta", canonicalPolicyFolder("/home/user/korvetta/"))
         // A relative path is still home-relative: that is where the launch cd runs.
-        assertEquals("~/kontexta", canonicalPolicyFolder("kontexta"))
+        assertEquals("~/korvetta", canonicalPolicyFolder("korvetta"))
     }
 
     @Test
     fun canonicalPolicyFolder_leavesPathsOutsideHomeAndPrefixLookalikesAbsolute() {
-        assertEquals("/srv/app", canonicalPolicyFolder("/srv/app/", "/home/lucas"))
-        // `/home/lucasx` shares a string prefix with home but is not under it.
-        assertEquals("/home/lucasx/repo", canonicalPolicyFolder("/home/lucasx/repo", "/home/lucas"))
-        assertEquals("/", canonicalPolicyFolder("/", "/home/lucas"))
+        assertEquals("/srv/app", canonicalPolicyFolder("/srv/app/", "/home/user"))
+        // `/home/userx` shares a string prefix with home but is not under it.
+        assertEquals("/home/userx/repo", canonicalPolicyFolder("/home/userx/repo", "/home/user"))
+        assertEquals("/", canonicalPolicyFolder("/", "/home/user"))
     }
 
     @Test
     fun canonicalPolicyFolder_ignoresUnusableHome() {
         assertEquals("/repo", canonicalPolicyFolder("/repo", "/"))
         assertEquals("/repo", canonicalPolicyFolder("/repo", "relative"))
-        assertEquals("~/x", canonicalPolicyFolder("/home/lucas/x", "/home/lucas/"))
+        assertEquals("~/x", canonicalPolicyFolder("/home/user/x", "/home/user/"))
     }
 
     @Test
     fun policyHomeFor_conventionalLayout() {
-        assertEquals("/home/lucas", policyHomeFor("lucas"))
+        assertEquals("/home/user", policyHomeFor("user"))
         assertEquals("/root", policyHomeFor("root"))
         assertNull(policyHomeFor(""))
     }
 
     @Test
     fun policyCoversFolder_exactAndSubfoldersButNotSiblings() {
-        assertTrue(policyCoversFolder("~/kontexta", "~/kontexta"))
-        assertTrue(policyCoversFolder("~/kontexta", "~/kontexta/sub"))
-        assertTrue(policyCoversFolder("~/kontexta", "~/kontexta/.claude/worktrees/x"))
-        assertFalse(policyCoversFolder("~/kontexta", "~/kontexta-deploy"))
-        assertFalse(policyCoversFolder("~/kontexta", "~/kontexta-h42"))
-        assertFalse(policyCoversFolder("~/kontexta/sub", "~/kontexta"))
+        assertTrue(policyCoversFolder("~/korvetta", "~/korvetta"))
+        assertTrue(policyCoversFolder("~/korvetta", "~/korvetta/sub"))
+        assertTrue(policyCoversFolder("~/korvetta", "~/korvetta/.claude/worktrees/x"))
+        assertFalse(policyCoversFolder("~/korvetta", "~/korvetta-deploy"))
+        assertFalse(policyCoversFolder("~/korvetta", "~/korvetta-h42"))
+        assertFalse(policyCoversFolder("~/korvetta/sub", "~/korvetta"))
     }
 
     @Test
     fun policyCoversFolder_homeAndRootCoverOnlyThemselves() {
         assertTrue(policyCoversFolder("~", "~"))
-        assertFalse(policyCoversFolder("~", "~/kontexta"))
+        assertFalse(policyCoversFolder("~", "~/korvetta"))
         assertTrue(policyCoversFolder("/", "/"))
         assertFalse(policyCoversFolder("/", "/srv"))
     }

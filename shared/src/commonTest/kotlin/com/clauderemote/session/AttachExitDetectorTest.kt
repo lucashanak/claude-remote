@@ -8,13 +8,13 @@ import kotlin.test.assertTrue
  * [AttachExitDetector] — the only witness that THIS device's `tmux attach`
  * ended when another device closed the session. Killing the pane leaves the SSH
  * shell alive, so nothing else in the app notices: the tab kept looking healthy
- * while showing a bare `lucas@Debian:~$`.
+ * while showing a bare `user@Debian:~$`.
  */
 class AttachExitDetectorTest {
 
     @Test
     fun detectsTheMarkerTmuxPrintsToAnEndingClient() {
-        assertTrue(AttachExitDetector.sawAttachExit("[exited]\r\nlucas@Debian:~$ "))
+        assertTrue(AttachExitDetector.sawAttachExit("[exited]\r\nuser@Debian:~$ "))
         assertTrue(AttachExitDetector.sawAttachExit("[?25h[exited]"), "must survive ANSI framing")
         assertTrue(AttachExitDetector.sawAttachExit("[exited]"))
     }

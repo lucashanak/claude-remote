@@ -10,7 +10,7 @@ import math
 from pathlib import Path
 from PIL import Image, ImageDraw, ImageFilter
 
-REPO = Path("/home/lucas/claude-remote")
+REPO = Path("/home/user/claude-remote")
 M = 2048  # master size (high-res for clean downsampling)
 
 # CRTheme color tokens

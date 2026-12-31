@@ -286,7 +286,7 @@ class LedgerTest(Base):
         self.assertEqual((g["lead"], G.approved(g, self.fx.clock.ms)), (heir, True))
 
     def test_jarvis_writes_a_draft_for_a_lead_and_never_over_its_own(self):
-        rc, out, err = self.cli("open", "Web Fyzio", "--ac", "nová verze v main", "--lead", TARGET)
+        rc, out, err = self.cli("open", "Web Foton", "--ac", "nová verze v main", "--lead", TARGET)
         self.assertEqual(rc, 0, err)
         gid = out.split()[0]
         self.assertEqual((self.goal(gid)["lead"], self.goal(gid)["by"]), (TARGET, "jarvis"))
@@ -355,7 +355,7 @@ class ApprovalTest(Base):
             self.assertEqual(self.cli("open", t, "--ac", "x", env=self.leads)[0], 2, t)
 
     def test_the_sentence_read_from_the_delta_is_the_one_he_approves(self):
-        p = self.propose(self.open("Web Fyzio (verze 2)"))
+        p = self.propose(self.open("Web Foton (verze 2)"))
         self.assertEqual(J.safe_text(p["title"], 300), p["title"])
 
     def test_a_title_about_production_is_not_proposed(self):

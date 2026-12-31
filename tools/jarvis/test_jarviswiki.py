@@ -75,8 +75,8 @@ class WikiAskTest(Base):
         self.addCleanup(self.fake.server.close)
         self.config(wikiUrls=[self.fake.server.url + "/api"], modelUrl=self.fake.server.url + "/v1")
         os.makedirs(os.path.join(self.fx.home, ".config"))
-        with open(os.path.join(self.fx.home, ".config", "outline-hanaktech.env"), "w") as f:
-            f.write(f"OUTLINE_HANAKTECH_TOKEN={SECRET}\n")
+        with open(os.path.join(self.fx.home, ".config", "outline.env"), "w") as f:
+            f.write(f"OUTLINE_TOKEN={SECRET}\n")
         self.children = []
         self.fake.doc(1, "Fakturace", "Faktury se klientům posílají vždy pátého v měsíci.")
         self.fake.doc(2, "Dovolená", "O dovolenou se žádá čtrnáct dní předem u Petry.")
@@ -113,6 +113,11 @@ class WikiAskTest(Base):
     def test_only_what_changed_is_embedded_and_what_is_gone_disappears(self):
         self.assertEqual(self.refresh(), 3)
         self.assertEqual(W.status(self.env), {"docs": 3, "indexed": self.fx.clock.ms})
+        self.config(wikiUrls=[self.fake.server.url + "/api", "https://wiki.example.com/api"], modelUrl=self.fake.server.url + "/v1")
+        self.assertEqual(W.status(self.env)["url"], "https://wiki.example.com")
+        self.config(modelUrl=self.fake.server.url + "/v1")
+        self.assertIsNone(W.status(self.env))  # an index of before is not offered without a wiki
+        self.config(wikiUrls=[self.fake.server.url + "/api"], modelUrl=self.fake.server.url + "/v1")
         self.assertEqual(os.stat(W.db_path(self.env)).st_mode & 0o777, 0o600)
         self.fx.clock.ms += 1000
         self.assertEqual((self.refresh(), W.status(self.env)["indexed"]), (0, self.fx.clock.ms))
@@ -405,7 +410,7 @@ class WikiAskTest(Base):
         self.assertEqual(self.children, ["wiki-refresh"])
 
     def test_without_a_key_the_wiki_is_off_and_state_says_null(self):
-        os.unlink(os.path.join(self.fx.home, ".config", "outline-hanaktech.env"))
+        os.unlink(os.path.join(self.fx.home, ".config", "outline.env"))
         self.assertEqual(self.ask(ok=False)["error"], "wiki-off")
         self.assertIsNone(self.state()["wiki"])
         self.assertEqual(self.children, [])

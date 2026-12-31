@@ -103,7 +103,7 @@ class SessionOpsParseTest {
     @Test fun aRecordLineIsReadToleratingMissingAndUnknownFields() {
         val full = ClosedRecords.parseLine(
             """{"v":1,"at":"2026-11-06T17:20:03Z","tmuxName":"claude-server-k-yolo--pdf","sessionId":"$sid","launchSessionId":"$sid2",""" +
-                """"transcript":"/t.jsonl","cwd":"/home/l/k","folder":"/home/l/k","account":"lukas-kontexta-cz","model":"OPUS","mode":"YOLO",""" +
+                """"transcript":"/t.jsonl","cwd":"/home/l/k","folder":"/home/l/k","account":"libor-korvetta-xx","model":"OPUS","mode":"YOLO",""" +
                 """"flags":["--dangerously-skip-permissions"],"effort":null,"claudeVersion":"2.1.319","title":"Sloupce \"PDF\"","pid":42,""" +
                 """"by":"app:android-1","durable":true,"reason":null,"future":{"x":1}}""",
         )

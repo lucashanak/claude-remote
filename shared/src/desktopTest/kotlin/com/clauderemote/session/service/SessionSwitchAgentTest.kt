@@ -50,7 +50,7 @@ class SessionSwitchAgentTest {
         ledger.appendText("""{"at": $now, "ev": "$ev", "id": "$ops", "kind": "switch", "target": "$TMUX"}""" + "\n")
 
     private fun writeRequest(
-        n: Int = 1, to: String = "lukas-kontexta-cz", at: Long = now, expires: Long = at + 600_000,
+        n: Int = 1, to: String = "libor-korvetta-xx", at: Long = now, expires: Long = at + 600_000,
         tmux: String = TMUX, sid: String = SID, ops: String? = "x-20261207T070158-7c2$n", approved: Boolean = true,
     ) {
         if (approved && ops != null) approve(ops)
@@ -113,11 +113,11 @@ class SessionSwitchAgentTest {
         writeRequest()
         val c = Client("a")
         assertEquals(listOf<SessionSwitchOutcome>(SessionSwitchOutcome.Switched(id(), true, null)), c.agent.tick())
-        assertEquals(listOf("tab-a>lukas-kontexta-cz"), c.applied.toList())
+        assertEquals(listOf("tab-a>libor-korvetta-xx"), c.applied.toList())
         assertFalse(File(dir, "${id()}.json").exists(), "claimed")
         assertTrue(File(dir, "${id()}.taken").exists())
         val r = result()!!
-        assertTrue(""""tmux":"$TMUX"""" in r && """"to":"lukas-kontexta-cz"""" in r && """"by":"app:inst-a"""" in r && """"ok":true""" in r, r)
+        assertTrue(""""tmux":"$TMUX"""" in r && """"to":"libor-korvetta-xx"""" in r && """"by":"app:inst-a"""" in r && """"ok":true""" in r, r)
         assertEquals("rw-------", sh("stat -c %A '${File(dir, "${id()}.result.json")}'").trim().drop(1), "A1: files 600")
         assertTrue(dir.listFiles()!!.none { it.name.endsWith(".tmp") })
         assertEquals(1, c.agent.switchesToday)
@@ -211,13 +211,13 @@ class SessionSwitchAgentTest {
     }
 
     @Test fun aFileChangedBetweenTheReadAndTheClaimIsGivenBackNotRun() = runBlocking {
-        writeRequest(to = "lukas-kontexta-cz")
+        writeRequest(to = "libor-korvetta-xx")
         val switched = CopyOnWriteArrayList<String>()
         val a = SessionSwitchAgent(
             installId = { "a" }, servers = { setOf("srv") },
             run = { _, cmd, _ ->
                 // the server rewrote the request (another target) after this device read it
-                if ("__cr_claimed__" in cmd) File(dir, "${id()}.json").writeText(File(dir, "${id()}.json").readText().replace("lukas-kontexta-cz", "hanakl@nekrachni.cz"))
+                if ("__cr_claimed__" in cmd) File(dir, "${id()}.json").writeText(File(dir, "${id()}.json").readText().replace("libor-korvetta-xx", "havell@nordlicht.xx"))
                 sh(cmd)
             },
             tabs = { listOf(Client("a").tab!!) }, appCheck = { null },
@@ -267,9 +267,9 @@ class SessionSwitchAgentTest {
         assertTrue(p.switches.isEmpty())
         // the server's folder policy: the target is not among the allowed accounts of the tab's folder
         File(home, ".claude-remote/folder-policies.json").writeText(
-            """{"~/claude-remote":{"defaultAccountSlug":null,"allowedAccountSlugs":["hanakl@nekrachni.cz"]}}""",
+            """{"~/claude-remote":{"defaultAccountSlug":null,"allowedAccountSlugs":["havell@nordlicht.xx"]}}""",
         )
-        File(home, ".claude-remote/accounts/hanakl@nekrachni.cz").mkdirs()
+        File(home, ".claude-remote/accounts/havell@nordlicht.xx").mkdirs()
         writeRequest(n = 2)
         val c = Client("c")
         val r = c.agent.tick().single() as SessionSwitchOutcome.Switched
@@ -292,14 +292,14 @@ class SessionSwitchAgentTest {
         assertTrue(File(dir, "${id(21)}.json").exists())
     }
 
-    private fun okResult(n: Int, to: String = "lukas-kontexta-cz") = File(dir, "${id(n)}.result.json").writeText(
+    private fun okResult(n: Int, to: String = "libor-korvetta-xx") = File(dir, "${id(n)}.result.json").writeText(
         """{"id":"${id(n)}","tmux":"$TMUX","to":"$to","by":"app:other","at":$now,"ok":true,"error":null}""",
     )
 
     @Test fun b7AnotherDevicesOkAlignsThisTabOncePerNewerIdWhenTheProcessRunsThere() = runBlocking {
         okResult(5)
-        val c = Client("b", probe = onAccount("lukas-kontexta-cz"))
-        assertEquals(listOf<SessionSwitchOutcome>(SessionSwitchOutcome.Aligned("tab-b", "lukas-kontexta-cz")), c.agent.tick())
+        val c = Client("b", probe = onAccount("libor-korvetta-xx"))
+        assertEquals(listOf<SessionSwitchOutcome>(SessionSwitchOutcome.Aligned("tab-b", "libor-korvetta-xx")), c.agent.tick())
         assertTrue(c.agent.tick().isEmpty(), "once per id")
         assertEquals(1, c.aligned.size)
         assertEquals(1, c.execs.count { it.first == "probe" }, "a settled result costs no probe")
@@ -310,7 +310,7 @@ class SessionSwitchAgentTest {
         assertTrue(c.agent.tick().isEmpty())
         assertEquals(1, c.aligned.size)
         // the user moved it again after the result: the process runs another account — settled, the tab stays
-        okResult(7, to = "hanakl@nekrachni.cz")
+        okResult(7, to = "havell@nordlicht.xx")
         assertTrue(c.agent.tick().isEmpty())
         assertEquals(1, c.aligned.size)
         assertTrue(c.agent.tick().isEmpty())
@@ -320,8 +320,8 @@ class SessionSwitchAgentTest {
     /** A tab that already runs the result's account (this device switched it, or the user did) costs no probe. */
     @Test fun b7ATabAlreadyOnTheTargetIsSettledWithoutAProbe() = runBlocking {
         okResult(5)
-        val c = Client("b", probe = onAccount("lukas-kontexta-cz"))
-        c.tab = c.tab!!.copy(accountSlug = "lukas-kontexta-cz")
+        val c = Client("b", probe = onAccount("libor-korvetta-xx"))
+        c.tab = c.tab!!.copy(accountSlug = "libor-korvetta-xx")
         repeat(3) { assertTrue(c.agent.tick().isEmpty()) }
         assertEquals(0, c.execs.count { it.first == "probe" }, "${c.execs}")
         assertTrue(c.aligned.isEmpty())
@@ -367,8 +367,8 @@ class SessionSwitchAgentTest {
         assertTrue(c.execs.filter { it.first == "probe" || it.first == "poll" }.all { it.second }, "probe and poll are periodic: ${c.execs}")
         // a newer result of the same session is a new fact: probed again
         okResult(6)
-        c.probe = onAccount("lukas-kontexta-cz")
-        assertEquals(listOf<SessionSwitchOutcome>(SessionSwitchOutcome.Aligned("tab-b", "lukas-kontexta-cz")), c.agent.tick())
+        c.probe = onAccount("libor-korvetta-xx")
+        assertEquals(listOf<SessionSwitchOutcome>(SessionSwitchOutcome.Aligned("tab-b", "libor-korvetta-xx")), c.agent.tick())
     }
 
     /**
@@ -381,8 +381,8 @@ class SessionSwitchAgentTest {
         val c = Client("b", probe = null, clockMs = t)
         repeat(6) { assertTrue(c.agent.tick().isEmpty()); t += 4 * 60_000; c.clockMs = t }
         assertEquals(6, c.execs.count { it.first == "probe" }, "asked every tick, never settled by skips: ${c.execs}")
-        c.probe = onAccount("lukas-kontexta-cz")
-        assertEquals(listOf<SessionSwitchOutcome>(SessionSwitchOutcome.Aligned("tab-b", "lukas-kontexta-cz")), c.agent.tick())
+        c.probe = onAccount("libor-korvetta-xx")
+        assertEquals(listOf<SessionSwitchOutcome>(SessionSwitchOutcome.Aligned("tab-b", "libor-korvetta-xx")), c.agent.tick())
     }
 
     /** W2: but never forever — 30 min after the first wanted probe without any answer the result is settled, the tab stays. */
@@ -394,7 +394,7 @@ class SessionSwitchAgentTest {
         while (t - t0 < SessionSwitchAgent.ALIGN_GIVE_UP_MS) { c.agent.tick(); t += 4 * 60_000; c.clockMs = t }
         val asked = c.execs.count { it.first == "probe" }
         assertEquals(8, asked, "0, 4, …, 28 min: ${c.execs}")
-        c.probe = onAccount("lukas-kontexta-cz")
+        c.probe = onAccount("libor-korvetta-xx")
         repeat(3) { assertTrue(c.agent.tick().isEmpty()); t += 4 * 60_000; c.clockMs = t }
         assertEquals(asked, c.execs.count { it.first == "probe" }, "settled at 30 min: no probe after it")
         assertTrue(c.aligned.isEmpty())
@@ -435,9 +435,9 @@ class SessionSwitchAgentTest {
             assertTrue(c.agent.tick().isEmpty())
             assertEquals(3, probes(), "at 30 min exactly: settled, no probe")
             assertEquals(1, lines.size, "settled with one line: $lines")
-            assertTrue("${id(5)}: $TMUX not read on lukas-kontexta-cz within 30 min" in lines.single(), lines.single())
+            assertTrue("${id(5)}: $TMUX not read on libor-korvetta-xx within 30 min" in lines.single(), lines.single())
             // the process now runs there: a settled result is never probed or logged again
-            c.probe = onAccount("lukas-kontexta-cz")
+            c.probe = onAccount("libor-korvetta-xx")
             for (m in 31..40) { c.clockMs = t0 + m * 60_000L; assertTrue(c.agent.tick().isEmpty()) }
             assertEquals(3, probes(), "${c.execs}")
             assertEquals(1, lines.size, "logged once, not every tick: $lines")
@@ -473,13 +473,13 @@ class SessionSwitchAgentTest {
      */
     @Test fun p10APushTwentySecondsAfterARead() = runBlocking {
         var t = now
-        val b = Client("b", probe = onAccount("lukas-kontexta-cz"), clockMs = t)
+        val b = Client("b", probe = onAccount("libor-korvetta-xx"), clockMs = t)
         assertTrue(b.agent.tick().isEmpty(), "T: nothing there yet")
         t += 5_000; b.clockMs = t
         okResult(5) // device A's switch lands
         t += 15_000; b.clockMs = t
         b.agent.confirmBeforePush("srv")
-        assertEquals(listOf("tab-b" to "lukas-kontexta-cz"), b.aligned.toList(), "aligned before the push")
+        assertEquals(listOf("tab-b" to "libor-korvetta-xx"), b.aligned.toList(), "aligned before the push")
         assertEquals(2, b.execs.count { it.first == "poll" }, "the push read once")
         b.agent.confirmBeforePush("srv")
         assertEquals(3, b.execs.count { it.first == "poll" }, "every push reads once, no more")
@@ -500,9 +500,9 @@ class SessionSwitchAgentTest {
     /** Dodatek A9 (kod-app L3): after an unknown run one probe; on the target with this conversation the tab follows. */
     @Test fun anUnknownRunTheProcessConfirmsIsAppliedAndTheResultStaysNull() = runBlocking {
         writeRequest()
-        val c = Client("a", serverRun = SessionSwitch.SwitchRun.Unknown, probe = onAccount("lukas-kontexta-cz"))
+        val c = Client("a", serverRun = SessionSwitch.SwitchRun.Unknown, probe = onAccount("libor-korvetta-xx"))
         assertEquals(listOf<SessionSwitchOutcome>(SessionSwitchOutcome.Switched(id(), null, "unknown")), c.agent.tick())
-        assertEquals(listOf("tab-a>lukas-kontexta-cz"), c.applied.toList())
+        assertEquals(listOf("tab-a>libor-korvetta-xx"), c.applied.toList())
         assertTrue(""""ok":null""" in result()!!, "the result is not rewritten")
         assertEquals(listOf("probe" to true), c.execs.filter { it.first == "probe" })
         // and other devices' results of this switch are not probed by this device again
@@ -511,7 +511,7 @@ class SessionSwitchAgentTest {
         assertEquals(1, c.execs.count { it.first == "probe" })
         // still on the old account, another conversation, or no answer: nothing applied
         File(dir, "${id()}.result.json").delete()
-        for ((n, answer) in listOf(2 to onAccount(null), 3 to onAccount("lukas-kontexta-cz", "11111111-2222-3333-4444-555555555555"), 4 to null, 5 to onAccount("lukas-kontexta-cz", null))) {
+        for ((n, answer) in listOf(2 to onAccount(null), 3 to onAccount("libor-korvetta-xx", "11111111-2222-3333-4444-555555555555"), 4 to null, 5 to onAccount("libor-korvetta-xx", null))) {
             writeRequest(n = n)
             val u = Client("u$n", serverRun = SessionSwitch.SwitchRun.Unknown, probe = answer)
             assertEquals(listOf<SessionSwitchOutcome>(SessionSwitchOutcome.Switched(id(n), null, "unknown")), u.agent.tick())
@@ -560,9 +560,9 @@ class SessionSwitchAgentTest {
         var n = 0
         for ((what, content) in listOf(
             "empty" to "",
-            "a value that is not an object" to """{"_note":"x","~/claude-remote":{"allowedAccountSlugs":["lukas-kontexta-cz"]}}""",
-            "another shape" to """{"~/claude-remote":{"allowedAccountSlugs":"lukas-kontexta-cz"}}""",
-            "no allowed account exists" to """{"~/claude-remote":{"allowedAccountSlugs":["lukas-kontexta-cz"]}}""",
+            "a value that is not an object" to """{"_note":"x","~/claude-remote":{"allowedAccountSlugs":["libor-korvetta-xx"]}}""",
+            "another shape" to """{"~/claude-remote":{"allowedAccountSlugs":"libor-korvetta-xx"}}""",
+            "no allowed account exists" to """{"~/claude-remote":{"allowedAccountSlugs":["libor-korvetta-xx"]}}""",
         )) {
             n++
             dir.listFiles()!!.forEach { it.delete() } // the request given back before stays: one at a time here
@@ -579,7 +579,7 @@ class SessionSwitchAgentTest {
         assertEquals(SessionSwitchOutcome.GivenBack(id(9), SessionSwitch.POLICY_UNREADABLE, true), Client("r").agent.tick().single(), "mode 000")
         pf.setReadable(true, true)
         // the account dir exists: the same rule allows the target; no file at all = no policy
-        File(home, ".claude-remote/accounts/lukas-kontexta-cz").mkdirs()
+        File(home, ".claude-remote/accounts/libor-korvetta-xx").mkdirs()
         dir.listFiles()!!.forEach { it.delete() }
         writeRequest(n = 10)
         assertEquals(SessionSwitchOutcome.Switched(id(10), true, null), Client("ok").agent.tick().single())

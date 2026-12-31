@@ -38,14 +38,13 @@ sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 import jarvisalert as JA  # noqa: E402
 import jarvislib as J  # noqa: E402
 
-MODEL_URL = "http://192.168.1.94:8085/v1"
 MODEL = "auto"
 TIMEOUT_MS = 15000  # a model that is not loaded needs ~10.5 s for its first answer (measured), a warm one 0.2 s
 NAMES_MS = 2500
 WARM_S = 60
 MODEL_TEXT_MAX = 64 * 1024
-WIKI_URLS = ("http://192.168.1.9:3000/api", "https://wiki.hanaktech.org/api")
-COLLECTION = "27256240-bfed-4024-8d5b-36d83c1f524c"  # Private
+TOKEN_FILE, TOKEN_KEY = "~/.config/outline.env", "OUTLINE_TOKEN"  # where the wiki's key is, unless config.json says
+NO_MODEL = "Model není na serveru nastavený, diktát zůstává nezařazený."
 WIKI_TIMEOUT_S = 15
 USER_AGENT = "cr-voice/1"
 ANSWER_MAX = 1024 * 1024
@@ -171,7 +170,7 @@ def live_sessions(env, now):
 
 
 def _heard(token, spoken):
-    """Is a word of a session's name among the spoken words, declined or not ("fyziu", "Kontextě")?"""
+    """Is a word of a session's name among the spoken words, declined or not ("fotonu", "Korvettě")?"""
     need = max(min(len(token), 3), len(token) - 2)
     return any(len(os.path.commonprefix([token, w])) >= need and len(w) <= len(token) + 4 for w in spoken)
 
@@ -275,6 +274,8 @@ def post(url, body, headers, seconds, limit):
 
 
 def chat(cfg, messages, max_tokens, seconds, thinking=False):
+    if not cfg["modelUrl"]:
+        raise NoAnswer("no-model", True)
     return post(cfg["modelUrl"].rstrip("/") + "/chat/completions", {
         "model": cfg["model"], "temperature": 0, "max_tokens": max_tokens,
         **({} if thinking else {"chat_template_kwargs": {"enable_thinking": False}}),
@@ -439,10 +440,15 @@ def config(env):
     url = lambda u: isinstance(u, str) and u.startswith(("http://", "https://"))  # noqa: E731
     wiki = [u.rstrip("/") for u in c.get("wikiUrls") or [] if url(u)] if isinstance(c.get("wikiUrls"), list) else []
     ms = c.get("timeoutMs")
-    return {"modelUrl": c["modelUrl"] if url(c.get("modelUrl")) else env.environ.get("JARVIS_LLM_URL") or MODEL_URL,
+    string = lambda k, d: c[k] if isinstance(c.get(k), str) and c[k] else d  # noqa: E731
+    token = string("tokenFile", TOKEN_FILE)
+    # no address and no collection of its own: what config.json does not name is off
+    return {"modelUrl": c["modelUrl"] if url(c.get("modelUrl")) else None,
             "model": c["model"] if isinstance(c.get("model"), str) and c["model"] else MODEL,
-            "wikiUrls": wiki or list(WIKI_URLS),
-            "collectionId": c["collectionId"] if isinstance(c.get("collectionId"), str) and c["collectionId"] else COLLECTION,
+            "wikiUrls": wiki,
+            "collectionId": string("collectionId", None),
+            "tokenFile": os.path.join(env.home, token[2:] if token.startswith("~/") else token),
+            "tokenKey": string("tokenKey", TOKEN_KEY),
             "timeoutMs": ms if isinstance(ms, int) and not isinstance(ms, bool) and 100 <= ms <= 15000 else TIMEOUT_MS}
 
 
@@ -577,7 +583,7 @@ class Picture:
             elif ev == "result" and did in self.dicts:
                 d = self.dicts[did]
                 if d["state"] is None and not d["items"] or e.get("retry"):
-                    d.update(state=e.get("state"), items=[i["id"] for i in e["items"]], n=d["n"] + 1)
+                    d.update(state=e.get("state"), items=[i["id"] for i in e["items"]], n=d["n"] + 1, why=e.get("why"))
                     self.items.update({i["id"]: i for i in e["items"]})
             elif ev == "item" and isinstance(e.get("item"), dict):
                 it = e["item"]
@@ -617,7 +623,8 @@ class Picture:
     def view_dict(self, did):
         d = self.dicts[did]
         items = [] if d.get("raw") and d["state"] == "busy" else [self.view_item(i) for i in d["items"]]
-        return {"id": did, "at": d["at"], "state": d["state"], "text": d["text"], "items": items}
+        why = {"message": NO_MODEL} if d["state"] == "unsorted" and d.get("why") == "no-model" else {}
+        return {"id": did, "at": d["at"], "state": d["state"], "text": d["text"], "items": items, **why}
 
     def view_reminder(self, rid):
         r = self.reminders[rid]
@@ -1106,6 +1113,8 @@ class Voice:
         """Writes the notes that are due, one flusher at a time. The number written. `wait` = the child of a submit: it stays
         until the undo of its note, and of others dictated meanwhile, is over."""
         done = 0
+        cfg = config(self.env)
+        wait = wait and bool(cfg["wikiUrls"] and cfg["collectionId"])  # without a wiki there is nothing to wait for
         for k in range(20 if wait else 1):
             if wait:
                 due = next_due(self.env)
@@ -1131,17 +1140,18 @@ class Voice:
             if not mine:
                 return None
             while not is_off(self.env):
-                now = self.env.now_ms()
+                now, cfg = self.env.now_ms(), config(self.env)
+                ready = cfg["wikiUrls"] and cfg["collectionId"]  # else the notes wait
                 with self.lock():
                     p = self.load(now)
-                    due = [n for n in p.notes.values() if n["state"] in WAITING and n["due"] <= now]
+                    due = [n for n in p.notes.values() if ready and n["state"] in WAITING and n["due"] <= now]
                     if not due:
                         break
                     n = min(due, key=lambda n: (n["at"], n["id"]))
                     # claimed: from here on an undo is too late, and a flusher that dies here leaves "maybe written"
                     append_lines(self.path("outbox.jsonl"), [{"v": 1, "ev": "writing", "id": n["id"], "at": now}])
                 try:
-                    url = Wiki(self.env, config(self.env), p.docs, self._doc).write(n)
+                    url = Wiki(self.env, cfg, p.docs, self._doc).write(n)
                     ev = {"ev": "written", "url": url}
                     done += 1
                 except NoAnswer as e:
@@ -1216,12 +1226,12 @@ class Wiki:
         self.env, self.cfg, self.docs, self.remember = env, cfg, docs, remember
         self.base = None
         secure = [u for u in cfg["wikiUrls"] if u.startswith("https://")]
-        self.public = re.sub(r"/api$", "", (secure or cfg["wikiUrls"])[0])
+        self.public = re.sub(r"/api$", "", (secure or cfg["wikiUrls"] or [""])[0])
 
     def _token(self):
         try:
-            with open(os.path.join(self.env.home, ".config", "outline-hanaktech.env"), encoding="utf-8") as f:
-                m = re.search(r"^\s*(?:export\s+)?OUTLINE_HANAKTECH_TOKEN\s*=\s*[\"']?([\x21\x23-\x26\x28-\x7e]+)", f.read(), re.M)
+            with open(self.cfg["tokenFile"], encoding="utf-8") as f:
+                m = re.search(r"^\s*(?:export\s+)?" + re.escape(self.cfg["tokenKey"]) + r"\s*=\s*[\"']?([\x21\x23-\x26\x28-\x7e]+)", f.read(), re.M)
         except (OSError, ValueError):
             m = None
         if not m:

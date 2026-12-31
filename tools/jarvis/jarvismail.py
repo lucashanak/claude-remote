@@ -93,7 +93,7 @@ FINAL = ("replied", "expired", "cancelled", "dropped")
 MAX_ENTERS = 2
 # rev-f2a MED4: a proposal turns into mail only on Lukáš's NEXT prompt, and only when that prompt is a short "yes" or
 # names the message. Short: "ano, ale pošli to spíš do B" is a new instruction, not a confirmation.
-# rev-f4 M1: a bare yes is the WHOLE prompt ("OK, díky, a co dělá kontexta?" approved three proposals), and it
+# rev-f4 M1: a bare yes is the WHOLE prompt ("OK, díky, a co dělá korvetta?" approved three proposals), and it
 # approves only when exactly one proposal (mail or action) waits; with more, Lukáš names the id. The same rule for mail
 # and for actions (jarvisops uses this one).
 # r1125 P5 (live 2026-11-12 18:53: "potvrd to" was not taken, the proposal dropped and Jarvis made it again): the

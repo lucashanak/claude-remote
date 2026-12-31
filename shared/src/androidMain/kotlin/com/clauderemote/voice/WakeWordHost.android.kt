@@ -681,7 +681,7 @@ actual fun WakeWordSettingsCard(settings: AppSettings) {
                     },
                     // Open WebUI native API — doménový root (BEZ /openai, BEZ /v1);
                     // appka připojí /api/chat/completions a /api/models sama.
-                    label = { Text("LLM server URL (např. https://ai.hanaktech.org)") },
+                    label = { Text("LLM server URL (např. https://ai.example.com)") },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth(),
                 )

@@ -184,11 +184,11 @@ class ClaudeConfigTest {
     @Test
     fun buildTmuxLaunchCommand_killSessionTargetStartsWithEqualsForExactMatch() {
         // Locks in the tmux-prefix-match data-loss bug fix: plain `-t 'name'`
-        // on kill-session prefix-matches, so killing "proj--cashy" also killed
-        // a live "proj--cashy-2" sibling (measured on real tmux 3.5a). `-t
+        // on kill-session prefix-matches, so killing "proj--kasa" also killed
+        // a live "proj--kasa-2" sibling (measured on real tmux 3.5a). `-t
         // '=name'` forces an exact match for a target-session.
-        val cmd = ClaudeConfig.buildTmuxLaunchCommand("proj--cashy", "/proj", ClaudeMode.NORMAL, ClaudeModel.DEFAULT, onExisting = ClaudeConfig.OnExisting.Attach())
-        assertTrue("tmux kill-session -t '=proj--cashy' " in cmd)
+        val cmd = ClaudeConfig.buildTmuxLaunchCommand("proj--kasa", "/proj", ClaudeMode.NORMAL, ClaudeModel.DEFAULT, onExisting = ClaudeConfig.OnExisting.Attach())
+        assertTrue("tmux kill-session -t '=proj--kasa' " in cmd)
     }
 
     @Test
@@ -196,9 +196,9 @@ class ClaudeConfigTest {
         // Guard against an over-eager future "make everything consistent" fix:
         // `new-session -s` takes a NAME, not a target, so it must never be
         // prefixed with '='.
-        val cmd = ClaudeConfig.buildTmuxLaunchCommand("proj--cashy", "/proj", ClaudeMode.NORMAL, ClaudeModel.DEFAULT, onExisting = ClaudeConfig.OnExisting.Attach())
-        assertTrue("tmux new-session -x 200 -y 50 -s 'proj--cashy' " in cmd)
-        assertTrue("-s '=proj--cashy'" !in cmd)
+        val cmd = ClaudeConfig.buildTmuxLaunchCommand("proj--kasa", "/proj", ClaudeMode.NORMAL, ClaudeModel.DEFAULT, onExisting = ClaudeConfig.OnExisting.Attach())
+        assertTrue("tmux new-session -x 200 -y 50 -s 'proj--kasa' " in cmd)
+        assertTrue("-s '=proj--kasa'" !in cmd)
     }
 
     @Test
@@ -340,7 +340,7 @@ class ClaudeConfigTest {
         // "already in use", and a live session came back as a bare prompt.
         // resume = null emits both branches behind a server-side existence check.
         val cmd = ClaudeConfig.buildRestartCommand(
-            "sess", "kontexta", ClaudeMode.NORMAL, ClaudeModel.DEFAULT,
+            "sess", "korvetta", ClaudeMode.NORMAL, ClaudeModel.DEFAULT,
             "03b6128c-011e-45b6-899b-7ec5aabacf33", resume = null,
         )
         assertTrue("/.claude/projects/*/03b6128c-011e-45b6-899b-7ec5aabacf33.jsonl" in cmd)
@@ -355,10 +355,10 @@ class ClaudeConfigTest {
         // An account provisioned out of order has a REAL projects/ dir instead of
         // the symlink to ~/.claude/projects, so its transcript lives only there.
         val cmd = ClaudeConfig.buildRestartCommand(
-            "sess", "kontexta", ClaudeMode.NORMAL, ClaudeModel.DEFAULT,
-            "uuid-1", accountSlug = "hanakl@nekrachni.cz", resume = null,
+            "sess", "korvetta", ClaudeMode.NORMAL, ClaudeModel.DEFAULT,
+            "uuid-1", accountSlug = "havell@nordlicht.xx", resume = null,
         )
-        assertTrue(".claude-remote/accounts/hanakl@nekrachni.cz" in cmd)
+        assertTrue(".claude-remote/accounts/havell@nordlicht.xx" in cmd)
         assertTrue("/projects/*/uuid-1.jsonl" in cmd)
     }
 
@@ -367,7 +367,7 @@ class ClaudeConfigTest {
         // The id is interpolated into a shell glob; anything outside a uuid's
         // charset is dropped rather than quoted, since it couldn't name a file.
         val cmd = ClaudeConfig.buildRestartCommand(
-            "sess", "kontexta", ClaudeMode.NORMAL, ClaudeModel.DEFAULT,
+            "sess", "korvetta", ClaudeMode.NORMAL, ClaudeModel.DEFAULT,
             "abc;rm -rf ~", resume = null,
         )
         assertTrue("projects/*/abcrm-rf.jsonl" in cmd)
@@ -424,10 +424,10 @@ class ClaudeConfigTest {
         // command to work at all, and '=' makes it exact-match rather than
         // prefix-match (measured on real tmux 3.5a).
         val cmd = ClaudeConfig.buildRestartCommand(
-            "proj--cashy", "/proj", ClaudeMode.NORMAL, ClaudeModel.DEFAULT, "uuid-1"
+            "proj--kasa", "/proj", ClaudeMode.NORMAL, ClaudeModel.DEFAULT, "uuid-1"
         )
-        assertTrue("tmux respawn-pane -k -t '=proj--cashy:' " in cmd)
-        assertTrue("tmux send-keys -t '=proj--cashy:' " in cmd)
+        assertTrue("tmux respawn-pane -k -t '=proj--kasa:' " in cmd)
+        assertTrue("tmux send-keys -t '=proj--kasa:' " in cmd)
     }
 
     /**
@@ -438,9 +438,9 @@ class ClaudeConfigTest {
     @Test
     fun buildRestartCommand_respawnsIntoAPlainShellNotThePanesStartCommand() {
         val cmd = ClaudeConfig.buildRestartCommand(
-            "proj--cashy", "/proj", ClaudeMode.NORMAL, ClaudeModel.DEFAULT, "uuid-1"
+            "proj--kasa", "/proj", ClaudeMode.NORMAL, ClaudeModel.DEFAULT, "uuid-1"
         )
-        assertTrue("tmux respawn-pane -k -t '=proj--cashy:' 'bash -l' " in cmd, cmd)
+        assertTrue("tmux respawn-pane -k -t '=proj--kasa:' 'bash -l' " in cmd, cmd)
     }
 
     @Test

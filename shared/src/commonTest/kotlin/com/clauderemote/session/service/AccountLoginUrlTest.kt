@@ -61,14 +61,14 @@ class AccountLoginUrlTest {
         // tmux rewrites '.' in a session name (it's the window.pane separator), so
         // a dotted name creates a session the app can never target again — the
         // pane exists but every has-session/capture-pane says "can't find".
-        val name = AccountService.loginTmuxName("hanakl@nekrachni.cz")
-        assertEquals("claude-login-hanakl_nekrachni_cz", name)
+        val name = AccountService.loginTmuxName("havell@nordlicht.xx")
+        assertEquals("claude-login-havell_nordlicht_xx", name)
         assertTrue(name.none { it == '.' || it == ':' || it == '@' }, name)
     }
 
     @Test
     fun loginPaneNameKeepsPlainSlugsIntact() {
-        assertEquals("claude-login-lukas-kontexta-cz", AccountService.loginTmuxName("lukas-kontexta-cz"))
+        assertEquals("claude-login-libor-korvetta-xx", AccountService.loginTmuxName("libor-korvetta-xx"))
         assertEquals("claude-login-work", AccountService.loginTmuxName("work"))
     }
 
@@ -78,12 +78,12 @@ class AccountLoginUrlTest {
     fun readsTheSlugOutOfAProbedConfigDir() {
         // Real probe output from a session running under the second account.
         assertEquals(
-            "lukas-kontexta-cz",
-            AccountService.parseSessionAccountSlug("/home/lucas/.claude-remote/accounts/lukas-kontexta-cz\n"),
+            "libor-korvetta-xx",
+            AccountService.parseSessionAccountSlug("/home/user/.claude-remote/accounts/libor-korvetta-xx\n"),
         )
         assertEquals(
-            "hanakl@nekrachni.cz",
-            AccountService.parseSessionAccountSlug("/home/lucas/.claude-remote/accounts/hanakl@nekrachni.cz"),
+            "havell@nordlicht.xx",
+            AccountService.parseSessionAccountSlug("/home/user/.claude-remote/accounts/havell@nordlicht.xx"),
         )
     }
 
@@ -108,8 +108,8 @@ class AccountLoginUrlTest {
         assertEquals(SessionAccountReading.Unknown, AccountService.parseSessionAccount("__NOCLAUDE__\n"))
         assertEquals(SessionAccountReading.Running(null), AccountService.parseSessionAccount("__DEFAULT__\n"))
         assertEquals(
-            SessionAccountReading.Running("lukashanak@kontexta.cz"),
-            AccountService.parseSessionAccount("/home/lucas/.claude-remote/accounts/lukashanak@kontexta.cz\n"),
+            SessionAccountReading.Running("liborhavel@korvetta.xx"),
+            AccountService.parseSessionAccount("/home/user/.claude-remote/accounts/liborhavel@korvetta.xx\n"),
         )
     }
 
@@ -117,7 +117,7 @@ class AccountLoginUrlTest {
     fun aConfigDirOutsideTheAccountsRootIsTreatedAsDefault() {
         // Someone running with CLAUDE_CONFIG_DIR pointed somewhere of their own
         // isn't on one of our accounts; claiming a slug there would be a lie.
-        assertNull(AccountService.parseSessionAccountSlug("/home/lucas/.claude"))
+        assertNull(AccountService.parseSessionAccountSlug("/home/user/.claude"))
         assertNull(AccountService.parseSessionAccountSlug("/tmp/scratch-config"))
     }
 
@@ -125,7 +125,7 @@ class AccountLoginUrlTest {
     fun trailingPathSegmentsDoNotLeakIntoTheSlug() {
         assertEquals(
             "work",
-            AccountService.parseSessionAccountSlug("/home/lucas/.claude-remote/accounts/work/projects"),
+            AccountService.parseSessionAccountSlug("/home/user/.claude-remote/accounts/work/projects"),
         )
     }
 
@@ -135,8 +135,8 @@ class AccountLoginUrlTest {
         // quotes, so tmux read the apostrophes as part of the name ("can't find
         // window: 'claude-...'"). Every probe then fell through to __DEFAULT__ and
         // every session claimed the default account.
-        val cmd = AccountService.sessionAccountCmd("claude-server-kontexta-yolo--files")
-        assertTrue(cmd.contains("-t '=claude-server-kontexta-yolo--files:'"), cmd)
+        val cmd = AccountService.sessionAccountCmd("claude-server-korvetta-yolo--files")
+        assertTrue(cmd.contains("-t '=claude-server-korvetta-yolo--files:'"), cmd)
         assertTrue(!cmd.contains("\"'="), "target must not be double-wrapped: $cmd")
     }
 

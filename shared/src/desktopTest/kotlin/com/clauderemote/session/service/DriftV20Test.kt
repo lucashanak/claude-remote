@@ -113,7 +113,7 @@ class DriftV20Test {
 
     /** The shapes of claude's command line the live box runs (kritika E 3.1), built by the app's and restore.sh's builders. */
     private val liveShapes: List<Pair<List<String>, Map<String, String>>> by lazy {
-        val acct = mapOf("CLAUDE_CONFIG_DIR" to "/home/u/.claude-remote/accounts/lukas-x")
+        val acct = mapOf("CLAUDE_CONFIG_DIR" to "/home/u/.claude-remote/accounts/libor-x")
         listOf(
             app(ClaudeModel.DEFAULT, ClaudeMode.YOLO, "--resume", u) to emptyMap(),
             app(ClaudeModel.FABLE, ClaudeMode.YOLO, "--resume", u) to emptyMap(),
@@ -143,7 +143,7 @@ class DriftV20Test {
         }
         // and the rows say what they should (a few, spelled out)
         assertEquals("claude-server-x\t/w/x\tYOLO\tFABLE\t\t$u\t", parse(20, "claude-server-x", claude(app(ClaudeModel.FABLE, ClaudeMode.YOLO, "--resume", u))).first)
-        assertEquals("claude-server-x\t/w/x\tAUTO\tSONNET\t\t$u\tlukas-x", parse(20, "claude-server-x", claude(liveShapes[8].first, liveShapes[8].second)).first)
+        assertEquals("claude-server-x\t/w/x\tAUTO\tSONNET\t\t$u\tlibor-x", parse(20, "claude-server-x", claude(liveShapes[8].first, liveShapes[8].second)).first)
         assertEquals("claude-server-x\t/w/x\tYOLO\tDEFAULT\t\t\t", parse(20, "claude-server-x", claude(emptyList())).first)
     }
 
@@ -204,7 +204,7 @@ class DriftV20Test {
             if (argv.all { a -> a.isNotEmpty() && a.all { it.isLetterOrDigit() && it.code < 128 || it in "@%+=:,./_-" } }) assertEquals(v19, r.out, "v19's command")
             else assertEquals(argv, sh("eval \"set -- \$1\"; printf '%s\\n' \"\$@\"", r.out).out.trimEnd('\n').split('\n'), "the words read back")
         }
-        for (slug in listOf("lukas@kontexta.cz", "lukas-kontexta-cz", "acct1", "a.b_c-d")) {
+        for (slug in listOf("libor@korvetta.xx", "libor-korvetta-xx", "acct1", "a.b_c-d")) {
             assertEquals("CLAUDE_CONFIG_DIR=\"${home.absolutePath}/.claude-remote/accounts/$slug\"", sh("cr_acct \"\$1\"", slug).out, slug)
         }
         val odd = listOf("a\" ; echo PWNED >> \$HOME/pwned; : \"", "x; echo PWNED >> \$HOME/pwned", "\$(touch \$HOME/pwned)", "`touch \$HOME/pwned`",

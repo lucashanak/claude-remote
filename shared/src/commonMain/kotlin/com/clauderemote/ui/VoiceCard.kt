@@ -348,7 +348,7 @@ private fun ItemCard(
 
             else -> {
                 Text(
-                    if (dictation.state == VoiceSort.UNSORTED) "Model neodpověděl. Vyber druh nahoře, nebo to zkus znovu." else "Nevím, co s tím. Vyber druh nahoře.",
+                    if (dictation.state == VoiceSort.UNSORTED) dictation.message ?: "Model neodpověděl. Vyber druh nahoře, nebo to zkus znovu." else "Nevím, co s tím. Vyber druh nahoře.",
                     style = CRType.bodyDim, color = c.textDim,
                 )
                 VoiceActions {

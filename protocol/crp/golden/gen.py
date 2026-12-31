@@ -1731,11 +1731,11 @@ def bounded_tmux(args, env=""):
     return f"if command -v timeout >/dev/null 2>&1; then {env}timeout 3 tmux {args}; else {env}tmux {args}; fi"
 
 
-HAS_SESSION_CMD = (TMUX_OUT_FILE + " " + bounded_tmux("has-session -t '=claude-server-cashy' </dev/null >/dev/null 2>\"$CR_F\"",
+HAS_SESSION_CMD = (TMUX_OUT_FILE + " " + bounded_tmux("has-session -t '=claude-server-kasa' </dev/null >/dev/null 2>\"$CR_F\"",
                                                       env="LC_ALL=C ")
                    + "; CR_R=$?; if [ $CR_R -eq 0 ]; then echo YES; elif [ $CR_R -eq 1 ] && grep -qE \"" + NO_SESSION_RE
                    + "\" \"$CR_F\"; then echo NO; fi")
-REFRESH_CMD = (TMUX_OUT_FILE + " " + bounded_tmux("list-clients -t '=claude-server-cashy' -F '#{client_name}' </dev/null >\"$CR_F\" 2>/dev/null")
+REFRESH_CMD = (TMUX_OUT_FILE + " " + bounded_tmux("list-clients -t '=claude-server-kasa' -F '#{client_name}' </dev/null >\"$CR_F\" 2>/dev/null")
                + "; while IFS= read -r c; do " + bounded_tmux("refresh-client -t \"$c\" </dev/null >/dev/null 2>&1")
                + " && echo OK; done <\"$CR_F\"")
 ALLOW_TABLE = [
@@ -1744,7 +1744,7 @@ ALLOW_TABLE = [
     ("probe.transcript", PROBE_TRANSCRIPT_CMD, "TmuxProbes.kt:328-342"),
     ("probe.has-session", HAS_SESSION_CMD, "TmuxProbes.kt:300-304 hasSessionCmd"),
     ("redraw", REFRESH_CMD, "TmuxProbes.kt:311-317 refreshCmd"),
-    ("remote.scroll", "tmux copy-mode -e -t '=claude-server-cashy:'; tmux send-keys -t '=claude-server-cashy:' -X page-up",
+    ("remote.scroll", "tmux copy-mode -e -t '=claude-server-kasa:'; tmux send-keys -t '=claude-server-kasa:' -X page-up",
      "RemoteOpsService.kt:54"),
     ("health", "echo pong", "ServerHealthService.kt:130"),
     ("logship", "D=\"$HOME/.claude-remote/logs\"; mkdir -p \"$D\"; F=\"$D/android-706cbd7b.log\"; if [ -f \"$F\" ] && "
@@ -1754,12 +1754,12 @@ ALLOW_TABLE = [
      "ServerBootstrap.kt:135-136"),
     ("reconcile", "timeout 2 sh -c \"tmux list-sessions -F '#{session_name}|#{session_created}'\"", "vector 17 shape"),
 ]
-# The reads of rpc.cmd as the builders render them (session claude-server-cashy, folder claude-remote); the Kotlin test compares
+# The reads of rpc.cmd as the builders render them (session claude-server-kasa, folder claude-remote); the Kotlin test compares
 # each with its builder.
 CMD_READS = [
     ("manifest.read", r'''set -u; D="$HOME/.claude-remote"; mkdir -p "$D"; LOCK="$D/sessions.lock"; touch "$LOCK"; ( flock -s 9; cat "$D/forgotten" 2>/dev/null; find "$D/forgotten.d" -maxdepth 1 -type f -mtime -14 -printf '%f\n' 2>/dev/null; echo ---; cat "$D/sessions.json" 2>/dev/null; ) 9<>"$LOCK"''',
      "ManifestCommands.serverSnapshot"),
-    ("close.state", r'''set -u; D="$HOME/.claude-remote"; mkdir -p "$D"; LOCK="$D/sessions.lock"; touch "$LOCK"; N='claude-server-cashy'; ( flock -s 9; T=0; if grep -qxF "$N" "$D/forgotten" 2>/dev/null; then T=1; fi; if [ "$T" = 0 ] && [ -f "$D/forgotten.d/$N" ] && [ -n "$(find "$D/forgotten.d/$N" -maxdepth 0 -mtime -14 2>/dev/null)" ]; then T=1; fi; echo "TOMBSTONED:$T"; echo ---; cat "$D/sessions.json" 2>/dev/null; ) 9<>"$LOCK"''',
+    ("close.state", r'''set -u; D="$HOME/.claude-remote"; mkdir -p "$D"; LOCK="$D/sessions.lock"; touch "$LOCK"; N='claude-server-kasa'; ( flock -s 9; T=0; if grep -qxF "$N" "$D/forgotten" 2>/dev/null; then T=1; fi; if [ "$T" = 0 ] && [ -f "$D/forgotten.d/$N" ] && [ -n "$(find "$D/forgotten.d/$N" -maxdepth 0 -mtime -14 2>/dev/null)" ]; then T=1; fi; echo "TOMBSTONED:$T"; echo ---; cat "$D/sessions.json" 2>/dev/null; ) 9<>"$LOCK"''',
      "ManifestCommands.closeState"),
     ("closed.list", r"""F="$HOME/.claude-remote/closed.jsonl"; [ -f "$F" ] && tail -n 50 "$F"; echo; echo __CR_CLOSED_END__""",
      "ManifestCommands.readClosed"),
@@ -1767,11 +1767,11 @@ CMD_READS = [
      "TmuxManager.listSessionsCommand"),
     ("sess.list", r'''timeout 2 sh -c "tmux -u list-sessions -F '#{session_name}|#{session_windows}|#{session_attached}|#{session_created}|#{session_activity}' 2>/dev/null; echo \"__CR_LISTED__ \$?\"; cat \"\$HOME/.claude-remote/sessions.json\" 2>/dev/null; echo; true"; echo "__CR_LISTING_RC__ $?"''',
      "TmuxManager.freshNameListingCommand"),
-    ("pane.probe", r"""tmux has-session -t '=claude-server-cashy' 2>/dev/null && tmux -u display-message -p -t '=claude-server-cashy:' '#{pane_current_path}' 2>/dev/null || echo __NO_SESSION__""",
+    ("pane.probe", r"""tmux has-session -t '=claude-server-kasa' 2>/dev/null && tmux -u display-message -p -t '=claude-server-kasa:' '#{pane_current_path}' 2>/dev/null || echo __NO_SESSION__""",
      "RemoteOpsService.paneCwdCmd"),
-    ("pane.probe", r"""P=$(tmux display-message -p -t '=claude-server-cashy:' '#{pane_pid}' 2>/dev/null); F=; if [ -n "$P" ]; then for q in $P $(pgrep -P "$P" 2>/dev/null) $(for c in $(pgrep -P "$P" 2>/dev/null); do pgrep -P "$c" 2>/dev/null; done); do if [ -z "$F" ] && [ "$(cat /proc/$q/comm 2>/dev/null)" = claude ]; then F=$(readlink /proc/$q/cwd 2>/dev/null); [ -d "$F" ] || F=; fi; done; fi; if [ -n "$F" ]; then if [ -d "$HOME"/'claude-remote' ]; then D=ok; else D=missing; fi; printf 'claude|%s|%s\n' "$F" "$D"; fi""",
+    ("pane.probe", r"""P=$(tmux display-message -p -t '=claude-server-kasa:' '#{pane_pid}' 2>/dev/null); F=; if [ -n "$P" ]; then for q in $P $(pgrep -P "$P" 2>/dev/null) $(for c in $(pgrep -P "$P" 2>/dev/null); do pgrep -P "$c" 2>/dev/null; done); do if [ -z "$F" ] && [ "$(cat /proc/$q/comm 2>/dev/null)" = claude ]; then F=$(readlink /proc/$q/cwd 2>/dev/null); [ -d "$F" ] || F=; fi; done; fi; if [ -n "$F" ]; then if [ -d "$HOME"/'claude-remote' ]; then D=ok; else D=missing; fi; printf 'claude|%s|%s\n' "$F" "$D"; fi""",
      "ClaudeConfig.paneFolderProbe"),
-    ("pane.probe", r"""export PATH="$HOME/.local/bin:$HOME/.npm-global/bin:$PATH"; cfg() { tr '\0' '\n' < /proc/$1/environ 2>/dev/null | sed -n 's/^CLAUDE_CONFIG_DIR=//p' | head -1; }; isc() { [ "$(cat /proc/$1/comm 2>/dev/null)" = claude ] && seen=1; }; seen=; for p in $(tmux list-panes -t '=claude-server-cashy:' -F '#{pane_pid}' 2>/dev/null); do for pid in $p $(pgrep -P $p 2>/dev/null); do d=$(cfg $pid); [ -n "$d" ] && { echo "$d"; exit 0; }; isc $pid; for g in $(pgrep -P $pid 2>/dev/null); do d=$(cfg $g); [ -n "$d" ] && { echo "$d"; exit 0; }; isc $g; done; done; done; [ -n "$seen" ] && echo __DEFAULT__ || echo __NOCLAUDE__""",
+    ("pane.probe", r"""export PATH="$HOME/.local/bin:$HOME/.npm-global/bin:$PATH"; cfg() { tr '\0' '\n' < /proc/$1/environ 2>/dev/null | sed -n 's/^CLAUDE_CONFIG_DIR=//p' | head -1; }; isc() { [ "$(cat /proc/$1/comm 2>/dev/null)" = claude ] && seen=1; }; seen=; for p in $(tmux list-panes -t '=claude-server-kasa:' -F '#{pane_pid}' 2>/dev/null); do for pid in $p $(pgrep -P $p 2>/dev/null); do d=$(cfg $pid); [ -n "$d" ] && { echo "$d"; exit 0; }; isc $pid; for g in $(pgrep -P $pid 2>/dev/null); do d=$(cfg $g); [ -n "$d" ] && { echo "$d"; exit 0; }; isc $g; done; done; done; [ -n "$seen" ] && echo __DEFAULT__ || echo __NOCLAUDE__""",
      "AccountService.sessionAccountCmd"),
     ("dir.list", r"""echo '<<<CR-ROOT>>>'; cd -- "$HOME" 2>/dev/null && pwd || exit 0; echo '<<<CR-DIRS>>>'; find "$HOME" -mindepth 1 -maxdepth 3 \( -name 'node_modules' -o -name 'build' -o -name 'dist' -o -name 'out' -o -name 'target' -o -name 'vendor' -o -name 'Pods' -o -name '__pycache__' -o -name 'venv' -o -name '.venv' -o -name '.gradle' -o -name '.cache' -o -name '.npm' -o -name '.m2' -o -name '.cargo' -o -name '.next' -o -name '.idea' -o -name '.terraform' -o -name '.git' \) -prune -o \( -type d -name '.*' -printf '%T@ %p\n' -prune \) -o \( -type d -printf '%T@ %p\n' \) 2>/dev/null | head -3000; echo '<<<CR-PROJ>>>'; find "$HOME" -mindepth 1 -maxdepth 4 \( -name 'node_modules' -o -name 'build' -o -name 'dist' -o -name 'out' -o -name 'target' -o -name 'vendor' -o -name 'Pods' -o -name '__pycache__' -o -name 'venv' -o -name '.venv' -o -name '.gradle' -o -name '.cache' -o -name '.npm' -o -name '.m2' -o -name '.cargo' -o -name '.next' -o -name '.idea' -o -name '.terraform' \) -prune -o \( -name '.git' -o -name '.claude' \) -prune -printf '%h\n' -o \( -type d -name '.*' -prune \) 2>/dev/null | head -500""",
      "RemoteDirScan.command"),
@@ -1849,7 +1849,7 @@ DENY_TABLE = [
     ("reconcile", "bash ~/.claude-remote/drift.sh", "drift"),
     ("reconcile", "eval \"$X\"", "eval"),
     ("reconcile", "cat ~/.claude/.credentials.json", "credentials"),
-    ("reconcile", "loginctl terminate-user lucas", "loginctl"),
+    ("reconcile", "loginctl terminate-user user", "loginctl"),
     ("reconcile", "sh -c 'X=tmux; $X kill-ser'", "nested sh -c gets the full rules"),
     ("probe.has-session", "tmux has-session -t '=claude-server-tmux-split-window-demo' 2>/dev/null && echo YES || echo NO",
      "data-dependent over-refusal: the client pre-scans and sends this untagged over Stage A (spec 6.2)"),
@@ -2079,7 +2079,7 @@ def build_vectors():
 
     # 9. sess snapshot + diff
     table = [{"name": SID, "created": 1793900000, "clients": 1, "panePid": 2475820, "cmd": "claude", "dead": False},
-             {"name": "claude-server-cashy", "created": 1793800000, "clients": 0, "panePid": 2400001, "cmd": "claude", "dead": False}]
+             {"name": "claude-server-kasa", "created": 1793800000, "clients": 0, "panePid": 2400001, "cmd": "claude", "dead": False}]
     V.append(dict(
         id="09-sess-snapshot-diff", spec="4.5",
         title="Session table: SNAP with the full table, then a diff",
@@ -2249,7 +2249,7 @@ def build_vectors():
     # 17. rpc exec allowed
     cmd = "timeout 2 sh -c \"tmux list-sessions -F '#{session_name}|#{session_created}'\""
     assert deny_scan("reconcile", cmd) is None
-    out = (SID + "|1793900000\nclaude-server-cashy|1793800000\n").encode()
+    out = (SID + "|1793900000\nclaude-server-kasa|1793800000\n").encode()
     V.append(dict(
         id="17-rpc-exec-allowed", spec="6.1, 6.2",
         title="rpc exec: allowed tag and verbs, complete result",
@@ -2673,7 +2673,7 @@ def build_vectors():
     ))
 
     # 42. tmux socket unusable, tmux server replaced
-    table = [{"name": "claude-server-cashy", "created": 1793800000, "clients": 0, "panePid": 2400001, "cmd": "claude", "dead": False}]
+    table = [{"name": "claude-server-kasa", "created": 1793800000, "clients": 0, "panePid": 2400001, "cmd": "claude", "dead": False}]
     V.append(dict(
         id="42-tmux-socket-and-server-change", spec="5.1, 6.3",
         title="Socket unusable: TSTATE refused; tmux server replaced: server-changed and SNAP(tmux-restart), never mass `gone`",
@@ -3383,7 +3383,7 @@ def build_vectors():
     fav_move, save, logship = (RPC_TEMPLATES[t][0] for t in ("fav.move", "claudemd.save", "logship"))
     reads = {site: (tg, c) for tg, c, site in CMD_READS}
     sha_new, sha_old = hashlib.sha256(b"# new\n").hexdigest(), hashlib.sha256(b"# old\n").hexdigest()
-    add_cashy = template_render(fav_add, Q1="'claude-server-cashy'")
+    add_kasa = template_render(fav_add, Q1="'claude-server-kasa'")
 
     # 65. negotiation and reads
     h = hello(feats=("rpc.exec", "ev", "tx", "gzip", FEAT_IN_ONCE, FEAT_TERM_PTY, FEAT_RPC_CMD))
@@ -3399,7 +3399,7 @@ def build_vectors():
                     "renders them, each one allowed.",
         frames=[fr("c2s", "HELLO", h), fr("s2c", "WELCOME", W(neg, {})),
                 cmd_rpc(1, *reads["ManifestCommands.readClosed"]), cmd_ok(1, b"\n__CR_CLOSED_END__\n"),
-                cmd_rpc(2, *reads["TmuxManager.listSessionsCommand"]), cmd_ok(2, b"claude-server-cashy|1|0|1793980000|1793989000\n")],
+                cmd_rpc(2, *reads["TmuxManager.listSessionsCommand"]), cmd_ok(2, b"claude-server-kasa|1|0|1793980000|1793989000\n")],
         expect={"negotiation": neg, "rules": TAG_RULES, "builders": builders,
                 "withoutFeature": {t: rpc_check(t, "true", 0, None, NOW, []) for t in sorted(RPC_TAGS)}},
         modelInput={"negotiate": {"serverProto": list(SERVER_PROTO), "serverFeats": CMD_SERVER_FEATS, "serverMaxFrame": DEFAULT_MAX_FRAME}},
@@ -3410,8 +3410,8 @@ def build_vectors():
         return template_render(tpl, P=path, H1=new, H0=old)
 
     cases = [
-        ("fav.write", add_cashy, None, "add"),
-        ("fav.write", template_render(fav_remove, Q1="'claude-server-cashy'"), None, "remove"),
+        ("fav.write", add_kasa, None, "add"),
+        ("fav.write", template_render(fav_remove, Q1="'claude-server-kasa'"), None, "remove"),
         ("fav.write", template_render(fav_add, Q1="'claude-server-ölo'\\''x'"), None, "a quote and diacritics"),
         ("fav.write", template_render(fav_add, Q1="'" + "'\\''" * 2 + "'"), None, "a name of two quotes"),
         ("fav.write", template_render(fav_add, Q1="'-n x$(id);`id`'"), None, "quoted text is only text"),
@@ -3419,18 +3419,18 @@ def build_vectors():
         ("fav.move", template_render(fav_move, Q1="'a'", Q2="'a'"), None, "both names are the same"),
         ("claudemd.save", md("~/'claude-remote/CLAUDE.md'"), None, "the home directory"),
         ("claudemd.save", md("~/'CLAUDE.md'"), None, "right in the home directory"),
-        ("claudemd.save", md("'/home/lucas/it'\\''s ö/CLAUDE.md'", old="-"), None, "no old file"),
+        ("claudemd.save", md("'/home/user/it'\\''s ö/CLAUDE.md'", old="-"), None, "no old file"),
         ("claudemd.save", md("'/x/CLAUDE.md'", new=sha_old), None, "old and new text are the same"),
         ("logship", template_render(logship, L="android-706cbd7b.log"), None, "append"),
         ("logship", template_render(logship, L="....log"), None, "three dots are a name"),
         ("logship", template_render(logship, L="a" * 64 + ".log"), None, "64 characters"),
         ("logship", template_render(logship, L="x.log.log"), None, "an id that ends in .log"),
         # refused
-        ("fav.write", add_cashy + "; true", "template", "one more command"),
-        ("fav.write", add_cashy + "\n", "template", "one more byte"),
-        ("fav.write", " " + add_cashy, "template", "a byte in front"),
-        ("fav.write", add_cashy[:-1], "template", "one byte less"),
-        ("fav.write", add_cashy.replace("tail -n 500", "tail -n 501"), "template", "another byte"),
+        ("fav.write", add_kasa + "; true", "template", "one more command"),
+        ("fav.write", add_kasa + "\n", "template", "one more byte"),
+        ("fav.write", " " + add_kasa, "template", "a byte in front"),
+        ("fav.write", add_kasa[:-1], "template", "one byte less"),
+        ("fav.write", add_kasa.replace("tail -n 500", "tail -n 501"), "template", "another byte"),
         ("fav.write", template_render(fav_add, Q1="$(id)"), "template", "a substitution in the hole"),
         ("fav.write", template_render(fav_add, Q1="\"a\""), "template", "double quotes"),
         ("fav.write", template_render(fav_add, Q1="a"), "template", "no quotes"),
@@ -3441,7 +3441,7 @@ def build_vectors():
         ("fav.write", template_render(fav_add, Q1="'a\rb'"), "template", "a carriage return in the name"),
         ("fav.write", template_render(fav_add, Q1="'a'\\''b\nc'"), "template", "a newline behind a quote"),
         ("fav.write", template_render(fav_move, Q1="'a'", Q2="'b'"), "template", "the template of another tag"),
-        ("fav.move", add_cashy, "template", "the template of another tag"),
+        ("fav.move", add_kasa, "template", "the template of another tag"),
         ("fav.write", "true", "template", "another command"),
         ("fav.write", template_render(fav_add, Q1="'claude-server-kill-session'"), "text:kill-session", "deny_scan goes first"),
         ("claudemd.save", md("'/x/notes.md'"), "template", "another file"),
@@ -3504,7 +3504,7 @@ def build_vectors():
     for tg, c, rule, why in cases:
         got = rpc_check(tg, c, 0, NOW + 5000, NOW, CMD_FEATS)
         assert got == rule, (why, got, rule)
-    ack = b"__CR_FAV_BEGIN__\nFAV claude-server-cashy\n\n__CR_FAV__ rc=0\n"
+    ack = b"__CR_FAV_BEGIN__\nFAV claude-server-kasa\n\n__CR_FAV__ rc=0\n"
     V.append(dict(
         id="66-rpc-cmd-template", spec="6.2",
         title="rpc.cmd: a write runs only when every byte of its command matches the template",
@@ -3512,16 +3512,16 @@ def build_vectors():
                     "twice holds the same text). Go and Kotlin MUST return exactly `rule` for every row of expect.cases (null = "
                     "allowed). A refused command never starts a process.",
         excerpt=True,
-        frames=[cmd_rpc(80, "fav.write", add_cashy, ms=5000, exp=NOW + 5000), cmd_ok(80, ack),
-                cmd_rpc(81, "fav.write", add_cashy + "; true", ms=5000, exp=NOW + 5000),
-                cmd_denied(81, "fav.write", add_cashy + "; true", exp=NOW + 5000),
+        frames=[cmd_rpc(80, "fav.write", add_kasa, ms=5000, exp=NOW + 5000), cmd_ok(80, ack),
+                cmd_rpc(81, "fav.write", add_kasa + "; true", ms=5000, exp=NOW + 5000),
+                cmd_denied(81, "fav.write", add_kasa + "; true", exp=NOW + 5000),
                 cmd_rpc(82, "claudemd.save", md("~/'claude-remote/CLAUDE.md'"), exp=NOW + 10000, blob=b"# new\n"), cmd_ok(82)],
         expect={"templates": RPC_TEMPLATES,
                 "cases": [{"tag": tg, "cmd": c, "rule": rule, "why": why} for tg, c, rule, why in cases]},
     ))
 
     # 67. stdin
-    fill = {"fav.write": add_cashy, "fav.move": template_render(fav_move, Q1="'a'", Q2="'b'"),
+    fill = {"fav.write": add_kasa, "fav.move": template_render(fav_move, Q1="'a'", Q2="'b'"),
             "claudemd.save": md("'/x/CLAUDE.md'"), "logship": template_render(logship, L="android-706cbd7b.log")}
     cases = [{"tag": t, "cmd": fill.get(t, "true"), "stdin": n,
               "rule": rpc_check(t, fill.get(t, "true"), n, NOW + 5000, NOW, CMD_FEATS)}
@@ -3556,11 +3556,11 @@ def build_vectors():
                     "min(ms, exp - now) and runs from there, not from the start of the process (expect.admit). Tags without the "
                     "rule ignore exp.",
         excerpt=True,
-        frames=[cmd_rpc(85, "fav.write", add_cashy, ms=5000), cmd_denied(85, "fav.write", add_cashy),
-                cmd_rpc(86, "fav.write", add_cashy, ms=5000, exp=NOW + RPC_EXP_AHEAD_MS + 1),
-                cmd_denied(86, "fav.write", add_cashy, exp=NOW + RPC_EXP_AHEAD_MS + 1),
-                cmd_rpc(87, "fav.write", add_cashy, ms=5000, exp=NOW - 1, note="held up on the way"), cmd_err(87, "E_EXPIRED"),
-                cmd_rpc(88, "fav.write", add_cashy, ms=5000, exp=NOW + 5000), cmd_ok(88, ack)],
+        frames=[cmd_rpc(85, "fav.write", add_kasa, ms=5000), cmd_denied(85, "fav.write", add_kasa),
+                cmd_rpc(86, "fav.write", add_kasa, ms=5000, exp=NOW + RPC_EXP_AHEAD_MS + 1),
+                cmd_denied(86, "fav.write", add_kasa, exp=NOW + RPC_EXP_AHEAD_MS + 1),
+                cmd_rpc(87, "fav.write", add_kasa, ms=5000, exp=NOW - 1, note="held up on the way"), cmd_err(87, "E_EXPIRED"),
+                cmd_rpc(88, "fav.write", add_kasa, ms=5000, exp=NOW + 5000), cmd_ok(88, ack)],
         expect={"cases": cases, "admit": admit},
     ))
 

@@ -39,8 +39,8 @@ data class ClaudeAccount(
 
     /**
      * Two-letter tag for the status bar: first letter of the email's local part
-     * plus first letter of its domain — `lukashanak@nekrachni.cz` → `LN`,
-     * `lukas@kontexta.cz` → `LK`. The chip row is the most space-starved place in
+     * plus first letter of its domain — `liborhavel@nordlicht.xx` → `LN`,
+     * `libor@korvetta.xx` → `LK`. The chip row is the most space-starved place in
      * the UI, so this stays two glyphs; the full identity lives in the switcher
      * and on the accounts screen.
      *
@@ -55,7 +55,7 @@ data class ClaudeAccount(
             return slug.filter { it.isLetterOrDigit() }.take(2).uppercase().ifBlank { "?" }
         }
 
-    /** Secondary UI line, e.g. "Nekrachni · team". */
+    /** Secondary UI line, e.g. "Nordlicht · team". */
     val subtitle: String
         get() = listOf(orgName, subscriptionType).filter { it.isNotBlank() }.joinToString(" · ")
 
@@ -124,8 +124,8 @@ fun claudeConfigDirFor(accountSlug: String?): String? =
  *
  * `@`, `.`, `_` and `-` are KEPT: they are legal in a filename and the paths
  * built from a slug are single-quoted in every shell command, so they need no
- * mangling — turning them into dashes only made `lukas@kontexta.cz` render as
- * the unrecognisable `lukas-kontexta-cz`. Everything else collapses to `-`.
+ * mangling — turning them into dashes only made `libor@korvetta.xx` render as
+ * the unrecognisable `libor-korvetta-xx`. Everything else collapses to `-`.
  *
  * Leading dots are stripped so a slug can't create a hidden directory, and the
  * `.`/`..` results that would escape or alias the accounts root are rejected by
@@ -161,10 +161,10 @@ data class FolderPolicy(
 /**
  * The one form a folder takes when a [FolderPolicy] is written or looked up.
  * The same directory reaches the policy code in several spellings: the folder
- * picker and `recentFolders` say `~/kontexta`, a tab attached from a tmux name
- * says `kontexta` (TmuxNameParser keeps only the last segment), and a tab
+ * picker and `recentFolders` say `~/korvetta`, a tab attached from a tmux name
+ * says `korvetta` (TmuxNameParser keeps only the last segment), and a tab
  * restored from the server manifest or resumed from history says
- * `/home/lucas/kontexta`. Compared as raw strings they never meet, so a policy
+ * `/home/user/korvetta`. Compared as raw strings they never meet, so a policy
  * set in one spelling silently missed sessions opened in another.
  *
  * Canonical form: `~` or `~/rel` for anything under the server's home, an
@@ -204,7 +204,7 @@ fun policyHomeFor(username: String): String? = when {
  * Whether a policy keyed on [policyKey] applies to a session in [folder], both
  * already in [canonicalPolicyFolder] form. A policy covers its folder and every
  * folder under it (Claude's own worktrees live in `<repo>/.claude/worktrees`),
- * but not siblings that merely share a prefix: `~/kontexta-deploy` is a
+ * but not siblings that merely share a prefix: `~/korvetta-deploy` is a
  * different checkout and may belong to a different account. A policy on `~` or
  * `/` covers only that exact folder, otherwise it would quietly govern every
  * project on the server.

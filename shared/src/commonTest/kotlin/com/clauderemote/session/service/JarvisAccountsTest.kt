@@ -13,8 +13,8 @@ class JarvisAccountsTest {
     // ── the file ──
 
     @Test fun twoOrMoreSlotsAreWrittenOnePerLine() {
-        assertEquals("default\nhanakl@nekrachni.cz\n", JarvisAccountsFile.serialize(listOf("default", "hanakl@nekrachni.cz")))
-        assertTrue(JarvisAccountsFile.enabled(listOf("default", "hanakl@nekrachni.cz")))
+        assertEquals("default\nhavell@nordlicht.xx\n", JarvisAccountsFile.serialize(listOf("default", "havell@nordlicht.xx")))
+        assertTrue(JarvisAccountsFile.enabled(listOf("default", "havell@nordlicht.xx")))
     }
 
     @Test fun fewerThanTwoIsAnEmptyFileAndOff() {
@@ -31,12 +31,12 @@ class JarvisAccountsTest {
     @Test fun onlyValidSlotsEverReachTheFile() {
         val bad = listOf("", ".", "..", ".hidden", "a/b", "a..b", "a b", "a;rm", "a'b", "\$(x)", "x".repeat(65), "a\nb")
         bad.forEach { assertFalse(JarvisAccountsFile.validSlot(it), it) }
-        listOf("default", "hanakl@nekrachni.cz", "lukas_k-2", "a.b").forEach { assertTrue(JarvisAccountsFile.validSlot(it), it) }
+        listOf("default", "havell@nordlicht.xx", "lukas_k-2", "a.b").forEach { assertTrue(JarvisAccountsFile.validSlot(it), it) }
         assertEquals("a\nb\n", JarvisAccountsFile.serialize(listOf("a", "a'b", "b", "a")))
     }
 
     @Test fun theFileReadsBackAsWritten() {
-        val chosen = listOf("default", "hanakl@nekrachni.cz", "lukas@kontexta.cz")
+        val chosen = listOf("default", "havell@nordlicht.xx", "libor@korvetta.xx")
         assertEquals(chosen, JarvisAccountsFile.parse(JarvisAccountsFile.serialize(chosen)))
         assertEquals(listOf("a", "b"), JarvisAccountsFile.parse("# komentář\n\n a \nb\n../x\na\n"))
         assertEquals(emptyList(), JarvisAccountsFile.parse(""))
@@ -58,33 +58,33 @@ class JarvisAccountsTest {
     }
 
     @Test fun theDefaultLoginIsTheDefaultSlot() {
-        assertEquals("default", JarvisAccountsFile.slotOf(ClaudeAccount("default", "lukashanak@nekrachni.cz", isDefault = true)))
-        assertEquals("hanakl@nekrachni.cz", JarvisAccountsFile.slotOf(ClaudeAccount("hanakl@nekrachni.cz", "hanakl@nekrachni.cz")))
+        assertEquals("default", JarvisAccountsFile.slotOf(ClaudeAccount("default", "liborhavel@nordlicht.xx", isDefault = true)))
+        assertEquals("havell@nordlicht.xx", JarvisAccountsFile.slotOf(ClaudeAccount("havell@nordlicht.xx", "havell@nordlicht.xx")))
     }
 
     // ── jarvisAccount ──
 
-    private val full = """{"slot":"hanakl@nekrachni.cz","email":"hanakl@nekrachni.cz","fiveHour":42,"sevenDay":95.4,
-        "candidates":[{"slot":"hanakl@nekrachni.cz","email":"hanakl@nekrachni.cz","fiveHour":42,"sevenDay":95.4,"ageS":30},
-        {"slot":"default","email":"lukashanak@nekrachni.cz","fiveHour":3,"sevenDay":20,"ageS":900},
+    private val full = """{"slot":"havell@nordlicht.xx","email":"havell@nordlicht.xx","fiveHour":42,"sevenDay":95.4,
+        "candidates":[{"slot":"havell@nordlicht.xx","email":"havell@nordlicht.xx","fiveHour":42,"sevenDay":95.4,"ageS":30},
+        {"slot":"default","email":"liborhavel@nordlicht.xx","fiveHour":3,"sevenDay":20,"ageS":900},
         {"email":"bez slotu"}],
-        "autopick":"on","lastSwitch":{"at":1794000000,"from":"default","to":"hanakl@nekrachni.cz","why":"došel týden","id":"s-1"},
+        "autopick":"on","lastSwitch":{"at":1794000000,"from":"default","to":"havell@nordlicht.xx","why":"došel týden","id":"s-1"},
         "request":{"id":"s-2","to":"default","why":"7d 95 %","expires":1794000600000}}""".replace("\n", "")
 
     @Test fun parsesTheWholeField() {
         val r = JarvisAccountView.parse(full)
         assertIs<JarvisAccountView.Read.Ok>(r)
         val a = r.info
-        assertEquals("hanakl@nekrachni.cz", a.slot)
+        assertEquals("havell@nordlicht.xx", a.slot)
         assertEquals(42.0, a.fiveHour)
         assertEquals(95.4, a.sevenDay)
         assertTrue(a.autopickOn)
-        assertEquals(listOf("hanakl@nekrachni.cz", "default"), a.candidates.map { it.slot }, "a candidate without a slot is skipped")
+        assertEquals(listOf("havell@nordlicht.xx", "default"), a.candidates.map { it.slot }, "a candidate without a slot is skipped")
         assertEquals(900L, a.candidates[1].ageS)
-        assertEquals("lukashanak@nekrachni.cz", a.candidates[1].email)
+        assertEquals("liborhavel@nordlicht.xx", a.candidates[1].email)
         val sw = a.lastSwitch!!
         assertEquals(1_794_000_000_000L, sw.atMs, "epoch seconds become ms")
-        assertEquals("default" to "hanakl@nekrachni.cz", sw.from to sw.to)
+        assertEquals("default" to "havell@nordlicht.xx", sw.from to sw.to)
         assertEquals("s-1", sw.id)
         assertEquals(JarvisAccountRequest("s-2", "default", "7d 95 %", 1_794_000_600_000L), a.request)
         assertEquals("5h 42 % · 7d 95 %", JarvisAccountView.usage(a.fiveHour, a.sevenDay))
@@ -115,10 +115,10 @@ class JarvisAccountsTest {
     }
 
     @Test fun theSwitchLineNamesTheAccounts() {
-        val sw = JarvisAccountSwitch(1_000L, null, "default", "hanakl@nekrachni.cz", "došel týden")
+        val sw = JarvisAccountSwitch(1_000L, null, "default", "havell@nordlicht.xx", "došel týden")
         assertEquals(
-            "lukashanak@nekrachni.cz → hanakl@nekrachni.cz (došel týden) · před 2 min",
-            JarvisAccountView.switchText(sw, 121_000L, mapOf("default" to "lukashanak@nekrachni.cz")),
+            "liborhavel@nordlicht.xx → havell@nordlicht.xx (došel týden) · před 2 min",
+            JarvisAccountView.switchText(sw, 121_000L, mapOf("default" to "liborhavel@nordlicht.xx")),
         )
         assertEquals("výchozí účet → x", JarvisAccountView.switchText(JarvisAccountSwitch(null, null, "default", "x", null), 0))
     }

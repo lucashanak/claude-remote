@@ -17,13 +17,13 @@ class VoiceDataTest {
 
     @Test fun aSortedDictationIsReadWhole() {
         val d = assertIs<VoiceReply.Ok<VoiceDictation>>(submitted(
-            """{"v":1,"ok":true,"id":"d1","state":"sorted","text":"řekni kontextě ať otestuje","items":[
-            {"id":"d1-1","kind":"prompt","text":"Otestuj to.","session":"claude-server-k","sessionLabel":"kontexta","candidates":[{"name":"a","label":"A"},{"name":"b"}],
+            """{"v":1,"ok":true,"id":"d1","state":"sorted","text":"řekni korvettě ať otestuje","items":[
+            {"id":"d1-1","kind":"prompt","text":"Otestuj to.","session":"claude-server-k","sessionLabel":"korvetta","candidates":[{"name":"a","label":"A"},{"name":"b"}],
             "when":null,"allDay":false,"needs":null,"state":"waiting","undoUntil":null,"screen":null},
             {"id":"d1-2","kind":"reminder","text":"Zubař","session":null,"when":1800000000000,"allDay":true,"needs":"when","state":"saved","undoUntil":1800000010000}]}""".replace("\n", ""),
         )).value
         assertEquals(VoiceSort.SORTED, d.state)
-        assertEquals(VoiceItem("d1-1", VoiceKind.PROMPT, "Otestuj to.", "claude-server-k", "kontexta", listOf(VoiceSession("a", "A"), VoiceSession("b", "b"))), d.items[0])
+        assertEquals(VoiceItem("d1-1", VoiceKind.PROMPT, "Otestuj to.", "claude-server-k", "korvetta", listOf(VoiceSession("a", "A"), VoiceSession("b", "b"))), d.items[0])
         assertTrue(d.items[0].sendable)
         assertEquals(VoiceItem("d1-2", VoiceKind.REMINDER, "Zubař", whenMs = 1_800_000_000_000, allDay = true, needs = VoiceNeeds.WHEN, state = VoiceItemState.SAVED, undoUntilMs = 1_800_000_010_000), d.items[1])
     }
@@ -101,18 +101,18 @@ class VoiceDataTest {
 
     // ── Questions for the wiki ─────────────────────────────────────────────────────────────────────────────────
 
-    private fun answerOf(json: String) = VoiceParse.ask(Json.parseToJsonElement(json) as JsonObject)
+    private fun answerOf(json: String) = VoiceParse.ask(Json.parseToJsonElement(json) as JsonObject, "https://wiki.example.com")
 
     @Test fun anAnswerWithFieldsMissingOrUnknownIsStillRead() {
         assertEquals(VoiceAsk("q", VoiceAnswerState.FOUND, emptyList(), null, emptyList()), answerOf("""{"ask":{"id":"q"}}"""))
         val a = answerOf(
             """{"ask":{"id":"q","new":1,"state":"answered","answer":"Ano.","cites":[1,7,-1,"0",1.5,null,1],
-              "docs":[{"url":"https://wiki.hanaktech.org/doc/a","score":3},{"title":"B","url":"https://wiki.hanaktech.org/doc/b","updated":"x","excerpt":null}]}}""",
+              "docs":[{"url":"https://wiki.example.com/doc/a","score":3},{"title":"B","url":"https://wiki.example.com/doc/b","updated":"x","excerpt":null}]}}""",
         )!!
         assertEquals(VoiceAnswerState.ANSWERED, a.state)
         assertEquals(listOf(1), a.cites, "only numbers of documents there are, each once")
-        assertEquals(VoiceDoc("", "https://wiki.hanaktech.org/doc/a", null, ""), a.docs[0])
-        assertEquals(VoiceDoc("B", "https://wiki.hanaktech.org/doc/b", null, ""), a.docs[1])
+        assertEquals(VoiceDoc("", "https://wiki.example.com/doc/a", null, ""), a.docs[0])
+        assertEquals(VoiceDoc("B", "https://wiki.example.com/doc/b", null, ""), a.docs[1])
         // a row that is no document keeps its place, the cites are positions
         assertEquals(listOf("", "B"), answerOf("""{"ask":{"id":"q","docs":[5,{"title":"B"}]}}""")!!.docs.map { it.title })
         assertNull(answerOf("""{"ok":true}"""))
@@ -137,12 +137,13 @@ class VoiceDataTest {
     }
 
     @Test fun onlyTheWikiOverHttpsIsEverOpened() {
-        listOf("https://wiki.hanaktech.org/doc/smlouva-aB3", "https://WIKI.hanaktech.org:443/doc/x").forEach { assertEquals(it, wikiLink(it)) }
+        listOf("https://wiki.example.com/doc/smlouva-aB3", "https://WIKI.example.com:443/doc/x").forEach { assertEquals(it, wikiLink(it, "https://wiki.example.com")) }
         listOf(
-            "http://wiki.hanaktech.org/doc/x", "http://192.168.1.9:3000/doc/x", "https://wiki.hanaktech.org.evil.cz/doc/x", "https://evil.cz/wiki.hanaktech.org",
-            "https://wiki.hanaktech.org@evil.cz/", "https://u:p@wiki.hanaktech.org/", "https://wiki.hanaktech.org:8443/", "https://evil.cz\\@wiki.hanaktech.org/",
-            "javascript:alert(1)", "file:///etc/passwd", "intent://wiki.hanaktech.org/#Intent;end", "//wiki.hanaktech.org/doc/x", "/doc/x", "https://wiki.hanaktech.org/a b", "",
-        ).forEach { assertNull(wikiLink(it), it) }
+            "http://wiki.example.com/doc/x", "http://192.0.2.9:3000/doc/x", "https://wiki.example.com.evil.cz/doc/x", "https://evil.cz/wiki.example.com",
+            "https://wiki.example.com@evil.xx/", "https://u:p@wiki.example.com/", "https://wiki.example.com:8443/", "https://evil.cz\\@wiki.example.com/",
+            "javascript:alert(1)", "file:///etc/passwd", "intent://wiki.example.com/#Intent;end", "//wiki.example.com/doc/x", "/doc/x", "https://wiki.example.com/a b", "",
+        ).forEach { assertNull(wikiLink(it, "https://wiki.example.com"), it) }
+        listOf(null, "", "http://wiki.example.com", "wiki.example.com", "https://other.example.com").forEach { assertNull(wikiLink("https://wiki.example.com/doc/x", it), it) }
     }
 
     @Test fun theStateSaysWhetherTheWikiCanBeAsked() {

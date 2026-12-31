@@ -234,7 +234,7 @@ internal class JarvisPanelState(
     }
 }
 
-/** `claude-server-kontexta--soniox` → `soniox` (the alias part of the tmux name; the whole name when it has none). */
+/** `claude-server-korvetta--soniox` → `soniox` (the alias part of the tmux name; the whole name when it has none). */
 internal fun shortName(tmux: String): String = tmux.substringAfterLast("--").ifBlank { tmux }
 
 private fun taskGlyph(status: String): String = when (status) {

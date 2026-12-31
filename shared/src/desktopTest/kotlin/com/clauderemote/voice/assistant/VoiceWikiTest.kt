@@ -28,7 +28,7 @@ import kotlin.test.assertTrue
 class VoiceWikiTest {
     private val root = Files.createTempDirectory("voice-wiki").toFile()
     private val mic = Microphone()
-    private val link = FakeVoiceLink { T0 }.also { it.wiki = true; it.docs = listOf(FakeVoiceLink.FakeDoc("Hosting", "https://wiki.hanaktech.org/doc/h")) }
+    private val link = FakeVoiceLink { T0 }.also { it.wiki = true; it.docs = listOf(FakeVoiceLink.FakeDoc("Hosting", "https://wiki.example.com/doc/h")) }
     private val capture = FakeVoiceCapture()
     private var ids = 0
 

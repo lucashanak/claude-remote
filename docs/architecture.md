@@ -833,9 +833,13 @@ server never sends one. `act` changes an item, a todo or a reminder, `state` is 
   The ids of the documents are derived (uuid5 of month or note, marked as v4, else Outline answers 400), Outline refuses a second one with the same id. A note is claimed
   (`writing`) before it is sent, from then on it cannot be undone; when the answer is lost it is looked for in the document, after at
   least a minute, before it is sent again. A flusher never queues behind one the wiki holds up. A document in the trash is replaced by the next one. The key is read from
-  `~/.config/outline-hanaktech.env` for each call and follows no redirect.
+  `tokenFile` (`tokenKey`) for each call and follows no redirect.
 - **Off**: `~/.claude-remote/voice.off` (submit and retry answer `off`, notes wait; todos can still be changed). Settings:
-  `voice/config.json` (`modelUrl`, `model`, `wikiUrls`, `collectionId`, `timeoutMs`). `JARVIS_VOICE_SPAWN=0` starts no child (tests).
+  `voice/config.json` (`modelUrl`, `model`, `wikiUrls`, `collectionId`, `tokenFile`, `tokenKey`, `timeoutMs`; defaults
+  `~/.config/outline.env`, `OUTLINE_TOKEN`). Nothing names a model or a wiki by itself: without `modelUrl` dictations stay unsorted,
+  without `wikiUrls`/`collectionId` notes wait, without `wikiUrls` the search is off. `state.wiki.url` (the https one of `wikiUrls`)
+  is the only host the app opens a link to. The model of `cr-digest briefing --summary`: `JARVIS_LLM_URL`, else `llmUrl` in
+  `jarvis/config.json`, else none. `JARVIS_VOICE_SPAWN=0` starts no child (tests).
 - Transcripts go 90 days after they came, with their results and the notes already written; todos and reminders stay. `_prune` rewrites
   the journal before the outbox: the other way round a kill in between would write old notes to the wiki again. The text of
   a dictation is in no log: stderr and `jarvis-d.log` get the type of an error only.
@@ -913,7 +917,7 @@ Questions live in `voice/asks.jsonl` for 90 days, the excerpts only until answer
   `ask`, everything else (a failed answer, the limit, a refusal) is "Zeptat se znovu" with a new one. The answer is polled every 2 s
   for at most 60 s and only while the panel shows that question; every poll is a background call (skipped when there is no room), and
   after a miss, at most once in 15 s, it may open a connection where there is none. Titles, excerpts and the answer are plain text,
-  numbered by their place in `docs` as the answer's `[n]` marks are; a link opens only as `https://wiki.hanaktech.org/…` (`wikiLink`,
+  numbered by their place in `docs` as the answer's `[n]` marks are; a link opens only as `https://wiki.example.com/…` (`wikiLink`,
   the host is fixed in the app). `VoiceWikiUiTest` draws every state at 320 px and font 1.6 (`CR_SHOTS=<folder>` keeps the pictures).
 - **It is seen to listen**: while the microphone records (`VoiceCaptureListener.onOpen` to the end of speech) the icon pulses and
   large bars move, also in power saving; before and after they stand. The bars show no level, the engines report none. Android's own

@@ -205,26 +205,26 @@ class RemoteDirTreeTest {
     // --- RemoteDirScan.parse ---
 
     /**
-     * A realistic three-section transcript: root `~` resolves to `/home/lucas`,
+     * A realistic three-section transcript: root `~` resolves to `/home/user`,
      * two of the five listed dirs are projects, one is hidden, and the dirs
      * section also carries a stray no-separator line and a blank line — both
      * of which must be silently skipped rather than blowing up the parse.
      */
     private val fakeScanOutput = buildString {
         appendLine(RemoteDirScan.ROOT_MARKER)
-        appendLine("/home/lucas")
+        appendLine("/home/user")
         appendLine(RemoteDirScan.DIRS_MARKER)
-        appendLine("1699999999.1234567890 /home/lucas/claude-remote")
-        appendLine("1699999500.0 /home/lucas/other-project")
-        appendLine("1699990000.0 /home/lucas/.claude")
-        appendLine("1699999000.0 /home/lucas/claude-remote/shared")
-        appendLine("1699998000.0 /home/lucas/claude-remote/androidApp")
-        appendLine("1699999999.0 /home/lucas") // the scan root itself — must be excluded
+        appendLine("1699999999.1234567890 /home/user/claude-remote")
+        appendLine("1699999500.0 /home/user/other-project")
+        appendLine("1699990000.0 /home/user/.claude")
+        appendLine("1699999000.0 /home/user/claude-remote/shared")
+        appendLine("1699998000.0 /home/user/claude-remote/androidApp")
+        appendLine("1699999999.0 /home/user") // the scan root itself — must be excluded
         appendLine("") // blank line
         appendLine("no-separator-in-this-line") // malformed — no space
         appendLine(RemoteDirScan.PROJ_MARKER)
-        appendLine("/home/lucas/claude-remote")
-        appendLine("/home/lucas/other-project")
+        appendLine("/home/user/claude-remote")
+        appendLine("/home/user/other-project")
     }
 
     @Test
@@ -301,7 +301,7 @@ class RemoteDirTreeTest {
         // it — as opposed to never having been scanned at all.
         val output = buildString {
             appendLine(RemoteDirScan.ROOT_MARKER)
-            appendLine("/home/lucas")
+            appendLine("/home/user")
             appendLine(RemoteDirScan.DIRS_MARKER)
             appendLine(RemoteDirScan.PROJ_MARKER)
         }
@@ -468,7 +468,7 @@ class RemoteDirTreeTest {
     // --- RemoteDirScan fallback: the absolute→display rewrite ---
     //
     // Regression guard. `ls -1d` prints ABSOLUTE paths. When the fallback did
-    // not strip the expanded root, every entry was filed under "/home/lucas"
+    // not strip the expanded root, every entry was filed under "/home/user"
     // while the picker asked for "~", so a BSD/macOS server showed "No
     // subfolders" no matter what was actually there.
 
@@ -485,10 +485,10 @@ class RemoteDirTreeTest {
     fun parseFallback_rewritesAbsolutePathsToTheDisplayRoot() {
         val output = buildString {
             appendLine(RemoteDirScan.ROOT_MARKER)
-            appendLine("/home/lucas")
+            appendLine("/home/user")
             appendLine(RemoteDirScan.DIRS_MARKER)
-            appendLine("/home/lucas/claude-remote/")
-            appendLine("/home/lucas/rag/")
+            appendLine("/home/user/claude-remote/")
+            appendLine("/home/user/rag/")
         }
         val tree = RemoteDirScan.parseFallback("~", output)
 
@@ -505,10 +505,10 @@ class RemoteDirTreeTest {
     fun parseFallback_excludesTheRootItselfAfterRewriting() {
         val output = buildString {
             appendLine(RemoteDirScan.ROOT_MARKER)
-            appendLine("/home/lucas/claude-remote")
+            appendLine("/home/user/claude-remote")
             appendLine(RemoteDirScan.DIRS_MARKER)
-            appendLine("/home/lucas/claude-remote/")
-            appendLine("/home/lucas/claude-remote/shared/")
+            appendLine("/home/user/claude-remote/")
+            appendLine("/home/user/claude-remote/shared/")
         }
         val tree = RemoteDirScan.parseFallback("~/claude-remote", output)
         assertEquals(listOf("~/claude-remote/shared"), tree.children("~/claude-remote").map { it.path })
@@ -516,20 +516,20 @@ class RemoteDirTreeTest {
 
     @Test
     fun parseFallback_absoluteRootPrefixOnlyMatchesAtAPathBoundary() {
-        // "/home/luc" must not swallow "/home/lucas/x" by bare prefix. Since
+        // "/home/use" must not swallow "/home/user/x" by bare prefix. Since
         // that path is not under the scan root either, it is dropped outright
         // rather than kept under a fabricated parent — see the out-of-root test
         // below for why keeping it was a problem.
         val output = buildString {
             appendLine(RemoteDirScan.ROOT_MARKER)
-            appendLine("/home/luc")
+            appendLine("/home/use")
             appendLine(RemoteDirScan.DIRS_MARKER)
-            appendLine("/home/lucas/x/")
+            appendLine("/home/user/x/")
         }
         val tree = RemoteDirScan.parseFallback("~", output)
-        assertEquals(emptyList(), tree.children("/home/lucas").map { it.path })
+        assertEquals(emptyList(), tree.children("/home/user").map { it.path })
         assertEquals(emptyList(), tree.children("~").map { it.path })
-        assertFalse(tree.contains("/home/lucas/x"))
+        assertFalse(tree.contains("/home/user/x"))
     }
 
     // --- Crafted server output ---
@@ -542,9 +542,9 @@ class RemoteDirTreeTest {
     fun parse_dropsEntriesOutsideTheScanRoot() {
         val output = buildString {
             appendLine(RemoteDirScan.ROOT_MARKER)
-            appendLine("/home/lucas")
+            appendLine("/home/user")
             appendLine(RemoteDirScan.DIRS_MARKER)
-            appendLine("1700000000.0 /home/lucas/real")
+            appendLine("1700000000.0 /home/user/real")
             // What a directory named "x\n1700000000 /etc/passwd_dir\ny" injects.
             appendLine("1700000000.0 /etc/passwd_dir")
             appendLine(RemoteDirScan.PROJ_MARKER)
@@ -564,9 +564,9 @@ class RemoteDirTreeTest {
     fun parse_dropsForgedProjectEntriesOutsideTheScanRoot() {
         val output = buildString {
             appendLine(RemoteDirScan.ROOT_MARKER)
-            appendLine("/home/lucas")
+            appendLine("/home/user")
             appendLine(RemoteDirScan.DIRS_MARKER)
-            appendLine("1700000000.0 /home/lucas/real")
+            appendLine("1700000000.0 /home/user/real")
             appendLine(RemoteDirScan.PROJ_MARKER)
             appendLine("/etc/passwd_dir")
         }
@@ -586,13 +586,13 @@ class RemoteDirTreeTest {
         "~",
         buildString {
             appendLine(RemoteDirScan.ROOT_MARKER)
-            appendLine("/home/lucas")
+            appendLine("/home/user")
             appendLine(RemoteDirScan.DIRS_MARKER)
-            appendLine("1700000000.0 /home/lucas/a")
-            appendLine("1700000000.0 /home/lucas/a/b")
-            appendLine("1700000000.0 /home/lucas/a/b/c")
-            appendLine("1700000000.0 /home/lucas/empty")
-            appendLine("1700000000.0 /home/lucas/.claude")
+            appendLine("1700000000.0 /home/user/a")
+            appendLine("1700000000.0 /home/user/a/b")
+            appendLine("1700000000.0 /home/user/a/b/c")
+            appendLine("1700000000.0 /home/user/empty")
+            appendLine("1700000000.0 /home/user/.claude")
             appendLine(RemoteDirScan.PROJ_MARKER)
         },
         depth = 3,
@@ -638,10 +638,10 @@ class RemoteDirTreeTest {
         // made every folder on a BSD/macOS server show "No subfolders".
         val output = buildString {
             appendLine(RemoteDirScan.ROOT_MARKER)
-            appendLine("/home/lucas")
+            appendLine("/home/user")
             appendLine(RemoteDirScan.DIRS_MARKER)
-            appendLine("/home/lucas/claude-remote/")
-            appendLine("/home/lucas/rag/")
+            appendLine("/home/user/claude-remote/")
+            appendLine("/home/user/rag/")
         }
         val tree = RemoteDirScan.parseFallback("~", output)
         assertTrue(tree.hasListing("~"))
@@ -660,9 +660,9 @@ class RemoteDirTreeTest {
             "~/a/b/c",
             buildString {
                 appendLine(RemoteDirScan.ROOT_MARKER)
-                appendLine("/home/lucas/a/b/c")
+                appendLine("/home/user/a/b/c")
                 appendLine(RemoteDirScan.DIRS_MARKER)
-                appendLine("1700000000.0 /home/lucas/a/b/c/deep")
+                appendLine("1700000000.0 /home/user/a/b/c/deep")
                 appendLine(RemoteDirScan.PROJ_MARKER)
             },
         )
@@ -680,9 +680,9 @@ class RemoteDirTreeTest {
     fun parse_marksTruncationWhenTheDirsSectionHitsTheCap() {
         val output = buildString {
             appendLine(RemoteDirScan.ROOT_MARKER)
-            appendLine("/home/lucas")
+            appendLine("/home/user")
             appendLine(RemoteDirScan.DIRS_MARKER)
-            repeat(RemoteDirScan.MAX_DIRS) { appendLine("1700000000.0 /home/lucas/d$it") }
+            repeat(RemoteDirScan.MAX_DIRS) { appendLine("1700000000.0 /home/user/d$it") }
             appendLine(RemoteDirScan.PROJ_MARKER)
         }
         assertTrue(RemoteDirScan.parse("~", output).truncated)
@@ -692,9 +692,9 @@ class RemoteDirTreeTest {
     fun parse_doesNotMarkTruncationForAModestListing() {
         val output = buildString {
             appendLine(RemoteDirScan.ROOT_MARKER)
-            appendLine("/home/lucas")
+            appendLine("/home/user")
             appendLine(RemoteDirScan.DIRS_MARKER)
-            appendLine("1700000000.0 /home/lucas/one")
+            appendLine("1700000000.0 /home/user/one")
             appendLine(RemoteDirScan.PROJ_MARKER)
         }
         assertFalse(RemoteDirScan.parse("~", output).truncated)
@@ -708,7 +708,7 @@ class RemoteDirTreeTest {
         // genuinely empty directory.
         val readableButEmpty = buildString {
             appendLine(RemoteDirScan.ROOT_MARKER)
-            appendLine("/home/lucas")
+            appendLine("/home/user")
             appendLine(RemoteDirScan.DIRS_MARKER)
             appendLine(RemoteDirScan.PROJ_MARKER)
         }

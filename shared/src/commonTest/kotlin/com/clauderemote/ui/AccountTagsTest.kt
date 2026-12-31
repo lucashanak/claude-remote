@@ -29,8 +29,8 @@ class AccountTagsTest {
     private val colorsInOrder: (List<String>) -> Map<String, Color> =
         { slugs -> slugs.withIndex().associate { (i, s) -> s to palette[i % palette.size] } }
 
-    private val default = ClaudeAccount(slug = "default", email = "lukashanak@nekrachni.cz", isDefault = true)
-    private val kontexta = ClaudeAccount(slug = "lukas-kontexta-cz", email = "lukas@kontexta.cz")
+    private val default = ClaudeAccount(slug = "default", email = "liborhavel@nordlicht.xx", isDefault = true)
+    private val korvetta = ClaudeAccount(slug = "libor-korvetta-xx", email = "libor@korvetta.xx")
 
     @Test
     fun singleAccountShowsNoChips() {
@@ -42,12 +42,12 @@ class AccountTagsTest {
     @Test
     fun nullSlugIsTheDefaultAccount() {
         val tags = buildAccountTags(
-            listOf(default, kontexta),
-            listOf(session("a", null), session("b", "lukas-kontexta-cz")),
+            listOf(default, korvetta),
+            listOf(session("a", null), session("b", "libor-korvetta-xx")),
             colorsInOrder,
         )
         assertEquals("LN", tags[session("a", null).accountKey]?.label)
-        assertEquals("LK", tags[session("b", "lukas-kontexta-cz").accountKey]?.label)
+        assertEquals("LK", tags[session("b", "libor-korvetta-xx").accountKey]?.label)
     }
 
     @Test
@@ -55,12 +55,12 @@ class AccountTagsTest {
         // The top bar assigns over the account list alone; a session-only slug
         // appended after it must not shift the colours of the listed accounts.
         val tags = buildAccountTags(
-            listOf(default, kontexta),
+            listOf(default, korvetta),
             listOf(session("x", "other-server-acct"), session("a", null)),
             colorsInOrder,
         )
         assertEquals(Color.Red, tags["default"]?.color)
-        assertEquals(Color.Green, tags["lukas-kontexta-cz"]?.color)
+        assertEquals(Color.Green, tags["libor-korvetta-xx"]?.color)
         assertEquals(Color.Blue, tags["other-server-acct"]?.color)
     }
 
@@ -69,10 +69,10 @@ class AccountTagsTest {
         // Before the account probe returns, sessions on two accounts still differ.
         val tags = buildAccountTags(
             emptyList(),
-            listOf(session("a", null), session("b", "lukas-kontexta-cz")),
+            listOf(session("a", null), session("b", "libor-korvetta-xx")),
             colorsInOrder,
         )
         assertEquals("DE", tags["default"]?.label)
-        assertEquals("LU", tags["lukas-kontexta-cz"]?.label)
+        assertEquals("LI", tags["libor-korvetta-xx"]?.label)
     }
 }

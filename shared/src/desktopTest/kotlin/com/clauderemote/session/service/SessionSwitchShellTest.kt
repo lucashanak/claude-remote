@@ -98,7 +98,7 @@ class SessionSwitchShellTest {
 
     private fun realEvents(n: Int) = fixture("events-crd-b1b.ev").readLines().take(n).toTypedArray()
 
-    private val target = "lukas-kontexta-cz"
+    private val target = "libor-korvetta-xx"
 
     /** Where a config dir keeps its transcripts: `~/.claude` for `default`, else the account's own dir. */
     private fun projectsOf(slot: String) = if (slot == "default") File(home, ".claude/projects") else File(home, ".claude-remote/accounts/$slot/projects")
@@ -110,7 +110,7 @@ class SessionSwitchShellTest {
     private fun transcript(vararg extra: String, places: List<String> = listOf("default", target), base: String = fixture("transcript-limit.jsonl").readText()) {
         noTranscript()
         for (slot in places) {
-            File(projectsOf(slot), "-home-lucas-claude-remote/$sid.jsonl").apply { parentFile.mkdirs() }
+            File(projectsOf(slot), "-home-user-claude-remote/$sid.jsonl").apply { parentFile.mkdirs() }
                 .writeText(base + extra.joinToString("") { "$it\n" })
         }
     }
@@ -119,7 +119,7 @@ class SessionSwitchShellTest {
     private fun plainTranscript() = transcript(base = PLAIN + "\n")
 
     private fun noTranscript() {
-        for (slot in listOf("default", target, "src-acct")) File(projectsOf(slot), "-home-lucas-claude-remote/$sid.jsonl").delete()
+        for (slot in listOf("default", target, "src-acct")) File(projectsOf(slot), "-home-user-claude-remote/$sid.jsonl").delete()
     }
 
     private val PLAIN = """{"parentUuid":"x","isSidechain":false,"type":"assistant","timestamp":"2026-12-07T02:40:00.000Z","message":{"role":"assistant","content":[{"type":"text","text":"ok"}]},"uuid":"a0","sessionId":"$sid"}"""
@@ -127,7 +127,7 @@ class SessionSwitchShellTest {
     private fun login(slot: String) {
         val f = if (slot == "default") File(home, ".claude.json") else File(home, ".claude-remote/accounts/$slot/.claude.json")
         f.parentFile.mkdirs()
-        f.writeText("""{"oauthAccount":{"emailAddress":"$slot@x.cz"}}""")
+        f.writeText("""{"oauthAccount":{"emailAddress":"$slot@x.xx"}}""")
     }
 
     private val esc = "\u001b"
@@ -208,7 +208,7 @@ class SessionSwitchShellTest {
         assertTrue(calls.readText().lines().any { it.startsWith("respawn-pane -k -t %7 bash -l") })
         val (cwd, args, cfg) = launchTyped()
         assertEquals(proj.canonicalPath, cwd, "cd into the process' cwd, never tab.folder")
-        assertEquals(File(home, ".claude-remote/accounts/lukas-kontexta-cz").absolutePath, cfg)
+        assertEquals(File(home, ".claude-remote/accounts/libor-korvetta-xx").absolutePath, cfg)
         assertEquals(listOf("--model", "opus", "--dangerously-skip-permissions", "--resume", sid), args, "the tab's mode and model, the same conversation")
     }
 
@@ -404,7 +404,7 @@ class SessionSwitchShellTest {
         assertFalse(respawned())
         // an account whose `projects/` is a real dir without it: the shared copy is not where claude looks
         transcript(places = listOf("default"))
-        File(projectsOf(target), "-home-lucas-claude-remote").mkdirs()
+        File(projectsOf(target), "-home-user-claude-remote").mkdirs()
         assertEquals(SessionSwitch.SwitchRun.Failed("transcript"), sw())
         assertFalse(respawned())
         transcript(places = listOf("src-acct"))
@@ -573,7 +573,7 @@ class SessionSwitchShellTest {
         assertEquals(SessionSwitch.SwitchRun.Failed("nologin"), sw(tab(ClaudeMode.NORMAL), "default"))
         assertEquals(SessionSwitch.SwitchRun.Failed("nologin"), sw(tab(ClaudeMode.NORMAL), target))
         assertFalse(respawned())
-        assertFalse(File(home, ".claude-remote/accounts/lukas-kontexta-cz/.claude.json").exists(), "no provisioning, ever")
+        assertFalse(File(home, ".claude-remote/accounts/libor-korvetta-xx/.claude.json").exists(), "no provisioning, ever")
         login("default")
         assertEquals(SessionSwitch.SwitchRun.Ok, sw(tab(ClaudeMode.NORMAL), "default"))
         val (_, _, cfg) = launchTyped(mapOf("CLAUDE_CONFIG_DIR" to "/elsewhere"))

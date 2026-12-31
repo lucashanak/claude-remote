@@ -17,7 +17,7 @@ class JarvisSwitchTest {
         to: String = "default",
         at: Long = 1_794_000_000_000,
         v: Int = 1,
-    ) = """{"v":$v,"id":"$id","at":$at,"expires":${at + 600_000},"tmux":"$tmux","claudeSessionId":"c0ffee-1","from":"hanakl@nekrachni.cz","to":"$to","why":"7d 95 %"}"""
+    ) = """{"v":$v,"id":"$id","at":$at,"expires":${at + 600_000},"tmux":"$tmux","claudeSessionId":"c0ffee-1","from":"havell@nordlicht.xx","to":"$to","why":"7d 95 %"}"""
 
     @Test fun aValidRequestParses() {
         val r = JarvisSwitch.parseRequest(req())
@@ -26,7 +26,7 @@ class JarvisSwitchTest {
         assertEquals(1_794_000_600_000, r.expires, "ms, as the server writes them")
         assertEquals("default", r.to)
         assertEquals("claude-server-jarvis", r.tmux)
-        assertEquals("hanakl@nekrachni.cz", r.from)
+        assertEquals("havell@nordlicht.xx", r.from)
     }
 
     @Test fun anythingOddIsNoRequest() {
@@ -38,7 +38,7 @@ class JarvisSwitchTest {
     }
 
     @Test fun thePollSplitsRequestAccountAndServerTime() {
-        val out = req() + "\n__cr_req__\n" + """{"slot":"hanakl@nekrachni.cz","lastSwitch":{"id":"s-0","at":1794000000000}}""" +
+        val out = req() + "\n__cr_req__\n" + """{"slot":"havell@nordlicht.xx","lastSwitch":{"id":"s-0","at":1794000000000}}""" +
             "\n__cr_acct__\n__cr_now__ 1794000100000\n"
         val p = JarvisSwitch.parsePoll(out)!!
         assertEquals("s-20261111T1620Z-ab12", p.request?.id)
@@ -76,7 +76,7 @@ class JarvisSwitchTest {
     @Test fun defaultIsNullInTheModel() {
         assertNull(JarvisSwitch.accountSlugOf("default"))
         assertNull(JarvisSwitch.accountSlugOf(null))
-        assertEquals("hanakl@nekrachni.cz", JarvisSwitch.accountSlugOf("hanakl@nekrachni.cz"))
+        assertEquals("havell@nordlicht.xx", JarvisSwitch.accountSlugOf("havell@nordlicht.xx"))
     }
 
     @Test fun theSwitchRunsOutcomeIsReadFromItsTokens() {
@@ -106,7 +106,7 @@ class JarvisSwitchTest {
         assertTrue("unset CLAUDE_CONFIG_DIR" in sc)
         assertFalse(Regex("""(^|[\s'])--dangerously-skip-permissions""").containsMatchIn(sc))
         assertFailsWith<IllegalArgumentException> { JarvisSwitch.switchScript("claude-server-jarvis", "~/jarvis", "c-1", "../x") }
-        val other = JarvisSwitch.switchScript("claude-server-jarvis", "~/jarvis", "c-1", "hanakl@nekrachni.cz")
+        val other = JarvisSwitch.switchScript("claude-server-jarvis", "~/jarvis", "c-1", "havell@nordlicht.xx")
         assertFalse("unset CLAUDE_CONFIG_DIR" in other)
         assertTrue("CLAUDE_CONFIG_DIR=" in other)
     }

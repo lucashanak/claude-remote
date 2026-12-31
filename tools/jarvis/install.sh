@@ -12,7 +12,7 @@
 #                                           longer matches ("Jarvisovy nástroje se změnily mimo instalaci", F2a
 #                                           decision 5: every session has this uid, so this is a tripwire, not a wall)
 #
-# Why a copy and not links into the checkout: ~50 sessions work on `main` in /home/lucas/claude-remote. A link would
+# Why a copy and not links into the checkout: ~50 sessions work on `main` in /home/user/claude-remote. A link would
 # make every checkout, rebase or half-edited file there the live code of Jarvis's hooks and of a cron job that runs
 # every minute; one syntax error would silence Jarvis without a trace. A copy changes only when someone runs this
 # script on purpose. Each script finds jarvislib.py next to its own realpath, so one release never mixes with another.

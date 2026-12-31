@@ -53,18 +53,18 @@ class ExecTransportPolicyTest {
     private fun ip(s: String) = InetAddress.getByName(s)
 
     @Test fun cloudflareWinsWhateverTheSocketSays() {
-        assertEquals("cf", RouteKind.classify(ip("192.168.1.20"), ip("192.168.1.7"), viaProxy = true))
+        assertEquals("cf", RouteKind.classify(ip("192.0.2.20"), ip("192.0.2.7"), viaProxy = true))
         assertEquals("cf", RouteKind.classify(null, null, viaProxy = true))
     }
 
     @Test fun aTailscaleEndpointReachedOverTheLanIsLanNotTunnel() {
-        // phone on home Wi-Fi, Tailscale off, the resolver said "TAILSCALE -> 192.168.1.7"
-        assertEquals("lan", RouteKind.classify(ip("192.168.1.20"), ip("192.168.1.7"), viaProxy = false, ifaceName = "wlan0"))
+        // phone on home Wi-Fi, Tailscale off, the resolver said "TAILSCALE -> 192.0.2.7"
+        assertEquals("lan", RouteKind.classify(ip("192.0.2.20"), ip("192.0.2.7"), viaProxy = false, ifaceName = "wlan0"))
     }
 
     @Test fun aSocketOnATailscaleAddressOrToOneIsATunnel() {
-        assertEquals("tunnel", RouteKind.classify(ip("100.101.102.103"), ip("192.168.1.7"), false), "local address in 100.64/10 (subnet route)")
-        assertEquals("tunnel", RouteKind.classify(ip("192.168.1.20"), ip("100.64.0.7"), false), "remote address in 100.64/10")
+        assertEquals("tunnel", RouteKind.classify(ip("100.101.102.103"), ip("192.0.2.7"), false), "local address in 100.64/10 (subnet route)")
+        assertEquals("tunnel", RouteKind.classify(ip("192.0.2.20"), ip("100.64.0.7"), false), "remote address in 100.64/10")
         assertEquals("tunnel", RouteKind.classify(ip("fd7a:115c:a1e0::1"), ip("fd7a:115c:a1e0::2"), false))
         assertEquals("tunnel", RouteKind.classify(ip("10.0.0.5"), ip("10.0.0.9"), false, ifaceName = "tailscale0"))
         assertEquals("tunnel", RouteKind.classify(ip("10.0.0.5"), ip("10.0.0.9"), false, ifaceName = "tun0"))
@@ -75,10 +75,10 @@ class ExecTransportPolicyTest {
         assertTrue(RouteKind.isTailscaleAddress(ip("100.127.255.254")))
         assertFalse(RouteKind.isTailscaleAddress(ip("100.63.255.255")))
         assertFalse(RouteKind.isTailscaleAddress(ip("100.128.0.1")))
-        assertFalse(RouteKind.isTailscaleAddress(ip("192.168.1.7")))
+        assertFalse(RouteKind.isTailscaleAddress(ip("192.0.2.7")))
     }
 
     @Test fun anUnreadableLocalAddressIsUnknownNeverGuessedAsLan() {
-        assertEquals("unknown", RouteKind.classify(null, ip("192.168.1.7"), false))
+        assertEquals("unknown", RouteKind.classify(null, ip("192.0.2.7"), false))
     }
 }

@@ -32,7 +32,7 @@ import kotlin.test.assertTrue
 class SessionSwitchOrchestratorTest {
     private val savedExecChannels = SshSessionHelper.execChannelsProvider
     private val servers = ServerStorage(FakeKeyValueStore())
-    private val server = SshServer(id = "srv-1", name = "server", host = "127.0.0.1", port = 1, username = "lucas", password = "p")
+    private val server = SshServer(id = "srv-1", name = "server", host = "127.0.0.1", port = 1, username = "user", password = "p")
     private val made = mutableListOf<SessionOrchestrator>()
 
     private object NoExec : ExecChannels {
@@ -78,7 +78,7 @@ class SessionSwitchOrchestratorTest {
     // ── B8: F5d's switch wrote a snapshot read before its exec back (the 2026-11-11 trap) ──────────────────────────
 
     @Test fun b8TheJarvisSwitchWritesOnlyItsFieldsOnTheRowAsItIsAfterTheExec() = runBlocking {
-        val (o, tabs, storage) = setUp("hanakl@nekrachni.cz", tmux = "claude-server-jarvis", id = "tab-j")
+        val (o, tabs, storage) = setUp("havell@nordlicht.xx", tmux = "claude-server-jarvis", id = "tab-j")
         o.jarvisSwitchExecOverride = { _ ->
             // meanwhile the tab attached and got an alias — what a whole-row write of the old snapshot would undo
             tabs.updateTabStatus("tab-j", SessionStatus.ACTIVE)
@@ -95,9 +95,9 @@ class SessionSwitchOrchestratorTest {
         assertEquals("tab-other", tabs.activeTabId.value, "the user's view stays")
         assertNull(storage.load().single { it.id == "tab-j" }.accountSlug)
         // the user moved him meanwhile: the switch does not overwrite that choice
-        o.jarvisSwitchExecOverride = { _ -> tabs.updateTab("tab-j") { it.copy(accountSlug = "lukas-kontexta-cz") }; "CR_REPLY IDLE\nCR_SWITCH RESPAWNED\n\n__CR_END__0\n" }
-        o.switchJarvisAccountNow("tab-j", "hanakl@nekrachni.cz")
-        assertEquals("lukas-kontexta-cz", tabs.getTab("tab-j")!!.accountSlug)
+        o.jarvisSwitchExecOverride = { _ -> tabs.updateTab("tab-j") { it.copy(accountSlug = "libor-korvetta-xx") }; "CR_REPLY IDLE\nCR_SWITCH RESPAWNED\n\n__CR_END__0\n" }
+        o.switchJarvisAccountNow("tab-j", "havell@nordlicht.xx")
+        assertEquals("libor-korvetta-xx", tabs.getTab("tab-j")!!.accountSlug)
         // another device's alignment writes the account field only
         tabs.updateAlias("tab-j", "jarvis 2")
         o.alignJarvisAccountModel("tab-j", "default")
@@ -112,18 +112,18 @@ class SessionSwitchOrchestratorTest {
         tabs.updateTabStatus("tab-1", SessionStatus.ACTIVE)
         val ref = o.sessionSwitchTabs().single { it.sessionId == "tab-1" }
         tabs.updateAlias("tab-1", "b1b")
-        o.applySessionSwitchOk(ref, req("lukas-kontexta-cz"))
+        o.applySessionSwitchOk(ref, req("libor-korvetta-xx"))
         val t = tabs.getTab("tab-1")!!
-        assertEquals("lukas-kontexta-cz", t.accountSlug)
+        assertEquals("libor-korvetta-xx", t.accountSlug)
         assertEquals(SessionStatus.ACTIVE, t.status)
         assertEquals("b1b", t.alias)
-        assertEquals("lukas-kontexta-cz", storage.load().single { it.id == "tab-1" }.accountSlug)
+        assertEquals("libor-korvetta-xx", storage.load().single { it.id == "tab-1" }.accountSlug)
         assertFalse(o.sessionSwitchTabs().single { it.sessionId == "tab-1" }.userSwitchPending, "B6: no pendingAccountSwitches entry")
-        assertTrue(o.isRateLimitPolling(server.id, "lukas-kontexta-cz"), "B6 (N34): the target's usage poller runs")
+        assertTrue(o.isRateLimitPolling(server.id, "libor-korvetta-xx"), "B6 (N34): the target's usage poller runs")
         // a row whose account changed since the switch started is left alone
-        tabs.updateTab("tab-1") { it.copy(accountSlug = "hanakl@nekrachni.cz") }
+        tabs.updateTab("tab-1") { it.copy(accountSlug = "havell@nordlicht.xx") }
         o.applySessionSwitchOk(ref, req("default"))
-        assertEquals("hanakl@nekrachni.cz", tabs.getTab("tab-1")!!.accountSlug)
+        assertEquals("havell@nordlicht.xx", tabs.getTab("tab-1")!!.accountSlug)
     }
 
     // ── Claude Code 2.1.34x asks "This session belongs to another account" after every switch ──────────────────────
@@ -140,11 +140,11 @@ class SessionSwitchOrchestratorTest {
     @Test fun everySwitchThatRanConfirmsTheDialogForItsTarget() = runBlocking {
         val (o, tabs, _) = setUp(null)
         val calls = o.recordOwnerChecks()
-        o.applySessionSwitchOk(o.sessionSwitchTabs().single { it.sessionId == "tab-1" }, req("lukas-kontexta-cz"))
+        o.applySessionSwitchOk(o.sessionSwitchTabs().single { it.sessionId == "tab-1" }, req("libor-korvetta-xx"))
         val body = calls.next()
-        assertTrue(body != null && "'=$TMUX:'" in body && "accounts/\"'lukas-kontexta-cz'\"/.claude.json" in body, "F5f: $body")
+        assertTrue(body != null && "'=$TMUX:'" in body && "accounts/\"'libor-korvetta-xx'\"/.claude.json" in body, "F5f: $body")
 
-        val (j, jt, _) = setUp("hanakl@nekrachni.cz", tmux = "claude-server-jarvis", id = "tab-j")
+        val (j, jt, _) = setUp("havell@nordlicht.xx", tmux = "claude-server-jarvis", id = "tab-j")
         val jc = j.recordOwnerChecks()
         j.jarvisSwitchExecOverride = { _ -> "CR_REPLY IDLE\nCR_SWITCH RESPAWNED\n\n__CR_END__0\n" }
         j.switchJarvisAccountNow("tab-j", "default")
@@ -152,11 +152,11 @@ class SessionSwitchOrchestratorTest {
         assertTrue(jb != null && "'=claude-server-jarvis:'" in jb && "\"\$HOME/.claude.json\"" in jb, "Jarvis to default: $jb")
         // a switch that did not run asks nothing
         j.jarvisSwitchExecOverride = { _ -> "CR_REPLY DRAFT\n__CR_END__0\n" }
-        j.switchJarvisAccountNow("tab-j", "hanakl@nekrachni.cz")
+        j.switchJarvisAccountNow("tab-j", "havell@nordlicht.xx")
         assertNull(kotlinx.coroutines.withTimeoutOrNull(700) { jc.receive() }, "no dialog check after a refused switch")
         // the user's own switch without a live shell restarts nothing, so it asks nothing either
         jt.updateTabStatus("tab-j", SessionStatus.ACTIVE)
-        j.switchSessionAccount("tab-j", "lukas-kontexta-cz")
+        j.switchSessionAccount("tab-j", "libor-korvetta-xx")
         assertNull(kotlinx.coroutines.withTimeoutOrNull(1_500) { jc.receive() })
         assertEquals(1, tabs.tabs.value.count { it.id == "tab-1" })
     }
@@ -169,7 +169,7 @@ class SessionSwitchOrchestratorTest {
             "\n__cr_swend__\n"
 
     /** The process probe's answer: claude on [slot] (null = default) with this conversation. */
-    private fun runningOn(slot: String?) = "__cr_proc__ ${slot?.let { "/home/lucas/.claude-remote/accounts/$it" } ?: "__DEFAULT__"} $SID\n"
+    private fun runningOn(slot: String?) = "__cr_proc__ ${slot?.let { "/home/user/.claude-remote/accounts/$it" } ?: "__DEFAULT__"} $SID\n"
 
     /** Every command the agent sent from this orchestrator, in order (poll / probe / other). */
     private val sent = java.util.concurrent.CopyOnWriteArrayList<String>()
@@ -191,17 +191,17 @@ class SessionSwitchOrchestratorTest {
     }
 
     @Test fun b7AnotherDevicesOkIsAlignedBeforeThisDevicePushes() = runBlocking {
-        val (_, tabs, storage) = secondDevice(from = null, to = "lukas-kontexta-cz", running = "lukas-kontexta-cz")
-        assertEquals("lukas-kontexta-cz", tabs.getTab("tab-1")!!.accountSlug)
-        assertTrue("\"accountSlug\": \"lukas-kontexta-cz\"" in storage.serializeForServer(server.id), "what the push sends")
+        val (_, tabs, storage) = secondDevice(from = null, to = "libor-korvetta-xx", running = "libor-korvetta-xx")
+        assertEquals("libor-korvetta-xx", tabs.getTab("tab-1")!!.accountSlug)
+        assertTrue("\"accountSlug\": \"libor-korvetta-xx\"" in storage.serializeForServer(server.id), "what the push sends")
         // and this device's own restart now launches the new account (restartClaude builds from the tab)
         val t = tabs.getTab("tab-1")!!
         val restart = ClaudeConfig.buildRestartCommand(t.tmuxSessionName, t.folder, t.mode, t.model, SID, t.accountSlug, resume = null)
-        assertTrue("accounts/" in restart && "lukas-kontexta-cz" in restart, restart)
+        assertTrue("accounts/" in restart && "libor-korvetta-xx" in restart, restart)
     }
 
     @Test fun b7AMoveToDefaultIsAlignedTooWhichDriftNeverRepairs() = runBlocking {
-        val (_, tabs, storage) = secondDevice(from = "lukas-kontexta-cz", to = "default", running = null)
+        val (_, tabs, storage) = secondDevice(from = "libor-korvetta-xx", to = "default", running = null)
         assertNull(tabs.getTab("tab-1")!!.accountSlug)
         assertTrue("\"accountSlug\": null" in storage.serializeForServer(server.id))
         val t = tabs.getTab("tab-1")!!
@@ -209,26 +209,26 @@ class SessionSwitchOrchestratorTest {
     }
 
     @Test fun b7AResultTheProcessDoesNotConfirmNeverMovesTheTab() = runBlocking {
-        // the user moved the session again after the result: the process runs hanakl, the 24 h old result says kontexta
-        val (_, tabs, storage) = secondDevice(from = "hanakl@nekrachni.cz", to = "lukas-kontexta-cz", running = "hanakl@nekrachni.cz")
-        assertEquals("hanakl@nekrachni.cz", tabs.getTab("tab-1")!!.accountSlug)
-        assertEquals("hanakl@nekrachni.cz", storage.load().single { it.id == "tab-1" }.accountSlug)
+        // the user moved the session again after the result: the process runs havell, the 24 h old result says korvetta
+        val (_, tabs, storage) = secondDevice(from = "havell@nordlicht.xx", to = "libor-korvetta-xx", running = "havell@nordlicht.xx")
+        assertEquals("havell@nordlicht.xx", tabs.getTab("tab-1")!!.accountSlug)
+        assertEquals("havell@nordlicht.xx", storage.load().single { it.id == "tab-1" }.accountSlug)
     }
 
     @Test fun b7NeverOverTheUsersOwnPendingSwitch() = runBlocking {
         val (o, tabs, _) = setUp(null)
-        o.switchSessionAccount("tab-1", "hanakl@nekrachni.cz") // the user's choice on this device, not yet seen on the process
-        o.sessionSwitchRunOverride = serve("lukas-kontexta-cz", "lukas-kontexta-cz")
+        o.switchSessionAccount("tab-1", "havell@nordlicht.xx") // the user's choice on this device, not yet seen on the process
+        o.sessionSwitchRunOverride = serve("libor-korvetta-xx", "libor-korvetta-xx")
         o.startSessionSwitchWatch()
         o.persistence.runBeforePush(server.id)
-        assertEquals("hanakl@nekrachni.cz", tabs.getTab("tab-1")!!.accountSlug, "the user's newer choice stays")
+        assertEquals("havell@nordlicht.xx", tabs.getTab("tab-1")!!.accountSlug, "the user's newer choice stays")
     }
 
     /** Dodatek A6 (kod-app L4): an aligned tab is pushed at once, so this device's old record leaves the manifest. */
     @Test fun b7AnAlignedTabIsPushed() = runBlocking {
         val (o, _, _) = setUp(null)
         val pushes = java.util.concurrent.CopyOnWriteArrayList<String>()
-        o.sessionSwitchRunOverride = serve("lukas-kontexta-cz", "lukas-kontexta-cz")
+        o.sessionSwitchRunOverride = serve("libor-korvetta-xx", "libor-korvetta-xx")
         o.startSessionSwitchWatch()
         // a push runs its pre-push checks first: one that records shows the push
         o.persistence.addBeforePush("probe-of-the-test") { pushes += it }
@@ -247,13 +247,13 @@ class SessionSwitchOrchestratorTest {
         o.sessionAccountSeam = { _, _ -> error("B7 never reads through AccountService (SHORT permit, fresh handshake)") }
         val agent = com.clauderemote.session.service.SessionSwitchAgent(
             installId = { "d" }, servers = { setOf(server.id) },
-            run = { s, cmd, p -> periodic += (if (cmd == SessionSwitch.POLL) "poll" else "probe") to p; serve("lukas-kontexta-cz", "lukas-kontexta-cz")(s, cmd) },
+            run = { s, cmd, p -> periodic += (if (cmd == SessionSwitch.POLL) "poll" else "probe") to p; serve("libor-korvetta-xx", "libor-korvetta-xx")(s, cmd) },
             tabs = { o.sessionSwitchTabs() }, appCheck = { null }, switchNow = { _, _ -> SessionSwitch.SwitchRun.Unknown },
             applyOk = { _, _ -> }, align = { t, to -> o.alignSessionAccountAfterSwitch(t, to) },
         )
         agent.tick()
         assertEquals(listOf("poll" to true, "probe" to true), periodic.toList())
-        assertEquals("lukas-kontexta-cz", tabs.getTab("tab-1")!!.accountSlug)
+        assertEquals("libor-korvetta-xx", tabs.getTab("tab-1")!!.accountSlug)
     }
 
     /** Dodatek A11: a periodic Jarvis read that fails is logged once per server per 10 min; a one-off every time. */
@@ -313,6 +313,6 @@ class SessionSwitchOrchestratorTest {
         assertTrue(seen.getValue("tab-j").jarvis)
         assertFalse(seen.getValue("tab-jj").jarvis)
         assertFalse(seen.getValue("tab-1").jarvis)
-        assertEquals("/home/lucas", seen.getValue("tab-1").home)
+        assertEquals("/home/user", seen.getValue("tab-1").home)
     }
 }

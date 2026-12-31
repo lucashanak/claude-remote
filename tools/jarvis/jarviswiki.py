@@ -174,7 +174,8 @@ def note(env, name, text=None):
 
 def status(env):
     """{"docs": N, "indexed": ms[, "problem": code]} of an index a question can be asked of, else None."""
-    if V.is_off(env) or not has_numpy():
+    cfg = V.config(env)
+    if V.is_off(env) or not has_numpy() or not cfg["wikiUrls"]:
         return None
     try:
         db = connect(db_path(env), wait_s=STATUS_WAIT_S)
@@ -185,6 +186,9 @@ def status(env):
             if m.get("model") != embed_model(env) or "indexed" not in m:
                 return None
             out = {"docs": db.execute("SELECT COUNT(*) FROM docs").fetchone()[0], "indexed": int(m["indexed"])}
+        secure = next((u for u in cfg["wikiUrls"] if u.startswith("https://")), None)
+        if secure:  # the only host the app opens a link to
+            out["url"] = re.sub(r"/api$", "", secure)
         with contextlib.suppress(OSError), open(flag_path(env, "wiki.problem")) as f:
             out["problem"] = f.read(64)
         return out
@@ -194,7 +198,10 @@ def status(env):
 
 def has_token(env):
     try:
-        V.Wiki(env, V.config(env), {}, None)._token()
+        cfg = V.config(env)
+        if not cfg["wikiUrls"]:
+            return False
+        V.Wiki(env, cfg, {}, None)._token()
     except V.NoAnswer:
         return False
     return True
@@ -304,7 +311,7 @@ def _gate(v):
 def refresh(v):
     """The number of chunks sent to the model, None = nothing was done (off, another one at work, or something failed)."""
     env = v.env
-    if V.is_off(env):
+    if V.is_off(env) or not V.config(env)["wikiUrls"]:
         return None
     with v.lock("wiki-refresh.lock", wait_s=0) as mine:
         if not mine:
@@ -619,6 +626,8 @@ def ask(v, req):
         r = _stored(v, aid)
     if r:
         return view(r, v.env.now_ms())
+    if not V.config(v.env)["wikiUrls"]:
+        raise V.Refused("wiki-off", "Wiki není na serveru nastavená.")
     try:
         docs, sources, indexed, by_stems = find(v.env, V.config(v.env), text)
     except V.Refused as e:

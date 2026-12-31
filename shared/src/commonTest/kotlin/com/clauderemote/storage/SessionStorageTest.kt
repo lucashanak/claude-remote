@@ -30,7 +30,7 @@ class SessionStorageTest {
     ) = PersistedSession(
         id = id,
         serverId = serverId,
-        folder = "/home/lucas/proj",
+        folder = "/home/user/proj",
         mode = ClaudeMode.YOLO,
         model = ClaudeModel.OPUS,
         tmuxSessionName = tmux,
@@ -203,7 +203,7 @@ class SessionStorageTest {
         // rename or removal breaks this, saved sessions would be silently wiped on
         // upgrade — so this test failing means "write a migration", not "update me".
         val raw = """
-            [{"id":"sess-1","serverId":"srv-1","folder":"/home/lucas/claude-remote",
+            [{"id":"sess-1","serverId":"srv-1","folder":"/home/user/claude-remote",
               "mode":"YOLO","model":"OPUS","tmuxSessionName":"claude-remote-1",
               "connectionType":"SSH"}]
         """.trimIndent()
@@ -212,7 +212,7 @@ class SessionStorageTest {
         val s = loaded.single()
         assertEquals("sess-1", s.id)
         assertEquals("srv-1", s.serverId)
-        assertEquals("/home/lucas/claude-remote", s.folder)
+        assertEquals("/home/user/claude-remote", s.folder)
         assertEquals(ClaudeMode.YOLO, s.mode)
         assertEquals(ClaudeModel.OPUS, s.model)
         assertEquals("claude-remote-1", s.tmuxSessionName)
@@ -227,7 +227,7 @@ class SessionStorageTest {
     fun currentOnDiskShape_stillDeserializes() {
         // Full current shape, exactly as encodeDefaults=true writes it.
         val raw = """
-            [{"id":"sess-1","serverId":"srv-1","folder":"/home/lucas/claude-remote",
+            [{"id":"sess-1","serverId":"srv-1","folder":"/home/user/claude-remote",
               "mode":"AUTO_ACCEPT","model":"SONNET","tmuxSessionName":"claude-remote-1",
               "connectionType":"MOSH","alias":"remote","claudeSessionId":"11111111-2222-3333-4444-555555555555",
               "createdAt":1700000000000}]
@@ -342,8 +342,8 @@ class SessionStorageTest {
     fun load_rewritesNamesTmuxWouldHaveRenamed() {
         val store = FakeKeyValueStore()
         val storage = SessionStorage(store)
-        storage.save(listOf(session("s1", tmux = "claude-server-nekrachni.plus-yolo")))
-        assertEquals("claude-server-nekrachni_plus-yolo", storage.load().single().tmuxSessionName)
+        storage.save(listOf(session("s1", tmux = "claude-server-nordlicht.plus-yolo")))
+        assertEquals("claude-server-nordlicht_plus-yolo", storage.load().single().tmuxSessionName)
     }
 
     @Test
@@ -355,16 +355,16 @@ class SessionStorageTest {
         // actually created — whose folder could only come from the mangled name.
         storage.save(
             listOf(
-                session("launched", tmux = "claude-server-nekrachni.plus-yolo", createdAt = 100L)
-                    .copy(folder = "/home/lucas/nekrachni.plus"),
-                session("discovered", tmux = "claude-server-nekrachni_plus-yolo", createdAt = 200L)
-                    .copy(folder = "nekrachni_plus"),
+                session("launched", tmux = "claude-server-nordlicht.plus-yolo", createdAt = 100L)
+                    .copy(folder = "/home/user/nordlicht.plus"),
+                session("discovered", tmux = "claude-server-nordlicht_plus-yolo", createdAt = 200L)
+                    .copy(folder = "nordlicht_plus"),
             )
         )
         val loaded = storage.load()
         assertEquals(1, loaded.size)
-        assertEquals("claude-server-nekrachni_plus-yolo", loaded.single().tmuxSessionName)
-        assertEquals("/home/lucas/nekrachni.plus", loaded.single().folder)
+        assertEquals("claude-server-nordlicht_plus-yolo", loaded.single().tmuxSessionName)
+        assertEquals("/home/user/nordlicht.plus", loaded.single().folder)
     }
 
     @Test
@@ -422,7 +422,7 @@ class SessionStorageTest {
         val serverStore = FakeKeyValueStore()
         val servers = ServerStorage(serverStore)
         servers.addServer(
-            SshServer(id = "srv1", name = "dev", host = "dev.example.org", username = "lucas")
+            SshServer(id = "srv1", name = "dev", host = "dev.example.org", username = "user")
         )
         val persisted = session("s1", createdAt = 1_700_000_000_000L, alias = "tab")
         val restored = assertNotNull(SessionStorage.toClaudeSession(persisted, servers))
@@ -442,7 +442,7 @@ class SessionStorageTest {
     fun toClaudeSession_zeroCreatedAtFallsBackToNow() {
         val servers = ServerStorage(FakeKeyValueStore())
         servers.addServer(
-            SshServer(id = "srv1", name = "dev", host = "dev.example.org", username = "lucas")
+            SshServer(id = "srv1", name = "dev", host = "dev.example.org", username = "user")
         )
         val restored = assertNotNull(SessionStorage.toClaudeSession(session("s1", createdAt = 0L), servers))
         assertTrue(restored.connectedAt > 0L, "createdAt = 0 must be replaced with a real timestamp")

@@ -765,7 +765,6 @@ def cmd_wake(env, a, now):
 # ---------------------------------------------------------------------------------------------------------- briefing
 
 BRIEF_NIGHT_MS = 12 * 3600 * 1000
-LLM_URL = "http://192.168.1.94:8080/v1"
 LLM_MODEL = "xtx-swift-qwen4-iq4xs"
 LLM_TIMEOUT_S = 25  # a model that is not loaded yet answers after 18.6 s (measured)
 LLM_SYSTEM = ("Jsi stručný asistent. Dostaneš strojový přehled stavu Claude sessions. Vyber z něj nejvýš tři "
@@ -983,7 +982,13 @@ def llm_summary(env, text, timeout_s=LLM_TIMEOUT_S):
     """1-2 sentences without a number from the local model, or None when there are none, on any failure or after
     timeout_s in total. Never in a hook: only `briefing --summary` calls it. The answer is a model's text about session
     data, so it is escaped like one."""
-    url = (env.environ.get("JARVIS_LLM_URL") or LLM_URL).rstrip("/") + "/chat/completions"
+    url = env.environ.get("JARVIS_LLM_URL")
+    if not url:
+        c = J.read_json(os.path.join(env.state_dir, "config.json"), {})
+        url = c.get("llmUrl") if isinstance(c, dict) else None
+    if not isinstance(url, str) or not url.startswith(("http://", "https://")):
+        return None  # no model set: as when its server is down
+    url = url.rstrip("/") + "/chat/completions"
     body = {"model": env.environ.get("JARVIS_LLM_MODEL") or LLM_MODEL, "temperature": 0.2, "max_tokens": 300,
             "chat_template_kwargs": {"enable_thinking": False},
             "messages": [{"role": "system", "content": LLM_SYSTEM}, {"role": "user", "content": text[:6000]}]}

@@ -93,7 +93,7 @@ class CmdTagSitesTest {
                 mapOf("__NOCLAUDE__\n" to SessionAccountReading.Unknown, "" to SessionAccountReading.Unknown), SessionAccountReading.Unknown) {
                 accounts.readSessionAccountSlug("s1", name)
             },
-            Read("the quick accounts", TaggedExec.ACCOUNTS_LIST, AccountService.LIST_ACCOUNTS_QUICK_CMD, "===default\n{\"email\":\"a@b.cz\",\"orgName\":\"\"}\n", listOf("a@b.cz"),
+            Read("the quick accounts", TaggedExec.ACCOUNTS_LIST, AccountService.LIST_ACCOUNTS_QUICK_CMD, "===default\n{\"email\":\"a@b.xx\",\"orgName\":\"\"}\n", listOf("a@b.xx"),
                 emptyMap(), emptyList<String>()) { accounts.listAccountsQuick("s1").map { it.email } },
             Read("CLAUDE.md", TaggedExec.CLAUDEMD_READ, RemoteOpsService.readClaudeMdCmd("/work/CLAUDE.md"), "__CR_MD__ project $sha\ntext\n", missing.copy(text = "text\n", sha = sha),
                 mapOf("__CR_MD__ none\n" to missing), null) { ops.readClaudeMd("t1") },

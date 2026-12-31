@@ -409,7 +409,7 @@ object RemoteDirScan {
      * Rewrite an absolute path from `find`/`ls` into the display form the UI
      * speaks, so the field, the breadcrumb and `recentFolders` all agree. The
      * trailing slash in the prefix test matters: without it an absolute root of
-     * `/home/luc` would also swallow `/home/lucas/x`.
+     * `/home/use` would also swallow `/home/user/x`.
      */
     private fun toDisplayPath(root: String, absoluteRoot: String?, raw: String): String? {
         // Normalized BEFORE the comparison, not after: `find` echoes whatever
