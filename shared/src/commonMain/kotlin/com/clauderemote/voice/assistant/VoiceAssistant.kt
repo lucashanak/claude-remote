@@ -550,8 +550,8 @@ class VoiceAssistant(
         _overview.update { o ->
             o?.copy(
                 inbox = o.inbox.map { it.with() },
-                todos = o.todos.map { if (it.id == c.todo?.id) c.todo else it },
-                reminders = o.reminders.map { if (it.id == c.reminder?.id) c.reminder else it },
+                todos = o.todos.mapNotNull { if (it.id == c.todo?.id) c.todo.takeIf { t -> !t.deleted } else it },
+                reminders = o.reminders.mapNotNull { if (it.id == c.reminder?.id) c.reminder.takeIf { r -> r.open } else it },
             )
         }
     }

@@ -87,6 +87,7 @@ import com.clauderemote.voice.assistant.VoiceItemState
 import com.clauderemote.voice.assistant.VoiceKind
 import com.clauderemote.voice.assistant.VoiceNote
 import com.clauderemote.voice.assistant.VoiceNoteState
+import com.clauderemote.voice.assistant.VoicePhase
 import com.clauderemote.voice.assistant.VoiceReminder
 import com.clauderemote.voice.assistant.VoiceSendState
 import com.clauderemote.voice.assistant.VoiceTodo
@@ -120,7 +121,10 @@ internal fun VoiceTasksScreen(
     var asked by remember { mutableIntStateOf(0) }
     val away by com.clauderemote.session.AppBackground.background.collectAsState()
     // once for each look, never on a timer: a recurring read would cost the phone its battery and the server a channel
-    LaunchedEffect(assistant, asked, away) {
+    // and once when a card opens or closes over it: what it saved or took back is in these lists
+    val phase by assistant.phase.collectAsState()
+    val card = phase is VoicePhase.Card
+    LaunchedEffect(assistant, asked, away, card) {
         if (away) return@LaunchedEffect
         now = clock()
         answered = assistant.refresh(quiet = true).await()

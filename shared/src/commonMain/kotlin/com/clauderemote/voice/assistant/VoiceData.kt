@@ -86,9 +86,13 @@ data class VoiceDictation(val id: String, val text: String, val state: VoiceSort
 
 data class VoiceTodo(
     val id: String, val text: String, val dueMs: Long?, val allDay: Boolean, val done: Boolean, val createdAtMs: Long?, val doneAtMs: Long?,
+    /** Only in the answer to the deletion: [VoiceOverview] has none. */
+    val deleted: Boolean = false,
 )
 
-data class VoiceReminder(val id: String, val text: String, val whenMs: Long?, val state: String)
+data class VoiceReminder(val id: String, val text: String, val whenMs: Long?, val state: String) {
+    val open: Boolean get() = state == "open"
+}
 
 enum class VoiceNoteState { PENDING, WRITTEN, FAILED }
 
@@ -226,6 +230,7 @@ internal object VoiceParse {
     private fun todo(o: JsonObject): VoiceTodo? = o.str("id")?.let { id ->
         VoiceTodo(
             id, o.str("text").orEmpty(), o.ms("due"), o.flag("allDay") ?: false, o.str("state") == "done", o.ms("createdAt"), o.ms("doneAt"),
+            deleted = o.str("state") == "deleted",
         )
     }
 
