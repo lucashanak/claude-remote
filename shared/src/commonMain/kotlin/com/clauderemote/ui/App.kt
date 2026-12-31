@@ -2271,6 +2271,15 @@ fun App(
                 }
             }
         }
+
+        // In the Box, over the screens: as a sibling of the Box they took the whole height of the column and left it none.
+        // above the "+", never over it nor over the top bar
+        if (currentScreen == Screen.LAUNCHER) VoiceButtonOn(
+            com.clauderemote.storage.VoiceButtonScreen.LAUNCHER, dialog = false, home = VOICE_BUTTON_LAUNCHER, modifier = Modifier.windowInsetsPadding(insets).padding(top = 64.dp),
+        )
+        if (voice != null && voiceDesk != null) VoicePanel(
+            voice, voiceCapture, voiceTargets, voiceDesk, onTasks = { currentScreen = Screen.VOICE_TASKS }, overTerminal = terminalOverVoice,
+        )
         }
 
         // Server add/edit dialog
@@ -2421,14 +2430,6 @@ fun App(
                 action = renameRetry?.action ?: RENAME_CS,
             )
         }
-
-        // above the "+", never over it nor over the top bar
-        if (currentScreen == Screen.LAUNCHER) VoiceButtonOn(
-            com.clauderemote.storage.VoiceButtonScreen.LAUNCHER, dialog = false, home = VOICE_BUTTON_LAUNCHER, modifier = Modifier.windowInsetsPadding(insets).padding(top = 64.dp),
-        )
-        if (voice != null && voiceDesk != null) VoicePanel(
-            voice, voiceCapture, voiceTargets, voiceDesk, onTasks = { currentScreen = Screen.VOICE_TASKS }, overTerminal = terminalOverVoice,
-        )
 
         AppErrorDialog(appError, onDismiss = { appError = null })
 
