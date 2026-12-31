@@ -66,7 +66,7 @@ class DesktopWindowTest {
             press(KeyEvent.VK_K, InputEvent.META_DOWN_MASK) to AppShortcut.PALETTE,
             // the terminal's own, and the ones the window catches everywhere
             press(KeyEvent.VK_W, ctrl) to null, press(KeyEvent.VK_K, both or InputEvent.ALT_DOWN_MASK) to null, press(KeyEvent.VK_A, both) to null,
-            press(KeyEvent.VK_J, both) to null, press(KeyEvent.VK_D, both) to null, press(KeyEvent.VK_P, both) to null,
+            press(KeyEvent.VK_J, both) to null, press(KeyEvent.VK_D, both) to null, press(KeyEvent.VK_P, both) to null, press(KeyEvent.VK_S, both) to null,
         ).forEach { (event, expected) -> assertEquals(expected, shortcutOf(event), KeyEvent.getKeyText(event.keyCode)) }
     }
 

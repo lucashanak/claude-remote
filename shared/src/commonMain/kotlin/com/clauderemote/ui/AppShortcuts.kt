@@ -45,6 +45,8 @@ enum class AppShortcut(val keys: String, val label: String) {
     // "Promluvit" (M is the model; Ctrl+Shift+U is the IBus/GTK Unicode entry on Linux and never reaches the app);
     // opens Jarvis' tab and starts the conversation mode where the platform has it
     JARVIS_TALK("Ctrl+Shift+P", "Mluvit s Jarvisem (konverzační mód)"),
+    // S as "slovo"; a held key counts once (App), the second press ends the dictation
+    DICTATE("Ctrl+Shift+S", "Diktovat hlasovému asistentovi (podruhé: hotovo)"),
     HELP("Ctrl+Shift+H", "Tahle nápověda"),
 }
 
@@ -103,6 +105,7 @@ object AppShortcuts {
             Key.J -> AppShortcut.JARVIS
             Key.D -> AppShortcut.VELIN
             Key.P -> AppShortcut.JARVIS_TALK
+            Key.S -> AppShortcut.DICTATE
             Key.H -> AppShortcut.HELP
             else -> null
         }

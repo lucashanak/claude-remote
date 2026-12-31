@@ -919,7 +919,7 @@ class MainActivity : FragmentActivity() {
         val asked = com.clauderemote.session.QuickAccess.targetOf(
             intent.action, intent.getStringExtra(com.clauderemote.session.QuickAccess.EXTRA_TARGET),
         ) ?: return
-        // F5a review: "Mluvit s Jarvisem" opens the microphone, so only with the token this process put in
+        // F5a review: "Mluvit s Jarvisem" and "Diktovat" open the microphone, so only with the token this process put in
         val target = com.clauderemote.session.QuickAccess.authorize(
             asked, intent.getStringExtra(com.clauderemote.session.QuickAccess.EXTRA_TALK_TOKEN),
         )
@@ -927,8 +927,8 @@ class MainActivity : FragmentActivity() {
         intent.removeExtra(com.clauderemote.session.QuickAccess.EXTRA_TALK_TOKEN)
         intent.action = Intent.ACTION_MAIN
         setIntent(intent)
-        FileLogger.log("MainActivity", "Quick access -> $target")
-        quickAccessRequests.value = target
+        FileLogger.log("MainActivity", "Quick access -> ${target ?: "$asked refused"}")
+        if (target != null) quickAccessRequests.value = target
     }
 
     companion object {
@@ -949,9 +949,9 @@ class MainActivity : FragmentActivity() {
             Intent(context, MainActivity::class.java).apply {
                 action = Intent.ACTION_MAIN
                 putExtra(com.clauderemote.session.QuickAccess.EXTRA_TARGET, com.clauderemote.session.QuickAccess.extraValue(target))
-                // built only in this process (QuickAccessActivity, notifications): the talk mode's token (authorize)
-                if (target == com.clauderemote.session.QuickTarget.JARVIS_TALK) {
-                    putExtra(com.clauderemote.session.QuickAccess.EXTRA_TALK_TOKEN, com.clauderemote.session.QuickAccess.issueTalkToken())
+                // built only in this process (QuickAccessActivity, the tiles, notifications): the microphone's token (authorize)
+                if (target.listens) {
+                    putExtra(com.clauderemote.session.QuickAccess.EXTRA_TALK_TOKEN, com.clauderemote.session.QuickAccess.issueTalkToken(target))
                 }
                 flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP
             }

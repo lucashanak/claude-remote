@@ -3,10 +3,15 @@ package com.clauderemote.ui
 import com.clauderemote.model.ClaudeSession
 import com.clauderemote.model.SessionActivity
 import com.clauderemote.voice.assistant.VoiceAssistant
+import com.clauderemote.voice.assistant.VoiceCapture
 import com.clauderemote.voice.assistant.VoiceChange
 import com.clauderemote.voice.assistant.VoiceItem
 import com.clauderemote.voice.assistant.VoiceKind
+import com.clauderemote.voice.assistant.VoicePhase
 import com.clauderemote.voice.assistant.VoiceText
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.withTimeoutOrNull
 
 /** The sessions a dictated message can go to: open here on Jarvis' server [serverId]; Jarvis himself ([jarvisTab]) has his own kind. */
 internal fun voiceTargets(tabs: List<ClaudeSession>, activities: Map<String, SessionActivity>, serverId: String?, jarvisTab: String?): List<VoiceTarget> =
@@ -65,5 +70,53 @@ internal class VoiceDesk(
         if (tab != null) showTab(tab)
         else if (session == null || !attach(session)) { notice(if (session == null) "Jarvis není v aplikaci otevřený." else "Session teď na serveru nevidím."); return false }
         return true
+    }
+}
+
+/** A dictation asked for without the button on the screen: the quick-settings tile and Ctrl+Shift+S. UI thread. */
+internal class VoiceStarter(
+    private val assistant: VoiceAssistant,
+    private val capture: VoiceCapture,
+    /** The switch in the settings, read at each start. */
+    private val on: () -> Boolean,
+    private val background: StateFlow<Boolean>,
+    private val notice: (String) -> Unit,
+    private val nowMs: () -> Long = { System.nanoTime() / 1_000_000 },
+) {
+    private var lastKeyMs: Long? = null
+
+    /**
+     * The tile: listen, and never end a dictation that runs (a tile is easily tapped twice). Android gives the microphone only
+     * to an app on the screen, and the request may come before the activity is there. One that does not get there in time is
+     * dropped: the microphone must not open later, when nobody asks for it any more.
+     */
+    suspend fun tile() {
+        withTimeoutOrNull(FOREGROUND_MS) { background.first { !it } } ?: return
+        if (assistant.phase.value !is VoicePhase.Listening) start()
+    }
+
+    /** The shortcut: starts, and pressed again ends. A held key repeats the press, only the first one counts. */
+    fun key() {
+        val now = nowMs()
+        val held = lastKeyMs?.let { now - it < HELD_MS } == true
+        lastKeyMs = now
+        if (!held) start()
+    }
+
+    private fun start() {
+        val off = when {
+            !on() -> "Hlasový asistent je vypnutý v nastavení."
+            assistant.serverOff.value -> "Hlasový asistent je na serveru vypnutý."
+            else -> return assistant.dictate(capture)
+        }
+        notice(off)
+        // it may have been switched on again meanwhile
+        if (on()) assistant.refresh()
+    }
+
+    internal companion object {
+        const val FOREGROUND_MS = 5_000L
+        /** Longer than the wait before a held key repeats (up to 1 s in Windows). */
+        const val HELD_MS = 1_100L
     }
 }

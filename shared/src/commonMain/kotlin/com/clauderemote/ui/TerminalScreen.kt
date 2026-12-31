@@ -290,6 +290,7 @@ fun TerminalScreen(
     /** Quick access (top-bar Jarvis button, Ctrl+Shift+J / Ctrl+Shift+D caught by the platform first); null hides the button. */
     onOpenJarvis: (() -> Unit)? = null,
     onOpenJarvisTalk: (() -> Unit)? = null,
+    onDictate: (() -> Unit)? = null,
     onOpenVelin: (() -> Unit)? = null,
     /** Model id of the active session's newest answer, see [liveModel]. */
     liveModelId: String? = null,
@@ -636,6 +637,7 @@ fun TerminalScreen(
             AppShortcut.JARVIS -> onOpenJarvis?.invoke()
             AppShortcut.VELIN -> onOpenVelin?.invoke()
             AppShortcut.JARVIS_TALK -> onOpenJarvisTalk?.invoke()
+            AppShortcut.DICTATE -> onDictate?.invoke()
             AppShortcut.HELP -> showShortcutHelp = !showShortcutHelp
         }
     }

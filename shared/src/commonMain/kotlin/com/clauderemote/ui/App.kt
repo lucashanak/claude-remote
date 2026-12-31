@@ -863,11 +863,28 @@ fun App(
         }
     }
 
+    // Declared here for openQuick, which the voice assistant's block below needs too. At the root: a dictation under way
+    // survives every change of the screen.
+    val voiceCapture = com.clauderemote.voice.assistant.rememberVoiceCapture()
+    val voiceStarter = remember(voice, voiceCapture) {
+        voice?.let { v ->
+            VoiceStarter(
+                v, voiceCapture, on = { appSettings.voiceAssistantEnabled },
+                background = com.clauderemote.session.AppBackground.background, notice = { quickNotice = it },
+            )
+        }
+    }
+
     fun openQuick(target: com.clauderemote.session.QuickTarget) = when (target) {
         com.clauderemote.session.QuickTarget.JARVIS -> openJarvis()
         com.clauderemote.session.QuickTarget.VELIN -> openVelin()
         com.clauderemote.session.QuickTarget.JARVIS_NEWS -> openVelin(VelinTab.JARVIS)
         // the launcher shortcut "Mluvit s Jarvisem": his tab, and the mode from this foreground start (F5a)
+        com.clauderemote.session.QuickTarget.DICTATE -> {
+            // from the desktop's window it is a key, on the phone the tile (a key there comes through AppShortcuts)
+            if (isMobile) scope.launch { voiceStarter?.tile() } else voiceStarter?.key()
+            Unit
+        }
         com.clauderemote.session.QuickTarget.JARVIS_TALK -> {
             openJarvis()
             com.clauderemote.voice.conversation.JarvisTalk.start()
@@ -882,8 +899,6 @@ fun App(
     LaunchedEffect(talkProblem) { if (!onJarvisTab && currentScreen != Screen.VELIN) talkProblem?.let { quickNotice = it } }
 
     // ── Voice assistant ────────────────────────────────────────────────────────────────────────────────────
-    // At the root: a dictation under way survives every change of the screen.
-    val voiceCapture = com.clauderemote.voice.assistant.rememberVoiceCapture()
     // the switch and "vrátit tlačítko na místo" are in the settings, so both are read again with the screen
     val voiceOn = voice != null && remember(currentScreen) { appSettings.voiceAssistantEnabled }
     val voiceServerId = remember(visibleTabs, remoteSessions) { sessionOrchestrator.jarvisServer(visibleTabs, remoteSessions)?.id }
@@ -1435,6 +1450,7 @@ fun App(
                 AppShortcut.JARVIS -> { openJarvis(); true }
                 AppShortcut.VELIN -> { openVelin(); true }
                 AppShortcut.JARVIS_TALK -> { openQuick(com.clauderemote.session.QuickTarget.JARVIS_TALK); true }
+                AppShortcut.DICTATE -> { voiceStarter?.key(); true }
                 else -> false
             }
         }) {
@@ -2011,6 +2027,7 @@ fun App(
                         onReopenClosed = { reopenLastClosed() },
                         onOpenJarvis = { openJarvis() },
                         onOpenJarvisTalk = { openQuick(com.clauderemote.session.QuickTarget.JARVIS_TALK) },
+                        onDictate = { voiceStarter?.key() },
                         onOpenVelin = { openVelin() },
                         closedPaletteEntries = closedPaletteEntries,
                         onPaletteOpened = { loadRecentlyClosed() },

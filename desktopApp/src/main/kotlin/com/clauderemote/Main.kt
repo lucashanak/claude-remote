@@ -638,7 +638,7 @@ private fun runApp() = application {
         LaunchedEffect(com.clauderemote.ui.PowerSaving.enabled) {
             (termWidget?.terminalPanel as? FontReinitTerminalPanel)?.showCaretNow()
         }
-        // Quick access: Ctrl+Shift+J (Jarvis) and Ctrl+Shift+D (Velín) from anywhere in the app, the Raw view's Swing
+        // Quick access: Ctrl+Shift+J (Jarvis), Ctrl+Shift+D (Velín) and Ctrl+Shift+S (dictation) from anywhere in the app, the Raw view's Swing
         // terminal included — Compose's key handlers never see a key the SwingPanel has focus for, so this catches them
         // at the AWT level first (the same keys as AppShortcuts; plain Ctrl+J/D stay the terminal's).
         val quickAccessRequests = androidx.compose.runtime.remember {
@@ -657,9 +657,12 @@ private fun runApp() = application {
         DisposableEffect(window) {
             val chord = QuickAccessChord()
             val dispatcher = java.awt.KeyEventDispatcher { e ->
-                if (e.component?.let { javax.swing.SwingUtilities.getWindowAncestor(it) } !== window &&
-                    e.component !== window) return@KeyEventDispatcher false
-                chord.consume(e)?.let { quickAccessRequests.value = it }
+                val from = e.component as? java.awt.Window ?: e.component?.let { javax.swing.SwingUtilities.getWindowAncestor(it) }
+                // over a raw terminal a running dictation has a window of its own: the same keys end it there
+                if (from !== window && (from?.owner !== window || voiceAssistant.phase.value !is com.clauderemote.voice.assistant.VoicePhase.Listening)) {
+                    return@KeyEventDispatcher false
+                }
+                chord.consume(e)?.let { if (from === window || it == com.clauderemote.session.QuickTarget.DICTATE) quickAccessRequests.value = it }
                 val inTerminal = termWidget?.let { javax.swing.SwingUtilities.isDescendingFrom(e.component, it) } == true
                 chord.swallowed || inTerminal && shortcuts.consume(e)
             }
@@ -2019,7 +2022,8 @@ internal class QuickAccessChord {
                     }
                     return null
                 }
-                // an auto-repeat asks again; harmless (App runs one Jarvis lookup at a time, the Velín is idempotent),
+                // an auto-repeat asks again; harmless (App runs one Jarvis lookup at a time and drops the repeats of a
+                // dictation, the Velín is idempotent),
                 // and a release lost to a focus change can never leave the chord deaf
                 swallowed = true
                 this.held = e.keyCode
@@ -2036,7 +2040,7 @@ internal class QuickAccessChord {
     }
 }
 
-/** Ctrl+Shift+J / Ctrl+Shift+D / Ctrl+Shift+P (no Alt/Meta) as a quick-access target; null for every other key. */
+/** Ctrl+Shift+J / Ctrl+Shift+D / Ctrl+Shift+P / Ctrl+Shift+S (no Alt/Meta) as a quick-access target; null for every other key. */
 internal fun quickAccessTarget(keyCode: Int, ctrl: Boolean, shift: Boolean, alt: Boolean, meta: Boolean): com.clauderemote.session.QuickTarget? {
     if (!ctrl || !shift || alt || meta) return null
     return when (keyCode) {
@@ -2044,6 +2048,7 @@ internal fun quickAccessTarget(keyCode: Int, ctrl: Boolean, shift: Boolean, alt:
         java.awt.event.KeyEvent.VK_D -> com.clauderemote.session.QuickTarget.VELIN
         // "Promluvit": Jarvis' tab and the conversation mode (F5a); not U, the IBus/GTK Unicode entry on Linux
         java.awt.event.KeyEvent.VK_P -> com.clauderemote.session.QuickTarget.JARVIS_TALK
+        java.awt.event.KeyEvent.VK_S -> com.clauderemote.session.QuickTarget.DICTATE
         else -> null
     }
 }

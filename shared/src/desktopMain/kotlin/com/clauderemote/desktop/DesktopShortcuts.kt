@@ -10,7 +10,7 @@ import java.awt.event.KeyEvent
 /**
  * The app's shortcuts pressed while the raw terminal has the focus: Compose never sees a key of the Swing component, so
  * they are caught at the AWT level and go to the screen through [requests]. Call [consume] only for the terminal's own
- * events. Jarvis and the Velín are not here: the main window catches those in every component.
+ * events. Jarvis, the Velín and the dictation are not here: the main window catches those in every component.
  */
 class DesktopShortcuts {
     private val _requests = MutableSharedFlow<AppShortcut>(extraBufferCapacity = 8)
@@ -62,9 +62,12 @@ class DesktopShortcuts {
     }
 }
 
+/** What `QuickAccessChord` of the main window catches. */
+private val EVERYWHERE = setOf(AppShortcut.JARVIS, AppShortcut.VELIN, AppShortcut.JARVIS_TALK, AppShortcut.DICTATE)
+
 /** The shortcut of an AWT key press by the table of [AppShortcuts]; with Alt the key stays the terminal's. */
 internal fun shortcutOf(e: KeyEvent): AppShortcut? {
     if (e.isAltDown || e.isAltGraphDown) return null
     return AppShortcuts.match(Key(e.keyCode), e.id == KeyEvent.KEY_PRESSED, e.isControlDown, e.isShiftDown, e.isMetaDown)
-        ?.takeIf { it != AppShortcut.JARVIS && it != AppShortcut.VELIN && it != AppShortcut.JARVIS_TALK }
+        ?.takeIf { it !in EVERYWHERE }
 }
