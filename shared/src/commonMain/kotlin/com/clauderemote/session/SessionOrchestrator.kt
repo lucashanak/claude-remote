@@ -4432,19 +4432,27 @@ class SessionOrchestrator(
     /** Test seam: replaces the exec of [voiceRun] ((request, stdin) -> stdout, null = no answer). */
     internal var voiceExecForTest: (suspend (cmd: String, stdin: ByteArray) -> String?)? = null
 
+    /** Test seam of [voiceRun]: whether there is a connection to the server, null = look. */
+    internal var voiceTransportForTest: Boolean? = null
+
     /**
      * One call of `cr-voice` on Jarvis' server. What was said goes on stdin, never in the exec request nor in the log. No
      * answer may mean that it was done: every call carries an id, so it can be asked again. [background] = nobody waits for it:
-     * it gives way to what the user does, and opens no connection of its own.
+     * it gives way to what the user does, and opens no connection of its own, unless [mayConnect] and there is none at all
+     * (a full one is not "none": the call is skipped).
      */
-    internal suspend fun voiceRun(command: com.clauderemote.voice.assistant.VoiceCommand, background: Boolean = false): com.clauderemote.voice.assistant.VoiceExec {
+    internal suspend fun voiceRun(
+        command: com.clauderemote.voice.assistant.VoiceCommand, background: Boolean = false, mayConnect: Boolean = false,
+    ): com.clauderemote.voice.assistant.VoiceExec {
         val server = jarvisServer(tabManager.tabs.value, emptyList()) ?: return com.clauderemote.voice.assistant.VoiceExec.NoServer
         val exec = com.clauderemote.session.service.StdinScript.EXEC
         val stdin = com.clauderemote.session.service.StdinScript.stdin(command.script())
         voiceExecForTest?.let { return com.clauderemote.voice.assistant.VoiceExec.Ran(it(exec, stdin)) }
         val out = withContext(Dispatchers.IO) {
             try {
-                SshSessionHelper.withSession(server, 5_000, allowFresh = !background, periodic = background) { sess ->
+                val fresh = !background ||
+                    mayConnect && !(voiceTransportForTest ?: (connectionRegistry.pooledSession(server.id)?.isConnected == true))
+                SshSessionHelper.withSession(server, 5_000, allowFresh = fresh, periodic = background) { sess ->
                     com.clauderemote.session.service.PooledRemoteExec(com.clauderemote.session.service.UngatedExecChannels { sess })
                         .run(server.id, exec, stdin, totalMs = command.totalMs, paceStdin = com.clauderemote.session.service.Pace()).stdout
                 }

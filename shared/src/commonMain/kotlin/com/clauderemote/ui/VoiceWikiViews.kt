@@ -22,10 +22,12 @@ import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -42,10 +44,14 @@ import com.clauderemote.voice.assistant.VoicePhase
 
 /** What the question for the wiki can be done with. */
 internal interface VoiceWikiActs {
+    /** The question that is written and not sent. */
+    var draft: String
     /** The running dictation is a question. */
     fun asQuestion()
-    /** Type it instead, starting from what was [heard]. */
-    fun type(heard: String)
+    /** Type it instead, starting with [text]; null = with what is written. */
+    fun type(text: String?)
+    /** The field got the focus while the microphone listened. */
+    fun takeOver()
     fun ask(text: String)
     fun askAgain()
     /** A new question by voice. */
@@ -54,8 +60,12 @@ internal interface VoiceWikiActs {
 }
 
 internal object NoVoiceWiki : VoiceWikiActs {
+    override var draft: String
+        get() = ""
+        set(_) {}
     override fun asQuestion() {}
-    override fun type(heard: String) {}
+    override fun type(text: String?) {}
+    override fun takeOver() {}
     override fun ask(text: String) {}
     override fun askAgain() {}
     override fun byVoice() {}
@@ -65,28 +75,33 @@ internal object NoVoiceWiki : VoiceWikiActs {
 /** A question being said ([VoicePhase.Listening]) or typed ([VoicePhase.Question]): one field for both. */
 @Composable
 internal fun VoiceQuestionView(
-    phase: VoicePhase, forms: VoiceCardForms, acts: VoiceWikiActs,
+    phase: VoicePhase, acts: VoiceWikiActs,
     onFinish: () -> Unit, onCancel: () -> Unit, onClose: () -> Unit,
 ) = Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
     val c = CRTheme.colors
     val heard = phase as? VoicePhase.Listening
-    if (heard != null) Row(verticalAlignment = Alignment.CenterVertically) {
-        VoiceTitle(if (heard.finishing) "Dopisuju…" else "Poslouchám otázku", Modifier.weight(1f))
-        VoiceTimer(running = !heard.finishing)
-    } else VoiceTitleBar("Otázka pro wiki", onClose)
+    // the microphone takes over from the field: with the focus left there a tap in it would not close the microphone
+    val focus = LocalFocusManager.current
+    LaunchedEffect(heard != null) { if (heard != null) focus.clearFocus() }
+    if (heard != null) VoiceListeningTitle(heard, "Poslouchám otázku") else VoiceTitleBar("Otázka pro wiki", onClose)
     (phase as? VoicePhase.Question)?.note?.let {
         Text(it, style = CRType.bodyDim, color = c.textDim, modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite })
     }
-    val value = heard?.heard ?: forms.question
+    val value = heard?.heard ?: acts.draft
     OutlinedTextField(
-        value, { if (heard == null) forms.question = it },
+        // a key while it listens means "I will write it"
+        value, { if (heard == null) acts.draft = it else acts.type(it) },
         placeholder = { Text(if (heard != null) "Řekni otázku, nebo ji napiš." else "Na co se chceš zeptat?", style = CRType.bodyDim) },
         textStyle = CRType.cardTitle.copy(fontWeight = FontWeight.Normal), colors = voiceFieldColors(), maxLines = 6,
         keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send), keyboardActions = KeyboardActions(onSend = { acts.ask(value) }),
         modifier = Modifier.fillMaxWidth().weight(1f, fill = false).heightIn(min = 96.dp).semantics { contentDescription = "Otázka" }
             // a finger in the field: the microphone stops and what it heard is there to be written on
-            .onFocusChanged { if (it.isFocused && heard != null && !heard.finishing) acts.type(heard.heard) },
+            .onFocusChanged { if (it.isFocused && heard != null && !heard.finishing) acts.takeOver() },
     )
+    if (heard != null) {
+        if (heard.heard.isBlank() && acts.draft.isNotBlank()) Text("Rozepsaná otázka tu zůstala, ťukni do pole.", style = CRType.bodyDim, color = c.textDim)
+        VoiceLevel(recording = heard.open && !heard.finishing)
+    }
     VoiceActions {
         if (heard != null) {
             VoiceAction("Zrušit", onCancel, color = c.textDim)
@@ -125,9 +140,14 @@ internal fun VoiceWikiView(phase: VoicePhase.Wiki, clock: () -> Long, acts: Voic
             val shape = RoundedCornerShape(12.dp)
             Column(Modifier.fillMaxWidth().clip(shape).background(c.bg).border(1.dp, c.disconnected, shape).padding(12.dp).semantics { liveRegion = LiveRegionMode.Polite }) {
                 Text(problem, style = CRType.cardTitle, color = c.text)
-                VoiceActions { VoiceAction("Zkusit znovu", acts::askAgain, style = VoiceButtonStyle.FILLED) }
+                VoiceActions { VoiceAction(if (phase.lost) "Zkusit znovu" else "Zeptat se znovu", acts::askAgain, style = VoiceButtonStyle.FILLED) }
             }
         }
+        if (phase.problem == null && ask?.state == VoiceAnswerState.FAILED) {
+            VoiceActions { VoiceAction("Zeptat se znovu", acts::askAgain, style = VoiceButtonStyle.FILLED) }
+        }
+        // the answer marks its sources [1], [2]…: the place of the document in the list, so none is renumbered
+        fun titled(i: Int, d: VoiceDoc) = "${i + 1}. ${d.title.ifBlank { "Bez názvu" }}"
         ask?.answer?.let { answer ->
             SelectionContainer {
                 Text(
@@ -135,27 +155,27 @@ internal fun VoiceWikiView(phase: VoicePhase.Wiki, clock: () -> Long, acts: Voic
                     modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
                 )
             }
-            val cited = ask.cites.mapNotNull { ask.docs.getOrNull(it) }.filter { it.title.isNotBlank() }
+            val cited = ask.cites.sorted().mapNotNull { i -> ask.docs.getOrNull(i)?.takeIf { it.title.isNotBlank() }?.let { i to it } }
             if (cited.isNotEmpty()) Column {
                 Text("Podle", style = CRType.monoTiny, color = c.textDim)
-                cited.forEach { d ->
+                cited.forEach { (i, d) ->
                     val url = d.url
-                    if (url == null) Text(d.title, style = CRType.cardTitle, color = c.textDim)
-                    else VoiceCite(d.title) { acts.open(url) }
+                    if (url == null) Text(titled(i, d), style = CRType.cardTitle, color = c.textDim)
+                    else VoiceCite(titled(i, d)) { acts.open(url) }
                 }
             }
         }
         if (ask != null) {
-            val docs = ask.docs.filter { it.title.isNotBlank() || it.url != null }
+            val docs = ask.docs.withIndex().filter { it.value.title.isNotBlank() || it.value.url != null }
             if (docs.isEmpty()) Text("Nenašel jsem žádný dokument.", style = CRType.bodyDim, color = c.textDim)
             else {
                 Text("Dokumenty", style = CRType.monoTiny, color = c.textDim)
-                docs.forEach { VoiceDocCard(it, clock(), acts::open) }
+                docs.forEach { (i, d) -> VoiceDocCard(d, titled(i, d), clock(), acts::open) }
             }
         }
     }
     VoiceActions(Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
-        VoiceAction("Napsat otázku", { acts.type("") })
+        VoiceAction("Napsat otázku", { acts.type(phase.text) })
         VoiceAction("Další otázka", acts::byVoice, style = VoiceButtonStyle.OUTLINED, icon = Icons.Default.Mic)
     }
 }
@@ -169,7 +189,7 @@ private fun VoiceCite(title: String, onOpen: () -> Unit) = Box(
 ) { Text(title, style = CRType.cardTitle, color = CRTheme.colors.accent) }
 
 @Composable
-private fun VoiceDocCard(doc: VoiceDoc, now: Long, onOpen: (String) -> Unit) {
+private fun VoiceDocCard(doc: VoiceDoc, title: String, now: Long, onOpen: (String) -> Unit) {
     val c = CRTheme.colors
     val shape = RoundedCornerShape(12.dp)
     val url = doc.url
@@ -179,7 +199,7 @@ private fun VoiceDocCard(doc: VoiceDoc, now: Long, onOpen: (String) -> Unit) {
             .heightIn(min = VOICE_TOUCH).padding(12.dp),
         verticalArrangement = Arrangement.spacedBy(4.dp),
     ) {
-        Text(doc.title.ifBlank { "Bez názvu" }, style = CRType.cardTitle, color = if (url == null) c.text else c.accent)
+        Text(title, style = CRType.cardTitle, color = if (url == null) c.text else c.accent)
         if (doc.excerpt.isNotBlank()) Text(doc.excerpt, style = CRType.bodyDim, color = c.textDim)
         doc.updatedMs?.let { Text("upraveno ${VoiceTime.whenText(it, true, now)}", style = CRType.monoTiny, color = c.textDim) }
     }

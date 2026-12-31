@@ -152,6 +152,100 @@ class VoiceWikiUiTest {
         }
     }
 
+    private fun ComponentRig.focused() = field().config.getOrNull(SemanticsProperties.Focused) == true
+
+    @Test fun afterNadiktovatTheFieldLetsGoAndAKeyStillMeansWriting() = panel {
+        assistant.typeQuestion(); frames()
+        field().config[SemanticsActions.RequestFocus].action!!.invoke(); frames()
+        assertTrue(focused())
+        click("Nadiktovat")
+        assertFalse(focused(), "with the focus left there a tap in the field would not close the microphone")
+        capture.listener!!.onPartial("kde"); frames()
+        type("kde je")
+        assertEquals(VoicePhase.Question(), assistant.phase.value)
+        assertEquals("cancel", capture.calls.last())
+        assertEquals("kde je", field().config[SemanticsProperties.EditableText].text)
+    }
+
+    @Test fun aWrittenQuestionComesBackAfterTheCloseAndNapsatStartsFromTheAskedOne() = panel {
+        assistant.typeQuestion(); frames(); type("kde je smlouva")
+        click("Zavřít"); assertEquals(VoicePhase.Idle, assistant.phase.value)
+        listen(); click("Zeptat se wiki")
+        assertTrue(shows("Rozepsaná otázka tu zůstala"))
+        field().config[SemanticsActions.RequestFocus].action!!.invoke(); frames()
+        assertEquals("kde je smlouva", field().config[SemanticsProperties.EditableText].text)
+        click("Zeptat se")
+        awaitShown("Hledám odpověď…")
+        click("Napsat otázku")
+        assertEquals("kde je smlouva", field().config[SemanticsProperties.EditableText].text)
+    }
+
+    /** The desktop's window over a raw terminal: saying and writing are one window, else the field loses the focus. */
+    @Test fun theOwnWindowKeepsTheFocusWhenWritingTakesOver() = SceneRig.run(500, 1200, {
+        VoicePanel(assistant, capture, emptyList(), NoActs, onTasks = {}, overTerminal = true, clock = { now })
+    }) {
+        assistant.askByVoice(capture); frames()
+        fun input() = nodes().single { SemanticsActions.SetText in it.config }
+        input().config[SemanticsActions.RequestFocus].action!!.invoke(); frames(20)
+        assertEquals(VoicePhase.Question(), assistant.phase.value)
+        assertEquals(true, input().config.getOrNull(SemanticsProperties.Focused))
+    }
+
+    @Test fun theDocumentsAreNumberedAsTheAnswerMarksThem() {
+        link.docs = listOf(docs[1], FakeVoiceLink.FakeDoc("", null), docs[0])
+        link.answerState = "answered"; link.answerText = "Stovku [3]."; link.cites = listOf(2, 0)
+        panel {
+            assistant.typeQuestion(); frames(); type("kolik"); click("Zeptat se")
+            awaitShown("Odpověď z wiki")
+            val numbered = texts().filter { it.matches(Regex("\\d+\\. .*")) }.map { it.take(8) }
+            assertEquals(listOf("1. Faktu", "3. Hosti", "1. Faktu", "3. Hosti"), numbered, "the cites, then the documents")
+        }
+    }
+
+    @Test fun aFailedAnswerAndALostOneOfferDifferentThings() {
+        link.answerState = "failed"
+        panel {
+            assistant.typeQuestion(); frames(); type("kolik"); click("Zeptat se")
+            awaitShown("Odpověď se nepodařilo sestavit.")
+            link.answerState = "found"
+            click("Zeptat se znovu")
+            until("asked again") { link.questions.size == 2 }
+        }
+    }
+
+    /** Lukáš's phone: power saving is on unless switched off, and the listening must be seen all the same. */
+    @Test fun whileTheMicrophoneRecordsSomethingMovesAlsoInPowerSaving() {
+        val saved = PowerSaving.enabled
+        PowerSaving.enabled = true
+        try {
+            listOf(false, true).forEach { question ->
+                assistant = newAssistant()
+                capture.opens = false
+                panel {
+                    if (question) assistant.askByVoice(capture) else assistant.dictate(capture)
+                    frames()
+                    fun picture(label: String): List<Int> {
+                        val box = node(label).boundsInRoot
+                        val all = pixels()
+                        return (box.top.toInt() until box.bottom.toInt()).flatMap { y -> (box.left.toInt() until box.right.toInt()).map { x -> all.getColor(x, y) } }
+                    }
+                    suspend fun moves(label: String): Boolean { val one = picture(label); frames(3); return one != picture(label) }
+                    fun labels() = listOf(if (shows("Mikrofon nahrává")) "Mikrofon nahrává" else "Mikrofon nenahrává", "Hlasové proužky")
+                    labels().forEach { assertFalse(moves(it), "$it before the microphone is open") }
+                    capture.listener!!.onOpen(); frames()
+                    assertTrue(shows("Mikrofon nahrává"))
+                    labels().forEach { assertTrue(moves(it), "$it while recording, question=$question") }
+                    capture.listener!!.onFinishing(); frames()
+                    assertTrue(shows("Dopisuju"))
+                    labels().forEach { assertFalse(moves(it), "$it after the recording") }
+                    assistant.cancel()
+                }
+            }
+        } finally {
+            PowerSaving.enabled = saved
+        }
+    }
+
     @Test fun closingThePanelEndsThePoll() {
         link.docs = docs
         panel {
@@ -231,7 +325,7 @@ class VoiceWikiUiTest {
     private fun walk(w: Int, h: Int, font: Float, light: Boolean, tag: String) = states().forEach { s ->
         assistant.dismiss(); assistant.cancel()
         assistant = newAssistant()
-        capture.reason = null; capture.calls.clear()
+        capture.reason = null; capture.calls.clear(); capture.opens = true
         link.docs = emptyList(); link.answerState = "found"; link.answerText = null; link.cites = emptyList()
         link.refuse = null; link.loseAnswers = 0; link.whileRunning = {}
         panel(w, h, font, light) {

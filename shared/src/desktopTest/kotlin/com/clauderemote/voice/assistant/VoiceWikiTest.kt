@@ -1,15 +1,19 @@
 package com.clauderemote.voice.assistant
 
 import com.clauderemote.testsupport.safeDeleteTree
+import com.clauderemote.voice.MicUser
 import com.clauderemote.voice.Microphone
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.currentTime
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.withContext
 import java.io.File
 import java.nio.file.Files
 import kotlin.test.AfterTest
@@ -96,12 +100,24 @@ class VoiceWikiTest {
         assertNull(wiki(a).ask)
         link.refuse = null
         a.askAgain(); runCurrent()
-        assertEquals("id1", link.asked.single().second)
+        assertEquals("id2", link.asked.single().second, "only a lost answer keeps the id")
         assertEquals(VoiceAnswerState.FOUND, wiki(a).ask!!.state)
         link.refuse = "wiki-off"
         pass(2_000)
         assertEquals("Nejde to.", wiki(a).problem)
         assertEquals("Hosting", wiki(a).ask!!.docs.single().title, "the documents stay")
+    }
+
+    @Test fun aFailedAnswerIsAskedAgainAsANewQuestion() = runTest {
+        val a = app()
+        asked(a)
+        a.askAgain(); runCurrent()
+        assertEquals(1, count("ask"), "nothing to repeat while the answer is on its way")
+        link.answerState = "failed"
+        pass(2_000)
+        a.askAgain(); a.askAgain(); runCurrent()
+        assertEquals(listOf("id1", "id2"), link.asked.filter { it.first == "ask" }.map { it.second })
+        assertEquals(listOf("Kolik stojí hosting?", "Kolik stojí hosting?"), link.questions.values.toList())
     }
 
     @Test fun thePollEndsWhenThePanelIsClosed() = runTest {
@@ -140,7 +156,19 @@ class VoiceWikiTest {
         link.answerState = "unknown"
         pass(2_000)
         assertEquals(VoiceAnswerState.UNKNOWN, wiki(a).ask!!.state)
-        assertEquals(setOf("id1"), link.asked.map { it.second }.toSet())
+        assertEquals("id2", wiki(a).id, "the old id would only give the old state")
+        assertEquals("Kolik stojí hosting?", link.questions["id2"])
+    }
+
+    /** The last call does not give way to the limit (a blocking read): its answer is in, the limit fires all the same. */
+    @Test fun anAnswerThatArrivesWithTheLimitIsNotCalledMissing() = runTest {
+        val a = app()
+        link.beforeAnswer = { if (it == "answer") withContext(NonCancellable) { delay(70_000) } }
+        link.answerState = "answered"; link.answerText = "Stovku."
+        asked(a)
+        pass(100_000)
+        assertEquals("Stovku.", wiki(a).ask!!.answer)
+        assertNull(wiki(a).problem)
     }
 
     /** The minute holds also when the server hangs in the middle of a poll. */
@@ -152,20 +180,71 @@ class VoiceWikiTest {
         assertEquals("Odpověď zatím nepřišla.", wiki(a).problem)
     }
 
-    @Test fun aPollGivesWayAndAfterAMissAsksForARoadOfItsOwn() = runTest {
+    /** No room is skipped, a poll stays a poll; only a connection that is missing may be made, and not at every poll. */
+    @Test fun aPollStaysAPollAndOnlyNowAndThenMayConnect() = runTest {
         val a = app()
         asked(a)
         link.inBackground.clear()
-        pass(2_000)
-        assertEquals(listOf("answer"), link.inBackground.toList())
+        link.noTransport = true
+        val connects = ArrayList<Long>()
+        link.beforeAnswer = { if (it == "answer") connects += currentTime }
+        pass(60_000)
+        assertTrue(link.inBackground.all { it == "answer" } && link.inBackground.size >= 29, "every poll is periodic: ${link.inBackground.size}")
+        assertTrue(connects.size in 3..4, "$connects")
+        connects.zipWithNext().forEach { (x, y) -> assertTrue(y - x >= 15_000, "$connects") }
+    }
+
+    @Test fun aWrittenQuestionStaysUntilItIsSentOrTheUserReplacesIt() = runTest {
+        val a = app()
+        a.typeQuestion(); a.questionDraft = "Kde je smlouva?"
+        a.dismiss()
+        a.typeQuestion()
+        assertEquals("Kde je smlouva?", a.questionDraft)
+        val talk = mic.take(MicUser.JARVIS_TALK)!!
+        a.askByVoice(capture)
+        assertEquals("Kde je smlouva?", a.questionDraft, "a busy microphone keeps it")
+        talk.release()
+        a.askByVoice(capture)
+        capture.listener!!.onOpen(); capture.listener!!.onError("Chyba sítě.")
+        assertEquals("Kde je smlouva?", a.questionDraft, "nothing was heard")
+        a.askByVoice(capture)
+        capture.listener!!.onPartial("kolik")
+        assertEquals("", a.questionDraft)
+        a.typeQuestion("Co platíme?")
+        runCurrent()
         link.loseAnswers = 1
-        pass(2_000)
-        link.inBackground.clear()
-        pass(2_000)
-        assertTrue(link.inBackground.isEmpty(), "the call after a miss is not skipped")
-        pass(2_000)
-        assertEquals(listOf("answer"), link.inBackground.toList())
-        assertNull(wiki(a).problem)
+        a.ask(a.questionDraft); runCurrent()
+        a.dismiss()
+        assertEquals("Co platíme?", a.questionDraft, "the server's word that it has it never came")
+        a.typeQuestion(); a.ask(a.questionDraft); runCurrent()
+        assertEquals("", a.questionDraft)
+    }
+
+    @Test fun theShortcutOverAWrittenQuestionLosesNothing() = runTest {
+        val a = app()
+        a.typeQuestion()
+        a.dictate(capture)
+        assertEquals(VoicePhase.Listening(question = true), a.phase.value)
+        a.typeQuestion("rozepsané")
+        a.dictate(capture)
+        assertEquals(VoicePhase.Question(), a.phase.value)
+        assertEquals("rozepsané", a.questionDraft)
+        assertEquals(1, capture.calls.count { it == "start" })
+    }
+
+    @Test fun aServerWithoutTheWikiIsAskedAboutItEveryFiveMinutesAtMost() = runTest {
+        val a = app()
+        link.wiki = false
+        fun states() = link.calls.count { it == "state" }
+        fun dictation() { a.dictate(capture); runCurrent(); a.cancel() }
+        dictation(); dictation()
+        assertEquals(1, states())
+        pass(5 * 60_000 - 1); dictation()
+        assertEquals(1, states())
+        link.wiki = true
+        pass(1); dictation()
+        assertEquals(2, states())
+        assertEquals(true, a.overview.value!!.wiki)
     }
 
     @Test fun aDictationBecomesAQuestionOnlyByTheExplicitChoice() = runTest {
@@ -201,17 +280,6 @@ class VoiceWikiTest {
         capture.listener!!.onFinal("pozdě"); pass(60_000)
         assertEquals(VoicePhase.Question(), a.phase.value)
         assertEquals(0, count("ask"))
-    }
-
-    @Test fun theEntryIsKnownFromTheStateReadWithADictation() = runTest {
-        val a = app()
-        link.wiki = false
-        a.dictate(capture); runCurrent()
-        assertEquals(false, a.overview.value!!.wiki)
-        a.cancel()
-        link.wiki = true
-        a.dictate(capture); runCurrent()
-        assertEquals(true, a.overview.value!!.wiki, "asked again until the server can")
     }
 
     private companion object { const val T0 = 1_800_000_000_000 }
