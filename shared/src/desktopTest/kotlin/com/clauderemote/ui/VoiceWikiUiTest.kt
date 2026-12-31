@@ -165,11 +165,12 @@ class VoiceWikiUiTest {
         assertTrue(focused())
         click("Nadiktovat")
         assertFalse(focused(), "with the focus left there a tap in the field would not close the microphone")
-        capture.listener!!.onPartial("kde"); frames()
+        capture.listener!!.onPartial("kde"); until("the heard word is in the field") { field().config[SemanticsProperties.EditableText].text == "kde" }
         type("kde je")
         assertEquals(VoicePhase.Question(), assistant.phase.value)
         assertEquals("cancel", capture.calls.last())
-        assertEquals("kde je", field().config[SemanticsProperties.EditableText].text)
+        assertEquals("kde je", assistant.questionDraft)
+        until("the typed text is in the field") { field().config[SemanticsProperties.EditableText].text == "kde je" }
     }
 
     @Test fun aWrittenQuestionComesBackAfterTheCloseAndNapsatStartsFromTheAskedOne() = panel {

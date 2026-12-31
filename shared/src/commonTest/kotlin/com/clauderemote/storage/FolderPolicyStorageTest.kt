@@ -259,8 +259,8 @@ class FolderPolicyStorageTest {
     @Test
     fun set_newFolder_isStoredCanonically() {
         val (storage, _) = storage()
-        storage.set("dev", "/home/user/music-seeker/", FolderPolicy(defaultAccountSlug = "work"), home)
-        assertEquals(setOf("~/music-seeker"), storage.forServer("dev").keys)
+        storage.set("dev", "/home/user/hudebni-atlas/", FolderPolicy(defaultAccountSlug = "work"), home)
+        assertEquals(setOf("~/hudebni-atlas"), storage.forServer("dev").keys)
     }
 
     @Test

@@ -80,7 +80,7 @@ for raw_name in subprocess.check_output(["git", "-C", root, "ls-files", "-z"]).s
     name = raw_name.decode("utf-8", "replace")
     shown = name
     for kind, value in look(name, name):
-        shown = shown.replace(value, "***") if CI else shown
+        shown = shown.replace("%40", "@").replace(value, "***") if CI else shown
         report(kind, "name of " + shown, value)
     path = os.path.join(os.fsencode(root), raw_name)
     if os.path.islink(path):

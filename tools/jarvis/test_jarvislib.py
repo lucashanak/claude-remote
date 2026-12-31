@@ -638,7 +638,7 @@ class AttentionTest(unittest.TestCase):
         fx.clock.advance(13 * 3600)  # an old question is no longer news
         self.assertIsNone(self.snap()["attention"])
 
-    # ---- bgq (live 24.–25. 11.: ai-yolo--second and music-seeker-yolo--dj asked while their agents ran on, and the
+    # ---- bgq (live 24.–25. 11.: ai-yolo--second and hudebni-atlas-yolo--dj asked while their agents ran on, and the
     # question was missed for 45–73 min): a turn that ended with a question asks Lukáš with background tasks too
     def bg_question(self, status, extra="bg", after=()):
         fx = self.fx

@@ -321,7 +321,7 @@ class GateTest(unittest.TestCase):
             self.assertAllowed(c)
 
     def test_f4_commands_pass(self):
-        for c in ("cr-sessions open korvetta", 'cr-sessions open zkusebnice --new --task "Nejdřív otázky a návrh."', 'cr-sessions open korvetta --alias pdf-sloupce --task "Oprav sloupce v PDF exportu, hotovo až projdou testy."',
+        for c in ("cr-sessions open korvetta", 'cr-sessions open prodejna-listku --new --task "Nejdřív otázky a návrh."', 'cr-sessions open korvetta --alias pdf-sloupce --task "Oprav sloupce v PDF exportu, hotovo až projdou testy."',
                   "cr-sessions open /home/user/korvetta --account liborhavel@korvetta.xx --model opus",
                   "cr-sessions check-close pdf-sloupce", "cr-sessions check-close pdf-sloupce --json",
                   "cr-sessions close pdf-sloupce", 'cr-sessions close a b c --reason "staré, týden nečinné"',
@@ -357,7 +357,7 @@ class GateTest(unittest.TestCase):
             self.assertBlocked(c)
 
     def test_f3_commands_pass(self):
-        for c in ('cr-rules add --session music-seeker --kind question "Stopy z music-seeker mi nehlas."',
+        for c in ('cr-rules add --session hudebni-atlas --kind question "Stopy z hudebni-atlas mi nehlas."',
                   "cr-rules add --session soniox --kind all --days 3", "cr-rules list", "cr-rules list --say",
                   "cr-rules rm n-20261108T081500-abcd", "cr-jarvis mode", "cr-jarvis mode dnd --until 15:00",
                   "cr-jarvis mode dnd --for 2h", "cr-jarvis mode blocking", "cr-jarvis mode normal --json",

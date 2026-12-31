@@ -11,11 +11,11 @@
 -claude-server-claude-remote-yolo--jarvis
 +claude-server-db-backup-yolo
 -claude-server-dbx-yolo--seznam
--claude-server-zkusebnice-yolo
+-claude-server-prodejna-listku-yolo
 -claude-server-Produkty-yolo--web
 +claude-server-produkce-yolo
-+claude-server-zkusebnice-yolo--prod
-+claude-server-zkusebnice-deploy-yolo
++claude-server-prodejna-listku-yolo--prod
++claude-server-prodejna-listku-deploy-yolo
 +claude-server-korvettaprod-yolo
 +claude-server-web-produktivni-yolo
 +claude-server-Produktion-yolo

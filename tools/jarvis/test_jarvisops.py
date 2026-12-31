@@ -423,11 +423,11 @@ class OpenTest(Base):
         self.assertEqual(self.actions(), [])
 
     def test_a_new_project_is_proposed_and_yes_makes_the_folder_and_opens_it(self):
-        path = os.path.join(os.path.realpath(self.fx.home), "zkusebnice")
+        path = os.path.join(os.path.realpath(self.fx.home), "prodejna-listku")
         self.named(projects=[])
-        rc, out, err = self.sessions_cli("open", "zkusebnice", "--new", "--task", "Navrhni předprodej vstupenek.")
+        rc, out, err = self.sessions_cli("open", "prodejna-listku", "--new", "--task", "Navrhni předprodej vstupenek.")
         self.assertEqual(rc, 0, err)
-        self.assertIn("„Založím novou složku zkusebnice a otevřu v ní zkusebnice na účtu", out)
+        self.assertIn("„Založím novou složku prodejna-listku a otevřu v ní prodejna-listku na účtu", out)
         self.assertIn("nová složka", out)
         self.assertFalse(os.path.exists(path))  # nothing before his yes
         self.assertEqual(self.actions(), [])
@@ -439,8 +439,8 @@ class OpenTest(Base):
         finally:
             os.umask(old)
         self.assertEqual(rec["state"], "done", msg)
-        self.assertIn("Založil jsem složku ~/zkusebnice. Otevřel jsem zkusebnice", msg)
-        self.assertIsNone(self.m.check_high_impact(p["target"]))  # `zkusebnice` is no PROD session: it can get mail
+        self.assertIn("Založil jsem složku ~/prodejna-listku. Otevřel jsem prodejna-listku", msg)
+        self.assertIsNone(self.m.check_high_impact(p["target"]))  # `prodejna-listku` is no PROD session: it can get mail
         self.assertEqual(os.stat(path).st_mode & 0o777, 0o755)
         o = self.actions()[0]
         self.assertEqual(o[o.index("--folder") + 1], path)

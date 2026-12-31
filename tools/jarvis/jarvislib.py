@@ -1896,7 +1896,7 @@ def _attention(s, fs, ti, now_ms):
     if state == "waiting":
         return {"kind": "waiting", "text": s.get("waitingFor") or "", "since": s["stateSince"]}
     last = fs.get("last") or {}
-    # bgq (live 24.–25. 11.: 5 questions missed for 45–73 min, ai-yolo--second and music-seeker-yolo--dj): a turn that
+    # bgq (live 24.–25. 11.: 5 questions missed for 45–73 min, ai-yolo--second and hudebni-atlas-yolo--dj): a turn that
     # ended with a question while its agents or shells still run (stop bg -> state bg; the registry's `shell`; `busy`
     # after a stop bg) asks Lukáš as much as an idle one. Only while the stop is the LAST event: a `work` after it is a
     # new turn, and the question no longer stands.

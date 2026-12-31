@@ -97,8 +97,8 @@ class VelinModelTest {
         )
         val remotes = listOf(
             RemoteSession(server, TmuxSession("claude-srv-t1", 1, false, "0")),
-            RemoteSession(server, TmuxSession("claude-srv-music-seeker-yolo--hudba", 1, false, "0", lastActivity = 1_000)),
-            RemoteSession(server, TmuxSession("claude-srv-music-seeker-yolo--hudba", 1, false, "0", lastActivity = 1_000)),
+            RemoteSession(server, TmuxSession("claude-srv-hudebni-atlas-yolo--hudba", 1, false, "0", lastActivity = 1_000)),
+            RemoteSession(server, TmuxSession("claude-srv-hudebni-atlas-yolo--hudba", 1, false, "0", lastActivity = 1_000)),
         )
         val rows = Velin.rowsOf(
             tabs, remotes, nowMs = 100_000,
