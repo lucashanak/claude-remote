@@ -34,6 +34,7 @@ func (c *fconn) ID() string                    { return c.id }
 func (c *fconn) Send(f crp.Frame)              { c.ch <- f }
 func (c *fconn) Done() <-chan struct{}         { return c.done }
 func (c *fconn) PreludeEnv() map[string]string { return c.env }
+func (c *fconn) Dev() string                   { return "dev-" + strings.SplitN(c.id, "/", 2)[0] }
 
 type rig struct {
 	h   *Handler

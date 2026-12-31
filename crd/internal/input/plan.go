@@ -77,6 +77,8 @@ func (p *plan) writable() (string, bool) {
 	select {
 	case <-p.quit:
 		return p.h.stopCode(), false
+	case <-p.j.c.Revoked():
+		return crp.EInExpired, false
 	default:
 	}
 	switch {

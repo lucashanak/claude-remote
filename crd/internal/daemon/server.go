@@ -22,6 +22,7 @@ import (
 	"time"
 
 	"github.com/lucashanak/claude-remote/crd/internal/crp"
+	"github.com/lucashanak/claude-remote/crd/internal/netin"
 )
 
 // Handshake timeouts on the daemon side (dodatek A3): prelude within 5 s of accept, HELLO within 10 s of it.
@@ -76,6 +77,9 @@ type Server struct {
 	busyMu   sync.Mutex
 	busyAt   []time.Time // E_BUSY refusals within BusyWindow (S-5)
 	freeing  atomic.Bool // a FreeOSMemory after a host shed is running (R-6)
+
+	net     *netin.Server // the network entry (net.go); netStop ends it
+	netStop func()
 }
 
 // notifyStop routes SIGTERM/SIGINT to Serve's stop channel (a test seam: an in-process Serve is stopped through the
@@ -200,6 +204,7 @@ func Serve(p Paths, stderr io.Writer) int {
 	}
 	go s.watchOff()
 	go s.acceptLoop()
+	s.startNet()
 	go s.statsLoop()
 	go s.watchdog()
 	lg.Log("start", "ep", s.ep, "feats", strings.Join(s.feats, ","), "test", p.Test, "pid", os.Getpid())
@@ -230,7 +235,8 @@ func (s *Server) shutdown() {
 	for _, c := range conns {
 		c.terminate(&bye, "shutdown")
 	}
-	deadline := time.After(2 * time.Second)
+	deadline := make(chan struct{}) // closed, not a timer's one value: every connection that hangs meets the same end
+	time.AfterFunc(2*time.Second, func() { close(deadline) })
 	hsDone := make(chan struct{})
 	go func() { s.hsWG.Wait(); close(hsDone) }()
 	for _, c := range conns {
@@ -243,6 +249,7 @@ func (s *Server) shutdown() {
 	case <-hsDone:
 	case <-deadline:
 	}
+	s.stopNet(conns) // only now: the end of the entry kills its connections, and with them a BYE still on its way
 	s.stopOnce.Do(func() { close(s.stop) })
 	s.Log.Log("stop", "conns", len(conns))
 }
@@ -423,6 +430,7 @@ func (s *Server) setOff(off bool) {
 		bye := Bye(crp.EOff, MsgOff)
 		for _, c := range conns {
 			c.terminate(&bye, "off")
+			c.origin.killSoon()
 		}
 		return
 	}
@@ -514,6 +522,7 @@ func (s *Server) StatsLine() string {
 	if s.term != nil {
 		s.term.Stats(func(k, v string) { fmt.Fprintf(&b, " %s=%s", k, v) })
 	}
+	s.netStats(&b)
 	fmt.Fprintf(&b, " rss_kb=%d mem_limit_kb=%d up_s=%d", rssKB(), memLimitKB(), int64(time.Since(s.started).Seconds()))
 	return b.String()
 }
@@ -570,14 +579,9 @@ func PanicSite(r any) string {
 }
 
 func (s *Server) handle(nc *net.UnixConn) {
-	var c *conn
-	// The general backstop (dodatek 2 P1.1): a panic in this connection's goroutine closes this connection only.
-	defer func() {
+	defer func() { // converse has its own
 		if r := recover(); r != nil {
-			s.Log.Log("CRITICAL", "panic", PanicSite(r), "conn", connID(c))
-			if c != nil {
-				s.closeConn(c)
-			}
+			s.Log.Log("CRITICAL", "panic", PanicSite(r), "conn", connID(nil))
 			nc.Close()
 		}
 	}()
@@ -593,7 +597,7 @@ func (s *Server) handle(nc *net.UnixConn) {
 		writeRaw(nc, ShutdownBye())
 		return
 	}
-	full := func() bool { return len(s.hs) >= MaxHandshakes || len(s.conns)+len(s.hs) >= MaxConnsHost }
+	full := func() bool { return len(s.hs) >= MaxHandshakes || s.unixConns()+len(s.hs) >= MaxConnsHost }
 	if full() && len(s.hs) > 0 {
 		var oldest *net.UnixConn
 		var at time.Time
@@ -614,7 +618,7 @@ func (s *Server) handle(nc *net.UnixConn) {
 		return
 	}
 	if full() {
-		n, h := len(s.conns), len(s.hs)
+		n, h := s.unixConns(), len(s.hs)
 		s.mu.Unlock()
 		s.Log.Log("conn-limit", "conns", n, "hs", h)
 		writeRaw(nc, s.busyBye())
@@ -637,6 +641,22 @@ func (s *Server) handle(nc *net.UnixConn) {
 		nc.Close()
 		return
 	}
+	s.converse(nc, br, penv, origin{kill: func() { nc.Close() }}, func() { s.endHandshake(nc, &hsDone) })
+}
+
+// converse carries a connection whose peer is known, from the magic to its end; o says where it came from, hsDone is
+// called once it is registered. It returns the connection, nil when it ended before it became one.
+func (s *Server) converse(nc net.Conn, br *bufio.Reader, penv map[string]string, o origin, hsDone func()) (c *conn) {
+	// The general backstop (dodatek 2 P1.1): a panic in this connection's goroutine closes this connection only.
+	defer func() {
+		if r := recover(); r != nil {
+			s.Log.Log("CRITICAL", "panic", PanicSite(r), "conn", connID(c))
+			if c != nil {
+				s.closeConn(c)
+			}
+			o.kill()
+		}
+	}()
 	s.mu.Lock()
 	off, stopping := s.off, s.stopping
 	s.mu.Unlock()
@@ -692,9 +712,14 @@ func (s *Server) handle(nc *net.UnixConn) {
 		fail(crp.EProto, "bad dev or link")
 		return
 	}
+	if o.net && dev != o.dev {
+		s.Log.Log("conn-dev-refused", "via", "net", "pin", o.pin)
+		fail(crp.EProto, "dev is not the one of this key")
+		return
+	}
 	rd.MaxFrame = int(neg.MaxFrame)
 	id := fmt.Sprintf("c-%04d", s.nconn.Add(1))
-	c = &conn{s: s, nc: nc, id: id, dev: dev, link: link, att: att, feats: map[string]bool{}, done: make(chan struct{}),
+	c = &conn{s: s, nc: nc, origin: o, id: id, dev: dev, link: link, att: att, feats: map[string]bool{}, done: make(chan struct{}),
 		wdone: make(chan struct{}), resume: map[string]crp.Obj{}, env: penv}
 	for _, f := range neg.Feats {
 		c.feats[f] = true
@@ -712,8 +737,8 @@ func (s *Server) handle(nc *net.UnixConn) {
 	if c.feats[crp.FeatTermPty] {
 		c.term = NewTermTable(id, s.term, c.Send, time.Now)
 	}
-	c.w = newWriter(nc, int(neg.MaxFrame), func() { nc.Close(); close(c.wdone) })
-	c.w.deadline, c.w.kill, c.w.timeout = nc.SetWriteDeadline, func() { nc.Close() }, s.writeTO
+	c.w = newWriter(nc, int(neg.MaxFrame), func() { o.end(nc); close(c.wdone) })
+	c.w.deadline, c.w.kill, c.w.timeout = nc.SetWriteDeadline, o.kill, s.writeTO
 	c.w.host = &s.qTotal
 	c.w.failed = func(err error) {
 		var ne net.Error
@@ -724,6 +749,11 @@ func (s *Server) handle(nc *net.UnixConn) {
 	s.mu.Lock()
 	// crd.off or SIGTERM may have come after the check behind the prelude: registration and the check are one step
 	// under s.mu, and setOff/shutdown take their snapshot of s.conns under the same lock (review K-F1/A-F3/A-F13).
+	if closed(o.done) { // revoked while its HELLO was read: it must not take the place of another connection
+		s.mu.Unlock()
+		nc.Close()
+		return
+	}
 	if s.off || s.stopping {
 		off := s.off
 		s.mu.Unlock()
@@ -738,7 +768,7 @@ func (s *Server) handle(nc *net.UnixConn) {
 	// per-dev cap after SUPERSEDED is resolved: a connection on the same (dev, link) is replaced, not counted
 	devConns := 0
 	for _, o := range s.conns {
-		if o.dev == dev && o.link != link {
+		if o.dev == dev && o.link != link && o.origin.net == c.origin.net {
 			devConns++
 		}
 	}
@@ -759,7 +789,10 @@ func (s *Server) handle(nc *net.UnixConn) {
 	old := s.conns[res.Superseded]
 	s.conns[id] = c
 	s.mu.Unlock()
-	s.endHandshake(nc, &hsDone)
+	hsDone()
+	if o.net {
+		go s.watchGone(c)
+	}
 	if old != nil {
 		old.supersede()
 	}
@@ -819,10 +852,12 @@ func (s *Server) handle(nc *net.UnixConn) {
 	for _, f := range refused {
 		c.Send(f) // the same writer class as WELCOME, FIFO within it: behind WELCOME
 	}
+	c.writing = true
 	go c.w.runGuarded(s.Log, id)
-	s.Log.Log("conn-open", "conn", id, "dev", dev, "link", link, "att", att, "superseded", res.Superseded)
+	s.Log.Log("conn-open", append([]any{"conn", id, "dev", dev, "link", link, "att", att, "superseded", res.Superseded}, o.logged()...)...)
 	c.readLoop(rd)
 	s.closeConn(c)
+	return
 }
 
 // SrvString is WELCOME.srv; set by the cli package (crd version string).
@@ -865,7 +900,7 @@ func (s *Server) closeConn(c *conn) {
 		s.table.Gone(c.id, c.dev, c.link)
 		s.mu.Unlock()
 		// Done first: a provider that registers c after its Gone sees it closed (sess waiting, review K-F4/A-F12).
-		close(c.done)
+		c.closeDone()
 		for _, st := range s.streams {
 			st.Gone(c)
 		}
@@ -879,14 +914,15 @@ func (s *Server) closeConn(c *conn) {
 			c.term.Close()
 		}
 		c.w.terminate(nil)
-		s.Log.Log("conn-close", "conn", c.id, "dev", c.dev, "link", c.link, "att", c.att, "cause", c.cause())
+		s.Log.Log("conn-close", append([]any{"conn", c.id, "dev", c.dev, "link", c.link, "att", c.att, "cause", c.cause()}, c.origin.logged()...)...)
 	})
 }
 
 // conn is one CRP connection.
 type conn struct {
 	s             *Server
-	nc            *net.UnixConn
+	nc            net.Conn
+	origin        origin
 	id, dev, link string
 	att           int64
 	feats         map[string]bool
@@ -896,6 +932,8 @@ type conn struct {
 	term          *TermTable // nil without term.pty
 	pingMs        atomic.Int64
 	done, wdone   chan struct{}
+	doneOnce      sync.Once // done has two closers: closeConn and, for the network, watchGone
+	writing       bool      // the writer was started, so wdone will be closed (converse's goroutine only)
 	closeOnce     sync.Once
 	subs          sync.Map
 	dispatchMu    sync.Mutex
@@ -919,6 +957,9 @@ func connID(c *conn) string {
 func (c *conn) Send(f crp.Frame) {
 	switch err := c.w.send(f); {
 	case err == nil:
+		if c.origin.net && c.s.qTotal.Load() > netQueueBudget {
+			c.s.shedNet()
+		}
 		if c.s.qTotal.Load() > hostQueueBudget {
 			c.s.shedQueues()
 		}
@@ -930,7 +971,17 @@ func (c *conn) Send(f crp.Frame) {
 		c.Fail(crp.EFrame, "frame over maxFrame")
 	}
 }
-func (c *conn) Done() <-chan struct{} { return c.done }
+
+// Done of a connection from the network is closed at the latest when the entry gave the connection up: asked here, it
+// says the same as the check in front of dispatch, however late watchGone runs.
+func (c *conn) Done() <-chan struct{} {
+	if closed(c.origin.done) {
+		c.closeDone()
+	}
+	return c.done
+}
+
+func (c *conn) closeDone() { c.doneOnce.Do(func() { close(c.done) }) }
 
 func (c *conn) Resume(st string) (string, int64, bool) {
 	o, ok := c.resume[st]
@@ -977,6 +1028,7 @@ func (c *conn) supersede() {
 	c.dispatchMu.Unlock()
 	bye := Bye(crp.Superseded, MsgSuperseded)
 	c.terminate(&bye, "superseded")
+	c.origin.killSoon()
 }
 
 func (c *conn) readLoop(rd *crp.Reader) {
@@ -988,6 +1040,8 @@ func (c *conn) readLoop(rd *crp.Reader) {
 			var pe *crp.ProtoError
 			var ne net.Error
 			switch {
+			case closed(c.origin.done):
+				c.lost()
 			case errors.As(err, &pe):
 				c.Fail(pe.Code, pe.Msg)
 			case errors.As(err, &ne) && ne.Timeout():
@@ -1001,8 +1055,11 @@ func (c *conn) readLoop(rd *crp.Reader) {
 			return
 		}
 		c.dispatchMu.Lock()
-		if c.dead.Load() {
+		if c.dead.Load() || closed(c.origin.done) { // rd holds frames read before a device was revoked
 			c.dispatchMu.Unlock()
+			if closed(c.origin.done) {
+				c.lost() // watchGone may not have run yet: the log says why
+			}
 			return
 		}
 		err = c.dispatch(f)
@@ -1159,11 +1216,16 @@ var hostQueueBudget int64 = MaxHostQueueBytes
 // and outlives connections that hold their queue and never read, whatever their sizes. Ties go to the larger queue.
 // The closed one sees EOF and resumes from its positions like after its own overflow. After a shed the heap goes
 // back to the OS (R-6).
-func (s *Server) shedQueues() {
+func (s *Server) shedQueues() { s.shed("host", s.qTotal.Load, hostQueueBudget, false) }
+
+// shed is shedQueues for one sum and its budget. netOnly takes only connections from the network, and of them only
+// those over their fair share (shedNet): the budget is small, and a slow reader is not to pay for one that does not read.
+func (s *Server) shed(scope string, sum func() int64, budget int64, netOnly bool) {
 	s.shedMu.Lock()
 	defer s.shedMu.Unlock()
 	shed := false
-	for tries := 0; s.qTotal.Load() > hostQueueBudget && tries < MaxConnsHost; tries++ {
+	for tries := 0; sum() > budget && tries < MaxConnsHost; tries++ {
+		share := budget / max(1, int64(s.netQueues()))
 		var pick *conn
 		var age time.Duration
 		most := 0
@@ -1171,7 +1233,7 @@ func (s *Server) shedQueues() {
 		s.mu.Lock()
 		for _, c := range s.conns {
 			q := c.w.queued()
-			if q == 0 {
+			if q == 0 || (netOnly && (!c.origin.net || int64(q) <= share)) {
 				continue
 			}
 			a := c.w.stalled(now)
@@ -1183,8 +1245,8 @@ func (s *Server) shedQueues() {
 		if pick == nil {
 			break
 		}
-		s.Log.Log("conn-overflow", "conn", pick.id, "scope", "host", "queued", most, "stalled_ms", age.Milliseconds())
-		pick.setCause("overflow-host")
+		s.Log.Log("conn-overflow", "conn", pick.id, "scope", scope, "queued", most, "stalled_ms", age.Milliseconds())
+		pick.setCause("overflow-" + scope)
 		pick.dead.Store(true)
 		pick.w.abort()
 		shed = true

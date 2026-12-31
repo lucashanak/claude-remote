@@ -133,6 +133,13 @@ tasks.named<Test>("desktopTest") {
 }
 // end crp golden (B2 P)
 
+// protocol/crp/net/: the vectors the network carrier shares with crd's listener; read by its tests, so an input as well.
+tasks.withType<Test>().matching { it.name == "desktopTest" || it.name == "integrationTest" }.configureEach {
+    inputs.dir(rootProject.layout.projectDirectory.dir("protocol/crp/net"))
+        .withPropertyName("crpNetVectors")
+        .withPathSensitivity(PathSensitivity.RELATIVE)
+}
+
 // ScreenGalleryTest draws the app's screens into CR_SHOTS (skipped without it). Read through the providers API, like
 // CRD_BIN of integrationTest below: the configuration cache would otherwise hand the tests the environment it was stored with.
 tasks.named<Test>("desktopTest") {
@@ -304,7 +311,8 @@ val integrationTest by tasks.registering(Test::class) {
     // hands its JVM is the one stored with the cache entry, so a CRD_BIN set (or changed) after that never reached the
     // tests; read this way, a changed value invalidates the entry and the JVM gets exactly this run's value (or none).
     // CRD_OLD_BIN (optional, never in CI): an older crd, for the tests of a daemon without `in.once` (0.2.x) or `term.pty` (0.3.0).
-    for (name in listOf("CRD_BIN", "CRD_OLD_BIN", "CI")) {
+    // NETPEER_BIN: crd's network entry with a talker behind it (crd/internal/netin/netpeer), for the NetCarrier classes.
+    for (name in listOf("CRD_BIN", "CRD_OLD_BIN", "NETPEER_BIN", "CI")) {
         val value = providers.environmentVariable(name).orNull
         if (value != null) environment(name, value) else environment.remove(name)
     }
@@ -414,7 +422,7 @@ val testSeconds = mapOf(
     "RestoreScriptIntegrationTest" to 83, "CrdNewTransportIntegrationTest" to 34, "CrdIntegrationTest" to 81, "HasSessionNoServerIntegrationTest" to 76,
     "ExecWiringIntegrationTest" to 59, "SessionOpsIntegrationTest" to 53, "RenameDriftIntegrationTest" to 50,
     "HookScriptIntegrationTest" to 38, "ExecRoutingIntegrationTest" to 32, "ReconnectLivenessIntegrationTest" to 31,
-    "CrdFixtureSelfTest" to 29, "PoolV2IntegrationTest" to 28, "DriftPrefixesIntegrationTest" to 24,
+    "CrdFixtureSelfTest" to 29, "NetCarrierWsIntegrationTest" to 130, "NetCarrierTcpIntegrationTest" to 24, "PoolV2IntegrationTest" to 28, "DriftPrefixesIntegrationTest" to 24,
     "DriftV22IntegrationTest" to 21, "CrdRetryNowIntegrationTest" to 17, "StreamdCharacterizationIntegrationTest" to 10,
     "LazyAttachIntegrationTest" to 9, "FreshLaunchIntegrationTest" to 8,
 )
