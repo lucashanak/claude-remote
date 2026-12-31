@@ -66,7 +66,7 @@ class ReplyPromptTrackingTest {
             service.startNotifyWatcher(sid, tmux, server.id)
             service.setWatcherLiveForTest(server.id, true)
             control.routeOverride = { if (connected) ClaudeControlService.InputRoute({ true }, { true }) else null }
-            control.replyExecOverride = { _, cmd -> execs += cmd; serverSays }
+            control.replyExecOverride = { _, cmd -> execs += cmd; serverSays?.let { "$it\n\n__CR_END__0" } }
         }
 
         fun fakeClock(start: Long) { now = start; service.clock = { now }; service.promptDetector.outputClock = { now } }
@@ -218,5 +218,7 @@ class ReplyPromptTrackingTest {
         assertEquals(RefuseReason.MAYBE_SENT, failWith(ExecUnavailableReason.IO))
         r.control.replyExecOverride = { _, _ -> "CR_REPLY SENDING\n" }
         assertEquals(RefuseReason.MAYBE_SENT, runBlocking { r.control.sendCheckedReply(sid, ServerExpectation.Idle, "ahoj") }, "the watchdog cut it after SENDING")
+        r.control.replyExecOverride = { _, _ -> "CR_REPLY SENDING\nCR_REPLY SENT\n" }
+        assertEquals(RefuseReason.MAYBE_SENT, runBlocking { r.control.sendCheckedReply(sid, ServerExpectation.Idle, "ahoj") }, "no end marker of the script")
     }
 }

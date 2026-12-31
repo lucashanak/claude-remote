@@ -574,7 +574,7 @@ class DialogCardsTest {
     /** An answer checks the dialog it goes to; what the tab's old shell may still deliver would land in the next one. */
     @Test fun noAnswerGoesOutWhileTheOldShellMayStillType() = app { a ->
         val replies = Collections.synchronizedList(mutableListOf<String>())
-        a.control.replyExecOverride = { _, cmd -> replies += cmd; "CR_REPLY SENT\n" }
+        a.control.replyExecOverride = { _, cmd -> replies += cmd; "CR_REPLY SENT\n\n__CR_END__0" }
         a.says = { printed(DialogOutcome.SENT, "box", "perm 1") }
         val token = DialogToken("perm 1", "%1:2", "bash")
         var closed = false

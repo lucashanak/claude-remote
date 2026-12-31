@@ -401,7 +401,7 @@ suspend fun launchSession(
   tab came back (the background retry reconnects without a bound); the prompt token is gone after a loss; the UI sends
   keys as "messages"; order; a killed process. The one exception is a terminal over crd: printable text waits for its image, at most 2 s,
   and goes only into Claude's input box ("Typing at once" below). Replies from the watch, the notifications and the quick reply are not
-  input of the tab: they go over exec through `sendReply` + `ReplyGuard`, unchanged.
+  input of the tab: they go over exec through `sendReply` + `ReplyGuard` (`docs/architecture.md` "A text from a notification, the watch or the Velín").
 - **One input queue per SSH connection, in call order.** `SshManager.sendInput` / `sendBytes` only append to the
   connection's queue (never block, never write, safe on Android's main thread); one coroutine writes it. A coroutine per
   send behind a mutex did not keep the order (desktop: `<AbCdEf>` arrived as `<AbCdf>E`, so an Enter could overtake its

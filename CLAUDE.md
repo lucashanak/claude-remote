@@ -167,7 +167,9 @@ Details live in `docs/`; this file only points at the places of truth and at the
   the dialog's numbered options are still on the screen (`ReplyGuard.serverCommand`, `tools/jarvis/jarvisapprove.py`).
   The newest hook event does not name the dialog on the screen (tools of one turn ask at once, a dialog is drawn before
   its hook ran): a Yes needs the event's text on the screen, and the key goes in the same tmux call that compares the
-  exact rows (`#{C/r:^…$}`; a substring finds `rm a` inside `rm a b`).
+  exact rows (`#{C/r:^…$}`; a substring finds `rm a` inside `rm a b`). A free text goes in only as a bracketed paste (a typed
+  digit picks an option), it and its Enter each in the tmux call that sees the input box; the Enter waits until the text is seen, no pause
+  replaces that. A voice item's claim is taken right before the paste and given back only when nothing was pasted for certain.
 - Generated shell: never a variable as the command (`$T tmux …`) — zsh does not word-split it; spell `timeout 3 tmux` in both branches.
 - `~/.cache/davka-a/sockguard.py` calls `tmux display` on the default socket: do not hand it to agents; take the server pid from `ss`.
 - Mutation runs: never a glob that matches your own runner (a recursion took the box to load 1400 on 2026-11-07); run mutants

@@ -24,8 +24,13 @@ class ReplyServerCommandTest {
     // What capture-pane prints (missing = nothing on the screen).
     private val screen = File(root, "screen")
 
-    // Runs on the first `send-keys` when present: a dialog opening while the text is typed.
+    // Runs once right behind the paste of a text when present: a dialog opening meanwhile.
     private val onType = File(root, "on-type")
+
+    private val rule20 = "─".repeat(20)
+
+    /** Claude's screen with [typed] in its input box. */
+    private fun box(typed: String = "", above: String = "● Hotovo.") = "$above\n$rule20\n❯\u00a0$typed\n$rule20\n  ? for shortcuts\n"
 
     init {
         // list-panes answers the main pane first and a split second; everything else is recorded.
@@ -33,15 +38,17 @@ class ReplyServerCommandTest {
             writeText(
                 "#!/bin/bash\n" +
                     "[ \"\$1\" = -u ] && shift\n" +
+                    // a server that does not answer this kind of call
+                    "[ \"\$1\" = \"\$(cat '$root/hang' 2>/dev/null)\" ] && exec sleep 20\n" +
                     "if [ \"\$1\" = list-panes ]; then printf '%%3\\n%%5\\n'; exit 0; fi\n" +
                     // the screen of the pane (Jarvis' conversation mode reads his input box); not recorded as a key
-                    "if [ \"\$1\" = capture-pane ]; then cat '${screen.absolutePath}' 2>/dev/null; exit 0; fi\n" +
+                    "if [ \"\$1\" = capture-pane ]; then case \" \$* \" in *' -e '*) cat '${screen.absolutePath}';; *) sed 's/\\x1b\\[[0-9;]*m//g' '${screen.absolutePath}';; esac 2>/dev/null; exit 0; fi\n" +
                     // "yes" looks twice: `<in a mode> <width>` and the screen in one call
                     "if [ \"\$1\" = display-message ]; then echo >> '$root/looks'; n=\$(wc -l < '$root/looks'); [ -f '$root/at-look-'\$n ] && bash '$root/at-look-'\$n\n" +
                     "  cat '$root/pane' 2>/dev/null || echo '0 100'; cat '${screen.absolutePath}' 2>/dev/null; exit 0; fi\n" +
                     "if [ \"\$1\" = if-shell ]; then [ -f '$root/at-key' ] && bash '$root/at-key'; python3 -I '$root/if-shell.py' \"\$@\"; exit 0; fi\n" +
-                    "printf '%s\\n' \"\$*\" >> '${sent.absolutePath}'\n" +
-                    "if [ -f '${onType.absolutePath}' ]; then bash '${onType.absolutePath}'; rm -f '${onType.absolutePath}'; fi\n",
+                    "if [ \"\$1\" = load-buffer ]; then python3 -I '$root/paste.py' \"\$@\"; exit \$?; fi\n" +
+                    "printf '%s\\n' \"\$*\" >> '${sent.absolutePath}'\n",
             )
             setExecutable(true)
         }
@@ -49,7 +56,13 @@ class ReplyServerCommandTest {
         File(root, "if-shell.py").writeText(
             """
             import re, sys
+            sys.path.insert(0, '$root'); import cond as c
             _, f, _, pane, cond, yes, no = sys.argv[1:]
+            if 'Ask(' in cond or '\u00a0' in cond: # the Enter behind a text
+                assert f == '-F' and yes == f'send-keys -t {pane} Enter ; display-message -p 1' and no == 'display-message -p 0', sys.argv
+                ok = c.holds(cond)
+                if ok: open('$sent', 'a').write(f'send-keys -t {pane} Enter\n')
+                print(int(ok)); sys.exit()
             assert f == '-F' and yes == f'send-keys -t {pane} Enter ; display-message -p 1' and no == 'display-message -p 0', sys.argv
             rows = open('$screen', encoding='utf8').read().split('\n')
             tests = re.findall(r'#\{==:#\{C/r:\^((?:##|#,|#\}|[^#])*?)\$\},(\d+)\}', cond)
@@ -60,6 +73,62 @@ class ReplyServerCommandTest {
             print(int(ok))
             """.trimIndent() + "\n",
         )
+    }
+
+    init {
+        // tmux's formats as the guard of a text uses them; `C/r` = the first line that matches
+        File(root, "cond.py").writeText(
+            """
+            import re
+            def split(s):
+                out, d, i = [''], 0, 0
+                while i < len(s):
+                    if s[i:i+2] == '#{': d += 1
+                    if s[i] == '}': d -= 1
+                    if s[i] == ',' and d == 0: out.append('')
+                    else: out[-1] += s[i]
+                    i += 1
+                return out
+            def value(f):
+                if not f.startswith('#{'): return f
+                f = f[2:-1]
+                if f == 'pane_in_mode': return (open('$root/pane').read().split()[0] if __import__('os').path.exists('$root/pane') else '0')
+                op, rest = f.split(':', 1)
+                if op == 'C/r':
+                    rows = open('$screen', encoding='utf8').read().split('\n') if __import__('os').path.exists('$screen') else []
+                    return str(next((i + 1 for i, r in enumerate(rows) if re.search(rest, re.sub('\x1b\\[[0-9;]*m', '', r))), 0))
+                a, b = map(value, split(rest))
+                t = lambda x: x not in ('', '0')
+                return str(int({'&&': lambda: t(a) and t(b), '||': lambda: t(a) or t(b), '==': lambda: a == b, 'e|<': lambda: int(a) < int(b)}[op]()))
+            def holds(cond): return value(cond) == '1'
+            """.trimIndent() + "\n",
+        )
+        // `load-buffer -b <b> - ; if-shell …`: the pasted text shows up in the input box, or as the own answer of the question
+        File(root, "paste.py").writeText(
+            """
+            import os, re, subprocess, sys
+            sys.path.insert(0, '$root'); import cond as c
+            a = sys.argv[1:]; b = a[2]; text = sys.stdin.read()
+            assert a[:2] + a[3:8] == ['load-buffer', '-b', '-', ';', 'if-shell', '-F', '-t'] and re.fullmatch('crr[0-9]+', b), a
+            pane, cond, yes, no = a[8:]
+            assert yes == f'paste-buffer -p -r -d -b {b} -t {pane} ; display-message -p 1' and no == f'delete-buffer -b {b} ; display-message -p 0', a
+            buffer = '$root/buffer-' + b
+            open(buffer, 'w').write(text)
+            if os.path.exists('$root/at-paste'): subprocess.run(['bash', '$root/at-paste'])
+            if not c.holds(cond): os.remove(buffer); print(0); sys.exit()
+            if not os.path.exists(buffer): sys.exit(1)
+            text = open(buffer).read(); os.remove(buffer)
+            open('$sent', 'a').write(f'paste {pane} {text}\n')
+            s = open('$screen', encoding='utf8').read(); i = s.rfind('❯\u00a0'); one = text.split('\n')[0]
+            if os.path.exists('$root/deaf'): pass
+            elif i >= 0: s = s[:i + 2] + one + s[i + 2:]
+            else: s = s.replace('  ❯ 1.', '    1.').replace('    3. Type something else', '  ❯ 3. ' + one)
+            open('$screen', 'w', encoding='utf8').write(s)
+            if os.path.exists('$onType'): subprocess.run(['bash', '$onType']); os.remove('$onType')
+            print(1)
+            """.trimIndent() + "\n",
+        )
+        screen.writeText(box())
     }
 
     /** Runs [script] when the "yes" reads the screen for the [n]th time, or right before its last call, the one with the Enter ([n] null). */
@@ -496,10 +565,19 @@ class ReplyServerCommandTest {
         val dir = generateSequence(File("").absoluteFile) { it.parentFile }.map { File(it, "tools/dialog-rig") }.first { it.isDirectory }
         for (e in listOf("perm", "ask")) {
             val want = ReplyGuard.serverCommand("claude-server-rig", ServerExpectation.Dialog(e, 1_234_567_890_123), "y", approve = true) + "\n"
-            val f = File(dir, "reply-$e.sh")
-            if (System.getenv("UPDATE_GOLDEN") == "1") f.writeText(want)
-            assertEquals(want, f.takeIf { it.exists() }?.readText(), "regenerate with UPDATE_GOLDEN=1 and run the rig again")
+            golden(File(dir, "reply-$e.sh"), want)
         }
+        // a free text: for a session that works, and as the typed answer to a question
+        for ((f, expect) in listOf("text" to ServerExpectation.Working, "answer" to ServerExpectation.Dialog("ask", 1_234_567_890_123))) {
+            golden(File(dir, "reply-$f.sh"), ReplyGuard.serverCommand("claude-server-rig", expect, "TEXT OF THE USER") + "\n")
+        }
+        val voice = ReplyGuard.serverCommand("claude-server-rig", ServerExpectation.Idle, "TEXT OF THE USER", emptyInput = true, once = ReplyGuard.Once("rig-1"))
+        golden(File(dir, "reply-voice.sh"), voice + "\n")
+    }
+
+    private fun golden(f: File, want: String) {
+        if (System.getenv("UPDATE_GOLDEN") == "1") f.writeText(want)
+        assertEquals(want, f.takeIf { it.exists() }?.readText(), "regenerate with UPDATE_GOLDEN=1 and run the rig again")
     }
 
     @Test fun neIsNotHeldBackByOtherDialogs() {
@@ -628,7 +706,187 @@ class ReplyServerCommandTest {
         events(ev("stop", 1_000))
         val nasty = "it's \$(rm -rf ~) `x` \"q\" ; Enter"
         assertEquals("CR_REPLY SENT", run(ServerExpectation.Ready(0), nasty))
-        assertTrue(keys().startsWith("send-keys -t %3 -l -- $nasty\n"), keys())
+        assertEquals("paste %3 $nasty\nsend-keys -t %3 Enter\n", keys())
+    }
+
+    // ---- a free text never answers a dialog: Claude draws one before its hook has written
+
+    private fun text(expect: ServerExpectation, text: String = "1"): String {
+        sent.delete()
+        return run(expect, text).removePrefix("CR_REPLY ") + " " + keys().trim().replace("\n", " + ")
+    }
+
+    @Test fun aTextNeverGoesIntoADialogTheLogDoesNotKnowOf() {
+        for (last in listOf(ev("work", 1_000) to ServerExpectation.Working, ev("stop", 1_000) to ServerExpectation.Idle, ev("stop", 1_000) to ServerExpectation.Ready(0))) {
+            events(last.first)
+            // the second one: an input box quoted in the conversation above the dialog
+            for (dialog in listOf(PERM_SCREEN, box(above = "● Takhle:") + PERM_SCREEN, ASK_SCREEN)) for (t in listOf("1", "2", "pokračuj")) {
+                screen.writeText(dialog)
+                assertEquals("NOBOX ", text(last.second, t), "$t for ${last.second} on\n$dialog")
+            }
+        }
+        assertEquals(RefuseReason.NO_INPUT_BOX, ReplyGuard.serverResult("CR_REPLY SENDING\nCR_REPLY NOBOX"))
+    }
+
+    @Test fun aDialogDrawnRightBeforeThePasteGetsNothing() {
+        events(ev("work", 1_000))
+        File(root, "at-paste").writeText(screenBecomes(PERM_SCREEN) + "\n")
+        assertEquals("NOBOX ", text(ServerExpectation.Working))
+    }
+
+    @Test fun aDialogDrawnBetweenTheTextAndItsEnterGetsNoEnter() {
+        events(ev("work", 1_000))
+        onType.writeText(screenBecomes(PERM_SCREEN) + "\n")
+        assertEquals("STALE_TYPED paste %3 1", text(ServerExpectation.Working), "seen while it waits for the text")
+        screen.writeText(box())
+        File(root, "at-key").writeText(screenBecomes(PERM_SCREEN) + "\n")
+        assertEquals("STALE_TYPED paste %3 1", text(ServerExpectation.Working), "seen by the call with the Enter")
+    }
+
+    /** Claude took the keys away and has not drawn yet: the text does not show up in the box, so Enter would go to nobody knows what. */
+    @Test fun aTextThatIsNotSeenInTheBoxGetsNoEnter() {
+        events(ev("work", 1_000))
+        File(root, "deaf").writeText("")
+        assertEquals("STALE_TYPED paste %3 1", text(ServerExpectation.Working))
+    }
+
+    @Test fun aTextGoesIntoEveryShapeOfTheBox() {
+        events(ev("work", 1_000))
+        val ok = "SENT paste %3 1 + send-keys -t %3 Enter"
+        for ((what, shown) in listOf(
+            "a draft" to box("rozepsano"), "shell mode" to box().replace("❯", "!"), "its name in the rule" to "──── oprava chatu ─\n❯\u00a0\n$rule20\n",
+            "a long name" to " dlouhe jmeno… ─\n❯\u00a0\n$rule20\n", "the lower rule cut off" to "$rule20\n❯\u00a0\n",
+            "the command menu above" to box("/", above = "  ❯ /add-dir   Add a directory"),
+            "a dialog quoted in the conversation" to box(above = "● Takhle:\n    ❯ 1. Yes\n      2. No"),
+            "a numbered message" to box(above = "❯ 1. first point"),
+        )) {
+            screen.writeText(shown.replace("❯\u00a0", "❯\u00a0"))
+            if (what == "shell mode") onType.writeText("sed -i 's/^!\u00a0/!\u00a01/' '$screen'\n")
+            assertEquals(ok, text(ServerExpectation.Working), what)
+        }
+        // taller than the pane lets it be: only its last rows show
+        screen.writeText("── ↑ 14 more ${rule20}\n  slovo\n  slovo\n$rule20\n")
+        onType.writeText("sed -i '3s/\$/ 1/' '$screen'\n")
+        assertEquals(ok, text(ServerExpectation.Working), "a long draft")
+        // the same in a narrow pane of a session with a name: it stands where the rule would go on
+        screen.writeText("─── ↑ 23 more  Projekt s hodne dlouhym naz… ─\n  slovo\n  slovo\n$rule20\n")
+        onType.writeText("sed -i '3s/\$/ 1/' '$screen'\n")
+        assertEquals(ok, text(ServerExpectation.Working), "a long draft under a name")
+    }
+
+    /** A loaded server draws the text later than usual: Enter waits for it, and only for it. */
+    @Test fun enterWaitsForATextThatIsDrawnLate() {
+        events(ev("work", 1_000))
+        val drawn = File(root, "drawn").apply { writeText(box("1")) }
+        File(root, "deaf").writeText("")
+        onType.writeText("( sleep 1; cp '$drawn' '$screen' ) >/dev/null 2>&1 &\n")
+        File(root, "at-key").writeText("cp '$screen' '$root/at-enter'\n")
+        assertEquals("SENT paste %3 1 + send-keys -t %3 Enter", text(ServerExpectation.Working))
+        assertEquals(drawn.readText(), File(root, "at-enter").readText(), "what stood on the screen when Enter went")
+    }
+
+    /** A tmux server that hangs in the middle: every call of a text ends by itself, long before the exec's 8 s. */
+    @Test fun aTmuxThatHangsAroundATextIsCutOff() {
+        events(ev("work", 1_000))
+        for ((call, want) in listOf("load-buffer" to "FAILED delete-buffer -b", "if-shell" to " paste %3 1")) {
+            screen.writeText(box()); File(root, "hang").writeText(call)
+            val t0 = System.currentTimeMillis()
+            val got = text(ServerExpectation.Working)
+            val ms = System.currentTimeMillis() - t0
+            assertTrue(got.startsWith(want), "$call: $got")
+            assertTrue(ms < 8_000, "$call: $ms ms")
+        }
+    }
+
+    /** Two replies at once (a watch and a phone): each pastes its own text. */
+    @Test fun aReplyInTheMiddleOfAnotherOneDoesNotTakeItsText() {
+        events(ev("work", 1_000))
+        val other = File(root, "other.sh").apply { writeText(ReplyGuard.serverCommand(tmux, ServerExpectation.Working, "druha")) }
+        // the first text is in its buffer and not pasted yet
+        File(root, "at-paste").writeText("rm -f '$root/at-paste'\nbash '$other' > '$root/other.out'\n")
+        assertEquals("SENT paste %3 druha + send-keys -t %3 Enter + paste %3 prvni + send-keys -t %3 Enter", text(ServerExpectation.Working, "prvni"))
+        assertEquals("CR_REPLY SENDING\nCR_REPLY SENT\n", File(root, "other.out").readText())
+    }
+
+    @Test fun aPaneScrolledBackTakesNoText() {
+        events(ev("work", 1_000))
+        File(root, "pane").writeText("1 100\n")
+        assertEquals("NOBOX ", text(ServerExpectation.Working))
+    }
+
+    @Test fun oneLookThatFellIntoARedrawIsNoRefusal() {
+        events(ev("work", 1_000))
+        val whole = File(root, "whole").apply { writeText(box()) }
+        screen.writeText("● Hotovo.\n")
+        File(root, "at-list").writeText("( sleep .15; cp '$whole' '$screen' ) >/dev/null 2>&1 &\n")
+        File(bin, "tmux").writeText(File(bin, "tmux").readText().replace("if [ \"\$1\" = list-panes ]; then ", "if [ \"\$1\" = list-panes ]; then bash '$root/at-list'; "))
+        assertEquals("SENT paste %3 1 + send-keys -t %3 Enter", text(ServerExpectation.Working))
+    }
+
+    @Test fun aTypedAnswerGoesOnlyToTheQuestionItIsFor() {
+        val ask = ServerExpectation.Dialog("ask", 2_000)
+        events(ev("work", 1_000), ev("ask", 2_000))
+        screen.writeText(ASK_SCREEN)
+        assertEquals("SENT paste %3 2 + send-keys -t %3 Enter", text(ask, "2"), "as an own answer, not as the second option")
+        screen.writeText(ASK_SCREEN.replace("  Ask · Barva\n", "  Ask  Barva  Termín  Submit\n"))
+        assertEquals("SENT paste %3 fialová + send-keys -t %3 Enter", text(ask, "fialová"))
+        for (other in listOf(PERM_SCREEN, box(), "  Ask · Barva\n$PERM_SCREEN", "  Select model\n\n  ❯ 1. Default\n    2. Haiku\n")) {
+            screen.writeText(other)
+            assertEquals("NOBOX ", text(ask, "1"), other)
+        }
+        // a pane too low for the question: Claude cuts its top off, the header too, at once or when the answer takes more rows
+        val low = ASK_SCREEN.substringAfter("  Jakou barvu?\n").replace("\n  enter to", " ↑ 5 more lines\n  enter to")
+        screen.writeText(low)
+        assertEquals("SENT paste %3 fialová + send-keys -t %3 Enter", text(ask, "fialová"), low)
+        screen.writeText(ASK_SCREEN)
+        onType.writeText("sed -i '1,4d; s/^  enter to/ ↑ 1 more line\\n&/' '$screen'\n")
+        assertEquals("SENT paste %3 fialová + send-keys -t %3 Enter", text(ask, "fialová"), screen.readText())
+        // a permission in its place is cut off the same way, its pointer stands in the second column
+        val lowPerm = PERM_SCREEN.substringAfter("Vytvor soubor\n").replace(" Esc to", " ↑ 3 more lines\n Esc to")
+        screen.writeText(lowPerm)
+        assertEquals("NOBOX ", text(ask, "1"), lowPerm)
+        screen.writeText(low)
+        onType.writeText(screenBecomes(lowPerm) + "\n")
+        assertEquals("STALE_TYPED paste %3 1", text(ask, "1"), lowPerm)
+        // it comes between the script's last look and the call with the paste, or the one with the Enter
+        for ((call, want) in listOf("at-paste" to "NOBOX ", "at-key" to "STALE_TYPED paste %3 1")) {
+            screen.writeText(low)
+            File(root, call).writeText(screenBecomes(lowPerm) + "\n")
+            assertEquals(want, text(ask, "1"), call)
+            File(root, call).delete()
+        }
+        // the next question opened meanwhile: its first option has the focus
+        screen.writeText(ASK_SCREEN)
+        onType.writeText(screenBecomes(ASK_SCREEN.replace("    2. ", "    2. Ne ")) + "\n")
+        assertEquals("STALE_TYPED paste %3 fialová", text(ask, "fialová"))
+        events(ev("ask", 1_990), ev("ask", 2_000))
+        screen.writeText(ASK_SCREEN)
+        assertEquals("QUEUED ", text(ask, "fialová"), "two questions wait: nobody knows which one is shown")
+    }
+
+    @Test fun whatIsTypedIsTheTextAndNothingOfTheScript() {
+        events(ev("stop", 1_000))
+        for (t in listOf("--help", "-n", "a\nb\n  c", "/compact neco", "!ls", "@SAY@ §1 @TURN@ %s \\n", "příliš 🙂 „kůň“", "x".repeat(20_000))) {
+            sent.delete(); screen.writeText(box())
+            assertEquals("CR_REPLY SENT", run(ServerExpectation.Ready(0), t))
+            assertEquals("paste %3 $t\nsend-keys -t %3 Enter\n", keys())
+        }
+        sent.delete(); screen.writeText(box())
+        run(ServerExpectation.Ready(0), "konec\u001b[201~1\r\n\\")
+        assertEquals("paste %3 konec1\n\\ \nsend-keys -t %3 Enter\n", keys(), "nothing that ends the paste, and a closing backslash makes no new line of the Enter")
+        sent.delete()
+        assertEquals("CR_REPLY FAILED", run(ServerExpectation.Ready(0), " \n"))
+        assertEquals("", keys())
+    }
+
+    /** tmux failed: what is said depends on whether the buffer is still there, and it never stays. */
+    @Test fun aPasteTmuxRefusedIsNotSentAndLeavesNoBuffer() {
+        events(ev("stop", 1_000))
+        File(root, "paste.py").writeText("")
+        assertEquals("CR_REPLY FAILED", run(ServerExpectation.Ready(0)), "deleted: it was not pasted")
+        assertTrue(Regex("delete-buffer -b crr\\d+\n").matches(keys()), keys())
+        File(bin, "tmux").writeText(File(bin, "tmux").readText().replace("if [ \"\$1\" = load-buffer ]", "[ \"\$1\" = delete-buffer ] && exit 1\nif [ \"\$1\" = load-buffer ]"))
+        assertEquals("", run(ServerExpectation.Ready(0)), "SENDING stays the last word")
     }
 
     // ------------------------------------------------------------ verification review (fix2)
@@ -636,7 +894,7 @@ class ReplyServerCommandTest {
     @Test fun theKeysGoToTheMainPaneNeverToTheActivePaneOfTheWindow() {
         events(ev("stop", 1_000))
         assertEquals("CR_REPLY SENT", run(ServerExpectation.Ready(0)))
-        assertEquals("send-keys -t %3 -l -- ahoj\nsend-keys -t %3 Enter\n", keys())
+        assertEquals("paste %3 ahoj\nsend-keys -t %3 Enter\n", keys())
     }
 
     @Test fun noMainPaneMeansNothingIsSent() {
@@ -659,7 +917,7 @@ class ReplyServerCommandTest {
         events(ev("work", 1_000))
         onType.writeText("printf '%s\\n' '${ev("perm", 2_000)}' >> '${File(home, ".cache/claude-remote/events").absolutePath}'\n")
         assertEquals("CR_REPLY STALE_TYPED", run(ServerExpectation.Working, "a pak tohle"))
-        assertEquals("send-keys -t %3 -l -- a pak tohle\n", keys(), "typed, but Enter would have picked the dialog's default")
+        assertEquals("paste %3 a pak tohle\n", keys(), "typed, but Enter would have picked the dialog's default")
         assertEquals(RefuseReason.TYPED_NOT_SENT, ReplyGuard.serverResult("CR_REPLY SENDING\nCR_REPLY STALE_TYPED"))
     }
 
@@ -677,17 +935,14 @@ class ReplyServerCommandTest {
     @Test fun aTrailingSemicolonStaysLiteral() {
         events(ev("stop", 1_000))
         assertEquals("CR_REPLY SENT", run(ServerExpectation.Ready(0), "přidej test; pak commitni;"))
-        assertTrue(keys().startsWith("send-keys -t %3 -l -- přidej test; pak commitni\\;\n"), keys())
-        assertEquals("a\\;", ReplyGuard.tmuxLiteral("a;"))
-        assertEquals("a\\\\;", ReplyGuard.tmuxLiteral("a\\;"))
-        assertEquals("a;b", ReplyGuard.tmuxLiteral("a;b"))
+        assertTrue(keys().startsWith("paste %3 přidej test; pak commitni;\n"), keys())
     }
 
     /** A message of the voice assistant: of all who send it, whatever device, one types it. */
     @Test fun aClaimedMessageIsTypedOnceAndAgainOnlyOnTheUsersWord() {
         events(ev("stop", 1_000))
         fun send(again: Boolean = false) = run(ServerExpectation.Idle, "ahoj", emptyInput = true, once = ReplyGuard.Once("d1-1", again)).replace(Regex(" \\d+$"), "")
-        val typed = "send-keys -t %3 -l -- ahoj\nsend-keys -t %3 Enter\n"
+        val typed = "paste %3 ahoj\nsend-keys -t %3 Enter\n"
         // refused before any key: no claim, the next tap may send
         drawScreen("rozepsané")
         assertEquals("CR_REPLY DRAFT", send())
@@ -726,10 +981,123 @@ class ReplyServerCommandTest {
     @Test fun aKeyTmuxDidNotAnswerForMayHaveGone() {
         events(ev("stop", 1_000))
         drawScreen(null)
-        File(bin, "tmux").apply { writeText(readText().replace("printf '%s\\n' \"\$*\" >>", "case \"\$*\" in *Enter) exit 124;; esac\nprintf '%s\\n' \"\$*\" >>")) }
+        File(bin, "tmux").apply { writeText(readText().replace("if [ \"\$1\" = if-shell ]; then ", "if [ \"\$1\" = if-shell ]; then exit 124; ")) }
         assertEquals("", run(ServerExpectation.Idle, "ahoj", emptyInput = true, once = ReplyGuard.Once("d1-1")), "SENDING stays the last word")
-        assertEquals("send-keys -t %3 -l -- ahoj\n", keys())
-        assertEquals("CR_REPLY FAILED", run(ServerExpectation.Idle, "ahoj", emptyInput = true), "the other callers as before")
+        assertEquals("paste %3 ahoj\n", keys())
+        assertTrue(claimed(), "it may have gone")
+        drawScreen(null); sent.delete()
+        assertEquals("", run(ServerExpectation.Idle, "ahoj", emptyInput = true), "for every other text too")
+        assertEquals("paste %3 ahoj\n", keys(), "and it is not pressed again")
+    }
+
+    private fun claimed(id: String = "d1-1") = File(home, ReplyGuard.CLAIMS_PATH + "/" + id).isDirectory
+
+    private fun voice(again: Boolean = false, id: String = "d1-1") =
+        run(ServerExpectation.Idle, "ahoj", emptyInput = true, once = ReplyGuard.Once(id, again)).replace(Regex(" \\d+$"), "")
+
+    /** Else the dictation could never be sent: every later tap would hear that somebody has typed it. */
+    @Test fun aRefusalBeforeThePasteLeavesTheClaimFree() {
+        fun refused(want: String, what: String) {
+            assertEquals(want, voice(), what)
+            assertEquals("" to false, keys() to claimed(), what)
+        }
+        events(ev("stop", 1_000))
+        screen.writeText(PERM_SCREEN); refused("CR_REPLY NOBOX", "a dialog the log does not know of")
+        drawScreen("rozepsané"); refused("CR_REPLY DRAFT", "a draft")
+        drawScreen(null)
+        File(root, "pane").writeText("1 100\n"); refused("CR_REPLY NOBOX", "a pane scrolled back"); File(root, "pane").delete()
+        // the look of the script still saw the box, tmux itself does not
+        File(root, "at-paste").writeText(screenBecomes(PERM_SCREEN) + "\n"); refused("CR_REPLY NOBOX", "a dialog right before the paste"); File(root, "at-paste").delete()
+        drawScreen(null)
+        File(root, "hang").writeText("list-panes"); refused("CR_REPLY NOPANE", "no pane"); File(root, "hang").delete()
+        events(ev("work", 1_000)); refused("CR_REPLY STALE", "a session at work")
+        events(ev("stop", 1_000))
+        assertEquals("CR_REPLY SENT", voice())
+        assertEquals("paste %3 ahoj\nsend-keys -t %3 Enter\n" to true, keys() to claimed(), "and now it goes, once")
+    }
+
+    @Test fun aTextThatStaysInTheBoxKeepsItsClaim() {
+        events(ev("stop", 1_000)); drawScreen(null)
+        onType.writeText("printf '%s\\n' '${ev("perm", 2_000)}' >> '${File(home, ".cache/claude-remote/events").absolutePath}'\n")
+        assertEquals("CR_REPLY STALE_TYPED", voice())
+        assertEquals("CR_REPLY CLAIMED", voice())
+        assertEquals("paste %3 ahoj\n", keys())
+    }
+
+    /** The paste got no answer: a buffer that could be deleted was never pasted, one that is gone may have been. */
+    @Test fun anUncertainPasteKeepsTheClaimUnlessItsBufferIsStillThere() {
+        events(ev("stop", 1_000)); drawScreen(null)
+        File(root, "paste.py").writeText("import sys; sys.exit(124)\n")
+        assertEquals("CR_REPLY FAILED", voice())
+        assertTrue(!claimed() && Regex("delete-buffer -b crr\\d+\n").matches(keys()), keys())
+        File(bin, "tmux").apply { writeText(readText().replace("if [ \"\$1\" = load-buffer ]", "[ \"\$1\" = delete-buffer ] && exit 1\nif [ \"\$1\" = load-buffer ]; then echo >> '$root/pastes'; fi\nif [ \"\$1\" = load-buffer ]")) }
+        assertEquals("", voice(), "SENDING stays the last word")
+        assertTrue(claimed())
+        assertEquals("CR_REPLY CLAIMED", voice())
+        assertEquals("\n", File(root, "pastes").readText(), "one paste, never tried again")
+    }
+
+    /** The connection broke while the text went in: nobody took the claim back, so nobody types it a second time. */
+    @Test fun aScriptThatIsCutOffKeepsTheClaim() {
+        events(ev("stop", 1_000)); drawScreen(null)
+        val pid = File(root, "pid")
+        File(root, "at-paste").writeText("until [ -s '$pid' ]; do sleep .02; done; kill -9 \$(cat '$pid')\n")
+        val pb = ProcessBuilder("bash", "-c", ReplyGuard.serverCommand(tmux, ServerExpectation.Idle, "ahoj", emptyInput = true, once = ReplyGuard.Once("d1-1")))
+        pb.environment()["HOME"] = home.absolutePath; pb.environment()["PATH"] = bin.absolutePath + ":" + System.getenv("PATH")
+        val p = pb.start(); File(root, "pid.new").writeText("${p.pid()}"); File(root, "pid.new").renameTo(pid)
+        assertEquals("CR_REPLY SENDING\n", p.inputStream.bufferedReader().readText())
+        assertTrue(p.waitFor() != 0)
+        File(root, "at-paste").delete()
+        assertTrue(claimed())
+        assertEquals("CR_REPLY CLAIMED", voice())
+    }
+
+    /** A second device sends the same message at the worst moment: the text of the first one is about to go in. */
+    @Test fun ofTwoDevicesInTheMiddleOfEachOtherOneTypes() {
+        events(ev("stop", 1_000)); drawScreen(null)
+        fun second(again: Boolean) = File(root, "second.sh").apply {
+            writeText(ReplyGuard.serverCommand(tmux, ServerExpectation.Idle, "ahoj", emptyInput = true, once = ReplyGuard.Once("d1-1", again)))
+        }
+        val out = File(root, "second.out")
+        File(root, "at-paste").writeText("rm -f '$root/at-paste'\nbash '${second(false)}' > '$out'\n")
+        assertEquals("CR_REPLY SENT", voice())
+        assertEquals("CR_REPLY CLAIMED\n", out.readText())
+        assertEquals("paste %3 ahoj\nsend-keys -t %3 Enter\n", keys())
+        // the first one is refused after all: the claim is free again, whatever the second one was told
+        safeDeleteTree(File(home, ReplyGuard.CLAIMS_PATH)); sent.delete(); drawScreen(null)
+        File(root, "at-paste").writeText("rm -f '$root/at-paste'\nbash '$root/second.sh' > '$out'\n${screenBecomes(PERM_SCREEN)}\n")
+        assertEquals("CR_REPLY NOBOX", voice())
+        assertEquals("CR_REPLY CLAIMED\n" to "", out.readText() to keys())
+        assertTrue(!claimed())
+        // the second one had the user's word to send it again and typed it: the first one must not take the claim from under it
+        drawScreen(null); second(true)
+        File(root, "at-paste").writeText("rm -f '$root/at-paste'\nbash '$root/second.sh' > '$out'\n${screenBecomes(PERM_SCREEN)}\n")
+        assertEquals("CR_REPLY NOBOX", voice())
+        assertTrue("CR_REPLY SENT" in out.readText(), out.readText())
+        assertEquals("paste %3 ahoj\nsend-keys -t %3 Enter\n", keys())
+        drawScreen(null)
+        assertEquals("CR_REPLY CLAIMED", voice())
+    }
+
+    @Test fun anotherTryOnTheUsersWordLeavesTheClaimItFound() {
+        events(ev("stop", 1_000)); drawScreen(null)
+        assertEquals("CR_REPLY SENT", voice())
+        drawScreen(null)
+        File(root, "at-paste").writeText(screenBecomes(PERM_SCREEN) + "\n")
+        assertEquals("CR_REPLY NOBOX", voice(again = true))
+        assertTrue(claimed(), "the first text did go in")
+        // without a claim (the server lost it) it takes one of its own, and gives that back
+        drawScreen(null)
+        assertEquals("CR_REPLY NOBOX", voice(again = true, id = "d2-1"))
+        assertTrue(!claimed("d2-1"))
+    }
+
+    /** Really at once, not one inside the other. */
+    @Test fun manyDevicesAtOnceTypeOneText() {
+        events(ev("stop", 1_000)); drawScreen(null)
+        val all = (1..6).map { java.util.concurrent.CompletableFuture.supplyAsync { voice() } }.map { it.get() }
+        assertEquals(1, all.count { it == "CR_REPLY SENT" }, "$all")
+        assertEquals(1, Regex("paste %3 ahoj\n").findAll(keys()).count(), keys())
     }
 
     @Test fun anExecThatStopsAfterSendingMaySentTheKeys() {
@@ -777,7 +1145,7 @@ class ReplyServerCommandTest {
         // The wrapper by its path: ProcessBuilder looks a bare name up in the JVM's own PATH and would start the shim first,
         // which hands the wrapper a finished -S, and that wins over the wrapper's -L.
         val wrapper = File(bin, "tmux").absolutePath
-        val start = tmuxEnv(ProcessBuilder(wrapper, "-u", "new-session", "-d", "-s", tmux, "-x", "80", "-y", "10", "cat > '${out.absolutePath}'"))
+        val start = tmuxEnv(ProcessBuilder(wrapper, "-u", "new-session", "-d", "-s", tmux, "-x", "80", "-y", "10", "printf '%s\\n❯\u00a0' $rule20; cat > '${out.absolutePath}'"))
             .start()
         val started = start.waitFor(20, java.util.concurrent.TimeUnit.SECONDS)
         if (!started) start.destroyForcibly()
@@ -792,6 +1160,15 @@ class ReplyServerCommandTest {
             val end = System.currentTimeMillis() + 5_000
             while (System.currentTimeMillis() < end && !(out.exists() && out.readText().endsWith("\n"))) Thread.sleep(50)
             assertEquals("přidej test; pak commitni;\n", out.readText(Charsets.UTF_8))
+            fun tmux(vararg a: String) = tmuxEnv(ProcessBuilder(wrapper, "-u", *a)).start().let { r -> r.inputStream.bufferedReader().readText().also { r.waitFor() } }
+            assertEquals("", tmux("list-buffers"))
+            // the same pane shows a permission now
+            File(root, "dialog").writeText(PERM_SCREEN)
+            tmux("respawn-pane", "-k", "-t", "=$tmux:", "cat '$root/dialog'; cat > '${out.absolutePath}'")
+            while (System.currentTimeMillis() < end + 5_000 && "4. No" !in tmux("capture-pane", "-p", "-t", "=$tmux:")) Thread.sleep(50)
+            val q = tmuxEnv(ProcessBuilder("bash", "-c", ReplyGuard.serverCommand(tmux, ServerExpectation.Ready(0), "1"))).start()
+            assertEquals("CR_REPLY SENDING\nCR_REPLY NOBOX\n", q.inputStream.bufferedReader().readText())
+            assertEquals("" to "", out.readText() to tmux("list-buffers"))
         } finally {
             // the private named socket only (wrapper adds -L cr-reply-test, TMUX_TMPDIR is ours)
             tmuxEnv(ProcessBuilder(wrapper, "kill-server")).start().waitFor(20, java.util.concurrent.TimeUnit.SECONDS)
@@ -823,7 +1200,7 @@ class ReplyServerCommandTest {
         assertEquals(null, ReplyGuard.serverResult(out))
         val at = ReplyGuard.sentAtServerMs(out)!!
         assertTrue(at in (before - 1_000)..(System.currentTimeMillis() + 1_000), "$at")
-        assertTrue(keys().contains("send-keys -t %3 -l -- [hlas] co je nového"), keys())
+        assertTrue(keys().contains("paste %3 [hlas] co je nového"), keys())
         sent.delete()
         drawScreen(box = null, cursor = false)
         assertTrue(run(ServerExpectation.Idle, emptyInput = true).startsWith("CR_REPLY SENT "), "the placeholder without the cursor is empty too")
@@ -853,9 +1230,11 @@ class ReplyServerCommandTest {
 
     @Test fun noBoxOnTheScreenStopsASpokenPrompt() {
         events(ev("stop", 1_000))
-        assertEquals("CR_REPLY DRAFT", run(ServerExpectation.Idle, emptyInput = true), "no capture at all")
+        screen.delete()
+        assertEquals("CR_REPLY NOBOX", run(ServerExpectation.Idle, emptyInput = true), "no capture at all")
         screen.writeText("Resume a conversation\n❯ 1. yesterday\n")
-        assertEquals("CR_REPLY DRAFT", run(ServerExpectation.Idle, emptyInput = true), "another screen")
+        assertEquals("CR_REPLY NOBOX", run(ServerExpectation.Idle, emptyInput = true), "another screen holds no draft, and nobody is told so")
+        assertEquals("CR_REPLY DRAFT", runIdleCheck(), "a switch of the account waits as before")
         assertEquals("", keys())
     }
 
