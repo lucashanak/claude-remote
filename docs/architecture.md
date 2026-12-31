@@ -784,6 +784,24 @@ nothing.
   proposal matches (`jarvisops.SENTENCES`; a kind without a rule fails a test). Proposals of kind `approve` and answers stand
   12 h, goals 24 h; after the first 10 minutes they hold no wakes.
 
+### After a restart (`tools/jarvis/jarvisrestart.py`)
+
+`restore.sh` brings the conversations back, but nothing in them works until somebody writes. jarvis-d does it (Lukáš 2026-12-31:
+by itself, without asking).
+
+- **A restart is another tmux server** (`#{start_time}-#{pid}`), so the death of the server alone counts too. Not the boot id or the uptime: in
+  an LXC they are the host's or lie. A server older than the last look at the one before is no restart. A session that dies alone under a living server is not covered.
+- **Who goes on**: the last hook event before the restart is `work`/`askdone`, or a `stop` with background work, or Claude itself notes an
+  unfinished task after the resume; and the session or an agent's file moved within 2 h before the restart. The events come from the archive, a
+  `start` is ignored (a compaction writes one in the middle of the work).
+- **Who is only named to Lukáš**: a session that waited for him (open dialog, a question he has not answered, his Esc), one on its limit, a
+  high-impact one. "Pokračuj" could pass for his consent there; the text says it is none.
+- The line goes through the mail (`send_auto("restart")`, all its checks), 2 minutes after the server's start, 15 s apart, once per session and
+  restart, for 2 h, outside the hourly limit of the mail. A `work` since the restart cancels it. What a second restart catches in the queue goes on with that one.
+- **The folder trust** is confirmed at any time, for a session of the manifest whose own folder the dialog names, by the rules of
+  `jarvisapprove` (under $HOME, no high-impact name or folder, nobody's hands on the pane). Other dialogs get no key.
+- Off: `~/.claude-remote/jarvis/restart.off`, `~/.claude-remote/jarvis/trust.off`; `cr-mail off` stops both.
+
 ### Voice assistant (server half, `tools/jarvis/cr_voice.py` + `jarvisvoice.py`)
 
 A dictation goes from the app to `cr-voice submit` (JSON on stdin, one line of JSON back), is sorted by the local model and settled

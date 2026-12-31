@@ -156,6 +156,8 @@ def strip_voice(prompt):
 AUTO_BY = "jarvis-auto"
 # F5f: the fixed instruction after a verified account switch (jarvisswitch); never counted as Jarvis's own step
 SWITCH_BY = "jarvis-switch"
+# automatic lines with a way there of minutes, checked again before the paste and before a late Enter (`_gone`)
+SHORT_AUTO = ("push", "restart")
 AUTO_RESUME_TEXT = "Limit se obnovil, pokračuj, kde jsi skončil."
 NUDGE_MAX = 2
 # rev-f5c N1: a limit hit this soon after a delivered auto "pokračuj" is a relapse: the "limit se obnovil" was wrong
@@ -954,9 +956,10 @@ class Mail:
             return "Jarvis neposílá poštu sám sobě"
         return None
 
-    def check_send_limits(self, name, now, prompt_id=None, unanswered_since=None):
+    def check_send_limits(self, name, now, prompt_id=None, unanswered_since=None, hourly=True):
         """Called again under mail.lock right before the record is written: two parallel sends never both pass.
-        `unanswered_since` (F5f S3): only the target's unanswered mail created since then counts."""
+        `unanswered_since` (F5f S3): only the target's unanswered mail created since then counts. `hourly` False: the lines after a restart, one per
+        session, neither end at the hourly limit nor use it up for Lukáš's own mail."""
         if prompt_id is not None and WAKE_RE.fullmatch(prompt_id):
             if self.wake_proposals(prompt_id, now) >= WAKE_PROPOSALS:
                 return "po probuzení nejvýš jeden návrh; další až po Lukášově odpovědi"
@@ -970,8 +973,8 @@ class Mail:
                      and (unanswered_since is None or (J._int(r.get("created")) or 0) >= unanswered_since))
         if open_n >= PER_TARGET_UNANSWERED:
             return f"{name} má {open_n} zprávy bez odpovědi (nejvýš {PER_TARGET_UNANSWERED})"
-        hour = sum(1 for e in self.ledger(now - 3600 * 1000) if e.get("ev") == "proposed")
-        if hour >= PER_HOUR:
+        hour = sum(1 for e in self.ledger(now - 3600 * 1000) if e.get("ev") == "proposed" and e.get("auto") != "restart")
+        if hourly and hour >= PER_HOUR:
             return f"za poslední hodinu už {hour} zpráv (nejvýš {PER_HOUR})"
         return None
 
@@ -1042,6 +1045,8 @@ class Mail:
     def _gone(self, rec, in_box=False):
         """What this record was queued for does not hold any more: it is cancelled. An answer whose question is gone, and
         an automatic push (F6b) that jarvisgoal.check would not let out now, or whose session moved."""
+        if rec.get("auto") == "restart":
+            return self._restart_gone(rec, in_box)
         if rec.get("auto") != "push":
             return self._answer_gone(rec, in_box)
         import jarvisgoal as G
@@ -1053,6 +1058,17 @@ class Mail:
                     r["inBox"] = in_box
                     self.transition(r, "cancelled", ev="push-gone", reason=why)
         return bool(why)
+
+    def _restart_gone(self, rec, in_box):
+        """The session a restart had interrupted (jarvisrestart) works again without us: Lukáš or its lead wrote to it."""
+        if not self.worked_since(rec["to"], J._int(rec.get("cut")) or 0):
+            return False
+        with self.lock():
+            r = self.get(rec["id"])
+            if r and r["state"] in ("queued", "delivering", "uncertain"):
+                r["inBox"] = in_box
+                self.transition(r, "cancelled", ev="restart-gone", reason="works")
+        return True
 
     def _answer_gone(self, rec, in_box=False):
         """F5g V2: the question of this answer does not stand any more: cancelled, once told. An unreadable target is
@@ -1210,14 +1226,14 @@ class Mail:
                   f"Odpověz normálně poslední zprávou svého tahu, Jarvis si ji přečte sám. "
                   f"Nebo výslovně: cr-mail reply {mid} \"…\"\n")
         with self.lock():
-            why = self.check_send_limits(name, now) or (guard() if guard else None)
+            why = self.check_send_limits(name, now, hourly=kind != "restart") or (guard() if guard else None)
             if why:
                 self.log("refused", to=name, reason=why, by=AUTO_BY, auto=kind)
                 return None, why
             if not line:
                 J.atomic_write(self.msg_path(mid), body)
             self.put(rec)
-            self.log("proposed", id=mid, to=name, task=task, by=AUTO_BY)
+            self.log("proposed", id=mid, to=name, task=task, by=AUTO_BY, auto=kind)
             self.transition(rec, "queued", ev="approved", decidedBy=AUTO_BY)
             self.log("auto", id=mid, to=name, task=task, kind=kind, by=AUTO_BY,
                      **{k: v for k, v in (extra or {}).items() if k in ("limitMs", "goal", "gkind")})
@@ -1474,7 +1490,7 @@ class Mail:
 
     def expire(self, now):
         for rec in self.all():
-            if (rec.get("answer") or rec.get("auto") == "push") and rec["state"] in ("delivered", "uncertain"):
+            if (rec.get("answer") or rec.get("auto") in SHORT_AUTO) and rec["state"] in ("delivered", "uncertain"):
                 rec["expires"] = J._int(rec.get("created")) + EXPIRE_MS  # its minutes were for the way there
             if answer_stands(rec) and rec["state"] == "proposed":
                 # it stands with its question: gone (Lukáš answered there himself) = the proposal ends without a word
@@ -1879,7 +1895,7 @@ class Mail:
                                                     or self.ready_for_enter(t, line))
                 if why is None and (J._int(rec.get("enters")) or 0) >= MAX_ENTERS:
                     why = "enters-used"
-                if why is None and (rec.get("answer") or rec.get("auto") == "push"):
+                if why is None and (rec.get("answer") or rec.get("auto") in SHORT_AUTO):
                     # U6: what was checked before the paste holds for this Enter as well
                     if now >= J._int(rec.get("expires")):
                         with self.lock():
@@ -2109,8 +2125,8 @@ def digest_items(env, since_ms, now):
             continue
         rec = m.get(e.get("id") or "") or {}
         to = rec.get("to") or e.get("to") or ""
-        if rec.get("auto") == "push" and ev not in ("uncertain", "give-up"):
-            continue  # F6b: the goal's own line tells it (jarvisgoal.news)
+        if rec.get("auto") in SHORT_AUTO and ev not in ("uncertain", "give-up"):
+            continue  # F6b: the goal's own line tells it (jarvisgoal.news), a restart its one line (jarvisrestart)
         if ev == "approved" and e.get("decidedBy") == AUTO_BY:
             ev = "auto"  # F5c: Jarvis's own step, never "Lukáš řekl ano"
         if ev in ("unread", "unread-again"):
