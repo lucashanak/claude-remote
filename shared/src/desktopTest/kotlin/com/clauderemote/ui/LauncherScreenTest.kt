@@ -90,7 +90,8 @@ class LauncherScreenTest {
         }
     }
 
-    private fun draw(w: Int, h: Int = 1600, font: Float = 1f, density: CRDensity = CRDensity.Regular, content: @Composable () -> Unit, check: suspend CoroutineScope.(Drawn) -> Unit) = runBlocking {
+    /** On the event thread, as [SceneRig]: elsewhere the second of two quick changes now and then was never drawn. */
+    private fun draw(w: Int, h: Int = 1600, font: Float = 1f, density: CRDensity = CRDensity.Regular, content: @Composable () -> Unit, check: suspend CoroutineScope.(Drawn) -> Unit) = runBlocking(kotlinx.coroutines.Dispatchers.Main) {
         val owners = mutableListOf<SemanticsOwner>()
         val platform = object : PlatformContext by PlatformContext.Empty {
             override val windowInfo = object : WindowInfo {
