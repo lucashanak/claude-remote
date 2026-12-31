@@ -829,10 +829,12 @@ server never sends one. `act` changes an item, a todo or a reminder, `state` is 
 detached child (`wiki-answer`) then asks the model, `cr-voice answer` is polled; one id is one question and is never run again. The
 index is `voice/wiki.sqlite` (chunks of 1200 characters with the title in front, `bge-m3` vectors, FTS5 on the first five letters
 without diacritics, fused by rank; `config.json` `embedModel`), a cache that is built again when broken or for another model. `state` and
-`ask` (not `warm`: embedding holds up the model that sorts a dictation) start a refresh (`wiki-refresh`) when the last one is older than 10 minutes; only chunks without a vector are
+`ask` (not `warm`, the start of a dictation) start a refresh (`wiki-refresh`) when the last one is older than 10 minutes; only chunks without a vector are
 embedded, kept batch by batch, and one the model rejects is found by its stems alone. A listing that failed or is shorter than
 `pagination.total` changes nothing; a document is dropped after two listings in a row miss it (three when over a fifth are
-missing). Another vector length, a damaged file or FTS table = built again. `state.wiki` is null until there is an index,
+missing). Another vector length, a damaged file or FTS table = built again. The model server swaps between `bge-m3` and the model
+that sorts dictations (about 10 s back), so the refresh sends one batch of 16 at a time and none for 30 s after `warm` or a sort
+wrote `voice/dictation`; it ends after 30 minutes or 5 minutes of waiting and goes on from the kept vectors. `state.wiki` is null until there is an index,
 `state.wiki.problem` is the code of what went wrong in the last refresh. The wiki is only read. Excerpts are
 data: the model has no tools, its cites are checked against the numbers it was given, urls are built from the wiki's own base.
 Questions live in `voice/asks.jsonl` for 90 days, the excerpts only until answered; neither they nor the answers are logged.

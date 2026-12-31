@@ -15,6 +15,8 @@ A refresh (detached child, one at a time under `wiki-refresh.lock`) lists all do
 shorter than the wiki says it is changes nothing. A document leaves the index only when two listings in a row miss it, three when
 more than a fifth of them are missing. Only chunks whose hash has no vector are embedded, the vectors are kept batch by batch, and
 the index changes in one transaction. A chunk the model rejects is found by its stems alone and is tried again next time.
+The model server holds either the embedding model or the one that sorts dictations, so the refresh sends one small batch at a
+time and none while a dictation is under way; it ends after 30 minutes, or 5 minutes of waiting, and goes on next time.
 """
 import contextlib
 import datetime
@@ -26,14 +28,16 @@ import secrets
 import site
 import sqlite3
 import sys
-from concurrent.futures import ThreadPoolExecutor, as_completed
 
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 import jarvisvoice as V  # noqa: E402
 
 EMBED_MODEL = "bge-m3"
-EMBED_BATCH = 32
-EMBED_THREADS = 3
+EMBED_BATCH = 16  # 0.3 s of the server (measured); a running one is what a dictation waits for
+DICTATION_MS = 30 * 1000  # this long after the last sign of a dictation nothing new is sent
+WAIT_MAX_MS = 5 * 60 * 1000
+DEADLINE_MS = 30 * 60 * 1000
+PASSING = {5, 6, 8, 10, 13, 14}  # sqlite: busy, locked, read only, I/O, full, cannot open: the file may well be fine
 EMBED_TIMEOUT_S = 120
 EMBED_PROBE_S = 30  # one word: a server that does not answer it is down
 ASK_EMBED_TIMEOUT_S = 2.5
@@ -139,6 +143,15 @@ def connect(path, make=False, wait_s=10):
     return db
 
 
+def damaged(e):
+    """Is the index to be built again after this error of sqlite?"""
+    code = getattr(e, "sqlite_errorcode", None)  # Python 3.11
+    if code is not None:
+        return code & 0xFF not in PASSING
+    said = str(e).lower()
+    return not any(s in said for s in ("busy", "locked", "readonly", "read-only", "disk i/o", "full", "unable to open"))
+
+
 def meta(db):
     return dict(db.execute("SELECT k, v FROM meta"))
 
@@ -206,8 +219,8 @@ def maybe_refresh(v, urgent=False):
 
 
 def for_state(v):
-    """What `state` says about the wiki; drops old questions and starts a refresh on the way. `warm` starts none: while
-    chunks are embedded the model that sorts a dictation does not answer (measured: over 30 s instead of 0.4 s)."""
+    """What `state` says about the wiki; drops old questions and starts a refresh on the way. `warm` starts none: it is the
+    start of a dictation."""
     prune(v)
     maybe_refresh(v)
     return status(v.env)
@@ -215,14 +228,13 @@ def for_state(v):
 
 # ---------------------------------------------------------------------------------------------------------- the refresh
 
-def listing(env, cfg):
+def listing(env, cfg, gate):
     """{id: its fields} of all documents of the wiki, or NoAnswer. Never knowingly a part of them."""
     wiki = V.Wiki(env, cfg, {}, None)
     head = {"Authorization": "Bearer " + wiki._token()}
     out, base, offset, size, total = {}, None, 0, 0, None
     for _ in range(PAGES_MAX):
-        if V.is_off(env):
-            raise V.NoAnswer("off")
+        gate(model=False)
         body = {"limit": PAGE, "offset": offset, "sort": "createdAt", "direction": "ASC"}  # new ones come at the end
         for url in [base] if base else cfg["wikiUrls"]:
             try:
@@ -263,6 +275,27 @@ def _ms(iso):
         return 0
 
 
+def _gate(v):
+    """What a refresh asks before each request: may it go on? It waits out a dictation, or NoAnswer."""
+    env, start, waited = v.env, v.env.now_ms(), 0
+
+    def gate(model=True):
+        nonlocal waited
+        while True:
+            if V.is_off(env):
+                raise V.NoAnswer("off")
+            now = env.now_ms()
+            if now - start > DEADLINE_MS:
+                raise V.NoAnswer("deadline")
+            if not model or not 0 <= now - V.dictated(env) < DICTATION_MS:
+                return
+            if waited >= WAIT_MAX_MS:
+                raise V.NoAnswer("busy")
+            v.sleep(1)
+            waited += 1000
+    return gate
+
+
 def refresh(v):
     """The number of chunks sent to the model, None = nothing was done (off, another one at work, or something failed)."""
     env = v.env
@@ -272,20 +305,20 @@ def refresh(v):
         if not mine:
             return None
         np = numpy()
-        cfg, path = V.config(env), db_path(env)
+        cfg, path, gate = V.config(env), db_path(env), _gate(v)
         try:
-            docs = listing(env, cfg)
+            docs = listing(env, cfg, gate)
             try:
-                return _store(v, np, cfg, path, docs)
-            except sqlite3.OperationalError:
-                raise  # busy or a full disk: the index is not broken
-            except sqlite3.DatabaseError:
+                return _store(v, np, cfg, path, docs, gate)
+            except sqlite3.DatabaseError as e:
+                if not damaged(e):
+                    raise
                 for p in (path, path + "-wal", path + "-shm"):
                     with contextlib.suppress(FileNotFoundError):
                         os.unlink(p)
-                return _store(v, np, cfg, path, docs)
+                return _store(v, np, cfg, path, docs, gate)
         except V.NoAnswer as e:
-            if e.why != "off":
+            if e.why not in ("off", "busy"):
                 note(env, "wiki.problem", e.why)
             sys.stderr.write(f"cr-voice: wiki refresh: {e.why}\n")
             return None
@@ -304,7 +337,7 @@ def _sound(db):
         raise sqlite3.DatabaseError("fts")
 
 
-def _store(v, np, cfg, path, docs):
+def _store(v, np, cfg, path, docs, gate):
     env, model = v.env, embed_model(v.env)
     with contextlib.closing(connect(path, make=True)) as db:
         _sound(db)
@@ -330,13 +363,13 @@ def _store(v, np, cfg, path, docs):
             with db:
                 db.executemany("INSERT OR REPLACE INTO cache VALUES(?,?,?)", [(h, model, vec) for h, vec in rows])
         want = {h: t for h, t in texts.items() if h not in have}
-        got = _embed_all(env, np, cfg, model, list(want.items()), keep)
+        got = _embed_all(np, cfg, model, list(want.items()), keep, gate)
         have.update(got)
         sent = len(want)
         if size and any(len(vec) != size for vec in got.values()):  # the model changed under its name: all of it again
             same, have = False, dict(got)
             rest = [(h, t) for h, t in texts.items() if h not in have and h not in want]
-            have.update(_embed_all(env, np, cfg, model, rest, keep))
+            have.update(_embed_all(np, cfg, model, rest, keep, gate))
             sent += len(rest)
         sizes = {len(have[h]) for h in texts if h in have}
         if len(sizes) > 1:
@@ -386,44 +419,36 @@ def _drop_chunks(db, did):
     db.execute("DELETE FROM chunks WHERE doc=?", (did,))
 
 
-def _embed_all(env, np, cfg, model, want, keep):
+def _embed_all(np, cfg, model, want, keep, gate):
     """{hash: vector blob} of [(hash, text)], without those the model rejects. `keep` gets each batch as soon as it is done."""
     def once(rows, seconds=EMBED_TIMEOUT_S):
         vectors = unit(np, embed(cfg, model, [t for _, t in rows], seconds))
         return [(h, vec.tobytes()) for (h, _), vec in zip(rows, vectors)]
 
     def alive():
+        gate()
         once([("", "ok")], EMBED_PROBE_S)  # NoAnswer: the server is down and the refresh ends here
 
     def batch(rows):
         for _ in range(2):
-            if V.is_off(env):
-                raise V.NoAnswer("off")
+            gate()
             try:
                 return once(rows)
             except V.NoAnswer:
                 alive()
         out = []
         for row in rows:
-            if V.is_off(env):
-                raise V.NoAnswer("off")
+            gate()
             try:
                 out += once([row])
             except V.NoAnswer:
                 alive()
         return out
     got = {}
-    with ThreadPoolExecutor(EMBED_THREADS) as pool:
-        jobs = [pool.submit(batch, want[i:i + EMBED_BATCH]) for i in range(0, len(want), EMBED_BATCH)]
-        try:
-            for job in as_completed(jobs):
-                rows = job.result()
-                keep(rows)
-                got.update(rows)
-        except BaseException:
-            for job in jobs:
-                job.cancel()
-            raise
+    for i in range(0, len(want), EMBED_BATCH):
+        rows = batch(want[i:i + EMBED_BATCH])
+        keep(rows)
+        got.update(rows)
     return got
 
 
@@ -486,7 +511,7 @@ def neutral(text):
 
 
 def find(env, cfg, question):
-    """(docs of the answer, sources for the model, when the index was made) or Refused no-index."""
+    """(docs of the answer, sources for the model, when the index was made, found by the stems alone?) or Refused no-index."""
     np = numpy()
     none = V.Refused("no-index", "Index wiki se právě staví, zkus to za chvíli.")
     model = embed_model(env)
@@ -520,11 +545,10 @@ def find(env, cfg, question):
                 taken[did] = taken.get(did, 0) + 1
                 if len(sources) < SOURCES:
                     sources.append([top.index(did) + 1, text])
-            return docs, sources, int(m["indexed"])
-    except sqlite3.OperationalError:
-        raise none from None  # busy, or not made yet: nothing is broken
-    except (sqlite3.DatabaseError, ValueError, TypeError):
-        note(env, "wiki.rebuild", "")
+            return docs, sources, int(m["indexed"]), vector is None
+    except (sqlite3.Error, ValueError, TypeError) as e:
+        if not isinstance(e, sqlite3.Error) or isinstance(e, sqlite3.DatabaseError) and damaged(e):
+            note(env, "wiki.rebuild", "")
         raise none from None
 
 
@@ -563,7 +587,7 @@ def view(r, now):
     if _stale(r, now):
         state = "failed"  # the child that should have answered is gone
     return {"ask": {"id": r["id"], "text": r["text"], "state": state, "docs": r["docs"], "indexed": r["indexed"],
-                    "answer": r.get("answer"), "cites": r.get("cites") or []}}
+                    "answer": r.get("answer"), "cites": r.get("cites") or [], **({"by": r["by"]} if "by" in r else {})}}
 
 
 def _check(v, req):
@@ -591,7 +615,7 @@ def ask(v, req):
     if r:
         return view(r, v.env.now_ms())
     try:
-        docs, sources, indexed = find(v.env, V.config(v.env), text)
+        docs, sources, indexed, by_stems = find(v.env, V.config(v.env), text)
     except V.Refused as e:
         if e.code == "no-index" and not maybe_refresh(v, urgent=True) and not has_token(v.env):
             raise V.Refused("wiki-off", "Na serveru chybí klíč k wiki.") from None
@@ -600,7 +624,8 @@ def ask(v, req):
         r = _stored(v, aid)
         mine = r is None
         if mine:
-            r = {"id": aid, "at": v.env.now_ms(), "text": text, "state": "found", "docs": docs, "src": sources, "indexed": indexed}
+            r = {"id": aid, "at": v.env.now_ms(), "text": text, "state": "found", "docs": docs, "src": sources, "indexed": indexed,
+                 **({"by": "stems"} if by_stems else {})}
             _save(v, _rows(v) + [r])
     if mine:
         v.spawn_wiki("wiki-answer")

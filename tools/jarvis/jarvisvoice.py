@@ -416,6 +416,23 @@ def is_off(env):
     return os.path.lexists(os.path.join(env.cr, "voice.off"))
 
 
+def dictating(env):
+    """A dictation is under way: a refresh of the wiki's index holds back, its model would push the sorting one out."""
+    with contextlib.suppress(OSError):
+        os.makedirs(data_dir(env), mode=0o700, exist_ok=True)
+        with open(os.path.join(data_dir(env), "dictation"), "w") as f:
+            f.write(str(env.now_ms()))
+
+
+def dictated(env):
+    """When a dictation was last heard of (ms), 0 = never."""
+    try:
+        with open(os.path.join(data_dir(env), "dictation")) as f:
+            return int(f.read())
+    except (OSError, ValueError):
+        return 0
+
+
 def config(env):
     c = J.read_json(os.path.join(data_dir(env), "config.json"), {})
     c = c if isinstance(c, dict) else {}
@@ -743,6 +760,7 @@ class Voice:
                     return p.view_dict(did)
                 if not mine:
                     return dict(p.view_dict(did), state="busy", items=[])
+            dictating(self.env)
             items, state, why = self.classify(d["text"], did, d["at"])
             now = self.env.now_ms()
             with self.lock():
@@ -815,6 +833,7 @@ class Voice:
         True = it is on its way. `wait` = that child."""
         if is_off(self.env):
             return False
+        dictating(self.env)
         with self.lock("warm.lock", wait_s=0) as mine:
             if mine and wait:
                 with contextlib.suppress(NoAnswer):  # the dictation will find out by itself
