@@ -97,7 +97,7 @@ class TalkMachineTest {
 
     @Test fun aSentenceThatOnlyContainsAnEndWordIsSent() {
         listening()
-        on(TalkEvent.Heard("stop the build v kontextě"))
+        on(TalkEvent.Heard("stop the build v korvettě"))
         assertEquals(TalkPhase.SENDING, s.phase)
         assertFalse(TalkWords.isEnd("konec týdne mi shrň"))
     }

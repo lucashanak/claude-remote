@@ -426,6 +426,7 @@ private fun NoteRow(n: VoiceNote, now: Long, enabled: Boolean, onOpen: (() -> Un
                     VoiceNoteState.FAILED -> "zápis selhal, zkusí se znovu" to c.approval
                 }
                 Text(word, style = CRType.monoTiny, color = color)
+                n.message?.let { Text(it, style = CRType.monoTiny, color = c.textDim) }
             }
         }
         // the wiki is only added to: what is there is changed there

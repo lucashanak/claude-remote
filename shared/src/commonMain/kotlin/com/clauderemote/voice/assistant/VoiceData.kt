@@ -103,8 +103,12 @@ data class VoiceReminder(val id: String, val text: String, val whenMs: Long?, va
 
 enum class VoiceNoteState { PENDING, WRITTEN, FAILED }
 
-/** A note on its way to the wiki; [url] once it is there (only http and https). */
-data class VoiceNote(val id: String, val text: String, val atMs: Long?, val state: VoiceNoteState, val url: String?)
+/** A note on its way to the wiki; [url] once it is there (only the wiki's own, https). */
+data class VoiceNote(
+    val id: String, val text: String, val atMs: Long?, val state: VoiceNoteState, val url: String?,
+    /** Why it waits, in the server's words; null = nothing to tell. */
+    val message: String? = null,
+)
 
 /** How far the server is with a question for the wiki. */
 enum class VoiceAnswerState {
@@ -118,7 +122,14 @@ enum class VoiceAnswerState {
 }
 
 /** A document the search found. All of it is text from the wiki: shown as it is, never acted on. [url] only of the wiki itself. */
-data class VoiceDoc(val title: String, val url: String?, val updatedMs: Long?, val excerpt: String)
+data class VoiceDoc(
+    val title: String, val url: String?, val updatedMs: Long?, val excerpt: String,
+    /** The address as the server sent it, never opened: [url] is made of it when the wiki's own is known. */
+    val address: String? = url,
+)
+
+/** The links that lead to [wiki], once its address is known. */
+internal fun VoiceAsk.linked(wiki: String?) = copy(docs = docs.map { d -> d.copy(url = d.address?.let { wikiLink(it, wiki) }) })
 
 /** `cr-voice ask` and `answer`. [cites] are indexes into [docs]. */
 data class VoiceAsk(val id: String, val state: VoiceAnswerState, val docs: List<VoiceDoc>, val answer: String?, val cites: List<Int>)
@@ -128,7 +139,8 @@ internal fun wikiLink(url: String, wiki: String?): String? {
     val w = try { wiki?.let(::URI) } catch (_: URISyntaxException) { null }
     val host = w?.takeIf { it.scheme == "https" }?.host ?: return null
     val u = try { URI(url) } catch (_: URISyntaxException) { return null }
-    return url.takeIf { u.scheme == "https" && host.equals(u.host, ignoreCase = true) && u.rawUserInfo == null && (u.port == -1 || u.port == 443) }
+    fun port(of: URI) = if (of.port == -1) 443 else of.port
+    return url.takeIf { u.scheme == "https" && host.equals(u.host, ignoreCase = true) && u.rawUserInfo == null && port(u) == port(w) }
 }
 
 /** `cr-voice state`: all the tasks screen shows. */
@@ -258,7 +270,7 @@ internal object VoiceParse {
 
     fun overview(o: JsonObject) = VoiceOverview(
         o.flag("enabled") ?: true, o.ms("now"), o.rows("todos", ::todo), o.rows("reminders", ::reminder), o.rows("inbox", ::dictation),
-        o.rows("notes", ::note), wiki = o["wiki"] is JsonObject, wikiUrl = (o["wiki"] as? JsonObject)?.str("url"),
+        o.rows("notes") { note(it, wikiAddress(o)) }, wiki = o["wiki"] is JsonObject, wikiUrl = wikiAddress(o),
     )
 
     fun ask(o: JsonObject, wikiUrl: String?): VoiceAsk? {
@@ -275,7 +287,7 @@ internal object VoiceParse {
         val docs = (a["docs"] as? JsonArray).orEmpty().take(MAX_DOCS).map { row ->
             val d = row as? JsonObject
             VoiceDoc(
-                d?.str("title").orEmpty().take(MAX_TITLE), d?.str("url")?.let { wikiLink(it, wikiUrl) }, d?.ms("updated"), d?.str("excerpt").orEmpty().take(MAX_EXCERPT),
+                d?.str("title").orEmpty().take(MAX_TITLE), d?.str("url")?.let { wikiLink(it, wikiUrl) }, d?.ms("updated"), d?.str("excerpt").orEmpty().take(MAX_EXCERPT), d?.str("url"),
             )
         }
         val cites = (a["cites"] as? JsonArray).orEmpty().mapNotNull { c -> (c as? JsonPrimitive)?.takeIf { !it.isString }?.intOrNull }
@@ -310,11 +322,14 @@ internal object VoiceParse {
     private fun reminder(o: JsonObject): VoiceReminder? =
         o.str("id")?.let { VoiceReminder(it, o.str("text").orEmpty(), o.ms("when"), o.str("state").orEmpty()) }
 
-    private fun note(o: JsonObject): VoiceNote? = o.str("id")?.let { id ->
+    private fun wikiAddress(state: JsonObject) = (state["wiki"] as? JsonObject)?.str("url") ?: state.str("wikiUrl")
+
+    private fun note(o: JsonObject, wiki: String?): VoiceNote? = o.str("id")?.let { id ->
         VoiceNote(
             id, o.str("text").orEmpty(), o.ms("at"),
             when (o.str("state")) { "written" -> VoiceNoteState.WRITTEN; "failed" -> VoiceNoteState.FAILED; else -> VoiceNoteState.PENDING },
-            o.str("url")?.takeIf { it.startsWith("https://") || it.startsWith("http://") },
+            o.str("url")?.let { wikiLink(it, wiki) },
+            o.str("message")?.takeIf { it.isNotBlank() },
         )
     }
 

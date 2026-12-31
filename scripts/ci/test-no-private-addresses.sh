@@ -32,10 +32,39 @@ check 1 "SOMEONE${A}Firm.CZ"
 check 1 "a${A}example.com.firm.cz"
 check 1 "git${A}github.org"
 check 0 "a@example.com b@x.xx c@sub.example.org d@y.invalid e@z.test f@w.xx git@github.com keepalive@openssh.com"
-check 0 'return this@Foo.bar; icon_16x16@2x.png user@0.service a@b.xx.json'
+check 0 'icon_16x16@2x.png user@0.service a@b.xx.json'
+check 0 "x"
+d="$TMP/$n"; printf 'return this%sFoo.bar\n' "$A" > "$d/a.kt"; git -C "$d" add a.kt
+bash "$CHECK" "$d" >/dev/null 2>&1 || { echo "FAIL this@Label in Kotlin reported"; fail=1; }
 check 1 "cd $H/somebody/repo"
 check 1 "cd $H/userother"
 check 0 "cd $H/user/repo $H/u/x $H/uzivo. $H/"
+check 1 "cd /Us""ers/somebody/repo"
+check 0 "cd /Us""ers/user/repo"
+check 1 "projects/-ho""me-somebody-repo/x.jsonl"
+check 0 "projects/-ho""me-user-repo/x.jsonl"
+for ip in fd12 fc00 fdab; do check 1 "http://[$ip:""1234::7]:22"; done
+check 0 "fc00::/7 fd00:: 2001:db8::1 fe80::1 a:fd:12"
+check 1 "to=someone%""40mailbox.org"
+check 1 "this${A}mailbox.org"
+check 0 "cd $H/somebody no-private-ok"
+# a NUL after what git looks at: text for git, so for the check too
+check 1 "$(head -c 9000 /dev/zero | tr '\0' a)
+$H/somebody"
+d="$TMP/$n"; printf '\0' >> "$d/f"; bash "$CHECK" "$d" >/dev/null 2>&1; [ $? = 1 ] || { echo "FAIL a late NUL hides the file"; fail=1; }
+# the name of a file counts
+check 0 "x"
+d="$TMP/$n"; : > "$d/someone${A}mailbox.org"; git -C "$d" add -A
+bash "$CHECK" "$d" >/dev/null 2>&1; [ $? = 1 ] || { echo "FAIL a file name passes"; fail=1; }
+# on CI the value is not printed
+out="$(CI=1 bash "$CHECK" "$d" 2>&1)"
+case "$out" in *"mailbox.org"*) echo "FAIL CI prints the value"; fail=1 ;; *"e-mail address: name of"*) ;; *) echo "FAIL CI names no place: $out"; fail=1 ;; esac
+# a JPEG with EXIF
+check 0 "x"
+d="$TMP/$n"; printf '\377\330\377\340\0\20JFIF\0\377\331' > "$d/a.jpeg"; git -C "$d" add a.jpeg
+bash "$CHECK" "$d" >/dev/null 2>&1 || { echo "FAIL a JPEG without EXIF reported"; fail=1; }
+printf '\377\330\377\341\0\20Exif\0\0\377\331' > "$d/a.jpeg"; git -C "$d" add a.jpeg
+bash "$CHECK" "$d" >/dev/null 2>&1; [ $? = 1 ] || { echo "FAIL EXIF passes"; fail=1; }
 # a binary file is left alone, an untracked one too
 check 0 "$(printf 'x')"
 d="$TMP/$n"; printf '\0 %s\n' "$H/somebody" > "$d/bin"; git -C "$d" add bin; printf '%s\n' "$H/somebody" > "$d/untracked"

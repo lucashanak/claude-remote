@@ -89,6 +89,8 @@ def embed_model(env):
 
 def embed(cfg, model, texts, seconds):
     """One vector for each text, or NoAnswer."""
+    if not cfg["modelUrl"]:
+        raise V.NoAnswer("no-model", True)
     d = V.post(cfg["modelUrl"].rstrip("/") + "/embeddings", {"model": model, "input": texts},
                {"Authorization": "Bearer sk-local"}, seconds, EMBED_MAX)
     try:
@@ -186,9 +188,8 @@ def status(env):
             if m.get("model") != embed_model(env) or "indexed" not in m:
                 return None
             out = {"docs": db.execute("SELECT COUNT(*) FROM docs").fetchone()[0], "indexed": int(m["indexed"])}
-        secure = next((u for u in cfg["wikiUrls"] if u.startswith("https://")), None)
-        if secure:  # the only host the app opens a link to
-            out["url"] = re.sub(r"/api$", "", secure)
+        if V.public_url(cfg):
+            out["url"] = V.public_url(cfg)
         with contextlib.suppress(OSError), open(flag_path(env, "wiki.problem")) as f:
             out["problem"] = f.read(64)
         return out

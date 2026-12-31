@@ -262,8 +262,13 @@ class VoiceAssistant(
             FileLogger.log(TAG, "model not warmed: ${e::class.simpleName}")
         }
         // the question entry is offered only once the server has said it can answer
+        if (!clockKnown || wantsWiki()) readState()
+    }
+
+    /** The server has not named the wiki yet (no index, an older server): its state is read again, not too often. */
+    private fun wantsWiki(): Boolean {
         val asked = stateAskedMs
-        if (!clockKnown || _overview.value?.wiki != true && (asked == null || clock() - asked >= WIKI_AGAIN_MS)) readState()
+        return _overview.value.let { it?.wiki != true || it.wikiUrl == null } && (asked == null || clock() - asked >= WIKI_AGAIN_MS)
     }
 
     /** End of speech: what was said is sorted. */
@@ -387,14 +392,13 @@ class VoiceAssistant(
     /** The documents, then the answer: asked for every [POLL_EVERY_MS], for [POLL_MS] at most and only while it is looked at. */
     private fun follow(q: VoicePhase.Wiki) {
         scope.launch {
-            if (_overview.value == null) readState() // it names the wiki's address, the only one an answer's links may lead to
             val reply = call(VoiceCommand.ask(q.id, q.text)) { o -> VoiceParse.ask(o, _overview.value?.wikiUrl)?.takeIf { it.id == q.id } }
             FileLogger.log(TAG, "ask ${q.id} (${q.text.length} chars): ${name(reply)}")
             val found = (reply as? VoiceReply.Ok)?.value
                 ?: run { onQuestion(q.id) { it.copy(problem = why(reply), lost = unsure(reply)) }; return@launch }
             // not under the hands of someone who has gone back to change it
             if (questionDraft == q.text && _phase.value !is VoicePhase.Question) questionDraft = ""
-            if (!onQuestion(q.id) { it.copy(ask = found) } || found.state != VoiceAnswerState.FOUND) return@launch
+            if (!onQuestion(q.id) { it.copy(ask = found.linked(_overview.value?.wikiUrl)) } || found.state != VoiceAnswerState.FOUND) return@launch
             val ended = withTimeoutOrNull(POLL_MS) {
                 var missed = false
                 while (true) {
@@ -407,7 +411,7 @@ class VoiceAssistant(
                     missed = unsure(next)
                     if (missed) continue
                     val got = (next as? VoiceReply.Ok)?.value
-                    onQuestion(q.id) { if (got != null) it.copy(ask = got) else it.copy(problem = why(next)) }
+                    onQuestion(q.id) { if (got != null) it.copy(ask = got.linked(_overview.value?.wikiUrl)) else it.copy(problem = why(next)) }
                     if (got == null || got.state != VoiceAnswerState.FOUND) break
                 }
             }
@@ -415,6 +419,8 @@ class VoiceAssistant(
             if (ended == null) onQuestion(q.id) { if (it.ask?.state == VoiceAnswerState.FOUND) it.copy(problem = "Odpověď zatím nepřišla.") else it }
             FileLogger.log(TAG, "ask ${q.id}: ${(_phase.value as? VoicePhase.Wiki)?.takeIf { it.id == q.id }?.ask?.state ?: "closed"}")
         }
+        // after the question, which does not wait for it: the links of the answer appear once the address is known
+        if (wantsWiki()) scope.launch { readState() }
     }
 
     /** Only while the user still looks at that very question. */
@@ -547,7 +553,13 @@ class VoiceAssistant(
                 if (changes == before || n == READS - 1) {
                     _overview.value = o
                     _serverOff.value = !o.enabled
-                    _phase.update { p -> if (p is VoicePhase.Card) o.inbox.firstOrNull { it.id == p.dictation.id }?.let { VoicePhase.Card(it) } ?: p else p }
+                    _phase.update { p ->
+                        when (p) {
+                            is VoicePhase.Card -> o.inbox.firstOrNull { it.id == p.dictation.id }?.let { VoicePhase.Card(it) } ?: p
+                            is VoicePhase.Wiki -> p.copy(ask = p.ask?.linked(o.wikiUrl))
+                            else -> p
+                        }
+                    }
                     return o
                 }
             }

@@ -25,7 +25,7 @@ class TmuxGoneSessionShellTest {
     private val sock = File(root, "s").apply { mkdirs() }
     private val gone = "claude-server-a"
     private val near = "claude-server-a--x"
-    private val sid = "573641f8-f3de-48dc-9a85-51df9bceeb9f"
+    private val sid = "aa000001-0000-4000-8000-000000000001"
     private val account = "acc"
     private val reqId = "sw-20261207T071000-3f9a"
     private val typed = File(root, "typed")

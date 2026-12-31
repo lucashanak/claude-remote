@@ -64,6 +64,19 @@ class VoiceWikiTest {
         assertNull(wiki(a).problem)
     }
 
+    @Test fun linksWaitForAServerThatNamesTheWiki() = runTest {
+        link.wikiUrl = null
+        val a = app()
+        asked(a)
+        assertEquals(listOf<String?>(null), wiki(a).ask!!.docs.map { it.url })
+        val reads = link.calls.count { it == "state" }
+        pass(5 * 60_000)
+        link.wikiUrl = "https://wiki.example.com"
+        a.dismiss(); a.typeQuestion("Kdy?"); a.ask("Kdy?"); runCurrent()
+        assertTrue(link.calls.count { it == "state" } > reads, "an overview without the address is read again")
+        assertEquals(listOf<String?>("https://wiki.example.com/doc/h"), wiki(a).ask!!.docs.map { it.url })
+    }
+
     @Test fun oneTapIsOneRequest() = runTest {
         val a = app()
         a.typeQuestion()

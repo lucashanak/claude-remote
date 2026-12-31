@@ -124,7 +124,7 @@ class VoiceServerEndToEndTest {
     }
 
     private fun config(timeoutMs: Int) =
-        File(voiceDir, "config.json").writeText("""{"modelUrl":"$base/v1","wikiUrls":["$base/api"],"collectionId":"c0000000-0000-4000-8000-000000000001","timeoutMs":$timeoutMs}""")
+        File(voiceDir, "config.json").writeText("""{"modelUrl":"$base/v1","wikiUrls":["$base/api","https://wiki.example.com/api"],"collectionId":"c0000000-0000-4000-8000-000000000001","timeoutMs":$timeoutMs}""")
 
     @AfterTest fun cleanup() {
         modelGate?.countDown()
@@ -387,7 +387,7 @@ class VoiceServerEndToEndTest {
         val shown = state().notes.single()
         assertEquals(VoiceNoteState.WRITTEN, shown.state)
         val doc = wikiDocs.values.single()
-        assertEquals("$base/doc/${doc["id"]!!.jsonPrimitive.content}", shown.url)
+        assertEquals("https://wiki.example.com/doc/${doc["id"]!!.jsonPrimitive.content}", shown.url)
         assertTrue("nápad na \\*eshop\\*" in doc["text"]!!.jsonPrimitive.content)
         assertEquals(setOf<String?>("Bearer tok-e2e"), wikiKeys.toSet())
         assertEquals("in-wiki", refused("undo", note.id))

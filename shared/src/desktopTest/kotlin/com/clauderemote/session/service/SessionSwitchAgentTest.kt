@@ -42,7 +42,7 @@ class SessionSwitchAgentTest {
     private val now get() = System.currentTimeMillis()
 
     private val TMUX = "claude-server-claude-remote-yolo--crd-b1b"
-    private val SID = "573641f8-f3de-48dc-9a85-51df9bceeb9f"
+    private val SID = "aa000001-0000-4000-8000-000000000001"
 
     private fun id(n: Int = 1) = "sw-20261207T0702%02d-3f9a".format(n)
 

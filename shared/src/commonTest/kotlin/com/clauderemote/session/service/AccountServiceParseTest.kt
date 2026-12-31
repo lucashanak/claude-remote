@@ -23,7 +23,7 @@ class AccountServiceParseTest {
           "authMethod": "claude.ai",
           "apiProvider": "firstParty",
           "email": "$email",
-          "orgId": "9044c9b4-bf0b-468e-b456-ec80d8690e8c",
+          "orgId": "aa00000a-0000-4000-8000-00000000000a",
           "orgName": "$org",
           "subscriptionType": "$plan"
         }

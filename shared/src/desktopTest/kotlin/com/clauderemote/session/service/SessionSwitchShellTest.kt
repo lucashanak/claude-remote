@@ -44,7 +44,7 @@ class SessionSwitchShellTest {
     private val procs = mutableListOf<Process>()
 
     private val tmux = "claude-server-claude-remote-yolo--crd-b1b"
-    private val sid = "573641f8-f3de-48dc-9a85-51df9bceeb9f"
+    private val sid = "aa000001-0000-4000-8000-000000000001"
 
     init {
         File(bin, "tmux").apply {
@@ -219,10 +219,10 @@ class SessionSwitchShellTest {
         events(ev("work"))
         assertEquals(SessionSwitch.SwitchRun.Busy("PROMPT_CHANGED"), sw())
         // `work` after the limit was answered: a user record after the rate_limit one (shape of 2.1.337, no content)
-        transcript("""{"parentUuid":"1b898c6f","isSidechain":false,"type":"user","message":{"role":"user","content":"x"},"uuid":"u1","sessionId":"$sid"}""")
+        transcript("""{"parentUuid":"aa000003","isSidechain":false,"type":"user","message":{"role":"user","content":"x"},"uuid":"u1","sessionId":"$sid"}""")
         assertEquals(SessionSwitch.SwitchRun.Busy("PROMPT_CHANGED"), sw())
         // a later assistant answer, no error: working again
-        transcript("""{"parentUuid":"1b898c6f","isSidechain":false,"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"ok"}]},"uuid":"a1","sessionId":"$sid"}""")
+        transcript("""{"parentUuid":"aa000003","isSidechain":false,"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"ok"}]},"uuid":"a1","sessionId":"$sid"}""")
         assertEquals(SessionSwitch.SwitchRun.Busy("PROMPT_CHANGED"), sw())
         // the live `stop bg` (line 105 of the archive: background tasks still run), no limit in the transcript
         plainTranscript()

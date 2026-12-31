@@ -47,7 +47,7 @@ class VoiceAssistantTest {
     /** A dictation sorted into one item that waits for "Odeslat". */
     private fun TestScope.waiting(a: VoiceAssistant, kind: VoiceKind = VoiceKind.PROMPT): VoiceItem {
         prompt(kind = kind)
-        a.submitText("řekni kontextě ať to otestuje"); runCurrent()
+        a.submitText("řekni korvettě ať to otestuje"); runCurrent()
         return assertIs<VoicePhase.Card>(a.phase.value).dictation.items.single()
     }
 

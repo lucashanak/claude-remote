@@ -837,8 +837,8 @@ server never sends one. `act` changes an item, a todo or a reminder, `state` is 
 - **Off**: `~/.claude-remote/voice.off` (submit and retry answer `off`, notes wait; todos can still be changed). Settings:
   `voice/config.json` (`modelUrl`, `model`, `wikiUrls`, `collectionId`, `tokenFile`, `tokenKey`, `timeoutMs`; defaults
   `~/.config/outline.env`, `OUTLINE_TOKEN`). Nothing names a model or a wiki by itself: without `modelUrl` dictations stay unsorted,
-  without `wikiUrls`/`collectionId` notes wait, without `wikiUrls` the search is off. `state.wiki.url` (the https one of `wikiUrls`)
-  is the only host the app opens a link to. The model of `cr-digest briefing --summary`: `JARVIS_LLM_URL`, else `llmUrl` in
+  without `wikiUrls`/`collectionId` notes wait, without `wikiUrls` the search is off. `state.wiki.url`, else `state.wikiUrl` while there
+  is no index (both the https one of `wikiUrls`), is the only host the app opens a link to. The model of `cr-digest briefing --summary`: `JARVIS_LLM_URL`, else `llmUrl` in
   `jarvis/config.json`, else none. `JARVIS_VOICE_SPAWN=0` starts no child (tests).
 - Transcripts go 90 days after they came, with their results and the notes already written; todos and reminders stay. `_prune` rewrites
   the journal before the outbox: the other way round a kill in between would write old notes to the wiki again. The text of

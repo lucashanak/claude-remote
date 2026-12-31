@@ -341,11 +341,11 @@ class ClaudeConfigTest {
         // resume = null emits both branches behind a server-side existence check.
         val cmd = ClaudeConfig.buildRestartCommand(
             "sess", "korvetta", ClaudeMode.NORMAL, ClaudeModel.DEFAULT,
-            "03b6128c-011e-45b6-899b-7ec5aabacf33", resume = null,
+            "aa000004-0000-4000-8000-000000000004", resume = null,
         )
-        assertTrue("/.claude/projects/*/03b6128c-011e-45b6-899b-7ec5aabacf33.jsonl" in cmd)
-        assertTrue("--resume 03b6128c-011e-45b6-899b-7ec5aabacf33" in cmd)
-        assertTrue("--session-id 03b6128c-011e-45b6-899b-7ec5aabacf33" in cmd)
+        assertTrue("/.claude/projects/*/aa000004-0000-4000-8000-000000000004.jsonl" in cmd)
+        assertTrue("--resume aa000004-0000-4000-8000-000000000004" in cmd)
+        assertTrue("--session-id aa000004-0000-4000-8000-000000000004" in cmd)
         // resume is the THEN branch: with a transcript present it must win.
         assertTrue(cmd.indexOf("--resume") < cmd.indexOf("--session-id"))
     }

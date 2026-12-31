@@ -24,7 +24,7 @@ class SessionSwitchContractTest {
 
     private val golden = SessionSwitchRequest(
         id = "sw-20261207T071000-3f9a", at = 1796627400000, expires = 1796628000000,
-        tmux = "claude-server-claude-remote-yolo--crd-b1b", claudeSessionId = "573641f8-f3de-48dc-9a85-51df9bceeb9f",
+        tmux = "claude-server-claude-remote-yolo--crd-b1b", claudeSessionId = "aa000001-0000-4000-8000-000000000001",
         from = "default", to = "libor-korvetta-xx", why = "účet výchozí stojí na limitu",
         ops = "x-20261207T070958-1a2b",
     )
@@ -88,7 +88,7 @@ class SessionSwitchContractTest {
         assertNull(SessionSwitch.parseRequest(r.replace(golden.ops!!, "x-1'; rm -rf ~")), "ops charset")
         assertNull(SessionSwitch.parseRequest(r.dropLast(5)), "torn")
         assertEquals(null, SessionSwitch.parseRequest(r.replace("\"ops\":\"${golden.ops}\"", "\"ops\":null"))?.ops)
-        assertNull(SessionSwitch.parseRequest(r.replace("573641f8-f3de-48dc-9a85-51df9bceeb9f", "a b"))!!.claudeSessionId, "a bad uuid is no uuid")
+        assertNull(SessionSwitch.parseRequest(r.replace("aa000001-0000-4000-8000-000000000001", "a b"))!!.claudeSessionId, "a bad uuid is no uuid")
     }
 
     @Test fun thePollSplitsRequestsAndResultsAndAHalfAnswerIsNothing() {
@@ -189,8 +189,8 @@ class SessionSwitchContractTest {
 
     @Test fun aConversationIdIsAUuidAndNothingElse() {
         val r = fixture("request.json")
-        for (bad in listOf("--dangerously-skip-permissions", "-573641f8-f3de-48dc-9a85-51df9bceeb9", "573641F8-F3DE-48DC-9A85-51DF9BCEEB9F",
-            "573641f8f3de48dc9a8551df9bceeb9f", "573641f8-f3de-48dc-9a85-51df9bceeb9f0", "abcdefgh")) {
+        for (bad in listOf("--dangerously-skip-permissions", "-aa000001-f3de-48dc-9a85-51df9bceeb9", "AA000001-0000-4000-8000-000000000001",
+            "aa000001f3de48dc9a8551df9bceeb9f", "aa000001-0000-4000-8000-0000000000010", "abcdefgh")) {
             assertNull(SessionSwitch.parseRequest(r.replace(golden.claudeSessionId!!, bad))!!.claudeSessionId, bad)
         }
         assertEquals(golden.claudeSessionId, SessionSwitch.parseRequest(r)!!.claudeSessionId)

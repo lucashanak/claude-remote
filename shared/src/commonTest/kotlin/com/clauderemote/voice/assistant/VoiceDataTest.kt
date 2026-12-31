@@ -60,7 +60,7 @@ class VoiceDataTest {
         val o = assertIs<VoiceReply.Ok<VoiceOverview>>(VoiceParse.reply(out(
             """{"ok":true,"enabled":false,"now":5,"todos":[{"id":"t","text":"mléko","due":null,"allDay":false,"state":"done","createdAt":1,"doneAt":2}],
             "reminders":[{"id":"r","text":"zubař","when":9,"state":"open"}],"inbox":[{"id":"d","at":3,"text":"x","state":"unsorted","items":[{"id":"d-1","kind":"unsorted","text":"x","state":"waiting"}]}],
-            "notes":[{"id":"n","at":4,"text":"a","state":"written","url":"https://wiki/doc"},{"id":"m","text":"b","state":"failed","url":"javascript:alert(1)"}]}""".replace("\n", ""),
+            "wikiUrl":"https://wiki","notes":[{"id":"n","at":4,"text":"a","state":"written","url":"https://wiki/doc"},{"id":"m","text":"b","state":"failed","url":"javascript:alert(1)"}]}""".replace("\n", ""),
         ), VoiceParse::overview)).value
         assertFalse(o.enabled)
         assertEquals(listOf(VoiceTodo("t", "mléko", null, false, true, 1, 2)), o.todos)
@@ -143,6 +143,7 @@ class VoiceDataTest {
             "https://wiki.example.com@evil.xx/", "https://u:p@wiki.example.com/", "https://wiki.example.com:8443/", "https://evil.cz\\@wiki.example.com/",
             "javascript:alert(1)", "file:///etc/passwd", "intent://wiki.example.com/#Intent;end", "//wiki.example.com/doc/x", "/doc/x", "https://wiki.example.com/a b", "",
         ).forEach { assertNull(wikiLink(it, "https://wiki.example.com"), it) }
+        assertEquals("https://wiki.example.com:8443/x", wikiLink("https://wiki.example.com:8443/x", "https://wiki.example.com:8443"))
         listOf(null, "", "http://wiki.example.com", "wiki.example.com", "https://other.example.com").forEach { assertNull(wikiLink("https://wiki.example.com/doc/x", it), it) }
     }
 

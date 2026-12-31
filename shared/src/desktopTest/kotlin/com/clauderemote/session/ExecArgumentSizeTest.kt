@@ -253,7 +253,7 @@ class ExecArgumentSizeTest {
         // F5f kontrakt A: the poll, the claim, the give-back and the result, with the longest name and `ops` a request
         // may carry in their worst bytes (3-byte letters; the result's error at its 300-char cap)
         val sw = com.clauderemote.session.service.SessionSwitchRequest(
-            "sw-20261207T070200-3f9a", 1L, 2L, "„".repeat(TmuxNameParser.NAME_MAX), "573641f8-f3de-48dc-9a85-51df9bceeb9f",
+            "sw-20261207T070200-3f9a", 1L, 2L, "„".repeat(TmuxNameParser.NAME_MAX), "aa000001-0000-4000-8000-000000000001",
             "default", "libor-korvetta-xx", "x".repeat(300), "x-" + "a".repeat(80),
         )
         out["session switch poll (SessionSwitch.POLL)"] = com.clauderemote.session.service.SessionSwitch.POLL

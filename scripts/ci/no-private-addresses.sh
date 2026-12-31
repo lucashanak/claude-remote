@@ -1,17 +1,20 @@
 #!/usr/bin/env bash
-# The repo is public: fails when a tracked text file holds what looks like somebody's own address. Generic on purpose:
-# it knows only the shapes, never a real value. Test: test-no-private-addresses.sh.
-#   RFC1918 / CGNAT IPv4 literals      other than the invented ones and range bounds below
-#   e-mail addresses                   other than under example.*, .example/.invalid/.test/.xx and a few protocol names
-#   /home/<name>                       other than the placeholder names below
-# Invent with 192.0.2.x, 10.0.0.x of the list, someone@example.com, /home/user.
+# The repo is public: fails when a tracked file (its text or its name) holds what looks like somebody's own address.
+# Generic on purpose: it knows only the shapes, never a real value. A PUBLIC HOST NAME cannot be recognised this way (nothing
+# tells somebody's domain from any other one): that stays with review. Test: test-no-private-addresses.sh.
+#   RFC1918 / CGNAT IPv4, private IPv6 (fc00::/7)  other than the invented ones and range bounds below
+#   e-mail addresses (also with %40)               other than under example.*, .example/.invalid/.test/.xx and protocol names
+#   /home/<name>, /Users/<name>, -home-<name>-     other than the placeholder names below
+#   JPEG files                                     with an EXIF block
+# Invent with 192.0.2.x, 10.0.0.x of the list, someone@example.com, /home/user. A line that must hold such a value carries
+# the marker "no-private-ok". On CI (CI or GITHUB_ACTIONS set) only the place and the kind are printed, never the value.
 # usage: no-private-addresses.sh [REPO_DIR]
 set -uo pipefail
 ROOT="${1:-$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)}"
 git -C "$ROOT" rev-parse --git-dir >/dev/null || exit 2
 # Python: the regex engine of git grep takes minutes on the long lines of the golden files.
 exec python3 -I - "$ROOT" <<'PY'
-import os, re, subprocess, sys
+import ipaddress, os, re, subprocess, sys
 
 root = sys.argv[1]
 # the invented addresses the tree uses, and the bounds of the ranges themselves
@@ -20,8 +23,11 @@ IPS = set("10.0.0.0 10.0.0.1 10.0.0.2 10.0.0.5 10.0.0.9 10.0.0.42 10.255.255.1 1
           "100.64.0.0 100.64.0.1 100.64.0.7 100.101.102.103 100.127.255.254 100.127.255.255".split())
 HOMES = set("user userx use xuser u uzivo l dev x ubuntu someone secret other old".split())
 IP = re.compile(r"(?<![0-9.])[0-9]{1,3}(?:\.[0-9]{1,3}){3}(?!\.?[0-9])")
+IP6 = re.compile(r"(?<![0-9A-Za-z:])[fF][cCdD][0-9a-fA-F]{2}:[0-9a-fA-F:]*")
 MAIL = re.compile(r"(?<![A-Za-z0-9._%+-])([A-Za-z0-9._%+-]+)@([A-Za-z0-9.-]+\.[A-Za-z]{2,})")
-HOME = re.compile(r"/home/([A-Za-z0-9._-]+)")
+HOME = re.compile(r"/(?:home|Users)/([A-Za-z0-9._-]+)|(?<![A-Za-z0-9])-home-([A-Za-z0-9._]+)-")
+EXIF = re.compile(rb"\xff\xe1[\s\S]{2}Exif\x00\x00")
+CI = bool(os.environ.get("CI") or os.environ.get("GITHUB_ACTIONS"))
 
 
 def private(ip):
@@ -29,29 +35,69 @@ def private(ip):
     return a == 10 or (a, b) == (192, 168) or a == 172 and 16 <= b <= 31 or a == 100 and 64 <= b <= 127
 
 
-def own_mail(who, dom):
+def private6(text):
+    try:
+        ip = ipaddress.IPv6Address(text[:-1] if text.endswith(":") and not text.endswith("::") else text)
+    except ValueError:
+        return False
+    # range bounds, Tailscale's published prefix and two invented hosts in it
+    return str(ip) not in ("fc00::", "fd00::", "fd7a:115c:a1e0::", "fd7a:115c:a1e0::1", "fd7a:115c:a1e0::2")
+
+
+def own_mail(who, dom, name):
     dom = dom.lower()
     return not (re.search(r"(^|\.)example\.(com|org|net|cz)(\.json)?$|\.(example|invalid|test|xx)(\.json)?$", dom)
                 or dom in ("openssh.com", "libssh.org")  # names of SSH algorithms
                 or f"{who}@{dom}" in ("git@github.com", "noreply@anthropic.com")
-                or who == "this" or re.match(r"[0-9]+x\.png$|[0-9]+\.service$", dom))  # this@Label, icon@2x.png, user@0.service
+                or who == "this" and name.endswith((".kt", ".kts"))  # this@Label
+                or re.match(r"[0-9]+x\.png$|[0-9]+\.service$", dom))  # icon@2x.png, user@0.service
+
+
+def look(line, name):
+    """[(kind, value)] of one line or file name."""
+    hits = [("private address", m) for m in IP.findall(line) if private(m) and m not in IPS]
+    hits += [("private address", m) for m in IP6.findall(line) if private6(m)]
+    mail = line.replace("%40", "@")
+    if "@" in mail:
+        hits += [("e-mail address", m[0]) for m in MAIL.finditer(mail) if own_mail(m[1], m[2], name)]
+    for m in HOME.finditer(line):
+        who = (m[1] or m[2]).rstrip(".")
+        if who and who not in HOMES:
+            hits.append(("home directory", m[0]))
+    return hits
 
 
 found = []
-for name in subprocess.check_output(["git", "-C", root, "ls-files", "-z"]).split(b"\0"):
-    path = os.path.join(os.fsencode(root), name)
-    if not name or os.path.islink(path) or not os.path.isfile(path):
+
+
+def report(kind, place, value):
+    found.append(f"{kind}: {place}" if CI else f"{kind}: {place}: {value}")
+
+
+for raw_name in subprocess.check_output(["git", "-C", root, "ls-files", "-z"]).split(b"\0"):
+    if not raw_name:
         continue
-    with open(path, "rb") as f:
-        raw = f.read()
-    if b"\0" in raw:
-        continue  # binary
+    name = raw_name.decode("utf-8", "replace")
+    shown = name
+    for kind, value in look(name, name):
+        shown = shown.replace(value, "***") if CI else shown
+        report(kind, "name of " + shown, value)
+    path = os.path.join(os.fsencode(root), raw_name)
+    if os.path.islink(path):
+        raw = os.readlink(path)
+    elif os.path.isfile(path):
+        with open(path, "rb") as f:
+            raw = f.read()
+    else:
+        continue
+    if raw[:2] == b"\xff\xd8" and EXIF.search(raw):
+        report("EXIF block", shown, "APP1 Exif")
+    if b"\0" in raw[:8000]:
+        continue  # binary, as git decides it
     for n, line in enumerate(raw.decode("utf-8", "replace").split("\n"), 1):
-        at = f"{os.fsdecode(name)}:{n}"
-        found += [f"private address: {at}: {m}" for m in IP.findall(line) if private(m) and m not in IPS]
-        if "@" in line:
-            found += [f"e-mail address: {at}: {m[1]}@{m[2]}" for m in MAIL.finditer(line) if own_mail(m[1], m[2])]
-        found += [f"home directory: {at}: /home/{m}" for m in HOME.findall(line) if m.rstrip(".") and m.rstrip(".") not in HOMES]
+        if "no-private-ok" not in line:
+            for kind, value in look(line, name):
+                report(kind, f"{shown}:{n}", value)
 if found:
     print("\n".join(found))
     print(f"no-private-addresses: {len(found)} finding(s); see the head of no-private-addresses.sh", file=sys.stderr)

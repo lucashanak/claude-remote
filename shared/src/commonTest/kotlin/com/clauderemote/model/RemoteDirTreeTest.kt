@@ -488,14 +488,14 @@ class RemoteDirTreeTest {
             appendLine("/home/user")
             appendLine(RemoteDirScan.DIRS_MARKER)
             appendLine("/home/user/claude-remote/")
-            appendLine("/home/user/rag/")
+            appendLine("/home/user/docs/")
         }
         val tree = RemoteDirScan.parseFallback("~", output)
 
         // Filed under the DISPLAY root, which is what the picker asks for.
-        assertEquals(listOf("~/claude-remote", "~/rag"), tree.children("~").map { it.path })
+        assertEquals(listOf("~/claude-remote", "~/docs"), tree.children("~").map { it.path })
         assertTrue(tree.hasListing("~"))
-        assertTrue(tree.contains("~/rag"))
+        assertTrue(tree.contains("~/docs"))
         // No metadata is available from `ls`, so nothing is ranked as a project.
         assertTrue(tree.children("~").none { it.isProject })
         assertTrue(tree.children("~").all { it.mtimeSeconds == 0L })

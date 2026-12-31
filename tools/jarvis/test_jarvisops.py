@@ -423,11 +423,11 @@ class OpenTest(Base):
         self.assertEqual(self.actions(), [])
 
     def test_a_new_project_is_proposed_and_yes_makes_the_folder_and_opens_it(self):
-        path = os.path.join(os.path.realpath(self.fx.home), "predprodej")
+        path = os.path.join(os.path.realpath(self.fx.home), "zkusebnice")
         self.named(projects=[])
-        rc, out, err = self.sessions_cli("open", "predprodej", "--new", "--task", "Navrhni předprodej vstupenek.")
+        rc, out, err = self.sessions_cli("open", "zkusebnice", "--new", "--task", "Navrhni předprodej vstupenek.")
         self.assertEqual(rc, 0, err)
-        self.assertIn("„Založím novou složku predprodej a otevřu v ní predprodej na účtu", out)
+        self.assertIn("„Založím novou složku zkusebnice a otevřu v ní zkusebnice na účtu", out)
         self.assertIn("nová složka", out)
         self.assertFalse(os.path.exists(path))  # nothing before his yes
         self.assertEqual(self.actions(), [])
@@ -439,16 +439,16 @@ class OpenTest(Base):
         finally:
             os.umask(old)
         self.assertEqual(rec["state"], "done", msg)
-        self.assertIn("Založil jsem složku ~/predprodej. Otevřel jsem predprodej", msg)
-        self.assertIsNone(self.m.check_high_impact(p["target"]))  # `predprodej` is no PROD session: it can get mail
+        self.assertIn("Založil jsem složku ~/zkusebnice. Otevřel jsem zkusebnice", msg)
+        self.assertIsNone(self.m.check_high_impact(p["target"]))  # `zkusebnice` is no PROD session: it can get mail
         self.assertEqual(os.stat(path).st_mode & 0o777, 0o755)
         o = self.actions()[0]
         self.assertEqual(o[o.index("--folder") + 1], path)
 
     def test_a_new_project_from_lukas_shell_goes_at_once(self):
-        rc, out, err = self.sessions_cli("open", "~/koncert", "--new", env=self.app_env())
+        rc, out, err = self.sessions_cli("open", "~/koberec", "--new", env=self.app_env())
         self.assertEqual(rc, 0, err)
-        self.assertTrue(os.path.isdir(os.path.join(self.fx.home, "koncert")))
+        self.assertTrue(os.path.isdir(os.path.join(self.fx.home, "koberec")))
         self.assertEqual(len(self.actions()), 1)
 
     def test_a_new_project_never_reaches_another_folder(self):
@@ -473,11 +473,11 @@ class OpenTest(Base):
 
     def test_a_failed_open_tells_of_the_folder_and_the_retry_uses_it(self):
         self.resp("open", "FAILED rc=1\n")
-        rc, out, _ = self.sessions_cli("open", "koncert", "--new", env=self.app_env())
+        rc, out, _ = self.sessions_cli("open", "koberec", "--new", env=self.app_env())
         self.assertEqual(rc, 1)
-        self.assertIn("Složka ~/koncert zůstala založená.", out)
-        rc, out, _ = self.sessions_cli("open", "koncert", "--new")
-        self.assertIn("„Použiju prázdnou složku koncert a otevřu v ní", out)
+        self.assertIn("Složka ~/koberec zůstala založená.", out)
+        rc, out, _ = self.sessions_cli("open", "koberec", "--new")
+        self.assertIn("„Použiju prázdnou složku koberec a otevřu v ní", out)
 
     def test_a_production_folder_gets_no_task_even_when_the_alias_cuts_its_name(self):
         rc, _, err = self.sessions_cli("open", "prod-api", "--new", "--alias", "a" * 40, "--task", "x")
@@ -485,9 +485,9 @@ class OpenTest(Base):
         self.assertIn("PROD/DB-/deploy", err)
 
     def test_a_folder_that_appeared_before_the_yes_is_left_alone(self):
-        self.sessions_cli("open", "koncert", "--new")
+        self.sessions_cli("open", "koberec", "--new")
         p = self.ops.proposals(self.fx.clock.ms)[0]
-        os.makedirs(os.path.join(self.fx.home, "koncert", "cizi"))
+        os.makedirs(os.path.join(self.fx.home, "koberec", "cizi"))
         rec, msg = self.ops.decide(p["id"], True, "app:x")
         self.assertEqual(rec["state"], "failed")
         self.assertIn("už existuje", msg)

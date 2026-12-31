@@ -49,7 +49,7 @@ def fixture_lines(name):
 class ContractTest(unittest.TestCase):
     def test_request_is_the_golden_file_byte_for_byte(self):
         req = JS.build_request("sw-20261207T071000-3f9a", 1796627400000, "claude-server-claude-remote-yolo--crd-b1b",
-                               "573641f8-f3de-48dc-9a85-51df9bceeb9f", "default", KORVETTA,
+                               "aa000001-0000-4000-8000-000000000001", "default", KORVETTA,
                                "účet výchozí stojí na limitu", "x-20261207T070958-1a2b")
         with open(os.path.join(FIX, "session-switch", "request.json"), encoding="utf-8") as f:
             self.assertEqual(JS.request_text(req), f.read())
@@ -2377,7 +2377,7 @@ class Round5Test(WorkerBase):
         "Přesuň {t} nе", "Přesuň {t} na korvetta, už nemá limit", "Přesuň {t} na libor@korvetta.xx, ať nestojí",
         "Přesuň network-api na korvetta", "Přesuň {t}, next time ask", "Přesuň např. {t}", "Přesuň {t} atd.",
         "pr\u030cesun\u030c", "Přesuň {t} na a@b.xx", "přesuň {t} za 1.5 hodiny", "Přesuň {t}\r\nnechci",
-        "Přesuň {t}\u2028na jiný účet", "Přesuň {t} na libor@korvetta.xx", "Přesuň {t} na kontextu.",
+        "Přesuň {t}\u2028na jiný účet", "Přesuň {t} na libor@korvetta.xx", "Přesuň {t} na korvettu.",
         "Přesuň {t} na korvetta…", "Přesuň {t}, jo?", "Přesuň {o} {t} nechci", "PŘESUŇ {t}", "přesuň {t}",
         "Přepni {t} na korvetta", "presun {t}", "Přesunout {t}", "Přesuň ty na limitu",
         "Přesuň ty na limitu, {t} až potom", "přesuň ty vyčerpané kromě {t}", "Přesuň {o}. {t} by šlo taky, uvidíme",

@@ -38,6 +38,8 @@ class FakeVoiceLink(private val now: () -> Long = { 1_800_000_000_000 }) : Voice
 
     /** The server can answer from the wiki (`state` says so). */
     var wiki = false
+    /** null = an older server: it names no address. */
+    var wikiUrl: String? = "https://wiki.example.com"
     /** What a search finds, and what `answer` then says. */
     var docs: List<FakeDoc> = emptyList()
     var answerState = "found"
@@ -169,7 +171,7 @@ class FakeVoiceLink(private val now: () -> Long = { 1_800_000_000_000 }) : Voice
 
     private fun state() = buildJsonObject {
         put("ok", true); put("enabled", enabled); put("now", now())
-        put("wiki", if (wiki) buildJsonObject { put("docs", 752); put("indexed", now()); put("url", "https://wiki.example.com") } else JsonNull)
+        put("wiki", if (wiki) buildJsonObject { put("docs", 752); put("indexed", now()); wikiUrl?.let { put("url", it) } } else JsonNull)
         put("todos", JsonArray(todos.map(::todo)))
         put("reminders", JsonArray(reminders.map(::reminder)))
         put("inbox", JsonArray(dictations.values.reversed().filter { d -> d.items.any { it.state == VoiceItemState.WAITING } }.map(::dictation)))

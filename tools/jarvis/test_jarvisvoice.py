@@ -742,6 +742,13 @@ class WikiTest(Base):
             self.later(30)
             self.assertEqual((self.flush(), self.wiki.server.seen), (0, []))
         self.assertEqual({n["state"] for n in self.state()["notes"]}, {"pending"})
+        self.assertEqual({n["message"] for n in self.state()["notes"]}, {"Wiki není na serveru nastavená, poznámka čeká."})
+        trigger = V.FlushTrigger(self.fx.env(), spawn=lambda: None)
+        open(self.file("pruned"), "w").close()
+        self.assertFalse(trigger.tick(int(time.time() * 1000)))
+        with open(self.file("config.json"), "w") as f:
+            f.write("{broken")
+        self.assertIn("nejde přečíst", self.state()["notes"][0]["message"])
 
     def test_nothing_of_anybody_is_the_default(self):
         with open(self.file("config.json"), "w") as f:

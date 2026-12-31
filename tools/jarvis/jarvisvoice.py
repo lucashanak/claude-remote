@@ -452,6 +452,26 @@ def config(env):
             "timeoutMs": ms if isinstance(ms, int) and not isinstance(ms, bool) and 100 <= ms <= 15000 else TIMEOUT_MS}
 
 
+def public_url(cfg):
+    """The https address of the wiki, the only one the app opens a link to; None = none."""
+    secure = next((u for u in cfg["wikiUrls"] if u.startswith("https://")), None)
+    return secure and re.sub(r"/api$", "", secure)
+
+
+def notes_ready(cfg):
+    return bool(cfg["wikiUrls"] and cfg["collectionId"])
+
+
+def notes_held(env):
+    """Why no note can be written to the wiki, in Czech; None = the settings are there."""
+    if notes_ready(config(env)):
+        return None
+    path = os.path.join(data_dir(env), "config.json")
+    if os.path.lexists(path) and not isinstance(J.read_json(path, None), dict):
+        return "Nastavení serveru (voice/config.json) nejde přečíst, poznámka čeká."
+    return "Wiki není na serveru nastavená, poznámka čeká."
+
+
 def read_lines(path):
     try:
         with open(path, "rb") as f:
@@ -1103,9 +1123,13 @@ class Voice:
         waits = [d for d in p.dicts.values() if d["state"] != "blocked" and any(p.items[i]["state"] == "waiting" for i in d["items"])]
         waits.sort(key=lambda d: -d["at"])
         notes = sorted((n for n in p.notes.values() if n["state"] != "cancelled"), key=lambda n: -n["at"])
-        return {"enabled": not is_off(self.env), "now": now, "todos": todos,
+        held, address_ = notes_held(self.env), public_url(config(self.env))
+        shown = [p.view_note(n["id"]) for n in notes[:20]]
+        if held:
+            shown = [dict(n, message=held) if n["state"] != "written" else n for n in shown]
+        return {"enabled": not is_off(self.env), "now": now, "todos": todos, **({"wikiUrl": address_} if address_ else {}),
                 "reminders": [p.view_reminder(r["id"]) for r in sorted(p.reminders.values(), key=lambda r: r["due"]) if r["state"] == "open"],
-                "inbox": [p.view_dict(d["id"]) for d in waits[:50]], "notes": [p.view_note(n["id"]) for n in notes[:20]]}
+                "inbox": [p.view_dict(d["id"]) for d in waits[:50]], "notes": shown}
 
     # ------------------------------------------------------------------ the wiki
 
@@ -1114,7 +1138,7 @@ class Voice:
         until the undo of its note, and of others dictated meanwhile, is over."""
         done = 0
         cfg = config(self.env)
-        wait = wait and bool(cfg["wikiUrls"] and cfg["collectionId"])  # without a wiki there is nothing to wait for
+        wait = wait and notes_ready(cfg)  # without a wiki there is nothing to wait for
         for k in range(20 if wait else 1):
             if wait:
                 due = next_due(self.env)
@@ -1141,7 +1165,7 @@ class Voice:
                 return None
             while not is_off(self.env):
                 now, cfg = self.env.now_ms(), config(self.env)
-                ready = cfg["wikiUrls"] and cfg["collectionId"]  # else the notes wait
+                ready = notes_ready(cfg)  # else the notes wait
                 with self.lock():
                     p = self.load(now)
                     due = [n for n in p.notes.values() if ready and n["state"] in WAITING and n["due"] <= now]
@@ -1355,7 +1379,7 @@ class FlushTrigger:
             key = None
         if key != self.key:
             self.key, self.due = key, next_due(self.env) if key else None
-        go = self.due is not None and self.due + 2000 <= now  # the child of the submit goes first
+        go = self.due is not None and self.due + 2000 <= now and notes_ready(config(self.env))  # the child of the submit goes first
         if not go:
             try:
                 go = now - os.stat(os.path.join(d, "pruned")).st_mtime * 1000 >= DAY_MS

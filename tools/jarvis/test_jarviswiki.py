@@ -178,6 +178,17 @@ class WikiAskTest(Base):
         self.assertEqual(self.sql("SELECT COUNT(*) FROM chunks WHERE vec IS NULL"), [(0,)])
         self.assertNotIn("problem", W.status(self.env))
 
+    def test_a_wiki_without_a_model_is_searched_by_words_and_asks_none(self):
+        self.refresh()
+        self.config(wikiUrls=[self.fake.server.url + "/api"], modelUrl=None)
+        before = len(self.fake.calls("/embeddings"))
+        _, sources, _, by_stems = W.find(self.env, V.config(self.env), "Kdy se posílají faktury?")
+        self.assertTrue(by_stems and sources)
+        self.fake.doc(1, "Fakturace", "Nové znění.")
+        with contextlib.redirect_stderr(io.StringIO()):
+            self.assertIsNone(self.refresh())
+        self.assertEqual((len(self.fake.calls("/embeddings")), W.status(self.env)["problem"]), (before, "no-model"))
+
     def test_a_dead_model_server_stops_the_refresh_at_once(self):
         self.refresh()
         self.fake.doc(1, "Fakturace", "Nové znění.")
