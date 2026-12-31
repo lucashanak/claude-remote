@@ -737,17 +737,85 @@ class ReplyServerCommandTest {
     @Test fun aDialogDrawnBetweenTheTextAndItsEnterGetsNoEnter() {
         events(ev("work", 1_000))
         onType.writeText(screenBecomes(PERM_SCREEN) + "\n")
-        assertEquals("STALE_TYPED paste %3 1", text(ServerExpectation.Working), "seen while it waits for the text")
+        assertEquals(" paste %3 1", text(ServerExpectation.Working), "seen while it waits for the text")
         screen.writeText(box())
         File(root, "at-key").writeText(screenBecomes(PERM_SCREEN) + "\n")
-        assertEquals("STALE_TYPED paste %3 1", text(ServerExpectation.Working), "seen by the call with the Enter")
+        assertEquals(" paste %3 1", text(ServerExpectation.Working), "seen by the call with the Enter")
     }
 
     /** Claude took the keys away and has not drawn yet: the text does not show up in the box, so Enter would go to nobody knows what. */
     @Test fun aTextThatIsNotSeenInTheBoxGetsNoEnter() {
         events(ev("work", 1_000))
         File(root, "deaf").writeText("")
-        assertEquals("STALE_TYPED paste %3 1", text(ServerExpectation.Working))
+        assertEquals(" paste %3 1", text(ServerExpectation.Working), "and nobody says that it stands there")
+    }
+
+    private fun newEvent(ev: String = "work") = "printf '%s\\n' '${ev(ev, 3_000)}' >> '$home/.cache/claude-remote/events'"
+
+    /** What Claude 2.1.358 shows of a text in its box: the whole, the last rows of a long one, a mark for a very long one. */
+    @Test fun aTextThatStandsInTheBoxWithoutItsEnterIsSaidToBeTyped() {
+        for ((what, shown) in listOf(
+            "short" to box("1"), "taller than its box" to "❯ ahoj\n─── ↑ 10 more $rule20\n  slovo\n  1\n$rule20\n", "a mark" to box("[Pasted text #1 +8 lines]"),
+        )) {
+            events(ev("work", 1_000)); screen.writeText(box())
+            onType.writeText(screenBecomes(shown) + "\n" + newEvent() + "\n")
+            assertEquals("STALE_TYPED paste %3 1", text(ServerExpectation.Working), what)
+        }
+    }
+
+    /** A Claude held up around the paste draws a question first, which swallows the text: it stands nowhere. `SENDING` stays the last word. */
+    @Test fun aTextThatStandsNowhereIsNotSaidToBeTyped() {
+        for ((what, shown) in listOf(
+            "a question" to "❯ 1\n\n$ASK_SCREEN", "a permission" to PERM_SCREEN, "an empty box" to box(), "nothing" to "",
+        )) for (event in listOf(newEvent("ask"), "")) {
+            events(ev("work", 1_000)); screen.writeText(box())
+            onType.writeText(screenBecomes(shown) + "\n" + event + "\n")
+            assertEquals(" paste %3 1", text(ServerExpectation.Working), "$what, $event")
+        }
+        assertEquals(RefuseReason.MAYBE_SENT, ReplyGuard.serverResult("CR_REPLY SENDING"))
+        events(ev("stop", 1_000)); drawScreen(null); sent.delete()
+        onType.writeText(screenBecomes(ASK_SCREEN) + "\n")
+        assertEquals("" to true, voice() to claimed(), "of a spoken text too, and its claim stays")
+    }
+
+    /** The same for a typed answer: it stands in the question's own answer, whose footer says so. Screens of 2.1.358. */
+    @Test fun aTypedAnswerIsSaidToBeTypedOnlyWhileItStandsThere() {
+        val ask = ServerExpectation.Dialog("ask", 2_000)
+        val own = "  ↑/↓ to navigate · enter to submit · ctrl+g to edit in VS Code · esc to cancel\n"
+        fun q(rows: String, foot: String) = "$RULE\n  Ask · Barva\n\n  Jakou barvu?\n$rows\n$foot"
+        val select = "  ↑/↓ to navigate · enter to select · esc to cancel\n"
+        val opened = q("  ❯ 1. Červená\n    2. Modrá\n    3. Type something else\n", select)
+        val ownEmpty = q("    1. Červená\n    2. Modrá\n  ❯ 3. Type something else\n", own)
+        fun got(before: String, after: String, event: String = newEvent("askdone")): String {
+            events(ev("work", 1_000), ev("ask", 2_000)); screen.writeText(before); File(root, "deaf").writeText("")
+            onType.writeText(screenBecomes(after) + "\n" + event + "\n")
+            return text(ask, "zelená").also { File(root, "deaf").delete() }
+        }
+        val typed = "STALE_TYPED paste %3 zelená"; val nobodyKnows = " paste %3 zelená"
+        assertEquals(typed, got(opened, q("    1. Červená\n    2. Modrá\n  ❯ 3. zelená\n", own)))
+        assertEquals(typed, got(ownEmpty, q("    1. Červená\n    2. Modrá\n  ❯ 3. zelená\n", own)), "its own answer had the focus before")
+        assertEquals(typed, got(opened, q("    1. [ ] Červená\n  ❯ 2. [✔] zelená\n", own.replace("submit", "confirm"))), "with check boxes")
+        // its end in a low pane: the pointer is out. No new event is needed, without the pointer no Enter goes
+        val low = "       zelená\n ↑ 9 more lines · +3 more options\n  enter to submit · ctrl+g to edit in VS\n  Code · esc to cancel\n"
+        assertEquals(typed, got(opened, low, event = ""), "a long answer")
+        assertEquals(nobodyKnows, got(opened, opened), "swallowed")
+        assertEquals(nobodyKnows, got(ownEmpty, ownEmpty), "swallowed, its own answer had the focus and is empty")
+        assertEquals(nobodyKnows, got(opened, opened.replace("Jakou barvu", "Kdy").replace("Červená", "Dnes")), "the next question")
+        assertEquals(nobodyKnows, got(opened, q("    1. Dnes\n  ❯ 2. Zítra\n    3. Type something else\n", select)), "the next question, an arrow in the terminal")
+        assertEquals(nobodyKnows, got(opened, PERM_SCREEN.replace(" Esc to", " ↑ 3 more lines\n Esc to")), "a permission")
+        assertEquals(nobodyKnows, got(opened, "● Napiš\n  enter to submit\n" + box()), "the conversation")
+        assertEquals(nobodyKnows, got(opened, ""), "tmux gave no screen")
+    }
+
+    /** Tmux would refuse too: the look of the script is the first of two, and nothing is put into a buffer for it. */
+    @Test fun aLookThatSeesNoBoxPutsNothingIntoTmux() {
+        events(ev("work", 1_000)); screen.writeText(PERM_SCREEN)
+        File(root, "at-paste").writeText("echo >> '$root/loads'\n")
+        assertEquals("NOBOX ", text(ServerExpectation.Working))
+        assertTrue(!File(root, "loads").exists())
+        screen.writeText(box())
+        assertEquals("SENT paste %3 1 + send-keys -t %3 Enter", text(ServerExpectation.Working))
+        assertTrue(File(root, "loads").exists())
     }
 
     @Test fun aTextGoesIntoEveryShapeOfTheBox() {
@@ -847,9 +915,9 @@ class ReplyServerCommandTest {
         assertEquals("NOBOX ", text(ask, "1"), lowPerm)
         screen.writeText(low)
         onType.writeText(screenBecomes(lowPerm) + "\n")
-        assertEquals("STALE_TYPED paste %3 1", text(ask, "1"), lowPerm)
+        assertEquals(" paste %3 1", text(ask, "1"), lowPerm)
         // it comes between the script's last look and the call with the paste, or the one with the Enter
-        for ((call, want) in listOf("at-paste" to "NOBOX ", "at-key" to "STALE_TYPED paste %3 1")) {
+        for ((call, want) in listOf("at-paste" to "NOBOX ", "at-key" to " paste %3 1")) {
             screen.writeText(low)
             File(root, call).writeText(screenBecomes(lowPerm) + "\n")
             assertEquals(want, text(ask, "1"), call)
@@ -858,7 +926,7 @@ class ReplyServerCommandTest {
         // the next question opened meanwhile: its first option has the focus
         screen.writeText(ASK_SCREEN)
         onType.writeText(screenBecomes(ASK_SCREEN.replace("    2. ", "    2. Ne ")) + "\n")
-        assertEquals("STALE_TYPED paste %3 fialová", text(ask, "fialová"))
+        assertEquals(" paste %3 fialová", text(ask, "fialová"))
         events(ev("ask", 1_990), ev("ask", 2_000))
         screen.writeText(ASK_SCREEN)
         assertEquals("QUEUED ", text(ask, "fialová"), "two questions wait: nobody knows which one is shown")
@@ -1072,11 +1140,59 @@ class ReplyServerCommandTest {
         // the second one had the user's word to send it again and typed it: the first one must not take the claim from under it
         drawScreen(null); second(true)
         File(root, "at-paste").writeText("rm -f '$root/at-paste'\nbash '$root/second.sh' > '$out'\n${screenBecomes(PERM_SCREEN)}\n")
-        assertEquals("CR_REPLY NOBOX", voice())
+        assertEquals("CR_REPLY CLAIMED", voice(), "not sent by this one, but typed by the other")
         assertTrue("CR_REPLY SENT" in out.readText(), out.readText())
         assertEquals("paste %3 ahoj\nsend-keys -t %3 Enter\n", keys())
         drawScreen(null)
         assertEquals("CR_REPLY CLAIMED", voice())
+    }
+
+    /**
+     * The first question found the claim free, then the other device typed the text: it is what this one refuses for. "Not sent" with an
+     * offer to put it into the draft would send it a second time.
+     */
+    @Test fun aRefusalAsksOnceMoreWhetherAnotherDeviceHasTypedIt() {
+        val out = File(root, "second.out"); val now = File(root, "after-the-question")
+        // the first command behind the question about the claim
+        File(bin, "base64").apply {
+            writeText("#!/bin/bash\nif [ -f '$now' ]; then mv '$now' '$now.sh'; bash '$now.sh'; fi\nPATH=\${PATH#*:}; exec base64 \"\$@\"\n"); setExecutable(true)
+        }
+        val second = File(root, "second.sh").apply {
+            writeText(ReplyGuard.serverCommand(tmux, ServerExpectation.Idle, "ahoj", emptyInput = true, once = ReplyGuard.Once("d1-1")))
+        }
+        for ((token, then) in listOf(
+            "DRAFT" to "", "STALE" to newEvent(), "NOHOOKS" to "mv '$home/.cache/claude-remote/events' '$root/old-events'", "NOPANE" to "echo list-panes > '$root/hang'", "NOBOX" to screenBecomes(PERM_SCREEN),
+        )) for (again in listOf(false, true)) {
+            events(ev("stop", 1_000)); drawScreen(null); sent.delete(); File(root, "hang").delete(); safeDeleteTree(File(home, ReplyGuard.CLAIMS_PATH))
+            now.writeText("bash '$second' > '$out'\n$then\n")
+            assertEquals(if (again) "CR_REPLY $token" else "CR_REPLY CLAIMED", voice(again), "$token, again=$again")
+            assertTrue("CR_REPLY SENT" in out.readText(), out.readText())
+            assertEquals("paste %3 ahoj\nsend-keys -t %3 Enter\n", keys(), "$token: typed once")
+        }
+    }
+
+    /** The own claim is given back before the question, so it is never taken for another device's. */
+    @Test fun aPasteThatFailedIsClaimedOnlyByAnother() {
+        events(ev("stop", 1_000)); drawScreen(null)
+        File(root, "paste.py").writeText("import sys; sys.exit(124)\n")
+        assertEquals("CR_REPLY FAILED" to false, voice() to claimed())
+        // the other one, on the user's word, is at it as well: its directory inside keeps the claim
+        val inside = File(home, ReplyGuard.CLAIMS_PATH + "/d1-1/77")
+        File(bin, "tmux").apply { writeText(readText().replace("if [ \"\$1\" = load-buffer ]", "[ \"\$1\" = delete-buffer ] && mkdir -p '$inside'\nif [ \"\$1\" = load-buffer ]")) }
+        assertEquals("CR_REPLY CLAIMED" to true, voice() to claimed())
+    }
+
+    /** What was dictated and when is nobody else's business. */
+    @Test fun theDirectoriesOfTheClaimsAreTheUsersOwn() {
+        events(ev("stop", 1_000)); drawScreen(null)
+        File(root, "voice.sh").writeText("umask 022\n" + ReplyGuard.serverCommand(tmux, ServerExpectation.Idle, "ahoj", emptyInput = true, once = ReplyGuard.Once("d1-1")))
+        val pb = ProcessBuilder("bash", "$root/voice.sh")
+        pb.environment()["HOME"] = home.absolutePath; pb.environment()["PATH"] = bin.absolutePath + ":" + System.getenv("PATH")
+        val p = pb.start(); val out = p.inputStream.bufferedReader().readText(); p.waitFor()
+        assertTrue("CR_REPLY SENT" in out && claimed(), out)
+        for (dir in listOf(ReplyGuard.CLAIMS_PATH, ReplyGuard.CLAIMS_PATH.substringBeforeLast('/'))) {
+            assertEquals("rwx------", java.nio.file.attribute.PosixFilePermissions.toString(Files.getPosixFilePermissions(File(home, dir).toPath())), dir)
+        }
     }
 
     @Test fun anotherTryOnTheUsersWordLeavesTheClaimItFound() {
@@ -1201,6 +1317,12 @@ class ReplyServerCommandTest {
         val at = ReplyGuard.sentAtServerMs(out)!!
         assertTrue(at in (before - 1_000)..(System.currentTimeMillis() + 1_000), "$at")
         assertTrue(keys().contains("paste %3 [hlas] co je nového"), keys())
+        // a quick answer may end while tmux is still at the Enter
+        sent.delete(); drawScreen(box = null)
+        File(root, "at-key").writeText("date +%s%3N > '$root/enter-ms'; sleep .3\n")
+        val sentAt = ReplyGuard.sentAtServerMs(run(ServerExpectation.Idle, emptyInput = true))!!
+        val enterAt = File(root, "enter-ms").readText().trim().toLong()
+        assertTrue(sentAt <= enterAt, "$sentAt is behind the Enter at $enterAt")
         sent.delete()
         drawScreen(box = null, cursor = false)
         assertTrue(run(ServerExpectation.Idle, emptyInput = true).startsWith("CR_REPLY SENT "), "the placeholder without the cursor is empty too")

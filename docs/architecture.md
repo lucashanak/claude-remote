@@ -890,9 +890,10 @@ Questions live in `voice/asks.jsonl` for 90 days, the excerpts only until answer
   `again = true`, from its own button. `Typed` = it stands in the input without its Enter: finished there, never offered again. Right before the paste
   the script takes the item's claim on the server (`ReplyGuard.Once`, an empty directory in `~/.claude-remote/voice/sends/`), so a second device that
   does not know of an uncertain send gets `CLAIMED` and shows "nejisté" too. A refusal takes no claim, or gives it back when tmux itself refused the paste
-  ("A text from a notification, the watch or the Velín" below), so the item can still be sent. The claim is asked for before the session's state, also when the app itself refuses (`typedBefore`):
-  a busy session or a full input may be the work of that very text. "Vložit do konceptu" is offered only when the server said nobody took it. Without an input box on the screen (a dialog, the transcript) the card says so and
-  that nothing was sent. "Vložit do
+  ("A text from a notification, the watch or the Velín" below), so the item can still be sent. The claim is asked for before the session's state and
+  again before the script refuses (the other device may have typed it in between), also when the app itself refuses (`typedBefore`):
+  a busy session or a full input may be the work of that very text. "Vložit do konceptu" is offered only when the server said nobody took it. Without an
+  empty input box on the screen (a dialog, the transcript, shell mode, a draft whose first row is scrolled away) the card says so and that nothing was sent. "Vložit do
   konceptu" (`VoiceDesk.draft`) writes behind what the message field holds and sends nothing; for Jarvis it keeps the `[diktát]` frame,
   else a dictated "ano" would approve his proposal.
 - **The button** (`VoiceButton`) stands in the Launcher and over the chat and the raw terminal of a single pane, each with its own place. The
@@ -1114,7 +1115,10 @@ sent. The same look goes with the Enter. The box is a row that begins with `❯`
 `─ ↑ 14 more ` of a draft taller than it (the rule goes on, or the name of the session follows); a dialog's pointer
 above it is text of the conversation. A typed answer to a question goes only into a question (the pointer in the third
 column, with `  Ask` or, in a pane too low for the header, ` ↑ 3 more lines`), where a paste moves to the own answer, a
-digit too. Refused before the paste is `NOBOX`, nothing typed; after it `STALE_TYPED`, the text stays. The command goes
+digit too. Refused before the paste is `NOBOX`, nothing typed. After it, it is
+`STALE_TYPED` and the text stays, but only when it is to be seen: in the box, or in the own answer of the question (the
+footer says `enter to submit`, also when a long answer has pushed the pointer out). Else `SENDING` stays the last word
+("possibly sent"): a Claude that stood still around the paste may draw a question first, and that swallows the text. The command goes
 on stdin, like the "Yes", so a long text is no longer an exec argument.
 
 Waiting for the text also replaces the pause a spoken one had (0.4 s): an Enter that Claude reads together with the text becomes a part
@@ -1137,6 +1141,7 @@ A text with a row like `❯ 1. Yes` from its second row on looks like a dialog o
 typed and not sent (`STALE_TYPED`), and every further answer is refused (`NOBOX`) until the box is cleared in the terminal.
 A long answer to a question in a low pane ends the same way: it pushes the pointer out of the pane (measured in 45x20 from 600
 characters, in 60x18 from 790, in 80x24 at 2000).
+A question cancelled in the terminal right before the paste leaves the answer in the input box: that is said to be "possibly sent", not typed.
 
 Known limits, of the notification and the card:
 - A notification shows no content. Its "Ano" passes also for an edit Claude shows only a part of and for a file that runs

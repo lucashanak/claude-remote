@@ -125,7 +125,7 @@ class VoiceSendPathTest {
     /** Nothing was typed: he is told why, truly, and the dictation can go into a draft or be sent again. */
     @Test fun aSessionWithoutItsInputBoxIsNotSaidToHoldADraft() {
         answer = { if ("send-keys" in execs.last()) "CR_REPLY SENDING\nCR_REPLY NOBOX\n\n${StdinScript.MARK}0\n" else "CR_REPLY FREE\n" }
-        assertEquals(VoiceSendResult.Refused("Session teď nemá na obrazovce pole pro zprávu, neposláno.", draft = true), send("claude-box-k", "ahoj"))
+        assertEquals(VoiceSendResult.Refused("Session teď nemá na obrazovce prázdné pole pro zprávu, neposláno.", draft = true), send("claude-box-k", "ahoj"))
         // the looks for the box take a while: another device may have typed it meanwhile
         assertEquals(ReplyGuard.claimCommand(once), execs.last())
         answer = { if ("send-keys" in execs.last()) "CR_REPLY SENDING\nCR_REPLY NOBOX\n\n${StdinScript.MARK}0\n" else "CR_REPLY CLAIMED\n" }

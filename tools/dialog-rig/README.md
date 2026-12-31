@@ -55,6 +55,7 @@ its own tmux socket, `HOME`, `CLAUDE_CONFIG_DIR` and a made-up API key, and the 
 | `w2_a_spoken_text_never_answers_a_dialog` | the same with the voice assistant's message while the log says the session is idle: refused, nothing approved, and the claim stays free |
 | `w3_a_spoken_text_arrives_once` | refused over a draft and in the transcript view it can still be sent; sent, it is not typed again |
 | `w5_a_text_to_a_claude_held_up` | Claude stopped for 0.15 to 1 s right before the paste: the text and its Enter are read apart, nothing stays a draft |
+| `w6_a_text_that_is_gone_is_not_said_to_stand_there` | a question swallowed the text of a Claude that stood still: nobody says it stands in the box; an answer too long for the pane is still said to |
 | `w3_a_text_arrives` | commands, shell mode, several rows, a long text, a draft, a low pane, a session at work: all get in; in copy mode and the transcript view it is refused and nothing was typed |
 | `w4_a_typed_answer` | a typed answer reaches the question whole, digits too, also one whose header a low pane cuts off; never the permission that took its place |
 

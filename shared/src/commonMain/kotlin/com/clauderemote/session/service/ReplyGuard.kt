@@ -224,7 +224,7 @@ object ReplyGuard {
      *
      * [emptyInput] (Jarvis' conversation mode): right before the first key the pane is captured and its input box must
      * be empty, as [InputBoxAwk] reads it. A draft prints `CR_REPLY DRAFT` and nothing is typed: the spoken text would be glued to
-     * whatever was typed there. No box at all (a dialog, another screen) is `NOBOX`.
+     * whatever was typed there. No empty box to be seen (a dialog, another screen, shell mode, a draft whose first row is scrolled away) is `NOBOX`.
      *
      * `claude-remote-ev <EV> <name_b64> <epoch_ms> <pid> <extra_b64>` lines come from
      * [HookCommands.EVENTS_PATH]; legacy Stop markers (`claude-remote-notify <name> <epoch_s>`)
@@ -234,7 +234,8 @@ object ReplyGuard {
      * stdin ([StdinScript]): the checks and the text outgrow an exec request.
      *
      * [once] (the voice assistant): of two devices that send one message only one types it; the other one gets `CLAIMED`, asked before
-     * everything else: the text the first one typed is what makes the session busy or its input full. How the claim is taken: [TEXT].
+     * everything else and again before every refusal: the text the first one typed is what makes the session busy or its input full, and it
+     * may have come after the first question. How the claim is taken: [TEXT].
      */
     // Spelled out at every call, not kept in a shell variable: an unquoted `$TM` is not
     // word-split by zsh, and the login shell of the exec is the server's choice.
@@ -251,6 +252,9 @@ object ReplyGuard {
     internal const val CLAIMS_PATH = ".claude-remote/voice/sends"
 
     private fun claim(once: Once) = "\"\$HOME/$CLAIMS_PATH/${once.id}\""
+
+    /** `again` = the user knows that somebody may have typed it: the claim does not stop it. */
+    private fun asksForClaim(once: Once?) = once != null && !once.again
 
     /** Asks whether somebody has taken the claim of [once], without taking it; [claimResult] reads the answer. */
     fun claimCommand(once: Once): String = "if [ -d ${claim(once)} ]; then echo '$SERVER_TOKEN CLAIMED'; else echo '$SERVER_TOKEN FREE'; fi"
@@ -357,6 +361,7 @@ object ReplyGuard {
         } else {
             "\n" + typed(sendableText(text), question = (expect as? ServerExpectation.Dialog)?.ev == "ask", timed = emptyInput, once = once)
         }
+        fun refuse(token: String) = if (asksForClaim(once)) "no $token" else "echo '$SERVER_TOKEN $token'"
         // tac reads the file from its end: the pane's newest line is found without scanning
         // 20 MB of other panes' history.
         // Every tmux call is capped ([TMUX_CAPPED]): a hung tmux server would otherwise hold the
@@ -367,7 +372,9 @@ object ReplyGuard {
         // compares exactly `<ev> <ms>`, as before.
         val evPrint = if (expect is ServerExpectation.IdleOrLimited) "\$2\" \"\$4\" \"\$6" else "\$2\" \"\$4"
         val limFn = (expect as? ServerExpectation.IdleOrLimited)?.let { limitedFunction(it.claudeSessionId) }.orEmpty()
-        val claimedFirst = if (once != null && !once.again) "if [ -d ${claim(once)} ]; then echo '$SERVER_TOKEN CLAIMED'; else " else ""
+        // `no` = a refusal, unless another device has taken the claim meanwhile
+        val claimedFirst = if (once != null && asksForClaim(once)) "no() { if [ -d ${claim(once)} ]; then echo '$SERVER_TOKEN CLAIMED'; else echo \"$SERVER_TOKEN \$1\"; fi; }; " +
+            "if [ -d ${claim(once)} ]; then echo '$SERVER_TOKEN CLAIMED'; else " else ""
         return limFn + claimedFirst + "N=\$(printf '%s' $name | base64 -w0); " +
             "E=\"\$HOME/${HookCommands.EVENTS_PATH.removePrefix("~/")}\"; OK=0; W=STALE; " +
             "rd() { L=''; SZ=\$(stat -c %s \"\$E\" 2>/dev/null || echo 0); " +
@@ -380,11 +387,11 @@ object ReplyGuard {
             "$decide; " +
             "if [ \"\$OK\" = 1 ]; then " +
             "P=\$($TMUX_CAPPED list-panes -s -t ${sq("=$tmux:")} -F '#{pane_id}' 2>/dev/null | head -n 1); " +
-            "if [ -z \"\$P\" ]; then echo '$SERVER_TOKEN NOPANE'; " +
+            "if [ -z \"\$P\" ]; then ${refuse("NOPANE")}; " +
             (if (emptyInput) "elif D=\$($TMUX_CAPPED capture-pane -p -e -t \"\$P\" 2>/dev/null | $DRAFT_AWK); [ \"\$D\" != 0 ]; then " +
-                (if (checkOnly) "echo '$SERVER_TOKEN DRAFT'; " else "if [ \"\$D\" = 1 ]; then echo '$SERVER_TOKEN DRAFT'; else echo '$SERVER_TOKEN NOBOX'; fi; ") else "") +
+                (if (checkOnly) "echo '$SERVER_TOKEN DRAFT'; " else "if [ \"\$D\" = 1 ]; then ${refuse("DRAFT")}; else ${refuse("NOBOX")}; fi; ") else "") +
             (if (checkOnly) "else echo '$SERVER_TOKEN IDLE'; ${onIdle?.let { "$it; " }.orEmpty()}fi; " else "else echo '$SERVER_TOKEN SENDING'; $send; fi; ") +
-            "else echo \"$SERVER_TOKEN \$W\"; fi" + (if (claimedFirst.isEmpty()) "" else "; fi")
+            "else ${if (asksForClaim(once)) "no \"\$W\"" else "echo \"$SERVER_TOKEN \$W\""}; fi" + (if (claimedFirst.isEmpty()) "" else "; fi")
     }
 
     /**
@@ -483,7 +490,9 @@ object ReplyGuard {
      * - the look ([guard]): the input box is on the screen, or, for a [question], the question. Five looks, one may fall into a redraw.
      *   None = `NOBOX`, nothing typed;
      * - Enter waits until the text is seen where it belongs (2 s): then the box has the keys, and a dialog that comes now is put aside
-     *   until the text is sent. It goes in one tmux call with the same look, while the newest event is still the same; else `STALE_TYPED`.
+     *   until the text is sent. It goes in one tmux call with the same look, while the newest event is still the same;
+     * - without the Enter it is `STALE_TYPED` only while the text is to be seen ([THERE_BOX], [THERE_ANSWER]). A Claude held up around the paste may
+     *   draw a question first, which swallows the text: then `SENDING` stays the last word, nobody may say that it stands there.
      *
      * "Seen" is also what a Claude that is held up needs: an Enter it reads together with the text becomes a part of it. Measured with
      * 2.1.358 held for 0.15-1 s: no text stayed a draft, so a text said aloud has no pause of its own.
@@ -493,7 +502,8 @@ object ReplyGuard {
      *
      * [once]: its claim is a directory, `mkdir` makes it for one of those who ask, right before the first call that may paste, never for a
      * refusal before that. Who made it takes it back (`rmdir`) when it is certain that nothing was pasted; from then on it stays, also when the
-     * script is cut off. Who comes in between hears `CLAIMED`: too careful, never a second text. With `again` the claim may be somebody
+     * script is cut off. Who comes in between hears `CLAIMED`: too careful, never a second text. A refusal asks for the claim once more, after
+     * its own is given back, so one that is there is another device's. With `again` the claim may be somebody
      * else's: an own directory inside keeps it from being taken back under this text.
      *
      * [timed]: `SENT` carries the server's ms right before Enter, so the app reads only a Stop after it as the answer.
@@ -508,6 +518,8 @@ object ReplyGuard {
             .replace("@NO_CLAIM@", if (once == null) "" else "; CL=")
             .replace("@TAKEN@", if (once == null) "" else "\n  C) if [ -d \"§CL\" ]; then @SAY@ CLAIMED; else @SAY@ NOCLAIM; fi;;")
             .replace("@UNCLAIM@", if (once == null) "" else "rmdir \"§CL\" 2>/dev/null; ")
+            .replace("@REFUSE@", if (asksForClaim(once)) "no" else "echo $SERVER_TOKEN")
+            .replace("@THERE@", if (question) THERE_ANSWER else THERE_BOX)
             .replace("@TIME@", if (timed) "T=§(date +%s%3N 2>/dev/null); " else "")
             .replace("@SENT@", if (timed) "SENT \"§T\"" else "SENT")
             .replace("@SAY@", "echo $SERVER_TOKEN")
@@ -521,7 +533,7 @@ object ReplyGuard {
         t() { $TMUX_CAPPED "§@" 2>/dev/null; }
         # The rows the text goes into; empty when they are not on the screen
         spot() { t capture-pane -p -t "§P" | LC_ALL=C awk '@SPOT@'; }
-        if @QUEUED@; then @SAY@ QUEUED
+        if @QUEUED@; then @REFUSE@ QUEUED
         else
           B=crr§§; A=0; n=0@NO_CLAIM@
           while [ "§A" = 0 ] && [ §((n += 1)) -le 5 ]; do
@@ -530,7 +542,7 @@ object ReplyGuard {
             A=§(printf '%s' @TEXT@ | t load-buffer -b "§B" - \; if-shell -F -t "§P" '@LOOK@' "paste-buffer -p -r -d -b §B -t §P ; display-message -p 1" "delete-buffer -b §B ; display-message -p 0")
           done
           case "§A" in
-          0) @UNCLAIM@@SAY@ NOBOX;;@TAKEN@
+          0) @UNCLAIM@@REFUSE@ NOBOX;;@TAKEN@
           1) n=0
             while sleep 0.1; Y=§(spot); [ -z "§Y" ] || [ "§Y" = "§X" ]; do [ §((n += 1)) -lt 20 ] || break; done
             A=0; [ §n -lt 20 ] && n=4 || n=9
@@ -539,10 +551,10 @@ object ReplyGuard {
               @TIME@A=§(t if-shell -F -t "§P" '@LOOK_ENTER@' "send-keys -t §P Enter ; display-message -p 1" "display-message -p 0")
               [ "§A" != 0 ] || sleep 0.1
             done
-            # anything else = nobody knows whether it went: SENDING stays the last word
-            case "§A" in 1) @SAY@ @SENT@;; 0) @SAY@ STALE_TYPED;; esac;;
+            # anything else = nobody knows whether it went, or where the text is: SENDING stays the last word
+            case "§A" in 1) @SAY@ @SENT@;; 0) Y=§(spot); if [ "§Y" != "§X" ] && @THERE@; then @SAY@ STALE_TYPED; fi;; esac;;
           # a buffer that is still there was not pasted
-          *) if t delete-buffer -b "§B"; then @UNCLAIM@@SAY@ FAILED; fi;;
+          *) if t delete-buffer -b "§B"; then @UNCLAIM@@REFUSE@ FAILED; fi;;
           esac
         fi
     """
@@ -564,6 +576,15 @@ object ReplyGuard {
 
     /** awk: from the pointer of a question on; only a question has it in the third column. */
     private const val QUESTION_SPOT = "/^  ❯ / {on = 1; s = \"\"} on {s = s \"\\n\" §0} END {print s}"
+
+    /** Shell, in [TEXT]: the text stands in the box (`§Y` = what is seen of it now, already another one than before the paste). */
+    private const val THERE_BOX = "[ -n \"§Y\" ]"
+
+    /**
+     * The same for a question: its own answer has the focus, which the footer says (`enter to submit`, with check boxes `enter to confirm`; on an
+     * option it is `select`). A long answer in a low pane has pushed the pointer out: then ` ↑ 9 more lines` stands above the footer.
+     */
+    private const val THERE_ANSWER = "t capture-pane -p -t \"§P\" | LC_ALL=C awk '/^  ❯ |^ ↑ [0-9]+ more line/ {on = 1} on && /^  (.* )?enter to (submit|confirm)/ {r = 1} END {exit !r}'"
 
     /**
      * tmux's condition for a paste, and for its [enter]. The box: it stands on the screen and no dialog's pointer below it; one above it

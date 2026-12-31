@@ -1049,6 +1049,59 @@ def w5_a_text_to_a_claude_held_up():
                 assert heard(r, f'z{n}k '), f'{d} s: a draft'
 
 
+def w6_a_text_that_is_gone_is_not_said_to_stand_there():
+    """A question swallows a text pasted while Claude stood still. `STALE_TYPED` is the word for a text that is to be seen, also for one too long for its place."""
+    r = begun('w6', child=True)
+    hook = r.H + '/.claude-remote/hook-ev.sh'
+    r.script(hook, open(hook).read().replace('#!/bin/sh', '#!/bin/sh\ncase "$1" in ask*) exit 0;; esac', 1))
+    said = {}
+    for i, d in enumerate((1.8, 2.2, 1, 2.2, 1.8, 2.2)):
+        voice = f'g{i}' if i > 3 else None
+        if i == 4:  # the voice assistant wants an idle session
+            r.k('-l', 'ahoj')
+            r.k('Enter')
+            r.quiet(1)
+            eq('stop', r.events()[-1][0])
+            r.script(hook, open(hook).read().replace('case "$1" in ask*)', 'case "$1" in ask*|work)', 1))
+        text = f'z{i}k diktat'
+        r.t('send-keys', '-t', f'={r.sess}:', '-l', '--', 'SCEN=ASK1')
+        r.quiet(.4)
+        r.t('send-keys', '-t', f'={r.sess}:', 'Enter')
+        time.sleep(.35)
+        before(r, '*load-buffer*', f'kill -STOP {r.pid}; ( sleep {d}; kill -CONT {r.pid} ) >/dev/null 2>&1 &')
+        got = say(r, text, voice=voice)
+        time.sleep(1)
+        after(r)
+        there = text in r.scr()
+        said[got, there] = said.get((got, there), 0) + 1
+        assert got != 'STALE_TYPED' or there, r.scr()
+        if voice:
+            eq(got in ('SENT', 'SENDING', 'STALE_TYPED'), claimed(r, voice), got)
+        for _ in range(3):
+            r.clear()
+            r.k('C-u')
+    print('  ', said, flush=True)
+    assert ('SENDING', False) in said, 'no text was swallowed: other times are needed'
+    r.close()
+    # the question is answered in the terminal right before the paste
+    r = begun('w6a', child=True)
+    r.go('ASK1')
+    time.sleep(.6)
+    asked = r.events()[-1]
+    r.script(r.H + '/.claude-remote/hook-ev.sh', '#!/bin/sh\n')
+    before(r, '*load-buffer*', f'kill -STOP {r.pid}; ( sleep .6; kill -CONT {r.pid} ) >/dev/null 2>&1 &\n{TMUX} -S {SOCK} send-keys -t ={r.sess}: Enter; sleep .1')
+    eq('SENDING', say(r, 'fialova', asked))
+    after(r)
+    r.quiet()
+    assert 'fialova' not in r.scr() + str(r.results()), 'it stands nowhere'
+    r.close()
+    r = begun('w6l', w=45, h=20)
+    r.go('ASK1')
+    time.sleep(.6)
+    eq('STALE_TYPED', say(r, ('slovo ' * 130).strip(), r.events()[-1]), 'a long answer without its first rows')
+    assert re.search('slovo\n ↑ [0-9]+ more line', r.scr()), r.scr()
+
+
 def w4_a_typed_answer():
     for w, h in ((100, 40), (45, 14)):
         r = begun('w4', w=w, h=h)

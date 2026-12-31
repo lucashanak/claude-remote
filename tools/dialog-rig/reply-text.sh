@@ -20,8 +20,8 @@ else
       A=$(t if-shell -F -t "$P" '#{&&:#{==:#{pane_in_mode},0},#{&&:#{C/r:^((❯|!) |─.* ↑ [0-9]+ more )},#{||:#{==:#{C/r:^ +❯ *[0-9]+[.] },0},#{e|<:#{C/r:^ +❯ *[0-9]+[.] },#{C/r:^((❯|!) |─.* ↑ [0-9]+ more )}}}}}' "send-keys -t $P Enter ; display-message -p 1" "display-message -p 0")
       [ "$A" != 0 ] || sleep 0.1
     done
-    # anything else = nobody knows whether it went: SENDING stays the last word
-    case "$A" in 1) echo CR_REPLY SENT;; 0) echo CR_REPLY STALE_TYPED;; esac;;
+    # anything else = nobody knows whether it went, or where the text is: SENDING stays the last word
+    case "$A" in 1) echo CR_REPLY SENT;; 0) Y=$(spot); if [ "$Y" != "$X" ] && [ -n "$Y" ]; then echo CR_REPLY STALE_TYPED; fi;; esac;;
   # a buffer that is still there was not pasted
   *) if t delete-buffer -b "$B"; then echo CR_REPLY FAILED; fi;;
   esac

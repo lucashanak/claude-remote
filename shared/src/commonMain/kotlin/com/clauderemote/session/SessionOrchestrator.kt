@@ -4512,15 +4512,15 @@ class SessionOrchestrator(
             com.clauderemote.session.service.RefuseReason.ALREADY_ANSWERED -> return com.clauderemote.voice.assistant.VoiceSendResult.Unknown
             com.clauderemote.session.service.RefuseReason.TYPED_NOT_SENT -> return com.clauderemote.voice.assistant.VoiceSendResult.Typed
             com.clauderemote.session.service.RefuseReason.DRAFT_IN_INPUT -> "$who má ve vstupu rozepsaný text, neposláno."
-            com.clauderemote.session.service.RefuseReason.NO_INPUT_BOX -> "$who teď nemá na obrazovce pole pro zprávu, neposláno."
+            com.clauderemote.session.service.RefuseReason.NO_INPUT_BOX -> "$who teď nemá na obrazovce prázdné pole pro zprávu, neposláno."
             com.clauderemote.session.service.RefuseReason.NOT_CONNECTED -> "$who nemá spojení, neposláno."
             com.clauderemote.session.service.RefuseReason.PROMPT_CHANGED -> "$who zrovna pracuje nebo čeká na odpověď, neposláno."
             com.clauderemote.session.service.RefuseReason.OLD_INPUT -> "${why.message}. Neposláno."
             else -> "Nejde ověřit, jestli $who může přijmout text, neposláno."
         }
         // A busy session or a full input may be the work of another device that has typed this very text. The script asks for the
-        // claim first, so its own refusal is an answer; a refusal it had no part in is not, nor is one after its looks for the input
-        // box (NO_INPUT_BOX), which take long enough for the other device.
+        // claim first and again before each refusal, after it has seen what it refuses for, so a DRAFT, STALE or NOHOOKS from it means
+        // that nobody had taken the claim. A refusal it had no part in says nothing about that; the others are asked for once more here.
         val asked = verdict is com.clauderemote.session.service.ReplyGuard.Verdict.Send && why in SCRIPT_REFUSALS
         val typedBefore = if (asked && !once.again) false else claudeControl.typedBefore(id, once)
         if (typedBefore == true) return com.clauderemote.voice.assistant.VoiceSendResult.Unknown
