@@ -80,6 +80,9 @@ class VoiceWikiUiTest {
     private fun ComponentRig.shows(label: String) = all(label).isNotEmpty()
     private suspend fun ComponentRig.awaitShown(label: String) = until("'$label' on the screen") { shows(label) }
 
+    /** The answer comes when the returned one is completed: on a loaded machine a test never saw the documents alone. */
+    private fun heldAnswer() = CompletableDeferred<Unit>().also { held -> link.whileRunning = { if (it == "answer") held.await() } }
+
     /** A dictation with the server's state known, as after the first one. */
     private suspend fun ComponentRig.listen() {
         assistant.dictate(capture)
@@ -128,6 +131,7 @@ class VoiceWikiUiTest {
     @Test fun twoTapsInOneFrameAskOnceAndOnlyTheWikisOwnLinksOpen() {
         link.docs = docs
         link.answerState = "answered"; link.answerText = "Hosting stojí 1 490 Kč ročně, viz https://evil.cz/x."; link.cites = listOf(0, 2)
+        val answer = heldAnswer()
         panel {
             assistant.typeQuestion(); frames()
             assertFalse(all("Zeptat se").first { SemanticsActions.OnClick in it.config }.config.getOrNull(SemanticsProperties.Disabled) == null, "nothing to ask yet")
@@ -136,6 +140,7 @@ class VoiceWikiUiTest {
             ask(); ask()
             awaitShown("Hledám odpověď…")
             assertTrue(shows("Hosting a domény"), "the documents come before the answer")
+            answer.complete(Unit)
             awaitShown("Odpověď z wiki")
             assertEquals(1, link.asked.count { it.first == "ask" })
             assertTrue(shows("viz https://evil.cz/x."), "plain text")
