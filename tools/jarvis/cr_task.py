@@ -13,7 +13,7 @@
     cr-task unwatch <w-id>
     cr-task log [<t-id>] [--since 24h] [--json] [--say]                   the audit: tasks, mail, watches
     cr-task remind "<text>" --at HH:MM | --at "YYYY-MM-DD HH:MM" | --in 2h  F3: a reminder, told by jarvis-d (app alert);
-                                                                          Jarvis up to 7 days ahead, Lukáš up to 400
+                                                                          Prague time; Jarvis up to 7 days ahead, Lukáš up to 400
     cr-task reminders [--all] [--json]                                    open reminders (--all: also fired/cancelled)
     cr-task unremind <r-id>
     cr-task nudge <t-id>                                                  F5c, Jarvis without "ano": a code-written
@@ -40,7 +40,6 @@ import fcntl
 import json
 import os
 import sys
-import time
 
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 import jarvislib as J  # noqa: E402
@@ -174,14 +173,9 @@ AUTO_DAY_MAX = 10
 NUDGE_FIXABLE = ("nový commit", "push", "zelené CI (je červené")
 
 
-def midnight(now):
-    lt = time.localtime(now / 1000)
-    return int(time.mktime((lt.tm_year, lt.tm_mon, lt.tm_mday, 0, 0, 0, 0, 0, -1)) * 1000)
-
-
 def auto_today(env, now):
-    """Watches and reminders Jarvis created by himself (by = jarvis-auto) since local midnight."""
-    since = midnight(now)
+    """Watches and reminders Jarvis created by himself (by = jarvis-auto) since Prague midnight."""
+    since = J.midnight(now)
     n = sum(1 for e in JW.Watches(env).events() if e.get("ev") == "add" and e.get("by") == M.AUTO_BY and e["at"] >= since)
     n += sum(1 for e in JA.Reminders(env).lines() if e.get("ev") == "add" and e.get("by") == M.AUTO_BY
              and J._int(e.get("at")) >= since)

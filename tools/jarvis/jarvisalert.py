@@ -65,6 +65,7 @@ import os
 import re
 import secrets
 import time
+import unicodedata
 
 import jarvislib as J
 
@@ -182,6 +183,7 @@ REMIND_TEXT_MAX = 200
 # Lukáš's own ones, by cr-task or by voice (jarvisvoice)
 REMIND_LUKAS_MAX_MS = 400 * 86400 * 1000
 REMIND_LUKAS_OPEN = 200
+REMIND_LUKAS_TEXT_MAX = 380  # told whole: with "Připomínka: " it fits one alert (TEXT_MAX)
 # a prompt of Lukáš's that asks for silence; cr-rules from Jarvis's pane needs one (see cr_rules.py). Imperatives
 # only (rev-f3 MED2): "Proč jsi mi to nehlásil?" or "nechci teď nic měnit" are not a request to be silent.
 SILENCE_WORDS = re.compile(r"\bnehl[aá]s(?:te)?\b|\bnehlásit\b|přesta[nň]\w*\s+(?:to\s+|mi\s+)?hl[aá]sit"
@@ -207,13 +209,12 @@ def new_id(prefix, ms):
     return f"{prefix}-{t}-{secrets.token_hex(4)}"
 
 
-def hm(ms):
-    return time.strftime("%H:%M", time.localtime(ms / 1000))
+hm = J.hm
 
 
 def when_cz(ms, now):
-    """'15:30', 'zítra 7:00', '14. 11. 9:00', with the year when it is nearly a year away (local time)."""
-    d, n = datetime.datetime.fromtimestamp(ms / 1000), datetime.datetime.fromtimestamp(now / 1000)
+    """'15:30', 'zítra 7:00', '14. 11. 9:00', with the year when it is nearly a year away (Prague time)."""
+    d, n = J.local(ms), J.local(now)
     t = f"{d.hour}:{d.minute:02d}"
     if d.date() == n.date():
         return t
@@ -229,25 +230,24 @@ IN_RE = re.compile(r"(?:(\d{1,3})d)?(?:(\d{1,3})h)?(?:(\d{1,4})m)?")
 
 
 def parse_at(s, now, dated=False):
-    """HH:MM -> ms of its next occurrence in local time (today, or tomorrow when it has passed); with
+    """HH:MM -> ms of its next occurrence in Prague time (today, or tomorrow when it has passed); with
     `dated` also YYYY-MM-DD HH:MM -> that very moment, only ahead of now. An hour the spring skips moves on by it. ValueError."""
     m = AT_RE.fullmatch((s or "").strip())
     if not m or m.group(1) and not dated:
         raise ValueError("čas je HH:MM, např. 15:30" + (", nebo YYYY-MM-DD HH:MM" if dated else ""))
-    n = datetime.datetime.fromtimestamp(now / 1000)
-    t = n.replace(hour=int(m.group(2)), minute=int(m.group(3)), second=0, microsecond=0)
+    n = J.local(now)
+    t = datetime.datetime(n.year, n.month, n.day, int(m.group(2)), int(m.group(3)))
     if m.group(1):
         try:
             y, mo, d = map(int, m.group(1).split("-"))
-            t = t.replace(year=y, month=mo, day=d, fold=0)
+            t = t.replace(year=y, month=mo, day=d)
         except ValueError:
             raise ValueError(f"datum {m.group(1)} neexistuje") from None
-        if t.timestamp() * 1000 <= now:
+        if J.to_ms(t, now) <= now:
             raise ValueError("tenhle čas už minul")
-        return int(t.timestamp() * 1000)
-    if t.timestamp() * 1000 <= now:
-        t += datetime.timedelta(days=1)
-    return int(t.timestamp() * 1000)
+        return J.to_ms(t, now)
+    ms = J.to_ms(t, now)
+    return ms if ms > now else J.to_ms(t + datetime.timedelta(days=1), now)
 
 
 def parse_in(s):
@@ -553,6 +553,13 @@ def clean(s, n):
     if len(t) > n:
         t = t[:n - 1].rstrip() + "…"
     return t
+
+
+def own_words(s, n):
+    """Lukáš's own text for his eyes and ears, as he said it: control characters and the length only. Never for Jarvis."""
+    s = unicodedata.normalize("NFC", s) if isinstance(s, str) else ""
+    s = " ".join("".join(" " if unicodedata.category(c) in ("Cc", "Cf", "Cs", "Co", "Zl", "Zp") else c for c in s).split())
+    return s if len(s) <= n else s[:n - 1].rstrip() + "…"
 
 
 BLOCK_CZ = {"perm": "chce povolení", "ask": "se ptá", "waiting": "čeká na tebe", "question": "se v odpovědi ptá",
@@ -1110,8 +1117,13 @@ class AlertWorker:
             def guard(rs, rid=r["id"]):
                 return None if (rs.get(rid) or {}).get("state") == "open" else "closed"
             if self.reminders.append({"v": 1, "at": now, "ev": "fired", "id": r["id"]}, guard) is None:
-                self._add(now, src="reminder", sub="reminder", at=r["due"],
-                          text="Připomínka: " + (clean(r.get("text"), REMIND_TEXT_MAX) or "bez textu"))
+                mine = r.get("by") == "lukas"
+                text = clean(r.get("text"), REMIND_LUKAS_TEXT_MAX if mine else REMIND_TEXT_MAX)
+                own = own_words(r.get("text"), REMIND_LUKAS_TEXT_MAX) if mine else text
+                # what the filter for Jarvis would hide or shorten goes to Lukáš straight, in his own words (`say`)
+                self._add(now, src="reminder", sub="reminder", rid=r["id"], at=r["due"], text="Připomínka: " + (text or "bez textu"),
+                          **({"say": "Připomínka: " + own} if own and own != text else {}))
+
     # ------------------------------------------------------------------ F5c sources: stuck, crashed, usage
 
     def _sources_f5c(self, now, tasks, mails, sessions):
@@ -1223,9 +1235,9 @@ class AlertWorker:
         # §3 point 1: a fired watch and a reminder are things Lukáš asked to hear (HNED), like a task's result; `info`
         # stays for news that is no reason to disturb him (the watch vibrates on block|done|incident)
         it["kind"] = TEMPLATE_KIND[it["src"]]
-        key = (it["src"], it.get("sub"), it.get("task"), it.get("name"), it.get("at"), it.get("acct"))
-        if any((i["src"], i.get("sub"), i.get("task"), i.get("name"), i.get("at"), i.get("acct")) == key
-               for i in self.s["items"]):
+        keys = ("src", "sub", "task", "name", "at", "acct", "rid")  # `rid`: two reminders may be due at the same moment
+        key = tuple(it.get(k) for k in keys)
+        if any(tuple(i.get(k) for k in keys) == key for i in self.s["items"]):
             return
         self.s["items"].append(it)
 
@@ -1317,14 +1329,13 @@ class AlertWorker:
                 text = it.get("text") or ""
             e = {"src": it["src"], "sub": it.get("sub"), "name": it.get("name"), "kind": it["kind"], "text": text,
                  "orig": dict(it)}  # the item itself, so a fallback the mode holds back can put it back
-            if it.get("task"):
-                e["task"] = it["task"]
+            e.update({k: it[k] for k in ("task", "say") if it.get(k)})
             due.append((e, ("item", id(it))))
         to_wake, to_tpl, quiet = [], [], []
         for e, ref in due:
             if wake_on and wake_allowed(e, mode) and self._answered(e, ref, now):
                 quiet.append((e, ref))  # r1125 P2: Jarvis answered exactly this already; neither a wake nor a line
-            elif wake_on and wake_allowed(e, mode) and e["src"] != "auto":  # his own step is no news to him
+            elif wake_on and wake_allowed(e, mode) and e["src"] != "auto" and not e.get("say"):  # his own step is no news to him
                 if not busy:
                     to_wake.append((e, ref))
                 elif e["src"] == "incident" or (put_off and blocking_item(e)):
@@ -1469,6 +1480,7 @@ class AlertWorker:
             if back:
                 self._persist()
             return
+        entries = [dict(e, text=e["say"]) if e.get("say") else e for e in entries]
         incidents = [e for e in entries if e["src"] == "incident"]
         rest = [e for e in entries if e["src"] != "incident"]
         lines = []

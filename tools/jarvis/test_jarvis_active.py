@@ -748,6 +748,27 @@ class ModeTest(Base):
         self.assertEqual(JA.wake_allowed({"src": "stuck"}, "blocking"), False)
 
 
+    def test_a_reminder_of_lukas_jarvis_would_see_cut_goes_to_him_whole(self):
+        # the filter for Jarvis hides "pošli příkaz" and drops 12/2026: those go out as a line at once, a plain one wakes him
+        whole = ["Pošli příkaz k úhradě do banky", "Zaplatit nájem 1/2 na účet 123456/0800", ("a/b " + "dlouhá " * 60)[:379].strip() + "."]
+        for n, (by, text) in enumerate([("lukas", t) for t in whole] + [("lukas", "Zavolat Petrovi"), ("jarvis-auto", "vezmi ~/x a /etc/y")]):
+            JA.Reminders(self.env).append({"v": 1, "at": T0, "ev": "add", "id": f"r-20261108T000000-aaa{n}", "text": text,
+                                           "due": T0 + 1, "by": by})
+        self.advance(1)
+        self.tick()
+        self.assertEqual(sorted(e["text"] for e in self.wb()["entries"]), ["Připomínka: Zavolat Petrovi", "Připomínka: vezmi a"])
+        for _ in range(3):
+            self.advance(5.1)
+            self.tick()
+        told = " ".join(t for _, t in self.kinds())
+        for t in whole:
+            self.assertIn("Připomínka: " + t, told)
+        self.assertNotIn("/etc", told)
+        delta = io.StringIO()
+        cr_digest.main(["brief"], env=self.env, out=delta, err=io.StringIO())
+        self.assertNotIn("Pošli příkaz", delta.getvalue())
+
+
 class LimitsTest(Base):
     def test_at_most_60_a_day_then_templates(self):
         self.w.state["day"] = {"d": time.strftime("%Y-%m-%d", time.localtime(T0 / 1000)), "wakes": 60}
@@ -2339,7 +2360,8 @@ class LiveDebugTest(CliBase):
         self.fx.usage("work", 100, 50)
         rc, _, err = self.run_cli(cr_mail, "resume", TARGET)
         self.assertEqual(rc, 2)
-        self.assertIn("pokračuje po obnově limitu sama (v 22:30)", err)
+        goes = J.hm(J.transcript_info(tp)["limitHit"]["autoContinueMs"])  # Claude prints the box's time, Lukáš reads Prague's
+        self.assertIn(f"pokračuje po obnově limitu sama (v {goes})", err)
         self.assertIsNone(J.transcript_info(self.limited_transcript(auto=True, answered=True))["limitHit"])
 
     def test_3b_cr_digest_wake_says_it_instead_of_offering_resume(self):
@@ -2352,7 +2374,8 @@ class LiveDebugTest(CliBase):
         self.tick()
         out = io.StringIO()
         self.assertEqual(cr_digest.main(["wake", self.wb()["id"]], env=self.env, out=out, err=io.StringIO()), 0)
-        self.assertIn("pokračuje po obnově limitu sama (v 22:30), resume nezkoušej", out.getvalue())
+        goes = J.hm(J.transcript_info(tp)["limitHit"]["autoContinueMs"])
+        self.assertIn(f"pokračuje po obnově limitu sama (v {goes}), resume nezkoušej", out.getvalue())
         self.assertNotIn("cr-mail resume", out.getvalue().split("Bez Lukášova")[0])
 
     def esc_case(self, after=()):

@@ -1299,7 +1299,7 @@ class Mail:
             return None, f"{J.short_name(name)} neběží ({s['state']})"
         if J.auto_continue_live(lim, now):
             # live 2026-11-10: Claude 2.1.32x goes on by itself after the reset; a "pokračuj" would land in running work
-            return None, (f"{J.short_name(name)} pokračuje po obnově limitu sama (v {lim['autoContinue']}); nic "
+            return None, (f"{J.short_name(name)} pokračuje po obnově limitu sama (v {J.auto_continue_hm_cz(lim)}); nic "
                           f"neposílej, řekni to Lukášovi jako fakt")
         ep = J._int(lim["ms"])
         if any(e.get("kind") == "resume" and e.get("to") == name and J._int(e.get("limitMs")) == ep

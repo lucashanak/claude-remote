@@ -35,7 +35,7 @@ def main():
 
     def one(text):
         t = time.monotonic()
-        if V.is_answer(V.address(text) or text):
+        if V.answers(text):
             return [{"kind": "blocked", "session": None, "when": None}], None, None
         items, _, why = v.classify(text, "00000000-0000-0000-0000-000000000000", NOW)
         return items, why, time.monotonic() - t

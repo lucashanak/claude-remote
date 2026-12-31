@@ -20,7 +20,6 @@ import os
 import re
 import subprocess
 import tempfile
-import time
 
 import jarvislib as J
 
@@ -749,7 +748,7 @@ def write_audit(out, rows, a, span):
         out.write(audit_say(rows, span_cz(span)) + "\n")
     else:
         def hm(ms):
-            return time.strftime("%d.%m. %H:%M", time.localtime(ms / 1000))
+            return J.local(ms).strftime("%d.%m. %H:%M")
         out.write(f"[audit · {span_cz(span)}: {M.DATA_NOTE}]\n"
                   + ("\n".join(audit_line(r, hm) for r in rows[-200:]) or "nic") + "\n")
 

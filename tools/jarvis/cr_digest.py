@@ -25,7 +25,6 @@ import os
 import re
 import sys
 import threading
-import time
 import urllib.request
 
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
@@ -651,7 +650,7 @@ def wake_steps(env, entries, now, notes=None):
             if e.get("src") == "block" and e.get("sub") == "limit" and e.get("name"):
                 lim = m.limit_now(e["name"], sessions) or {}
                 if J.auto_continue_live(lim, now):
-                    note = f"pokračuje po obnově limitu sama (v {lim['autoContinue']}), resume nezkoušej"
+                    note = f"pokračuje po obnově limitu sama (v {J.auto_continue_hm_cz(lim)}), resume nezkoušej"
                 elif m.resume_check(e["name"], sessions, now)[1] is None:
                     step = f"cr-mail resume {e.get('short') or J.short_name(e['name'])}"
             elif e.get("src") == "task" and M.TASK_RE.fullmatch(str(e.get("task") or "")):
@@ -790,7 +789,7 @@ _SENT_END_RE = re.compile(r"(?<=[.!?])\s+(?=\W*[A-ZÁČĎÉĚÍŇÓŘŠŤÚŮÝ�
 
 def briefing_data(env, which, now):
     """Everything the briefing says, deterministically. Morning: the last 12 hours ("přes noc"); evening: since
-    local midnight ("dnes")."""
+    Prague midnight ("dnes")."""
     sessions, st, warn = load(env, now)
     vis = [s for s in sessions.values() if not s.get("self") and s.get("state") != "gone"]
     counts = {}
@@ -798,8 +797,7 @@ def briefing_data(env, which, now):
         counts[s["state"]] = counts.get(s["state"], 0) + 1
     wait, _ = decision_items(env, {s["name"]: s for s in vis}, now)
     if which == "evening":
-        lt = time.localtime(now / 1000)
-        since = int(time.mktime((lt.tm_year, lt.tm_mon, lt.tm_mday, 0, 0, 0, 0, 0, -1)) * 1000)
+        since = J.midnight(now)
     else:
         since = now - BRIEF_NIGHT_MS
     tasks = []
@@ -963,8 +961,7 @@ def briefing_text(d):
 
 
 def _day(t):
-    import jarvisvoice as JV
-    x = JV.local(t["due"])
+    x = J.local(t["due"])
     return f"{x.day}. {x.month}." + ("" if t["allDay"] else f" {x.hour}:{x.minute:02d}")
 
 
@@ -1057,8 +1054,7 @@ def _i(v):
         return 0
 
 
-def _hm(ms):
-    return time.strftime("%H:%M", time.localtime(ms / 1000))
+_hm = J.hm
 
 
 def _local_hm(iso):

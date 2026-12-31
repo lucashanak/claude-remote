@@ -33,16 +33,17 @@ import unicodedata
 import urllib.error
 import urllib.request
 import uuid
-import zoneinfo
 
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 import jarvisalert as JA  # noqa: E402
 import jarvislib as J  # noqa: E402
 
-ZONE = "Europe/Prague"  # the words of a dictation; the box itself runs in UTC
 MODEL_URL = "http://192.168.1.94:8085/v1"
 MODEL = "auto"
-TIMEOUT_MS = 5000
+TIMEOUT_MS = 15000  # a model that is not loaded needs ~10.5 s for its first answer (measured), a warm one 0.2 s
+NAMES_MS = 2500
+WARM_S = 60
+MODEL_TEXT_MAX = 64 * 1024
 WIKI_URLS = ("http://192.168.1.9:3000/api", "https://wiki.hanaktech.org/api")
 COLLECTION = "27256240-bfed-4024-8d5b-36d83c1f524c"  # Private
 WIKI_TIMEOUT_S = 15
@@ -55,15 +56,16 @@ UNDO_MS = 10 * 1000
 FLUSH_GRACE_MS = 3 * 1000  # an undo tapped in its last moment is still on its way
 KEEP_MS = 90 * DAY_MS
 DONE_SHOW_MS = 7 * DAY_MS
-BUSY_MS = 15 * 1000
+BUSY_MS = 20 * 1000
 ID_WAIT_S = 8
+LOCK_WAIT_S = 5  # a flusher that is just leaving; one held up by the wiki is not waited for
 SPAWN_GAP_MS = 60 * 1000
 BACKOFF_MS = (60 * 1000, 3600 * 1000)
 TODO_AHEAD_MS = 3660 * DAY_MS
 OLD_YEAR_DAYS = 60
 
 TEXT_MAX = 20000
-ITEM_MAX = {"note": TEXT_MAX, "todo": 1000, "reminder": 500, "prompt": 6000, "jarvis": 6000, "open": 500, "unsorted": TEXT_MAX}
+ITEM_MAX = {"note": TEXT_MAX, "todo": 1000, "reminder": JA.REMIND_LUKAS_TEXT_MAX, "prompt": 6000, "jarvis": 6000, "open": 500, "unsorted": TEXT_MAX}
 ITEMS_MAX = 12
 LONG_WORDS = 100  # a longer note gets a document of its own
 ONE_NOTE_WORDS = 60
@@ -87,25 +89,7 @@ class Refused(Exception):
 
 # ---------------------------------------------------------------------------------------------------------- time
 
-def tz():
-    return zoneinfo.ZoneInfo(ZONE)
-
-
-def local(ms):
-    return datetime.datetime.fromtimestamp(ms / 1000, tz())
-
-
-def to_ms(naive, after=None):
-    """Prague wall time -> epoch ms. An hour the spring skips moves on by it; of an hour the autumn repeats, the first one that
-    is still ahead of `after`."""
-    first = int(naive.replace(tzinfo=tz(), fold=0).timestamp() * 1000)
-    second = int(naive.replace(tzinfo=tz(), fold=1).timestamp() * 1000)
-    return second if after is not None and first <= after < second else first
-
-
-def midnight(ms):
-    d = local(ms)
-    return to_ms(datetime.datetime(d.year, d.month, d.day))
+tz, local, to_ms, midnight = J.tz, J.local, J.to_ms, J.midnight  # words of a dictation are Prague time, the box is UTC
 
 
 # ---------------------------------------------------------------------------------------------------------- words
@@ -153,6 +137,10 @@ _WHAT = r"(?:to|ho|ji|je|jim|mu|vse|vsechno|ten|tu|ta|tento|tuhle|toto|tohle|dia
 _APPROVE = re.compile(rf"{_VERB}(?: {_WHAT})*(?: (?:v|ve|u|pro|session)(?: [\w]+){{1,4}})?(?: prosim)?")
 
 
+# "schválit návrh pro klienta", "potvrdit žádost pro Petra" is his own work: an infinitive, a paper and whose it is
+_CHORE = re.compile(r"(?:schvalit|povolit|potvrdit|odsouhlasit) (?:\w+ )?(?:zadost|navrh|opravneni|prikaz)\w* (?:v|ve|u|pro) ")
+
+
 def is_answer(text):
     """R2: a dictation that would only answer a dialog or a proposal ("ano", "jo, povol to", "potvrď ten dialog v crd")."""
     w = words(text)
@@ -161,7 +149,13 @@ def is_answer(text):
         return True
     while w and (w[0] in _YES or w[0] in _FILL):
         w = w[1:]
-    return bool(_APPROVE.fullmatch(" ".join(w)))
+    w = " ".join(w)
+    return bool(_APPROVE.fullmatch(w)) and not _CHORE.match(w)
+
+
+def answers(text):
+    """`is_answer` with or without an address: "Jarvisi, schval to" is one too."""
+    return is_answer(address(text) or text)
 
 
 # ---------------------------------------------------------------------------------------------------------- sessions
@@ -280,16 +274,23 @@ def post(url, body, headers, seconds, limit):
     return got
 
 
+def chat(cfg, messages, max_tokens, seconds):
+    return post(cfg["modelUrl"].rstrip("/") + "/chat/completions", {
+        "model": cfg["model"], "temperature": 0, "max_tokens": max_tokens, "chat_template_kwargs": {"enable_thinking": False},
+        "messages": messages}, {"Authorization": "Bearer sk-local"}, seconds, ANSWER_MAX)
+
+
 def ask_model(cfg, text, at, labels):
     """The model's raw items, or NoAnswer."""
-    d = post(cfg["modelUrl"].rstrip("/") + "/chat/completions", {
-        "model": cfg["model"], "temperature": 0, "max_tokens": 1500, "chat_template_kwargs": {"enable_thinking": False},
-        "messages": [{"role": "system", "content": prompt(at, labels)}, {"role": "user", "content": text}]},
-        {"Authorization": "Bearer sk-local"}, cfg["timeoutMs"] / 1000, ANSWER_MAX)
+    d = chat(cfg, [{"role": "system", "content": prompt(at, labels)}, {"role": "user", "content": text}], 1500, cfg["timeoutMs"] / 1000)
     try:
-        c = re.sub(r"<think>.*?</think>", " ", d["choices"][0]["message"]["content"], flags=re.S)
+        c = d["choices"][0]["message"]["content"].lstrip()
+        if len(c) > MODEL_TEXT_MAX:  # reading it is outside the deadline
+            raise NoAnswer("too-big")
+        if c[:1] != "{" and "</think>" in c:
+            c = c.partition("</think>")[2]
         items = json.loads(c[c.index("{"):c.rindex("}") + 1])["items"]
-    except (KeyError, IndexError, TypeError, ValueError, RecursionError):
+    except (KeyError, IndexError, TypeError, AttributeError, ValueError, RecursionError):
         raise NoAnswer("malformed") from None
     if not isinstance(items, list):
         raise NoAnswer("malformed")
@@ -391,7 +392,7 @@ def settle(raw_items, text, did, at, now, sessions):
                 it["_title"] = cut(title, 90)
         if it["needs"] == "session":
             it["candidates"] = [{"name": n, "label": sessions[n]} for n in cand]
-        if kind in ("prompt", "jarvis") and is_answer(it["text"]):
+        if kind in ("prompt", "jarvis") and answers(it["text"]):
             it = new_item("", "unsorted", whole)  # R2: also as a part of something longer
         it["text"] = cut(it["text"], ITEM_MAX[it["kind"]])
         if it["kind"] in SAVES and not it["needs"]:
@@ -618,9 +619,10 @@ class Picture:
 
 
 class Voice:
-    def __init__(self, env, spawn=None, ask=ask_model, sessions=live_sessions, sleep=time.sleep):
+    def __init__(self, env, spawn=None, ask=ask_model, sessions=live_sessions, sleep=time.sleep, spawn_warm=None):
         self.env, self.dir = env, data_dir(env)
         self.spawn = spawn or (lambda: spawn_flush(env))
+        self.spawn_warm = spawn_warm or (lambda: spawn_child(env, "warm"))
         self.ask, self.sessions, self.sleep = ask, sessions, sleep
         self.reminders = JA.Reminders(env)
 
@@ -651,9 +653,8 @@ class Voice:
         """Under the lock: finish what a killed process left, drop what is too old, read the rest."""
         inbox = read_lines(self.path("inbox.jsonl"))
         self._repair(inbox)
-        if any(self._old(e, now) for e in inbox):
-            inbox = self._prune(inbox, now)
-        return Picture(inbox, read_lines(self.path("todos.jsonl")), read_lines(self.path("outbox.jsonl")), self.reminders.fold(), now)
+        inbox, outbox = self._prune(inbox, read_lines(self.path("outbox.jsonl")), now)
+        return Picture(inbox, read_lines(self.path("todos.jsonl")), outbox, self.reminders.fold(), now)
 
     def _repair(self, inbox):
         want = [x for e in inbox for x in e.get("fx") or []]
@@ -682,19 +683,22 @@ class Voice:
     def _old(e, now):
         return e.get("ev") in ("in", "op") and JA._i(e.get("got") or e.get("at")) < now - KEEP_MS
 
-    def _prune(self, inbox, now):
+    def _prune(self, inbox, out, now):
         """Transcripts go after 90 days, with all that hangs on them; a note goes once it is written or cancelled, never while the
-        wiki still waits for it. Todos and reminders stay. Under the lock, so no line can be added meanwhile."""
+        wiki still waits for it. Todos and reminders stay. Under the lock, so no line can be added meanwhile. (inbox, outbox)
+
+        The journal first: were a written note gone from the outbox while the journal still has its `fx`, `_repair` would add
+        it again and the wiki would get it twice. What a process killed in between leaves here, the next load drops."""
         gone = {e.get("id") for e in inbox if self._old(e, now)}
-        kept = [e for e in inbox if (e.get("dict") or e.get("id")) not in gone]
-        out = read_lines(self.path("outbox.jsonl"))
-        notes, _ = fold_notes(out)
-        # closed that long ago = its journal line is older still and goes too, so `_repair` never brings it back
-        dead = {i for i, n in notes.items() if n["closedAt"] and n["closedAt"] < now - KEEP_MS}
+        if gone:
+            inbox = [e for e in inbox if (e.get("dict") or e.get("id")) not in gone]
+            rewrite_lines(self.path("inbox.jsonl"), inbox)
+        # closed that long ago = its journal line was older still and is gone too, so `_repair` never brings it back
+        dead = {i for i, n in fold_notes(out)[0].items() if n["closedAt"] and n["closedAt"] < now - KEEP_MS}
         if dead:
-            rewrite_lines(self.path("outbox.jsonl"), [e for e in out if e.get("id") not in dead])
-        rewrite_lines(self.path("inbox.jsonl"), kept)
-        return kept
+            out = [e for e in out if e.get("id") not in dead]
+            rewrite_lines(self.path("outbox.jsonl"), out)
+        return inbox, out
 
     # ------------------------------------------------------------------ submit
 
@@ -718,7 +722,7 @@ class Voice:
                 self.commit({"ev": "in", "id": did, "at": at, "got": now, "text": text})
                 p = self.load(now)
             text = p.dicts[did]["text"]
-            if p.dicts[did].get("raw") and is_answer(address(text) or text):
+            if p.dicts[did].get("raw") and answers(text):
                 self.commit({"ev": "result", "id": did, "at": now, "state": "blocked", "items": []})
                 p = self.load(now)
             if not p.dicts[did].get("raw"):
@@ -792,7 +796,7 @@ class Voice:
                 box.append({})
         t = threading.Thread(target=names, daemon=True)
         t.start()
-        t.join(cfg["timeoutMs"] / 2000)
+        t.join(min(NAMES_MS, cfg["timeoutMs"] / 2) / 1000)
         sessions = box[0] if box else {}
         try:
             left = max(1, int((end - time.monotonic()) * 1000))
@@ -803,6 +807,19 @@ class Voice:
         except Exception as e:  # noqa: BLE001  whatever the model made up, the dictation stays in the inbox
             return [new_item(f"{did}-1", "unsorted", whole)], "unsorted", type(e).__name__
         return items, "unsorted" if all(i["kind"] == "unsorted" for i in items) else "sorted", None
+
+    def warm(self, wait=False):
+        """Gets the model loaded while the user still speaks: a detached child sends it one tiny request, one child at a time.
+        True = it is on its way. `wait` = that child."""
+        if is_off(self.env):
+            return False
+        with self.lock("warm.lock", wait_s=0) as mine:
+            if mine and wait:
+                with contextlib.suppress(NoAnswer):  # the dictation will find out by itself
+                    chat(config(self.env), [{"role": "user", "content": "ok"}], 1, WARM_S)
+        if mine and not wait:  # the lock is free again: the child takes it; of two at once the second leaves
+            self.spawn_warm()
+        return True
 
     # ------------------------------------------------------------------ effects
 
@@ -941,7 +958,7 @@ class Voice:
             if req["session"] not in sessions:
                 raise Refused("no-session", "Tahle session teď neběží.")
             it.update(session=req["session"], sessionLabel=sessions[req["session"]])
-        if kind in ("prompt", "jarvis") and is_answer(it["text"]):
+        if kind in ("prompt", "jarvis") and answers(it["text"]):
             raise Refused("blocked", "Samotný souhlas asistent nikam neposílá.")
         if kind not in ("todo", "reminder"):
             it.update(when=None, allDay=False)
@@ -1068,22 +1085,31 @@ class Voice:
         """Writes the notes that are due, one flusher at a time. The number written. `wait` = the child of a submit: it stays
         until the undo of its note, and of others dictated meanwhile, is over."""
         done = 0
-        for _ in range(20 if wait else 1):
+        for k in range(20 if wait else 1):
             if wait:
                 due = next_due(self.env)
                 left = None if due is None else (due - self.env.now_ms()) / 1000
                 if left is None or left > 30:  # one that failed: jarvis-d comes for it
-                    break
-                self.sleep(max(0.0, left + 0.1))
-            done += self._flush(wait)
+                    if k:
+                        break
+                    wait = False  # nothing to wait for, but the daily pruning is due or this child was not needed
+                else:
+                    self.sleep(max(0.0, left + 0.1))
+            n = self._flush(wait)
+            if n is None or not wait:  # another flusher is at work and takes what is due too; else jarvis-d comes
+                return done + (n or 0)
+            done += n
         return done
 
     def _flush(self, wait):
+        """The number written, None = another flusher has the lock."""
         done = 0
         if not os.path.isdir(self.dir) or is_off(self.env):
             return 0
-        with self.lock("flush.lock", wait_s=60 if wait else 0, make=False) as mine:
-            while mine and not is_off(self.env):
+        with self.lock("flush.lock", wait_s=LOCK_WAIT_S if wait else 0, make=False) as mine:
+            if not mine:
+                return None
+            while not is_off(self.env):
                 now = self.env.now_ms()
                 with self.lock():
                     p = self.load(now)
@@ -1103,11 +1129,10 @@ class Voice:
                           "next": now + min(BACKOFF_MS[1], BACKOFF_MS[0] << min(n["tries"], 10))}
                 with self.lock():
                     append_lines(self.path("outbox.jsonl"), [dict({"v": 1, "id": n["id"], "at": self.env.now_ms()}, **ev)])
-            if mine:
-                with self.lock():
-                    self.load(self.env.now_ms())  # prunes also when nothing was dictated for long
-                with open(self.path("pruned"), "w"):
-                    pass
+            with self.lock():
+                self.load(self.env.now_ms())  # prunes also when nothing was dictated for long
+            with open(self.path("pruned"), "w"):
+                pass
         return done
 
     def _doc(self, key, doc):
@@ -1256,13 +1281,17 @@ def next_due(env):
 
 
 def spawn_flush(env):
-    """A detached `cr-voice flush --wait`; it holds none of our pipes, so the app's exec ends with us."""
+    spawn_child(env, "flush")  # jarvis-d comes for the note when this fails
+
+
+def spawn_child(env, verb):
+    """A detached `cr-voice <verb> --wait`; it holds none of our pipes, so the app's exec ends with us."""
     if env.environ.get("JARVIS_VOICE_SPAWN") == "0":
         return
     me = os.path.join(os.path.dirname(os.path.realpath(__file__)), "cr_voice.py")
     e = {k: v for k, v in env.environ.items() if k not in ("TMUX", "TMUX_PANE")}
-    with contextlib.suppress(OSError):  # jarvis-d comes for the note anyway
-        subprocess.Popen([sys.executable, "-I", me, "flush", "--wait"], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+    with contextlib.suppress(OSError):
+        subprocess.Popen([sys.executable, "-I", me, verb, "--wait"], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                          stderr=subprocess.DEVNULL, start_new_session=True, close_fds=True, env=e, cwd="/")
 
 

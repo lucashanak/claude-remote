@@ -796,29 +796,34 @@ server never sends one. `act` changes an item, a todo or a reminder, `state` is 
   effect's `x`). Never write a todo or a note past `Voice.commit`. The same dictation id gives the stored result, the same `op` of an
   `act` the present state of what it changed. An `ok:false` answer never names the id, so the device keeps its copy; `off` is
   not stored either (`stored:false`), `busy` is.
-- **The model step** has 5 s on the wall clock for the list of sessions and the answer together (`post` joins a thread: a socket
-  timeout starts again with every byte). No answer, or one that makes no sense = one `unsorted` item in the inbox and `retry`. A model
-  that is not loaded takes longer than that, so the first dictation after a long pause may end there.
+- **The model step** has 15 s on the wall clock for the list of sessions (at most 2.5 s) and the answer together (`post` joins a thread:
+  a socket timeout starts again with every byte). No answer, or one that makes no sense = one `unsorted` item in the inbox and `retry`.
+  A model unloaded after 15 idle minutes needs 10.5 s for its first answer, a loaded one 0.2 s: `cr-voice warm`, for the start of a
+  dictation, answers at once (`warming`) and a detached child sends one tiny request, one child at a time (`warm.lock`), none when off.
 - **The model is not believed** (`settle`): an unknown kind waits, a session counts only when a word of its name was really said and no
   other session fits as well (else `needs:"session"` with candidates), a past time is `needs:"when"`, a reminder without an hour is a
   todo with a date, "za dvě hodiny" is counted in code from when it was said (`at`), and more items than 12 end in one with the whole text.
   A bare "ano", "povol to", "ne" (`is_answer`) is caught before the model, in the parts it returns and in `change`; "Jarvisi, …" goes to
-  Jarvis without it. After a change of `PROMPT` measure it with `tools/jarvis/voice_eval.py <cases>`.
-- **Words are Prague time, the box is UTC**: every date goes through `to_ms`/`local`; an hour the spring skips moves on, of the one the
+  Jarvis without it, but "Jarvisi, schval to" is caught too (`answers`); "schválit návrh pro klienta" is a todo. After a change of `PROMPT` measure it with `tools/jarvis/voice_eval.py <cases>`.
+- **Words are Prague time, the box is UTC**: every date goes through `jarvislib.to_ms`/`local`, also what `cr-task`, `cr-digest`, `cr-mail
+  --after` and `cr-jarvis --until` read and print. Never `time.localtime` for a time Lukáš reads or says. (jarvis-d's own daily counters
+  and Claude's notices, `auto_continue_ms`, stay in the box's zone.) An hour the spring skips moves on, of the one the
   autumn repeats the first still ahead counts. A whole day is kept as its Prague midnight.
 - **The wiki** (personal Outline) is written by `cr-voice flush` 13 s after the dictation: a detached child of the submit, else
   jarvis-d (`FlushTrigger`, a stat per tick), one flusher at a time under `flush.lock`. Up to 100 words go into the month's document,
   only with `editMode:"append"` (any other `documents.update` replaces what Lukáš wrote there); a longer note gets its own document.
   The ids of the documents are derived (uuid5 of month or note), Outline refuses a second one with the same id. A note is claimed
   (`writing`) before it is sent, from then on it cannot be undone; when the answer is lost it is looked for in the document, after at
-  least a minute, before it is sent again. A document in the trash is replaced by the next one. The key is read from
+  least a minute, before it is sent again. A flusher never queues behind one the wiki holds up. A document in the trash is replaced by the next one. The key is read from
   `~/.config/outline-hanaktech.env` for each call and follows no redirect.
 - **Off**: `~/.claude-remote/voice.off` (submit and retry answer `off`, notes wait; todos can still be changed). Settings:
   `voice/config.json` (`modelUrl`, `model`, `wikiUrls`, `collectionId`, `timeoutMs`). `JARVIS_VOICE_SPAWN=0` starts no child (tests).
-- Transcripts go 90 days after they came, with their results and the notes already written; todos and reminders stay. The text of
+- Transcripts go 90 days after they came, with their results and the notes already written; todos and reminders stay. `_prune` rewrites
+  the journal before the outbox: the other way round a kill in between would write old notes to the wiki again. The text of
   a dictation is in no log: stderr and `jarvis-d.log` get the type of an error only.
 - Reminders are Lukáš's own (`by` = lukas): up to 400 days ahead and 200 open, also with `cr-task remind --at "YYYY-MM-DD HH:MM"`;
-  Jarvis keeps 7 days and 50 of his own. The morning briefing counts the todos due today and overdue and shows the first five as data.
+  Jarvis keeps 7 days and 50 of his own. At most 380 characters, so an alert tells it whole. One the filter for Jarvis would hide or shorten
+  ("pošli příkaz…", 12/2026) wakes nobody and goes out as a line in Lukáš's own words (`say` in jarvisalert). The morning briefing counts the todos due today and overdue and shows the first five as data.
 
 ### Voice assistant (app half, `voice/assistant/` + `ui/Voice*.kt`)
 

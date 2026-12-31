@@ -4,6 +4,7 @@
     cr-voice submit   <- {"v":1,"id":"<uuid>","text":"…","at":<ms said, optional>}      a dictation: stored, then sorted
     cr-voice act      <- {"v":1,"op":"<uuid>","do":"undo|change|discard|retry|sent|add|done|reopen|edit|delete","id":…,…}
     cr-voice state                                                                       all the tasks screen shows
+    cr-voice warm                                                                        a dictation starts: gets the model loaded
     cr-voice flush [--wait]                                                              writes the due notes to the wiki
 
 JSON on stdin, ONE line of JSON on stdout. Exit 0 for every answered request (`"ok":false` with `error` and a Czech
@@ -18,7 +19,7 @@ import jarvislib as J  # noqa: E402
 import jarvisvoice as V  # noqa: E402
 
 STDIN_MAX = 1024 * 1024
-VERBS = ("submit", "act", "state", "flush")
+VERBS = ("submit", "act", "state", "warm", "flush")
 
 
 def request(stream):
@@ -45,6 +46,8 @@ def main(argv=None, env=None, stdin=None, out=None, voice=None):
             ans = getattr(v, argv[0])(request(stdin or sys.stdin.buffer))
         elif argv[0] == "state":
             ans = v.state()
+        elif argv[0] == "warm":
+            ans = {"warming": v.warm(wait="--wait" in argv)}
         else:
             ans = {"written": v.flush(wait="--wait" in argv)}
         ans = {"v": 1, "ok": True, **ans}

@@ -18,6 +18,7 @@ through `safe_text` first (R5, §5 point 11).
 """
 import base64
 import collections
+import datetime
 import glob
 import hashlib
 import json
@@ -449,6 +450,39 @@ _INJECTION = [re.compile(p, re.IGNORECASE) for p in (
 HIDDEN = "(skryto: text vypadá jako pokyn)"
 _REPL = str.maketrans({"<": "‹", ">": "›", "`": "'", "\\": "/"})
 _BRACKET = {"Ps": "(", "Pe": ")", "Pi": '"', "Pf": '"'}
+
+
+ZONE = "Europe/Prague"  # the clock Lukáš lives by; the box itself runs in UTC
+
+
+def tz():
+    """Prague; without tz data (install.sh refuses such a box) None = the box's own zone."""
+    try:
+        import zoneinfo
+        return zoneinfo.ZoneInfo(ZONE)
+    except Exception:  # noqa: BLE001  jarvis-d must run all the same
+        return None
+
+
+def local(ms):
+    return datetime.datetime.fromtimestamp(ms / 1000, tz())
+
+
+def to_ms(naive, after=None):
+    """Prague wall time -> epoch ms. An hour the spring skips moves on by it; of an hour the autumn repeats, the first one that
+    is still ahead of `after`."""
+    first = int(naive.replace(tzinfo=tz(), fold=0).timestamp() * 1000)
+    second = int(naive.replace(tzinfo=tz(), fold=1).timestamp() * 1000)
+    return second if after is not None and first <= after < second else first
+
+
+def midnight(ms):
+    d = local(ms)
+    return to_ms(datetime.datetime(d.year, d.month, d.day))
+
+
+def hm(ms):
+    return local(ms).strftime("%H:%M")
 
 
 def safe_text(s, max_len=120):
@@ -935,7 +969,6 @@ def _ts_ms(s):
     if not isinstance(s, str):
         return None
     try:
-        import datetime
         return int(datetime.datetime.fromisoformat(s.replace("Z", "+00:00")).timestamp() * 1000)
     except ValueError:
         return None
@@ -995,7 +1028,6 @@ def _is_human(d):
 
 def auto_continue_ms(hm, notice_ms):
     """ms of the first `hm` (box local time, as Claude prints it) after the notice, or None."""
-    import datetime
     if not hm or not notice_ms:
         return None
     try:
@@ -1007,6 +1039,12 @@ def auto_continue_ms(hm, notice_ms):
     if t.timestamp() * 1000 < notice_ms - 60000:
         t += datetime.timedelta(days=1)
     return int(t.timestamp() * 1000)
+
+
+def auto_continue_hm_cz(lim):
+    """When the session goes on by itself, by Lukáš's clock (Claude prints the box's)."""
+    ms = _int(lim.get("autoContinueMs"))
+    return hm(ms) if ms else lim.get("autoContinue")
 
 
 def auto_continue_live(lim, now_ms):

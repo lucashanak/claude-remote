@@ -22,6 +22,7 @@ import cr_task
 import cr_voice
 import jarvis_d
 import jarvisalert as JA
+import jarvislib as J
 import jarvisvoice as V
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -179,10 +180,11 @@ class Base(unittest.TestCase):
 class RulesTest(unittest.TestCase):
     def test_a_bare_answer_is_caught(self):
         for t in ("Ano.", "jo", "OK", "Schval to.", "Jo, povol to.", "tak jo", "Jasně, že ano", "Potvrď ten dialog v crd.", "ne", "zamítni to",
-                  "ano, ano", "Povoluju", "schvaluji ten návrh", "Povol to prosím", "JASNĚ"):
+                  "ano, ano", "Schválit to", "Povolit ten dialog v crd", "Schval návrh pro klienta", "Povoluju", "schvaluji ten návrh", "Povol to prosím", "JASNĚ"):
             self.assertTrue(V.is_answer(t), t)
         for t in ("Ano, zapiš si, že prší.", "Schval fakturu od Petra", "Kup mléko", "No tak ten, jak se to, no.", "Pokračuj",
-                  "Potvrď účast na poradě", "Povol soudržnost", "", "Hmm."):
+                  "Potvrď účast na poradě", "Schválit návrh pro klienta", "Potvrdit žádost pro Petra Nováka",
+                  "Schválit ten návrh u Jany", "Povol soudržnost", "", "Hmm."):
             self.assertFalse(V.is_answer(t), t)
 
     def test_address(self):
@@ -334,8 +336,13 @@ class SubmitTest(Base):
         d = self.submit("Jarvisi, co dál?", n=3)
         self.assertEqual([(i["kind"], i["state"], i["text"]) for i in d["items"]], [("jarvis", "waiting", "Jarvisi, co dál?")])
         self.assertEqual(self.asked, [])
+        # also as a part of something longer, and written by hand
+        d = self.submit("Koupit mléko. Jarvisi, schval to.", [{"kind": "todo", "text": "Koupit mléko"}, {"kind": "jarvis", "text": "Jarvisi, schval to"}], n=4)
+        self.assertEqual([i["kind"] for i in d["items"]], ["todo", "unsorted"])
+        self.assertEqual(self.act("change", d["items"][1]["id"], ok=False, kind="jarvis", text="Jarvisi, schval to")["error"], "blocked")
+        self.act("discard", d["items"][1]["id"])
         self.assertEqual([x["id"] for x in self.state()["inbox"]], [uid(3)])
-        self.assertEqual(len([e for e in self.rows("inbox.jsonl") if e["ev"] == "in"]), 3)  # R3: stored all the same
+        self.assertEqual(len([e for e in self.rows("inbox.jsonl") if e["ev"] == "in"]), 4)  # R3: stored all the same
         self.act("retry", uid(1), ok=False)
 
     def test_blocked_also_after_a_crash_right_after_the_store(self):
@@ -490,6 +497,59 @@ class ModelTest(Base):
         for n, body in enumerate(bodies, 1):
             d = self.run_cli("submit", {"id": uid(n), "text": "Kup mléko"}, self.real())[1]
             self.assertEqual((d["state"], d["items"][0]["kind"]), ("unsorted", "unsorted"), body[:60])
+
+    def test_thinking_before_the_answer_costs_no_time(self):
+        item = '{"items":[{"kind":"todo","text":"Koupit </think> mléko"}]}'
+        answers = [("<think>hm {x} </think> " + item, "sorted"), ("hm </think>" + item, "sorted"), (item, "sorted"),
+                   ("<think>" * 9000 + item, "unsorted"), ("<think>" * 100000, "unsorted")]
+        left = [a for a, _ in answers]
+        self.serve(lambda p, b, h: (200, {"choices": [{"message": {"content": left.pop(0)}}]}))
+        t = time.monotonic()
+        for n, (a, want) in enumerate(answers, 1):
+            d = self.run_cli("submit", {"id": uid(n), "text": "Kup mléko"}, self.real())[1]
+            self.assertEqual(d["state"], want, a[:40])
+        self.assertLess(time.monotonic() - t, 2)
+
+    def test_warm_loads_the_model_one_request_at_a_time(self):
+        go, spawned = threading.Event(), []
+        self.addCleanup(go.set)
+        s = self.serve(lambda p, b, h: (go.wait(20), said([]))[1])
+        v = self.voice(spawn_warm=lambda: spawned.append(1))
+        self.assertEqual(self.run_cli("warm", voice=v), (0, {"v": 1, "ok": True, "warming": True}))
+        self.assertEqual((spawned, s.seen), ([1], []))  # the answer does not wait for the model
+        child = threading.Thread(target=v.warm, args=(True,))
+        child.start()
+        end = time.monotonic() + 10
+        while not s.seen and time.monotonic() < end:
+            time.sleep(0.01)
+        self.assertTrue(v.warm())
+        self.assertTrue(v.warm(wait=True))  # a second child leaves at once
+        self.assertEqual((spawned, len(s.seen)), ([1], 1))
+        go.set()
+        child.join(10)
+        [(_, body, _)] = s.seen
+        self.assertEqual((body["max_tokens"], body["model"], len(json.dumps(body)) < 300), (1, "auto", True))
+        open(os.path.join(self.fx.cr, "voice.off"), "w").close()
+        self.assertEqual((v.warm(), v.warm(wait=True), spawned, len(s.seen)), (False, False, [1], 1))
+        os.unlink(os.path.join(self.fx.cr, "voice.off"))
+        self.config(modelUrl="http://127.0.0.1:9/v1")
+        self.assertTrue(v.warm(wait=True))  # nobody there: nothing breaks
+
+    def test_warm_really_starts_a_detached_child(self):
+        s = self.serve(lambda *a: said([]))
+        env = dict(self.env.environ, PATH=os.environ["PATH"])
+        env.pop("JARVIS_VOICE_SPAWN")
+        out = subprocess.run([sys.executable, os.path.join(HERE, "cr_voice.py"), "warm"], stdin=subprocess.DEVNULL,
+                             capture_output=True, env=env, timeout=20)
+        self.assertEqual(json.loads(out.stdout)["warming"], True)
+        end = time.monotonic() + 15
+        while not s.seen and time.monotonic() < end:
+            time.sleep(0.02)
+        self.assertEqual(len(s.seen), 1)
+
+    def test_the_deadline_covers_a_model_that_has_to_load(self):
+        self.assertEqual(V.config(self.env)["timeoutMs"], 15000)
+        self.assertGreater(V.BUSY_MS, 15000)  # still "busy", not "unsorted", while it may answer
 
     def test_the_text_is_the_users_message_only(self):
         s = self.serve(lambda *a: (200, {"choices": [{"message": {"content": '<think>{"a"</think>```json\n{"items":[{"kind":"todo","text":"x"}]}\n```'}}]}))
@@ -934,6 +994,38 @@ class WikiTest(Base):
         self.assertTrue(t.tick(self.fx.clock.ms + V.DAY_MS))  # once a day for the pruning
         self.assertEqual(len(go), 2)
 
+    def test_the_trigger_and_the_real_flusher_prune_once_a_day(self):
+        self.act("add", kind="todo", text="Úkol")  # nothing for the wiki
+        go = []
+
+        def spawn():
+            go.append(1)
+            self.voice().flush(wait=True)
+            os.utime(self.file("pruned"), (self.fx.clock.ms / 1000,) * 2)
+        for _ in range(720):  # an hour of ticks, jarvis-d started anew each minute
+            V.FlushTrigger(self.env, spawn).tick(self.fx.clock.ms)
+            self.later(5)
+        self.assertEqual(len(go), 1)
+        self.fx.clock.ms += V.DAY_MS
+        V.FlushTrigger(self.env, spawn).tick(self.fx.clock.ms)
+        self.assertEqual(len(go), 2)
+
+    def test_a_flusher_does_not_queue_behind_one_held_up_by_the_wiki(self):
+        self.note()
+        self.later()
+        slept = []
+        v = self.voice(sleep=lambda s: slept.append(s) or time.sleep(0.001))
+        real, V.LOCK_WAIT_S = V.LOCK_WAIT_S, 0.05
+        try:
+            with self.voice().lock("flush.lock"):
+                t = time.monotonic()
+                self.assertEqual(v.flush(wait=True), 0)
+                self.assertLess(time.monotonic() - t, 1)
+        finally:
+            V.LOCK_WAIT_S = real
+        self.assertLessEqual(real, 10)
+        self.assertEqual(self.flush(), 1)
+
     def test_jarvis_d_starts_it_and_does_not_wait(self):
         self.note("Tajemství")
         self.later(60)
@@ -979,6 +1071,32 @@ class PruneTest(WikiTest):
         self.assertEqual(self.flush(), 1)
         self.assertEqual(len(self.state()["todos"]), 3)  # nothing comes back
         self.assertEqual(self.act("done", uid(1) + "-1")["todo"]["state"], "done")
+
+    def test_pruning_cut_in_the_middle_writes_nothing_twice(self):
+        for broken in ("inbox.jsonl", "outbox.jsonl"):
+            with self.subTest(broken):
+                n = 1 if broken[0] == "i" else 2
+                self.note(f"Stará{n}", n=n)
+                self.later()
+                self.assertEqual(self.flush(), 1)
+                self.fx.clock.ms += V.KEEP_MS + V.DAY_MS
+                real = V.rewrite_lines
+
+                def full(path, rows):
+                    if path.endswith(broken):
+                        raise OSError(28, "ENOSPC")
+                    real(path, rows)
+                V.rewrite_lines = full
+                try:
+                    with self.assertRaises(OSError):
+                        self.flush()
+                finally:
+                    V.rewrite_lines = real
+                self.assertEqual(self.flush(), 0)
+                self.later(3600)
+                self.assertEqual(self.flush(), 0)
+                self.assertEqual(sum(d["text"].count(f"Stará{n}") for d in self.wiki.docs.values()), 1)
+                self.assertEqual([e for f in ("inbox.jsonl", "outbox.jsonl") for e in self.rows(f) if "Stará" in json.dumps(e, ensure_ascii=False)], [])
 
     def test_pruning_racing_an_append(self):
         for n in range(1, 30):
@@ -1029,13 +1147,55 @@ class NeighboursTest(Base):
         return rc, out.getvalue() + err.getvalue()
 
     def test_cr_task_takes_a_date(self):
-        at = datetime.datetime.fromtimestamp(NOW / 1000) + datetime.timedelta(days=300)
+        at = datetime.datetime(2027, 10, 26, 15, 30)
         rc, said_ = self.remind("Zavolat", "--at", at.strftime("%Y-%m-%d %H:%M"))
         self.assertEqual(rc, 0, said_)
         [r] = JA.Reminders(self.env).fold().values()
-        self.assertEqual(r["due"], int(at.replace(second=0).timestamp() * 1000))
+        self.assertEqual(r["due"], ms(2027, 10, 26, 15, 30))
         for bad in ("2026-12-30 01:00", "2027-02-30 10:00", "2028-12-30 10:00", "2027-1-3 10:00", "2027-01-03"):
             self.assertEqual(self.remind("x", "--at", bad)[0], 2, bad)
+
+    def test_times_are_prague_times_everywhere(self):
+        zone = os.environ.get("TZ")
+
+        def back():
+            os.environ.pop("TZ", None) if zone is None else os.environ.update(TZ=zone)
+            time.tzset()
+        self.addCleanup(back)
+        for box in ("UTC", "America/New_York", "Europe/Prague"):
+            os.environ["TZ"] = box
+            time.tzset()
+            self.assertEqual(JA.parse_at("16:00", NOW), ms(2026, 12, 30, 16), box)
+            self.assertEqual(JA.parse_at("15:30", NOW), ms(2026, 12, 31, 15, 30), box)  # passed: tomorrow
+            self.assertEqual(JA.parse_at("2027-07-01 08:00", NOW, dated=True), ms(2027, 7, 1, 8), box)
+            self.assertEqual(JA.parse_at("2:30", ms(2027, 3, 27, 12)), ms(2027, 3, 28, 3, 30), box)  # the hour the spring skips
+            self.assertEqual(JA.parse_at("8:00", ms(2027, 3, 27, 12)), ms(2027, 3, 28, 8), box)
+            late = ms(2026, 12, 30, 23, 30)  # UTC says 22:30, the day is the same only for a while
+            self.assertEqual([JA.when_cz(t, late) for t in (late, ms(2026, 12, 31, 0, 30), ms(2027, 1, 1, 9))],
+                             ["23:30", "zítra 0:30", "1. 1. 9:00"], box)
+            self.assertEqual((JA.hm(late), J.midnight(late)), ("23:30", ms(2026, 12, 30)), box)
+
+    def test_the_briefing_and_cr_task_say_prague_times(self):
+        self.act("add", kind="reminder", text="Zavolat Janě", when=ms(2026, 12, 31, 9))
+        rc, said_ = self.remind("Ručně", "--at", "9:30")
+        self.assertIn("připomenu zítra 9:30", said_)
+        self.fx.clock.ms = ms(2026, 12, 31, 7)
+        self.act("add", kind="todo", text="Úkol", when=ms(2026, 12, 31, 9))
+
+        def digest(*a):
+            out = io.StringIO()
+            cr_digest.main(list(a), env=self.env, out=out)
+            return out.getvalue()
+        text = digest("briefing", "morning")
+        for w in ("ráno · 07:00", "Připomínka 9:00: «Zavolat Janě»", "Připomínka 9:30: «Ručně»", "31. 12. 9:00 «Úkol»"):
+            self.assertIn(w, text)
+        self.assertIn("první v 09:00.", digest("briefing", "morning", "--say"))
+        self.assertIn("9:00 «Zavolat Janě»", digest("brief"))
+        out = io.StringIO()
+        cr_task.main(["reminders"], env=self.env, out=out)
+        self.assertIn("čeká · 9:00 · «Zavolat Janě»", out.getvalue())
+        self.fx.clock.ms = ms(2027, 1, 1, 0, 30)  # a new day in Prague, not yet on the box
+        self.assertEqual(json.loads(digest("briefing", "evening", "--json"))["since"], ms(2027, 1, 1))
 
     def test_only_a_reminder_takes_a_date(self):
         with self.assertRaises(ValueError):  # cr-mail --after and cr-jarvis --until stay within a day
