@@ -75,7 +75,25 @@ func newRigOn(t *testing.T, r *testenv.Root, p daemon.Paths) *rig {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return &rig{h: h.(*Handler), p: p, log: logPath, r: r}
+	g := &rig{h: h.(*Handler), p: p, log: logPath, r: r}
+	t.Cleanup(func() { g.ended(t) })
+	return g
+}
+
+// ended waits until every rpc of the test has ended. Gone only asks for it, and a job is gone from running (and its
+// answer out) before its goroutine returns, which writes state/children after it has reaped the child: a test that
+// did not wait left it writing while the harness removed the test root ("directory not empty", CI 2026-12-28 and
+// 12-31). It ends nothing itself: a rpc nobody ends fails the test here.
+func (g *rig) ended(t *testing.T) {
+	t.Helper()
+	done := make(chan struct{})
+	go func() { g.h.wg.Wait(); close(done) }()
+	select {
+	case <-done:
+	case <-time.After(10 * time.Second):
+		t.Errorf("%d rpc(s) of the test still running 10 s after it", g.running())
+		g.h.Stop()
+	}
 }
 
 func rpcFrame(id int64, tag, cmd string, ms int64, blob []byte) crp.Frame {

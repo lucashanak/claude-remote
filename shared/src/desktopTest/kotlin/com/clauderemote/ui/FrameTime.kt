@@ -43,6 +43,9 @@ internal class FrameTime : CoroutineDispatcher(), Delay {
         while (true) { (work.poll() ?: return any).run(); any = true }
     }
 
+    /** A delay() has [ms] or more still to go. */
+    fun hasDelay(ms: Long): Boolean = synchronized(timers) { timers.any { it.at - nanos >= ms * 1_000_000 } }
+
     /** [ms] go by, without a frame; the timers end in their order, each at its own time. */
     fun pass(ms: Long) = passNanos(ms * 1_000_000)
 
