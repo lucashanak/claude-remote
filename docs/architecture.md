@@ -852,7 +852,8 @@ server never sends one. `act` changes an item, a todo or a reminder, `state` is 
   checked reply exec. A lost answer, or a tmux that did not answer after the first key, is `Unknown` ("nejisté"): it goes again only with
   `again = true`, from its own button. `Typed` = it stands in the input without its Enter: finished there, never offered again. Right before the first key
   the script takes the item's claim on the server (`ReplyGuard.Once`, an empty directory in `~/.claude-remote/voice/sends/`), so a second device that
-  does not know of an uncertain send gets `CLAIMED` and shows "nejisté" too. The Enter waits 0.4 s (0.1 s stayed a draft when Claude was held up for
+  does not know of an uncertain send gets `CLAIMED` and shows "nejisté" too. The claim is asked for before the session's state, also when the app itself refuses (`typedBefore`):
+  a busy session or a full input may be the work of that very text. "Vložit do konceptu" is offered only when the server said nobody took it. The Enter waits 0.4 s (0.1 s stayed a draft when Claude was held up for
   0.15 s, measured with 2.1.358); a Claude held up longer than that still leaves a draft although the script says `SENT`. "Vložit do
   konceptu" (`VoiceDesk.draft`) writes behind what the message field holds and sends nothing; for Jarvis it keeps the `[diktát]` frame,
   else a dictated "ano" would approve his proposal.

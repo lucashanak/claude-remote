@@ -4475,8 +4475,18 @@ class SessionOrchestrator(
             com.clauderemote.session.service.RefuseReason.OLD_INPUT -> "${why.message}. Neposláno."
             else -> "Nejde ověřit, jestli $who může přijmout text, neposláno."
         }
-        return com.clauderemote.voice.assistant.VoiceSendResult.Refused(refused)
+        // A busy session or a full input may be the work of another device that has typed this very text. The script asks for the
+        // claim first, so its own refusal is an answer; a refusal it had no part in is not.
+        val asked = verdict is com.clauderemote.session.service.ReplyGuard.Verdict.Send && why in SCRIPT_REFUSALS
+        val typedBefore = if (asked && !once.again) false else claudeControl.typedBefore(id, once)
+        if (typedBefore == true) return com.clauderemote.voice.assistant.VoiceSendResult.Unknown
+        return com.clauderemote.voice.assistant.VoiceSendResult.Refused(refused, draft = typedBefore == false)
     }
+
+    private val SCRIPT_REFUSALS = setOf(
+        com.clauderemote.session.service.RefuseReason.DRAFT_IN_INPUT, com.clauderemote.session.service.RefuseReason.PROMPT_CHANGED,
+        com.clauderemote.session.service.RefuseReason.NO_HOOKS,
+    )
 
     /** Jarvis' tab can be reached now (the conversation mode's route check, every tick). */
     fun jarvisVoiceReachable(): Boolean = jarvisTabIdForWatch()?.let { claudeControl.canDeliverNow(it) } == true

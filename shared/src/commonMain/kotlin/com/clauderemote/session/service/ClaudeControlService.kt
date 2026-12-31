@@ -309,6 +309,21 @@ internal class ClaudeControlService(
         return CheckedReply(why, if (why == null) ReplyGuard.sentAtServerMs(out) else null)
     }
 
+    /** Whether some device has already typed the message [once] into this session; null = the server did not say. */
+    suspend fun typedBefore(sessionId: String, once: ReplyGuard.Once): Boolean? {
+        val tab = tabManager.getTab(sessionId) ?: return null
+        val cmd = ReplyGuard.claimCommand(once)
+        return try {
+            val exec = replyExecOverride
+            ReplyGuard.claimResult(if (exec != null) exec(tab.server.id, cmd) else registry.execRead(tab.server.id, cmd, totalMs = REPLY_EXEC_MS))
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            FileLogger.log(TAG, "claim of a voice item for $sessionId not read: ${(e as? ExecUnavailable)?.reason ?: e::class.simpleName}")
+            null
+        }
+    }
+
     /** Test seam: replaces the exec of the dialog card ((serverId, script) -> stdout, null = no route). */
     internal var dialogExecOverride: (suspend (String, String) -> String?)? = null
 

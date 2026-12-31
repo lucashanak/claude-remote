@@ -97,7 +97,7 @@ class VoiceSendPathTest {
         assertIs<VoiceSendResult.Refused>(send("claude-box-nikde", "ahoj"))
         assertIs<VoiceSendResult.Refused>(send("claude-other-x", "ahoj"), "the names come from Jarvis' server, this one is on another")
         assertIs<VoiceSendResult.Refused>(send("claude-box-k", "a".repeat(9_000)))
-        assertTrue(execs.isEmpty())
+        assertEquals(List(3) { ReplyGuard.claimCommand(once) }, execs.toList(), "only the question whether another device typed it")
     }
 
     @Test fun whatTheServerSawDecidesAndOnlyALostAnswerIsUnknown() {
@@ -121,7 +121,23 @@ class VoiceSendPathTest {
         assertIs<VoiceSendResult.Refused>(send("claude-box-k", "ahoj"), "it never started")
         answer = { null }
         assertIs<VoiceSendResult.Refused>(send("claude-box-k", "ahoj"), "no way to the server")
-        assertEquals(14, execs.size, "one exec for each send")
+        assertEquals(14, execs.count { "send-keys" in it }, "one typing exec for each send")
+    }
+
+    /** The text another device typed is what makes this session busy; "Vložit do konceptu" would send it a second time. */
+    @Test fun aBusySessionMayBeBusyWithThisVeryText() {
+        status.updateActivity("k", SessionActivity.WORKING)
+        answer = { "CR_REPLY CLAIMED\n" }
+        assertEquals(VoiceSendResult.Unknown, send("claude-box-k", "ahoj"))
+        answer = { "CR_REPLY FREE\n" }
+        assertTrue(assertIs<VoiceSendResult.Refused>(send("claude-box-k", "ahoj")).draft)
+        for (a in listOf<() -> String?>({ null }, { "" }, { throw ExecUnavailable(ExecUnavailableReason.TIMEOUT) })) {
+            answer = a
+            assertTrue(!assertIs<VoiceSendResult.Refused>(send("claude-box-k", "ahoj")).draft, "nobody knows")
+        }
+        status.updateActivity("k", SessionActivity.WAITING_FOR_INPUT)
+        answer = { "CR_REPLY DRAFT\n\n${StdinScript.MARK}0\n" }
+        assertTrue(assertIs<VoiceSendResult.Refused>(send("claude-box-k", "ahoj")).draft, "the script asked for the claim first")
     }
 
     /** Also when the text was meant for the session he happens to live in. His own hook decides what a prompt approves. */

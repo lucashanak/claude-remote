@@ -215,6 +215,13 @@ class VoiceUiTest {
         assertTrue(link.typed.isEmpty() && shown.toList() == listOf("s1"))
     }
 
+    @Test fun aTextThatMayHaveGoneFromAnotherDeviceIsNotOfferedToTheDraft() {
+        sorted(message)
+        link.sends = { VoiceSendResult.Refused("Session nemá spojení, neposláno.", draft = false) }
+        assistant.submitText("eshopu řekni")
+        panel { awaitShown("Odeslat"); click("Odeslat"); awaitShown("nemá spojení"); assertFalse(shows("Vložit do konceptu")) }
+    }
+
     @Test fun aDraftForJarvisStaysMarkedAsDictated() {
         sorted(VoiceItem("m", VoiceKind.JARVIS, "ano"))
         link.sends = { VoiceSendResult.Refused("Jarvis pracuje, neposláno.") }

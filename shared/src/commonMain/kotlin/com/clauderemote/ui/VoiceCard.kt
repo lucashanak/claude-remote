@@ -326,16 +326,17 @@ private fun ItemCard(
             }
 
             item.sendable -> {
+                val toDraft = refused?.draft == true && acts.hasDraft(item)
                 if (refused != null) {
                     Text(refused.message, style = CRType.bodyDim, color = c.disconnected)
-                    if (acts.hasDraft(item)) VoiceAction("Vložit do konceptu", { acts.draft(item) }, Modifier.fillMaxWidth(), VoiceButtonStyle.FILLED, enabled = free)
+                    if (toDraft) VoiceAction("Vložit do konceptu", { acts.draft(item) }, Modifier.fillMaxWidth(), VoiceButtonStyle.FILLED, enabled = free)
                 }
                 VoiceActions {
                     VoiceAction("Zahodit", { acts.discard(item) }, enabled = free, color = c.textDim)
                     VoiceAction("Upravit", edit, enabled = free)
                     VoiceAction(
                         "Odeslat", { acts.send(item) }, enabled = free, icon = Icons.AutoMirrored.Filled.Send,
-                        style = if (refused != null && acts.hasDraft(item)) VoiceButtonStyle.OUTLINED else VoiceButtonStyle.FILLED,
+                        style = if (toDraft) VoiceButtonStyle.OUTLINED else VoiceButtonStyle.FILLED,
                     )
                 }
             }

@@ -33,8 +33,8 @@ sealed interface VoiceSendResult {
     data object Unknown : VoiceSendResult
     /** It stands in the input of the session, but the Enter did not go: something had changed there meanwhile. */
     data object Typed : VoiceSendResult
-    /** It did not go; [message] is the Czech reason. */
-    data class Refused(val message: String) : VoiceSendResult
+    /** It did not go; [message] is the Czech reason. [draft] = surely from no other device either, so the text may go into a draft. */
+    data class Refused(val message: String, val draft: Boolean = true) : VoiceSendResult
 }
 
 /** The assistant's way to the server. The app's own is [OrchestratorVoiceLink]. */
@@ -82,8 +82,8 @@ sealed interface VoiceSendState {
     data object Unknown : VoiceSendState
     /** It stands in the input of the session, unsent: the user finishes it there. Never sent again without his word, as [Unknown]. */
     data object Typed : VoiceSendState
-    /** Nothing was sent; [message] says why. The user may try again, or put the text into the draft of the session. */
-    data class Refused(val message: String) : VoiceSendState
+    /** Nothing was sent; [message] says why. The user may try again, or with [draft] put the text into the draft of the session. */
+    data class Refused(val message: String, val draft: Boolean = false) : VoiceSendState
 }
 
 /** The text is, or may be, in the session already. */
@@ -488,7 +488,7 @@ class VoiceAssistant(
             VoiceSendResult.Sent -> { keep(record.copy(sent = true)); VoiceSendState.Sent }
             VoiceSendResult.Typed -> { keep(record.copy(typed = true)); VoiceSendState.Typed }
             VoiceSendResult.Unknown -> VoiceSendState.Unknown
-            is VoiceSendResult.Refused -> refused(result.message).also {
+            is VoiceSendResult.Refused -> refused(result.message).let { if (it is VoiceSendState.Refused) it.copy(draft = result.draft) else it }.also {
                 // an earlier try that may have gone in stays on record
                 if (it is VoiceSendState.Refused) withContext(io) { queue.removeDelivery(record.item) }
             }

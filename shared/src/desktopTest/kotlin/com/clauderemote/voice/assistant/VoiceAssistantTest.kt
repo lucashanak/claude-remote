@@ -391,7 +391,7 @@ class VoiceAssistantTest {
         val item = waiting(a)
         link.sends = { VoiceSendResult.Refused("Session zrovna pracuje.") }
         a.send(item); runCurrent()
-        assertEquals(VoiceSendState.Refused("Session zrovna pracuje."), a.sends.value[item.id])
+        assertEquals(VoiceSendState.Refused("Session zrovna pracuje.", draft = true), a.sends.value[item.id])
         assertTrue(files().isEmpty())
         advanceTimeBy(3_600_000); runCurrent()
         assertTrue(link.typed.isEmpty())

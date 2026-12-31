@@ -138,7 +138,7 @@ _APPROVE = re.compile(rf"{_VERB}(?: {_WHAT})*(?: (?:v|ve|u|pro|session)(?: [\w]+
 
 
 # "schválit návrh pro klienta", "potvrdit žádost pro Petra" is his own work: an infinitive, a paper and whose it is
-_CHORE = re.compile(r"(?:schvalit|povolit|potvrdit|odsouhlasit) (?:\w+ )?(?:zadost|navrh|opravneni|prikaz)\w* (?:v|ve|u|pro) ")
+_CHORE = re.compile(r"(?:schvalit|povolit|potvrdit|odsouhlasit) (?:\w+ )?(?:zadost|navrh)\w* (?:u|pro) ")
 
 
 def is_answer(text):

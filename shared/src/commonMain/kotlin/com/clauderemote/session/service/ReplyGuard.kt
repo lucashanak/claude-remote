@@ -239,7 +239,8 @@ object ReplyGuard {
      * then `CR_REPLY SENT`, or one of `STALE|STALE_TYPED|QUEUED|UNPROVEN|NOHOOKS|NOPANE|DRAFT|FAILED|CLAIMED|NOCLAIM`.
      *
      * [once] (the voice assistant): right before the first key the server takes the claim of this very message, so of two
-     * devices that send it only one types it; the other one gets `CLAIMED`. A key whose tmux call failed is then no `FAILED`:
+     * devices that send it only one types it; the other one gets `CLAIMED`, asked before everything else: the text the first one typed is
+     * what makes the session busy or its input full. A key whose tmux call failed is then no `FAILED`:
      * tmux may still carry it out when it wakes up, so `SENDING` stays the last word ([RefuseReason.MAYBE_SENT]).
      */
     // Spelled out at every call, not kept in a shell variable: an unquoted `$TM` is not
@@ -262,6 +263,19 @@ object ReplyGuard {
 
     /** Where the claims of [Once] lie: an empty directory each, `mkdir` makes it for one of those who ask. */
     internal const val CLAIMS_PATH = ".claude-remote/voice/sends"
+
+    private fun claim(once: Once) = "\"\$HOME/$CLAIMS_PATH/${once.id}\""
+
+    /** Asks whether somebody has taken the claim of [once], without taking it; [claimResult] reads the answer. */
+    fun claimCommand(once: Once): String = "if [ -d ${claim(once)} ]; then echo '$SERVER_TOKEN CLAIMED'; else echo '$SERVER_TOKEN FREE'; fi"
+
+    /** null = the server did not say. */
+    fun claimResult(output: String?): Boolean? = when {
+        output == null -> null
+        output.lineSequence().any { it.trim() == "$SERVER_TOKEN CLAIMED" } -> true
+        output.lineSequence().any { it.trim() == "$SERVER_TOKEN FREE" } -> false
+        else -> null
+    }
 
     fun serverCommand(
         tmux: String, expect: ServerExpectation, text: String, approve: Boolean = false, emptyInput: Boolean = false, once: Once? = null,
@@ -376,7 +390,8 @@ object ReplyGuard {
         // compares exactly `<ev> <ms>`, as before.
         val evPrint = if (expect is ServerExpectation.IdleOrLimited) "\$2\" \"\$4\" \"\$6" else "\$2\" \"\$4"
         val limFn = (expect as? ServerExpectation.IdleOrLimited)?.let { limitedFunction(it.claudeSessionId) }.orEmpty()
-        return limFn + "N=\$(printf '%s' $name | base64 -w0); " +
+        val claimedFirst = if (once != null && !once.again) "if [ -d ${claim(once)} ]; then echo '$SERVER_TOKEN CLAIMED'; else " else ""
+        return limFn + claimedFirst + "N=\$(printf '%s' $name | base64 -w0); " +
             "E=\"\$HOME/${HookCommands.EVENTS_PATH.removePrefix("~/")}\"; OK=0; W=STALE; " +
             "rd() { L=''; SZ=\$(stat -c %s \"\$E\" 2>/dev/null || echo 0); " +
             "if [ ! -f \"\$HOME/${HookCommands.OFF_SWITCH_PATH.removePrefix("~/")}\" ] && " +
@@ -391,11 +406,11 @@ object ReplyGuard {
             "if [ -z \"\$P\" ]; then echo '$SERVER_TOKEN NOPANE'; " +
             (if (emptyInput) "elif [ \"\$($TMUX_CAPPED capture-pane -p -e -t \"\$P\" 2>/dev/null | $DRAFT_AWK)\" != 0 ]; then echo '$SERVER_TOKEN DRAFT'; " else "") +
             // the claim stays whatever comes of the keys: from here on nobody can be sure that nothing went in
-            (if (once != null) "elif CL=\"\$HOME/$CLAIMS_PATH/${once.id}\"; (umask 077; mkdir -p \"\${CL%/*}\") 2>/dev/null; " +
+            (if (once != null) "elif CL=${claim(once)}; (umask 077; mkdir -p \"\${CL%/*}\") 2>/dev/null; " +
                 "! mkdir \"\$CL\" 2>/dev/null${if (once.again) " && [ ! -d \"\$CL\" ]" else ""}; then " +
                 "if [ -d \"\$CL\" ]; then echo '$SERVER_TOKEN CLAIMED'; else echo '$SERVER_TOKEN NOCLAIM'; fi; " else "") +
             (if (checkOnly) "else echo '$SERVER_TOKEN IDLE'; ${onIdle?.let { "$it; " }.orEmpty()}fi; " else "else echo '$SERVER_TOKEN SENDING'; $send; fi; ") +
-            "else echo \"$SERVER_TOKEN \$W\"; fi"
+            "else echo \"$SERVER_TOKEN \$W\"; fi" + (if (claimedFirst.isEmpty()) "" else "; fi")
     }
 
     /**

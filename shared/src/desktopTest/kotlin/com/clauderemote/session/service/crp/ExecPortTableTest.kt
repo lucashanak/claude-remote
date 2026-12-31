@@ -181,6 +181,7 @@ class ExecPortTableTest {
             SessionOrchestrator.kt#switchSessionAccountNow stage-a
             ClaudeControlService.kt#sendCheckedReplyTimed stage-a
             ClaudeControlService.kt#sendCheckedReplyTimed#2 stage-a
+            ClaudeControlService.kt#typedBefore stage-a
             ClaudeControlService.kt#dialogExec stage-a
             ClaudeControlService.kt#dialogWaits stage-a
             ConnectionRegistry.kt#execRun stage-a

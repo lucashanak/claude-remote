@@ -180,7 +180,8 @@ class Base(unittest.TestCase):
 class RulesTest(unittest.TestCase):
     def test_a_bare_answer_is_caught(self):
         for t in ("Ano.", "jo", "OK", "Schval to.", "Jo, povol to.", "tak jo", "Jasně, že ano", "Potvrď ten dialog v crd.", "ne", "zamítni to",
-                  "ano, ano", "Schválit to", "Povolit ten dialog v crd", "Schval návrh pro klienta", "Povoluju", "schvaluji ten návrh", "Povol to prosím", "JASNĚ"):
+                  "ano, ano", "Schválit to", "Povolit ten dialog v crd", "povolit příkaz v crd", "schválit příkaz v session crd", "potvrdit oprávnění v session server",
+                  "Schval návrh pro klienta", "Povoluju", "schvaluji ten návrh", "Povol to prosím", "JASNĚ"):
             self.assertTrue(V.is_answer(t), t)
         for t in ("Ano, zapiš si, že prší.", "Schval fakturu od Petra", "Kup mléko", "No tak ten, jak se to, no.", "Pokračuj",
                   "Potvrď účast na poradě", "Schválit návrh pro klienta", "Potvrdit žádost pro Petra Nováka",
