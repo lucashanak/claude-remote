@@ -812,7 +812,7 @@ server never sends one. `act` changes an item, a todo or a reminder, `state` is 
 - **The wiki** (personal Outline) is written by `cr-voice flush` 13 s after the dictation: a detached child of the submit, else
   jarvis-d (`FlushTrigger`, a stat per tick), one flusher at a time under `flush.lock`. Up to 100 words go into the month's document,
   only with `editMode:"append"` (any other `documents.update` replaces what Lukáš wrote there); a longer note gets its own document.
-  The ids of the documents are derived (uuid5 of month or note), Outline refuses a second one with the same id. A note is claimed
+  The ids of the documents are derived (uuid5 of month or note, marked as v4, else Outline answers 400), Outline refuses a second one with the same id. A note is claimed
   (`writing`) before it is sent, from then on it cannot be undone; when the answer is lost it is looked for in the document, after at
   least a minute, before it is sent again. A flusher never queues behind one the wiki holds up. A document in the trash is replaced by the next one. The key is read from
   `~/.config/outline-hanaktech.env` for each call and follows no redirect.

@@ -102,7 +102,8 @@ class FakeWiki:
             if method == "documents.info":
                 got = (200, {"data": dict(d)}) if d else (404, {"ok": False, "error": "not_found"})
             elif method == "documents.create":
-                if d:
+                # the real one takes only a random-looking (v4) id: "Validation isUUID on id failed" (2026-12-31)
+                if d or uuid.UUID(b["id"]).version != 4:
                     got = 400, {"ok": False, "error": "validation_error"}
                 else:
                     d = self.docs[b["id"]] = {"id": b["id"], "title": b["title"], "text": b["text"], "url": "/doc/" + b["id"][:8],

@@ -1182,6 +1182,11 @@ def plain(s):
     return "".join(c for c in unicodedata.normalize("NFKC", s).lower() if c.isalnum())
 
 
+def doc_id(key):
+    """The same id for the same key. Outline takes only ids that say they are v4, so the derived one is marked as such."""
+    return str(uuid.UUID(bytes=uuid.uuid5(NS, key).bytes, version=4))
+
+
 class Wiki:
     """Outline. Appends to the month's document, or makes one document of a long note. The ids of the documents are derived
     from the month or the note, so the wiki itself refuses a second one."""
@@ -1243,7 +1248,7 @@ class Wiki:
         month = f"{t.year}-{t.month:02d}"
         for gen in range(20):
             key = f"{self.cfg['collectionId']}:{month}:{gen}"
-            doc = self.docs.get(key) or str(uuid.uuid5(NS, key))
+            doc = self.docs.get(key) or doc_id(key)
             d = self.info(doc)
             if d and n["maybe"] and plain(line) in plain(str(d.get("text") or "")):
                 return self.url(d)
@@ -1260,7 +1265,7 @@ class Wiki:
 
     def _own(self, n, t, stamp):
         key = f"{self.cfg['collectionId']}:note:{n['id']}"
-        doc = self.docs.get(key) or str(uuid.uuid5(NS, key))
+        doc = self.docs.get(key) or doc_id(key)
         d = self.info(doc)
         if not d:
             title = n.get("title") or cut(" ".join(clean(n["text"]).split()[:8]), 90)
