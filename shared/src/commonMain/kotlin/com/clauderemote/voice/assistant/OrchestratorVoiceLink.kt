@@ -9,7 +9,8 @@ import kotlinx.coroutines.flow.StateFlow
  * `OrchestratorTalkLink` does for the conversation mode. Without one for the moment nothing is sent and nothing waits here.
  */
 class OrchestratorVoiceLink(private val current: StateFlow<SessionOrchestrator?>) : VoiceLink {
-    override suspend fun run(command: VoiceCommand, background: Boolean): VoiceExec = current.value?.voiceRun(command, background) ?: VoiceExec.NoServer
+    override suspend fun run(command: VoiceCommand, background: Boolean, mayConnect: Boolean): VoiceExec =
+        current.value?.voiceRun(command, background, mayConnect) ?: VoiceExec.NoServer
 
     override suspend fun toSession(tmuxName: String, text: String, once: ReplyGuard.Once): VoiceSendResult =
         current.value?.sendVoiceToSession(tmuxName, text, once) ?: NOT_READY

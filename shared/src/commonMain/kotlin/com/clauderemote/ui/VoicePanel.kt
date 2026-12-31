@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -28,6 +29,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -58,6 +60,7 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -79,6 +82,9 @@ private val WIDE = 840.dp
 
 /** The height of the panel in a window of its own: it grows with its content, and a long dictation must not push its buttons off a small screen. */
 private val OWN_WINDOW = 560.dp
+
+/** The window of a question: the same for saying and for writing it. */
+private val QUESTION_WINDOW = 440.dp
 
 /** Sorting that takes longer than this is explained. */
 private const val SLOW_MS = 3_000L
@@ -109,11 +115,13 @@ internal fun VoicePanel(
     // above both forms of the panel: a terminal that comes to the front by itself must not throw away what is being written
     val forms = remember((phase as? VoicePhase.Card)?.dictation?.id) { VoiceCardForms() }
     val wiki = object : VoiceWikiActs {
-        override fun asQuestion() { forms.question = ""; assistant.asQuestion() }
-        override fun type(heard: String) { forms.question = heard; assistant.typeQuestion() }
+        override var draft by assistant::questionDraft
+        override fun asQuestion() = assistant.asQuestion()
+        override fun type(text: String?) = assistant.typeQuestion(text)
+        override fun takeOver() = assistant.writeInstead()
         override fun ask(text: String) = assistant.ask(text)
         override fun askAgain() = assistant.askAgain()
-        override fun byVoice() { forms.question = ""; assistant.askByVoice(capture) }
+        override fun byVoice() = assistant.askByVoice(capture)
         override fun open(url: String) {
             // no browser to open it: the app must not fall over that
             runCatching { if (onOpenUrl != null) onOpenUrl(url) else uri.openUri(url) }
@@ -131,20 +139,25 @@ internal fun VoicePanel(
     // Leaving is never "throw it away": only "Zrušit" is. What was said so far is sorted.
     val leave = { if (phase is VoicePhase.Listening) assistant.finish() else assistant.dismiss() }
     if (overTerminal) {
-        // a window is packed to its content once, so each phase gets its own
-        androidx.compose.runtime.key(phase::class) {
+        // a window is packed to its content once, so each phase gets its own; a question said and written is one, its field
+        // keeps the focus
+        val question = phase is VoicePhase.Question || (phase as? VoicePhase.Listening)?.question == true
+        androidx.compose.runtime.key(if (question) VoicePhase.Question::class else phase::class) {
             FloatingSheet(onDismiss = leave, theme = CRThemeSnapshot.current(), maxWidth = 440.dp, widthFraction = 1f) { card ->
                 val shape = RoundedCornerShape(16.dp)
                 // the card grows when an item asks for something: room for that from the start
-                Box(card.then(if (phase is VoicePhase.Card || phase is VoicePhase.Wiki) Modifier.height(OWN_WINDOW) else Modifier.heightIn(max = OWN_WINDOW)).panel(shape), contentAlignment = Alignment.TopCenter) { body() }
+                val size = when {
+                    phase is VoicePhase.Card || phase is VoicePhase.Wiki -> Modifier.height(OWN_WINDOW)
+                    question -> Modifier.height(QUESTION_WINDOW)
+                    else -> Modifier.heightIn(max = OWN_WINDOW)
+                }
+                Box(card.then(size).panel(shape), contentAlignment = Alignment.TopCenter) { body() }
             }
         }
         return
     }
     PlatformBackHandler(enabled = true, onBack = leave)
-    // a tap beside the panel must not throw away a question half written
-    val writing = phase is VoicePhase.Question && forms.question.isNotBlank()
-    VoicePanelFrame(dismissable = phase !is VoicePhase.Listening && !writing, onDismiss = assistant::dismiss) { body() }
+    VoicePanelFrame(dismissable = phase !is VoicePhase.Listening, onDismiss = assistant::dismiss) { body() }
 }
 
 @Composable
@@ -200,17 +213,14 @@ internal fun VoicePanelBody(
     val c = CRTheme.colors
     // one place for both forms of the question, so its field stays the same when typing takes over from the microphone
     if (phase is VoicePhase.Question || phase is VoicePhase.Listening && phase.question) {
-        VoiceQuestionView(phase, forms, wiki, onFinish, onCancel, onClose)
+        VoiceQuestionView(phase, wiki, onFinish, onCancel, onClose)
         return
     }
     when (phase) {
         VoicePhase.Idle, is VoicePhase.Question -> {}
         is VoicePhase.Wiki -> VoiceWikiView(phase, clock, wiki, onClose)
         is VoicePhase.Listening -> Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                VoiceTitle(if (phase.finishing) "Dopisuju…" else "Poslouchám", Modifier.weight(1f))
-                VoiceTimer(running = !phase.finishing)
-            }
+            VoiceListeningTitle(phase, "Poslouchám")
             val scroll = rememberScrollState()
             LaunchedEffect(phase.heard) { scroll.scrollTo(scroll.maxValue) }
             Box(Modifier.fillMaxWidth().weight(1f, fill = false).heightIn(min = 150.dp).verticalScroll(scroll)) {
@@ -220,12 +230,13 @@ internal fun VoicePanelBody(
                     color = if (phase.heard.isBlank()) c.textDim else c.text,
                 )
             }
+            VoiceLevel(recording = phase.open && !phase.finishing)
             if (offerWiki) VoiceAction(
                 "Zeptat se wiki", wiki::asQuestion, Modifier.fillMaxWidth(), style = VoiceButtonStyle.OUTLINED, icon = Icons.Default.Search, enabled = !phase.finishing,
             )
             Row(verticalAlignment = Alignment.CenterVertically) {
                 VoiceAction("Zrušit", onCancel, color = c.textDim)
-                Box(Modifier.weight(1f), contentAlignment = Alignment.Center) { VoiceBars(9, moving = !phase.finishing) }
+                Spacer(Modifier.weight(1f))
                 VoiceAction("Hotovo", onFinish, style = VoiceButtonStyle.FILLED, icon = Icons.Default.Check, enabled = !phase.finishing)
             }
         }
@@ -275,7 +286,7 @@ internal fun VoicePanelBody(
             VoiceActions {
                 VoiceAction("Zavřít", onClose, color = c.textDim)
                 // without a microphone there is no listening view to offer it from
-                if (offerWiki && phase.text == null) VoiceAction("Zeptat se wiki", { wiki.type("") }, icon = Icons.Default.Search)
+                if (offerWiki && phase.text == null) VoiceAction("Zeptat se wiki", { wiki.type(null) }, icon = Icons.Default.Search)
                 if (phase.text == null) VoiceAction("Diktovat znovu", onDictate, style = VoiceButtonStyle.FILLED, icon = Icons.Default.Mic)
                 else VoiceAction("Zkusit znovu", { onTryAgain(phase) }, style = VoiceButtonStyle.FILLED)
             }
@@ -305,6 +316,53 @@ internal fun VoiceTimer(running: Boolean) {
     var seconds by remember { mutableIntStateOf(0) }
     LaunchedEffect(running) { while (running) { delay(1_000); seconds++ } }
     Text("${seconds / 60}:${(seconds % 60).toString().padStart(2, '0')}", style = CRType.mono, color = CRTheme.colors.textDim)
+}
+
+/** "Poslouchám" with a microphone that pulses while it records, and the time. */
+@Composable
+internal fun VoiceListeningTitle(phase: VoicePhase.Listening, listening: String) = Row(
+    verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp),
+) {
+    val c = CRTheme.colors
+    val recording = phase.open && !phase.finishing
+    // power saving or not: the panel is up for seconds, and whoever speaks must see that it hears
+    val beat = if (recording) rememberInfiniteTransition().animateFloat(0f, 1f, infiniteRepeatable(tween(1000, easing = LinearEasing), RepeatMode.Restart)) else null
+    Box(
+        Modifier.size(40.dp).semantics { contentDescription = if (recording) "Mikrofon nahrává" else "Mikrofon nenahrává" },
+        contentAlignment = Alignment.Center,
+    ) {
+        if (beat != null) Box(
+            Modifier.size(40.dp).graphicsLayer { val at = beat.value; scaleX = 0.6f + 0.4f * at; scaleY = 0.6f + 0.4f * at; alpha = 1f - at }
+                .background(c.accent, CircleShape),
+        )
+        Box(Modifier.size(28.dp).background(if (recording) c.accent else c.surface2, CircleShape), contentAlignment = Alignment.Center) {
+            Icon(Icons.Default.Mic, contentDescription = null, tint = if (recording) c.accentInk else c.textDim, modifier = Modifier.size(18.dp))
+        }
+    }
+    // the time under the title: beside it a large font would break the word on a narrow phone
+    Column(Modifier.weight(1f)) {
+        VoiceTitle(if (phase.finishing) "Dopisuju…" else listening)
+        VoiceTimer(running = !phase.finishing)
+    }
+}
+
+/** Large bars that move while the microphone records; flat and grey before and after. No level: the engines report none. */
+@Composable
+internal fun VoiceLevel(recording: Boolean) {
+    val c = CRTheme.colors
+    val beat = if (recording) rememberInfiniteTransition().animateFloat(0f, 1f, infiniteRepeatable(tween(900, easing = LinearEasing), RepeatMode.Restart)) else null
+    Row(
+        Modifier.fillMaxWidth().height(40.dp).semantics { contentDescription = "Hlasové proužky" },
+        horizontalArrangement = Arrangement.spacedBy(5.dp, Alignment.CenterHorizontally), verticalAlignment = Alignment.CenterVertically,
+    ) {
+        repeat(15) { i ->
+            Box(
+                Modifier.size(width = 7.dp, height = 40.dp).graphicsLayer {
+                    scaleY = if (beat == null) 0.12f else 0.2f + 0.8f * kotlin.math.abs(kotlin.math.sin((beat.value + i * 0.17f) * Math.PI)).toFloat()
+                }.clip(RoundedCornerShape(4.dp)).background(if (recording) c.accent else c.border),
+            )
+        }
+    }
 }
 
 /** Says "it runs", not how loud: the engines report no level. Still in power saving. */

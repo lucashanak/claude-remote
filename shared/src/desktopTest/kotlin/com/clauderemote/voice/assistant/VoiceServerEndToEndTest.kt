@@ -406,7 +406,7 @@ class VoiceServerEndToEndTest {
         /** So many next answers are lost, after the server did its work. */
         @Volatile var lose = 0
         @Volatile var loseState = false
-        override suspend fun run(command: VoiceCommand, background: Boolean): VoiceExec {
+        override suspend fun run(command: VoiceCommand, background: Boolean, mayConnect: Boolean): VoiceExec {
             val out = kotlinx.coroutines.withContext(Dispatchers.IO) { exec(command) }
             if (loseState && command.verb == "state") return VoiceExec.Ran(null)
             if (lose > 0) { lose--; return VoiceExec.Ran(null) }

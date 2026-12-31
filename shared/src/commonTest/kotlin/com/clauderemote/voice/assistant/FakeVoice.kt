@@ -79,8 +79,15 @@ class FakeVoiceLink(private val now: () -> Long = { 1_800_000_000_000 }) : Voice
         return result
     }
 
-    override suspend fun run(command: VoiceCommand, background: Boolean): VoiceExec {
+    /** No connection to the server: a background call gets through only when it may make one. */
+    var noTransport = false
+    /** The calls that were allowed to open a connection, by verb. */
+    val mayConnect = ArrayList<String>()
+
+    override suspend fun run(command: VoiceCommand, background: Boolean, mayConnect: Boolean): VoiceExec {
         if (background) inBackground += command.verb
+        if (mayConnect) this.mayConnect += command.verb
+        if (noTransport && background && !mayConnect) return VoiceExec.Ran(null)
         if (!server) return VoiceExec.NoServer
         if (!installed) return VoiceExec.Ran(VoiceCommand.MISSING + "\n\n" + StdinScript.MARK + "0\n")
         whileRunning(command.verb)
@@ -198,10 +205,12 @@ class FakeVoiceLink(private val now: () -> Long = { 1_800_000_000_000 }) : Voice
 
 /** A microphone the test speaks for. */
 class FakeVoiceCapture(override val finishMs: Long = 6_000, var reason: String? = null) : VoiceCapture {
+    /** The microphone is open at once; else the test calls `onOpen` itself. */
+    var opens = false
     var listener: VoiceCaptureListener? = null
     val calls = ArrayList<String>()
     override fun unavailable() = reason
-    override fun start(listener: VoiceCaptureListener) { calls += "start"; this.listener = listener }
+    override fun start(listener: VoiceCaptureListener) { calls += "start"; this.listener = listener; if (opens) listener.onOpen() }
     override fun finish() { calls += "finish" }
     override fun cancel() { calls += "cancel" }
 }

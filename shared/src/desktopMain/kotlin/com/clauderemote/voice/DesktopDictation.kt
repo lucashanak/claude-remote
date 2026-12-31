@@ -43,6 +43,8 @@ internal class DesktopDictation(
     private val onPartial: (String) -> Unit,
     private val onFinal: (String) -> Unit,
     private val onError: (String) -> Unit,
+    /** The microphone records. */
+    private val onListening: () -> Unit = {},
 ) {
     private val http = OkHttpClient.Builder()
         .connectTimeout(15, TimeUnit.SECONDS)
@@ -240,6 +242,7 @@ internal class DesktopDictation(
                 return@Thread
             }
             line = mic
+            if (!stopped) onListening()
             val buf = ByteArray(FRAME_BYTES)
             try {
                 while (!stopped) {

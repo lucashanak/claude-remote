@@ -905,12 +905,19 @@ Questions live in `voice/asks.jsonl` for 90 days, the excerpts only until answer
   a made-up model and wiki. Run it after a change of either side of the format.
 - Pictures of all states: `CR_SHOTS=<folder> CR_SHOTS_ONLY='^hlas'` with `ScreenGalleryTest`.
 - **Questions for the wiki** (`ask`/`answer`, `VoiceAssistant.ask`, `ui/VoiceWikiViews.kt`). The entry is offered only while the last
-  `state` had `wiki`. "Zeptat se wiki" while listening turns that dictation into the question (never sorted, not kept in `VoiceQueue`;
-  a dictation without that tap goes as ever); the field takes a typed one, and a finger in it closes the microphone. One `ask` per
-  tap, "Zkusit znovu" sends the same id. The answer is polled every 2 s for at most 60 s and only while the panel shows that question;
-  a poll is a background call, the one after a miss is not (else without a pooled transport none would ever get through).
-  Titles, excerpts and the answer are plain text; a link opens only as `https://wiki.hanaktech.org/…` (`wikiLink`, the host is fixed
-  in the app). `VoiceWikiUiTest` draws every state at 320 px and font 1.6 (`CR_SHOTS=<folder>` keeps the pictures).
+  `state` had `wiki`; a dictation asks for a missing one again after 5 minutes at the earliest. "Zeptat se wiki" while listening turns
+  that dictation into the question (never sorted, not kept in `VoiceQueue`; a dictation without that tap goes as ever). The field
+  takes a typed one; a finger or a key in it closes the microphone. What is written and not sent (`questionDraft`, memory only)
+  survives the close of the panel; the server's answer to `ask`, newly heard words or the user replace it. The shortcut over a typed
+  question dictates it only while the field is empty. One `ask` per tap; the same id only for "Zkusit znovu" after a lost answer to
+  `ask`, everything else (a failed answer, the limit, a refusal) is "Zeptat se znovu" with a new one. The answer is polled every 2 s
+  for at most 60 s and only while the panel shows that question; every poll is a background call (skipped when there is no room), and
+  after a miss, at most once in 15 s, it may open a connection where there is none. Titles, excerpts and the answer are plain text,
+  numbered by their place in `docs` as the answer's `[n]` marks are; a link opens only as `https://wiki.hanaktech.org/…` (`wikiLink`,
+  the host is fixed in the app). `VoiceWikiUiTest` draws every state at 320 px and font 1.6 (`CR_SHOTS=<folder>` keeps the pictures).
+- **It is seen to listen**: while the microphone records (`VoiceCaptureListener.onOpen` to the end of speech) the icon pulses and
+  large bars move, also in power saving; before and after they stand. The bars show no level, the engines report none. Android's own
+  voice dialog reports no open microphone, it covers the panel anyway.
 
 ### Reading Claude's input box
 
