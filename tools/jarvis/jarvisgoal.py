@@ -381,7 +381,7 @@ IDEA_REST_MS = 7 * 86400 * 1000
 
 
 def ideas(env, m, sessions, now, ops):
-    """F9: whose goal Jarvis may propose today by himself: [{"name", "short", "goal": g-… or None}], at most IDEAS_MAX.
+    """F9: whose goal Jarvis may propose today by himself: [{"name", "short", "goal": g-… or None, "kind"}], at most IDEAS_MAX.
     First a lead's own draft no proposal had yet, then a session without a goal where Lukáš spoke in the last day (★
     first). Never one that may not get mail, a high-impact one, one that stands on a dialog, or one Jarvis offered a goal in the
     last IDEA_REST_MS. A "no" to any goal gives a week without ideas."""
@@ -399,7 +399,7 @@ def ideas(env, m, sessions, now, ops):
                     and not high_impact({"lead": name, "cwd": s["cwd"], "title": ""}, s.get("alias")))
 
     def row(name, gid=None):
-        return {"name": name, "short": sessions[name].get("short") or J.short_name(name), "goal": gid}
+        return {"name": name, "short": sessions[name].get("short") or J.short_name(name), "goal": gid, "kind": "idle"}
     out = []
     for g in goals.values():
         if g["state"] == "open" and g["by"] == "lead" and not g["approve"] and not g["paused"] and g["id"] not in offered \

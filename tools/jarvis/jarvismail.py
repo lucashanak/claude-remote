@@ -190,6 +190,8 @@ AUTO_BY = "jarvis-auto"
 SWITCH_BY = "jarvis-switch"
 # automatic lines with a way there of minutes, checked again before the paste and before a late Enter (`_gone`)
 SHORT_AUTO = ("push", "restart")
+# F10 D: the line after a restart stays this long while, and after, its session stands on another account's dialog
+OWNER_HOLD_MS = 2 * 3600 * 1000
 AUTO_RESUME_TEXT = "Limit se obnovil, pokračuj, kde jsi skončil."
 NUDGE_MAX = 2
 # rev-f5c N1: a limit hit this soon after a delivered auto "pokračuj" is a relapse: the "limit se obnovil" was wrong
@@ -1861,8 +1863,23 @@ class Mail:
             self.transition(rec, "replied", ev="reply", reply=clean, replyAt=self.env.now_ms(), replyBy="explicit")
         return None
 
-    def expire(self, now):
+    def _hold_for_owner(self, rec, sessions, now):
+        """F10 D: a session that stands on another account's dialog waits for Lukáš's yes to the copy, so the line that is
+        to set it going again waits with it, 24 h at most."""
+        s = (sessions or {}).get(rec["to"]) or {}
+        until = min(now + OWNER_HOLD_MS, J._int(rec.get("created")) + EXPIRE_MS)
+        if s.get("waitingFor") not in J.OWNER_STATES.values() or until - J._int(rec.get("expires")) < 60 * 1000:
+            return
+        with self.lock():
+            r = self.get(rec["id"])
+            if r and r["state"] == "queued":
+                r["expires"] = rec["expires"] = until
+                self.put(r)
+
+    def expire(self, now, sessions=None):
         for rec in self.all():
+            if rec.get("auto") == "restart" and rec["state"] == "queued":
+                self._hold_for_owner(rec, sessions, now)
             if (rec.get("answer") or rec.get("auto") in SHORT_AUTO) and rec["state"] in ("delivered", "uncertain"):
                 rec["expires"] = J._int(rec.get("created")) + EXPIRE_MS  # its minutes were for the way there
             if answer_stands(rec) and rec["state"] == "proposed":
@@ -2268,7 +2285,8 @@ class Mail:
                                                     or self.ready_for_enter(t, line))
                 if why is None and (J._int(rec.get("enters")) or 0) >= MAX_ENTERS:
                     why = "enters-used"
-                if why is None and (rec.get("answer") or rec.get("auto") in SHORT_AUTO or rec.get("sensitive")):
+                if why is None and (rec.get("answer") or rec.get("auto") in SHORT_AUTO + ("goal",)
+                                    or rec.get("sensitive")):
                     # U6: what was checked before the paste holds for this Enter as well
                     if now >= J._int(rec.get("expires")):
                         with self.lock():
@@ -2462,7 +2480,7 @@ class MailWorker:
             self.sweep_at = now
         if not os.path.isdir(m.qdir):
             return
-        self._safe("expire", m.expire, now)
+        self._safe("expire", m.expire, now, sessions)
         self._safe("replies", m.implicit_replies, sessions, fold, now)
         self._safe("recover", m.recover, sessions, fold, now, time_left_s)
         for rec in sorted(m.all(), key=lambda r: J._int(r.get("created"))):

@@ -842,6 +842,8 @@ by itself, without asking).
   high-impact one. "Pokračuj" could pass for his consent there; the text says it is none.
 - The line goes through the mail (`send_auto("restart")`, all its checks), 2 minutes after the server's start, 15 s apart, once per session and
   restart, for 2 h, outside the hourly limit of the mail. A `work` since the restart cancels it. What a second restart catches in the queue goes on with that one.
+  While the session stands on another account's dialog the line waits with it (F10, `_hold_for_owner`), 24 h at most, and goes after the
+  approved copy unless the session has worked since.
 - **The folder trust** is confirmed at any time, for a session of the manifest whose own folder the dialog names, by the rules of
   `jarvisapprove` (under $HOME, no high-impact name or folder, nobody's hands on the pane). Other dialogs get no key.
 - Off: `~/.claude-remote/jarvis/restart.off`, `~/.claude-remote/jarvis/trust.off`; `cr-mail off` stops both.
