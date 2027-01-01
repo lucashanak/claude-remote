@@ -204,6 +204,16 @@ class Rig:
         except FileNotFoundError:
             return []
 
+    def prompts(s):
+        """What the user said, as the transcripts hold it: messages, queued ones, commands."""
+        out = []
+        for d, _, fs in os.walk(s.H + '/.claude/projects'):
+            for l in (l for f in fs if f.endswith('.jsonl') for l in open(d + '/' + f)):
+                j = json.loads(l)
+                c = j['message']['content'] if j.get('type') == 'user' else j.get('attachment', {}).get('prompt') or j.get('content')
+                out.append(c if isinstance(c, str) else '\n'.join(x.get('text', '') for x in c or [] if isinstance(x, dict)))
+        return out
+
     def made(s):
         """The files the approved commands made (named with a capital)."""
         return sorted(f for f in os.listdir(s.D) if f[0].isupper())

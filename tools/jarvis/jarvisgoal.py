@@ -336,10 +336,14 @@ def high_impact(g, alias=None):
     return any(M.HIGH_IMPACT.search(x or "") for x in (g["lead"], alias, g["cwd"], g["title"]))
 
 
+TOLD = "dostane o tom zprávu"
+
+
 def sentence(gs):
-    """The one sentence Lukáš approves: every title and every lead whole, and the rule that comes with it."""
+    """The one sentence Lukáš approves: every title and every lead whole, the rule that comes with it, and (F9) which lead
+    gets a message about it: the one Jarvis opened the goal for."""
     def one(g):
-        return f'"{g["title"]}" (vede {lead_say(g["lead"])})'
+        return f'"{g["title"]}" (vede {lead_say(g["lead"])}{", " + TOLD if g.get("by") == "jarvis" else ""})'
     names = [one(g) for g in gs]
     what = names[0] if len(names) == 1 else ", ".join(names[:-1]) + " a " + names[-1]
     return (f"Smím do hotova, nejdéle týden, hlídat a popohánět {what}? "
@@ -361,6 +365,78 @@ def proposal(gs):
     detail = "\n".join(f"Cíl: {J.safe_text(g['title'], 10 ** 4)}\nHotovo, když: {J.safe_text(g['ac'], AC_MAX)}\n"
                        f"Vede: {lead_say(g['lead'])} ({J.safe_text(g['cwd'], 200)})" for g in gs)
     return say, detail, {g["id"]: scope_of(g) for g in gs}
+
+
+def lead_text(title):
+    """F9: the fixed message to the lead of an approved goal Jarvis opened."""
+    return (f"Lukáš schválil, že u tebe hlídám cíl «{J.safe_text(title, 10 ** 4)}». Není to nový úkol ani souhlas s čímkoli jiným. "
+            "Až budeš potřebovat jeho rozhodnutí, zapiš ho: cr-goal need \"otázka\", u vratné věci přidej --reversible. "
+            "Čekáš-li na jinou session nebo na CI: cr-goal status \"stav\" --waits session:jméno nebo ci. Až bude hotovo: "
+            "cr-goal done \"důkaz\".")
+
+
+IDEAS_MAX = 2
+IDEA_WORD_MS = 24 * 3600 * 1000
+IDEA_REST_MS = 7 * 86400 * 1000
+
+
+def ideas(env, m, sessions, now, ops):
+    """F9: whose goal Jarvis may propose today by himself: [{"name", "short", "goal": g-… or None, "kind"}], at most IDEAS_MAX.
+    First a lead's own draft no proposal had yet, then a session without a goal where Lukáš spoke in the last day (★
+    first). Never one that may not get mail, a high-impact one, one that stands on a dialog, or one Jarvis offered a goal in the
+    last IDEA_REST_MS. A "no" to any goal gives a week without ideas."""
+    import jarvisdecide as JD
+    recs = [r for r in ops.all() if r["kind"] == "goal"]
+    if any(r["state"] == "rejected" and now - r["updatedAt"] < IDEA_REST_MS for r in recs):
+        return []
+    goals = Goals(env).all()
+    offered = {i for r in recs for i in (r.get("args") or {}).get("goals") or ()}
+
+    def fit(name):
+        s = sessions.get(name)
+        return bool(isinstance(s, dict) and name.startswith(J.SERVER_PREFIX) and not s.get("self") and s.get("cwd")
+                    and s.get("state") not in ("gone", "dead", "missing", "waiting") and m.allowed(name)
+                    and not high_impact({"lead": name, "cwd": s["cwd"], "title": ""}, s.get("alias")))
+
+    def row(name, gid=None):
+        return {"name": name, "short": sessions[name].get("short") or J.short_name(name), "goal": gid, "kind": "idle"}
+    out = []
+    for g in goals.values():
+        if g["state"] == "open" and g["by"] == "lead" and not g["approve"] and not g["paused"] and g["id"] not in offered \
+                and fit(g["lead"]):
+            try:
+                proposal([g])
+            except Refused:
+                continue
+            out.append(row(g["lead"], g["id"]))
+    mine = [g for g in goals.values() if g["by"] == "jarvis"]
+    if not any(g["created"] >= midnight(now) for g in mine):  # cr-goal open lets him make one a day
+        taken = {g["base"] for g in goals.values() if g["state"] == "open"} | {
+            g["base"] for g in mine if now - g["created"] < IDEA_REST_MS}
+        favs = JD.favorites(env)
+        free = [n for n in sessions if fit(n) and base_of(n) not in taken
+                and now - (J._int(sessions[n].get("lastWordMs")) or 0) < IDEA_WORD_MS]
+        out += [row(n) for n in sorted(free, key=lambda n: (n not in favs, -sessions[n]["lastWordMs"]))]
+    return out[:IDEAS_MAX]
+
+
+def close_drafts(env, now):
+    """F9: a goal Jarvis opened and nobody touched since is closed once its proposal ended without a yes (or none came in a
+    day): old drafts would fill DRAFTS_MAX and shut the leads out."""
+    import jarvisops as JO
+    state = {}
+    for r in JO.Ops(env).all():
+        if r["kind"] == "goal":
+            state.update({i: r["state"] for i in (r.get("args") or {}).get("goals") or () if state.get(i) not in (
+                "proposed", "approved", "running")})
+
+    def over(g):
+        s = state.get(g["id"])
+        return g["state"] == "open" and g["by"] == "jarvis" and g["updated"] == g["created"] and (
+            s in ("rejected", "expired") or s not in ("proposed", "approved", "running")
+            and now - g["created"] > JO.GOAL_STAND_MS)
+    if any(over(g) for g in Goals(env).all().values()):
+        Goals(env).append(lambda goals: [{"ev": "drop", "id": i, "by": "jarvis-d"} for i, g in goals.items() if over(g)])
 
 
 def approve(env, scopes, via):
@@ -913,6 +989,10 @@ class GoalWorker:
         if now - self.at < self.EVERY_MS:
             return
         self.at = now
+        try:
+            close_drafts(self.env, now)
+        except Exception as e:  # noqa: BLE001  the pushes do not wait for it
+            self.log(f"goal drafts: {type(e).__name__}: {e}"[:300])
         old, new, sent = verdicts(self.env), {}, False
         for g in goals.values():
             if not approved(g, now):

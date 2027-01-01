@@ -166,18 +166,21 @@ def cmd_tail(env, a, out, err):
     if not s:
         return rc
     n = max(1, min(TAIL_MAX_N, a.n))
-    texts = []
+    texts, info = [], {}
     if s.get("transcript"):
         info = J.transcript_info(s["transcript"], TAIL_READ_BYTES, keep_texts=n)
         texts = info.get("texts") or []
     items, total = [], 0
     # newest first when cutting to the total budget, printed oldest first
     for t in reversed(texts):
-        txt = J.safe_text(t["text"], TAIL_ITEM_CHARS)
+        # F9 A: the newest one keeps its end, where the question stands
+        txt = J.safe_text(t["text"], TAIL_ITEM_CHARS) if items else J.closing_of(t["text"])
         if total + len(txt) > TAIL_TOTAL_CHARS:
             break
         total += len(txt)
         items.append({"ms": t["ms"], "text": txt})
+    code = J.answer_code(info.get("question"), info.get("questionHash"), items[0]["text"]) \
+        if items and info.get("endsWithQuestion") else None
     items.reverse()
     if a.json:
         out.write(json.dumps({"name": s["name"], "items": items}, ensure_ascii=False, indent=1) + "\n")
@@ -186,6 +189,8 @@ def cmd_tail(env, a, out, err):
     for it in items:
         age = J.ago_short(now - it["ms"]) if it["ms"] else "?"
         out.write(f"- ({age}) «{it['text']}»\n")
+    if code:
+        out.write(f"odpověď: {code}\n")
     if not s.get("transcript"):
         out.write("(transcript nenalezen)\n")
     return 0

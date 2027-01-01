@@ -594,6 +594,48 @@ class TermCrdIntegrationTest {
         assertTrue("told" in fate, "$fate")
     }
 
+    /**
+     * A press, a drag and the wheel, over Claude's box, a dialog and a program of its own: the connection to the real crd stays the same one, and
+     * the keys go on. App 1.0.632 said on them what the display showed, and crd 0.5.0 ended the connection, with the chat, at every click.
+     */
+    @Test fun clicksAndTheWheelKeepTheConnection() {
+        val r = rig()
+        val plain = File(r.f.root, "plain.sh").apply { writeText("printf '\u276f plain'; stty raw -echo; : >\"\$2/ready\"; exec cat >\"\$2/raw\"") }
+        val first = r.Tui("claude-server-first"); val a = r.Tui("claude-server-a"); val c = r.Tui("claude-server-c", "exec bash '$plain' %s")
+        assertEquals(0, r.f.tmux("set-option", "-g", "mouse", "on").exit, "as every launch of the app sets it")
+        val app = r.App(); val d = Display(app)
+        app.open(d, first, a, c); d.real()
+        fun link() = app.orch.connectionRegistry.crp?.connection(r.serverId)?.link()
+        val link = assertNotNull(link())
+        val wrong = ArrayList<String>()
+        for ((state, t) in listOf("nothing" to c, "box" to a, "dialog" to a)) {
+            app.orch.switchTab(t.name); waitUntil(20_000, "$state is live") { app.live(t.name) }
+            if (state == "dialog") a.openDialog()
+            Thread.sleep(1_000) // the display is read, and a dialog seen
+            var typed = t.raw()
+            val gestures = listOf("click" to listOf("0;5;5M", "0;5;5m"), "drag" to listOf("0;5;5M", "32;9;5M", "0;9;5m"), "wheel" to listOf("64;5;5M"))
+            for ((name, events) in gestures) {
+                for (e in events) { app.orch.sendInput(t.name, "\u001b[<$e"); Thread.sleep(50) }
+                if (name == "wheel") {
+                    waitUntil(10_000, "$state: the wheel scrolls (${app.orch.terminalBars.value[t.name]?.text})") { t.inMode() == "1" || link() !== link }
+                    repeat(3) { app.orch.sendInput(t.name, "\u001b[<65;5;5M"); Thread.sleep(50) }
+                }
+                waitUntil(10_000, "$state, $name: out of the history") { t.inMode() == "0" || link() !== link }
+                Thread.sleep(700) // the display is read again, and a dialog seen
+                if (link() !== link) { wrong += "$state, $name"; break }
+                val key = if (state != "dialog") "x" else if (name == "wheel") "1" else "\u001b[B"
+                app.orch.sendInput(t.name, key); typed += key
+                waitUntil(10_000, "$state, $name: the key behind it ('${t.raw()}', ${app.orch.terminalBars.value[t.name]?.text})") { t.raw() == typed }
+            }
+            if (wrong.isNotEmpty()) break
+        }
+        assertEquals(emptyList(), wrong, "the connection ended")
+        waitUntil(10_000, "the dialog is answered") { a.approved() }
+        assertEquals("", first.raw())
+        assertFalse(File(r.f.home, ".claude-remote/crd/crd.log").readText().contains("ev=conn-close"))
+        assertTrue(app.noShell(a.name) && app.noShell(c.name))
+    }
+
     /** The daemon does not answer within the second: the chat says so, and the key is not sent again. */
     @Test fun aKeyWithoutAnAnswerIsToldInTheChat() {
         val r = rig()

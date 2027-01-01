@@ -102,7 +102,7 @@ class ExecArgumentSizeTest {
     )
 
     /**
-     * D3: the four scripts that now go on stdin, each rendered through its PRODUCTION caller: the close's facts check
+     * D3 and the free text: the scripts that now go on stdin, each rendered through its PRODUCTION caller: the close's facts check
      * and the close itself through the orchestrator's own pendingCloses wiring (`CloseFactsCheck`, `forgetSession`),
      * the restore through `restoreClosed` (a session of its own) and the `cr-session` install through the bootstrap's
      * `installSessionOps`. Name -> (request, stdin).
@@ -126,6 +126,11 @@ class ExecArgumentSizeTest {
             fun script(marker: String) = exec.sent.firstOrNull { it.stdin?.toString(Charsets.UTF_8)?.contains(marker) == true }
             out["close facts (closeFactsCommand)"] = script(CloseFactsCommands.END) ?: fail("no facts exec: ${exec.commands}")
             out["close (closeCommand)"] = script(ManifestCommands.CLOSE_KILL_PREFIX) ?: fail("no close exec: ${exec.commands}")
+
+            // a free text of any length (notification, watch, Velín, Jarvis' voice)
+            tabs.addTab(tab)
+            runBlocking { o.claudeControlForTest.sendCheckedReply(tab.id, com.clauderemote.session.service.ServerExpectation.Idle, LONG_TEXT, emptyInput = true) }
+            out["free text (sendCheckedReply)"] = script("„“…„“…") ?: fail("no reply exec: ${exec.commands}")
 
             val ch = RecordingChannel("CR_RESTORE EXISTS -\n\n${StdinScript.MARK}0\n")
             val session = com.jcraft.jsch.FakeSession(channels = { ch })
@@ -263,14 +268,6 @@ class ExecArgumentSizeTest {
         out["session switch result (resultCommand)"] = com.clauderemote.session.service.SessionSwitch.resultCommand(
             sw.id, com.clauderemote.session.service.SessionSwitch.resultJson(sw, "i".repeat(64), 1L, false, "„".repeat(300)),
         )
-        // Jarvis' conversation mode (F5a): the longest spoken prompt in its worst forms — 3-byte typography, and
-        // apostrophes, which the shell quoting turns into 4 bytes each
-        for ((what, unit) in listOf("3-byte" to "„“…", "apostrophes" to "a'", "2-byte, ending in ;" to "ěščř;")) {
-            out["Jarvis voice prompt, $what (ReplyGuard.serverCommand, emptyInput)"] = com.clauderemote.session.service.ReplyGuard.serverCommand(
-                com.clauderemote.session.QuickAccess.JARVIS_TMUX_NAME, com.clauderemote.session.service.ServerExpectation.Idle,
-                com.clauderemote.voice.conversation.TalkWords.prompt(unit.repeat(3_000)), emptyInput = true,
-            )
-        }
         return out
     }
 
@@ -296,15 +293,18 @@ class ExecArgumentSizeTest {
     }
 
     /**
-     * D3: the four scripts go on stdin behind [StdinScript.EXEC], byte for byte the builder's text (what used to be the
+     * D3 and the free text: the scripts go on stdin behind [StdinScript.EXEC], byte for byte the builder's text (what used to be the
      * request), then the end line — the same script, only delivered differently. The request is a few hundred bytes.
      */
-    @Test fun theFourBigScriptsGoOnStdinUnchangedBehindTheShortLauncher() {
+    @Test fun theBigScriptsGoOnStdinUnchangedBehindTheShortLauncher() {
         val expected = mapOf(
             "close facts (closeFactsCommand)" to CloseFactsCommands.closeFactsCommand(names[0], null),
             "close (closeCommand)" to null,
             "restore closed (restoreCommand)" to SessionRestore.restoreCommand(record),
             "cr-session install (SessionOpsScript.INSTALL_COMMAND)" to SessionOpsScript.INSTALL_COMMAND,
+            "free text (sendCheckedReply)" to com.clauderemote.session.service.ReplyGuard.serverCommand(
+                names[0], com.clauderemote.session.service.ServerExpectation.Idle, LONG_TEXT, emptyInput = true,
+            ),
         )
         val sent = sentOnStdin()
         assertEquals(expected.keys, sent.keys)
@@ -337,6 +337,7 @@ class ExecArgumentSizeTest {
 
     private companion object {
         const val LIMIT = 4096
+        val LONG_TEXT = "„“…".repeat(3_000)
         /** Size at 18faa58 (bytes) -> ceiling. The reconcile grows ~65 B per session (5 019 B at 58). */
         val KNOWN_OVER = mapOf(
             "reconcile, 58 sessions (reconcileAll)" to 6 * 1024, // 5 019; F0 (Jarvis) sekce opened: 5 341; davka-fav sekce fav: 5 456, kolo 2 (jen běžný soubor, bez \r): 5 543

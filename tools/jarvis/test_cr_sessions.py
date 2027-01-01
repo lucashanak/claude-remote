@@ -2,6 +2,7 @@
 import io
 import json
 import unittest
+from unittest import mock
 
 import cr_sessions as S
 from jarvis_fixtures import Fx, T0, assistant, ev_line, user
@@ -78,7 +79,18 @@ class SessionsTest(unittest.TestCase):
         rc, out, _ = run(self.fx, "tail", "alpha", "2", "--json")
         d = json.loads(out)
         self.assertEqual(len(d["items"]), 2)
-        self.assertTrue(all(len(i["text"]) <= S.TAIL_ITEM_CHARS for i in d["items"]))
+        self.assertTrue(all(len(i["text"]) <= S.TAIL_ITEM_CHARS for i in d["items"][:-1]))
+
+    def test_f9_tail_keeps_the_end_of_the_newest_answer_and_its_code(self):
+        old, new = "Starší. " * 100, "Úvod. " * 500 + "Návrh stojí tady.\n\nMám pokračovat?"
+        with mock.patch.object(S.J, "transcript_info", lambda *a, **k: {
+                "texts": [{"ms": T0 - 9000, "text": old}, {"ms": T0 - 5000, "text": new}],
+                "endsWithQuestion": True, "question": "Mám pokračovat?", "questionHash": "ab" * 8}):
+            rc, out, _ = run(self.fx, "tail", "alpha", "2")
+            items = json.loads(run(self.fx, "tail", "alpha", "2", "--json")[1])["items"]
+        self.assertIn("Návrh stojí tady. Mám pokračovat?»\nodpověď: q-" + "ab" * 8, out)
+        self.assertEqual((len(items[0]["text"]) <= S.TAIL_ITEM_CHARS, items[1]["text"][0]), (True, "…"))
+        self.assertLessEqual(sum(len(i["text"]) for i in items), S.TAIL_TOTAL_CHARS)
 
     def test_tail_without_transcript(self):
         rc, out, _ = run(self.fx, "tail", "dead")

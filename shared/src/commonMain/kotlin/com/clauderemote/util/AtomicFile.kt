@@ -23,8 +23,8 @@ internal fun writeAtomically(file: File, content: ByteArray) {
 }
 
 /** Deletes the temp files of [file] that a killed process left; a fresh one may belong to another process at work. */
-internal fun sweepTempFiles(file: File, now: Long = System.currentTimeMillis()) {
+internal fun sweepTempFiles(file: File, now: Long = System.currentTimeMillis(), olderThanMs: Long = TMP_LEFT_MS) {
     file.absoluteFile.parentFile!!
-        ?.listFiles { f -> f.name.startsWith("${file.name}.") && f.name.endsWith(TMP_SUFFIX) && now - f.lastModified() > TMP_LEFT_MS }
+        ?.listFiles { f -> f.name.startsWith("${file.name}.") && f.name.endsWith(TMP_SUFFIX) && now - f.lastModified() > olderThanMs }
         ?.forEach { it.delete() }
 }

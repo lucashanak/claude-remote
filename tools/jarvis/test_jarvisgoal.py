@@ -327,6 +327,7 @@ class ApprovalTest(Base):
         gs = [{"id": f"g-{i}", "title": "T" * G.TITLE_MAX, "ac": "x", "lead": f"claude-server-p--{'v' * 30}{i}", "cwd": "/h",
                "base": "b"} for i in range(4)]
         self.assertLessEqual(len(G.sentence(gs[:1])), M.SAY_MAX)  # one always fits
+        self.assertLessEqual(len(G.sentence([dict(gs[0], by="jarvis")])), M.SAY_MAX)
         with self.assertRaises(G.Refused):
             G.proposal(gs[:3])
         for g in gs:
@@ -492,7 +493,7 @@ class YesTest(Base):
             say = next(s for s in JO.SENTENCES[kind](p) if s)
             self.lukas_says("ano", said=f"{say} A mám zavřít i RAG?")
             self.assertEqual(self.ops().get(p["id"])["state"], "proposed", kind)
-            self.heard(say, ago_s=700)
+            self.heard(say, ago_s=JO.YES_MS.get(kind, JO.YES_MAX_MS) // 1000 + 100)
             self.fx.clock.advance(1)
             self.m.decide_proposals("ano", "p-abc", self.fx.clock.ms, single=True, transcript=self.say_tr)
             self.lukas_says("ano", said=say)
@@ -505,9 +506,21 @@ class YesTest(Base):
         for kind in JO.KINDS:
             p = self.make(kind)
             say = next(s for s in JO.SENTENCES[kind](p) if s)
-            self.heard(say, ago_s=601)
+            self.heard(say, ago_s=JO.YES_MS.get(kind, JO.YES_MAX_MS) // 1000 + 1)
             self.ops().decide_on_prompt("ano", "p-abc", self.fx.clock.ms, waiting=1, cur_id="p-2", transcript=self.say_tr)
             self.assertEqual(self.ops().get(p["id"])["state"], "proposed", kind)
+            with self.ops().lock():
+                self.ops().transition(self.ops().get(p["id"]), "dropped")
+
+    def test_f9_a_jask_he_got_with_nothing_said_since_counts_for_later_only(self):
+        self.m.ops_spawn = lambda x: None
+        empty = self.fx.transcript("/home/u/jarvis", "e" * 8 + "-0000", [])
+        for kind in JO.KINDS:
+            p = self.make(kind)
+            self.ops().asked(p["id"], self.fx.clock.ms)
+            JO.Ops(self.env, mail=self.m, spawn=lambda x: None).decide_on_prompt(
+                "ano", "p-abc", self.fx.clock.ms + MIN, waiting=1, cur_id="p-2", transcript=empty)
+            self.assertEqual(self.ops().get(p["id"])["state"], "approved" if kind == "later" else "proposed", kind)
             with self.ops().lock():
                 self.ops().transition(self.ops().get(p["id"]), "dropped")
 
@@ -516,6 +529,195 @@ class YesTest(Base):
         with self.assertRaises(JO.Refused):
             self.ops().propose("merge", TARGET, "Sloučím to.", "", {}, "p-abc", self.fx.clock.ms)
         self.assertEqual(JO.heard_any({"kind": "merge", "title": "Sloučím to."}, None)[1], None)
+
+
+# ------------------------------------------------------------------------------------------------- F9: a goal of his own
+
+class IdeaTest(Base):
+    A, B, C = (f"claude-server-{x}-yolo" for x in ("aaa", "bbb", "ccc"))
+
+    def setUp(self):
+        super().setUp()
+        self.allow("*")
+        self.now = self.fx.clock.ms
+
+    def s(self, name, word=HOUR, **kw):
+        return dict({"name": name, "short": J.short_name(name), "alias": None, "cwd": "/w/" + J.short_name(name),
+                     "state": "idle", "lastWordMs": self.now - word}, **kw)
+
+    def ideas(self, *ss):
+        return [(i["name"], i["goal"]) for i in G.ideas(self.env, self.m, {x["name"]: x for x in ss}, self.now, self.ops())]
+
+    def test_f10_an_idea_is_a_line_about_an_idle_session(self):
+        got = G.ideas(self.env, self.m, {self.A: self.s(self.A)}, self.now, self.ops())
+        self.assertEqual([i["kind"] for i in got], ["idle"])
+
+    def test_who_is_never_picked(self):
+        self.assertEqual(self.ideas(self.s(self.A)), [(self.A, None)])
+        for bad in (dict(self.s(self.A), self=True), self.s(self.A, state="waiting"), self.s(self.A, state="dead"),
+                    self.s(self.A, state="gone"), self.s(self.A, cwd="/srv/PROD-x"), self.s(self.A, cwd=None),
+                    self.s(self.A, alias="PROD"), self.s(self.A, word=25 * HOUR), self.s(self.A, lastWordMs=None), self.s("i-aaa")):
+            self.assertEqual(self.ideas(bad), [], bad)
+        self.allow(self.B)
+        self.assertEqual(self.ideas(self.s(self.A)), [])
+
+    def test_the_favorite_first_then_the_newest_word_and_two_at_most(self):
+        with open(os.path.join(self.env.cr, "favorites"), "w") as f:
+            f.write(self.C + "\n")
+        self.assertEqual(self.ideas(self.s(self.A, 3 * HOUR), self.s(self.B, HOUR), self.s(self.C, 5 * HOUR)),
+                         [(self.C, None), (self.B, None)])
+
+    def test_a_draft_of_a_lead_once_and_never_a_second_goal(self):
+        gid = self.open()
+        moved = TARGET + "--u-jiny"
+        self.assertEqual(self.ideas(self.s(TARGET)), [(TARGET, gid)])
+        self.assertEqual(self.ideas(self.s(moved)), [])
+        self.propose(gid)
+        self.assertEqual(self.ideas(self.s(TARGET)), [])
+
+    def jarvis_goal(self, name=TARGET):
+        self.prompt()
+        rc, out, err = self.cli("open", "Export do PDF", "--ac", "projde test", "--lead", name)
+        self.assertEqual(rc, 0, err)
+        return out.split()[0]
+
+    def test_his_own_goal_makes_the_session_rest_and_a_no_stops_it_all_for_a_week(self):
+        gid = self.jarvis_goal()
+        p = self.propose(gid)
+        self.ops().decide(p["id"], False, "app:x")
+        self.assertEqual(self.ideas(self.s(self.A)), [])
+        G.close_drafts(self.env, self.now)
+        self.now = self.fx.clock.ms = self.now + 6 * 24 * HOUR
+        self.assertEqual(self.ideas(self.s(self.A), self.s(TARGET)), [])
+        self.now = self.fx.clock.ms = self.now + 25 * HOUR
+        self.assertEqual({n for n, _ in self.ideas(self.s(self.A), self.s(TARGET))}, {self.A, TARGET})
+
+    def test_a_goal_that_only_expired_makes_just_its_session_rest(self):
+        gid = self.jarvis_goal()
+        self.propose(gid)
+        self.now = self.fx.clock.ms = self.now + 25 * HOUR
+        self.ops().sweep(self.now)
+        G.close_drafts(self.env, self.now)
+        self.assertEqual(self.goal(gid)["state"], "dropped")
+        self.assertEqual(self.ideas(self.s(self.A), self.s(TARGET)), [(self.A, None)])
+
+    def test_only_an_untouched_draft_of_his_is_closed(self):
+        gid = self.jarvis_goal()
+        p = self.propose(gid)
+        G.close_drafts(self.env, self.fx.clock.ms + 48 * HOUR)  # its proposal still waits
+        self.assertEqual(self.goal(gid)["state"], "open")
+        self.ops().decide(p["id"], False, "app:x")
+        self.fx.clock.advance(1)
+        self.lead("status", "pracuju na tom")
+        G.close_drafts(self.env, self.fx.clock.ms + 48 * HOUR)
+        self.assertEqual(self.goal(gid)["state"], "open")
+
+    def test_a_draft_with_a_live_proposal_stays_whatever_ended_after_it(self):
+        gid = self.jarvis_goal()
+        args = {"goals": {gid: "x"}}
+        recs = [{"kind": "goal", "state": s, "args": args} for s in ("proposed", "expired")]
+        for order in (recs, recs[::-1]):
+            with mock.patch.object(JO.Ops, "all", lambda o, order=order: order):
+                G.close_drafts(self.env, self.fx.clock.ms + 48 * HOUR)
+            self.assertEqual(self.goal(gid)["state"], "open")
+
+    def test_no_second_draft_the_same_day(self):
+        self.now = self.fx.clock.ms
+        self.assertEqual(self.ideas(self.s(self.A)), [(self.A, None)])
+        self.jarvis_goal()
+        self.assertEqual(self.ideas(self.s(self.A)), [])
+
+    def test_a_refused_draft_is_closed_by_the_daemon_and_a_leads_own_is_not(self):
+        gid = self.jarvis_goal()
+        self.ops().decide(self.propose(gid)["id"], False, "app:x")
+        G.GoalWorker(self.env, mail=self.m).tick({}, None, None, self.fx.clock.ms)
+        self.assertEqual(self.goal(gid)["state"], "dropped")
+        own = self.open()
+        self.ops().decide(self.propose(own)["id"], False, "app:x")
+        G.GoalWorker(self.env, mail=self.m).tick({}, None, None, self.fx.clock.ms + 48 * HOUR)
+        self.assertEqual(self.goal(own)["state"], "open")
+
+    def by_wake(self, n, *argv):
+        d = self.env.path("wakes")
+        os.makedirs(d, exist_ok=True)
+        wid = f"w-20261110T12000{n}-abcd"
+        J.atomic_write(os.path.join(d, wid + ".json"), "{}")
+        with mock.patch.object(M.Mail, "last_prompt", lambda m: None), mock.patch.object(
+                M.Mail, "wake_prompt", lambda m, now: {"id": wid, "at": now, "wake": True}):
+            return self.cli(*argv)
+
+    def test_after_a_wake_one_goal_a_day_is_opened_and_one_proposed(self):
+        a = self.by_wake(1, "open", "Export do PDF", "--ac", "projde test", "--lead", TARGET)
+        self.assertEqual(a[0], 0, a)
+        b = self.by_wake(1, "open", "Jiný export", "--ac", "projde test", "--lead", OTHER)
+        self.assertEqual(b[0], 2)
+        self.assertIn("dnes už jsem jeden cíl založil", b[2])
+        gid = a[1].split()[0]
+        self.assertEqual(self.by_wake(1, "propose", gid)[0], 0)
+        c = self.by_wake(2, "propose", gid)
+        self.assertEqual(c[0], 2)
+        self.assertIn("dnes už jsem jeden cíl navrhl", c[2])
+        self.prompt()  # his own word has no such cap
+        self.assertEqual(self.cli("open", "Jiný export", "--ac", "projde test", "--lead", OTHER)[0], 0)
+        self.assertEqual(self.cli("propose", gid)[0], 0)
+        self.fx.clock.advance(24 * 3600)
+        self.assertEqual(self.by_wake(3, "propose", gid)[0], 0)
+
+    def told_leads(self):
+        return [(r["to"], self.m.text_of(r["id"])) for r in self.m.all() if r.get("auto") == "goal"]
+
+    def test_the_sentence_says_the_lead_is_told_and_only_a_goal_of_his_does_it(self):
+        gid = self.jarvis_goal()
+        rec = self.approve(gid)
+        self.assertEqual(rec["state"], "done")
+        self.assertIn("dostane o tom zprávu", rec["title"])
+        (to, text), = self.told_leads()
+        self.assertEqual(to, TARGET)
+        self.assertIn("hlídám cíl «Export do PDF»", text)
+        self.assertIn("ani souhlas s čímkoli jiným", text)
+        self.assertEqual(JA.AlertWorker(self.env, mail=self.m).auto_entries(0, self.fx.clock.ms), [])
+
+    def test_a_leads_own_goal_and_an_older_sentence_send_nothing(self):
+        rec = self.approve(self.open())
+        self.assertEqual((rec["state"], G.TOLD in rec["title"], self.told_leads()), ("done", False, []))
+        self.lead("done", "hotovo")
+        p = self.propose(self.jarvis_goal())
+        with self.ops().lock():
+            self.ops().put(dict(p, title=p["title"].replace(", " + G.TOLD, "")))
+        self.assertEqual(self.ops().decide(p["id"], True, "app:x")[0]["state"], "done")
+        self.assertEqual(self.told_leads(), [])
+
+    def test_the_approval_holds_when_the_message_is_refused_and_a_paused_goal_sends_none(self):
+        gid = self.jarvis_goal()
+        p = self.propose(gid)
+        with mock.patch.object(M.Mail, "send_auto", lambda *a, **k: (None, "strop")):
+            self.assertEqual(self.ops().decide(p["id"], True, "app:x")[0]["state"], "done")
+        self.assertTrue(G.approved(self.goal(gid), self.fx.clock.ms))
+        self.assertEqual([e["reason"] for e in self.ops().ledger() if e["ev"] == "goal-untold"], ["strop"])
+        rec, _ = self.m.send_auto("goal", TARGET, G.lead_text("Export do PDF"), daemon=True, extra={"goal": gid})
+        self.assertFalse(self.m._gone(rec))
+        self.lead("pause", gid)
+        self.assertTrue(self.m._gone(rec))
+        self.assertEqual(self.m.get(rec["id"])["state"], "cancelled")
+
+    def test_f10_a_late_enter_asks_again_whether_the_goal_still_holds(self):
+        gid = self.jarvis_goal()
+        with mock.patch.object(M.Mail, "send_auto", lambda *a, **k: (None, "strop")):
+            self.ops().decide(self.propose(gid)["id"], True, "app:x")
+        rec, _ = self.m.send_auto("goal", TARGET, G.lead_text("Export do PDF"), daemon=True, extra={"goal": gid})
+        self.m.sleep = lambda s: setattr(self.tp, "selector", True)
+        self.m.deliver(rec, self.fold())
+        self.tp.selector = False
+        self.lead("pause", gid)
+        self.fx.clock.advance(180)
+        self.m.recover({}, self.fold(), self.fx.clock.ms)
+        r = self.m.get(rec["id"])
+        self.assertEqual((r["state"], r.get("inBox"), self.tm.keys()), ("cancelled", True, []))
+        w = JA.AlertWorker(self.env, mail=self.m)
+        w.s["cur"] = {"mail": 0, "watch": 0, "task": 0, "ops": self.fx.clock.ms}
+        w._sources(self.fx.clock.ms, {}, self.m.all(), {})
+        said = " ".join(i.get("text") or "" for i in w.s["items"])
+        self.assertIn(f"Zprávu o cíli pro {J.short_name(TARGET)} jsem zastavil, ale můj řádek zůstal v jejím poli", said)
 
 
 # ------------------------------------------------------------------------------------------------- what may be pushed
@@ -1575,8 +1777,12 @@ class MutationTest(unittest.TestCase):
         "rejected": (J, "lukas_word", "t.startswith(_REJECTED)", "False", "PushCheckTest.test_e1_an_esc_counts_and_a_stop_in_a_dialog_too"),
         "separator": (J, "read_tail", '.split("\\n")\n    return lines if', ".splitlines() or [1]\n    return lines if",
                       "PushCheckTest.test_e3_a_line_separator_in_his_message_hides_nothing"),
-        "holds-cap": (JD, "decisions", 'if d["holds"] or count', "if count", "ShownTest.test_e2_a_need_an_approved_goal_stands_on_is_never_cut"),
-        "holds-count": (JD, "decisions", '+ (not d["holds"])', "+ 1", "ShownTest.test_e2_a_need_an_approved_goal_stands_on_is_never_cut"),
+        "draft-priority": (G, "close_drafts", 'if state.get(i) not in (\n                "proposed", "approved", "running")', "",
+                           "IdeaTest.test_a_draft_with_a_live_proposal_stays_whatever_ended_after_it"),
+        "one-made": (G, "ideas", 'if not any(g["created"] >= midnight(now) for g in mine):', "if True:",
+                     "IdeaTest.test_no_second_draft_the_same_day"),
+        "holds-cap": (JD, "decisions", 'if free or count', "if count", "ShownTest.test_e2_a_need_an_approved_goal_stands_on_is_never_cut"),
+        "holds-count": (JD, "decisions", '+ (not free)', "+ 1", "ShownTest.test_e2_a_need_an_approved_goal_stands_on_is_never_cut"),
         "since": (G, "turn_refusal", 'since = turn["since"]', 'since = turn["last"]',
                   "PushCheckTest.test_d5_a_question_in_an_earlier_block_of_the_turn_counts"),
         "gap-expires": (G, "gap_end", '("expires",) if', "() if", "PushTest.test_d5_a_resume_waits_for_a_push_that_is_still_on_its_way"),
@@ -1627,6 +1833,21 @@ class MutationTest(unittest.TestCase):
                   "PushCheckTest.test_k3_a_session_moved_to_another_account_is_not_over"),
         "told": (G, "push", "if not daemon and not told(env, g):", "if False:", "PushTest.test_only_jarvis_or_the_daemon"),
         "told-scope": (G, "told_key", "|{a['scope']}", "", "ApprovalTest.test_every_approval_emits_alert"),
+        "idea-mine": (G, "ideas", "if now - g[\"created\"] < IDEA_REST_MS}", "if False}", "IdeaTest.test_a_goal_that_only_expired_makes_just_its_session_rest"),
+        "idea-no": (G, "ideas", 'r["state"] == "rejected"', "False", "IdeaTest.test_his_own_goal_makes_the_session_rest_and_a_no_stops_it_all_for_a_week"),
+        "idea-word": (G, "ideas", "< IDEA_WORD_MS]", "< 10 ** 15]", "IdeaTest.test_who_is_never_picked"),
+        "idea-impact": (G, "ideas", "and not high_impact(", "and (True or ", "IdeaTest.test_who_is_never_picked"),
+        "idea-offered": (G, "ideas", 'and g["id"] not in offered', "", "IdeaTest.test_a_draft_of_a_lead_once_and_never_a_second_goal"),
+        "draft-touched": (G, "close_drafts", 'and g["updated"] == g["created"]', "", "IdeaTest.test_only_an_untouched_draft_of_his_is_closed"),
+        "draft-lead": (G, "close_drafts", 'and g["by"] == "jarvis"', "", "IdeaTest.test_a_refused_draft_is_closed_by_the_daemon_and_a_leads_own_is_not"),
+        "goal-day": (cr_goal, "cmd_propose", "G.midnight(now) - 1", "now", "IdeaTest.test_after_a_wake_one_goal_a_day_is_opened_and_one_proposed"),
+        "goal-his-word": (cr_goal, "cmd_propose", 'if M.WAKE_RE.fullmatch(prompt or "") and any(', "if any(",
+                          "IdeaTest.test_after_a_wake_one_goal_a_day_is_opened_and_one_proposed"),
+        "open-his-word": (cr_goal, "cmd_open", "not cr_task.fresh(m, now) and any(", "any(", "IdeaTest.test_after_a_wake_one_goal_a_day_is_opened_and_one_proposed"),
+        "lead-by": (JO, "Ops", 'if g["by"] != "jarvis":', "if True:", "IdeaTest.test_the_sentence_says_the_lead_is_told_and_only_a_goal_of_his_does_it"),
+        "lead-said": (JO, "Ops", 'if G.TOLD in rec["title"] else ()', "", "IdeaTest.test_a_leads_own_goal_and_an_older_sentence_send_nothing"),
+        "later-mute": (JO, "heard", '(0 if rec.get("kind") == "later" else 1) <= ms', "0 <= ms",
+                       "YesTest.test_f9_a_jask_he_got_with_nothing_said_since_counts_for_later_only"),
         "told-first": (G, "GoalWorker", "self._announce(goals, now)\n", "pass\n", "ApprovalTest.test_every_approval_emits_alert"),
     }
 

@@ -36,5 +36,7 @@ class App : Application() {
         // communication flags, not the built-in defaults, before anything reads them. After the crash
         // handler on purpose: a failure while reading the settings is then logged instead of lost.
         AppSettings(PlatformPreferences(this)).publishCommFlags()
+
+        VoiceHomeWidget.start(this)
     }
 }

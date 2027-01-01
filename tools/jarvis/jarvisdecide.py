@@ -12,6 +12,10 @@ Gone from the list: a session that took another prompt since, a limit whose rese
 after by itself. A question about nothing but a push whose commits are all on origin is only a guess, so it stays, last
 and marked as probably settled; so does a need after which Lukáš's word came to its lead. The morning line counts them.
 
+F9: Lukáš may put off what is older than OLD_MS (one yes to the question that ends the morning line). `<state>/later.json`
+holds the keys; the morning line and the morning briefing leave them out, this list only marks them (`later`). A new answer
+of the session is another key, so it comes back by itself.
+
 The order comes from structure and from Lukáš's own ★ list (`~/.claude-remote/favorites`), never from a session's words
 (H12): dialogs, needs that block something, then ★, certain before "asi", the oldest first. At most PER_SESSION each, and
 besides them every need an approved goal stands on (`holds`, E2): nobody else would say why it stands.
@@ -34,6 +38,8 @@ PER_SESSION = 3
 DIALOGS = ("perm", "ask", "waiting")
 KINDS = DIALOGS + ("need", "question", "maybe", "limit")
 FAVORITES_MAX = 500
+OLD_MS = 3 * 86400 * 1000
+LATER_KEEP_MS = 30 * 86400 * 1000
 
 
 # ---------------------------------------------------------------------------------------------------------- on origin?
@@ -162,6 +168,18 @@ def _key(d):
     return hashlib.sha256(raw.encode("utf-8", "replace")).hexdigest()[:12]
 
 
+def read_later(env):
+    """{key: ms} of the decisions Lukáš put off; a file nobody can read puts nothing off."""
+    d = J.read_json(env.path("later.json"))
+    return {k: v for k, v in d.items() if J._int(v)} if isinstance(d, dict) else {}
+
+
+def put_later(env, keys, now):
+    """The executor of an approved `later` proposal (jarvisops)."""
+    keep = {k: v for k, v in read_later(env).items() if now - v < LATER_KEEP_MS}
+    J.atomic_write(env.path("later.json"), json.dumps(dict(keep, **{k: now for k in keys})))
+
+
 def _order(d):
     group = 0 if d["kind"] in DIALOGS else 1 if d["kind"] == "need" and d["blocks"] else 3 if d["kind"] == "limit" else 2
     return (bool(d["settled"]), group, not d["fav"], d["kind"] == "maybe", d["since"] or 0, d["name"])
@@ -187,7 +205,7 @@ def decisions(env, now, sessions, git=True):
     ask = [(sessions[d["name"]].get("cwd"), d["commits"]) for d in rows if d.get("commits")]
     if git and ask:
         pushed.look([(c, x) for c, x in ask if c], now)
-    out = []
+    out, later = [], read_later(env)
     for d in rows:
         s = sessions.get(d["name"]) or {}
         settled = pushed.known(s.get("cwd"), d["commits"], now) if d.get("commits") and s.get("cwd") \
@@ -198,12 +216,14 @@ def decisions(env, now, sessions, git=True):
              "q": d.get("q"), "blocks": d.get("blocks") or "", "reset": d.get("reset"), "id": d.get("id"),
              "fav": d["name"] in favs, "sure": d["kind"] != "maybe", "settled": settled, "holds": bool(d.get("holds"))}
         d["key"] = _key(d)
+        d["later"] = d["key"] in later
         out.append(d)
     out.sort(key=_order)
     count, kept = {}, []
     for d in out:
-        count[d["name"]] = count.get(d["name"], 0) + (not d["holds"])
-        if d["holds"] or count[d["name"]] <= PER_SESSION:
+        free = d["holds"] or d["later"]  # what he put off must not hide what the session asks now
+        count[d["name"]] = count.get(d["name"], 0) + (not free)
+        if free or count[d["name"]] <= PER_SESSION:
             kept.append(d)
     return kept
 
@@ -245,21 +265,51 @@ def _said(d, size):
     return f"{J.safe_name(d['short'])} {what}" + (f": «{q}»" if q else "")
 
 
-def morning_text(env, rows, now, proofs=(), stopped=(), goals=()):
-    """The one line, or None when there is nothing to decide and nothing new. Never longer than an alert may be."""
+def _aged(d):
+    return d["ageMs"] is not None and d["ageMs"] > OLD_MS
+
+
+def _stays(d):
+    """An old one that something waits for is never put off: the question about the old ones says only their count."""
+    return d["kind"] not in DIALOGS and bool(d["holds"] or d["blocks"])
+
+
+def split(rows):
+    """(fresh, stuck, old) of what is still to decide: the fresh ones certain before "asi"; `stuck` = dialogs older than
+    OLD_MS, never offered for later (the session stands until he answers); `old` = the rest of that age. An old one that
+    blocks something or holds a goal stays among the fresh."""
+    todo = [d for d in rows if not d["settled"] and d["kind"] != "limit" and not d.get("later")]
+    return (sorted((d for d in todo if not _aged(d) or _stays(d)), key=lambda d: not d["sure"]),
+            [d for d in todo if _aged(d) and d["kind"] in DIALOGS],
+            [d for d in todo if _aged(d) and d["kind"] not in DIALOGS and not _stays(d)])
+
+
+def later_sentence(n):
+    """The sentence Lukáš says yes to; it ends the morning line."""
+    import jarviswatch as JW
+    what = "jedno rozhodnutí starší" if n == 1 else f"{JW._num(n, 'n')} rozhodnutí {J.plural(n, '', 'starší', 'starších')}"
+    return f"Mám {what} než tři dny odložit, dokud v {'něm' if n == 1 else 'nich'} nebude něco nového? Ano?"
+
+
+def morning_text(env, rows, now, proofs=(), stopped=(), goals=(), ask=""):
+    """The one line, or None when there is nothing to decide and nothing new. Never longer than an alert may be. `ask`: the
+    question about the old ones; the line ends with it whole, only what is before it is ever cut."""
     import jarvisalert as JA
     import jarviswatch as JW
-    todo = [d for d in rows if not d["settled"] and d["kind"] != "limit"]
+    todo, stuck, old = split(rows)
+    rows = [d for d in rows if not d.get("later")]
     limits = [d for d in rows if d["kind"] == "limit"]
     # a commit on origin proves the push, not that nothing else was asked: said, by names only
-    settled = [d for d in rows if d["settled"]]
+    settled = [d for d in rows if d["settled"] and (d["holds"] or not _aged(d))]
     held = [d for d in settled if d["holds"]]  # D4: only its lead can close it, and the goal stands until then
     guessed = held or any(d["kind"] != "need" for d in settled)  # another need he wrote after is no reason for a line
-    if not (todo or guessed or limits or proofs or stopped or goals):
+    if not (todo or stuck or old or guessed or limits or proofs or stopped or goals):
         return None
     n, unsure = len(todo), sum(1 for d in todo if not d["sure"])
     head = "Dobré ráno, pane." if local(env, now).hour < 11 else "Dobrý den, pane."
     tail = []
+    if stuck:
+        tail.append("Déle než tři dny stojí na dialogu: " + _first3(J.safe_name(d["short"]) for d in stuck) + ".")
     if proofs:
         tail.append("Přes noc hotovo s důkazem: " + _first3(proofs) + ".")
     # a goal's end is the lead's word, never a proof
@@ -288,8 +338,12 @@ def morning_text(env, rows, now, proofs=(), stopped=(), goals=()):
                          + "; ".join(_said(d, size) for d in todo[:k]) + more + ".")
         return " ".join(parts + tail)
     k = min(n, SAY_N)
-    text = next((t for t in (line(size, k) for size in SIZES) if len(t) <= JA.TEXT_MAX), line(0, min(k, 1)))
-    return JA._cap(text)
+    end = ask or (f"Rozhodnutí starších než tři dny: {JW._num(len(old), 'n')}." if old else "")
+    room = JA.TEXT_MAX - (len(end) + 1 if end else 0)
+    text = next((t for t in (line(size, k) for size in SIZES) if len(t) <= room), line(0, min(k, 1)))
+    if len(text) > room:
+        text = text[:room - 1].rstrip() + "…"
+    return f"{text} {end}".strip()
 
 
 def _first3(names):
@@ -378,8 +432,23 @@ class Morning:
             self.thread.start()
         return False
 
+    def _ask(self, ops, old, now):
+        """The proposal to put the old ones off, or None: nothing old, another question waits for his yes, or he said no in
+        the last week. Whatever fails here, the line goes without the question."""
+        try:
+            if not old or ops.off() or self.mail._pending() or any(
+                    r["kind"] == "later" and r["state"] == "rejected" and now - r["updatedAt"] < MAX_AGE_MS for r in ops.all()):
+                return None
+            detail = "\n".join(_said(d, 80) for d in old)
+            return ops.propose("later", "ranní přehled", later_sentence(len(old)), detail, {"keys": [d["key"] for d in old]},
+                               None, now)
+        except Exception as e:  # noqa: BLE001
+            self.log(f"morning ask: {type(e).__name__}: {e}"[:300])
+            return None
+
     def _send(self, sessions, now):
         import jarvisalert as JA
+        import jarvisops as JO
         import jarviswatch as JW
         rows = decisions(self.env, now, sessions, git=False)
         try:
@@ -398,8 +467,12 @@ class Morning:
         except Exception:  # noqa: BLE001
             goals = []
         goals = [g for g in goals if g["what"] in ("done", "stands", "moved") or g["pushes"]]
-        text = morning_text(self.env, rows, now, proofs, stopped, goals)
+        ops = JO.Ops(self.env, mail=self.mail)
+        prop = self._ask(ops, split(rows)[2], now)
+        text = morning_text(self.env, rows, now, proofs, stopped, goals, prop["title"] if prop else "")
         self.persist()
         if text:
-            JA.AlertFile(self.env).write(JA.alert_line(JA.new_id("a", now), "jsay", now, text))
+            JA.AlertFile(self.env).write(JA.alert_line(JA.new_id("a", now), "jask" if prop else "jsay", now, text))
             self.log("morning: sent")
+            if prop:
+                ops.asked(prop["id"], now)  # after the line: only a sentence he got may be answered

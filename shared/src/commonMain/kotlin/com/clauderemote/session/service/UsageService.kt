@@ -318,9 +318,10 @@ internal class UsageService(
     private fun isRateLimited(output: String): Boolean =
         Regex("HTTP:(\\d{3})").find(output)?.groupValues?.get(1) == "429"
 
-    private fun parseRateLimitJson(key: String, json: String) {
+    /** @return whether the answer held any limits. */
+    private fun parseRateLimitJson(key: String, json: String): Boolean {
         try {
-            if (json.isBlank() || json.trim() == "{}") return
+            if (json.isBlank() || json.trim() == "{}") return false
 
             val buckets = parseUsageBuckets(json, System.currentTimeMillis())
             if (buckets.isNotEmpty()) _usageBuckets.update { it + (key to buckets) }
@@ -339,7 +340,7 @@ internal class UsageService(
             fiveHourBucket?.resetMin?.let { update["session_reset_min"] = it }
             weeklyBucket?.resetMin?.let { update["week_reset_min"] = it }
 
-            if (update.isEmpty()) return
+            if (update.isEmpty()) return buckets.isNotEmpty()
             applyStatusline(key, update)
             // Log the model caps by their RAW key: the payload's naming is the
             // one thing this parser can't pin down from here, and the log is
@@ -347,8 +348,10 @@ internal class UsageService(
             val extra = _usageBuckets.value[key].orEmpty().filter { it.isModelCap }
                 .joinToString(" ") { "${it.key}=${it.percent}%" }
             FileLogger.log(TAG, "RateLimit[$key]: 5h=${fiveHour}% wk=${weekly}%${if (extra.isBlank()) "" else " $extra"}")
+            return true
         } catch (e: Exception) {
             FileLogger.error(TAG, "RateLimit parse failed: ${e.message}", e)
+            return false
         }
     }
 
@@ -393,7 +396,7 @@ internal class UsageService(
      * renders whatever the running pollers publish.
      *
      * @return false when there was no live connection, the probe timed out, or
-     *   the endpoint answered 429 — the caller shows the last known numbers.
+     *   the answer held no limits (429, a lapsed login) — the caller shows the last known numbers.
      */
     suspend fun fetchRateLimitsOnce(serverId: String, accountSlug: String?): Boolean {
         return try {
@@ -404,8 +407,9 @@ internal class UsageService(
                 false
             } else {
                 parseRateLimitJson(usageKey(serverId, accountSlug), output)
-                true
             }
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
         } catch (e: Exception) {
             FileLogger.log(TAG, "one-shot usage fetch failed: ${e.message}")
             false

@@ -82,9 +82,6 @@ class VoiceSendPathTest {
         val text = "Otestuj to. " + "Pak napiš, jak to dopadlo. ".repeat(120).trim()
         assertEquals(VoiceSendResult.Sent, send("claude-box-k", text))
         assertEquals(listOf(ReplyGuard.serverCommand("claude-box-k", ServerExpectation.Idle, text, emptyInput = true, once = once)), execs.toList())
-        for (words in listOf(text, "ahoj")) {
-            assertTrue("sleep 0.4; rd;" in ReplyGuard.serverCommand("claude-box-k", ServerExpectation.Idle, words, emptyInput = true), "a Claude held for a moment takes an early Enter for a part of the text, whatever its length")
-        }
     }
 
     @Test fun nothingGoesIntoADialogOrAWorkingOrAnUnknownSession() {
@@ -102,7 +99,7 @@ class VoiceSendPathTest {
     }
 
     @Test fun whatTheServerSawDecidesAndOnlyALostAnswerIsUnknown() {
-        for (token in listOf("STALE", "NOHOOKS", "NOPANE", "DRAFT", "NOCLAIM")) {
+        for (token in listOf("STALE", "NOHOOKS", "NOPANE", "DRAFT", "NOCLAIM", "NOBOX", "FAILED")) {
             answer = { "CR_REPLY $token\n\n${StdinScript.MARK}0\n" }
             assertIs<VoiceSendResult.Refused>(send("claude-box-k", "ahoj"), token)
         }
@@ -122,7 +119,17 @@ class VoiceSendPathTest {
         assertIs<VoiceSendResult.Refused>(send("claude-box-k", "ahoj"), "it never started")
         answer = { null }
         assertIs<VoiceSendResult.Refused>(send("claude-box-k", "ahoj"), "no way to the server")
-        assertEquals(14, execs.count { "send-keys" in it }, "one typing exec for each send")
+        assertEquals(16, execs.count { "send-keys" in it }, "one typing exec for each send")
+    }
+
+    /** Nothing was typed: he is told why, truly, and the dictation can go into a draft or be sent again. */
+    @Test fun aSessionWithoutItsInputBoxIsNotSaidToHoldADraft() {
+        answer = { if ("send-keys" in execs.last()) "CR_REPLY SENDING\nCR_REPLY NOBOX\n\n${StdinScript.MARK}0\n" else "CR_REPLY FREE\n" }
+        assertEquals(VoiceSendResult.Refused("Session teď nemá na obrazovce prázdné pole pro zprávu, neposláno.", draft = true), send("claude-box-k", "ahoj"))
+        // the looks for the box take a while: another device may have typed it meanwhile
+        assertEquals(ReplyGuard.claimCommand(once), execs.last())
+        answer = { if ("send-keys" in execs.last()) "CR_REPLY SENDING\nCR_REPLY NOBOX\n\n${StdinScript.MARK}0\n" else "CR_REPLY CLAIMED\n" }
+        assertEquals(VoiceSendResult.Unknown, send("claude-box-k", "ahoj"))
     }
 
     /** The text another device typed is what makes this session busy; "Vložit do konceptu" would send it a second time. */

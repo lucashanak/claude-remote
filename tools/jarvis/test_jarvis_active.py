@@ -21,9 +21,11 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 
 import cr_digest  # noqa: E402
+import cr_goal  # noqa: E402
 import cr_mail  # noqa: E402
 import cr_task  # noqa: E402
 import jarvisalert as JA  # noqa: E402
+import jarvisdecide as JD  # noqa: E402
 import jarvislib as J  # noqa: E402
 import jarvismail as M  # noqa: E402
 import jarviswatch as JW  # noqa: E402
@@ -1317,6 +1319,15 @@ class AnswerToldTest(Base):
         self.assertEqual(self.told("question-gone"),
                          ["Otázka od jarvis-test mezitím přestala platit, vaši odpověď jsem neposlal."])
 
+    def test_f10_a_message_to_a_high_impact_session_that_did_not_go_out(self):
+        rec = {"answer": None, "sensitive": "x", "reason": "session se mezitím spustila znovu"}
+        self.assertEqual(self.told("sensitive-gone", **rec),
+                         ["Zprávu pro jarvis-test jsem neposlal: session se mezitím spustila znovu."])
+        self.setUp()
+        self.assertEqual(self.told("expired", **rec, inBox=True),
+                         ["Zprávu pro jarvis-test jsem neposlal: do dne se nepodařilo ji doručit. Můj řádek zůstal v jejím "
+                          "poli, smažte ho, prosím."])
+
     def test_an_answer_that_could_not_go_out(self):
         self.assertEqual(self.told("expired"),
                          ["Vaši odpověď pro jarvis-test se do půl hodiny nepodařilo doručit, neposlal jsem ji."])
@@ -2014,6 +2025,347 @@ class AutoWatchRemindTest(CliBase):
 
 
 # ------------------------------------------------------------------------------------------------- cr-digest wake
+
+class AnswerOfferTest(CliBase):
+    """F9 A, S1, S2: a wake shows the end of the answer with its question, offers one kind of proposal (the code picks
+    it), and what had to give way comes back once that one is decided."""
+
+    def asks(self, text, name=TARGET, pid=200, mins=20):
+        at = self.fx.clock.ms - mins * MIN
+        p = self.fx.transcript("/home/u/proj", f"{pid:08x}-0000-4000-8000-000000000000",
+                               [user("pracuj", ts=TM.ts(at - 60000)), assistant(text, ts=TM.ts(at))])
+        info = J.transcript_info(p)
+        self.sessions[name] = sess(name, "question", at, text=J.question_line(info["question"], len(info["question"]))[0],
+                                   question=J.safe_text(info["question"], 300), questionHash=info["questionHash"])
+        return "q-" + info["questionHash"]
+
+    def show(self, *argv):
+        out = io.StringIO()
+        with mock.patch.object(M, "Mail", lambda env, **k: self.m):
+            self.assertEqual(cr_digest.main(["wake", self.wb()["id"], *argv], env=self.env, out=out, err=io.StringIO()), 0)
+        return out.getvalue()
+
+    def test_the_whole_way_from_the_wake_to_the_answer(self):
+        for word, state in (("ano", "queued"), ("ne", "dropped")):
+            self.setUp()
+            q = self.asks("Jsou dva způsoby, první je rychlejší.\n\nMám to sloučit do jedné tabulky?")
+            self.tick()
+            txt = self.show()
+            self.assertIn("«Jsou dva způsoby, první je rychlejší. Mám to sloučit do jedné tabulky?»", txt)
+            self.assertIn(f'navrhni: cr-mail answer --to {J.short_name(TARGET)} --q {q} "<odpověď>"', txt)
+            self.assertIn("U otázky s „navrhni:“", txt)
+            self.lukas_says(self.submitted())  # prompt-delta.sh on the wake line
+            rec, why = self.m.answer(TARGET, q, "Ano, slučte to.")
+            self.assertIsNone(why)
+            self.assertIn("nejvýš jeden návrh", self.m.answer(TARGET, q, "Ano.")[1])
+            self.answer("Session sklad se ptá na tabulku.")  # not the sentence: the code's one goes out
+            kind, text = self.kinds()[-1]
+            self.assertEqual(kind, "jblockask")
+            self.assertTrue(text.endswith(rec["ask"]), text)
+            self.lukas_says(word)
+            self.assertEqual(self.m.get(rec["id"])["state"], state)
+
+    def test_no_offer_no_rule_about_it(self):
+        self.asks("Nasazení je hotové.\n\nMám pokračovat?")
+        self.tick()
+        txt = self.show()
+        self.assertIn("«Nasazení je hotové. Mám pokračovat?»", txt)
+        self.assertIn("odpověď jen v aplikaci, nenavrhuj ji", txt)
+        self.assertNotIn("navrhni:", txt)
+        self.assertNotIn("q-", txt)
+
+    def test_an_error_leaves_the_line_as_it_was(self):
+        q = self.asks("Výklad nahoře.\n\nMám pokračovat?")
+        self.tick()
+        with mock.patch.object(self.m, "wake_question", mock.Mock(side_effect=OSError)):
+            txt = self.show()
+        self.assertIn("«Mám pokračovat?»", txt)
+        self.assertIn("· odpověď " + q, txt)
+
+    def test_s2_a_long_batch_never_loses_the_rules(self):
+        self.asks("slovo " * 600 + "\n\nMám pokračovat?")
+        for i in range(40):
+            self.sessions[f"claude-server-dlouhe-jmeno-session-{i}"] = sess(
+                f"claude-server-dlouhe-jmeno-session-{i}", "question", self.fx.clock.ms - 20 * MIN, text="Mám? " * 20,
+                question="Mám? " * 20, questionHash=f"{i:016x}")
+        self.tick()
+        txt = self.show()
+        self.assertLessEqual(len(txt), 5001)
+        self.assertRegex(txt, r"… \+\d+ dalších\n")
+        self.assertIn("U otázky s „navrhni:“", txt)
+        self.assertTrue(txt.rstrip().endswith("jen jako jeden návrh, který končí „Ano?“."), txt[-200:])
+        self.assertIn("U otázky s „navrhni:“", self.show("--max-chars", "600"))
+
+    def test_s1_a_dialog_first_the_question_comes_back_when_it_is_decided(self):
+        q = self.asks("Výklad.\n\nMám pokračovat?")
+        self.perm(OTHER)
+        self.tick()
+        txt = self.show()
+        self.assertIn("«Výklad. Mám pokračovat?» · 20 min · zatím jen řekni", " ".join(txt.split()))
+        self.assertNotIn("navrhni:", txt)
+        self.assertNotIn(q, txt)
+        self.lukas_says(self.submitted())
+        self.allow(TARGET, OTHER)
+        rec, _ = self.m.send(OTHER, "Zkontroluj testy.")  # stands for the proposal of the dialog
+        self.answer("Dvě věci čekají.")
+        self.assertEqual([e["name"] for e in self.w.state["later"]], [TARGET])
+        saved = json.loads(json.dumps(self.w.state))  # jarvis-d starts again
+        self.assertEqual(JA.AlertWorker(self.env, state=saved, mail=self.m).s["later"], saved["later"])
+        self.advance(6)
+        self.tick()
+        self.assertEqual((self.wb(), len(self.w.state["later"])), (None, 1))  # that one still stands
+        self.lukas_says("ne")
+        self.assertEqual(self.m.get(rec["id"])["state"], "dropped")
+        self.advance(6)
+        self.tick()
+        self.assertEqual([e["name"] for e in self.wb()["entries"]], [TARGET])  # the dialog was told, the question is back
+        self.assertEqual(self.w.state["later"], [])
+        self.assertIn(f"--q {q} ", self.show())
+
+    def test_no_reply_brings_back_what_the_wake_did_not_offer(self):
+        q = self.asks("Výklad.\n\nMám pokračovat?")
+        self.perm(OTHER)
+        self.tick()
+        self.show()
+        self.advance(4)
+        self.tick()
+        self.assertEqual(len(self.texts()), 1)
+        self.assertNotIn(J.short_name(TARGET), self.texts()[0])
+        self.assertEqual([e["name"] for e in self.w.state["later"]], [TARGET])
+        self.advance(6)
+        self.tick()
+        self.assertIn(f"--q {q} ", self.show())
+
+    def test_silence_brings_it_back_too(self):
+        self.asks("Výklad.\n\nMám pokračovat?")
+        self.perm(OTHER)
+        self.tick()
+        self.assertNotIn("navrhni:", self.show())  # the dialog is what this wake offers
+        self.answer("[ticho]")
+        self.assertEqual([e["name"] for e in self.w.state["later"]], [TARGET])
+        self.advance(6)
+        self.tick()
+        self.assertEqual([e["name"] for e in self.wb()["entries"]], [TARGET])
+
+    def test_one_wake_never_offers_a_move_beside_a_question(self):
+        self.asks("Mám pokračovat?")
+        self.on_limit(OTHER)
+        self.sessions[OTHER] = sess(OTHER, "limit", self.fx.clock.ms - 20 * MIN, state="idle", account="work")
+        self.tick()
+
+        import jarvisops as JO
+        with mock.patch.object(M.Mail, "limit_now", lambda *a: {"ms": self.fx.clock.ms - 20 * MIN}), \
+                mock.patch.object(JO.Ops, "switch_plan", lambda *a, **k: None):
+            txt = self.show()
+        self.assertIn(cr_digest.WAKE_LATER, txt)  # the move could be offered, and waits
+        self.assertIn("navrhni:", txt)
+        self.assertNotIn("switch-account", txt)
+
+    def test_what_did_not_fit_is_not_told_yet_and_the_offered_one_comes_first(self):
+        for i in range(40):
+            n = f"claude-server-dlouhe-jmeno-session-{i}"
+            self.sessions[n] = sess(n, "question", self.fx.clock.ms - 30 * MIN, text="Mám? " * 20, question="Mám? " * 20,
+                                    questionHash=f"{i:016x}")
+        q = self.asks("slovo " * 300 + "\n\nMám pokračovat?")  # the newest: the last of the batch
+        self.tick()
+        entries = self.wb()["entries"]
+        self.assertEqual(entries[-1]["name"], TARGET)
+        txt = self.show()
+        rows = txt.split("\n")
+        self.assertIn(f"--q {q} ", rows[2])
+        self.assertLessEqual(len(txt), 5001)
+        later = set(J.read_json(os.path.join(self.env.path("wakes"), self.wb()["id"] + ".later")))
+        for i, e in enumerate(entries):
+            self.assertEqual(i in later, not any(e["short"] + ":" in r for r in rows), e["short"])
+        self.assertTrue(later)
+
+    def test_a_long_end_that_is_not_offered_leaves_room_for_the_others(self):
+        self.asks("Nasazení. " + "slovo " * 600 + "\n\nMám pokračovat?")
+        for i in range(16):
+            n = f"claude-server-jina-{i}"
+            self.sessions[n] = sess(n, "question", self.fx.clock.ms - 10 * MIN, text="Mám? " * 20, question="Mám? " * 20,
+                                    questionHash=f"{i:016x}")
+        self.tick()
+        self.advance(1)
+        txt = self.show()
+        self.assertNotIn("dalších\n", txt)
+        self.assertIn("jina-15:", txt)
+        self.assertLessEqual(len(txt), 5001)
+
+    def test_an_irreversible_plan_he_would_not_hear_is_not_offered(self):
+        q = self.asks("Teď bych smazal staré zálohy a udělal force push.\n\nMám to udělat?")
+        self.tick()
+        self.assertNotIn("navrhni:", self.show())
+        self.lukas_says(self.submitted())
+        self.assertIn("neslyšel", self.m.answer(TARGET, q, "Ano, udělej to.")[1])  # the code he got elsewhere
+        self.prompt()
+        self.assertIsNone(self.m.answer(TARGET, q, "Ano, udělej to.")[1])  # Lukáš's own words
+
+    def test_s1_what_ended_meanwhile_does_not_come_back(self):
+        self.asks("Mám pokračovat?")
+        self.perm(OTHER)
+        self.tick()
+        self.show()
+        self.answer("Dvě věci čekají.")
+        del self.sessions[TARGET]
+        self.advance(6)
+        self.tick()
+        self.assertEqual((self.wb(), self.w.state["later"]), (None, []))
+
+    def test_s1_the_order_is_the_codes(self):
+        def b(sub, name=TARGET, **kw):
+            return dict({"src": "block", "sub": sub, "name": name}, **kw)
+        ask = ("…", "q-1", None)
+        entries = [b("limit"), b("question"), b("question", OTHER), b("waiting", data=J.TRUST_CZ)]
+        got = cr_digest.wake_offers(self.m, entries, [None, ask, ask, None], [0])
+        self.assertEqual(got, ("dialog", [3], [0, 1, 2]))
+        self.assertEqual(cr_digest.wake_offers(self.m, entries[:3], [None, ask, ask], [0]), ("question", [1], [0, 2]))
+        self.assertEqual(cr_digest.wake_offers(self.m, entries[:1], [None], [0]), ("move", [0], []))
+        self.assertEqual(cr_digest.wake_offers(self.m, [b("waiting", data="dialog open"), b("perm", "claude-server-PROD")],
+                                               [None, None], []), (None, [], []))
+        self.assertEqual(cr_digest.WAKE_OFFERS, ("dialog", "owner", "question", "move", "goal"))
+
+
+class IdeaTest(CliBase):
+    """F9: once a day Jarvis may propose one goal; the day, the hour and the moment are the code's."""
+
+    def setUp(self):
+        super().setUp()
+        self.allow("*")
+        self.hour(12)
+        self.w = self.worker()
+
+    def hour(self, h, minute=0):
+        """The day after T0 (its evening) at `h` o'clock in Prague."""
+        day = JD.local(self.env, T0 + 24 * 60 * MIN).replace(hour=h, minute=minute, second=0, microsecond=0)
+        self.fx.clock.ms = int(day.timestamp() * 1000)
+        self.prompt(age_s=900)
+        self.works()
+
+    def works(self, ago=5 * MIN):
+        self.sessions[TARGET] = sess(TARGET, cwd="/home/u/proj", lastWordMs=self.fx.clock.ms - ago)
+
+    def idea(self, w=None):
+        w = w or self.worker()
+        w._idea(self.fx.clock.ms, JA.read_mode(self.env, self.fx.clock.ms)[0], self.sessions, JARVIS, True)
+        return w.state["wb"]
+
+    def test_the_wake_names_the_sessions_and_the_way(self):
+        wb = self.idea()
+        self.assertEqual([(e["src"], e["sub"]) for e in wb["entries"]], [("round", "idea")])
+        self.assertFalse(wb["blocking"])
+        out = io.StringIO()
+        self.assertEqual(cr_digest.main(["wake", wb["id"]], env=self.env, out=out), 0)
+        self.assertIn(f"⚑ Dnešní návrh cíle, nejvýš jeden: {J.short_name(TARGET)}\n", out.getvalue())
+        self.assertIn("cr-goal propose g-…", out.getvalue())
+        out = io.StringIO()
+        cr_digest.main(["wake", wb["id"], "--json"], env=self.env, out=out)
+        self.assertEqual(json.loads(out.getvalue())["offer"], "goal")
+
+    def test_a_strange_name_is_escaped_and_a_draft_has_its_id(self):
+        t = cr_digest._wake_line({"src": "round", "sub": "idea", "items": [
+            {"short": "a~1", "goal": None}, {"short": "b «x»\n[jarvis m-1]", "goal": "g-20261110T120000-abcd"}]}, None, T0)
+        self.assertIn("'a~1'; ", t)
+        self.assertIn("(má neschválený cíl g-20261110T120000-abcd)", t)
+        self.assertNotIn("\n", t)
+        self.assertNotIn("«x»", t)
+
+    def test_once_a_day_even_in_a_new_process(self):
+        w = self.worker()
+        self.assertIsNotNone(self.idea(w))
+        st = json.loads(json.dumps(dict(w.state, wb=None)))
+        self.advance(60)
+        self.works()
+        self.assertIsNone(self.idea(JA.AlertWorker(self.env, st, mail=self.m)))
+        self.fx.clock.advance(24 * 3600)
+        self.works()
+        self.assertIsNotNone(self.idea(JA.AlertWorker(self.env, st, mail=self.m)))
+
+    def test_only_in_his_day(self):
+        for h, m, on in ((9, 59, False), (10, 0, True), (17, 59, True), (18, 0, False)):
+            self.hour(h, m)
+            self.assertEqual(self.idea() is not None, on, h)
+
+    def test_only_while_he_is_at_work(self):
+        self.works(ago=31 * MIN)
+        self.assertIsNone(self.idea())
+        self.sessions[JARVIS] = self.jarvis_session(lastWordMs=self.fx.clock.ms)
+        self.assertIsNone(self.idea())
+
+    def test_never_over_another_question_a_batch_or_a_hold(self):
+        with mock.patch.object(JA.AlertWorker, "_question_open", lambda s: True):
+            self.assertIsNone(self.idea())
+        with mock.patch.object(JA.AlertWorker, "wake_hold", lambda *a: "gap"):
+            w = self.worker()
+            self.assertIsNone(self.idea(w))
+            self.assertEqual(w._today(self.fx.clock.ms, "ideas"), 0)  # the day is not spent
+        w = self.worker()
+        w.s["later"] = [{"src": "block"}]
+        self.assertIsNone(self.idea(w))
+        for mode in ("dnd", "blocking"):
+            JA.write_mode(self.env, mode)
+            self.assertIsNone(self.idea())
+
+    def test_from_the_wake_to_the_one_question(self):
+        self.tick()
+        self.assertIsNotNone(self.submitted())
+        self.lukas_says(self.submitted())
+        rc, out, err = self.run_cli(cr_goal, "open", "Export do PDF", "--ac", "projde test", "--lead", TARGET)
+        self.assertEqual(rc, 0, err)
+        rc, out, err = self.run_cli(cr_goal, "propose", out.split()[0])
+        self.assertEqual(rc, 0, err)
+        self.answer("Navrhuji hlídat export, pane, a rovnou ho nasadit.")
+        (kind, text), = self.kinds()
+        self.assertEqual(kind, "jask")
+        self.assertTrue(text.startswith('Smím do hotova, nejdéle týden, hlídat a popohánět "Export do PDF"'), text)
+        self.assertNotIn("nasadit", text)
+
+    def test_silence_or_no_answer_says_nothing(self):
+        self.tick()
+        self.assertIsNotNone(self.submitted())
+        self.answer("[ticho]")
+        self.assertEqual(self.kinds(), [])
+        self.fx.clock.advance(24 * 3600)
+        self.works()
+        self.tick()
+        self.assertIsNotNone(self.wb())
+        self.advance(4)
+        self.tick()
+        self.assertIsNone(self.wb())
+        self.assertEqual(self.kinds(), [])
+
+
+class F9MutationTest(unittest.TestCase):
+    A = "AnswerOfferTest.test_"
+    MUTANTS = {
+        "day": (JA, "AlertWorker", 'self._count(now, "ideas")', "pass", "IdeaTest.test_once_a_day_even_in_a_new_process"),
+        "hours": (JA, "AlertWorker", "IDEA_FROM_H <= JD.local(self.env, now).hour < IDEA_TO_H", "True", "IdeaTest.test_only_in_his_day"),
+        "at-work": (JA, "AlertWorker", "< IDEA_HERE_MS", "< 10 ** 15", "IdeaTest.test_only_while_he_is_at_work"),
+        "question": (JA, "AlertWorker", "< IDEA_TO_H or self._question_open()", "< IDEA_TO_H", "IdeaTest.test_never_over_another_question_a_batch_or_a_hold"),
+        "hold": (JA, "AlertWorker", "or self.wake_hold(now, self_name, sessions) is not None:", "or False:",
+                 "IdeaTest.test_never_over_another_question_a_batch_or_a_hold"),
+        "gave-way": (JA, "AlertWorker", 'or self.s["later"] or self._today', "or self._today", "IdeaTest.test_never_over_another_question_a_batch_or_a_hold"),
+        "src": (JA, "AlertWorker", '{"src": "round", "sub": "idea"', '{"src": "goal", "sub": "idea"', "IdeaTest.test_silence_or_no_answer_says_nothing"),
+        "no-reply": (JA, "AlertWorker", "wb = self._put_later(wb)  # F9 S1", "pass  # F9 S1",
+                     A + "no_reply_brings_back_what_the_wake_did_not_offer"),
+        "silent": (JA, "AlertWorker", 'if SILENT_RE.match(reply or ""):\n            over = self._put_later(wb)',
+                   'if SILENT_RE.match(reply or ""):\n            over = wb', A + "silence_brings_it_back_too"),
+        "one-kind": (cr_digest, "cmd_wake", 'if kind != "move":', "if False:", A + "one_wake_never_offers_a_move_beside_a_question"),
+        "offered-first": (cr_digest, "cmd_wake", "key=lambda i: i not in offered", "key=lambda i: 0",
+                          A + "what_did_not_fit_is_not_told_yet_and_the_offered_one_comes_first"),
+        "dropped": (cr_digest, "cmd_wake", "put_later({*later, *order[max(1, fits(lines, room) - len(head)):]})", "put_later(later)",
+                    A + "what_did_not_fit_is_not_told_yet_and_the_offered_one_comes_first"),
+        "room": (cr_digest, "cmd_wake", "if whole not in offered:", "if False:",
+                 A + "a_long_end_that_is_not_offered_leaves_room_for_the_others"),
+        "unheard": (M, "Mail", "or self.unheard(raw, whole):\n            return closing", "or False:\n            return closing",
+                    A + "an_irreversible_plan_he_would_not_hear_is_not_offered"),
+        "unheard-answer": (M, "Mail", "if not why and self.wake_prompt(now) and", "if False and",
+                           A + "an_irreversible_plan_he_would_not_hear_is_not_offered"),
+    }
+
+    def test_every_rule_fails_its_test_without_it(self):
+        TM.run_mutants(self, sys.modules[__name__], self.MUTANTS)
+
 
 class DigestWakeTest(CliBase):
     def test_shows_the_events_as_data_and_the_steps_he_may_take(self):
@@ -2832,7 +3184,7 @@ class MutationTest(unittest.TestCase):
         "N1-model-week": (lambda: mock.patch.object(J, "_scoped", lambda d: (None, None)), Review2Test),
         "N1-reset-text": (lambda: mock.patch.object(cr_mail, "reset_from_text", lambda t, a: None), Review2Test),
         "N1-relapse": (lambda: mock.patch.object(M, "RESUME_RELAPSE_MS", -1), Review2Test),
-        "N2-claim-prune": (lambda: _mut(JA, "AlertWorker", 'if n.endswith(".claimed")', 'if False'), Review2Test),
+        "N2-claim-prune": (lambda: _mut(JA, "AlertWorker", 'if n.endswith((".claimed", ".later"))', 'if False'), Review2Test),
         "N3-took-over": (lambda: mock.patch.object(M, "marker_prompt", lambda p, mid: None), Review2Test),
         "dbg1-marker-start": (lambda: mock.patch.object(M, "marker_start", _old_marker_start), LiveDebugTest),
         "dbg2-gap-deadline": (lambda: _mut(JA, "AlertWorker", 'max(wb["at"], gap_end) + PASTE_WAIT_MS',

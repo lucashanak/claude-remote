@@ -757,6 +757,11 @@ nothing.
   the same list. `cr-digest briefing --summary` starts its summary with the counts (waiting things, open tasks), said by the code;
   the local model only adds up to two sentences, waits at most 25 s, and a sentence of it with a number is dropped. Texts of sessions are data: hidden when they look like an order, at most 3 items per session
   (a `need` an approved goal stands on is never cut and does not count).
+- **The morning line (F9)** counts and shows only what is at most 3 days old, certain before "asi". Older dialogs are only
+  named; an old need that blocks something or holds a goal stays among the fresh. For the rest of the old ones it ends with a question (a `jask`, proposal kind `later`): his "ano" within 30 minutes
+  puts their keys into `<state>/later.json` (30 days), and the morning line and briefing leave them out; `cr-digest decisions` still
+  shows them, marked "odloženo", and a new answer of the session has another key, so it is back. After a "no" he is not asked
+  for 7 days, the line only gives their number.
 - **A goal** (`cr-goal`, `jarvisgoal.py`) belongs to one lead session: title, acceptance criteria, folder, `need`s. No steps, no
   members. State is the fold of the events in `<state>/goals.jsonl` (append under `goals.lock`, 0600, size caps); an unreadable
   line pauses every goal approved before it. Only the claude of the lead's own session (or its descendant) may write its status.
@@ -764,6 +769,12 @@ nothing.
   (`JarvisProposalKind.GOAL`). It is bound to a fingerprint of title, criteria, lead name without `--u-<account>` and real
   folder, lasts 7 days, and is announced by jarvis-d in every mode; both jarvis-d and `cr-goal push` push nothing before that. `cr-goal approve|resume` always
   refuse, the gate does not let Jarvis call them.
+- **A goal Jarvis proposes himself (F9)**: once a day, 10:00 to 18:00 Prague, when Lukáš wrote somewhere in the last 30 minutes and no
+  other question is open, `jarvisalert._idea` wakes him with at most 2 sessions picked by `jarvisgoal.ideas` (a lead's draft
+  nobody proposed, else a session without a goal where Lukáš spoke in the last day). `cr-goal` itself lets him open and propose one
+  a day without Lukáš's word. The sentence says that the lead gets a message about it, and after the yes the code sends that
+  fixed text (mail `auto: "goal"`). A draft of his that nobody touched is closed when its proposal was refused or expired;
+  the session rests 7 days, and a "no" stops these wakes for 7 days.
 - **Pushing** is decided by code (`jarvisgoal.check`), the same for jarvis-d and `cr-goal push`, and once more right before the
   paste and before a late Enter. The line is a fixed text with the approved title in it. It needs a sign the lead gave itself:
   `mandate` an open `need --reversible`, `unblocked` a `status --waits` that is over. That sign (for `mandate` every open `need`) must
@@ -780,9 +791,46 @@ nothing.
 - **What Lukáš types while a session works** is an `attachment` (`queued_command`, `commandMode` `prompt`, origin `human`), never a
   `user` entry; `jarvislib.unqueued` reads it as his prompt (stop, `lastHumanMs`, the end of a question). A stop counts the same in a
   dialog's answer and in mail he approved (`cr-mail send|answer`). Transcripts are split at "\n" only: JSON keeps U+2028 inside a text.
+- **An order in plain words** (F10, `jarvismail.send_orders`): a message goes out at once when Lukáš's own fresh one-line prompt names
+  the session and says what it is to do ("zadej X a Y, ať …", "ať X …", "popožeň X"). Each sentence is judged and whole from its
+  first word; a question, a condition, "mi/nám" or a quote in it makes it none, a taken-back order ("vlastně ne", "nepiš X") does too.
+  A later sentence that names no other session belongs to the order: a condition, a delay, "ukaž mi to", a doubt or a correction there
+  ("Ale až zítra.", "Co myslíš?", "Pardon, Y.") makes all of it a proposal (`_second_thought`); "X ne" leaves X out. Text in quotes, brackets or
+  behind "X píše -" orders nothing. One order may reach up to 6 sessions (`PER_ORDER`); it ends the older proposals to them (`_supersede`).
+  An exact name wins, blanks, dashes, case and diacritics aside; an inflected or partial one counts only when a single live session
+  fits, one that is both never; an alias that is an everyday word (`COMMON_WORDS`) needs "session" before it. Whatever is not certain is a proposal.
 - **"Ano"** counts for every kind only within 10 minutes of the sentence Jarvis's last turn ended with, and when exactly one
-  proposal matches (`jarvisops.SENTENCES`; a kind without a rule fails a test). Proposals of kind `approve` and answers stand
-  12 h, goals 24 h; after the first 10 minutes they hold no wakes.
+  proposal was said in that turn (`jarvisops.Hearing`; `jarvisops.SENTENCES`; a kind without a rule fails a test). Proposals of kind `approve` and answers stand
+  12 h, goals 24 h; after the first 10 minutes they hold no wakes. F10: another message of his does not end a proposal: it waits
+  ten minutes from when he last heard it (`until`; jarvis-d reads Jarvis's transcript, `<state>/last-transcript`), and the delta
+  gives Jarvis its sentence to say again (`waits`). A short refusal right after the sentence ("ne", "radši ne", "stop"; `is_no`) ends it. Any newer alert takes the yes away. What Jarvis
+  wrote after a wake counts as heard only when a `jask` carried it. Two or three messages, never another kind, go on one yes
+  when that turn held all their sentences whole with no other question between. The same message proposed again is the one that waits.
+- **A high-impact session** (`HIGH_IMPACT` in its tmux name) gets one thing only, a message (F10, `cr-mail send`), and only when Lukáš
+  named it in his own fresh prompt (`mailNamed`): always a proposal with its exact text, approved alone, by the card when over 300
+  characters, never right after a wake, never `--after`, never as `cr-mail answer`. Right before the paste `_sensitive_gone` checks the yes, the
+  allowlist, the text's hash and that Claude there has not been started again since; a cancelled one is told to Lukáš.
+- **One wake offers one kind of proposal**, picked by code in the order of `cr_digest.WAKE_OFFERS` (dialog, another account's
+  dialog, question, move, goal). The entries that had to
+  give way are named in `wakes/<id>.later`; jarvis-d keeps them in `later` and wakes Jarvis with them again once no proposal
+  is hot. A question comes with the whole end of the answer (≤ 2000 characters) and, when `jarvismail.wake_question` allows it,
+  the `cr-mail answer` to propose; `ANSWER_STOP` anywhere in the turn still sends it to the app, and so does, after a wake,
+  `IRREVERSIBLE` in the words before the question, which his sentence does not say. The offered entry comes first; one that does
+  not fit goes to `.later` too, and `.later` counts also when Jarvis gave no reply. The rules at the end of
+  `cr-digest wake` have their room before the entries.
+
+### Another account's dialog (F9, `jarvisapprove`)
+
+A proposal of kind `approve` with `args.owner`; one sentence names at most 5 sessions, all of it within 400 characters, and
+only those named are acted on.
+- **Another account's dialog** (`cr-approve propose --owner-all`; the same two dialogs as `OwnerDialog.kt`).
+  `jarvislib.owner_screen` reads it only whole and last on the screen; the registry says just `dialog open`, so the screen is
+  read for it (30 s cache) and `waitingFor` becomes `OWNER_CZ`, told once even over a block told before. Offered only when the
+  account the claude runs on is the manifest's, its e-mail is the one in the dialog and the folder policy allows it. After
+  the yes: Down to Copy, Enter, Up to Continue, Enter, each key by `_press` over the screen just read, never on Exit, Change
+  login or Go Back; done only when Claude's input box is back in the same process.
+- What did not fit into a sentence (`args.rest`: over 5, or another account) is told again once that proposal is done, so the
+  next wake offers it; after a "no" it is not, the next proposal would name the refused ones again.
 
 ### After a restart (`tools/jarvis/jarvisrestart.py`)
 
@@ -798,6 +846,8 @@ by itself, without asking).
   high-impact one. "Pokračuj" could pass for his consent there; the text says it is none.
 - The line goes through the mail (`send_auto("restart")`, all its checks), 2 minutes after the server's start, 15 s apart, once per session and
   restart, for 2 h, outside the hourly limit of the mail. A `work` since the restart cancels it. What a second restart catches in the queue goes on with that one.
+  While the session stands on another account's dialog the line waits with it (F10, `_hold_for_owner`), 24 h at most, and goes after the
+  approved copy unless the session has worked since.
 - **The folder trust** is confirmed at any time, for a session of the manifest whose own folder the dialog names, by the rules of
   `jarvisapprove` (under $HOME, no high-impact name or folder, nobody's hands on the pane). Other dialogs get no key.
   - Within seconds (a new session, a restart, an account switch: every account has its own trust map): in every tick, before the mail, and
@@ -903,11 +953,13 @@ Questions live in `voice/asks.jsonl` for 90 days, the excerpts only until answer
   opens the microphone needs a one-time token of this process (`QuickAccess.authorize`). A held key counts once.
 - **A text goes to a session only from a tap on "Odeslat"** (`VoiceAssistant.send`, `handOff` for "Předat session"), once for a tap, over the
   checked reply exec. A lost answer, or a tmux that did not answer after the first key, is `Unknown` ("nejisté"): it goes again only with
-  `again = true`, from its own button. `Typed` = it stands in the input without its Enter: finished there, never offered again. Right before the first key
+  `again = true`, from its own button. `Typed` = it stands in the input without its Enter: finished there, never offered again. Right before the paste
   the script takes the item's claim on the server (`ReplyGuard.Once`, an empty directory in `~/.claude-remote/voice/sends/`), so a second device that
-  does not know of an uncertain send gets `CLAIMED` and shows "nejisté" too. The claim is asked for before the session's state, also when the app itself refuses (`typedBefore`):
-  a busy session or a full input may be the work of that very text. "Vložit do konceptu" is offered only when the server said nobody took it. The Enter waits 0.4 s (0.1 s stayed a draft when Claude was held up for
-  0.15 s, measured with 2.1.358); a Claude held up longer than that still leaves a draft although the script says `SENT`. "Vložit do
+  does not know of an uncertain send gets `CLAIMED` and shows "nejisté" too. A refusal takes no claim, or gives it back when tmux itself refused the paste
+  ("A text from a notification, the watch or the Velín" below), so the item can still be sent. The claim is asked for before the session's state and
+  again before the script refuses (the other device may have typed it in between), also when the app itself refuses (`typedBefore`):
+  a busy session or a full input may be the work of that very text. "Vložit do konceptu" is offered only when the server said nobody took it. Without an
+  empty input box on the screen (a dialog, the transcript, shell mode, a draft whose first row is scrolled away) the card says so and that nothing was sent. "Vložit do
   konceptu" (`VoiceDesk.draft`) writes behind what the message field holds and sends nothing; for Jarvis it keeps the `[diktát]` frame,
   else a dictated "ano" would approve his proposal.
 - **The button** (`VoiceButton`) stands in the Launcher and over the chat and the raw terminal of a single pane, each with its own place. The
@@ -936,6 +988,17 @@ Questions live in `voice/asks.jsonl` for 90 days, the excerpts only until answer
   otherwise it saves), Shift+Enter = new line, Escape closes; Enter and Escape of a composition are left to the input method.
   That Enter is swallowed until its release (`VoiceEnter`), and over a raw terminal the panel keeps one window for Writing and
   Sorting, so no repeat reaches a Claude dialog. Phone: Enter is a new line.
+- **Home screen (Android)**: static shortcuts "Diktovat" and "Napsat" first (a launcher shows about four), and a widget
+  (`VoiceHomeWidget`, plain RemoteViews). What it says, what fits and when it redraws is shared code (`ui/VoiceHomeView.kt`,
+  counted by the tasks screen's own `VoiceLists`). It draws from `noBackupFilesDir/voice-widget.json` (`VoiceHomeFeed`):
+  the last state the app read, never a connection or poll of its own. The file goes when the switch goes off or its server is
+  removed (preference listener in `App`), and holds no texts when the server says off. Redraw: a new state, boot, a clock
+  change and one inexact non-waking alarm (midnight Prague, a task's hour, data three hours old). Buttons and the list go
+  through `QuickAccessActivity` (not exported), which gives a listening target its one-time token; "Napsat" opens the field
+  and never the microphone, "Diktovat" and "Wiki" follow the remembered way (`VoiceStarter.open`). Task texts are never
+  logged. With the app lock on only counts are drawn. Labels give way to icons (`VoiceHome.labels`). One redraw at a time
+  (`VoiceHomeRedraw`). A saved dictation, its undo and its correction read the state once (`readSaved`), so the lists
+  follow. Not for the lock screen (`home_screen` only). A changed font size shows at the next redraw.
 - **Questions for the wiki** (`ask`/`answer`, `VoiceAssistant.ask`, `ui/VoiceWikiViews.kt`). The entry is offered only while the last
   `state` had `wiki`; a dictation asks for a missing one again after 5 minutes at the earliest. "Zeptat se wiki" while listening turns
   that dictation into the question (never sorted, not kept in `VoiceQueue`; a dictation without that tap goes as ever). The field
@@ -1089,7 +1152,8 @@ only in the terminal. No (Escape) needs less: the header, the question and the o
 not: a hidden part (`WITHHELD`: `[+N chars]`, `not all shown`, `places not shown`, `approval withheld`), a dialog cut off
 by the pane (`CUT`), a second pointer in its text (`POINTER`), one too big to check (`BIG`). A dialog the script could not
 read whole gets it only when a hook announced it (`perm` / `ask`). The trust dialog is announced by no hook and gets no
-key: Escape there ends Claude.
+key: Escape there ends Claude. A permission too long for Jarvis's sentence, or one Claude hides a part of, is never
+proposed by him (`jarvisapprove.go_to_app`): he sends Lukáš to this card, to refuse it when a part is hidden.
 
 A Bash command takes a tap only when it is one row made of a short list of reading commands (`onlyReads`); every other
 command, a risky or unknown tool, a warning by Claude, a repeated row and text not scrolled to its end take a hold. So
@@ -1117,6 +1181,45 @@ an `end` or the `start` of a new process; the `start` an agent writes when it co
 log cut before any boundary refuses. The script goes on stdin (`StdinScript`):
 without its end marker the result is never a success and is not repeated. Where the event names nothing to compare
 (`offersYes`: web, skills, MCP, a cut text) the notification and the watch show no "Ano"; "Ne" stays.
+
+### A text from a notification, the watch or the Velín
+
+The same command types a free text, also Jarvis' spoken prompts and answers and the voice assistant's messages. The event log vouches for the state of the
+session, but Claude draws a dialog before its hook has written, and there a typed `1` chose the first option and any text
+approved the command with its Enter. So the text goes in as a bracketed paste (Claude takes `/`, `!` and `@` at its start
+as when typed, and never an option), only while tmux sees the input box, in the call that pastes. Enter follows when the
+text is seen in the box: from then on the box has the keys and Claude puts a dialog that comes aside until the text is
+sent. The same look goes with the Enter. The box is a row that begins with `❯` or `!` and NBSP, or the rule
+`─ ↑ 14 more ` of a draft taller than it (the rule goes on, or the name of the session follows); a dialog's pointer
+above it is text of the conversation. A typed answer to a question goes only into a question (the pointer in the third
+column, with `  Ask` or, in a pane too low for the header, ` ↑ 3 more lines`), where a paste moves to the own answer, a
+digit too. Refused before the paste is `NOBOX`, nothing typed. After it, it is
+`STALE_TYPED` and the text stays, but only when it is to be seen: in the box, or in the own answer of the question (the
+footer says `enter to submit`, also when a long answer has pushed the pointer out). Else `SENDING` stays the last word
+("possibly sent"): a Claude that stood still around the paste may draw a question first, and that swallows the text. The command goes
+on stdin, like the "Yes", so a long text is no longer an exec argument.
+
+Waiting for the text also replaces the pause a spoken one had (0.4 s): an Enter that Claude reads together with the text becomes a part
+of it and leaves a draft. Measured with 2.1.358 stopped for 0.15 to 1 s right before the text: with the pause every long text
+stayed a draft from 0.6 s on, with the wait none did (`w5` of the rig repeats it).
+
+A tmux call that ran into its time limit is never repeated, `timeout` ends only the client. After the paste the script tries to delete the
+buffer: if that works, it was not pasted and cannot be any more (`FAILED`, "not sent"). Otherwise, and after the Enter, `SENDING` stays the last word
+("possibly sent"): a tmux server that stood still for 5 s did press the Enter afterwards.
+
+The claim of a voice item (`Once`) is a `mkdir` right before the call that pastes, so of any number of devices one gets there. It is
+given back only by the script that made it and only when nothing was pasted for certain. In that moment (under a second) another device hears
+`CLAIMED` and shows "nejisté" for a text nobody typed: it can be sent again by hand. With `again` a claim may already be there; the script then puts a
+directory of its own inside, so the first one's `rmdir` fails and the claim stays under the text just typed.
+
+Known limits: a pane scrolled back (copy mode), the transcript view and a panel such as `/model` take no text (before, it was
+lost there and called sent); an answer to a question with check boxes stands ticked and is submitted in the terminal, and
+of several questions the text answers the one shown; five rows or 800 characters reach the model as pasted content.
+A text with a row like `❯ 1. Yes` from its second row on looks like a dialog once it stands in the box: it stays there
+typed and not sent (`STALE_TYPED`), and every further answer is refused (`NOBOX`) until the box is cleared in the terminal.
+A long answer to a question in a low pane ends the same way: it pushes the pointer out of the pane (measured in 45x20 from 600
+characters, in 60x18 from 790, in 80x24 at 2000).
+A question cancelled in the terminal right before the paste leaves the answer in the input box: that is said to be "possibly sent", not typed.
 
 Known limits, of the notification and the card:
 - A notification shows no content. Its "Ano" passes also for an edit Claude shows only a part of and for a file that runs

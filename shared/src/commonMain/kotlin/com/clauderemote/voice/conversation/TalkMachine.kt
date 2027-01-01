@@ -434,15 +434,14 @@ object TalkWords {
     /** What Jarvis' CLAUDE.md and the hook (`cr-mail prompt-seen`) recognise as a spoken message. */
     const val PREFIX = "[hlas] "
     /**
-     * The prompt's size as the reply command carries it: UTF-8, single-quoted with every `'` as `'\''` (4 bytes), and
-     * a trailing `;` escaped for tmux. The cap keeps the whole exec argument under 4 KB (ExecArgumentSizeTest): the
-     * command around it is ~1.8 KB.
+     * The prompt's size as the reply command carries it: UTF-8, single-quoted with every `'` as `'\''` (4 bytes). A spoken
+     * message has no reason to be longer (the cap comes from when it was an exec argument; now it goes on stdin).
      */
     const val MAX_QUOTED_BYTES = 1_900
 
     /**
      * Control and format characters (ESC, BEL, DEL, C1, bidi and zero-width marks) and the Unicode line/paragraph
-     * separators: `send-keys -l` would type them into Jarvis' pane as they are.
+     * separators: they would get into Jarvis' pane as they are.
      */
     private val INVISIBLE = Regex("[\\p{Cc}\\p{Cf}\\u2028\\u2029]")
     private val SPACES = Regex("\\s+")

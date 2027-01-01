@@ -26,7 +26,7 @@ class CrpTermLinkTest {
     @BeforeTest fun fresh() = CrpProcessState.resetForTest()
     @AfterTest fun clean() = CrpProcessState.resetForTest()
 
-    private fun term(body: suspend TestScope.(CrpTermRig) -> Unit) = runTest { body(CrpTermRig(this).up()) }
+    private fun term(body: suspend TestScope.(CrpTermRig) -> Unit) = runTest { CrpTermRig(this).up().let { r -> body(r); r.run() } }
 
     // ---- the image ----
 
@@ -391,6 +391,19 @@ class CrpTermLinkTest {
         t.link.text("\u001b[200~again\u001b[201~")
         assertEquals(emptyList(), r.tins())
         assertTrue(TermNotice.NotSent(1, "E_BUSY", false) in t.notices, "one paste at a time")
+    }
+
+    /** crd ends the connection for a key or a click between two pieces: both wait for the last one, also when a piece has its answer. */
+    @Test fun aClickAndCtrlCWaitForTheEndOfAPaste() = term { r ->
+        val t = r.term().live()
+        r.conn.writeDelayMs = 100
+        t.link.text("\u001b[200~" + "p".repeat(40_000) + "\u001b[201~")
+        r.pass(150); t.ack(1, 1)
+        t.link.text("\u001b[<0;5;5M"); t.link.text("\u001b[<0;5;5m"); t.link.text("\u001b[<64;5;5M"); t.link.reply("\u001b[?6c".toByteArray()); t.link.text("\u0003"); t.link.text("k")
+        r.pass(2_000)
+        val got = r.take().filter { it.type == CrpType.TIN }
+        assertEquals("p p r p p p m k k", got.joinToString(" ") { it.str("k")!! })
+        assertEquals(listOf("\u0003", "k"), got.takeLast(2).map { it.blob!!.decodeToString() })
     }
 
     @Test fun aRefusedPasteStopsAndCtrlCMayFollow() = term { r ->

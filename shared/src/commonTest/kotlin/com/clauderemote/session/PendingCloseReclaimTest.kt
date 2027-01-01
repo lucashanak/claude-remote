@@ -88,7 +88,7 @@ class PendingCloseReclaimTest {
      */
     @Test fun anAnswerThatReachedThePaneUndoesTheClose() {
         for ((serverSays, expected) in listOf<Pair<String?, com.clauderemote.session.service.RefuseReason?>>(
-            "CR_REPLY SENT\n" to null,
+            "CR_REPLY SENT\n\n__CR_END__0" to null,
             "CR_REPLY SENDING\n" to com.clauderemote.session.service.RefuseReason.MAYBE_SENT,
         )) withOrchestrator { o, tabs ->
             val a = tab("a")

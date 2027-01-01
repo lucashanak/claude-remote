@@ -650,7 +650,7 @@ def audit(env, since_ms, task=None):
             who = WHO.get(e.get("by"))
         elif ev == "auto":
             text = {"resume": "pokračuj po limitu", "nudge": "popohnání k úkolu", "push": "popohnání ke schválenému cíli",
-                    "restart": "pokračování po restartu"}.get(e.get("kind"), e.get("kind") or "")
+                    "goal": "oznámení schváleného cíle", "restart": "pokračování po restartu"}.get(e.get("kind"), e.get("kind") or "")
             who = WHO.get(e.get("by"))
         else:
             who = None  # "Jarvis navrhl", "Lukáš řekl ano": the actor is in the words already

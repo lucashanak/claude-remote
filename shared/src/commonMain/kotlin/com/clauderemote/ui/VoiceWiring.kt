@@ -2,6 +2,7 @@ package com.clauderemote.ui
 
 import com.clauderemote.model.ClaudeSession
 import com.clauderemote.model.SessionActivity
+import com.clauderemote.session.QuickTarget
 import com.clauderemote.voice.assistant.VoiceAssistant
 import com.clauderemote.voice.assistant.VoiceCapture
 import com.clauderemote.voice.assistant.VoiceChange
@@ -91,9 +92,24 @@ internal class VoiceStarter(
      * to an app on the screen, and the request may come before the activity is there. One that does not get there in time is
      * dropped: the microphone must not open later, when nobody asks for it any more.
      */
-    suspend fun tile() {
+    suspend fun tile() = onScreen { start() }
+
+    /** The widget's "Zeptat se wiki": by voice or in the field, as the user asked last. */
+    suspend fun ask() = onScreen { start { assistant.askByVoice(capture) } }
+
+    private suspend fun onScreen(go: () -> Unit) {
         withTimeoutOrNull(FOREGROUND_MS) { background.first { !it } } ?: return
-        if (assistant.phase.value !is VoicePhase.Listening) start()
+        if (assistant.phase.value !is VoicePhase.Listening) go()
+    }
+
+    /** A target of the assistant asked from outside. [mobile]: "dictate" is the tile there, a key on the desktop. */
+    suspend fun open(target: QuickTarget, mobile: Boolean) {
+        when (target) {
+            QuickTarget.DICTATE -> if (mobile) tile() else key()
+            QuickTarget.WRITE -> write()
+            QuickTarget.ASK -> ask()
+            else -> Unit
+        }
     }
 
     /** The shortcut: starts, and pressed again ends. A held key repeats the press, only the first one counts. */

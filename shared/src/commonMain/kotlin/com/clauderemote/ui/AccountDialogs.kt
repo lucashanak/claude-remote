@@ -255,8 +255,11 @@ fun SwitchAccountDialog(
     folderPolicy: com.clauderemote.model.FolderPolicy? = null,
     onDismiss: () -> Unit,
     onConfirm: (accountSlug: String?) -> Unit,
+    /** Each login's limits under its name; null = not shown. */
+    usage: AccountUsageSource? = null,
 ) {
     val c = CRTheme.colors
+    val reads = rememberUsageReads(accounts, usage)
     var selected by remember { mutableStateOf(currentSlug) }
     val offPolicy = !com.clauderemote.model.isAccountPreferred(folderPolicy, selected)
 
@@ -298,7 +301,7 @@ fun SwitchAccountDialog(
                             onClick = { selected = slug },
                             colors = RadioButtonDefaults.colors(selectedColor = c.accent, unselectedColor = c.textDim),
                         )
-                        Column {
+                        Column(Modifier.weight(1f)) {
                             Text(acc.label, style = CRType.cardTitle, color = c.text)
                             if (acc.subtitle.isNotBlank()) {
                                 Text(acc.subtitle, style = CRType.bodyDim, color = c.textDim)
@@ -310,6 +313,7 @@ fun SwitchAccountDialog(
                                     color = c.disconnected,
                                 )
                             }
+                            if (usage != null) AccountSwitchUsage(usage.of(slug), reads[slug])
                         }
                     }
                 }

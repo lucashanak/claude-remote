@@ -33,6 +33,7 @@ import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.long
 import kotlinx.serialization.json.put
 import kotlin.test.assertEquals
+import kotlin.test.assertNull
 
 /** The terminals of a [CrpLayer] over [FakeCrd] in virtual time. The daemon answers PINGs while [alive]; the rest a test plays. */
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -110,6 +111,7 @@ internal class CrpTermRig(val ts: TestScope, evFactory: (CrpStreamDeps) -> CrpEv
                 }
             }
         } while (more)
+        fake.all.forEach { c -> assertNull(c.violation, "crd would end the whole connection") }
     }
 
     fun pass(ms: Long) {
