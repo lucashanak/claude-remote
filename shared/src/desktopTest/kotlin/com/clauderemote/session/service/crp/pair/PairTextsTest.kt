@@ -40,6 +40,8 @@ class PairTextsTest {
         }
         assertFalse("switched on" in PairTexts.of(NetOutcome(NetAnswer.UNKNOWN, read)), "a list does not make an unknown outcome a success")
         assertTrue("may already list this device" in PairTexts.of(PairEnd.SshChanged))
+        assertTrue("The server may list it" in PairTexts.of(PairEnd.Overtaken(sent = true)))
+        assertTrue("changed nothing on the server" in PairTexts.of(PairEnd.Overtaken(sent = false)))
     }
 
     @Test

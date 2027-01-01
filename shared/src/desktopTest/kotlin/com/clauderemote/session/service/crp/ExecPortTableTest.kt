@@ -175,7 +175,7 @@ class ExecPortTableTest {
          * runner (it hands a block a session), the Jarvis undo guard (`InFlight.run`), the App's
          * Connect all (`ConnectAllRun.run`: it runs a block that goes to the orchestrator).
          */
-        val NOT_EXEC_RUN = setOf("open", "fallbackRunner", "jarvisUndoInFlight", "connectAllRun")
+        val NOT_EXEC_RUN = setOf("open", "fallbackRunner", "jarvisUndoInFlight", "connectAllRun", "onePairing")
 
         val TAG_WORDS = mapOf(
             "RECONCILE" to TaggedExec.RECONCILE, "GIT_STATUS" to TaggedExec.GIT_STATUS, "HEALTH" to TaggedExec.HEALTH,
@@ -255,14 +255,15 @@ class ExecPortTableTest {
             UsageService.kt#fetchRateLimitsOnce stage-a
             CrdInstallService.kt#runOnce stage-a
             CrdInstallService.kt#registryExec stage-a
+            NetAdmin.kt#once stage-a
+            Pairing.kt#pair stage-a
+            SshNetExec.kt#run stage-a
+            SshNetExec.kt#settle stage-a
             SessionStatusPoller.kt#buildCmd omc.status
             App.kt#scanRemoteFolders dir.list
             App.kt#scanRemoteFolders#2 dir.list
             VoiceAssistant.kt#prepare stage-a
             VoiceAssistant.kt#call stage-a
-            NetAdmin.kt#once stage-a
-            SshNetExec.kt#run stage-a
-            SshNetExec.kt#settle stage-a
         """
     }
 }

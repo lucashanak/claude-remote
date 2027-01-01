@@ -370,10 +370,10 @@ class PairingTest {
     fun whatTheUserDidMeanwhileCounts() = runTest {
         assertIs<PairEnd.Paired>(run())
         net.after = { records.setOn(server, keys.read(), false) }
-        assertEquals(PairEnd.Overtaken, run())
+        assertEquals(PairEnd.Overtaken(sent = true), run())
         assertEquals(false, records.paired(server, keys.read())!!.on)
         net.after = { records.forget(server) }
-        assertEquals(PairEnd.Overtaken, run())
+        assertEquals(PairEnd.Overtaken(sent = true), run())
         assertNull(records.paired(server, keys.read()))
     }
 
@@ -382,7 +382,9 @@ class PairingTest {
         assertIs<PairEnd.Paired>(run())
         // the user walks to the server to read the fingerprint; that takes a while
         strike = { if (it.startsWith("compared")) records.setOn(server, keys.read(), false) }
-        assertEquals(PairEnd.Overtaken, run())
+        net.sent.clear()
+        assertEquals(PairEnd.Overtaken(sent = false), run())
+        assertTrue(net.sent.isEmpty())
         assertFalse(records.paired(server, keys.read())!!.on)
         // switching on is what a pairing does anyway: the fresh record counts
         strike = { if (it.startsWith("compared")) records.setOn(server, keys.read(), true) }
@@ -393,9 +395,31 @@ class PairingTest {
     fun whatTheUserDidDuringTheFirstPairingCounts() = runTest {
         for (act in listOf({ records.forget(server) }, { records.setOn(server, keys.read(), false); Unit })) {
             net.after = { act() }
-            assertEquals(PairEnd.Overtaken, run())
+            assertEquals(PairEnd.Overtaken(sent = true), run())
             assertTrue(store.map.isEmpty())
         }
+    }
+
+    /** Ended here while the question about the old phone is on the screen: agreeing to it afterwards must not cut the old phone off. */
+    @Test
+    fun whatTheUserHasEndedIsNotSentAnyMore() = runTest {
+        for (act in listOf({ records.forget(server) }, { records.setOn(server, keys.read(), false); Unit })) for (yes in listOf(true, false)) {
+            net.devices.clear(); net.devices += oldPhone; net.sent.clear()
+            replaces = yes
+            strike = { if (it.startsWith("replaces")) act() }
+            assertEquals(PairEnd.Overtaken(sent = false), run())
+            assertEquals(listOf("pair"), net.sent.toList())
+            assertEquals(listOf(oldPhone), net.devices.toList())
+        }
+    }
+
+    /** The answer is lost and the same command would go again by itself. */
+    @Test
+    fun norIsItSentAgain() = runTest {
+        net.answer = { _, _ -> "" }
+        net.after = { records.forget(server) }
+        assertEquals(PairEnd.Overtaken(sent = true), run())
+        assertEquals(listOf("pair"), net.sent.toList())
     }
 
     @Test

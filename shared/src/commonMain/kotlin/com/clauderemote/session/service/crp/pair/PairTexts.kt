@@ -58,8 +58,8 @@ internal object PairTexts {
             "The key of this device cannot be made or read right now. Try again, or restart the device. The app stays on SSH."
         }
         PairEnd.AlreadyRunning -> "A pairing with this server is already running."
-        PairEnd.Overtaken -> "Direct connections to this server were switched off or removed on this device meanwhile, so it was not " +
-            "paired. The server may list it: check the paired devices."
+        is PairEnd.Overtaken -> "Direct connections to this server were switched off or removed on this device meanwhile, so it was not " +
+            "paired. " + if (end.sent) "The server may list it: check the paired devices." else "This pairing changed nothing on the server."
         PairEnd.NotSettled -> "Unfinished work under the old device name could not be closed. Nothing was changed; try again later."
         PairEnd.NotSaved -> "The pairing could not be saved on this device. Pair again."
         is PairEnd.Stopped -> of(end.answer)
