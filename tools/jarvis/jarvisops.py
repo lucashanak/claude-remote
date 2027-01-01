@@ -277,7 +277,7 @@ def last_heard(rec, sentences, transcript, current=None):
 
 class Hearing:
     """F10 B: what a bare "ano" may mean. `ended`: the proposals whose sentence Lukáš got last; `spoken`: these and the
-    others whose sentence stood whole in that turn; `batch`: they are two or three messages, and nothing else was asked
+    others whose sentence stood whole in that turn; `batch`: they are two or three messages, none high-impact, and nothing else was asked
     between them, so one yes sends them all. `waiting` = 1: the yes is clear."""
 
     def __init__(self, mails, ops, M, prompt, transcript):
@@ -295,7 +295,7 @@ class Hearing:
                 self.spoken |= by[s]
                 first = min(first, at.start())
                 text = text[:at.start()] + "\0" * len(s) + text[at.end():]
-        sends = {r["id"] for r in mails if not r.get("answer") and not r.get("askLong")}
+        sends = {r["id"] for r in mails if not any(r.get(k) for k in ("answer", "askLong", "sensitive"))}
         self.batch = 1 < len(self.spoken) <= YES_MESSAGES and self.spoken <= sends and bool(self.ended) and \
             all(len(ids) == 1 for ids in by.values() if ids & self.spoken) and \
             "?" not in text[first:].replace("Ano?", "")

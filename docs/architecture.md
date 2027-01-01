@@ -802,6 +802,10 @@ nothing.
   ten minutes from when he last heard it (`until`; jarvis-d reads Jarvis's transcript, `<state>/last-transcript`), and the delta
   gives Jarvis its sentence to say again (`waits`). "Ne"/"zruš to" ends it. Two or three messages, never another kind, go on one yes
   when that turn held all their sentences whole with no other question between. The same message proposed again is the one that waits.
+- **A high-impact session** (`HIGH_IMPACT` in its tmux name) gets one thing only, a message (F10, `cr-mail send`), and only when Lukáš
+  named it in his own fresh prompt (`mailNamed`): always a proposal with its exact text, approved alone, by the card when over 300
+  characters, never right after a wake, never `--after`, never as `cr-mail answer`. Right before the paste `_sensitive_gone` checks the yes, the
+  allowlist, the text's hash and that Claude there has not been started again since; a cancelled one is told to Lukáš.
 - **One wake offers one kind of proposal**, picked by code in the order of `cr_digest.WAKE_OFFERS` (dialog, another account's
   dialog, question, move, goal). The entries that had to
   give way are named in `wakes/<id>.later`; jarvis-d keeps them in `later` and wakes Jarvis with them again once no proposal

@@ -13,7 +13,8 @@ execution; the invariants below are enforced HERE, in code, never by a prompt:
 - I5 not under Lukáš's hands: copy-mode, a client active in the last 20 s, a hold file (`check_hands`);
 - I6 provenance and budget: `send` only from Jarvis's pane with a fresh prompt of Lukáš's, at most 3 per prompt,
   per-target and global rates (`check_provenance`, `check_send_limits`, `check_paste_limits`);
-- I7 high-impact names are refused outright until the voice readback exists (`check_high_impact`);
+- I7 high-impact names get nothing (`check_high_impact`), F10 C: but a message on Lukáš's direct word, with his own
+  separate yes to its exact text (`_sensitive_refusal`);
 - I8 Jarvis never mails itself and an injected `[jarvis …]` prompt never counts as Lukáš's (`check_not_self`,
   `prompt_seen`).
 
@@ -198,7 +199,7 @@ RESUME_RELAPSE_MS = 30 * 60 * 1000
 WAKE_PROPOSALS = 1
 
 
-# I7: until the voice readback (F5) exists these names get nothing. Case-insensitive on purpose: `*PROD*` typed by a
+# I7: these names get nothing but what `_sensitive_refusal` lets through. Case-insensitive on purpose: `*PROD*` typed by a
 # person as `prod-api` or `Prod` is the same risk; a false refusal costs a sentence, a false pass costs production.
 # "prodej" and "produkt" (a sale, a product) are not production, "produktivní" and "Produktion" are: `prodejna-listku` was refused as PROD (2026-12-27).
 HIGH_IMPACT = re.compile(r"prod(?!ej|ukt(?!i[ov]))|db-|deploy|proxmox", re.IGNORECASE)
@@ -395,12 +396,16 @@ def _clause_order(s, names, before):
     return (names.listed(m.group(1), nominative=True) or set()) if m and _let_him(m.group(2)) else set()
 
 
+def unquoted(prompt):
+    """The folded prompt without what he quotes: that is never his order."""
+    return re.sub(r"[„“”«\"`][^„“”«»\"`]*(?:[“”»\"`]|$)", " citat ", yes_fold(prompt.strip()))
+
+
 def send_orders(prompt, sessions):
     """F10 A: the sessions (tmux names, sorted) Lukáš's own one-line prompt orders something to in plain words."""
     if not isinstance(prompt, str) or len(prompt) > ORDER_MAX or len(prompt.strip().splitlines()) != 1:
         return []
-    # what he quotes is never his order
-    p = re.sub(r"[„“”«\"`][^„“”«»\"`]*(?:[“”»\"`]|$)", " citat ", yes_fold(prompt.strip()))
+    p = unquoted(prompt)
     names, out, back, before = SpokenNames(sessions), set(), set(), set()
     parts = [x.strip() for x in re.split(r"(?<=[.!?…;])\s+|(?<=\?)", p) if x.strip()]
     for i, s in enumerate(parts):
@@ -423,6 +428,13 @@ def send_orders(prompt, sessions):
                 return []
             break
     return sorted(out - back)
+
+
+def mail_named(prompt, sessions):
+    """F10 C: the sessions his prompt names for certain, outside of what he quotes."""
+    if not isinstance(prompt, str) or len(prompt) > ORDER_MAX:
+        return []
+    return sorted(SpokenNames(sessions).mentioned(unquoted(prompt))[0] | set(send_orders(prompt, sessions)))
 
 
 def ask_sentence(name, text, after_cz=None):
@@ -949,6 +961,7 @@ class Mail:
         J.atomic_write(self.env.path("last-prompt"), json.dumps(
             dict({"id": "p-" + h, "at": now, "by": "lukas", "silence": silence, "quiet": quiet,
                   "named": self._named_sessions(prompt), "orderNamed": self._ordered_sessions(prompt),
+                  "mailNamed": self._mail_named(prompt),
                   # F5f K1: a switch goes at once only for the sessions of an order "Přesuň X na Y" (`intents`)
                   "switchNamed": [], "switchTo": None,
                   "namedProjects": named_projects, "namedClosed": named_closed,
@@ -1075,6 +1088,13 @@ class Mail:
         except Exception:  # noqa: BLE001
             return []
 
+    def _mail_named(self, prompt):
+        """F10 C: the sessions he named in any words; a high-impact one may get a proposal only then. Fails closed."""
+        try:
+            return mail_named(prompt, (J.read_json(self.env.path("status.json"), {}) or {}).get("sessions"))[:20]
+        except Exception:  # noqa: BLE001
+            return []
+
     def _asking(self, name):
         """F5g B2: does the session ask Lukáš something right now, in its answer or on a dialog? Unknown = yes."""
         try:
@@ -1151,13 +1171,17 @@ class Mail:
                     rec["waits"] = True
                     self.transition(rec, "proposed", ev="waits")
                 else:
-                    why = None if named else self._unheard(rec, prompt, transcript, batch)
+                    # F10 C: a high-impact one goes by its id too only when he just heard it, and never right after a wake
+                    why = None if named and not rec.get("sensitive") else self._unheard(rec, prompt, transcript, batch)
+                    if not why and rec.get("sensitive") and WAKE_RE.fullmatch(prev_id):
+                        why = "newer-alert"
                     if not why and not named and not single:
                         why = "several"
                     if why:
                         self._unread(rec, now, cur_id, why)
                     else:
-                        self.transition(rec, "queued", ev="approved")
+                        rec["approvedAt"] = now
+                        self.transition(rec, "queued", ev="approved", decidedBy="prompt")
 
     def _unread(self, rec, now, cur_id, why):
         rec["prompt"] = cur_id
@@ -1198,8 +1222,19 @@ class Mail:
 
     def check_high_impact(self, name):
         if HIGH_IMPACT.search(name):
-            return f"{name} je session s vysokým dopadem (PROD/DB-/deploy/Proxmox); pošta tam půjde až s hlasovým readbackem (F5)"
+            return (f"{name} je session s vysokým dopadem (PROD/DB-/deploy/Proxmox); pošta tam jde jen na Lukášův přímý pokyn, "
+                    f"ve kterém ji jmenuje (cr-mail send)")
         return None
+
+    def _sensitive_refusal(self, name, later):
+        """F10 C: why not even a proposal of a message goes to a high-impact session, or None: Lukáš named it in his own
+        fresh prompt (never a wake), and it goes now, not `later`."""
+        lp = self.last_prompt()
+        if not lp:
+            return self.check_high_impact(name) + "; po probuzení nic"
+        if name not in (lp.get("mailNamed") or []):
+            return self.check_high_impact(name) + "; teď ji nejmenoval"
+        return self.check_high_impact(name) + "; odložit ji nejde" if later else None
 
     def check_not_self(self, name):
         me = J.read_self(self.env)
@@ -1343,6 +1378,8 @@ class Mail:
         """What this record was queued for does not hold any more: it is cancelled. An answer whose question is gone, an
         automatic push (F6b) that jarvisgoal.check would not let out now, or whose session moved, the message about a goal
         that is not approved any more, and the line after a restart to a session that works again."""
+        if self.check_high_impact(rec["to"]):
+            return self._sensitive_gone(rec, in_box)
         if rec.get("auto") == "restart":
             return self._restart_gone(rec, in_box)
         check = {"push": self._push_gone, "goal": self._goal_gone}.get(rec.get("auto"))
@@ -1356,6 +1393,27 @@ class Mail:
                     r["inBox"] = in_box
                     self.transition(r, "cancelled", ev=rec["auto"] + "-gone", reason=why)
         return bool(why)
+
+    def _sensitive_gone(self, rec, in_box):
+        """F10 C: every check of a message to a high-impact session again, right before the paste and a late Enter."""
+        name, t = rec["to"], self.resolve_target(rec["to"])
+        text = self.text_of(rec["id"])
+        if not rec.get("sensitive") or rec.get("auto") or rec.get("answer") or not rec.get("approvedAt"):
+            why = "nemá Lukášovo vlastní ano"
+        elif self.check_not_self(name) or not self.allowed(name):
+            why = "pošta tam už není povolená"
+        elif not text or hashlib.sha256(text.encode()).hexdigest() != rec["sensitive"]:
+            why = "její text není ten, který schválil"
+        elif not isinstance(t, str) and (t.reg.started_at or 0) > rec["approvedAt"]:
+            why = "session se mezitím spustila znovu"
+        else:
+            return False
+        with self.lock():
+            r = self.get(rec["id"])
+            if r and r["state"] in ("queued", "delivering", "uncertain"):
+                r["inBox"] = in_box
+                self.transition(r, "cancelled", ev="sensitive-gone", reason=why)
+        return True
 
     def _restart_gone(self, rec, in_box):
         """The session a restart had interrupted (jarvisrestart) works again without us: Lukáš or its lead wrote to it."""
@@ -1389,7 +1447,7 @@ class Mail:
         F3 `not_before` (ms): approved, it waits in the queue until then (`--after limit|HH:MM`); it expires 24 h
         after that, not after the proposal."""
         now = self.env.now_ms()
-        why = self._send_checks(to, text, task, sessions, now)
+        why = self._send_checks(to, text, task, sessions, now, direct=True, later=bool(not_before or after_limit))
         if isinstance(why, str):
             with self.lock():
                 self.log("refused", to=J.safe_name(to or "", 200), reason=why)
@@ -1411,6 +1469,9 @@ class Mail:
         if answer:
             rec.update(answer=answer, question=question, named=False, expires=now + ANSWER_STAND_MS, hotUntil=now + PROMPT_FRESH_MS)
             rec["ask"], rec["askLong"] = answer_sentence(name, clean, question)
+        if self.check_high_impact(name):
+            # F10 C: never at once, whatever he ordered; the text he approves is the one that may go (_sensitive_gone)
+            rec.update(sensitive=hashlib.sha256(clean.encode()).hexdigest(), named=False)
         if after_limit and not_before:
             rec["afterLimit"] = True  # F5c: the limit mark must not hold it after the reset (probe)
         body = (f"# Zpráva od Jarvise {mid}\n\n"
@@ -1692,7 +1753,8 @@ class Mail:
         except Exception:  # noqa: BLE001
             return None, None
 
-    def _send_checks(self, to, text, task, sessions, now):
+    def _send_checks(self, to, text, task, sessions, now, direct=False, later=False):
+        """`direct`: `cr-mail send`, the one way to a high-impact session (F10 C)."""
         if self.off():
             return "pošta je vypnutá (~/.claude-remote/jarvis/off); zapne ji Lukáš: cr-mail on"
         why = self.check_provenance(now)
@@ -1703,10 +1765,10 @@ class Mail:
         name, why = self.resolve_name(to.strip(), sessions)
         if why:
             return why
-        for check in (self.check_not_self, self.check_high_impact):
-            why = check(name)
-            if why:
-                return why
+        why = self.check_not_self(name) or self.check_high_impact(name) and (
+            self._sensitive_refusal(name, later) if direct else self.check_high_impact(name))
+        if why:
+            return why
         if not self.allowed(name):
             return f"{name} není v ~/.claude-remote/jarvis/mail-allow (seznam píše Lukáš)"
         clean, why = validate_text(text)
@@ -1755,6 +1817,7 @@ class Mail:
             if ok and answer_stands(rec):
                 self._answer_goes(rec, now, by)
             elif ok:
+                rec["approvedAt"] = now
                 self.transition(rec, "queued", ev="approved", decidedBy=by)
             else:
                 self.transition(rec, "dropped", reason="rejected", decidedBy=by)
@@ -2205,7 +2268,7 @@ class Mail:
                                                     or self.ready_for_enter(t, line))
                 if why is None and (J._int(rec.get("enters")) or 0) >= MAX_ENTERS:
                     why = "enters-used"
-                if why is None and (rec.get("answer") or rec.get("auto") in SHORT_AUTO):
+                if why is None and (rec.get("answer") or rec.get("auto") in SHORT_AUTO or rec.get("sensitive")):
                     # U6: what was checked before the paste holds for this Enter as well
                     if now >= J._int(rec.get("expires")):
                         with self.lock():

@@ -1319,6 +1319,15 @@ class AnswerToldTest(Base):
         self.assertEqual(self.told("question-gone"),
                          ["Otázka od jarvis-test mezitím přestala platit, vaši odpověď jsem neposlal."])
 
+    def test_f10_a_message_to_a_high_impact_session_that_did_not_go_out(self):
+        rec = {"answer": None, "sensitive": "x", "reason": "session se mezitím spustila znovu"}
+        self.assertEqual(self.told("sensitive-gone", **rec),
+                         ["Zprávu pro jarvis-test jsem neposlal: session se mezitím spustila znovu."])
+        self.setUp()
+        self.assertEqual(self.told("expired", **rec, inBox=True),
+                         ["Zprávu pro jarvis-test jsem neposlal: do dne se nepodařilo ji doručit. Můj řádek zůstal v jejím "
+                          "poli, smažte ho, prosím."])
+
     def test_an_answer_that_could_not_go_out(self):
         self.assertEqual(self.told("expired"),
                          ["Vaši odpověď pro jarvis-test se do půl hodiny nepodařilo doručit, neposlal jsem ji."])

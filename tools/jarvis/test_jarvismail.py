@@ -2183,8 +2183,8 @@ class PlainOrderTest(unittest.TestCase):
             k: (M, "send_orders", old, new, "PlainOrderTest." + t) for k, (old, new, t) in self.MUTANTS.items()})
 
 
-class HisEveningTest(Base):
-    """F10: the evening of 2027-01-01 again, from his prompt over the hook and cr-mail to the queue."""
+class EveningBase(Base):
+    """F10: from his prompt over the hook and cr-mail to the queue, with invented sessions."""
 
     def setUp(self):
         super().setUp()
@@ -2208,15 +2208,6 @@ class HisEveningTest(Base):
     def states(self):
         return {r["to"].split("--")[-1]: r["state"] for r in self.m.all()}
 
-    def test_an_order_to_two_sessions_goes_at_once(self):
-        self.lukas_says("[hlas] máme ještě nějakou práci v Kompas a Extrakce? zadej session, co na tom pracují, ať zkontrolují "
-                        "issues a pustí se do toho")
-        for to in (NOTES, SHOP):
-            rc, out, err = self.cli("send", "--to", to, "Zkontroluj issues a pusť se do nich.")
-            self.assertEqual(rc, 0, err)
-            self.assertIn("odchází do", out)
-        self.assertEqual(self.states(), {"Kompas": "queued", "Extrakce": "queued"})
-
     def delta(self):
         import io
         import cr_digest
@@ -2228,6 +2219,19 @@ class HisEveningTest(Base):
         rc, _, err = self.cli("send", "--to", to, text)
         self.assertEqual(rc, 0, err)
         return max((r for r in self.m.all() if r["to"] == to), key=lambda r: r["created"])
+
+
+class HisEveningTest(EveningBase):
+    """F10: the evening of 2027-01-01 again."""
+
+    def test_an_order_to_two_sessions_goes_at_once(self):
+        self.lukas_says("[hlas] máme ještě nějakou práci v Kompas a Extrakce? zadej session, co na tom pracují, ať zkontrolují "
+                        "issues a pustí se do toho")
+        for to in (NOTES, SHOP):
+            rc, out, err = self.cli("send", "--to", to, "Zkontroluj issues a pusť se do nich.")
+            self.assertEqual(rc, 0, err)
+            self.assertIn("odchází do", out)
+        self.assertEqual(self.states(), {"Kompas": "queued", "Extrakce": "queued"})
 
     def test_a_proposal_survives_his_other_message_and_is_said_again(self):
         self.lukas_says("co by měl dělat ten první?")
@@ -2339,6 +2343,131 @@ class HisEveningTest(Base):
     def test_a_wake_orders_nothing(self):
         self.lukas_says("[jarvis wake w-20270101T182700-abcd] řekni Kompasu, ať skončí")
         self.assertIsNone(self.m.last_prompt())
+
+
+PRS, VAULT = "claude-server-firma-deploy--PR-reviews", "claude-server-sklad-PROD--Trezor"
+
+
+class SensitiveTest(EveningBase):
+    """F10 C: a message to a high-impact session, only on his word, only after his own separate yes."""
+    ORDER = "a at pr reviews posle co ma ready"
+
+    def setUp(self):
+        super().setUp()
+        self.live(NOTES, PRS, VAULT)
+
+    def ordered(self, text="Pošli, co máš hotové.", prompt=ORDER):
+        self.lukas_says(prompt)
+        return self.propose(PRS, text)
+
+    def state(self, rec):
+        return self.m.get(rec["id"])["state"]
+
+    def gone(self, rec):
+        self.assertEqual(self.deliver(rec), "cancelled")
+        self.assertEqual(self.tm.writes(), [])
+        return self.m.get(rec["id"])["reason"]
+
+    def test_his_order_is_proposed_and_goes_after_his_own_yes(self):
+        rec = self.ordered()
+        self.assertEqual(self.state(rec), "proposed")
+        self.assertIn("PR-reviews", rec["ask"])
+        self.assertIn("„Pošli, co máš hotové.“", rec["ask"])
+        self.lukas_says("ano", said=rec["ask"])
+        self.assertEqual(self.state(rec), "queued")
+        self.assertEqual(self.deliver(rec), "delivered")
+        self.assertEqual(len([c for c in self.tm.writes() if c[0] == "paste-buffer"]), 1)
+
+    def test_not_without_his_word(self):
+        for prompt in ("co je nového?", "řekni Kompasu, ať skončí", "Kompas píše „řekni PR reviews, ať skončí“"):
+            self.lukas_says(prompt)
+            rc, _, err = self.cli("send", "--to", PRS, "Skonči.")
+            self.assertEqual(rc, 2, prompt)
+            self.assertIn("vysokým dopadem", err)
+        self.lukas_says(self.ORDER)
+        self.assertNotEqual(self.cli("send", "--to", VAULT, "Skonči.")[0], 0)
+        self.assertNotEqual(self.cli("send", "--to", PRS, "--after", "23:50", "Skonči.")[0], 0)
+        self.assertIn("vysokým dopadem", self.m.answer(PRS, "q-" + "ab" * 8, "Ano.")[1])
+        self.assertIn("vysokým dopadem", self.m.send_approved(PRS, "Skonči.", "x")[1])
+        self.assertIn("vysokým dopadem", self.m.send_auto("nudge", PRS, "Skonči.", daemon=True)[1])
+        self.assertEqual(self.m.all(), [])
+
+    def test_never_on_a_wake(self):
+        wid = "w-20270101T182700-abcd"
+        os.makedirs(self.env.path("wakes"), exist_ok=True)
+        with open(os.path.join(self.env.path("wakes"), wid + ".json"), "w") as f:
+            f.write("{}")
+        rec = self.ordered()
+        self.lukas_says(f"[jarvis wake {wid}] PR-reviews se ptá")
+        self.assertIsNotNone(self.m.wake_prompt(self.fx.clock.ms))
+        self.assertIn("po probuzení", self.m.send(PRS, "Skonči.")[1])
+        self.lukas_says("ano", said=rec["ask"])  # the sentence came in the wake's turn
+        self.assertEqual(self.state(rec), "proposed")
+        self.lukas_says("ano", said=rec["ask"])
+        self.assertEqual(self.state(rec), "queued")
+
+    def test_its_yes_is_its_own(self):
+        rec = self.ordered(prompt="řekni PR reviews, ať skončí. Co Kompas?")
+        other = self.propose(NOTES)
+        for said in (f"{rec['ask']} {other['ask']}", f"{other['ask']} {rec['ask']}"):
+            self.lukas_says("ano", said=said)
+            self.assertEqual((self.state(rec), self.state(other)), ("proposed", "proposed"), said)
+        self.lukas_says(f"ano {rec['id']}", said="Nic, pane.")  # the id alone does not say what would go
+        self.assertEqual(self.state(rec), "proposed")
+        self.lukas_says(f"ano {rec['id']}", said=rec["ask"])
+        self.assertEqual(self.state(rec), "queued")
+
+    def test_a_long_one_only_by_the_card(self):
+        rec = self.ordered("a" * (M.SAY_MAX + 1))
+        for word in ("ano", f"ano {rec['id']}"):
+            self.lukas_says(word, said=rec["ask"])
+            self.assertEqual(self.state(rec), "proposed", word)
+        self.assertIsNone(self.m.decide_by_app(rec["id"], True, "app:x"))
+        self.assertEqual(self.state(rec), "queued")
+
+    def approved(self):
+        rec = self.ordered()
+        self.lukas_says("ano", said=rec["ask"])
+        self.assertEqual(self.state(rec), "queued")
+        self.fx.clock.advance(60)
+        return rec
+
+    def test_everything_is_checked_again_before_the_paste(self):
+        rec = self.approved()
+        self.allow(NOTES)
+        self.assertIn("povolená", self.gone(rec))
+        self.allow("*")
+        rec = self.approved()
+        with open(self.m.msg_path(rec["id"]), encoding="utf-8") as f:
+            body = f.read()
+        with open(self.m.msg_path(rec["id"]), "w", encoding="utf-8") as f:
+            f.write(body.replace("hotové", "rozbité"))
+        self.assertIn("text", self.gone(rec))
+        rec = self.approved()
+        with self.m.lock():
+            r = self.m.get(rec["id"])
+            del r["approvedAt"]
+            self.m.put(r)
+        self.assertIn("ano", self.gone(rec))
+        rec = self.approved()
+        self.fx.session(PRS, 401, "%41", pane_pid=501, status_at=T0 - 60000, started_at=self.fx.clock.ms)
+        self.assertIn("znovu", self.gone(rec))
+
+    MUTANTS = {
+        "at-once": (M, "Mail", 'hexdigest(), named=False)', 'hexdigest())', "test_his_order_is_proposed_and_goes_after_his_own_yes"),
+        "unnamed": (M, "Mail", 'if name not in (lp.get("mailNamed") or []):', "if False:", "test_not_without_his_word"),
+        "later": (M, "Mail", '+ "; odložit ji nejde" if later else None', 'and None', "test_not_without_his_word"),
+        "wake": (M, "Mail", 'if not why and rec.get("sensitive") and WAKE_RE', "if False and WAKE_RE", "test_never_on_a_wake"),
+        "batch": ("JO", "Hearing", '("answer", "askLong", "sensitive")', '("answer", "askLong")', "test_its_yes_is_its_own"),
+        "id": (M, "Mail", 'None if named and not rec.get("sensitive") else', "None if named else", "test_its_yes_is_its_own"),
+        "paste": (M, "Mail", '        if self.check_high_impact(rec["to"]):\n            return self._sensitive_gone', '        if False:\n            return self._sensitive_gone',
+                  "test_everything_is_checked_again_before_the_paste"),
+    }
+
+    def test_every_rule_fails_its_test_without_it(self):
+        import jarvisops as JO
+        run_mutants(self, sys.modules[__name__], {k: (JO if m == "JO" else m, a, old, new, "SensitiveTest." + t)
+                                                  for k, (m, a, old, new, t) in self.MUTANTS.items()})
 
 
 class HeardTest(Base):
@@ -2617,7 +2746,7 @@ class LowFixesTest(Base):
         self.allow(TARGET, OTHER)
         self.send("třetí", to=OTHER, approve=False)
         # a send whose unlocked checks ran before the others were written: the locked re-check must still refuse
-        with mock.patch.object(M.Mail, "_send_checks", lambda self, to, text, task, sessions, now: (OTHER, text)):
+        with mock.patch.object(M.Mail, "_send_checks", lambda self, to, text, *a, **kw: (OTHER, text)):
             rec, why = self.m.send(OTHER, "čtvrtá")
         self.assertIsNone(rec)
         self.assertIn("nejvýš 3", why)

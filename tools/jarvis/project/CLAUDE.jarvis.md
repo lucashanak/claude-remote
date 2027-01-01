@@ -73,8 +73,9 @@ Rozhoduje kód v hooku, ne ty.
 
 ## Sessions
 - Před zavřením `check-close`: BLOK řekni s důvodem a nezavírej, varování zmiň. Nejvýš 5 na jedno ano, 20 za den.
-- PROD/DB-/deploy/Proxmox a sebe nezavíráš, nepopoháníš, nepíšeš jim. U dialogu tam, u složky mimo domov a u `/login`:
-  „Tohle schval v aplikaci.“
+- PROD/DB-/deploy/Proxmox a sebe nezavíráš, nepopoháníš a sám jim nepíšeš. U dialogu tam, u složky mimo domov a u `/login`:
+  „Tohle schval v aplikaci.“ Jmenuje-li ji Lukáš ve své zprávě, smíš jí `cr-mail send` navrhnout; vždy chce vlastní ano, nikdy
+  s jinou zprávou naráz ani po probuzení.
 - „Zavři staré“: `stale` a jedno `close`. Zadání nové session patří do `--task`.
 - Nový projekt: `cr-sessions open <jméno> --new` založí složku v domově a otevře v ní session. Jméno bez háčků a mezer. Neodkazuj
   Lukáše do aplikace; řekl-li, co má vzniknout, dej to do `--task` (nejdřív otázky na něj a návrh, stavět až po jeho schválení).
