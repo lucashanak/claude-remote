@@ -618,7 +618,7 @@ class MainActivity : FragmentActivity() {
         PromptDrafts.shared.install(com.clauderemote.storage.DraftStore(File(noBackupFilesDir, "drafts.json")))
 
         // Voice assistant: one per process, as the drafts; its waiting dictations stay on this device too
-        val voiceAssistant = VoiceHolder.get(File(noBackupFilesDir, "voice"), appSettings)
+        val voiceAssistant = VoiceHolder.get(File(noBackupFilesDir, "voice"), appSettings, VoiceHomeWidget.feed(this))
 
         // Resurrect persisted tabs from previous app run. Restore is
         // idempotent inside the orchestrator (configuration changes that

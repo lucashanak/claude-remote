@@ -43,6 +43,7 @@ import os
 import re
 import secrets
 import subprocess
+import sys
 import tempfile
 import time
 import unicodedata
@@ -180,6 +181,19 @@ ANSWER_STAND_MS = 12 * 3600 * 1000  # F6b: how long the proposal of an answer wa
 # "prod", "na produ", "prod_db", "prodovou", "production", but not "produkt" or "prodej" (U4, W2)
 ANSWER_STOP = re.compile(r"(?<![a-z])prod(?:u|e|em|ov\w*|uction\w*)?(?![a-z])|produkc|deploy|\bnasad|\bnasaz|proxmox")
 
+# F9: what cannot be taken back. After a wake Jarvis offers an answer only when the words before the question, which
+# Lukáš does not hear, hold none of it (on yes_fold)
+IRREVERSIBLE = re.compile(
+    r"smaz|\b(?:vy|pre|pro|z)?maz|odstran|zahod|zahaz|\bpreps|\bprepis|\bprepi[sš]|\bvyda|\bvyjde|\bvypust|\bzrus|odinstal|"
+    r"\bforce|--hard|\bmerg|releas|publi[sk]|\bdrop(?!down|box)|\brm\s+-|reset|delet|\bremov|\bwip(?:e|ing)|\berase|"
+    r"overwrit|truncat|uninstall|destroy|\bpurg|git\s+(?:clean|checkout\s+--|restore|branch\s+-d)|\bprune|"
+    r"\bmkfs|\bshred|\bvyho(?:d(?!n|ou\b|a\b|y\b)|z)|\bvyhaz|\bvycist|\bvyprazdn|\bznic|\bzverejn|"
+    r"\b(?:po|ode|roze|za)s(?:l(?!ed)|il)[\s\S]{0,40}(?:mail|zakazni|klient|uzivatel)")
+PUSH = re.compile(r"\bpush")  # may release; heard when the question itself says it
+# the list never knows every word: the answer itself says how far his yes goes
+ANSWER_LIMIT = ("Platí jen to, co říká otázka nebo tahle odpověď. Na nic nevratného, co v nich není, se nevztahuje; na to se "
+                "zeptej zvlášť.")
+
 # I13 (rev-f2a MED3, lead decision): the target gets a FIXED line, never Jarvis's text, so no mode keyword of the OMC
 # detector (whose list keeps growing: "full auto", "e2e this", "think hard" …) can ever reach a prompt through mail.
 # The full text is read with `cat`, i.e. as tool output, which the detector does not scan.
@@ -244,11 +258,11 @@ def ask_sentence(name, text, after_cz=None):
 
 def answer_sentence(name, text, question):
     """ask_sentence for Lukáš's answer to a session's question (F5g V2). It says the question too (U2): the session may
-    have asked another one since the one he heard. `question` is escaped; a long one keeps its end. What does not fit into
-    one alert line whole is approved in the app, whose card shows all of it."""
+    have asked another one since the one he heard. `question` is escaped and said whole, or not at all: what does not fit
+    into one alert line is approved in the app, whose card shows all of it."""
     import jarvisalert as JA
     short = J.short_name(name)
-    ask = f"Na otázku «{JA.tail_of(question, JA.QUESTION_SAY_MAX)}» od {short} odpovím: „{text}“. Ano?"
+    ask = f"Na otázku «{question}» od {short} odpovím: „{text}“. Ano?"
     if len(text) > SAY_MAX or len(ask) > JA.TEXT_MAX:
         return f"Odpověď pro {short} je i s otázkou na čtení nahlas moc dlouhá. Schvalte ji v aplikaci, pane.", True
     return ask, False
@@ -1013,6 +1027,43 @@ class Mail:
         return {"sid": r.session_id, "pid": r.pid, "procStart": r.proc_start, "q": ti["questionHash"],
                 "at": ti.get("lastAssistantMs")}, (ti["question"], ti["turn"])
 
+    @staticmethod
+    def question_refusal(name, raw, said):
+        """Why the question `raw` is not answered through Jarvis, or None. `said`: every text its words stand on (the
+        whole turn, and the answer when there is one)."""
+        q = J.safe_text(raw, sys.maxsize)
+        if q == J.HIDDEN or len(q) > J.ANSWER_QUESTION_MAX:
+            return f"otázku od {J.short_name(name)} nevidíš celou, odpovědět na ni jde jen v aplikaci"
+        if ANSWER_STOP.search(yes_fold(said)):
+            return "otázka nebo odpověď je o produkci, nasazení nebo Proxmoxu: to Lukáš odpoví v aplikaci"
+        return None
+
+    @staticmethod
+    def unheard(raw, whole):
+        """Does the answer `whole` say something irreversible beside its question `raw`, the only part the sentence says?"""
+        said, text = yes_fold(raw), yes_fold(whole)
+        return J.safe_text(raw, sys.maxsize) != J.safe_text(whole, sys.maxsize) and bool(
+            IRREVERSIBLE.search(text) or len(PUSH.findall(text)) > len(PUSH.findall(said)))
+
+    def wake_question(self, name, sig):
+        """F9 A: what a wake shows of the question block (`sig`) of `name`: (the end of its answer, escaped; the code
+        Jarvis may propose an answer with, or None; why not, a note for him). None = nothing to add to the plain line.
+        Reads only; answer() and deliver() check everything again."""
+        bind, got = self.question_now(name)
+        if bind is None:
+            return None
+        if sig != "question|" + bind["q"]:
+            return "", None, "mezitím se ptá na něco jiného, odpověď nenavrhuj"
+        raw, whole = got
+        closing = J.closing_of(whole)
+        if closing == J.HIDDEN:
+            return None
+        code = J.answer_code(raw, bind["q"], closing)
+        if code is None or self.off() or self.check_not_self(name) or self.check_high_impact(name) \
+                or not self.allowed(name) or self.question_refusal(name, raw, whole) or self.unheard(raw, whole):
+            return closing, None, "odpověď jen v aplikaci, nenavrhuj ji"
+        return closing, code, None
+
     def answer(self, to, q, text, sessions=None):
         """F5g V2 `cr-mail answer`: Lukáš's answer to the question `q` a session stands on. Always a proposal, whatever
         he ordered; every check of `send` holds. The record is bound to this process and this question, and deliver()
@@ -1032,31 +1083,41 @@ class Mail:
                 why = f"{short} teď nejde ověřit ({got}), nic neposílám"
             elif bind is None or bind["q"] != m.group(1):
                 why = f"otázka od {short} už neplatí, nic neposílám; řekni to Lukášovi jednou větou"
-            elif J.safe_text(raw, J.QUESTION_MAX + 1) == J.HIDDEN or len(J.safe_text(raw, 10 ** 6)) > J.QUESTION_MAX:
-                why = f"otázku od {short} nevidíš celou, odpovědět na ni jde jen v aplikaci"
-            elif ANSWER_STOP.search(yes_fold(whole + "\n" + clean)):
-                why = "otázka nebo odpověď je o produkci, nasazení nebo Proxmoxu: to Lukáš odpoví v aplikaci"
+            else:
+                why = self.question_refusal(name, raw, whole + "\n" + clean)
+                if not why and self.wake_prompt(now) and self.unheard(raw, whole):
+                    why = "před otázkou stojí něco nevratného, co by Lukáš neslyšel: ať odpoví v aplikaci"
         if why:
             with self.lock():
                 self.log("refused", to=J.safe_name(to or "", 200), reason=why)
             return None, why
-        return self._propose(name, clean, now, answer=bind, question=J.safe_text(raw, J.QUESTION_MAX))
+        return self._propose(name, clean, now, answer=bind, question=J.safe_text(raw, J.ANSWER_QUESTION_MAX))
+
+    def _push_gone(self, rec):
+        import jarvisgoal as G
+        return G.push_gone(self.env, self, rec, self.env.now_ms())
+
+    def _goal_gone(self, rec):
+        import jarvisgoal as G
+        g = G.Goals(self.env).get(rec.get("goal"))
+        return None if g and G.approved(g, self.env.now_ms()) else "goal"
 
     def _gone(self, rec, in_box=False):
-        """What this record was queued for does not hold any more: it is cancelled. An answer whose question is gone, and
-        an automatic push (F6b) that jarvisgoal.check would not let out now, or whose session moved."""
+        """What this record was queued for does not hold any more: it is cancelled. An answer whose question is gone, an
+        automatic push (F6b) that jarvisgoal.check would not let out now, or whose session moved, the message about a goal
+        that is not approved any more, and the line after a restart to a session that works again."""
         if rec.get("auto") == "restart":
             return self._restart_gone(rec, in_box)
-        if rec.get("auto") != "push":
+        check = {"push": self._push_gone, "goal": self._goal_gone}.get(rec.get("auto"))
+        if check is None:
             return self._answer_gone(rec, in_box)
-        import jarvisgoal as G
-        why = G.push_gone(self.env, self, rec, self.env.now_ms())
+        why = check(rec)
         if why:
             with self.lock():
                 r = self.get(rec["id"])
                 if r and r["state"] in ("queued", "delivering", "uncertain"):
                     r["inBox"] = in_box
-                    self.transition(r, "cancelled", ev="push-gone", reason=why)
+                    self.transition(r, "cancelled", ev=rec["auto"] + "-gone", reason=why)
         return bool(why)
 
     def _restart_gone(self, rec, in_box):
@@ -1119,7 +1180,7 @@ class Mail:
                 f"Od: Jarvis (správce Lukášových sessions), na Lukášův pokyn\n"
                 + (f"Úkol: {task}\n" if task else "")
                 + (f"Odloženo: {after_cz}\n" if after_cz else "")
-                + (f"Lukášova odpověď na tvou otázku: «{question}»\n" if answer else "")
+                + (f"Lukášova odpověď na tvou otázku: «{question}»\n{ANSWER_LIMIT}\n" if answer else "")
                 + f"\n{clean}\n\n---\n"
                   f"Odpověz normálně poslední zprávou svého tahu, Jarvis si ji přečte sám. "
                   f"Nebo výslovně: cr-mail reply {mid} \"…\"\n")

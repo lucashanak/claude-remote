@@ -106,6 +106,7 @@ DIALOG_KINDS = ("perm", "ask", "waiting")
 EPISODE_MS = 10 * 60 * 1000
 EXPIRE_MS = {"task": 2 * 3600 * 1000, "watch": 3600 * 1000, "reminder": 2 * 3600 * 1000, "incident": 10 * 60 * 1000,
              "closed": 2 * 3600 * 1000, "goal": 12 * 3600 * 1000}
+OWNER_SIG = "waiting|" + J.OWNER_CZ
 INCIDENT_N = 8
 INCIDENT_WINDOW_MS = 60 * 1000
 INCIDENT_COOLDOWN_MS = 10 * 60 * 1000
@@ -146,6 +147,10 @@ ANSWERED_SIG_GAP_MS = 60 * 60 * 1000
 SIG_SAME_KINDS = ("limit", "mail")
 CRASH_FRESH_MS = 10 * 60 * 1000
 CRASH_CLOSED_MS = 15 * 60 * 1000
+# F9: Jarvis's own goal proposal: Prague hours, and Lukáš wrote somewhere this recently (his "ano" lives 10 minutes)
+IDEA_FROM_H, IDEA_TO_H = 10, 18
+IDEA_HERE_MS = 30 * 60 * 1000
+IDEA_CHECK_MS = 60 * 1000
 USAGE_LEVELS = (80, 90)
 # r1125 P3 (a week of "Účet X je na 80/90 % …, Nic jsem nedělal." ≈ 15×, every account and window): a crossing is told
 # only for Jarvis's own account, when no other account has room (5 h < 80 and 7 d < 90), or at 7 d ≥ 95; at most once
@@ -569,7 +574,7 @@ BLOCK_CZ = {"perm": "chce povolení", "ask": "se ptá", "waiting": "čeká na te
 UNREAD_TEXT = {
     "unsaid": "Jarvis návrh neřekl doslova, nic jsem neprovedl. Zeptejte se ho znovu.",
     "not-last": "Jarvis po návrhu zprávy řekl ještě něco dalšího, proto jsem ji neposlal. Zeptejte se ho znovu.",
-    "late": "Od návrhu uplynulo víc než deset minut, pro jistotu ho přečtu znovu.",
+    "late": "Od návrhu uplynulo moc času, pro jistotu ho přečtu znovu.",
     "newer-alert": "Mezitím přišlo jiné hlášení, pro jistotu návrh přečtu znovu.",
     "several": "Čeká víc návrhů, řekněte prosím, který.",
     "long": "Dlouhou zprávu po samotném ano neposílám. Schvalte ji v aplikaci, pane.",
@@ -722,12 +727,15 @@ class AlertWorker:
             "usageDay": d("usageDay"),
             # F5g V1: {session: {at, since, seen: [hashes], over}} = the last question told; `over` = answered since
             "qtold": d("qtold"),
+            # F9 S1: entries whose proposal had to give way to another one; they come back once that is decided
+            "later": [e for e in st.get("later") or [] if isinstance(e, dict) and e.get("src")],
         }
         self.presence_fn = presence or self._tmux_presence
         # rev-f3 LOW5: jarvis-d's d-state writer. Called BEFORE an alert line or a wake paste goes out, with the
         # state that already counts it as done: a crash in between loses at most that one line, never repeats it.
         self.persist = persist or (lambda: None)
         self.present_at, self.presence_checked = None, 0
+        self.idea_checked = 0
         self.hb_at = 0
         self.summary = {}
         self.usage, self.usage_at = {}, 0
@@ -802,6 +810,7 @@ class AlertWorker:
         route = self.wake_route(now, self_name, bool(saver))
         self._safe("emit", self._emit, now, mode, sessions, tasks, mails, route is None)
         self._safe("round", self._round, now, mode, sessions, route is None, tasks, mails)
+        self._safe("idea", self._idea, now, mode, sessions, self_name, route is None)
         self._safe("wake", self._wake, now, mode, fold, self_name, time_left, sessions, new_events or (), route)
         self._safe("auto", self._auto_orphans, now)
         self.summary = {"mode": mode, "until": until, "pending": len(self.s["items"]) + sum(
@@ -838,6 +847,16 @@ class AlertWorker:
             self.s["lastIncident"] = now
             self.s["items"].append({"src": "incident", "kind": "incident", "at": now, "name": None,
                                     "text": "Hromadná událost: za minutu " + " a ".join(parts) + " sessions."})
+
+    def _put_rest(self, args):
+        """F9 C: the sessions on another account's dialog that did not fit into a decided proposal (`args.rest`) are told
+        again, so a wake offers them next."""
+        for n in args.get("rest") or () if args.get("owner") else ():
+            b = (self.s["blocks"].get(n) or {}) if isinstance(n, str) else {}
+            if b.get("sig") == OWNER_SIG:
+                b["told"] = False
+                self.s["recent"].pop(n, None)
+                self.s["answered"].pop(f"{b['kind']}|{n}", None)
 
     # ------------------------------------------------------------------ blocks
 
@@ -889,6 +908,13 @@ class AlertWorker:
             last = max(since, _i((s.get("limit") or {}).get("lastHitMs"))) if kind == "limit" else since
             relapse = (self.mail.resume_relapse(name, last) if kind == "limit" else None) or None
             b = self.s["blocks"].get(name)
+            if sig == OWNER_SIG and b and b.get("kind") == kind and b.get("since") == since and b.get("sig") != sig \
+                    and not b.get("owner"):
+                # F9 C1: the dialog told as an unknown one is now known, and Jarvis can offer to answer it: told once more
+                b.update(sig=sig, told=False, owner=True)
+                self.s["recent"].pop(name, None)
+                self.s["answered"].pop(f"{kind}|{name}", None)
+                continue
             # one relapse (= one delivered resume) is told ONCE (rev-dbg3): a teammate's message hitting the limit
             # again moves `last`, but the relapse it belongs to has its id stored with the block already
             if b and b.get("kind") == kind and b.get("since") == since and not (
@@ -922,12 +948,12 @@ class AlertWorker:
                                                                                or r.get("relapse") == relapse) and (
                     not new_dialog or _i(r.get("since")) == since):
                 told = True  # blocked again on the same thing right after it was told: the same item
-            if now - last > BLOCK_STALE_MS:
+            if now - last > BLOCK_STALE_MS and sig != OWNER_SIG:  # that one waits for ever
                 told = True  # old news when first seen (a daemon that was down for hours)
             if task_names is None:
                 task_names = self.task_sessions(tasks, mails)
             self.s["blocks"][name] = {"kind": kind, "since": since, "sig": sig, "told": told,
-                                      "task": name in task_names, "last": last, "relapse": relapse}
+                                      "task": name in task_names, "last": last, "relapse": relapse, "owner": sig == OWNER_SIG}
         for m in mails or ():
             name = m.get("to") or ""
             first = _i(m.get("firstBlockedAt"))
@@ -1078,11 +1104,15 @@ class AlertWorker:
         ox = _i(cur.get("ops"))
         try:
             import jarvisops as JO
-            evs = JO.Ops(self.env, mail=self.mail).ledger(_i(cur.get("ops")))
+            ops = JO.Ops(self.env, mail=self.mail)
+            evs = ops.ledger(_i(cur.get("ops")))
         except Exception:  # noqa: BLE001
             evs = []
         for e in evs:
             ox = max(ox, e["at"])
+            # only when the offered ones are off the list: after a "no" the next proposal would name the same ones again
+            if e.get("kind") == "approve" and (e.get("ev") == "done" or e.get("ev") == "expired" and e.get("reason") == "gone"):
+                self._put_rest((ops.get(e.get("id")) or {}).get("args") or {})
             if e.get("ev") == "closed" and e.get("by") == "jarvis" and isinstance(e.get("name"), str):
                 self._add(now, src="closed", sub="closed", name=e["name"], at=e["at"],
                           text=f"Zavřel jsem {J.short_name(e['name'])}.")
@@ -1090,9 +1120,9 @@ class AlertWorker:
                 # kolo 5: Lukáš's "ano" (the jask Ano too) was not taken: never silently; once per proposal (the ops
                 # ledger writes `unread` only the first time)
                 self._add(now, src="approve", sub="unread", name=e.get("target"), at=e["at"], text=unread_text(e))
-            elif e.get("ev") == "failed" and e.get("kind") == "goal":  # the approval itself jarvis-d tells (GoalWorker)
+            elif e.get("ev") == "failed" and e.get("kind") in ("goal", "later"):  # the approval itself jarvis-d tells (GoalWorker)
                 self._add(now, src="approve", sub="failed", name=None, at=e["at"],
-                          text=clean(e.get("message"), 300) or "Cíl jsem neschválil.")
+                          text=clean(e.get("message"), 300) or "Nepovedlo se to, nic se nezměnilo.")
             elif e.get("ev") in ("done", "failed") and e.get("kind") == "approve" and isinstance(e.get("target"), str):
                 # F5e: the outcome of an approval Lukáš gave through Jarvis, in the code's words ("Schváleno: …" or
                 # "Dialog se mezitím změnil, nic jsem neschválil.")
@@ -1270,6 +1300,10 @@ class AlertWorker:
     def _emit(self, now, mode, sessions, tasks, mails, wake_on=False):
         rules = self.rules.all(now)
         self._prune_answered(now)
+        if self.s["later"] and wake_on and not self._question_open():
+            for e in self.s["later"]:
+                self._requeue(e)
+            self.s["later"] = []
         keep = []
         for it in self.s["items"]:
             if now - _i(it.get("at")) > EXPIRE_MS.get(it["src"], 3600 * 1000):
@@ -1383,6 +1417,8 @@ class AlertWorker:
         a = r.get("args") or {}
         if a.get("trust"):
             return b.get("sig") == "waiting|" + J.TRUST_CZ
+        if a.get("owner"):
+            return b.get("sig") == OWNER_SIG
         ev, ms = a.get("ev"), _i(a.get("ms"))
         return (b.get("kind"), _i(b.get("since"))) == (ev, ms) or self.same_dialog(
             name, b.get("kind"), _i(b.get("since")), ev, ms)
@@ -1555,12 +1591,12 @@ class AlertWorker:
         except OSError:
             return
         names = sorted(n for n in listing if n.endswith(".json") and self.M.WAKE_RE.fullmatch(n[:-5]))
-        # rev-f5c N2: a wake's proposal claim goes with its batch (or after the same 2 days)
+        # rev-f5c N2: a wake's proposal claim goes with its batch (or after the same 2 days); F9: so does its `.later`
         for n in listing:
-            if n.endswith(".claimed") and self.M.WAKE_RE.fullmatch(n[:-8]):
+            if n.endswith((".claimed", ".later")) and self.M.WAKE_RE.fullmatch(n.rpartition(".")[0]):
                 p = os.path.join(d, n)
                 try:
-                    if n[:-8] + ".json" not in listing or wb["at"] - os.stat(p).st_mtime * 1000 > WAKES_KEEP_MS:
+                    if n.rpartition(".")[0] + ".json" not in listing or wb["at"] - os.stat(p).st_mtime * 1000 > WAKES_KEEP_MS:
                         os.unlink(p)
                 except OSError:
                     pass
@@ -1732,14 +1768,23 @@ class AlertWorker:
         with self.mail.lock():
             self.mail.log("wake-enter", wake=wb["id"], result="delivered" if ok else "no-confirm")
 
+    def _put_later(self, wb):
+        """F9 S1: `cr-digest wake` offers one kind of proposal and names the entries of the others in `<id>.later`. They
+        are not answered yet: the batch without them is returned, they wait in `later`."""
+        idx = J.read_json(os.path.join(self.env.path("wakes"), wb["id"] + ".later"))
+        idx = {i for i in idx if isinstance(i, int)} if isinstance(idx, list) else set()
+        self.s["later"] += [e for i, e in enumerate(wb["entries"]) if i in idx]
+        return dict(wb, entries=[e for i, e in enumerate(wb["entries"]) if i not in idx])
+
     def _relay(self, now, mode, wb, reply):
         """His last text of the wake turn -> one j-line. `[ticho]` -> nothing, except permissions and questions and
         the steps he took by himself, which are told anyway (as templates)."""
         self.s["wb"] = None
         auto = self.auto_entries(max(_i(wb.get("pasteAt")), self.s["autoAt"]), now)
         if SILENT_RE.match(reply or ""):
-            self._note_answered(now, wb)
-            self._note_questions(wb["entries"], now)
+            over = self._put_later(wb)
+            self._note_answered(now, over)
+            self._note_questions(over["entries"], now)
             self.s["autoAt"] = now
             must = [e for e in wb["entries"] if always_told(e)] + auto
             with self.mail.lock():
@@ -1772,8 +1817,9 @@ class AlertWorker:
             # could make him describe another command, and Lukáš taps Ano on what he reads)
             text = self._approve_sentence(prop, reply) or text
         self.s["autoAt"] = now  # his own words cover the steps of his turn
-        self._note_answered(now, wb)
-        self._note_questions(wb["entries"], now)
+        over = self._put_later(wb)
+        self._note_answered(now, over)
+        self._note_questions(over["entries"], now)
         names = {e.get("name") for e in wb["entries"]}
         one = next(iter(names)) if len(names) == 1 else None
         self._count(now, "alerts")
@@ -1844,6 +1890,8 @@ class AlertWorker:
         in every mode."""
         self.s["wb"] = None
         entries, held = [], 0
+        if wb.get("pasteAt"):
+            wb = self._put_later(wb)  # F9 S1: he read the wake, what it did not offer comes back
         for e in wb["entries"]:
             if e["src"] == "round" or not self._still_current(e):
                 continue
@@ -1903,8 +1951,8 @@ class AlertWorker:
         out = []
         try:
             for e in self.mail.auto_steps(since, until):
-                if e.get("kind") in self.M.SHORT_AUTO:
-                    continue  # a restart has its own line (jarvisrestart); F6b: Lukáš approved the goal with this rule; the delta, the morning line and the audit show it
+                if e.get("kind") in self.M.SHORT_AUTO or e.get("kind") == "goal":
+                    continue  # a restart has its own line (jarvisrestart); F6b: Lukáš approved the goal with this rule (F9: and its message to the lead); the delta, the morning line and the audit show it
                 short = J.short_name(e.get("to") or "") if e.get("to") else "session"
                 text = (f"Poslal jsem {short} pokyn pokračovat po obnově limitu" if e.get("kind") == "resume"
                         else f"Popohnal jsem {short} k dokončení úkolu")
@@ -1971,6 +2019,28 @@ class AlertWorker:
         self._new_batch(now, [{"src": "round", "sub": "round", "name": None, "kind": "info",
                                "text": f"Obchůzka: {n} {J.plural(n, 'změna', 'změny', 'změn')} od minula",
                                "items": items[:20]}])
+        self._persist()
+
+    def _idea(self, now, mode, sessions, self_name, wake_on):
+        """F9: once a day, while Lukáš is at work and nothing else waits for his yes, Jarvis may propose one goal
+        (jarvisgoal.ideas picks the sessions). A batch of `round`: never a template, held by the modes, blocks nobody."""
+        if not wake_on or mode != "normal" or self.s["wb"] is not None or self.s["later"] or self._today(now, "ideas") \
+                or now - self.idea_checked < IDEA_CHECK_MS:
+            return
+        self.idea_checked = now
+        import jarvisdecide as JD
+        import jarvisgoal as G
+        import jarvisops as JO
+        if not IDEA_FROM_H <= JD.local(self.env, now).hour < IDEA_TO_H or self._question_open() or not any(
+                isinstance(s, dict) and not s.get("self") and now - _i(s.get("lastWordMs")) < IDEA_HERE_MS
+                for s in sessions.values()):
+            return
+        items = G.ideas(self.env, self.mail, sessions, now, JO.Ops(self.env, mail=self.mail))
+        if not items or self.wake_hold(now, self_name, sessions) is not None:
+            return
+        self._count(now, "ideas")
+        self._new_batch(now, [{"src": "round", "sub": "idea", "name": None, "kind": "info", "text": "Dnešní návrh cíle",
+                               "items": items}])
         self._persist()
 
     def _no_news(self, s, kind):

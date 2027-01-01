@@ -566,6 +566,14 @@ class ScreenGalleryTest {
         shot("ucet-dialog", "kod-neprosel", dialogs, act = { type("abc-123") }) { AccountLoginDialog(url, {}, {}, {}, error = "Sign-in not confirmed yet. Check the code and enter it again.") }
         shot("ucet-dialog", "odebrat-dlouhy", dialogs) { RemoveAccountConfirmDialog(D.third, {}, {}) }
         shot("ucet-dialog", "prepnout", dialogs + narrow) { SwitchAccountDialog(D.accounts, D.second.slug, FolderPolicy("default", setOf("default", D.second.slug)), {}, {}) }
+        val limits = AccountUsageSource("s1", { slug ->
+            when (slug) {
+                null -> listOf(UsageBucket("five_hour", 42, 135), UsageBucket("seven_day", 71, 3_000), UsageBucket("seven_day_fable", 100, 3_000))
+                D.second.slug -> listOf(UsageBucket("five_hour", 8, 20), UsageBucket("seven_day", 93, 700))
+                else -> emptyList()
+            }
+        }, { it != D.third.slug })
+        shot("ucet-dialog", "prepnout-vyuziti", dialogs + narrow) { SwitchAccountDialog(D.accounts, D.second.slug, FolderPolicy("default", setOf("default", D.second.slug)), {}, {}, limits) }
         shot("ucet-dialog", "pridat-kolize", listOf(phone), act = { type("petr@example.org") }) { AddAccountDialog(setOf("petr-example.org", "petr@example.org"), {}, {}) }
     }
 

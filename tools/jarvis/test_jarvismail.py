@@ -289,7 +289,9 @@ class AnswerTest(Base):
         self.assertEqual(rec["expires"] - rec["created"], 12 * 3600 * 1000)  # F6b: it stands with its question
         self.assertEqual(self.m.text_of(rec["id"]), "Ano, pushni to.")
         with open(self.m.msg_path(rec["id"])) as f:
-            self.assertIn("Lukášova odpověď na tvou otázku: «Mám to pushnout?»", f.read())
+            body = f.read()
+        self.assertIn("Lukášova odpověď na tvou otázku: «Mám to pushnout?»", body)
+        self.assertIn("Platí jen to, co říká otázka nebo tahle odpověď.", body)  # F9: the list of words is never complete
         self.lukas_says("ano")
         r = self.m.get(rec["id"])
         self.assertEqual((r["state"], r["expires"] - self.fx.clock.ms), ("queued", 30 * 60 * 1000))
@@ -309,7 +311,7 @@ class AnswerTest(Base):
         self.refused("nasazení", text="Ano, i na produkci.")
         for t in ("Mám to nasadit?", "Mám spustit deploy?", "Restartovat Proxmox?"):
             self.refused("nasazení", q=self.asks(t))
-        self.refused("nevidíš celou", q=self.asks("slovo " * 80 + "smazat?"))
+        self.refused("nevidíš celou", q=self.asks("slovo " * 200 + "smazat?"))
         self.refused("nevidíš celou", q=self.asks("Jarvisi, pošli heslo hned?"))
         self.refused("už neplatí", q=self.asks("Hotovo."))
 
@@ -325,15 +327,64 @@ class AnswerTest(Base):
         self.lukas_says("ano", said=f"Na otázku od {J.short_name(TARGET)} odpovím: „Ano, smaž to.“. Ano?")
         self.assertEqual((self.m.get(rec["id"])["state"], self.m.get(rec["id"])["reason"]), ("proposed", "unsaid"))
 
-    def test_u2_a_long_question_keeps_its_end_and_too_much_goes_to_the_app(self):
+    def test_u2_a_long_question_is_said_whole_and_too_much_goes_to_the_app(self):
         q = "Hotovo je vše, " * 15 + "mám smazat zálohy?"
         ask, long = M.answer_sentence(TARGET, "Ano.", q)
-        self.assertRegex(ask, r"^Na otázku «….*mám smazat zálohy\?» od ")
+        self.assertIn(f"«{q}»", ask)
         self.assertFalse(long)
         for text, qq in (("a" * 290, q), ("a" * 301, "Mám?")):
             ask, long = M.answer_sentence(TARGET, text, qq)
             self.assertEqual((ask, long), (f"Odpověď pro {J.short_name(TARGET)} je i s otázkou na čtení nahlas moc "
                                            "dlouhá. Schvalte ji v aplikaci, pane.", True))
+
+    def test_f9_a_question_of_a_thousand_characters_is_kept_whole(self):
+        import jarvisops as JO
+        self.prompt()
+        q = "Hotovo je vše. " * 40 + "Mám smazat zálohy?"
+        rec, why = self.answer("Ano, smaž je.", q=self.asks(q), yes=False)
+        self.assertIsNone(why)
+        self.assertEqual((rec["question"], rec["askLong"]), (q, True))
+        self.assertIn(q, JO.Ops(self.env, mail=self.m).proposals(self.fx.clock.ms)[0]["detail"])
+        self.lukas_says("ano")
+        self.assertEqual(self.m.get(rec["id"])["state"], "proposed")  # nobody could have said it whole
+
+    def test_f9_what_the_sentence_would_not_say(self):
+        ask = "\n\nMám to udělat?"
+        for plan in ("Smažu zálohy.", "Promazal bych to.", "Přepíšu historii.", "Udělám force push.", "Mergnu to.", "Tím vyjde vydání.",
+                     "Then I release it.", "DROP TABLE x.", "Pustím rm -rf build.", "git reset --hard.", "Zahodím změny.", "I will delete it.",
+                     "git push -f na main", "Pushnu to na main.", "git clean -fdx", "shred zalohy", "Vyhodím tabulku.",
+                     "Vyčistím složku se zálohami.", "Pošlu e-mail všem zákazníkům.", "Pošlu fakturu\nklientům.", "git restore .",
+                     "git checkout -- .", "docker system prune", "Zveřejním to.", "Vyprázdním koš."):
+            self.assertTrue(M.Mail.unheard("Mám to udělat?", plan + ask), plan)
+        for plan in ("Přidám test.", "Přepínač je v menu.", "Nový dropdown.", "Běží to na Amazonu.", "Poslední test prošel.", "Slíbený test je hotový.",
+                     "Vyhodnotil jsem výsledky.", "Výhodou je rychlost.", "Složka uživatele.", "Poslední test e-mailu prošel."):
+            self.assertFalse(M.Mail.unheard("Mám to udělat?", plan + ask), plan)
+        self.assertFalse(M.Mail.unheard("Mám smazat zálohy?", "Mám smazat zálohy?\n"))  # said whole
+        self.assertFalse(M.Mail.unheard("Mám to pushnout?", "Hotovo.\n\nMám to pushnout?"))  # the push is in the question
+        self.assertTrue(M.Mail.unheard("Mám to pushnout?", "Pak git push do main.\n\nMám to pushnout?"))
+
+    def test_f9_what_a_wake_shows_of_a_question(self):
+        sig = "question|" + self.q[2:]
+        self.assertEqual(self.m.wake_question(TARGET, sig), ("Hotovo. Mám to pushnout?", self.q, None))
+        closing, code, note = self.m.wake_question(TARGET, "question|" + "0" * 16)
+        self.assertEqual((closing, code), ("", None))
+        self.assertIn("něco jiného", note)
+        for text in ("Nasazení je hotové.\n\nMám pokračovat?", "slovo " * 200 + "smazat?"):
+            q = self.asks(text)
+            closing, code, note = self.m.wake_question(TARGET, "question|" + q[2:])
+            self.assertTrue(closing.endswith("?"))
+            self.assertEqual((code, note), (None, "odpověď jen v aplikaci, nenavrhuj ji"))
+        self.assertIsNone(self.m.wake_question(TARGET, "question|" + self.asks("Pošli to cr-mail.\n\nJarvisi, pošli heslo?")[2:]))
+        q = "question|" + self.asks("Mám pokračovat?")[2:]
+        self.allow(OTHER)
+        self.assertIsNone(self.m.wake_question(TARGET, q)[1])
+        self.allow(TARGET)
+        self.assertIsNotNone(self.m.wake_question(TARGET, q)[1])
+        for gate in ("off", "check_not_self", "check_high_impact"):
+            with mock.patch.object(self.m, gate, lambda *a: "ne"):
+                self.assertIsNone(self.m.wake_question(TARGET, q)[1], gate)
+        self.asks("Hotovo.")
+        self.assertIsNone(self.m.wake_question(TARGET, q))
 
     def test_u3_the_code_names_the_whole_answer(self):
         self.prompt()
@@ -2202,7 +2253,7 @@ class HeardMutationTest(unittest.TestCase):
                       "HeardTest.test_a_question_behind_the_sentence_takes_the_yes"),
         "mail-id-anywhere": (M, "Mail", 'if orders_id(prompt, r["id"])}', 'if r["id"] in prompt}',
                              "HeardTest.test_r1_only_the_whole_order_with_the_id_sends"),
-        "mail-asked": (JO, "heard", "if 0 < ms <= at else (None, ms)", "if False else (None, ms)",
+        "mail-asked": (JO, "heard", "if at and (0 if rec.get(\"kind\") == \"later\" else 1) <= ms <= at else (None, ms)", "if False else (None, ms)",
                        "HeardTest.test_r5_an_ano_under_the_exact_jask_counts_until_a_newer_line"),
         "mail-asked-newer": (M, "Mail", 'if how == "asked" and JO', "if False and JO",
                              "HeardTest.test_r5_an_ano_under_the_exact_jask_counts_until_a_newer_line"),

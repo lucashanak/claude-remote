@@ -94,6 +94,10 @@ def cmd_open(env, m, st, a, now, out):
           "jarvis" if role == "jarvis" else "lead", "notes": text(a.notes, G.NOTES_MAX, "--notes") if a.notes else None}
 
     def build(goals):
+        import cr_task
+        if role == "jarvis" and not cr_task.fresh(m, now) and any(
+                x["by"] == "jarvis" and x["created"] >= G.midnight(now) for x in goals.values()):
+            raise G.Refused("dnes už jsem jeden cíl založil; další jen na Lukášovo slovo")
         g = G.lead_goal(goals, name)
         if g:
             if role == "jarvis":
@@ -217,8 +221,14 @@ def cmd_propose(env, m, st, a, now, out, ops=None):
             raise G.Refused("Jarvis je vypnutý")
         prompt = (m.last_prompt() or m.wake_prompt(now) or {}).get("id")
         ops.per_prompt(prompt, now)
+
+        def once_a_day():  # F9: by himself, after a wake; under the lock that writes
+            if M.WAKE_RE.fullmatch(prompt or "") and any(
+                    e.get("ev") == "proposed" and e.get("kind") == "goal" and M.WAKE_RE.fullmatch(str(e.get("prompt")))
+                    for e in ops.ledger(G.midnight(now) - 1)):
+                raise G.Refused("dnes už jsem jeden cíl navrhl; další jen na Lukášovo slovo")
         p = ops.propose("goal", " ".join(g["lead"] for g in gs), say, detail, {"goals": scopes}, prompt, now,
-                        targets=[g["lead"] for g in gs])
+                        targets=[g["lead"] for g in gs], check=once_a_day)
     except JO.Refused as e:
         raise G.Refused(str(e))
     out.write(f"Návrh {p['id']}. Řekni Lukášovi doslova a skonči tím: „{say}“\nStojí den; jeho ano platí do 10 minut od té věty, "

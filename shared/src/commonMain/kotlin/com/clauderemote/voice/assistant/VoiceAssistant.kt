@@ -466,7 +466,10 @@ class VoiceAssistant(
 
     /** "Další otázka": a new question, the way used last. UI thread. */
     fun askByVoice(capture: VoiceCapture) {
-        if (mode.text()) write(question = true) else listen(capture, question = true)
+        // the words of an open note are the question
+        val now = _phase.value
+        if (mode.text() || now is VoicePhase.Writing && !now.question && draft.isNotBlank()) write(question = true)
+        else listen(capture, question = true)
     }
 
     /**
@@ -477,7 +480,12 @@ class VoiceAssistant(
     fun write(question: Boolean = false, typed: String? = null, asked: String? = null) {
         if (!switchedOn()) return
         val mine = synchronized(lock) { dictating }
-        if (mine == null && _phase.value is VoicePhase.Writing) return
+        val open = _phase.value
+        if (mine == null && open is VoicePhase.Writing) {
+            // "Zeptat se wiki" asked for over the note: the same words, now as a question
+            if (question && !open.question) { mode.setText(true); _phase.value = VoicePhase.Writing(true); scope.launch { prepare() } }
+            return
+        }
         if (mine != null) {
             val text = typed ?: joinWritten(mine.before, mine.heard)
             draft = if (mine.before == draft) text else joinWritten(draft, text)
@@ -680,12 +688,29 @@ class VoiceAssistant(
         withContext(io) { queue.remove(d.id) }
         _pending.update { list -> list.filter { it.id != d.id } }
         val shown = got.copy(text = got.text.ifEmpty { d.text })
+        val saved = shown.holdsSaved()
         if (!show(d.id, VoicePhase.Card(shown))) refresh()
         else if (shown.items.isNotEmpty()) synchronized(lock) {
             changes++
             _overview.update { o -> o?.copy(inbox = listOf(shown) + o.inbox.filter { it.id != shown.id }) }
         }
+        // the card does not put what was saved into the lists, and the home screen shows the lists
+        if (saved && _phase.value is VoicePhase.Card) readSaved()
         true
+    }
+
+    private fun VoiceDictation.holdsSaved() = items.any { it.state == VoiceItemState.SAVED }
+
+    private var savedRead: Job? = null
+
+    /** One read of the state soon; what is saved until it starts is covered by it. */
+    @Synchronized private fun readSaved() {
+        if (savedRead != null) return
+        savedRead = scope.launch {
+            delay(SAVED_READ_MS)
+            synchronized(this@VoiceAssistant) { savedRead = null }
+            readState()
+        }
     }
 
     /** Only while the user still looks at that very dictation. */
@@ -946,6 +971,7 @@ class VoiceAssistant(
                 _sends.update { it - id }
             }
             if (reread || reply.value == VoiceChanged()) readState()
+            else if (action == "undo" || reply.value.item?.state == VoiceItemState.SAVED || reply.value.dictation?.holdsSaved() == true) readSaved()
             true
         } finally {
             if (id != null) _busy.update { it - id }
@@ -1005,6 +1031,7 @@ class VoiceAssistant(
         fun handOffKey(todoId: String) = "handoff-$todoId"
 
         private const val TAG = "VoiceAssistant"
+        internal const val SAVED_READ_MS = 500L
         private const val NOTHING_HEARD = "Nic jsem neslyšel."
         private const val TOO_LONG = "Na otázku pro wiki je to moc dlouhé, vejde se 2000 znaků. Uložit to jde celé."
         private const val SERVER_OFF = "Hlasový asistent je na serveru vypnutý."

@@ -559,12 +559,15 @@ class ParkedTabOpsTest {
     }
 
     @Test fun oneShotUsageFetchUsesTheExecTransportAndReportsNoTransportAsFalse() = runTest {
-        val exec = FakeExec(out = "{}")
+        val exec = FakeExec(out = """{"five_hour":{"utilization":42.0,"resets_at":null}}""")
         val w = wire(exec)
         val usage = UsageService(w.scope, w.registry, w.tabs, { false }, { _, _ -> })
         assertEquals(true, usage.fetchRateLimitsOnce("s1", null))
         assertEquals(1, exec.calls.size)
         assertEquals(false, UsageService(w.scope, wire(null).registry, w.tabs, { false }, { _, _ -> }).fetchRateLimitsOnce("s1", null))
+        for (out in listOf("{}", """{"error":{"type":"authentication_error"}}""", "{}\nHTTP:429")) wire(FakeExec(out = out)).let {
+            assertEquals(false, UsageService(it.scope, it.registry, it.tabs, { false }, { _, _ -> }).fetchRateLimitsOnce("s1", null), "no limits in $out")
+        }
     }
 
     /** F5l: the usage loops of a server never run ccusage; the dashboard's one-shot does, once per call. */

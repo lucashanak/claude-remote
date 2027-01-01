@@ -3,6 +3,29 @@
      MainActivity: a static shortcut's launch clears the target task, which would destroy MainActivity and with it
      every live SSH tab. The trampoline lives in its own task, so only that one is cleared. -->
 <shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
+    <!-- A launcher shows about four, in this order: the assistant's two come first. -->
+    <shortcut
+        android:shortcutId="dictate"
+        android:enabled="true"
+        android:icon="@drawable/ic_qa_dictate"
+        android:shortcutShortLabel="@string/qa_dictate"
+        android:shortcutLongLabel="@string/qa_dictate_long">
+        <intent
+            android:action="com.clauderemote.action.DICTATE"
+            android:targetPackage="com.clauderemote.android"
+            android:targetClass="com.clauderemote.QuickAccessActivity" />
+    </shortcut>
+    <shortcut
+        android:shortcutId="write"
+        android:enabled="true"
+        android:icon="@drawable/ic_qa_write"
+        android:shortcutShortLabel="@string/qa_write"
+        android:shortcutLongLabel="@string/qa_write_long">
+        <intent
+            android:action="com.clauderemote.action.WRITE"
+            android:targetPackage="com.clauderemote.android"
+            android:targetClass="com.clauderemote.QuickAccessActivity" />
+    </shortcut>
     <shortcut
         android:shortcutId="jarvis"
         android:enabled="true"

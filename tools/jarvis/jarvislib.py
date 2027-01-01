@@ -201,6 +201,18 @@ TRUST_HEAD = re.compile(r"^\s*(?:Accessing workspace:|Trust this folder\?)\s*$")
 TRUST_FOOT = re.compile(r"[Ee]nter to confirm")
 TRUST_CZ = "důvěra ke složce"
 DIALOG_CZ = "dialog, který neznám; podívej se na něj v aplikaci"
+# F9 C: a resumed conversation that another login started (OwnerDialog.kt knows the same two dialogs). The first opens on
+# "Exit Claude Code", the second ("the new account gets to see the history") on "Go Back". Read only in their whole
+# shape, with nothing below them; the login stands in the first one twice and both must be the same.
+OWNER_CZ = "dialog cizího účtu"
+OWNER2_CZ = "druhý dialog cizího účtu, dokončit jde jen v aplikaci"
+OWNER_STATES = {"owner": OWNER_CZ, "owner2": OWNER2_CZ}  # by screen_state
+_OWNER_FOOT = r"(?: [Ee]nter to confirm · [Ee]sc to [a-z ]+)"
+OWNER_ASK = re.compile(r"This session belongs to another account (?:Started as [^❯]+? )?Logged in as (?P<label>[^❯]+?) "
+                       r"(?P<exit>❯ )?Exit Claude Code (?P<login>❯ )?Change login (?P<copy>❯ )?Copy to (?P=label) "
+                       r"and continue" + _OWNER_FOOT)
+OWNER_COPY = re.compile(r"Copy this session to (?P<label>[^❯]+?)\? (?:[^❯]*? )??(?P<go>❯ )?Continue (?P<back>❯ )?Go Back"
+                        + _OWNER_FOOT + "?")
 
 
 def screen_rows(screen):
@@ -272,6 +284,28 @@ def trust_lines(screen):
 
 def trust_dialog(screen):
     return trust_lines(screen) is not None
+
+
+def owner_screen(screen):
+    """F9 C: the dialog of another account on the screen, or None: {stage: 1 | 2, label (the login it names), focus:
+    exit | login | copy, or go | back, top (the row of its title), text (without the pointer)}."""
+    if not isinstance(screen, str):
+        return None
+    raw = screen_rows(screen)
+    # Claude wraps its rows itself on a narrow pane, so they are joined with one blank
+    rows = [" ".join(l.split()) for l in dialog_lines(screen)]
+    for top in range(len(rows) - 1, -1, -1):
+        if not rows[top].startswith(("This session", "Copy this")):
+            continue
+        text = " ".join(l for l in rows[top:] if l)
+        stage, m = next(((n, m) for n, m in ((1, OWNER_ASK.fullmatch(text)), (2, OWNER_COPY.fullmatch(text))) if m), (0, None))
+        if m:
+            on = [k for k, v in m.groupdict().items() if v and k != "label"]
+            # `❯` + a no-break space is Claude's input box, never a focus
+            if len(on) != 1 or any("❯\u00a0" in l for l in raw[top:]):
+                return None
+            return {"stage": stage, "label": m["label"], "focus": on[0], "top": top, "text": text.replace("❯ ", "")}
+    return None
 
 
 _CHOICE = re.compile(r"^\s*❯\s+\S", re.M)
@@ -1132,6 +1166,27 @@ def question_line(raw, end):
     return line, True
 
 
+ANSWER_QUESTION_MAX = 1000  # a longer question is never answered through Jarvis
+CLOSING_MAX = 2000
+
+
+def closing_of(text, n=CLOSING_MAX):
+    """The end of an answer as one escaped line of at most `n` characters, from a whole word on. The filter reads all
+    of `text` before the cut: an instruction anywhere in it hides everything."""
+    line = safe_text(text, sys.maxsize)
+    if len(line) > n:
+        tail = line[-(n - 1):]
+        line = "…" + (tail.partition(" ")[2] or tail)
+    return line
+
+
+def answer_code(raw, h, closing):
+    """The code of a question that stands whole in `closing` (closing_of), else None."""
+    q = safe_text(raw, sys.maxsize)
+    ok = h and q and q != HIDDEN and len(q) <= ANSWER_QUESTION_MAX and q in closing
+    return "q-" + h if ok else None
+
+
 def question_id(s):
     """The hash Lukáš's answer names the question by (`cr-mail answer --q`, F5g V2), or None when its whole text cannot
     be read: a cut or hidden question is never answered through Jarvis."""
@@ -1697,6 +1752,9 @@ def build_sessions(env, regs, panes, manifest, fold, self_name=None, tr_cache=No
                 # I1 without capture-pane: the record was keyed through its pane (live pane of THIS session, pid below
                 # the pane's process); a record keyed by its stored name only is never verified
                 s["verified"] = id(r) in on_pane
+                if s["verified"] and s["state"] == "waiting" and s["waitingFor"] == "dialog open" \
+                        and (seen := screen_state(env, r.pane, tr_cache, now_ms)) in OWNER_STATES:
+                    s["waitingFor"] = OWNER_STATES[seen]  # F9 C: the registry does not say which dialog
             else:
                 s["account"] = man.get("accountSlug")
                 s["cwd"] = man.get("folder")
@@ -1736,10 +1794,10 @@ def build_sessions(env, regs, panes, manifest, fold, self_name=None, tr_cache=No
                     # sessions sat on the trust dialog for days while Jarvis called them idle)
                     seen = screen_state(env, main_pane.get(name), tr_cache, now_ms)
                     s["screen"], s["screenPane"] = seen, main_pane.get(name)
-                    if seen in ("trust", "dialog"):
+                    if seen in ("trust", "owner", "owner2", "dialog"):
                         # F5m: a dialog of a newer Claude we do not know is said too, never silently "unknown"
                         s["state"], s["stateInferred"] = "waiting", True
-                        s["waitingFor"] = TRUST_CZ if seen == "trust" else DIALOG_CZ
+                        s["waitingFor"] = {"trust": TRUST_CZ, **OWNER_STATES}.get(seen, DIALOG_CZ)
                         # rev-f5d LOW: a stateSince from an event of the PREVIOUS life would make a fresh dialog
                         # look hours old (stale, never told): this life starts at the process start
                         if born and born > (s.get("stateSince") or 0):
@@ -1809,7 +1867,7 @@ SCREEN_TTL_MS = 30 * 1000
 
 
 def screen_state(env, pane, cache, now_ms):
-    """'trust' | 'dialog' (one we do not know) | 'idle' | None from one read-only capture of the pane, cached for 30 s
+    """'trust' | 'owner' / 'owner2' (another account's, its first / second dialog) | 'dialog' (one we do not know) | 'idle' | None from one read-only capture of the pane, cached for 30 s
     in `cache` (jarvis-d's transcript cache: the 8 sessions without a record must not cost a tmux call each every 5 s).
     """
     if not pane:
@@ -1822,6 +1880,8 @@ def screen_state(env, pane, cache, now_ms):
     res = None
     if trust_dialog(raw):
         res = "trust"
+    elif own := owner_screen(raw):
+        res = "owner" if own["stage"] == 1 else "owner2"
     elif dialog_like(raw):
         res = "dialog"
     elif raw:

@@ -208,6 +208,19 @@ class SettingsTrapsTest(unittest.TestCase):
                   "cr-mail off"):
             self.assertIn(s, md)
 
+    def test_f9b_a_long_dialog_is_decided_in_its_session(self):
+        with open(os.path.join(SRC, "CLAUDE.jarvis.md"), encoding="utf-8") as f:
+            md = " ".join(f.read().split())
+        self.assertIn("dialog přímo v jeho session", md)
+        self.assertNotIn("Vše jde schválit i v aplikaci", md)
+        self.assertIn("návrh nevznikl, „ano“ tady nic neschválí", md)
+
+    def test_f9a_an_answer_after_a_wake_may_be_proposed(self):
+        with open(os.path.join(SRC, "CLAUDE.jarvis.md"), encoding="utf-8") as f:
+            md = " ".join(f.read().split())
+        self.assertIn("V hovoru jen jeho slova; po probuzení ji smíš navrhnout sám, když je u otázky „navrhni:“.", md)
+        self.assertIn("u „zatím jen řekni“ nenavrhuj nic", md)
+
     def test_f5g_short_answers_with_the_content(self):
         with open(os.path.join(SRC, "CLAUDE.jarvis.md"), encoding="utf-8") as f:
             md = f.read()
@@ -221,6 +234,13 @@ class SettingsTrapsTest(unittest.TestCase):
         import cr_digest
         self.assertIn("nejvýš dvě věty", cr_digest.WAKE_HEAD)
         self.assertNotIn("1–3", cr_digest.WAKE_HEAD)
+
+    def test_f9c_the_proposal_for_the_dialogs_of_another_account(self):
+        with open(os.path.join(SRC, "CLAUDE.jarvis.md"), encoding="utf-8") as f:
+            md = f.read()
+        self.assertIn("`propose --owner-all`", md)
+        r = bash("cr-approve propose --owner-all")
+        self.assertEqual(r.returncode, 0, r.stderr)
 
     def test_review5_session_text_never_changes_the_items(self):
         with open(os.path.join(SRC, "CLAUDE.jarvis.md"), encoding="utf-8") as f:

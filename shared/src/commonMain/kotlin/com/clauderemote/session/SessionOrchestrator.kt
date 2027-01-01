@@ -549,9 +549,10 @@ class SessionOrchestrator(
 
     /**
      * One-shot usage fetch for a login nothing is polling — used by the
-     * all-accounts usage page on open and on refresh. Returns false when the
-     * numbers couldn't be refreshed (no connection, timeout, or a 429 from a
-     * quota shared with the statusline), leaving the last known values on screen.
+     * all-accounts usage page on open and on refresh, and by the "Switch account"
+     * dialog on open. Returns false when the numbers couldn't be refreshed (no
+     * connection, timeout, an answer without limits such as a lapsed login, or a
+     * 429 from a quota shared with the statusline), leaving the last known values on screen.
      */
     suspend fun refreshAccountUsage(serverId: String, accountSlug: String?): Boolean =
         usageService.fetchRateLimitsOnce(serverId, accountSlug)
@@ -4501,6 +4502,9 @@ class SessionOrchestrator(
 
     /** Test seam of [voiceRun]: whether there is a connection to the server, null = look. */
     internal var voiceTransportForTest: Boolean? = null
+
+    /** The server [voiceRun] asks now, null = none. */
+    fun voiceServerId(): String? = jarvisServer(tabManager.tabs.value, emptyList())?.id
 
     /**
      * One call of `cr-voice` on Jarvis' server. What was said goes on stdin, never in the exec request nor in the log. No

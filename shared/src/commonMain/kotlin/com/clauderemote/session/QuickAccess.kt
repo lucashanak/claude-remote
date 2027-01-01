@@ -8,7 +8,7 @@ import com.clauderemote.model.SessionStatus
  * Where a one-tap "quick access" goes: Jarvis' tab, the Velín, or the Velín's Jarvis tab (his merged notification).
  * [listens] = it opens the microphone, so an intent needs the token of [QuickAccess.authorize].
  */
-enum class QuickTarget(val listens: Boolean = false) { JARVIS, VELIN, JARVIS_NEWS, JARVIS_TALK(listens = true), DICTATE(listens = true), WRITE }
+enum class QuickTarget(val listens: Boolean = false) { JARVIS, VELIN, JARVIS_NEWS, JARVIS_TALK(listens = true), DICTATE(listens = true), WRITE, ASK(listens = true), TASKS }
 
 /** What a tap on Jarvis does, given what this device knows ([QuickAccess.route]). */
 sealed interface JarvisRoute {
@@ -41,6 +41,20 @@ object QuickAccess {
     const val ACTION_VELIN = "com.clauderemote.action.VELIN"
     /** Jarvis' conversation mode (F5a): opens his tab and starts talking. */
     const val ACTION_JARVIS_TALK = "com.clauderemote.action.JARVIS_TALK"
+
+    /** The static shortcuts and the widget's buttons; taken only through the trampoline's token when they listen. */
+    const val ACTION_DICTATE = "com.clauderemote.action.DICTATE"
+    const val ACTION_WRITE = "com.clauderemote.action.WRITE"
+    const val ACTION_ASK = "com.clauderemote.action.ASK"
+    const val ACTION_TASKS = "com.clauderemote.action.TASKS"
+
+    fun actionOf(target: QuickTarget): String? = when (target) {
+        QuickTarget.DICTATE -> ACTION_DICTATE
+        QuickTarget.WRITE -> ACTION_WRITE
+        QuickTarget.ASK -> ACTION_ASK
+        QuickTarget.TASKS -> ACTION_TASKS
+        else -> null
+    }
 
     /** The extra form of the same request ("jarvis" / "velin"), for intents that keep the MAIN action. */
     const val EXTRA_TARGET = "quick_access"
@@ -84,6 +98,10 @@ object QuickAccess {
         ACTION_JARVIS -> QuickTarget.JARVIS
         ACTION_VELIN -> QuickTarget.VELIN
         ACTION_JARVIS_TALK -> QuickTarget.JARVIS_TALK
+        ACTION_DICTATE -> QuickTarget.DICTATE
+        ACTION_WRITE -> QuickTarget.WRITE
+        ACTION_ASK -> QuickTarget.ASK
+        ACTION_TASKS -> QuickTarget.TASKS
         else -> when (extra?.trim()?.lowercase()) {
             "jarvis" -> QuickTarget.JARVIS
             "velin", "velín" -> QuickTarget.VELIN
@@ -91,6 +109,8 @@ object QuickAccess {
             "jarvis-talk" -> QuickTarget.JARVIS_TALK
             "dictate" -> QuickTarget.DICTATE
             "write" -> QuickTarget.WRITE
+            "ask" -> QuickTarget.ASK
+            "tasks" -> QuickTarget.TASKS
             else -> null
         }
     }

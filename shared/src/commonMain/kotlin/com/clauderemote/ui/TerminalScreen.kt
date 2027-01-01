@@ -261,6 +261,8 @@ fun TerminalScreen(
     /** Mark or unmark (serverId, tmux name) as a priority session; null hides the controls. */
     onTogglePriority: ((serverId: String, tmuxName: String) -> Unit)? = null,
     onSwitchAccount: ((sessionId: String, accountSlug: String?) -> Unit)? = null,
+    /** The limits shown in the "Switch account" dialog, for the active session's server. */
+    switchUsage: AccountUsageSource? = null,
     /**
      * A physical keyboard is attached. Together with a landscape window this
      * switches on keyboard mode — see [keyboardMode] below. Only Android sets
@@ -369,7 +371,8 @@ fun TerminalScreen(
     var showRenameDialog by remember { mutableStateOf(false) }
     var moreMenu by remember { mutableStateOf(false) }
     var showRestartConfirm by remember { mutableStateOf(false) }
-    var showSwitchAccountDialog by remember { mutableStateOf(false) }
+    // of one session: when another becomes active under the open dialog, "Switch" must not restart that one
+    var showSwitchAccountDialog by remember(activeTabId) { mutableStateOf(false) }
     // File download / image preview state
     var showDownloadDialog by remember { mutableStateOf(false) }
     // Session and the path tapped in its answer, awaiting confirmation.
@@ -1065,6 +1068,7 @@ fun TerminalScreen(
                             showSwitchAccountDialog = false
                             onSwitchAccount?.invoke(activeSession.id, slug)
                         },
+                        usage = switchUsage,
                     )
                 }
 

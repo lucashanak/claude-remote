@@ -23,10 +23,27 @@ class AndroidAppWiringTest {
         assertEquals(emptySet(), needed - handled)
     }
 
-    /** The activity takes these changes itself, so a resource of a night or language variant would never be loaded. */
+    /**
+     * The activity takes these changes itself, so a resource of a night or language variant would never be loaded. The one
+     * exception: the home screen widget's colours, which the launcher loads when it inflates the widget.
+     */
     @Test fun noResourceDependsOnTheLookOrTheLanguage() {
         val dirs = File(main, "res").list()!!.filter { d -> d.split('-').drop(1).any { it == "night" || Regex("[a-z]{2}|b\\+.*").matches(it) } }
-        assertEquals(emptyList(), dirs)
+        assertEquals(listOf("values-night"), dirs)
+        assertEquals(listOf("widget_colors.xml"), File(main, "res/values-night").list()!!.toList())
+        val night = File(main, "res/values-night/widget_colors.xml").readText()
+        val names = Regex("name=\"([^\"]*)\"").findAll(night).map { it.groupValues[1] }.toList()
+        // nothing but colours, and only the widget's
+        assertEquals(names.size, Regex("<color ").findAll(night).count())
+        assertEquals(Regex("<(?![?!/])").findAll(night).count(), names.size + 1)
+        assertTrue(names.isNotEmpty() && names.all { it.startsWith("widget_") }, "$names")
+        val use = Regex("(@color/|R\\.color\\.)(${names.joinToString("|")})\\b")
+        val users = File(main, ".").walkTopDown().filter { it.isFile && it.extension in setOf("xml", "kt", "java") && use.containsMatchIn(it.readText()) }.toList()
+        assertTrue(users.isNotEmpty())
+        users.forEach { f ->
+            val widgets = f.parentFile.name == "layout" && f.name.startsWith("voice_widget") || f.parentFile.name == "drawable" && f.name.startsWith("widget_")
+            assertTrue(widgets, "${f.name} uses a colour that follows the night")
+        }
     }
 
     @Test fun anAnswerWithoutARunningAppIsRefusedOnThePhoneAndOnTheWatch() {

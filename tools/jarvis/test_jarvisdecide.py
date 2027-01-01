@@ -5,6 +5,7 @@ import io
 import json
 import os
 import subprocess
+import sys
 import time
 import unittest
 from unittest import mock
@@ -14,6 +15,9 @@ import jarvis_d as D
 import jarvisalert as JA
 import jarvisdecide as JD
 import jarvislib as J
+import jarvismail as M
+import jarvisops as JO
+import test_jarvismail as TM
 from jarvis_fixtures import Fx, T0, assistant, ev_line, user
 
 P = "claude-server-p-yolo--"
@@ -438,6 +442,161 @@ class MorningTest(Base):
         self.assertIn("a 4 další.", text)
         self.assertEqual(text.count("se ptá"), 3)
 
+    # ---- F9: the old ones
+
+    def row(self, i, age, kind="question", sure=True, **kw):
+        return dict({"name": P + f"s{i}", "short": f"s{i}", "kind": kind, "text": f"Mám to {i}?", "ageMs": age, "sure": sure,
+                     "settled": False, "holds": False, "blocks": "", "later": False, "key": f"k{i}"}, **kw)
+
+    def text(self, rows, **kw):
+        return JD.morning_text(self.fx.env(), rows, at(9), **kw)
+
+    def test_f9_fresh_certain_first_and_the_old_ones_only_counted(self):
+        rows = [self.row(0, H, "maybe", sure=False)] + [self.row(i, H) for i in range(1, 5)] \
+            + [self.row(i, 4 * 24 * H) for i in range(5, 9)]
+        t = self.text(rows)
+        self.assertEqual(t, "Dobré ráno, pane. Čeká pět rozhodnutí, z toho jedno jen asi: s1 se ptá: «Mám to 1?»; s2 se ptá: «Mám to 2?»; "
+                            "s3 se ptá: «Mám to 3?»; a 2 další. Rozhodnutí starších než tři dny: čtyři.")
+
+    def test_f9_three_days_to_the_millisecond(self):
+        day3 = 3 * 24 * H
+        rows = [self.row(1, day3), self.row(2, day3 + 1), self.row(3, None), self.row(4, day3 + 1, "perm")]
+        self.assertEqual([[d["short"] for d in g] for g in JD.split(rows)], [["s1", "s3"], ["s4"], ["s2"]])
+
+    def test_f9_an_old_one_something_waits_for_is_never_only_counted(self):
+        rows = [self.row(1, 90 * H, "need", blocks="web"), self.row(2, 90 * H, "need", holds=True), self.row(3, 90 * H, "need")]
+        self.assertEqual([[d["short"] for d in g] for g in JD.split(rows)], [["s1", "s2"], [], ["s3"]])
+
+    def test_f9_what_he_put_off_never_hides_a_new_question(self):
+        self.session("a", "Mám to spustit?", H)
+        need = [{"name": P + "a", "text": f"Stará {i}?", "since": at(9) - (100 - i) * H, "blocks": "web", "id": f"n-{i}"} for i in range(4)]
+        with mock.patch.object(JD, "needs", return_value=need):
+            for _ in range(2):  # the fourth shows itself once three are put off
+                JD.put_later(self.fx.env(), [d["key"] for d in self.rows() if d["kind"] == "need"], at(9))
+            got = self.rows()
+        self.assertIn("question", [d["kind"] for d in got if not d["later"]])
+
+    def test_f9_an_old_dialog_is_named_and_never_put_off(self):
+        self.assertEqual(self.text([self.row(1, 90 * H, "ask")]), "Dobré ráno, pane. Déle než tři dny stojí na dialogu: s1.")
+
+    def test_f9_the_line_ends_with_the_whole_question_however_long_it_is(self):
+        rows = [self.row("x" * 60 + str(i), H, text="Mám " + "opravdu " * 40 + "?") for i in range(5)] \
+            + [self.row("y" * 60 + str(i), H, "limit") for i in range(5)] + [self.row("z" * 60 + str(i), 90 * H, "perm") for i in range(5)]
+        ask = JD.later_sentence(12)
+        t = self.text(rows, proofs=["důkaz " * 6] * 3, ask=ask)
+        self.assertLessEqual(len(t), JA.TEXT_MAX)
+        self.assertIsNotNone(JO.before_sentence(t, ask))
+
+    def test_f9_the_question_in_all_its_shapes(self):
+        for n, start in ((1, "Mám jedno rozhodnutí starší než tři dny odložit, dokud v něm"), (2, "Mám dvě rozhodnutí starší než"),
+                         (5, "Mám pět rozhodnutí starších než"), (12, "Mám 12 rozhodnutí starších než tři dny odložit, dokud v nich")):
+            q = JD.later_sentence(n)
+            self.assertTrue(q.startswith(start), q)
+            self.assertTrue(q.endswith(" nebude něco nového? Ano?"), q)
+            self.assertEqual(J.safe_text(q, 400), q)
+
+    def test_f9_a_settled_old_one_is_not_named_unless_a_goal_stands_on_it(self):
+        self.assertIsNone(self.text([self.row(1, 90 * H, settled=True)]))
+        self.assertIn("cíl na tom dál stojí: s1", self.text([self.row(1, 90 * H, "need", settled=True, holds=True)]))
+
+    def ops(self):
+        env = self.fx.env()
+        self.mail = M.Mail(env)
+        return JO.Ops(env, mail=self.mail, spawn=lambda x: None)
+
+    def props(self):
+        return [(r["kind"], r["state"]) for r in self.ops().all()]
+
+    def kinds(self):
+        return [a["kind"] for a in JA.read_alerts(self.fx.env())]
+
+    def say(self, word, ms, rows=()):
+        tr = self.fx.transcript("/w/jarvis", "eeeeeeee-0000", list(rows))
+        self.fx.clock.ms = ms
+        o = self.ops()
+        return [o.run(x)[0]["state"] for x in o.decide_on_prompt(
+            word, None, ms, waiting=o.candidates(word, tr), cur_id="p-1", transcript=tr)]
+
+    def test_f9_from_the_question_to_a_shorter_morning_and_back(self):
+        old = self.session("stara", "Mám smazat zálohu?", 80 * H)
+        self.session("nova", "Mám to spustit?", H)
+        self.tick(self.worker(), at(9))
+        self.assertEqual(self.kinds(), ["jask"])
+        self.assertTrue(self.told()[0].endswith("«Mám to spustit?». " + JD.later_sentence(1)), self.told())
+        self.assertEqual(self.say("ano", at(9, 25)), ["done"])  # nothing said since his /clear, and longer than 10 minutes
+        self.assertEqual([(d["short"], d["later"]) for d in self.rows()], [("stara", True), ("nova", False)])
+        self.assertIn("stara: odpověď končí otázkou «Mám smazat zálohu?» · 3 d · odpověď ", self.run_cli("decisions"))
+        self.assertEqual(self.run_cli("decisions").count(" · odloženo"), 1)
+        self.assertIn("Na tebe čekají dvě věci.", self.run_cli("decisions", "--say"))
+        self.assertEqual([len(json.loads(self.run_cli("briefing", w, "--json"))["inbox"]) for w in ("morning", "evening")], [1, 2])
+        self.tick(self.worker(), at(9, day=7))
+        self.assertEqual(self.told()[1], "Dobré ráno, pane. Čeká jedno rozhodnutí: nova se ptá: «Mám to spustit?».")
+        ms = at(10, day=7)
+        self.fx.transcript("/w/stara", "abcdef01-0000", [user("a dál?", iso(ms - 2000)), assistant("Mám smazat zálohu?", iso(ms - 1000))])
+        self.fx.registry(old, 110, "%1", status="idle", sid="abcdef01-0000", cwd="/w/stara", status_at=ms)
+        self.tick(self.worker(), at(9, day=8))
+        self.assertIn("stara se ptá", self.told()[2])
+
+    def test_f9_a_yes_after_half_an_hour_or_after_another_answer_puts_nothing_off(self):
+        self.session("stara", "Mám smazat zálohu?", 80 * H)
+        self.tick(self.worker(), at(9))
+        self.assertEqual(self.say("ano", at(9, 31)), [])
+        self.assertEqual(self.say("ano", at(9, 5), [user("co je nového?", iso(at(9, 1))), assistant("Nic, pane.", iso(at(9, 2)))]), [])
+        self.assertEqual(JD.read_later(self.fx.env()), {})
+
+    def test_f9_after_a_no_a_week_without_the_question(self):
+        self.session("stara", "Mám smazat zálohu?", 80 * H)
+        self.tick(self.worker(), at(9))
+        self.assertEqual((self.say("ne", at(9, 5)), self.props()), ([], [("later", "rejected")]))
+        self.tick(self.worker(), at(9, day=7))
+        self.assertEqual((self.kinds()[1], self.told()[1]), ("jsay", "Dobré ráno, pane. Rozhodnutí starších než tři dny: jedno."))
+        self.fx.clock.ms = at(9, day=13)
+        self.session("dalsi", "Mám to vydat?", 80 * H)
+        self.tick(self.worker(), at(9, day=13))
+        self.assertEqual(self.kinds()[2], "jsay")
+        self.tick(self.worker(), at(9, 10, day=14))
+        self.assertEqual(self.kinds()[3], "jask")
+
+    def test_f9_no_answer_asks_again_the_next_morning_with_one_proposal(self):
+        self.session("stara", "Mám smazat zálohu?", 80 * H)
+        self.tick(self.worker(), at(9))
+        self.tick(self.worker(), at(9, day=7))
+        self.assertEqual(self.kinds(), ["jask", "jask"])
+        self.assertEqual(sorted(self.props()), [("later", "dropped"), ("later", "proposed")])
+
+    def test_f9_a_line_that_never_went_out_cannot_be_answered(self):
+        self.session("stara", "Mám smazat zálohu?", 80 * H)
+        with mock.patch.object(JA.AlertFile, "write", side_effect=OSError("full")), self.assertRaises(OSError):
+            self.tick(self.worker(), at(9))
+        self.assertEqual(self.props(), [("later", "proposed")])
+        rec, = self.ops().all()
+        self.assertEqual(JO.heard(rec, rec["title"], self.fx.transcript("/w/jarvis", "eeeeeeee-0000", [])), (None, 0))
+        self.assertEqual(self.say("ano", at(9, 1)), [])
+        self.assertEqual(JD.read_later(self.fx.env()), {})
+
+    def test_f9_another_question_the_off_switch_or_an_error_leaves_a_plain_line(self):
+        self.session("stara", "Mám smazat zálohu?", 80 * H)
+        plain = "Dobré ráno, pane. Rozhodnutí starších než tři dny: jedno."
+        with mock.patch.object(M.Mail, "_pending", lambda m: 1):
+            self.tick(self.worker(), at(9))
+        with mock.patch.object(JO.Ops, "propose", side_effect=OSError("full")):
+            self.tick(self.worker(), at(9, day=7))
+        open(self.fx.env().path("off"), "w").close()
+        self.tick(self.worker(), at(9, day=8))
+        self.assertEqual((self.kinds(), self.told()), (["jsay"] * 3, [plain] * 3))
+        self.assertEqual(self.props(), [])
+
+    def test_f9_a_broken_list_puts_nothing_off(self):
+        self.session("stara", "Mám smazat zálohu?", 80 * H)
+        os.makedirs(self.fx.env().state_dir, exist_ok=True)
+        for raw in ("[]", '{"a": ', '{"a": "x"}'):
+            with open(self.fx.env().path("later.json"), "w") as f:
+                f.write(raw)
+            self.assertEqual([d["later"] for d in self.rows()], [False], raw)
+        JD.put_later(self.fx.env(), ["k"], T0)
+        JD.put_later(self.fx.env(), ["n"], T0 + 31 * 24 * H)
+        self.assertEqual(JD.read_later(self.fx.env()), {"n": T0 + 31 * 24 * H})
+
     def test_proofs_limits_and_the_stopped_are_news(self):
         t = JD.morning_text(self.fx.env(), [], at(9), ["Export do PDF"], ["pokus"])
         self.assertEqual(t, "Dobré ráno, pane. Přes noc hotovo s důkazem: Export do PDF. Přes noc skončil Claude v: pokus.")
@@ -478,6 +637,31 @@ class MorningTest(Base):
         self.assertEqual(sum("rozhodnutí" in t for t in self.told()), 1)
         D.Daemon(self.fx.env()).tick()
         self.assertEqual(sum("rozhodnutí" in t for t in self.told()), 1)
+
+
+class MutationTest(unittest.TestCase):
+    """F9: (module, class or function, code, mutant, the test)."""
+    M = "MorningTest.test_f9_"
+    FLOW, PLAIN = M + "from_the_question_to_a_shorter_morning_and_back", M + "another_question_the_off_switch_or_an_error_leaves_a_plain_line"
+    MUTANTS = {
+        "sure-first": (JD, "split", 'key=lambda d: not d["sure"]', "key=lambda d: 0", M + "fresh_certain_first_and_the_old_ones_only_counted"),
+        "edge": (JD, "_aged", "> OLD_MS", ">= OLD_MS", M + "three_days_to_the_millisecond"),
+        "dialogs": (JD, "split", 'and d["kind"] not in DIALOGS', "", M + "three_days_to_the_millisecond"),
+        "room": (JD, "morning_text", "(len(end) + 1 if end else 0)", "0", M + "the_line_ends_with_the_whole_question_however_long_it_is"),
+        "shape": (JD, "later_sentence", "'starší', 'starších'", "'starších', 'starší'", M + "the_question_in_all_its_shapes"),
+        "stays": (JD, "split", " and not _stays(d)", "", M + "an_old_one_something_waits_for_is_never_only_counted"),
+        "left-out": (JD, "split", 'and not d.get("later")', "", FLOW),
+        "minutes": (JO, "Ops", 'YES_MS.get(rec["kind"], YES_MAX_MS)', "YES_MAX_MS", FLOW),
+        "no": (JD, "Morning", 'r["state"] == "rejected"', "False", M + "after_a_no_a_week_without_the_question"),
+        "week": (JD, "Morning", '< MAX_AGE_MS for r', "< 2 * MAX_AGE_MS for r", M + "after_a_no_a_week_without_the_question"),
+        "pending": (JD, "Morning", "or self.mail._pending()", "", PLAIN),
+        "off": (JD, "Morning", "or ops.off()", "", PLAIN),
+        "one": (JO, "Ops", 'r["kind"] == "later" and r["state"] == "proposed"]', "False]", M + "no_answer_asks_again_the_next_morning_with_one_proposal"),
+        "unasked": (JO, "heard", "if at and (0 if", "if (0 if", M + "a_line_that_never_went_out_cannot_be_answered"),
+    }
+
+    def test_every_rule_fails_its_test_without_it(self):
+        TM.run_mutants(self, sys.modules[__name__], self.MUTANTS)
 
 
 if __name__ == "__main__":

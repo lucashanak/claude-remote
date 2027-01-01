@@ -758,6 +758,11 @@ nothing.
   the same list. `cr-digest briefing --summary` starts its summary with the counts (waiting things, open tasks), said by the code;
   the local model only adds up to two sentences, waits at most 25 s, and a sentence of it with a number is dropped. Texts of sessions are data: hidden when they look like an order, at most 3 items per session
   (a `need` an approved goal stands on is never cut and does not count).
+- **The morning line (F9)** counts and shows only what is at most 3 days old, certain before "asi". Older dialogs are only
+  named; an old need that blocks something or holds a goal stays among the fresh. For the rest of the old ones it ends with a question (a `jask`, proposal kind `later`): his "ano" within 30 minutes
+  puts their keys into `<state>/later.json` (30 days), and the morning line and briefing leave them out; `cr-digest decisions` still
+  shows them, marked "odloženo", and a new answer of the session has another key, so it is back. After a "no" he is not asked
+  for 7 days, the line only gives their number.
 - **A goal** (`cr-goal`, `jarvisgoal.py`) belongs to one lead session: title, acceptance criteria, folder, `need`s. No steps, no
   members. State is the fold of the events in `<state>/goals.jsonl` (append under `goals.lock`, 0600, size caps); an unreadable
   line pauses every goal approved before it. Only the claude of the lead's own session (or its descendant) may write its status.
@@ -765,6 +770,12 @@ nothing.
   (`JarvisProposalKind.GOAL`). It is bound to a fingerprint of title, criteria, lead name without `--u-<account>` and real
   folder, lasts 7 days, and is announced by jarvis-d in every mode; both jarvis-d and `cr-goal push` push nothing before that. `cr-goal approve|resume` always
   refuse, the gate does not let Jarvis call them.
+- **A goal Jarvis proposes himself (F9)**: once a day, 10:00 to 18:00 Prague, when Lukáš wrote somewhere in the last 30 minutes and no
+  other question is open, `jarvisalert._idea` wakes him with at most 2 sessions picked by `jarvisgoal.ideas` (a lead's draft
+  nobody proposed, else a session without a goal where Lukáš spoke in the last day). `cr-goal` itself lets him open and propose one
+  a day without Lukáš's word. The sentence says that the lead gets a message about it, and after the yes the code sends that
+  fixed text (mail `auto: "goal"`). A draft of his that nobody touched is closed when its proposal was refused or expired;
+  the session rests 7 days, and a "no" stops these wakes for 7 days.
 - **Pushing** is decided by code (`jarvisgoal.check`), the same for jarvis-d and `cr-goal push`, and once more right before the
   paste and before a late Enter. The line is a fixed text with the approved title in it. It needs a sign the lead gave itself:
   `mandate` an open `need --reversible`, `unblocked` a `status --waits` that is over. That sign (for `mandate` every open `need`) must
@@ -784,6 +795,27 @@ nothing.
 - **"Ano"** counts for every kind only within 10 minutes of the sentence Jarvis's last turn ended with, and when exactly one
   proposal matches (`jarvisops.SENTENCES`; a kind without a rule fails a test). Proposals of kind `approve` and answers stand
   12 h, goals 24 h; after the first 10 minutes they hold no wakes.
+- **One wake offers one kind of proposal**, picked by code in the order of `cr_digest.WAKE_OFFERS` (dialog, another account's
+  dialog, question, move, goal). The entries that had to
+  give way are named in `wakes/<id>.later`; jarvis-d keeps them in `later` and wakes Jarvis with them again once no proposal
+  is hot. A question comes with the whole end of the answer (≤ 2000 characters) and, when `jarvismail.wake_question` allows it,
+  the `cr-mail answer` to propose; `ANSWER_STOP` anywhere in the turn still sends it to the app, and so does, after a wake,
+  `IRREVERSIBLE` in the words before the question, which his sentence does not say. The offered entry comes first; one that does
+  not fit goes to `.later` too, and `.later` counts also when Jarvis gave no reply. The rules at the end of
+  `cr-digest wake` have their room before the entries.
+
+### Another account's dialog (F9, `jarvisapprove`)
+
+A proposal of kind `approve` with `args.owner`; one sentence names at most 5 sessions, all of it within 400 characters, and
+only those named are acted on.
+- **Another account's dialog** (`cr-approve propose --owner-all`; the same two dialogs as `OwnerDialog.kt`).
+  `jarvislib.owner_screen` reads it only whole and last on the screen; the registry says just `dialog open`, so the screen is
+  read for it (30 s cache) and `waitingFor` becomes `OWNER_CZ`, told once even over a block told before. Offered only when the
+  account the claude runs on is the manifest's, its e-mail is the one in the dialog and the folder policy allows it. After
+  the yes: Down to Copy, Enter, Up to Continue, Enter, each key by `_press` over the screen just read, never on Exit, Change
+  login or Go Back; done only when Claude's input box is back in the same process.
+- What did not fit into a sentence (`args.rest`: over 5, or another account) is told again once that proposal is done, so the
+  next wake offers it; after a "no" it is not, the next proposal would name the refused ones again.
 
 ### After a restart (`tools/jarvis/jarvisrestart.py`)
 
@@ -923,6 +955,17 @@ Questions live in `voice/asks.jsonl` for 90 days, the excerpts only until answer
   otherwise it saves), Shift+Enter = new line, Escape closes; Enter and Escape of a composition are left to the input method.
   That Enter is swallowed until its release (`VoiceEnter`), and over a raw terminal the panel keeps one window for Writing and
   Sorting, so no repeat reaches a Claude dialog. Phone: Enter is a new line.
+- **Home screen (Android)**: static shortcuts "Diktovat" and "Napsat" first (a launcher shows about four), and a widget
+  (`VoiceHomeWidget`, plain RemoteViews). What it says, what fits and when it redraws is shared code (`ui/VoiceHomeView.kt`,
+  counted by the tasks screen's own `VoiceLists`). It draws from `noBackupFilesDir/voice-widget.json` (`VoiceHomeFeed`):
+  the last state the app read, never a connection or poll of its own. The file goes when the switch goes off or its server is
+  removed (preference listener in `App`), and holds no texts when the server says off. Redraw: a new state, boot, a clock
+  change and one inexact non-waking alarm (midnight Prague, a task's hour, data three hours old). Buttons and the list go
+  through `QuickAccessActivity` (not exported), which gives a listening target its one-time token; "Napsat" opens the field
+  and never the microphone, "Diktovat" and "Wiki" follow the remembered way (`VoiceStarter.open`). Task texts are never
+  logged. With the app lock on only counts are drawn. Labels give way to icons (`VoiceHome.labels`). One redraw at a time
+  (`VoiceHomeRedraw`). A saved dictation, its undo and its correction read the state once (`readSaved`), so the lists
+  follow. Not for the lock screen (`home_screen` only). A changed font size shows at the next redraw.
 - **Questions for the wiki** (`ask`/`answer`, `VoiceAssistant.ask`, `ui/VoiceWikiViews.kt`). The entry is offered only while the last
   `state` had `wiki`; a dictation asks for a missing one again after 5 minutes at the earliest. "Zeptat se wiki" while listening turns
   that dictation into the question (never sorted, not kept in `VoiceQueue`; a dictation without that tap goes as ever). The field
@@ -1076,7 +1119,8 @@ only in the terminal. No (Escape) needs less: the header, the question and the o
 not: a hidden part (`WITHHELD`: `[+N chars]`, `not all shown`, `places not shown`, `approval withheld`), a dialog cut off
 by the pane (`CUT`), a second pointer in its text (`POINTER`), one too big to check (`BIG`). A dialog the script could not
 read whole gets it only when a hook announced it (`perm` / `ask`). The trust dialog is announced by no hook and gets no
-key: Escape there ends Claude.
+key: Escape there ends Claude. A permission too long for Jarvis's sentence, or one Claude hides a part of, is never
+proposed by him (`jarvisapprove.go_to_app`): he sends Lukáš to this card, to refuse it when a part is hidden.
 
 A Bash command takes a tap only when it is one row made of a short list of reading commands (`onlyReads`); every other
 command, a risky or unknown tool, a warning by Claude, a repeated row and text not scrolled to its end take a hold. So

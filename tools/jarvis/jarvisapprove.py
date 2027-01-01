@@ -45,6 +45,10 @@ FOOTER_RE = re.compile(r"[Ee]sc to cancel")  # Claude 2.1.32x "Esc", 2.1.357 and
 FRAME_RE = re.compile(r"╌{10,}\s*$")
 BAR_RE = re.compile(r"^\s*│\s?")
 MORE_RE = re.compile(r"^\s*[↑↓] \d+ more lines?\s*$")  # 2.1.358: the dialog is higher than the pane
+# Claude 2.1.358 does not show all of what a permission would do (the app's WITHHELD in DialogScript, the same signs);
+# looked for without the layout, the width may wrap them
+HIDDEN_RE = re.compile(r"approvalwithheld|cannotbeshown|…\[?\+\d+(?:char|line)")
+HIDDEN_FOOT_RE = re.compile(r"One-time|not(?:all)?shown")  # these only under the options: a command may hold the words
 ASK_RE = re.compile(r"^\s*Ask(?: · (.*)|(\s.*))?$")
 PERM_START_RE = re.compile(r"^\s*Do you want to\b")
 PERM_QUESTION_RE = re.compile(r"^\s*Do you want to\b.*\?\s*$")
@@ -94,7 +98,7 @@ def parse_screen(raw):
     desc, recommended, free}], pointer, tabs, multi, region, exact, top, blanks, odd, shown}. For the fingerprint:
     `region` is the dialog's text without the pointer and the layout, `exact` what a permission would do, or the question
     with its options, with every blank of it. `top` is the row of the dialog's rule, `blanks` the empty rows that another
-    dialog could fill with text (`_condition`), `odd`: a blank in what a permission would do is no plain one."""
+    dialog could fill with text (`_condition`), `last` that of the last option below it, `odd`: a blank in what a permission would do is no plain one."""
     lines, plain = J.dialog_lines(raw), J.screen_rows(raw)
     foot = J.footer_at(lines, FOOTER_RE)
     if foot is None:
@@ -110,7 +114,7 @@ def parse_screen(raw):
     if start is None or any(l.startswith(" ") and l.endswith(" ─") and 2 * len(l) >= cols
                             for l in lines[start + 1:first]):
         return None
-    options, pointer, cur = [], None, None
+    options, pointer, cur, last = [], None, None, 0
     col = OPTION_RE.match(lines[first]).start(2)
     for i in range(first, foot):
         l = lines[i]
@@ -127,6 +131,7 @@ def parse_screen(raw):
             cur = {"n": int(m.group(2)), "label": m.group(3), "desc": "",
                    "recommended": "(Recommended)" in m.group(3), "free": False}
             options.append(cur)
+            last = i - start
             if m.group(1):
                 pointer = cur["n"]
         else:
@@ -170,7 +175,7 @@ def parse_screen(raw):
             "tabs": ask.group(1) is None if ask else len(CHIP_RE.findall(chips)) > 1 or "Submit" in chips,
             "multi": any(o["label"] == "Type something" or o["label"].startswith(("[ ]", "[✔]", "[x]", "☐", "☒"))
                          for o in options),
-            "region": region, "exact": exact, "top": start, "blanks": blanks, "odd": odd, "shown": shown}
+            "region": region, "exact": exact, "top": start, "last": last, "blanks": blanks, "odd": odd, "shown": shown}
 
 
 def _question(lines):
@@ -294,6 +299,22 @@ def _unknown_dialog(mail, t):
     return rc == 0 and J.dialog_like(raw)
 
 
+class ToApp(str):
+    """A refusal Jarvis says to Lukáš word for word: nothing was proposed, the session's own card decides."""
+
+
+def go_to_app(name, ev, why):
+    short = J.short_name(name)
+    return ToApp({
+        "long": f"{short} chce povolení, které je na přečtení moc dlouhé. Otevřete ji v aplikaci, pane, nejlépe na "
+                f"počítači; tam ho uvidíte celé a povolíte, nebo odmítnete.",
+        "cut": f"{short} {'se ptá' if ev == 'ask' else 'chce povolení'}, ale celé se to nevejde na obrazovku. Otevřete "
+               f"ji v aplikaci na počítači ve velkém okně, pane.",
+        "hidden": f"{short} chce povolení, ale Claude z něj ukazuje jen část. Neschvalujte ho, pane; v aplikaci ho "
+                  f"odmítněte a řekněte jí, ať to rozdělí na menší kroky.",
+    }[why])
+
+
 def read_dialog(mail, name, fold=None, now=None):
     """(Dialog, None) or (None, why in Czech)."""
     if mail.check_high_impact(name):
@@ -314,14 +335,18 @@ def read_dialog(mail, name, fold=None, now=None):
     rc, raw = mail.tmux(["capture-pane", "-p", "-e", "-t", t.pane])
     p = parse_screen(raw) if rc == 0 else None
     if not p and rc == 0 and any(MORE_RE.match(l) for l in J.screen_lines(raw)):
-        return None, LONG
+        return None, go_to_app(name, op["ev"], "cut")
+    rows = J.screen_rows(raw) if p and p["kind"] == "perm" else []
+    if rows and (HIDDEN_RE.search(LAYOUT.sub("", "\n".join(rows[p["top"]:])))
+                 or HIDDEN_FOOT_RE.search(LAYOUT.sub("", "\n".join(rows[p["top"] + p["last"] + 1:])))):
+        return None, go_to_app(name, op["ev"], "hidden")
     # F7: nor one that has a blank nobody would hear in the sentence, or rows tmux cannot compare before the key
     if not p or p["kind"] == "perm" and not p["content"] or p["odd"] or _condition(raw, p["top"], p["blanks"]) is None:
         return None, f"dialog {J.short_name(name)} na obrazovce nepoznám; schval to v aplikaci"
     if p["kind"] != ("perm" if op["ev"] == "perm" else "ask"):
         return None, f"obrazovka {J.short_name(name)} neodpovídá hlášenému dialogu; schval to v aplikaci"
     if p["kind"] == "perm" and len(p["content"]) > CONTENT_MAX:
-        return None, LONG  # rev-f5e MED: what Lukáš would approve must fit the sentence he hears, whole
+        return None, go_to_app(name, op["ev"], "long")  # rev-f5e MED: what Lukáš would approve must fit the sentence he hears, whole
     return Dialog(name, t, op["ev"], op["ms"], op.get("extra") or "", p), None
 
 
@@ -410,7 +435,6 @@ def done_sentence(d, action, n=None):
 
 
 CHANGED = "Dialog se mezitím změnil, nic jsem neschválil."
-LONG = "Dlouhý příkaz, schval ho v aplikaci."
 
 
 def execute(mail, name, args, fold=None, sleep=time.sleep):
@@ -537,8 +561,9 @@ def stands(mail, args, sessions=None, fold=None):
     tell now (tmux silent, the screen unreadable, a limit over it). Read only; may call tmux, so never under a lock.
     `sessions`: jarvis-d's picture of this tick."""
     sessions = sessions or {}
-    if args.get("trust"):
-        seen = [_trust_stands(mail, i, sessions) for i in args.get("items") or []]
+    if args.get("trust") or args.get("owner"):
+        look = _trust_stands if args.get("trust") else _owner_stands
+        seen = [look(mail, i, sessions) for i in args.get("items") or []]
         return True if True in seen else None if None in seen else False
     name = args.get("name") or ""
     s = sessions.get(name) or {}
@@ -773,3 +798,229 @@ def _trust_gone(mail, pane, sleep):
         if time.monotonic() >= deadline:
             return False
         sleep(POLL_S)
+
+
+def fitting(items, say):
+    """F9 C3: the first of `items` whose sentence `say(items)` goes out whole (a cut one hides what Lukáš would approve);
+    [] when not even one does. The rest is for the next proposal."""
+    from jarvisalert import TEXT_MAX
+    while items and len(say(items)) > TEXT_MAX:
+        items = items[:-1]
+    return items
+
+
+# ---------------------------------------------------------------------------------------------- another account's dialog
+# F9 C (Lukáš 2026-12-27): a resumed conversation another login started stands on "This session belongs to another
+# account" (jarvislib.owner_screen). After one yes the code moves the focus to "Copy to <login> and continue" and then,
+# in the second dialog, to "Continue"; Enter goes out only on those two, never on Exit, Change login or Go Back, and
+# never Escape. X in the dialog is the account the claude RUNS on, so it must be the manifest's too (else drift or a
+# switch of the app is about to change it) and its own e-mail; which account is right only Lukáš knows, so the sentence
+# says both and that X will see the history.
+
+OWNER_MAX = 5
+OWNER_POLL_S = 0.25
+COPY_WAIT_S = 10.0
+BOX_STEADY_S = 3.0  # an input box this long after the first Enter: this Claude asks no second time
+OWNER_CHANGED = "dialog se změnil"
+OWNER_UNSURE = "kopii se nepodařilo potvrdit, dokončete to v aplikaci"
+
+
+class Owner:
+    def __init__(self, name, pane, slot, scr, raw):
+        self.name, self.target, self.slot, self.scr, self.raw = name, pane, slot, scr, raw
+        self.fp = hashlib.sha256(f"{pane.pane}\n{pane.pid}\n{pane.start}\n{slot}\n{squash(scr['text'])}".encode(
+            "utf-8", "replace")).hexdigest()[:16]
+
+    def item(self):
+        t = self.target
+        return {"name": self.name, "pane": t.pane, "pid": t.pid, "start": t.start, "slot": self.slot, "fp": self.fp}
+
+
+def _look_owner(mail, pane):
+    """(the raw screen or None, owner_screen of it)."""
+    rc, raw = mail.tmux(["capture-pane", "-p", "-e", "-t", pane])
+    return (raw, J.owner_screen(raw)) if rc == 0 and raw.strip() else (None, None)
+
+
+def read_owner(mail, name):
+    """(Owner, None) or (None, why in Czech); `why` is a NotTrust when the first dialog is not on the screen."""
+    import jarvisops as JO
+    env, short = mail.env, J.short_name(name)
+    t = trust_pane(mail, name)
+    if isinstance(t, str):
+        return None, NotTrust(f"{short} teď nemá živého claude ({t})")
+    raw, scr = _look_owner(mail, t.pane)
+    if scr and scr["stage"] == 2:
+        return None, f"{short} stojí na druhém dialogu cizího účtu (Copy this session); dokončete to v aplikaci"
+    if not scr or scr["stage"] != 1:
+        return None, NotTrust(f"{short} nestojí na dialogu cizího účtu")
+    cwd = env.proc_cwd(t.pid)
+    if mail.check_high_impact(name) or cwd and mail.check_high_impact(cwd):
+        return None, "Tohle schval v aplikaci (PROD, DB-, deploy, Proxmox)."
+    slot = JO.slot_from_environ(env, env.proc_environ(t.pid))
+    if not slot or not cwd:
+        return None, f"nepoznám, pod jakým účtem {short} běží; vyřešte to v aplikaci"
+    man = J.read_manifest(env).get(name)
+    if man is None or (man.get("accountSlug") or "default") != slot:
+        return None, f"{short} běží pod jiným účtem, než má zapsaný; vyřešte to přepnutím účtu v aplikaci."
+    email = J.account_email(env, slot)
+    if not email or scr["label"].split(" ")[0] != email:
+        return None, f"dialog {short} jmenuje jiný účet, než pod kterým běží; vyřešte to v aplikaci"
+    _, allowed, why = JO.switch_policy(env, cwd)
+    if why or allowed and slot not in allowed:
+        return None, f"Účet {JO.acct_say(slot)} není pro složku {short} povolený; vyřešte to v aplikaci."
+    if _condition(raw, scr["top"]) is None:
+        return None, f"dialog {short} na obrazovce nepoznám; vyřešte to v aplikaci"
+    return Owner(name, t, slot, scr, raw), None
+
+
+def owner_of(env, transcript):
+    """The slot whose login the conversation belongs to (its last `session-owner` record), or None. Only for the
+    sentence, it permits nothing."""
+    import jarvisops as JO
+    uuid = None
+    for line in J.read_tail(transcript, 8 * 1024 * 1024) if transcript else ():
+        if '"session-owner"' in line:
+            try:
+                d = json.loads(line)
+            except ValueError:
+                continue
+            if isinstance(d, dict) and d.get("type") == "session-owner":
+                uuid = d.get("accountUuid")
+    for slot in JO.accounts(env) if isinstance(uuid, str) and uuid else ():
+        for p in [os.path.join(J.slot_dir(env, slot), ".claude.json")] + (
+                [os.path.join(env.home, ".claude.json")] if slot == "default" else []):
+            acct = (J.read_json(p, {}, max_bytes=32 * 1024 * 1024) or {}).get("oauthAccount")
+            if isinstance(acct, dict) and acct.get("accountUuid") == uuid:
+                return slot
+    return None
+
+
+def owner_sentence(env, owners, owned_by):
+    """`owned_by`: {name: slot | None} of `owner_of`; every session of one sentence runs on the same account."""
+    import jarvisops as JO
+    slot = owners[0].slot
+    x = JO.acct_say(slot)
+    here = x + (" (osobní)" if slot in JO.personal_accounts(env) else "")
+
+    def of(o):
+        a = owned_by.get(o.name)
+        return f"účtu {JO.acct_say(a)}" if a and a != slot else "jinému účtu"
+    n = len(owners)
+    if n == 1:
+        return (f"{J.short_name(owners[0].name)} čeká na dialogu cizího účtu: konverzace patří {of(owners[0])}, session teď "
+                f"běží pod účtem {here}. Účet {x} uvidí celou její historii. Zkopírovat ji a pokračovat?")
+    return (f"{n} {J.plural(n, 'session', 'sessions', 'sessions')} {J.plural(n, 'čeká', 'čekají', 'čeká')} na dialogu cizího "
+            "účtu: " + ", ".join(f"{J.short_name(o.name)} (patří {of(o)})" for o in owners)
+            + f". Teď běží pod účtem {here}. Účet {x} uvidí celou jejich historii. Zkopírovat je a pokračovat?")
+
+
+def _owner_stands(mail, item, sessions):
+    """`stands` for one session of an owner proposal: the screen alone decides, as for a trust one."""
+    import jarvisops as JO
+    name = item.get("name") or ""
+    if (sessions.get(name) or {}).get("state") in GONE_STATES:
+        return False
+    t = trust_pane(mail, name)
+    if isinstance(t, str):
+        return None if t != "no-claude" else False
+    raw, scr = _look_owner(mail, t.pane)
+    if raw is None:
+        return None
+    if not scr or scr["stage"] != 1:
+        return None if "Thissessionbelongstoanotheraccount" in squash("\n".join(J.screen_lines(raw))) else False
+    return Owner(name, t, JO.slot_from_environ(mail.env, mail.env.proc_environ(t.pid)), scr, raw).fp == item.get("fp")
+
+
+def _same_pane(mail, item):
+    t = trust_pane(mail, item["name"])
+    return not isinstance(t, str) and (t.pane, t.pid, t.start) == (item["pane"], item["pid"], item["start"])
+
+
+def _owner_check(mail, item):
+    ow, _ = read_owner(mail, item["name"])
+    if not ow or ow.fp != item.get("fp"):
+        return None, OWNER_CHANGED
+    if mail.check_hands(ow.target, mail.env.now_ms()):
+        return None, "někdo do ní píše"
+    return ow, None
+
+
+def _copy_one(mail, item, sleep):
+    """None when the conversation is copied, else why not. Every key goes through `_press`, over the screen just read."""
+    pane, name = item["pane"], item["name"]
+    ow, why = _owner_check(mail, item)
+    for _ in range(2):  # Exit -> Change login -> Copy
+        if not ow or ow.scr["focus"] == "copy":
+            break
+        was = ow.scr["focus"]
+        if _press(mail, pane, ow.raw, ow.scr["top"], "Down") is not True:
+            return OWNER_CHANGED
+        for _ in range(int(2 / STEP_S)):  # a loaded box redraws late; no second key before it did
+            sleep(STEP_S)
+            if (_look_owner(mail, pane)[1] or {}).get("focus") != was:
+                break
+        ow, why = _owner_check(mail, item)
+        if ow and ow.scr["focus"] == was:
+            return OWNER_CHANGED
+    if not ow:
+        return why
+    if ow.scr["focus"] != "copy" or _press(mail, pane, ow.raw, ow.scr["top"], "Enter") is False:
+        return OWNER_CHANGED
+    label, box = ow.scr["label"], 0
+    moved = entered = False
+    end = time.monotonic() + COPY_WAIT_S
+    for _ in range(int(COPY_WAIT_S / OWNER_POLL_S)):
+        if time.monotonic() >= end:
+            break
+        sleep(OWNER_POLL_S)
+        raw, scr = _look_owner(mail, pane)
+        if raw is None:
+            continue
+        if scr and scr["stage"] == 2 and not entered:
+            box = 0
+            if scr["label"] != label or not _same_pane(mail, item) or mail.check_hands(ow.target, mail.env.now_ms()):
+                return OWNER_UNSURE
+            if scr["focus"] == "back" and not moved:
+                moved = _press(mail, pane, raw, scr["top"], "Up") is not False
+            elif scr["focus"] == "go":
+                if _press(mail, pane, raw, scr["top"], "Enter") is False:
+                    return OWNER_UNSURE
+                entered = True
+                end = time.monotonic() + COPY_WAIT_S
+        elif not scr and _boxed(raw):
+            box += 1
+            if entered or box * OWNER_POLL_S >= BOX_STEADY_S:
+                # the claude still runs: that was no Exit
+                return None if _same_pane(mail, item) else OWNER_UNSURE
+        else:
+            box = 0
+    return "nevím, jestli to prošlo" if entered else OWNER_UNSURE
+
+
+def _boxed(raw):
+    import jarvismail as M
+    return M.screen_facts(raw)["box"]
+
+
+def execute_owner(mail, args, sleep=time.sleep):
+    """(ok, message): each session checked on its own; what does not fit is skipped and named in the result."""
+    import jarvisops as JO
+    if mail.off():
+        return False, "Jarvis je vypnutý (off), nic jsem nepotvrdil."
+    items = (args.get("items") or [])[:OWNER_MAX]
+    done, skipped = [], []
+    for i, item in enumerate(items):
+        if i:
+            sleep(2)
+        why = _copy_one(mail, item, sleep)
+        short = J.short_name(item["name"])
+        done += [short] if why is None else []
+        skipped += [f"{short} ({why})"] if why else []
+    msg = f"Konverzace zkopírována pod účet {JO.acct_say(items[0]['slot'])}: {', '.join(done)}." if done else "Nic jsem nepotvrdil."
+    return bool(done), msg + _left(skipped, args)
+
+
+def _left(skipped, args):
+    return (" Přeskočeno: " + ", ".join(skipped) + "." if skipped else "") + (
+        " Čekají ještě: " + ", ".join(J.short_name(n) for n in args["rest"]) + "." if args.get("rest") else "")

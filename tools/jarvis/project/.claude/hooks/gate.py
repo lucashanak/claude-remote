@@ -42,7 +42,7 @@ rev-f4 L5: FORBIDDEN looks at unquoted words only, so a quoted "--force" (bash p
 `--forc` gets past this layer. The guarantee is the CLI: `cr-sessions close` has no such option and argparse refuses
 the call before any action (test_jarvisops ReviewFixTest.test_l5_…); this gate stays a second, cheaper layer.
 
-F5e adds `cr-approve show|propose <name> [--option N] [--deny]`: a proposal only; the answer runs in the detached
+F5e adds `cr-approve show|propose <name> [--option N] [--deny]` (F9 C: `--owner-all`): a proposal only; the answer runs in the detached
 runner after Lukáš's yes, never in Jarvis's turn.
 
 F5f adds `cr-sessions switch-account <name>… [--to SLUG] [--reason "…"]`: a request the app carries out (or a proposal);
