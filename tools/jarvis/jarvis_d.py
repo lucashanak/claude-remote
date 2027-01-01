@@ -32,7 +32,7 @@ the run has under 25 s left). Fired watches and proofs go to watches.jsonl, whic
 carries `watches` {open, fired in the last hour, evidence} for F3, which will wake Jarvis and push to the app.
 
 F3: it is the only writer of `~/.cache/claude-remote/jarvis-alerts` (jarvisalert.AlertWorker: blocks after their
-grace, task results, fired watches, reminders, incidents, batched to one line per 5 min, modes and "nehlas" rules,
+grace, task results, fired watches, reminders, incidents, batched to one line per 5 min (1 min for a dialog or a question), modes and "nehlas" rules,
 a heartbeat line every ~60 s) and the only one that wakes Jarvis (`[jarvis wake] …`, the mail's checks, ≤ 1 per
 3 min, ≤ 30 a day). status.json carries `alerts` {mode, pending, today's counts} for the brief and the app.
 

@@ -2650,7 +2650,7 @@ class StandingTest(Base):
         self.minutes(3)
         rec = self.ops().get(p["id"])
         self.assertEqual((rec["state"], rec["reason"]), ("expired", "gone"))
-        self.assertEqual(self.keys(), [])
+        self.assertEqual([c for c in self.tm.calls if c[0] == "send-keys" and "%1" not in c], [])  # %1: Jarvis's own wake
 
     def test_the_proof_of_a_switch_passes_a_hot_proposal_the_next_request_waits(self):
         import jarvisacct as JC

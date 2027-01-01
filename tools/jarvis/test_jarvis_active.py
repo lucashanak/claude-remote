@@ -148,19 +148,19 @@ class WakeTest(Base):
         self.assertEqual(writes_before, 0)
         self.assertEqual(st["wakes"], [self.fx.clock.ms])
 
-    def test_one_wake_at_a_time_then_5_min_gap(self):
+    def test_one_wake_at_a_time_then_a_minute(self):
         self.perm()
         self.tick()
         self.answer("Pane, jarvis-test chce povolení.")
-        self.advance(1)
+        self.advance(0.3)
         self.perm(OTHER)
-        self.tick()  # the next batch is due only after 5 min (and the wake gap is 5 min)
+        self.tick()  # the next batch is due only after a minute, a dialog's gap (F11)
         self.assertIsNone(self.wb())
-        self.advance(4.5)
+        self.advance(0.7)
         self.tick()
         self.assertIsNotNone(self.wb())
         self.assertEqual(len(self.w.state["wakes"]), 2)
-        self.assertGreaterEqual(self.w.state["wakes"][1] - self.w.state["wakes"][0], JA.WAKE_GAP_MS)
+        self.assertGreaterEqual(self.w.state["wakes"][1] - self.w.state["wakes"][0], JA.FAST_GAP_MS)
 
     def test_gap_holds_a_wake_that_is_due(self):
         self.w.state["wakes"] = [self.fx.clock.ms - 2 * MIN]
@@ -417,17 +417,17 @@ class RelayTest(Base):
         self.quiet()
         self.approval()
         self.tick()
-        self.advance(1)
+        self.advance(0.5)
         self.perm()
         self.tick()  # at once: neither the batch nor the gap it started without a line may keep it
         self.assertEqual(self.kinds(), [("block", "jarvis-test chce povolení.")])
         self.assertIsNotNone(self.wb())
-        self.advance(1)
+        self.advance(0.5)
         third = "claude-server-ucty"
         self.sessions[third] = sess(third, "ask", self.fx.clock.ms - 20 * MIN)
         self.tick()
-        self.assertEqual(len(self.alerts()), 1)  # a line did go out: from here the 5 minutes hold again
-        self.advance(4.1)
+        self.assertEqual(len(self.alerts()), 1)  # a line did go out: from here the minute holds again
+        self.advance(0.6)
         self.tick()
         self.assertEqual(len(self.alerts()), 2)
 
@@ -965,10 +965,10 @@ class BgQuestionTest(Base):
         since = self.fx.clock.ms
         self.sessions[TARGET] = sess(TARGET, "question", since, state="shell", text="Mám je pushnout?", stopBg=True)
         self.tick()
-        self.advance(9)
+        self.advance(1.5)
         self.tick()
-        self.assertIsNone(self.wb())  # 10 min grace, as every question (F5g V1)
-        self.advance(2)
+        self.assertIsNone(self.wb())  # 2 min grace, as every question (F11)
+        self.advance(0.6)
         self.tick()
         self.assertEqual([(e["src"], e["sub"]) for e in self.wb()["entries"]], [("block", "question")])
 
@@ -1026,24 +1026,64 @@ class QuestionEpisodeTest(Base):
             ("block", f"Ptají se dvě sessions: {J.short_name(TARGET)} «Mám to pushnout?»; "
                       f"dále {J.short_name(OTHER)}.")])
 
-    def test_present_lukas_who_answers_in_4_minutes_hears_nothing(self):
+    def test_lukas_in_the_session_who_answers_in_9_minutes_hears_nothing(self):
         self.off()
         self.ask()
-        for _ in range(4):
+        for _ in range(9):
             self.advance(1)
-            self.present_at = self.fx.clock.ms
+            self.keys_in(TARGET)
             self.tick()
         self.sessions[TARGET] = sess(TARGET, state="busy")
         self.run_min(20)
         self.assertEqual(self.alerts(), [])
 
     def test_a_question_of_a_task_of_jarviss_waits_3_minutes(self):
-        self.assertEqual(self.w.grace({"kind": "question", "task": True}, self.fx.clock.ms), JA.GRACE_TASK_MS)
-        self.assertEqual(self.w.grace({"kind": "question", "task": False}, self.fx.clock.ms), 10 * MIN)
+        for task, is_open, want in ((True, True, 3), (False, True, 10), (True, False, 2), (False, False, 2)):
+            self.assertEqual(self.w.grace({"kind": "question", "task": task}, self.fx.clock.ms, is_open), want * MIN)
+
+    def keys_in(self, name, created=3600, age=0):
+        """A key of Lukáš's in the window of `name`, `age` s ago, in a client attached `created` s ago."""
+        now = self.fx.clock.ms // 1000
+        next(p for p in self.tm.panes.values() if p.name == name).clients = [(now - age, now - created)]
+
+    def told_after(self, minutes, **kw):
+        self.off()
+        self.ask(**kw)
+        self.run_min(minutes - 1)
+        self.assertEqual(self.alerts(), [])
+        self.run_min(1)
+        self.assertEqual(len(self.alerts()), 1)
+
+    def test_f11_a_question_is_told_after_2_minutes(self):
+        self.told_after(2)
+
+    def test_f11_he_left_the_session(self):
+        self.keys_in(TARGET, age=60)  # 5 minutes after his last key there he is elsewhere
+        self.told_after(4)
+
+    def test_f11_his_message_there_counts_as_a_key(self):
+        self.told_after(4, lastHumanMs=self.fx.clock.ms - MIN)
+
+    def test_f11_an_attach_or_a_key_elsewhere_is_no_presence(self):
+        self.keys_in(TARGET, created=5)
+        self.keys_in(OTHER)
+        self.told_after(2)
+
+    def test_f11_what_waits_goes_along_with_a_question(self):
+        self.off()
+        self.w.state["lastEmit"] = self.fx.clock.ms - 30 * 1000
+        self.ask()
+        self.tick()
+        self.w._add(self.fx.clock.ms, src="watch", sub="ci", name=None, at=self.fx.clock.ms, text="Splněno: testy.")
+        self.run_min(1)
+        self.assertEqual(self.alerts(), [])
+        self.run_min(1)
+        self.assertEqual(len(self.alerts()), 1)
+        self.assertIn("testy", self.kinds()[0][1])
 
     def test_an_answered_question_is_not_told_by_the_fallback(self):
         self.ask()
-        self.run_min(11)
+        self.run_min(2)
         self.assertIsNotNone(self.submitted())
         self.sessions[TARGET] = sess(TARGET, state="busy")
         self.run_min(5)
@@ -1053,7 +1093,7 @@ class QuestionEpisodeTest(Base):
     def test_an_answered_question_never_reaches_the_paste(self):
         self.pane().box = "rozepsané"  # the wake waits
         self.ask()
-        self.run_min(11)
+        self.run_min(2)
         self.assertEqual(self.wb()["phase"], "pending")
         self.pane().box = ""
         self.sessions[TARGET] = sess(TARGET, state="busy")
@@ -1066,7 +1106,7 @@ class QuestionEpisodeTest(Base):
         self.pane().box = "rozepsané"
         self.ask()
         self.ask(name=OTHER)
-        self.run_min(11)
+        self.run_min(2)
         self.sessions[TARGET] = sess(TARGET, state="busy")
         self.pane().box = ""
         self.run_min(1)
@@ -1096,13 +1136,21 @@ class QuestionEpisodeTest(Base):
     def test_a_second_question_waits_30_minutes_and_comes(self):
         self.off()
         self.ask()
-        self.run_min(11)
+        self.run_min(2)
         self.run_min(1)
-        self.ask("A mám smazat větev?", lastHumanMs=self.fx.clock.ms - 1000)
+        self.ask("A mám smazat větev?")
         self.run_min(27)
         self.assertEqual(len(self.alerts()), 1)
         self.run_min(4)
         self.assertEqual([t for _k, t in self.kinds()][1:], ["jarvis-test se ptá: «A mám smazat větev?»."])
+
+    def test_f11_after_his_answer_the_next_question_waits_for_nothing(self):
+        self.off()
+        self.ask()
+        self.run_min(3)
+        self.ask("A mám smazat větev?", lastHumanMs=self.fx.clock.ms - 1000)
+        self.run_min(5)
+        self.assertEqual(len(self.alerts()), 2)
 
     def test_the_same_words_come_again_only_after_a_human_message(self):
         self.off()
@@ -1190,7 +1238,7 @@ class QuestionEpisodeTest(Base):
         for reply in ("Pane, jarvis-test chce vědět, jestli má pushnout.", "[ticho]"):
             self.setUp()
             self.ask()
-            self.run_min(11)
+            self.run_min(2)
             self.answer(reply)
             told = len(self.alerts())
             q = self.w.state["qtold"][TARGET]
@@ -1207,17 +1255,17 @@ class QuestionEpisodeTest(Base):
     def test_u5_a_newer_question_replaces_the_one_that_waits(self):
         self.pane().box = "rozepsané"
         self.ask()
-        self.run_min(11)
+        self.run_min(2)
         self.assertEqual(self.wb()["phase"], "pending")
         self.ask("A mám smazat větev?")
-        self.run_min(5)
+        self.run_min(4)
         self.assertEqual(self.alerts(), [])
 
     def test_u5_a_batch_that_ended_gives_its_5_minutes_back(self):
         self.pane().box = "rozepsané"
         self.w.state["lastEmit"] = before = self.fx.clock.ms - 60 * MIN
         self.ask()
-        self.run_min(11)
+        self.run_min(2)
         self.assertGreater(self.w.state["lastEmit"], before)
         self.sessions = {}
         self.run_min(1)
@@ -1757,6 +1805,11 @@ class F5gMutationTest(unittest.TestCase):
         "put-off-always": (JA, "AlertWorker", """ \\
             and self._question_open()
         last""", "\n        last", "RelayTest.test_r3_a_batch_on_its_way_to_jarvis_still_takes_its_turn"),
+        "f11-open": (JA, "AlertWorker", "return now - max(self.keys_at.get(name, 0), _i(", "return now - min(0, _i(", "QuestionEpisodeTest.test_lukas_in_the_session_who_answers_in_9_minutes_hears_nothing"),
+        "f11-attach": (JA, "AlertWorker", "* 1000 >= ATTACH_MS", "* 1000 >= 0", "QuestionEpisodeTest.test_f11_an_attach_or_a_key_elsewhere_is_no_presence"),
+        "f11-over": (JA, "AlertWorker", 'bool(q.get("over")) or', "", "QuestionEpisodeTest.test_f11_after_his_answer_the_next_question_waits_for_nothing"),
+        "f11-along": (JA, "AlertWorker", "gap_ok = gap_ok or bool(due)", "pass", "QuestionEpisodeTest.test_f11_what_waits_goes_along_with_a_question"),
+        "f11-gap": (JA, "AlertWorker", "return FAST_GAP_MS if", "return WAKE_GAP_MS if", "WakeTest.test_one_wake_at_a_time_then_a_minute"),
         "wait-for-ever": (JA, "AlertWorker", "and now < deadline + QUESTION_WAIT_MS", "and True",
                           "RelayTest.test_r4_the_wait_for_the_question_has_an_end"),
         "not-noted": (JA, "AlertWorker", "if ask:\n            self._note_asked", "if False:\n            self._note_asked",
@@ -2663,7 +2716,7 @@ class LiveDebugTest(CliBase):
 
     def test_2_a_batch_inside_the_gap_gets_its_3_min_after_the_gap(self):
         self.w.state["wakes"] = [self.fx.clock.ms - MIN]  # the last wake 1 min ago: the gap ends in 4 min
-        self.perm()
+        self.w._add(self.fx.clock.ms, src="watch", sub="ci", name=None, at=self.fx.clock.ms, text="Splněno: testy")
         self.tick()
         self.assertEqual(self.tm.writes(), [])
         self.advance(3.1)
@@ -2675,7 +2728,7 @@ class LiveDebugTest(CliBase):
         self.assertEqual(self.alerts(), [])
         self.advance(3.1)
         self.tick()
-        self.assertEqual(self.kinds(), [("block", "jarvis-test chce povolení.")])  # no answer: the template
+        self.assertEqual(self.kinds(), [("done", "Splněno: testy.")])  # no answer: the template
 
     def limited_transcript(self, auto=False, answered=False):
         entries = [user("pracuj")]
