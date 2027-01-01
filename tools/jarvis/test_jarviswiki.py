@@ -675,6 +675,88 @@ class ReadTest(WikiBase):
         self.assertTrue(self.find("zálohy")["words"])
         self.assertLess(time.monotonic() - start, 3)
 
+    def deep(self, q="zálohy serveru"):
+        d = self.find(q, deep=True)
+        return d["words"], d["busy"], d["docs"][0]["title"] if d["docs"] else None
+
+    def test_deep_has_the_model_loaded(self):
+        self.refresh()
+        before = len(self.fake.embedded())  # nothing is loaded
+        self.assertNotIn("busy", self.find("zálohy"))
+        self.assertEqual(self.find("zálohy", deep=False), self.find("zálohy"))
+        self.assertEqual(self.fake.embedded()[before:], [])
+        self.assertEqual(self.deep(), (False, False, "Server"))
+        self.assertEqual(self.fake.embedded()[before:], ["zálohy serveru"])
+        self.assertEqual(self.deep(""), (False, False, self.found("")[0]))
+        self.assertEqual(len(self.fake.embedded()) - before, 1)
+        self.assertEqual(self.call("wiki-find", ok=False, q="x", deep="yes"), "bad-request")
+
+    def test_deep_waits_longer_than_a_question_but_not_for_ever(self):
+        self.refresh()
+        self.fake.on = {"embeddings": lambda: time.sleep(3)}
+        self.assertEqual(self.deep(), (False, False, "Server"))
+        start = time.monotonic()
+        with mock.patch.object(W, "DEEP_S", 1):
+            self.assertEqual(self.deep(), (True, True, "Server"))
+        self.assertLess(time.monotonic() - start, 2.5)
+
+    def test_deep_gives_way_to_a_dictation_and_an_answer(self):
+        self.refresh()
+        self.ask()
+        before = len(self.fake.embedded())
+        self.assertEqual(self.deep(), (True, True, "Server"))
+        self.child()
+        self.run_cli("warm")
+        self.assertEqual(self.deep(), (True, True, "Server"))
+        self.assertEqual(len(self.fake.embedded()), before)
+        self.fx.clock.ms += W.DICTATION_MS + 1000
+        self.assertEqual(self.deep(), (False, False, "Server"))
+
+    def test_deep_without_a_model_is_not_busy(self):
+        self.refresh()
+        self.config(wikiUrls=[self.fake.server.url + "/api"], modelUrl=None)
+        self.assertEqual(self.deep(), (True, False, "Server"))
+        self.config(wikiUrls=[self.fake.server.url + "/api"], modelUrl=self.fake.server.url + "/v1")
+        self.fake.broken = {"embed"}
+        self.assertEqual(self.deep(), (True, True, "Server"))
+
+    def test_two_deep_at_once_ask_one_after_the_other(self):
+        self.refresh()
+        now, most, lock, got = [0], [0], threading.Lock(), []
+
+        def slow():
+            with lock:
+                now[0] += 1
+                most[0] = max(most[0], now[0])
+            time.sleep(0.5)
+            with lock:
+                now[0] -= 1
+        self.fake.on = {"embeddings": slow}
+
+        def both(n=2):
+            ts = [threading.Thread(target=lambda: got.append(W.wiki_find(self.voice(), {"q": "zálohy", "deep": True})["busy"])) for _ in range(n)]
+            for t in ts:
+                t.start()
+            for t in ts:
+                t.join()
+        both()
+        self.assertEqual((got, most), ([False, False], [1]))
+        # a dictation starts while the second one waits: it does not take the model back
+        got.clear()
+        before = len(self.fake.embedded())
+        self.fake.on = {"embeddings": lambda: (V.dictating(self.env), time.sleep(0.5))}
+        both()
+        self.assertEqual((sorted(got), len(self.fake.embedded()) - before), ([False, True], 1))
+        # the wait for the other one counts into the same time
+        self.fx.clock.ms += W.DICTATION_MS + 1000
+        waits = [1.5, 8]
+        self.fake.on, start = {"embeddings": lambda: time.sleep(waits.pop(0))}, time.monotonic()
+        got.clear()
+        with mock.patch.object(W, "DEEP_S", 2):
+            both()
+        self.assertEqual(sorted(got), [False, True])
+        self.assertLess(time.monotonic() - start, 3)
+
     def test_without_words_the_last_changed(self):
         for n, day in ((1, 3), (2, 9), (3, 5)):
             self.fake.docs[uid(1000 + n)]["updatedAt"] = f"2026-12-0{day}T10:00:00.000Z"

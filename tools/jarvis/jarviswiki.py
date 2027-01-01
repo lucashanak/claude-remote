@@ -64,6 +64,7 @@ ANSWER_TIMEOUT_S = 55
 STALE_MS = 65 * 1000  # the app stops asking after 60 s; a question older than this has no answer coming
 FIND_DOCS, FIND_MAX = 20, 50
 FREE_ASK_S, FREE_EMBED_S = 0.7, 1.3  # a search somebody types waits 2 s for its vector
+DEEP_S = 20  # a search by meaning that was asked for waits this long for the model to be swapped in (about 9 s)
 READ_S = 12  # for all addresses of the wiki together
 DOC_MAX = 512 * 1024  # bytes of JSON: 250 000 characters, the longest Outline recommends, are 440 KB in Czech
 FILES_DIR, FILES_KEEP_MS = "wiki-docs", 30 * V.DAY_MS
@@ -645,11 +646,31 @@ def _reading(v):
     return cfg
 
 
+def _wanted(v):
+    """Is the answering model needed now, by a dictation or an answer?"""
+    now = v.env.now_ms()
+    return 0 <= now - V.dictated(v.env) < DICTATION_MS or _answering(v, now)
+
+
+def _deep_vector(v, cfg, np, question):
+    """The vector of the question, also when its model has to be swapped in; None = it is needed elsewhere or did not come. One at a
+    time: a second call waits and finds the model loaded, or the dictation that came in between."""
+    end = time.monotonic() + DEEP_S
+    with v.lock("wiki-deep.lock", wait_s=DEEP_S) as mine:
+        left = end - time.monotonic()
+        if not mine or left <= 0 or _wanted(v):
+            return None
+        try:
+            return unit(np, embed(cfg, embed_model(v.env), [question], left))[0]
+        except V.NoAnswer:
+            return None
+
+
 def _free_vector(v, cfg, np, question):
     """The vector of the question, only while the embedding model is the one the server holds; else None. Asking for a model that is
     not loaded swaps it in, also when nobody waits for the answer any more, and the next dictation or answer pays for it."""
-    env, now = v.env, v.env.now_ms()
-    if not cfg["modelUrl"] or 0 <= now - V.dictated(env) < DICTATION_MS or _answering(v, now):
+    env = v.env
+    if not cfg["modelUrl"] or _wanted(v):
         return None
     model, c = embed_model(env), V.J.read_json(os.path.join(V.data_dir(env), "config.json"), {})
     url = c.get("runningUrl") if isinstance(c, dict) else None
@@ -668,17 +689,20 @@ def _free_vector(v, cfg, np, question):
 
 def wiki_find(v, req):
     cfg, env, q, limit = _reading(v), v.env, req.get("q", ""), req.get("limit", FIND_DOCS)
-    if not isinstance(q, str) or not isinstance(limit, int) or isinstance(limit, bool) or limit < 1:
+    deep, busy = req.get("deep", False), False
+    if not isinstance(q, str) or not isinstance(limit, int) or isinstance(limit, bool) or limit < 1 or not isinstance(deep, bool):
         raise V.Refused("bad-request", "Hledání nejde přečíst.")
     q, limit = V.clean(q), min(limit, FIND_MAX)
     if len(q) > QUESTION_MAX:
         raise V.Refused("bad-request", f"Hledaný text je delší než {QUESTION_MAX} znaků.")
     public, vector = V.Wiki(env, cfg, {}, None).public, None
     try:
-        with _index(env) as (db, m):
+        with _index(env) as (db, _):
             np = numpy() if q and has_numpy() else None  # the words need none
             if np is not None:
-                vector = _fits(env, m, _free_vector(v, cfg, np, q))
+                vector = (_deep_vector if deep else _free_vector)(v, cfg, np, q)
+                busy = deep and vector is None and bool(cfg["modelUrl"])
+                vector = _fits(env, meta(db), vector)  # a refresh may have ended meanwhile
             db.execute("BEGIN")
             if q:
                 best = {}
@@ -701,7 +725,7 @@ def wiki_find(v, req):
         maybe_refresh(v, urgent=True)
         raise V.Refused("no-answer", str(e)) from None
     maybe_refresh(v, urgent=os.path.exists(flag_path(env, "wiki.rebuild")))
-    return {"docs": docs, "words": bool(q) and vector is None}
+    return {"docs": docs, "words": bool(q) and vector is None, **({"busy": busy} if deep else {})}
 
 
 def _place(url):

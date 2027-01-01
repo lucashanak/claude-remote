@@ -938,7 +938,10 @@ address or no key), `no-answer`, `gone`, `bad-request` (and `internal`), the Cze
   question gets a vector only while `embedModel` is `ready`, nothing was dictated in the last 2 minutes and no answer is being written; otherwise
   `words` is true. The address is `runningUrl` of `config.json`, else `/running` beside the `/v1` of `modelUrl`; swapctl's `auto` server
   does not have it, so behind that one every search is by words until `runningUrl` names llama-swap itself.
-- `wiki-doc {id}` or `{url}` -> `id,title,url,updatedMs,text,cut`, from `documents.info`, 12 s for all addresses of the wiki together. A `url` is never
+  `"deep":true` is the search by meaning the user asked for with a tap: it has the model swapped in as `ask` does and waits up to 20 s for it,
+  one call at a time (`wiki-deep.lock`), but not while a dictation (its last 2 minutes) or an answer needs the other one. Then, or when the model does not come, it
+  gives what the words found with `words` and `busy` true; `busy` is only in answers to `deep`. Never send it while typing. The app gives it about 30 s.
+- `wiki-doc {id}` or `{url}` -> `id,title,url,updatedMs,text,cut`, from `documents.info`, 12 s for all addresses of the wiki together (the app gives `wiki-doc` and `wiki-file` about 20 s). A `url` is never
   opened: only its host is compared with `wikiUrls` and the last part of `/doc/…` is asked for; a relative `/doc/…` is taken too. `gone` = deleted,
   or a 404 in JSON; an html 404 comes from something in front of the wiki and is `no-answer`. `text` takes at most 512 KB of JSON
   (`DOC_MAX`; a Czech letter is 6 bytes), cut after a paragraph.

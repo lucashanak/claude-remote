@@ -6,7 +6,7 @@
     cr-voice state                                                                       all the tasks screen shows
     cr-voice ask      <- {"v":1,"id":"<uuid>","text":"…"}                                 a question over the wiki: the documents
     cr-voice answer   <- {"v":1,"id":"<uuid>"}                                            what became of it (jarviswiki.py)
-    cr-voice wiki-find <- {"v":1,"q":"…","limit":20}                                     documents for reading; empty q = changed last
+    cr-voice wiki-find <- {"v":1,"q":"…","limit":20,"deep":<optional>}                    documents for reading; empty q = changed last
     cr-voice wiki-doc  <- {"v":1,"id":"…"} or {"v":1,"url":"…"}                           one document, fresh from the wiki
     cr-voice wiki-file <- {"v":1,"id":"…"}                                                the same into a file of this server
     cr-voice warm                                                                        a dictation starts: gets the model loaded
