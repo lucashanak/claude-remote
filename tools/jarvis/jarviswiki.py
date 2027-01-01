@@ -236,7 +236,8 @@ def maybe_refresh(v, urgent=False):
         return False
     try:
         note(env, "wiki.tried", str(now))
-    except OSError:
+    except OSError as e:
+        sys.stderr.write(f"cr-voice: wiki refresh not started: {type(e).__name__}\n")
         return False  # no stamp, no refresh: each call would start one. What the caller has found is not lost for it
     v.spawn_wiki("wiki-refresh")
     return True

@@ -943,6 +943,8 @@ address or no key), `no-answer`, `gone`, `bad-request` (and `internal`), the Cze
   `"deep":true` is the search by meaning the user asked for with a tap: it has the model swapped in as `ask` does and waits up to 20 s for it,
   one call at a time (`wiki-deep.lock`), but not while a dictation (its last 2 minutes) or an answer needs the other one. Then, or when the model does not come, it
   gives what the words found with `words` and `busy` true; `busy` is only in answers to `deep`. Never send it while typing. The app gives it about 30 s.
+  That is checked once, before the request: a dictation or an answer that starts while the model is being loaded waits for that load
+  (up to about 20 s) and then for its own model. `ask` has the same limit.
 - `wiki-doc {id}` or `{url}` -> `id,title,url,updatedMs,text,cut`, from `documents.info`, 12 s for all addresses of the wiki together (the app gives `wiki-doc` and `wiki-file` about 20 s). A `url` is never
   opened: only its host is compared with `wikiUrls` and the last part of `/doc/…` is asked for; a relative `/doc/…` is taken too. `gone` = deleted,
   or no address has it and one said so in Outline's own words (404 with `not_found`); any other 404 comes from something in front of the wiki and is
