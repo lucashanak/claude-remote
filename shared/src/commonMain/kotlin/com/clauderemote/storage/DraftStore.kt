@@ -12,8 +12,29 @@ import kotlinx.serialization.json.jsonObject
 import java.io.File
 import java.io.IOException
 
-/** Claude's login code (`code#state`) or an API key: a draft that holds one stays off the disk. In linear time, also for a pasted log. */
-internal val SECRET = Regex("(?<![A-Za-z0-9_-])[A-Za-z0-9_-]{20,}+#[A-Za-z0-9_-]{20}|sk-ant-")
+private val SECRET = Regex("(?<![A-Za-z0-9_-])[A-Za-z0-9_-]{20,}+#[A-Za-z0-9_-]{20}|sk-ant-")
+private val URL = Regex("https?://[^\\s<>\"']++", RegexOption.IGNORE_CASE)
+private val PARAM = Regex("[?&#]([^=&#?]*+)=([^&#]*+)")
+private val SECRET_NAMES = listOf("code", "token", "state", "key")
+
+/**
+ * Where [text] holds Claude's login code (`code#state`), an API key or an OAuth callback, which are never written to the disk:
+ * the piece itself, null = none. A link to a heading (`https://…/slug#h-heading`) is none, unless its query or fragment
+ * carries a code, token, state or key. In linear time, also for a pasted log. Never log the result.
+ */
+internal fun secretIn(text: String): String? {
+    // the links that may hold a `#`, by where they begin
+    val links = java.util.TreeMap<Int, Int>()
+    for (url in URL.findAll(text)) {
+        val params = PARAM.findAll(url.value).map { it.groupValues[1].lowercase() to it.groupValues[2] }.toList()
+        val code = params.firstOrNull { it.first == "code" }
+        if (code != null && params.any { it.first == "state" }) return code.second
+        if (params.none { p -> SECRET_NAMES.any { it in p.first } }) links[url.range.first] = url.range.last
+    }
+    return SECRET.findAll(text).firstOrNull { m ->
+        m.value.startsWith("sk-ant-") || links.floorEntry(m.range.first)?.let { m.range.last <= it.value } != true
+    }?.value
+}
 
 /** The file with the drafts is there and cannot be read. */
 internal class DraftsUnreadable(cause: IOException) : IOException("drafts not readable: ${cause::class.simpleName}", cause)

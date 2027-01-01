@@ -915,8 +915,11 @@ Questions live in `voice/asks.jsonl` for 90 days, the excerpts only until answer
   dictation asked for by name ("Diktovat") changes it back. Ctrl+Shift+I opens the field directly. One field for notes and wiki
   questions: "Uložit" is the ordinary way of a dictation, "Zeptat se wiki" only where the server has `wiki`. The unsent text is in
   `voice-queue/draft.txt` (never a login code or a key, which are not sent either) until the dictation is in the queue or the
-  server has the question. Desktop: Enter = Uložit, Shift+Enter = new line, Escape closes; the Enter of a composition is left to the
-  input method. Phone: Enter is a new line.
+  server has the question. A link to a heading is not taken for a code (`secretIn`). A question over 2000 characters is
+  refused, the text stays whole. Desktop: Enter does the highlighted button (a field opened for a wiki question with the wiki on offer asks,
+  otherwise it saves), Shift+Enter = new line, Escape closes; Enter and Escape of a composition are left to the input method.
+  That Enter is swallowed until its release (`VoiceEnter`), and over a raw terminal the panel keeps one window for Writing and
+  Sorting, so no repeat reaches a Claude dialog. Phone: Enter is a new line.
 - **Questions for the wiki** (`ask`/`answer`, `VoiceAssistant.ask`, `ui/VoiceWikiViews.kt`). The entry is offered only while the last
   `state` had `wiki`; a dictation asks for a missing one again after 5 minutes at the earliest. "Zeptat se wiki" while listening turns
   that dictation into the question (never sorted, not kept in `VoiceQueue`; a dictation without that tap goes as ever). The field

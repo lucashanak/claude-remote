@@ -665,6 +665,8 @@ private fun runApp() = application {
         DisposableEffect(window) {
             val chord = QuickAccessChord()
             val dispatcher = java.awt.KeyEventDispatcher { e ->
+                // first, and for every window of the app: the Enter the voice panel has used
+                if (com.clauderemote.desktop.swallowSpentEnter(e)) return@KeyEventDispatcher true
                 val from = e.component as? java.awt.Window ?: e.component?.let { javax.swing.SwingUtilities.getWindowAncestor(it) }
                 // over a raw terminal a running dictation has a window of its own: the same keys end it there
                 if (from !== window && (from?.owner !== window || voiceAssistant.phase.value !is com.clauderemote.voice.assistant.VoicePhase.Listening)) {

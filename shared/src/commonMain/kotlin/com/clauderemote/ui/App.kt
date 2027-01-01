@@ -949,6 +949,7 @@ fun App(
         val voiceServerUp = visibleTabs.any { it.server.id == voiceServerId && it.status == SessionStatus.ACTIVE }
         val entryShown = currentScreen == Screen.LAUNCHER || currentScreen == Screen.VELIN
         var readAtMs by remember { mutableStateOf(0L) }
+        LaunchedEffect(away) { if (away) voice.flushDraft() }
         LaunchedEffect(voiceOn, voiceServerUp, entryShown, away) {
             val now = System.currentTimeMillis()
             if (!voiceOn || !voiceServerUp || !entryShown || away || now - readAtMs < VOICE_READ_MS) return@LaunchedEffect

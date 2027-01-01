@@ -88,6 +88,7 @@ class VoiceTextTest {
         textMode = true
         assistant.dictate(capture); frames(); type("kup mléko")
         click("Nadiktovat")
+        capture.listener!!.onOpen()
         assertFalse(textMode)
         assertTrue(shows("kup mléko"))
         capture.listener!!.onPartial("a"); frames()
@@ -113,6 +114,7 @@ class VoiceTextTest {
         assertEquals(emptyList<String>(), capture.calls.toList())
         assistant.dismiss(); assistant.speak(capture)
         assertEquals("start", capture.calls.last(), "a dictation asked for by name")
+        capture.listener!!.onOpen()
         assertFalse(textMode)
     }
 
@@ -261,6 +263,180 @@ class VoiceTextTest {
         click("Napsat")
         frames(20)
         assertEquals(true, nodes().single { SemanticsActions.SetText in it.config }.config.getOrNull(SemanticsProperties.Focused))
+    }
+
+    @Test fun aTooLongQuestionIsRefusedAndStaysWhole() {
+        textMode = true; link.wiki = true
+        panel {
+            assistant.refresh(); until("state") { assistant.overview.value != null }
+            val long = "slovo ".repeat(400) + "konec"
+            assistant.write(question = true); frames(); type(long)
+            click("Zeptat se wiki")
+            assertTrue(shows("moc dlouhé"))
+            assertEquals(long, written())
+            assertEquals(long, assistant.draft)
+            assertTrue(link.questions.isEmpty())
+            until("on disk") { onDisk() == long }
+        }
+    }
+
+    @Test fun wordsDictatedAfterASecretAreNotLost() = panel {
+        textMode = true
+        assistant.dictate(capture); frames()
+        val key = "sk-ant-" + "x".repeat(30)
+        type(key); click("Nadiktovat")
+        capture.listener!!.onFinal("a ještě chleba")
+        until("back in the field") { shows("začíná") }
+        assertEquals("$key a ještě chleba", written())
+        assertTrue(shows("začíná „sk-a…“"))
+        assertEquals(0, submits())
+    }
+
+    @Test fun aLinkToAHeadingIsNoSecretAndACodeIs() {
+        val slug = "navod-k-instalaci-AbCdEf1234"
+        val heading = "h-jak-na-to-po-restartu-serveru"
+        assertEquals(null, com.clauderemote.storage.secretIn("viz https://wiki.example.com/doc/$slug#$heading ."))
+        assertTrue(com.clauderemote.storage.secretIn("$slug#$heading") != null)
+        listOf("?code=$slug", "?token=$slug", "?x=1&api_key=$slug", "?state=$slug").forEach {
+            assertTrue(com.clauderemote.storage.secretIn("https://example.com/a$it#$heading") != null, it)
+        }
+        assertEquals("AbCd1234", com.clauderemote.storage.secretIn("http://localhost:1/callback?code=AbCd1234&state=zz"))
+        assertTrue(com.clauderemote.storage.secretIn("https://example.com/$slug#$heading a $slug#$heading") != null)
+    }
+
+    @Test fun enterInAQuestionAsksAndInANoteSaves() {
+        textMode = true; link.wiki = true
+        panel {
+            assistant.refresh(); until("state") { assistant.overview.value != null }
+            assistant.write(question = true); frames(); type("kolik"); press(Key.Enter)
+            until("asked") { link.questions.isNotEmpty() }
+            assertEquals(0, submits())
+            assistant.dismiss(); assistant.write(); frames(); type("poznámka"); press(Key.Enter)
+            until("saved") { submits() == 1 }
+            assertEquals(1, link.questions.size)
+        }
+    }
+
+    @Test fun speakingIsRememberedOnlyOnceTheMicrophoneOpensAndAFailureReturnsToTheField() = panel {
+        textMode = true
+        assistant.dictate(capture); frames()
+        click("Nadiktovat")
+        assertTrue(textMode, "nothing is open yet")
+        capture.listener!!.onError("Mikrofon není povolený."); frames()
+        assertTrue(textMode)
+        assertEquals(VoicePhase.Writing(question = false, note = "Mikrofon není povolený."), assistant.phase.value)
+        click("Nadiktovat")
+        capture.listener!!.onPartial("ahoj")
+        assertFalse(textMode)
+    }
+
+    @Test fun theShortcutOverTheOpenFieldDoesNothingAndARefusalKeepsTheQuestion() = panel {
+        assistant.write(question = true); frames(); type("sk-ant-abc")
+        assistant.write(); frames()
+        assertEquals(VoicePhase.Writing(question = true), assistant.phase.value)
+        click("Uložit")
+        assertEquals(true, (assistant.phase.value as VoicePhase.Writing).question)
+    }
+
+    @Test fun aHeldWriteShortcutStartsOnce() = panel {
+        var at = 0L
+        val starter = VoiceStarter(assistant, capture, on = { true }, background = kotlinx.coroutines.flow.MutableStateFlow(false), notice = {}, nowMs = { at })
+        starter.write(); frames(); click("Zavřít")
+        at += 600; starter.write(); frames()
+        assertEquals(VoicePhase.Idle, assistant.phase.value)
+        at += 2_000; starter.write()
+        assertTrue(assistant.phase.value is VoicePhase.Writing)
+    }
+
+    @Test fun theDraftIsWrittenOnceTypingRestsAndAtOnceBeforeTheMicrophone() = kotlinx.coroutines.runBlocking {
+        assistant.write(); delay(100)
+        assistant.draft = "první"
+        delay(200)
+        assertEquals(null, onDisk(), "not with every letter")
+        assistant.speak(capture)
+        delay(200)
+        assertEquals("první", onDisk())
+        assistant.cancel()
+        assistant.draft = "druhá"
+        assistant.dismiss()
+        delay(200)
+        assertEquals("druhá", onDisk(), "the close of the panel")
+    }
+
+    @Test fun aFailedWriteIsTriedAgain() = kotlinx.coroutines.test.runTest {
+        val io = kotlinx.coroutines.test.StandardTestDispatcher(testScheduler)
+        val a = VoiceAssistant(backgroundScope, link, VoiceQueue(dir), microphone = mic, io = io, clock = { now })
+        testScheduler.runCurrent()
+        File(dir, "draft.txt/x").mkdirs()
+        a.draft = "drž se"
+        testScheduler.advanceTimeBy(2_000); testScheduler.runCurrent()
+        safeDeleteTree(File(dir, "draft.txt"))
+        testScheduler.advanceTimeBy(20_000); testScheduler.runCurrent()
+        assertEquals("drž se", onDisk())
+    }
+
+    @Test fun textTypedBeforeTheStoredDraftIsReadIsJoinedWithIt() = kotlinx.coroutines.runBlocking {
+        VoiceQueue(dir).putDraft("uložené")
+        val held = java.util.concurrent.ConcurrentLinkedQueue<Pair<kotlin.coroutines.CoroutineContext, Runnable>>()
+        var holding = true
+        val slow = object : kotlinx.coroutines.CoroutineDispatcher() {
+            override fun dispatch(context: kotlin.coroutines.CoroutineContext, block: Runnable) {
+                if (holding) held.add(context to block) else Dispatchers.IO.dispatch(context, block)
+            }
+        }
+        val a = VoiceAssistant(scope, link, VoiceQueue(dir), microphone = mic, io = slow, clock = { now })
+        a.draft = "nové"
+        a.flushDraft()
+        delay(200)
+        holding = false
+        while (true) { val (c, b) = held.poll() ?: break; Dispatchers.IO.dispatch(c, b) }
+        delay(1_500)
+        assertEquals("uložené nové", a.draft)
+        assertEquals("uložené nové", onDisk())
+    }
+
+    @Test fun theEnterThatSavedIsNobodyElsesUntilReleased() {
+        val source = object : java.awt.Component() {}
+        fun event(id: Int, at: Long) = java.awt.event.KeyEvent(
+            source, id, at, 0,
+            if (id == java.awt.event.KeyEvent.KEY_TYPED) java.awt.event.KeyEvent.VK_UNDEFINED else java.awt.event.KeyEvent.VK_ENTER, '\n',
+        )
+        fun pressed(at: Long) = com.clauderemote.desktop.swallowSpentEnter(event(java.awt.event.KeyEvent.KEY_PRESSED, at))
+        fun released(at: Long) = com.clauderemote.desktop.swallowSpentEnter(event(java.awt.event.KeyEvent.KEY_RELEASED, at))
+        textMode = true
+        panel { assistant.dictate(capture); frames(); type("a"); press(Key.Enter) }
+        assertTrue(com.clauderemote.desktop.swallowSpentEnter(event(java.awt.event.KeyEvent.KEY_TYPED, 1_000)))
+        assertTrue(pressed(1_500), "the first repeat")
+        assertTrue(released(1_530)); assertTrue(pressed(1_530), "X11 repeats as a release and a press")
+        assertTrue(pressed(1_560))
+        assertTrue(released(1_600))
+        assertFalse(pressed(1_900), "the next press is anybody's")
+        assertFalse(released(1_950))
+    }
+
+    @Test fun theEnterAndEscapeOfACompositionAreTheInputMethods() {
+        assertEquals(null, voiceFieldKey(Key.Escape, shift = false, composing = true))
+        assertEquals(VoiceFieldKey.CLOSE, voiceFieldKey(Key.Escape, shift = false, composing = false))
+        val awt = java.awt.event.KeyEvent(object : java.awt.Component() {}, java.awt.event.KeyEvent.KEY_PRESSED, 0, java.awt.event.KeyEvent.CTRL_DOWN_MASK or java.awt.event.KeyEvent.SHIFT_DOWN_MASK, java.awt.event.KeyEvent.VK_I, 'I')
+        assertEquals(null, com.clauderemote.desktop.shortcutOf(awt), "the main window's own dispatcher has it")
+    }
+
+    @Test fun overARawTerminalSavingKeepsTheWindow() {
+        textMode = true
+        val held = kotlinx.coroutines.CompletableDeferred<Unit>()
+        link.whileRunning = { if (it == "submit") held.await() }
+        var windows = 0
+        SceneRig.run(500, 1200, {
+            VoicePanel(assistant, capture, emptyList(), VoiceWikiUiTest.NoActs, onTasks = {}, overTerminal = true, clock = { now }, enterSaves = true)
+        }) {
+            assistant.dictate(capture); frames(); type("a")
+            val before = nodes().last().root
+            click("Uložit")
+            assertTrue(assistant.phase.value is VoicePhase.Sorting)
+            if (nodes().last().root !== before) windows++
+            held.complete(Unit)
+        }
+        assertEquals(0, windows)
     }
 
     @Test fun pictures() {

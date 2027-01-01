@@ -1,6 +1,6 @@
 package com.clauderemote.voice.assistant
 
-import com.clauderemote.storage.SECRET
+import com.clauderemote.storage.secretIn
 import com.clauderemote.util.FileLogger
 import com.clauderemote.util.sweepTempFiles
 import com.clauderemote.util.writeAtomically
@@ -56,7 +56,7 @@ class VoiceQueue(private val dir: File) {
     @Throws(IOException::class)
     fun putDraft(text: String) {
         val file = File(dir, DRAFT)
-        if (text.isBlank() || text.length > MAX_DRAFT || SECRET.containsMatchIn(text)) {
+        if (text.isBlank() || text.length > MAX_DRAFT || secretIn(text) != null) {
             if (file.exists() && !file.delete()) throw IOException("draft not removed")
         } else writeAtomically(file, text.encodeToByteArray())
     }

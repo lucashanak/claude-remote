@@ -82,6 +82,9 @@ import kotlinx.coroutines.delay
 private val WIDE = 840.dp
 
 /** The height of the panel in a window of its own: it grows with its content, and a long dictation must not push its buttons off a small screen. */
+/** Whether an input method is composing in the panel's field. */
+private class Composition { var on = false }
+
 private val OWN_WINDOW = 560.dp
 
 /** The window of a question: the same for saying and for writing it. */
@@ -117,9 +120,13 @@ internal fun VoicePanel(
     val uri = LocalUriHandler.current
     // above both forms of the panel: a terminal that comes to the front by itself must not throw away what is being written
     val forms = remember((phase as? VoicePhase.Card)?.dictation?.id) { VoiceCardForms() }
+    val composition = remember { Composition() }
     val wiki = object : VoiceWikiActs {
         override var draft by assistant::draft
         override val enterSaves = enterSaves
+        override var composing
+            get() = composition.on
+            set(value) { composition.on = value }
         override fun asQuestion() = assistant.asQuestion()
         override fun write(asked: String?) = assistant.write(question = true, asked = asked)
         override fun writeInstead(typed: String?) = assistant.write(typed = typed)
@@ -148,9 +155,11 @@ internal fun VoicePanel(
     if (overTerminal) {
         // a window is packed to its content once, so each phase gets its own; a question said and written is one, its field
         // keeps the focus
-        val question = phase is VoicePhase.Writing || (phase as? VoicePhase.Listening)?.question == true
+        // Uložit keeps the window too: a replaced one could hand the next key to the terminal under it
+        val question = phase is VoicePhase.Writing || phase is VoicePhase.Sorting || (phase as? VoicePhase.Listening)?.question == true
         androidx.compose.runtime.key(if (question) VoicePhase.Writing::class else phase::class) {
-            FloatingSheet(onDismiss = leave, theme = CRThemeSnapshot.current(), maxWidth = 440.dp, widthFraction = 1f) { card ->
+            // the window's own Escape: during a composition it is the input method's
+            FloatingSheet(onDismiss = { if (!composition.on) leave() }, theme = CRThemeSnapshot.current(), maxWidth = 440.dp, widthFraction = 1f) { card ->
                 val shape = RoundedCornerShape(16.dp)
                 // the card grows when an item asks for something: room for that from the start
                 val size = when {

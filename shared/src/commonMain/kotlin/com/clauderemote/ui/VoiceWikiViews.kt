@@ -20,6 +20,7 @@ import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
@@ -65,6 +66,8 @@ internal interface VoiceWikiActs {
     /** What is written and not sent. */
     var draft: String
     val enterSaves: Boolean
+    /** An input method is composing in the field. */
+    var composing: Boolean
     /** The running dictation is a question. */
     fun asQuestion()
     /** The field for a question; [asked] fills an empty one. */
@@ -86,6 +89,9 @@ internal object NoVoiceWiki : VoiceWikiActs {
         get() = ""
         set(_) {}
     override val enterSaves = false
+    override var composing: Boolean
+        get() = false
+        set(_) {}
     override fun asQuestion() {}
     override fun write(asked: String?) {}
     override fun writeInstead(typed: String?) {}
@@ -100,9 +106,9 @@ internal object NoVoiceWiki : VoiceWikiActs {
 /** What a hardware key does in the field. */
 internal enum class VoiceFieldKey { SAVE, NEW_LINE, CLOSE }
 
-/** null = the field's own. The Enter that ends a composition (a dead key, an input method) belongs to the input method. */
+/** null = the field's own. The Enter or Escape that ends a composition (a dead key, an input method) belongs to the input method. */
 internal fun voiceFieldKey(key: Key, shift: Boolean, composing: Boolean): VoiceFieldKey? = when {
-    key == Key.Escape -> VoiceFieldKey.CLOSE
+    key == Key.Escape -> VoiceFieldKey.CLOSE.takeIf { !composing }
     key != Key.Enter && key != Key.NumPadEnter || composing -> null
     shift -> VoiceFieldKey.NEW_LINE
     else -> VoiceFieldKey.SAVE
@@ -140,7 +146,8 @@ internal fun VoiceQuestionView(
     var held by remember { mutableStateOf(TextFieldValue(value, TextRange(value.length))) }
     // another text than the field's own: the caret goes to its end
     val field = if (held.text == value) held else TextFieldValue(value, TextRange(value.length))
-    SideEffect { held = field }
+    SideEffect { held = field; acts.composing = field.composition != null }
+    DisposableEffect(Unit) { onDispose { acts.composing = false } }
     OutlinedTextField(
         field,
         // a key while it listens means "I will write it"
@@ -162,7 +169,8 @@ internal fun VoiceQuestionView(
                 val act = voiceFieldKey(e.key, e.isShiftPressed, composing = held.composition != null)
                 if (act != null && e.type == KeyEventType.KeyDown) when (act) {
                     VoiceFieldKey.CLOSE -> onClose()
-                    VoiceFieldKey.SAVE -> acts.save()
+                    // the highlighted button; the key is spent: whatever comes to the front next must not get its repeats
+                    VoiceFieldKey.SAVE -> { VoiceEnter.spend(); if (question && offerWiki) acts.ask(value) else acts.save() }
                     VoiceFieldKey.NEW_LINE -> {
                         val at = held.selection
                         held = TextFieldValue(held.text.replaceRange(at.min, at.max, "\n"), TextRange(at.min + 1))

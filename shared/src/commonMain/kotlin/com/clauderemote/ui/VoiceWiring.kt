@@ -84,6 +84,7 @@ internal class VoiceStarter(
     private val nowMs: () -> Long = { System.nanoTime() / 1_000_000 },
 ) {
     private var lastKeyMs: Long? = null
+    private var lastWriteMs: Long? = null
 
     /**
      * The tile: listen, and never end a dictation that runs (a tile is easily tapped twice). Android gives the microphone only
@@ -104,7 +105,12 @@ internal class VoiceStarter(
     }
 
     /** Ctrl+Shift+I: straight to the field. */
-    fun write() = start { assistant.write() }
+    fun write() {
+        val now = nowMs()
+        val held = lastWriteMs?.let { now - it < HELD_MS } == true
+        lastWriteMs = now
+        if (!held) start { assistant.write() }
+    }
 
     private fun start(go: () -> Unit = { assistant.dictate(capture) }) {
         val off = when {

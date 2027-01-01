@@ -11,7 +11,7 @@ import androidx.compose.ui.text.input.TextFieldValue
 import com.clauderemote.model.ClaudeSession
 import com.clauderemote.session.service.ChatOutbound
 import com.clauderemote.storage.DraftStore
-import com.clauderemote.storage.SECRET
+import com.clauderemote.storage.secretIn
 import com.clauderemote.storage.DraftsUnreadable
 import com.clauderemote.storage.SavedDraft
 import com.clauderemote.util.FileLogger
@@ -388,7 +388,7 @@ class PromptDrafts(
         val whole = (live?.text?.text ?: old?.text).orEmpty()
         val text = when {
             whole.length > MAX_TEXT -> old?.text.orEmpty() // the last that fitted
-            whole.isBlank() || SECRET.containsMatchIn(whole) -> ""
+            whole.isBlank() || secretIn(whole) != null -> ""
             else -> whole
         }
         val files = live?.files ?: old?.files.orEmpty()
