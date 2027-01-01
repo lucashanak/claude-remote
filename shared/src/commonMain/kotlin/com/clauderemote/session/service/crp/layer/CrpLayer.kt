@@ -470,7 +470,7 @@ internal class CrpLayer(
     /**
      * SSH carries the connection of [srv] though the user has just paired: over to the direct path as soon as that one answers and nothing
      * hangs here. In the background, and while a connection is being made, it waits. Ends without the direct path when that may not be tried
-     * (it has just failed, too many moves) or when no connection comes.
+     * (it rests after a failure, too many moves; the short pauses after the user's decision are waited for) or when no connection comes.
      */
     private suspend fun move(srv: Srv) {
         val path = srv.net ?: return
@@ -487,7 +487,7 @@ internal class CrpLayer(
             if (ms == 0L && PathPolicy.quiet(activity(), now()) && path.probe(activity)) {
                 srv.conn.moved { path.waits && PathPolicy.quiet(activity(), now()) }
             }
-            kotlinx.coroutines.delay(look)
+            kotlinx.coroutines.delay(if (ms > 0) minOf(look, ms) else look)
             look = minOf(look * 3 / 2, MOVE_LOOK_MAX_MS)
         }
     }
@@ -551,7 +551,7 @@ internal class CrpLayer(
         override suspend fun userDecided(serverId: String) = withContext(io) {
             val net = checkNotNull(net) { "not attached: the decision cannot be saved" }
             net.refused.set(serverId, null)
-            pathOf(serverId).userDecided()
+            pathOf(serverId).userDecided(now())
         }
     }
 

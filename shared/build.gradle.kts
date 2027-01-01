@@ -428,11 +428,11 @@ val testSeconds = listOf(mapOf(
     "CrdFixtureSelfTest" to 29, "NetCarrierWsIntegrationTest" to 130, "NetCarrierTcpIntegrationTest" to 24, "PoolV2IntegrationTest" to 28, "DriftPrefixesIntegrationTest" to 24,
     "DriftV22IntegrationTest" to 21, "CrdRetryNowIntegrationTest" to 17, "StreamdCharacterizationIntegrationTest" to 10,
     "LazyAttachIntegrationTest" to 9, "FreshLaunchIntegrationTest" to 8,
-    "NetAdminLockIntegrationTest" to 63, "NetAdminIntegrationTest" to 39, "NetPairingIntegrationTest" to 36,
+    "NetAdminLockIntegrationTest" to 63, "NetAdminIntegrationTest" to 39, "NetPairingIntegrationTest" to 67, "NetPairingWholeAppIntegrationTest" to 26,
 ), mapOf(
     // integrationTest -PcrItHeavy=only, measured on GHA with crd 0.5.0 (run 52498814761); a class without a file takes no
     // room in the balance.
-    "TermCrdIntegrationTest" to 655, "CrdNetPathIntegrationTest" to 600, "CmdCrdIntegrationTest" to 394, "PathCrdIntegrationTest" to 180, "StartCrdIntegrationTest" to 127,
+    "TermCrdIntegrationTest" to 655, "CrdNetPathIntegrationTest" to 612, "CmdCrdIntegrationTest" to 394, "PathCrdIntegrationTest" to 180, "StartCrdIntegrationTest" to 127,
     "InputCrdIntegrationTest" to 104, "CrdEvIntegrationTest" to 95, "TxCrdIntegrationTest" to 79,
     "TxHandoverIntegrationTest" to 74,
 ).filterKeys { file("src/desktopIntegrationTest/kotlin/com/clauderemote/integration/$it.kt").exists() })

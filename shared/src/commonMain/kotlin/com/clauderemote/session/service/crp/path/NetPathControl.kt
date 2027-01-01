@@ -66,7 +66,7 @@ internal interface NetPathControl {
 
     /**
      * The user wants the direct path (again): after a mismatch he has seen, after switching it on, after a new pairing. Lifts
-     * the refusal and every rest. Throws when that cannot be saved, also before the app is attached; then nothing has changed.
+     * the refusal, every rest and the spacing of the looks; for a minute nobody at the address is asked again after seconds, twice. Throws when that cannot be saved, also before the app is attached; then nothing has changed.
      */
     suspend fun userDecided(serverId: String)
 }

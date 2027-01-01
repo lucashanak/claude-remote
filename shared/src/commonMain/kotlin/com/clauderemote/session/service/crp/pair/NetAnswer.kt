@@ -167,7 +167,8 @@ internal data class NetAnswer(
         private const val FIELD = "CRD_NET_"
         private const val END = "CRD_END"
         private const val NONE = "-"
-        private val CLOSED = Regex("closed \\S+")
+        /** It is shown as it came. */
+        private val CLOSED = Regex("closed [a-z.-]{1,32}")
 
         /** The files a list speaks of, each with the words it may use for them. */
         private val FILES = setOf("ok", "missing", "bad").let { file ->

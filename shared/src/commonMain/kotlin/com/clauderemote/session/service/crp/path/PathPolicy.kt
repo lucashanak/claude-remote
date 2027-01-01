@@ -56,6 +56,16 @@ internal class PathPolicy(private var foreground: Boolean = true) {
      */
     private var failRestUntil = Long.MIN_VALUE
     private var fallRestUntil = Long.MIN_VALUE
+
+    /**
+     * After the user's decision nobody at the address may only mean "not yet" (crd opens its port a moment after the pairing): until
+     * [supplyUntil] that costs a short pause instead of the rest, [supply] times.
+     */
+    private var supply = 0
+    private var supplyUntil = Long.MIN_VALUE
+
+    /** The next look at the direct path does not wait for [PROBE_SPACING_MS]: the user has just decided, or a pause of the [supply] runs. */
+    private var unspaced = false
     private val attempts = ArrayDeque<Long>()
     private val falls = ArrayDeque<Fall>()
     private val moves = ArrayDeque<Long>()
@@ -111,11 +121,11 @@ internal class PathPolicy(private var foreground: Boolean = true) {
 
     /**
      * SSH carries the connection: may the direct path be looked at? Only once after a change of the network or a return to the
-     * foreground, and at least [PROBE_SPACING_MS] after the last attempt; an event that came sooner waits for that moment.
+     * foreground, and at least [PROBE_SPACING_MS] after the last attempt ([unspaced] excepted); an event that came sooner waits for that moment.
      */
     @Synchronized
     fun mayProbe(pairing: String, now: Long): Boolean =
-        allowed(pairing, now) && probeWanted && last == CrpPath.SSH && attempts.lastOrNull().let { it == null || now - it >= PROBE_SPACING_MS }
+        allowed(pairing, now) && probeWanted && last == CrpPath.SSH && spacing(now) == 0L
 
     /**
      * How long until [mayOpen] would say yes: 0 = now, null = no time brings that, only an event ([changes]). Changes nothing, not even
@@ -144,12 +154,18 @@ internal class PathPolicy(private var foreground: Boolean = true) {
     }
 
     /** The first thing asked: it is also what notices another pairing. */
-    private fun allowed(pairing: String, now: Long): Boolean {
+    private fun allowed(pairing: String, now: Long): Boolean = allowedAfterRest(pairing, now) && now >= failRestUntil
+
+    /** [allowed] but for the rest after a failed attempt. */
+    private fun allowedAfterRest(pairing: String, now: Long): Boolean {
         if (asked != null && asked != pairing) endRests()
         asked = pairing
-        return foreground && !unsupported && refused != pairing && now >= failRestUntil && now >= fallRestUntil &&
+        return foreground && !unsupported && refused != pairing && now >= fallRestUntil &&
             (last != CrpPath.SSH || recent(moves, now, MOVES_WINDOW_MS) < MOVES_MAX)
     }
+
+    /** How long the last attempt still keeps the next look off. */
+    private fun spacing(now: Long): Long = if (unspaced) 0 else attempts.lastOrNull()?.let { (it + PROBE_SPACING_MS - now).coerceAtLeast(0) } ?: 0
 
     private fun endRests() {
         failRestUntil = Long.MIN_VALUE
@@ -161,6 +177,7 @@ internal class PathPolicy(private var foreground: Boolean = true) {
     @Synchronized
     fun tried(now: Long) {
         probeWanted = false
+        unspaced = false
         attempts.addLast(now)
         while (attempts.size > OPENS_IN_WINDOW) attempts.removeFirst()
     }
@@ -175,6 +192,14 @@ internal class PathPolicy(private var foreground: Boolean = true) {
         lastFail = fail
         failedAt = addr
         poke()
+        // not when the pause would outlast the supply: then it is an ordinary rest
+        unspaced = fail == CarrierFail.UNREACHABLE && supply > 0 && now + RETRY_MS < supplyUntil
+        if (unspaced) {
+            supply--
+            failRestUntil = now + RETRY_MS
+            return
+        }
+        supply = 0
         when (fail) {
             CarrierFail.UNSUPPORTED -> unsupported = true
             CarrierFail.PIN_MISMATCH -> refused = pairing
@@ -202,14 +227,16 @@ internal class PathPolicy(private var foreground: Boolean = true) {
 
     /**
      * SSH carries the connection and the user has just paired: [mayProbe] may say yes without another event. How long until it does, null =
-     * not without one.
+     * not without one. A pause of the [supply] is waited for, a rest is not.
      */
     @Synchronized
     fun wanted(pairing: String, now: Long): Long? {
         if (last == null) last = CrpPath.SSH // it has run since before there was a choice, so nobody has told
-        if (last != CrpPath.SSH || !allowed(pairing, now)) return null
+        if (last != CrpPath.SSH || !allowedAfterRest(pairing, now)) return null
+        val rest = (if (failRestUntil > now) failRestUntil - now else 0)
+        if (rest > 0 && !unspaced) return null
         probeWanted = true
-        return attempts.lastOrNull()?.let { (it + PROBE_SPACING_MS - now).coerceAtLeast(0) } ?: 0
+        return maxOf(rest, spacing(now))
     }
 
     /** The connection runs over [path] now. */
@@ -220,6 +247,7 @@ internal class PathPolicy(private var foreground: Boolean = true) {
             while (moves.size > MOVES_MAX) moves.removeFirst()
         }
         last = path
+        if (path == CrpPath.DIRECT) supply = 0
         poke()
     }
 
@@ -235,11 +263,19 @@ internal class PathPolicy(private var foreground: Boolean = true) {
         poke()
     }
 
-    /** The user has seen the mismatch, or paired again, and wants the direct path back. The limits of attempts and moves still hold. */
+    /**
+     * The user has seen the mismatch, or paired again, and wants the direct path back. It may be looked at without [PROBE_SPACING_MS], and for
+     * [SUPPLY_MS] from [now] nobody there is not taken for an answer at once; null = without that.
+     * [OPENS_IN_WINDOW] goes on limiting [mayOpen] only, never [mayProbe]: each decision allows a look at once, however many there are. The limit of
+     * the moves holds for both.
+     */
     @Synchronized
-    fun userDecided() {
+    fun userDecided(now: Long? = null) {
         refused = null
         endRests()
+        unspaced = true
+        supply = if (now == null) 0 else RETRIES
+        supplyUntil = if (now == null) Long.MIN_VALUE else now + SUPPLY_MS
         probeWanted = true
         poke()
     }
@@ -264,6 +300,11 @@ internal class PathPolicy(private var foreground: Boolean = true) {
         const val MOVES_WINDOW_MS = 24 * 3_600_000L
         const val FALLS_MAX = 2
         const val FALLS_WINDOW_MS = 600_000L
+
+        /** After a decision of the user: so often nobody at the address costs only [RETRY_MS], within [SUPPLY_MS]. */
+        const val RETRIES = 2
+        const val RETRY_MS = 3_000L
+        const val SUPPLY_MS = 60_000L
         const val REST_SHORT_MS = 5 * 60_000L
         const val REST_LONG_MS = 30 * 60_000L
     }

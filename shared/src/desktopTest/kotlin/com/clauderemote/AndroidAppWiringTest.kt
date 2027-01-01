@@ -19,7 +19,7 @@ class AndroidAppWiringTest {
         val activity = (0 until activities.length).map { activities.item(it).attributes }
             .single { it.getNamedItem("android:name").nodeValue == "com.clauderemote.MainActivity" }
         val handled = activity.getNamedItem("android:configChanges").nodeValue.split('|').toSet()
-        val needed = setOf("uiMode", "fontScale", "fontWeightAdjustment", "locale", "layoutDirection", "colorMode")
+        val needed = setOf("orientation", "screenSize", "uiMode", "fontScale", "fontWeightAdjustment", "locale", "layoutDirection", "colorMode")
         assertEquals(emptySet(), needed - handled)
     }
 

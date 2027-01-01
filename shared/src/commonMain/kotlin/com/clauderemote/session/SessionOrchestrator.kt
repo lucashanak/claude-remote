@@ -1353,13 +1353,41 @@ class SessionOrchestrator(
         appVersion: String = "",
         net: com.clauderemote.session.service.crp.layer.CrpNet? = null,
     ) {
-        connectionRegistry.crp?.attach(com.clauderemote.session.service.crp.layer.CrpAttach(store, installId, clock, appVersion, net))
+        val crp = connectionRegistry.crp ?: return
+        crp.attach(com.clauderemote.session.service.crp.layer.CrpAttach(store, installId, clock, appVersion, net))
+        val pairs = crp.net ?: return
+        if (netPairing != null) return
+        val service = com.clauderemote.session.service.crp.pair.NetPairingService(
+            pairs.keys, pairs.records, savedHostKey, com.clauderemote.session.service.crp.pair.SshNetExec(connectionRegistry), crp.paths,
+        )
+        netPairing = service
+        netCommands = com.clauderemote.session.service.crp.pair.NetCommands(service, reconnectScope)
     }
+
+    /**
+     * Pairing for direct connections, null before [attachCrp]. One per orchestrator, never one of the process: a recreated activity has another
+     * registry and another CRP layer, and a service over the old ones would reach nobody.
+     */
+    @Volatile internal var netPairing: com.clauderemote.session.service.crp.pair.NetPairingService? = null
+        private set
+
+    /** What the screen asks of a server's entry; it goes on, and keeps its result, when the screen is left. It ends with this orchestrator. */
+    @Volatile internal var netCommands: com.clauderemote.session.service.crp.pair.NetCommands? = null
+        private set
+
+    /** The fingerprint of the SSH key saved for a server, null = none (or it cannot be read). */
+    private val savedHostKey: (String) -> String? = { serverStorage.hostKeys.saved(it)?.fingerprint }
+
+    /** A server was deleted from the app: its pairing goes as well, whether or not a screen is still there. */
+    internal fun forgetPairing(serverId: String) { reconnectScope.launch { netPairing?.forget(serverId) } }
+
+    /** A server was saved: a key copied from another entry may be gone ([com.clauderemote.connection.HostKeyPins.serverEdited]), and with it the pairing's ground. */
+    internal fun recheckPairing(serverId: String) { reconnectScope.launch { connectionRegistry.crp?.paths?.recheck(serverId) } }
 
     /** The direct path of crd works with the pairings in the app's preferences, the device's key and the SSH keys the user has accepted. */
     private fun crpNet(installId: String) = com.clauderemote.session.service.crp.layer.CrpNet(
-        serverStorage.prefs, installId, com.clauderemote.session.service.crp.pair.netDeviceKeys(),
-    ) { serverStorage.hostKeys.saved(it)?.fingerprint }
+        serverStorage.prefs, installId, com.clauderemote.session.service.crp.pair.netDeviceKeys(), savedHostKey,
+    )
 
     /** Android ([attachCrp]): `att`/`ie` in the app's preferences, written with `commit`. */
     fun attachCrp(settings: com.clauderemote.storage.AppSettings, clock: () -> Long, appVersion: String) =
@@ -4025,6 +4053,7 @@ class SessionOrchestrator(
 
     /** The user decided about a refused host key: connect that server's dead tabs now, not at the next backoff. */
     fun reconnectAfterHostKey(serverId: String) {
+        recheckPairing(serverId)
         reconnectScope.launch {
             com.clauderemote.connection.HostKeyLinks.awaitClosed(serverId)
             for (tab in tabManager.tabs.value) {

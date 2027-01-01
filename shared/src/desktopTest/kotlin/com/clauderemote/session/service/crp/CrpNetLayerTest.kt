@@ -81,6 +81,10 @@ class CrpNetLayerTest {
     private class Side(private val magicFirst: Boolean, private val reachable: () -> Boolean = { true }) : CrpTransport {
         val pipes = ArrayList<End>()
         var fails = false
+        var failure: () -> Exception = { IOException("nobody there") }
+        /** When somebody tried to open it. */
+        val asks = ArrayList<Long>()
+        var clock: () -> Long = { 0 }
         var welcomes = true
         var feats = FEATS
         var held: CompletableDeferred<Unit>? = null
@@ -91,7 +95,8 @@ class CrpNetLayerTest {
         override suspend fun awaitReleased(onHeld: () -> Unit) { asked++; held?.let { onHeld(); it.await() } }
 
         override suspend fun open(): CrpPipe {
-            if (fails || !reachable()) throw IOException("nobody there")
+            asks += clock()
+            if (fails || !reachable()) throw failure()
             return End().also { pipes += it }
         }
 
@@ -164,6 +169,7 @@ class CrpNetLayerTest {
         val up: CrpPath? get() = if (conn.state.value !is CrpState.Up) null else if (conn.direct) CrpPath.DIRECT else CrpPath.SSH
 
         init {
+            direct.clock = clock
             InputFence.clock = Stopwatch(clock, clock)
             flag(net)
             if (ev != null) trace.flags.value = trace.flags.value.copy(crdEv = true)
@@ -937,5 +943,71 @@ class CrpNetLayerTest {
     private companion object {
         const val INSTALL = "android-706cbd7b"
         val FEATS = listOf("rpc.exec", "in.once")
+    }
+
+    // ---- the tries after a decision of the user ----
+
+    /** Paired and told like the service does it; nobody answers at the address yet. */
+    private suspend fun World.pairBeforeThePortOpens(failure: () -> Exception = { IOException("nobody there") }): World {
+        start()
+        direct.fails = true; direct.failure = failure
+        save(record(dev = CrpIds.dev(INSTALL)))
+        layer.paths.userDecided(s); layer.paths.reconnect(s); pass(100)
+        assertEquals(1, direct.asks.size)
+        return this
+    }
+
+    @Test fun aPortThatOpensFourSecondsLateIsFoundWithoutAnotherWord() = runTest {
+        val w = World(this, paired = false).pairBeforeThePortOpens()
+        val ssh = w.conn.link()
+        repeat(38) { w.pass(100); assertEquals(CrpPath.SSH, w.up); assertSame(ssh, w.conn.link(), "SSH runs all the time") }
+        w.direct.fails = false
+        w.pass(5_000)
+        assertEquals(CrpPath.DIRECT, w.up)
+        assertEquals(1, w.ssh.hellos.size); assertEquals(0, w.strikes())
+        for ((a, b) in w.direct.asks.zipWithNext()) assertTrue(b - a in 3_000..3_500, "${w.direct.asks}")
+        w.pass(120_000)
+        assertEquals(1, w.direct.pipes.size, "and that is the end of it")
+    }
+
+    @Test fun nobodyThereThreeTimesIsARest() = runTest {
+        val w = World(this, paired = false).pairBeforeThePortOpens()
+        w.pass(120_000)
+        assertEquals(3, w.direct.asks.size, "${w.direct.asks}")
+        assertEquals(CrpPath.SSH, w.up); assertEquals(1, w.ssh.hellos.size)
+        assertEquals(NetPathWhy.UNREACHABLE, w.layer.paths.state(w.s).also { w.pass() }.value.why)
+        w.layer.paths.reconnect(w.s); w.pass(120_000)
+        assertEquals(3, w.direct.asks.size, "without the user's word it goes on resting")
+        // switched off and on again: that is one
+        w.direct.fails = false
+        w.layer.paths.userDecided(w.s); w.layer.paths.reconnect(w.s); w.pass(1_000)
+        assertEquals(CrpPath.DIRECT, w.up)
+    }
+
+    @Test fun anotherKeyIsRefusedAtOnceAlsoBetweenTheTries() = runTest {
+        for (first in listOf(true, false)) {
+            CrpProcessState.resetForTest()
+            val foreign = { com.clauderemote.session.service.crp.carrier.CarrierException(com.clauderemote.session.service.crp.carrier.CarrierFail.PIN_MISMATCH) }
+            val w = World(this, paired = false).pairBeforeThePortOpens(if (first) foreign else ({ IOException("nobody there") }))
+            w.direct.failure = foreign
+            w.pass(300_000)
+            assertEquals(if (first) 1 else 2, w.direct.asks.size, "it is not tried any more")
+            assertEquals(NetPathWhy.OTHER_KEY, w.layer.paths.state(w.s).also { w.pass() }.value.why)
+            assertEquals(CrpPath.SSH, w.up); assertEquals(1, w.ssh.hellos.size)
+        }
+    }
+
+    /** The same quiet as for every look: a try that is due waits while something is under way. */
+    @Test fun theNextTryWaitsForQuietToo() = runTest {
+        val w = World(this, paired = false).pairBeforeThePortOpens()
+        w.direct.fails = false
+        val message = async { w.layer.send(w.s, "sess", "hi\r".toByteArray(), 10_000) }
+        w.trace.flags.value = w.trace.flags.value.copy(crdIn = true)
+        w.pass(5_000)
+        assertEquals(1, w.conn.link()!!.inFlight())
+        assertEquals(CrpPath.SSH, w.up); assertEquals(1, w.direct.asks.size, "nobody was asked in vain")
+        w.pass(30_000)
+        assertTrue(message.isCompleted)
+        assertEquals(CrpPath.DIRECT, w.up); assertEquals(2, w.direct.asks.size)
     }
 }

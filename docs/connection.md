@@ -1781,7 +1781,7 @@ exec transport ("Stage A"; the chat's messages have their own way, "Chat message
 - **What a switch-off ends** (the flag, `on`, forgetting, the server's refusal) is only a running direct connection. The connection
   to crd comes back over SSH after its first backoff step, and the tab heals meanwhile as after any lost connection; it does not get a shell for it.
 - **When it is taken:** at a natural connect or reconnect only. A connection that runs over SSH stays there: `PathCrpTransport.probe`
-  is called only after a pairing (`reconnect`, below). The app needs the first bootstrap of the process over SSH, for the flag is not saved; from then
+  is called only after a pairing and when the user switches it on (`reconnect`, below). The app needs the first bootstrap of the process over SSH, for the flag is not saved; from then
   on the direct path connects, falls and comes back without SSH. A start of the app without SSH is not supported.
 - **The name.** `HELLO.dev` is the pairing's `dev` over both ways (`PairingStore.dev`, also after the pairing was forgotten), the one made of the install id without
   a pairing. It is read after the pipe opened, at each attempt. A new name first waits until input sent under the old one can no
@@ -1806,10 +1806,11 @@ exec transport ("Stage A"; the chat's messages have their own way, "Chat message
   second `PairingStore`; null before the app is attached).
   - `state`: one flow per server. `recheck` after every change of the record: a new address ends the rest after `unreachable`, no other
     one; `denied` makes the path rest 30 min, with or without a connection.
-  - `userDecided` lifts the refusal and the rests, and throws before the app is attached, as when it cannot be saved.
+  - `userDecided` lifts the refusal, the rests and the 60 s between two looks. For the next 60 s the first two `unreachable` cost 3 s each instead of the rest
+    of 5 min, and a move under way waits for them (`PathPolicy.supply`); a direct connection or any other failure ends that. It throws before the app is attached, as when it cannot be saved.
   - `reconnect` ends a connection under another name. Under the same name (the first pairing) it moves a running SSH connection over:
     once nothing hangs it probes the direct path, and only when that answers and there is still quiet does the SSH connection end. Work
-    under way is never cut: without quiet it looks again, ever less often (up to every 5 s), with at least 60 s between two attempts. In the background it
+    under way is never cut: without quiet it looks again, ever less often (up to every 5 s), with at least 60 s between two attempts (but see `userDecided`). In the background it
     waits for the return, and for a connection being made up to 60 s. It gives up when nobody answers and beyond the 2 moves in 24 h;
     then the next connect decides. A direct pipe that died while it waited for its turn is noticed, and SSH goes on.
 - **Log.** Up, down and fallback end with `path=direct` or `path=ssh` while the direct path is on for the server, else the lines are
@@ -1856,6 +1857,67 @@ How the path is chosen:
   answer is `OtherHostKey`, not "unknown". `settle` keeps all its commands on one such Session.
 - Limits: the policy's times come from the caller's monotonic clock, which on Android stands still in deep sleep if it is
   `nanoTime` (rests last longer, never shorter). Rests and counters live in memory only; the refusal of a key is saved.
+
+### The screen "Direct connection" (`ui/NetDevicesScreen.kt`)
+
+Pairs this device with a server's crd. The ways in: the button in the server's dialog, and "Direct connection" beside the crd buttons in Settings.
+Both are there only with an effective `crd-net` for the server, or while a pairing with it is saved here (`directOffered`).
+Without both the screen is not offered, so an open entry has to be closed before "Forget", or on the server (`crd net off`, `~/.claude-remote/crd-net.off`).
+
+**What the user does, once per server and then on every device:**
+
+1. Open a session on the server, so that its SSH key is saved. Put `crd-net` into `on` of `~/.claude-remote/client-flags.json` there and switch
+   "Use crd" on in Settings (the app notices the file within 10 minutes). Without the two the screen does not open a port.
+2. "Check the server": read the fingerprint on the server's own screen or console, compare, and say where it was read.
+3. "Open the entry": an address of the home network with a port. A firewall on the server has to let the port in.
+4. "Pair this device". The next connection goes directly; a running one moves over when nothing is in progress.
+5. On every other device only steps 1, 2 and 4.
+
+A lost device: "Remove" in the list ends its direct connections, its SSH login has to be cancelled apart. Switching everything off without the app:
+`~/.claude-remote/crd-net.off` on the server.
+
+**How it is made:**
+
+- **Wiring.** `SessionOrchestrator.attachCrp` makes one `NetPairingService` and one `NetCommands` per orchestrator, over the `records` and `keys`
+  of its own CRP layer. Never one of the process: an activity made again has another registry and another layer.
+- **`NetCommands`** runs what goes to the server (open, close, remove, reset) in the orchestrator's scope, so it goes on and keeps its outcome when the
+  screen is left. It does not outlive the orchestrator: a recreated activity ends it, the server may have done it all the same, nobody is told what came of it, and the
+  new screen reads the list. An exception is an unknown outcome. One command per server at a time, and after every one the list is read again; of two lists
+  on their way the one asked for later counts. Only a close does not wait for an opening under way: whichever reaches crd first, the entry ends closed
+  (`on` names the switch it saw), and the close's outcome stays. A close that is not certainly done gives way to the opening again: that is still shown as under way,
+  can be closed again, and its outcome is shown when it comes.
+- **How long an outcome is shown:** until something newer is known: the next command, a comparison, a pairing, or a list read later. One nobody has seen yet
+  (the screen was left, the app in the background) waits for the user, but not beside a list that says the opposite. A list that cannot be read takes
+  nothing away. What was seen is gone when the screen is left.
+  A **pairing** is the other way round: it runs in the screen's scope and ends when the screen is left, for its questions have nobody to
+  answer them. Going to another app does not leave the screen; the app lock on Android does, for it takes the whole UI away.
+- **After a pairing** the service waits 1.5 s before it tells the path to `reconnect`: crd opens its port for the first device only once it has looked at its
+  list again, and a probe before that would put the direct path to rest for 5 min. If the first try finds nobody all the same, the path
+  itself asks again after seconds (`userDecided`, above). Switching the pairing on and "Try again" are the same `userDecided` + `reconnect`.
+- **Cancel** is there until the pairing is saved (`pair(…, saved)`); after that there is nothing left to cancel.
+- **A pairing can open the port:** an entry that is set up and waits for its first device opens with it. The screen says so at the button, and without `crd-net` such a
+  pairing is not offered.
+- **What is shown comes from `state()` and the list**, never from the result of a call alone. A pairing the list has not confirmed since the start of the app
+  is "not checked"; one the list denies has no switch, only "Pair again", "Switch off" and "Forget". An outcome that is not
+  known is told as such and never repeated. A list that cannot be read is not an empty one.
+- **A list is "last known"** while a newer one is on its way and after a read that failed: the entry, the devices and "the server lists this device" are marked so,
+  "Close the entry" is always there then, "Open the entry" cannot be pressed.
+- **The server's list is read when the screen opens**, and when the app comes back to it from the background. That is also how a device learns of a new address of the entry: after the address was changed on one
+  device the others stay on SSH until this screen was opened on each of them.
+- **Asked about first:** opening (with the address and what it means), removing, reset. Closing and forgetting are not: both only take access away.
+  `crd net on` gets the list that was on the screen when the question came up, so whoever switched off since then wins.
+- **Addresses** (`EntryAddr`): private IPv4 only. Loopback, which crd itself takes, is refused here, for no other device could
+  connect. `100.64.0.0/10` (Tailscale) needs a tick of its own. `crd-net` off for the server disables opening, also under an open question; what ends access always works.
+- **Outside the screen** the orchestrator tells the path of an accepted SSH key (`reconnectAfterHostKey`) and of a saved server (`recheckPairing`), and
+  forgets the pairing of a deleted one (`forgetPairing`). The server goes on listing that device; the question before the delete says so.
+- **The name of the device** (`deviceName`: the model of the phone, the host name of the computer) is only offered; the user may change it. Neither it nor an address,
+  a fingerprint or a key goes to the log.
+- **Limits.** The switch on the server is one for all its devices. A server saved twice in the app is two pairings with one key: removing the device ends both, and
+  the second one learns of it from its next list. Two windows of the desktop app running as two processes do not know of each other's pairings under way; the
+  server's own checks (`crd net pair`, the switch in `on`) decide then. Nobody is told of a device paired elsewhere; it is in the list with its date. After "Forget"
+  the fingerprint has to be compared again before the list is read.
+- **Pictures** of all states: `CR_SHOTS=<folder> CR_SHOTS_ONLY='^prime-'` with `ScreenGalleryTest`. Tests: `NetDevicesScreenTest` (the screen over the real service),
+  `NetPairingWholeAppIntegrationTest` (the same calls in the whole app against the real crd).
 
 ### Chat messages over crd (`in.once`, batch B6)
 

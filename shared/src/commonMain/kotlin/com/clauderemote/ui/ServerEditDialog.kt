@@ -44,6 +44,8 @@ fun ServerEditDialog(
     /** Opens this server's Claude accounts. Null while creating a server —
      *  there is no server id to scope accounts to until it is saved. */
     onManageAccounts: (() -> Unit)? = null,
+    /** Opens this server's direct connections (pairing with crd). Null while creating a server. */
+    onDirectConnection: (() -> Unit)? = null,
     /** The user lifted a host key refusal of this server: connect again now. */
     onHostKeyDecided: (String) -> Unit = {},
     /** The keys of Settings → SSH Keys, offered for the private key field. */
@@ -455,6 +457,15 @@ fun ServerEditDialog(
                         shape = RoundedCornerShape(m.cardRadius),
                     ) {
                         Text("Claude accounts", style = CRType.cardTitle, color = c.accent)
+                    }
+                }
+                if (!isNew && onDirectConnection != null) {
+                    OutlinedButton(
+                        onClick = { requestClose(onDirectConnection) },
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(m.cardRadius),
+                    ) {
+                        Text("Direct connection", style = CRType.cardTitle, color = c.accent)
                     }
                 }
                 if (!isNew) {

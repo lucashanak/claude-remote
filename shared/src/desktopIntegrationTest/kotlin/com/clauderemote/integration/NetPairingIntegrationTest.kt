@@ -1,5 +1,9 @@
 package com.clauderemote.integration
 
+import java.nio.file.attribute.PosixFilePermissions
+import java.nio.file.Files
+import kotlinx.coroutines.CompletableDeferred
+import com.clauderemote.session.service.crp.pair.NetCommands
 import com.clauderemote.connection.HostKeyLinks
 import com.clauderemote.session.TabManager
 import com.clauderemote.session.service.CommFlags
@@ -102,10 +106,13 @@ class NetPairingIntegrationTest {
 
         /** Runs once the server has done the n-th command and before its answer arrives. */
         var arrived: suspend (n: Int, cmd: String) -> Unit = { _, _ -> }
+        /** Runs before the n-th command is sent. */
+        var leaves: suspend (n: Int, cmd: String) -> Unit = { _, _ -> }
         private val sshNow = { _: String -> HostKeyLinks.fingerprintOf(ssh) }
         private val exec = SshNetExec(registry).let { real ->
             NetExec { serverId, hostKey, cmd, stdin, totalMs ->
                 val n = synchronized(sent) { sent += cmd.removePrefix(NetAdmin.CRD + " net ").substringBefore(' '); sent.size }
+                leaves(n, sent[n - 1])
                 real.run(serverId, hostKey, cmd, stdin, totalMs).also { arrived(n, sent[n - 1]) }
             }
         }
@@ -353,5 +360,65 @@ class NetPairingIntegrationTest {
             assertEquals(if (reset) PairingCheck.OTHER_KEY else PairingCheck.NOT_LISTED, a.app.state(a.server).check)
             assertEquals(listOf("denied"), a.told.toList())
         }
+    }
+
+    /** The close overtakes an opening that hangs: before it reached crd, or with only its answer still on the way. Closed is closed. */
+    @Test fun aCloseBesideAnOpeningEndsClosed() = case {
+        val phone = Device("phone").also { it.compare() }
+        val c = NetCommands(phone.app, this)
+        suspend fun until(what: String, cond: (NetCommands.State) -> Boolean) {
+            try { withTimeout(30_000) { while (!cond(c.state(phone.server))) delay(20) } } catch (_: kotlinx.coroutines.TimeoutCancellationException) { fail("never: $what ${c.state(phone.server)}") }
+        }
+        for (openFirst in listOf(true, false, true)) {
+            c.refresh(phone.server); until("a list") { it.fresh }
+            val held = CompletableDeferred<Unit>(); val gate = CompletableDeferred<Unit>()
+            val hold: suspend (Int, String) -> Unit = { _, cmd -> if (cmd == "on") { held.complete(Unit); gate.await() } }
+            phone.arrived = if (openFirst) hold else { _, _ -> }
+            phone.leaves = if (openFirst) { _, _ -> } else hold
+            assertTrue(c.on(phone.server, at, c.state(phone.server).list!!.list))
+            held.await()
+            assertTrue(c.off(phone.server))
+            until("closed") { it.running == null && it.done != null }
+            assertEquals(NetResult.OFF, c.state(phone.server).done!!.outcome!!.answer.result)
+            val lists = phone.sent.count { it == "list" }
+            gate.complete(Unit)
+            until("the opening has ended") { phone.sent.count { s -> s == "list" } > lists && it.reading == 0 }
+            assertEquals(NetResult.OFF, c.state(phone.server).done!!.outcome!!.answer.result, "$openFirst")
+            assertEquals("closed crd-net.off", c.state(phone.server).list!!.list.entry, "$openFirst")
+            assertEquals("closed crd-net.off", phone.list().list.entry, "$openFirst")
+        }
+    }
+
+    /** The server cannot write the switch while the opening is on its way: the close fails, and the port opens after all. */
+    @Test fun aCloseThatFailsLeavesTheOpeningOnTheScreen() = case {
+        val phone = Device("phone").also { it.compare() }
+        val c = NetCommands(phone.app, this)
+        suspend fun until(what: String, cond: (NetCommands.State) -> Boolean) {
+            try { withTimeout(60_000) { while (!cond(c.state(phone.server))) delay(20) } } catch (_: kotlinx.coroutines.TimeoutCancellationException) { fail("never: $what ${c.state(phone.server)}") }
+        }
+        c.refresh(phone.server); until("a list") { it.fresh }
+        val held = CompletableDeferred<Unit>(); val gate = CompletableDeferred<Unit>()
+        phone.leaves = { _, cmd -> if (cmd == "on") { held.complete(Unit); gate.await() } }
+        assertTrue(c.on(phone.server, at, c.state(phone.server).list!!.list))
+        held.await()
+        val dir = File(crd.f.home, ".claude-remote").toPath()
+        val was = Files.getPosixFilePermissions(dir)
+        Files.setPosixFilePermissions(dir, PosixFilePermissions.fromString("r-xr-xr-x"))
+        try {
+            assertTrue(c.off(phone.server))
+            until("the close has failed") { it.done?.kind == NetCommands.Kind.OFF && it.fresh }
+        } finally { Files.setPosixFilePermissions(dir, was) }
+        c.state(phone.server).let {
+            assertFalse(it.done!!.outcome!!.answer.action == NetAction.DONE, "${it.done}")
+            assertEquals(NetCommands.Kind.ON, it.running, "the opening is still on its way")
+            assertFalse(File(crd.f.home, ".claude-remote/crd-net.off").exists())
+        }
+        gate.complete(Unit)
+        until("the opening has ended") { it.running == null && it.done?.kind == NetCommands.Kind.ON && it.fresh }
+        assertEquals(NetResult.ON, c.state(phone.server).done!!.outcome!!.answer.result)
+        assertEquals("absent", c.state(phone.server).list!!.list.files["off"], "switched on, it waits for the first device")
+        assertTrue(c.off(phone.server)); until("closed") { it.running == null && it.fresh && it.done?.kind == NetCommands.Kind.OFF }
+        assertEquals(NetResult.OFF, c.state(phone.server).done!!.outcome!!.answer.result)
+        assertEquals("closed crd-net.off", c.state(phone.server).list!!.list.entry)
     }
 }

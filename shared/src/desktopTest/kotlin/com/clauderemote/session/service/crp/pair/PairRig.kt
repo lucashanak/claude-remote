@@ -27,11 +27,13 @@ internal fun JsonObject.str(key: String): String? = this[key]?.jsonPrimitive?.co
 internal class MemoryStore : KeyValueStore {
     val map = LinkedHashMap<String, String>()
     var failWrites = false
+    var onWrite: () -> Unit = {}
     override fun getString(key: String, default: String) = map[key] ?: default
     override fun putString(key: String, value: String) = error("not durable")
     /** Like Android's: a failed write is not told. */
     override fun putStringSync(key: String, value: String) { if (!failWrites) map[key] = value }
     override fun putStringOrThrow(key: String, value: String) {
+        onWrite()
         if (failWrites) throw java.io.IOException("disk full")
         map[key] = value
     }
@@ -56,8 +58,12 @@ internal fun newKey(): DeviceKeyState.Ready =
 
 /** The server's side of `crd net` as far as pairing needs it; [lose] says for the n-th command whether its answer is lost. */
 internal class FakeNet : NetExec {
-    val pin = "c5".repeat(32)
-    val addr = "10.0.0.5:8443"
+    var pin = "c5".repeat(32)
+    var addr = "10.0.0.5:8443"
+    /** The entry was set up once. */
+    var isSetUp = true
+    /** The switch-off that lies at the server, `-` = none. */
+    var switch = "-"
     val devices = ArrayList<NetDevice>()
     val sent = ArrayList<String>()
     /** The key of the server this connection really goes to. */
@@ -82,11 +88,19 @@ internal class FakeNet : NetExec {
     private fun handle(args: List<String>, stdin: ByteArray?): String = when (args[0]) {
         "pair" -> pair(stdin!!.decodeToString().split('\n'))
         "revoke" -> if (devices.removeAll { it.dev == args[1] && it.pin == args[2] }) end("revoked") else end("gone")
-        "list" -> end("listed", *server(), *devices.map(::line).toTypedArray(), "CRD_NET_SWITCH -", "CRD_NET_ENTRY ready", "CRD_NET_FILES dir=ok on=ok off=absent crd-off=absent key=ok devices=ok")
+        "list" -> end(
+            "listed", *(if (isSetUp) server() else arrayOf("CRD_NET_PIN -", "CRD_NET_ADDR -")), *devices.map(::line).toTypedArray(), "CRD_NET_SWITCH $switch",
+            "CRD_NET_ENTRY " + if (switch != "-") "closed crd-net.off" else if (!isSetUp) "closed crd-net.on" else if (devices.isEmpty()) "closed no-devices" else "ready",
+            "CRD_NET_FILES dir=ok on=${if (isSetUp) "ok" else "missing"} off=${if (switch == "-") "absent" else "present"} crd-off=absent key=${if (isSetUp) "ok" else "missing"} devices=ok",
+        )
+        "on" -> if (args[2] != "'$switch'") end("refused changed") else { addr = args[1]; isSetUp = true; switch = "-"; end("on", *server()) }
+        "off" -> { switch = "0123456789abcdef"; end("off") }
+        "reset" -> { devices.clear(); pin = "d6".repeat(32); isSetUp = false; switch = "fedcba9876543210"; end("reset") }
         else -> error("not in this fake: $args")
     }
 
     private fun pair(l: List<String>): String {
+        if (!isSetUp) return end("refused not-set-up")
         val (_, key, dev, name) = l
         val replace = l[4].takeIf { it.startsWith("replace ") }?.removePrefix("replace ")
         val there = devices.firstOrNull { it.dev == dev }
