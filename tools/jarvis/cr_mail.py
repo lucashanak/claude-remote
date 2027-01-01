@@ -140,8 +140,8 @@ def cmd_send(m, a, out):
         out.write(f"{rec['id']} navržena pro {J.short_name(rec['to'])}{(', odložená' + later) if later else ''}. "
                   + (f"Řekni Lukášovi: „{rec['ask']}“ Holé ano ji nepošle, jen karta v aplikaci nebo jeho zpráva s id "
                      f"(do 10 minut).\n" if rec["askLong"] else
-                     f"Řekni Lukášovi doslova a skonči tím tah: „{rec['ask']}“ Odejde jen po jeho ano v příští zprávě "
-                     f"(do 10 minut), jinak se zahodí.\n"))
+                     f"Řekni Lukášovi doslova a skonči tím tah: „{rec['ask']}“ Odejde jen po jeho ano na tuhle větu "
+                     f"(do 10 minut od chvíle, kdy ji uslyší).\n"))
     c = rec.get("conflict")
     if c:
         # E1: only information; Lukáš decides with it in front of him

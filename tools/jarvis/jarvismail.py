@@ -877,10 +877,10 @@ class Mail:
            deleted both) before calling us, so a cr-mail that does not even start fails closed too.
         2. Lukáš's prompt is recorded (id = hash of time + text). A prompt that starts with `[jarvis` was pasted by a
            machine: it is not his and is not recorded (I8).
-        3. Every `proposed` message is decided (MED4): it becomes `queued` only when it was proposed during the
-           PREVIOUS prompt (its `prompt` id equals `last-prompt.prev`), within 10 minutes, and this prompt is Lukáš's
-           and a short yes or the order with the message id (orders_id). Anything else drops it. F5g: a bare yes also needs Jarvis's
-           last turn to end with the sentence (B3), and a standing `approve` has its own rule (B1, jarvisops).
+        3. Every `proposed` message is decided (MED4): it becomes `queued` only when this prompt is Lukáš's and a short
+           yes right after Jarvis's turn ended with its sentence (B3), or the order with the message id (orders_id). "ne"
+           drops it. F10 B: after any other prompt it waits on, ten minutes from the moment he last heard it. A standing
+           `approve` has its own rule (B1, jarvisops).
         """
         prev = J.read_json(self.env.path("last-prompt.prev"))
         wake = J.read_json(self.env.path("last-prompt.wake"))
@@ -896,6 +896,8 @@ class Mail:
             return "not a UserPromptSubmit payload"
         # F5a: decided on what he said, not on the app's `[hlas]` marker (VOICE_PREFIX)
         prompt = strip_voice(payload.get("prompt"))
+        tp = payload.get("transcript_path")
+        tp = tp if isinstance(tp, str) else None
         # rev-f5c L6: a wake line whose Enter got lost stays in Jarvis's box, and what Lukáš types goes after it. The
         # prompt is then our exact line (a batch jarvis-d wrote) + his words: the words are his, the line is not.
         if isinstance(prompt, str):
@@ -909,6 +911,8 @@ class Mail:
             self.decide_proposals(None, None, now)
             self._decide_ops(None, None, now)
             return "not Jarvis's pane" if isinstance(prompt, str) else "no prompt"
+        if tp and tp != self.jarvis_transcript():
+            J.atomic_write(self.env.path("last-transcript"), json.dumps({"path": tp}))
         if prompt.lstrip().startswith("[jarvis"):
             # rev-f4 L7: a wake is not Lukáš's answer, so it decides nothing: the proposals wait for his next real
             # prompt (or their 10 minutes). The previous prompt's id is kept ONLY for that match (`last-prompt.held`);
@@ -917,6 +921,7 @@ class Mail:
                 J.atomic_write(self.env.path("last-prompt.held"), json.dumps({"id": prev["id"], "at": prev.get("at")}))
             # F5c: a wake jarvis-d really made (its batch file exists) lets Jarvis PROPOSE in this turn; the id is the
             # one Lukáš's next prompt approves against. A typed look-alike without the file gets nothing.
+            self._heard_before_wake(prompt, tp)
             wm = WAKE_LINE_RE.match(prompt.lstrip())
             if wm and os.path.isfile(os.path.join(self.env.path("wakes"), wm.group(1) + ".json")):
                 J.atomic_write(self.env.path("last-prompt.wake"), json.dumps({"id": wm.group(1), "at": now}))
@@ -960,11 +965,10 @@ class Mail:
                 # pasted while an older proposal waits, so nothing of the held prompt is lost)
                 prev = wake
         prev_id = prev.get("id") if isinstance(prev, dict) else None
-        tp = payload.get("transcript_path")
-        tp = tp if isinstance(tp, str) else None
         waiting = self._candidates(prompt, tp)
-        self.decide_proposals(prompt, prev_id, now, single=waiting == 1, cur_id="p-" + h, transcript=tp)
-        self._decide_ops(prompt, prev_id, now, waiting=waiting, cur_id="p-" + h, transcript=tp)
+        hear = self.hearing(prompt, tp)  # once for both: a message approved first is still what his yes was for
+        self.decide_proposals(prompt, prev_id, now, single=waiting == 1, cur_id="p-" + h, transcript=tp, hear=hear)
+        self._decide_ops(prompt, prev_id, now, waiting=waiting, cur_id="p-" + h, transcript=tp, hear=hear)
         return None
 
     def _pending(self):
@@ -979,26 +983,67 @@ class Mail:
             n += 1
         return n
 
-    def _candidates(self, prompt, transcript):
-        """How many proposals (mail and actions) a bare yes may mean: it approves only a lone one (M1). A standing answer
-        counts only when he just got its sentence."""
-        n = sum(1 for r in self.all() if r["state"] == "proposed" and (
-            not answer_stands(r) or self._unheard(r, prompt, transcript) in (None, "late", "newer-alert")))
+    def hearing(self, prompt, transcript):
+        """jarvisops.Hearing over everything that waits for his yes, or None (then nothing is approved)."""
         try:
             import jarvisops as JO
-            n += JO.Ops(self.env, mail=self).candidates(prompt, transcript)
-        except Exception:  # noqa: BLE001  unknown = assume several: then only an id approves
-            n += 2
-        return n
+            return JO.Hearing([r for r in self.all() if r["state"] == "proposed"],
+                              [r for r in JO.Ops(self.env, mail=self).all() if r["state"] == "proposed"],
+                              sys.modules[__name__], prompt, transcript) if isinstance(prompt, str) else None
+        except Exception:  # noqa: BLE001
+            return None
 
-    def _decide_ops(self, prompt, prev_id, now, waiting=0, cur_id=None, transcript=None):
+    def _candidates(self, prompt, transcript):
+        """How many proposals (mail and actions) a bare yes may mean: it approves only when the answer is one (M1)."""
+        hear = self.hearing(prompt, transcript)
+        return hear.waiting if hear else 2  # unknown = several
+
+    def jarvis_transcript(self):
+        """Jarvis's conversation as his hook named it last, for jarvis-d and the app's card."""
+        d = J.read_json(self.env.path("last-transcript"))
+        return d.get("path") if isinstance(d, dict) and isinstance(d.get("path"), str) else None
+
+    def _note_heard(self, rec, prompt, transcript):
+        import jarvisops as JO
+        rec["heardAt"] = JO.last_heard(rec, [rec.get("ask")], transcript, prompt) or rec.get("heardAt")
+
+    def _heard_before_wake(self, prompt, transcript):
+        """F10 B: a wake decides nothing, but after it the turn that said the sentences is no longer the last one."""
+        try:
+            import jarvisops as JO
+            for store in (self, JO.Ops(self.env, mail=self)):
+                waiting = [r["id"] for r in store.all() if r["state"] == "proposed"]
+                if waiting:
+                    with store.lock():
+                        for rec in filter(None, map(store.get, waiting)):
+                            if rec["state"] == "proposed":
+                                store._note_heard(rec, prompt, transcript)
+                                store.put(rec)
+        except Exception:  # noqa: BLE001  then its ten minutes run from what is known
+            pass
+
+    def until(self, rec):
+        """F10 B: till when a proposal waits for his yes: ten minutes from the moment he last got its sentence, from its
+        making when he did not; an answer as long as its question may."""
+        if answer_stands(rec):
+            return J._int(rec.get("expires")) or 0
+        end = max(J._int(rec.get("created")) or 0, J._int(rec.get("heardAt")) or 0) + PROMPT_FRESH_MS
+        if self.env.now_ms() <= end:
+            return end
+        try:
+            import jarvisops as JO
+            return max(end, JO.last_heard(rec, [rec.get("ask")], self.jarvis_transcript()) + PROMPT_FRESH_MS)
+        except Exception:  # noqa: BLE001
+            return end
+
+    def _decide_ops(self, prompt, prev_id, now, waiting=0, cur_id=None, transcript=None, hear=None):
         """F4: the same "ano" decides the action proposals (open / close / restore). A broken jarvisops never costs
         the prompt record or the mail: then its proposals simply expire (fail closed). F5e: `cur_id` and Jarvis's
         `transcript` (the hook payload's) for the approvals' verbatim check."""
         try:
             import jarvisops as JO
             JO.Ops(self.env, mail=self, spawn=getattr(self, "ops_spawn", None)).decide_on_prompt(
-                prompt, prev_id, now, waiting=waiting, cur_id=cur_id, transcript=transcript)
+                prompt, prev_id, now, waiting=waiting, cur_id=cur_id, transcript=transcript, hear=hear)
         except Exception:  # noqa: BLE001
             pass
 
@@ -1056,10 +1101,11 @@ class Mail:
         except Exception:  # noqa: BLE001
             return []
 
-    def _unheard(self, rec, prompt, transcript):
+    def _unheard(self, rec, prompt, transcript, batch=False):
         """F5g B3: why a bare yes cannot mean this message, or None: Jarvis's last turn did not end with its sentence
         and no `jask` with it followed that turn (Lukáš would approve a text he never got; R5), another line came after
-        that `jask`, he got it more than 10 minutes ago (F6b), or it is too long to be said."""
+        that `jask`, he got it more than 10 minutes ago (F6b), or it is too long to be said. `batch` (F10 B): the turn
+        ended with the sentence of another message of the same yes, and held this one whole."""
         if not rec.get("ask"):
             return "unsaid"
         if rec.get("askLong"):
@@ -1067,6 +1113,8 @@ class Mail:
         try:
             import jarvisops as JO
             how, at = JO.heard(rec, rec["ask"], transcript, prompt)
+            if batch and not how:
+                how, at = "said", JO.last_turn(transcript, prompt)[1]
             if how and not 0 <= self.env.now_ms() - at <= JO.YES_MAX_MS:
                 return "late"
             if how == "asked" and JO.Ops(self.env, mail=self).newer_alert(at, rec["ask"]):
@@ -1077,32 +1125,43 @@ class Mail:
         except Exception:  # noqa: BLE001
             return "unsaid"
 
-    def decide_proposals(self, prompt, prev_id, now, single=False, cur_id=None, transcript=None):
-        """proposed -> queued (Lukáš said yes to it) or dropped (anything else). `single`: exactly one proposal (mail
-        or action) waits, so a bare yes means it (M1). A yes to a message he did not hear leaves it waiting, re-keyed
-        to this prompt, and the delta tells Jarvis to say it."""
-        short_yes = single and is_yes(prompt)
+    def decide_proposals(self, prompt, prev_id, now, single=False, cur_id=None, transcript=None, hear=None):
+        """proposed -> queued (Lukáš said yes to it) or dropped (he said no, or its time is over); else it waits on and
+        the delta gives Jarvis its sentence (F10 B). `single`: the bare yes is clear: it means the one proposal (mail or
+        action) whose sentence he got last (M1), or the messages (at most three) whose sentences that turn held. A yes to a
+        message he did not hear leaves it waiting, re-keyed to this prompt, and the delta tells Jarvis to say it."""
+        hear = hear or self.hearing(prompt, transcript)
         with self.lock():
             props = [r for r in self.all() if r["state"] == "proposed"]
-            # an order with an id approves exactly that one, a bare yes only a lone one
+            # an order with an id approves exactly that one
             named = {r["id"] for r in props if orders_id(prompt, r["id"])}
             for rec in props:
                 if answer_stands(rec):
                     self._decide_answer(rec, prompt, now, single, len(props) == 1, cur_id, transcript)
                     continue
-                ok = (isinstance(prompt, str) and prev_id is not None and rec.get("prompt") == prev_id
-                      and 0 <= now - (J._int(rec.get("created")) or 0) <= PROMPT_FRESH_MS
-                      and (rec["id"] in named if named else short_yes))
-                why = self._unheard(rec, prompt, transcript) if ok and rec["id"] not in named else None
-                if why:
-                    self._unread(rec, now, cur_id, why)
-                elif ok:
-                    self.transition(rec, "queued", ev="approved")
-                else:
+                if hear is None or now > self.until(rec):
                     self.transition(rec, "dropped", reason="no-yes")
+                    continue
+                self._note_heard(rec, prompt, transcript)
+                batch = hear.batch and rec["id"] in hear.spoken
+                mine = batch or rec["id"] in (hear.ended or hear.fresh)
+                if hear.refuses(rec["id"], yes_fold(prompt)):
+                    self.transition(rec, "dropped", reason="rejected", decidedBy="prompt")
+                elif prev_id is None or not (rec["id"] in named if named else mine and is_yes(prompt)):
+                    rec["waits"] = True
+                    self.transition(rec, "proposed", ev="waits")
+                else:
+                    why = None if named else self._unheard(rec, prompt, transcript, batch)
+                    if not why and not named and not single:
+                        why = "several"
+                    if why:
+                        self._unread(rec, now, cur_id, why)
+                    else:
+                        self.transition(rec, "queued", ev="approved")
 
     def _unread(self, rec, now, cur_id, why):
         rec["prompt"] = cur_id
+        rec["waits"] = False
         first, rec["unreadAt"] = not rec.get("unreadAt"), rec.get("unreadAt") or now
         # the first one is told to Lukáš too (jarvis-d; R5), as an approval's
         self.transition(rec, "proposed", ev="unread" if first else "unread-again", reason=why)
@@ -1363,6 +1422,19 @@ class Mail:
                   f"Odpověz normálně poslední zprávou svého tahu, Jarvis si ji přečte sám. "
                   f"Nebo výslovně: cr-mail reply {mid} \"…\"\n")
         with self.lock():
+            old = None if answer else next((r for r in self.all() if r["state"] == "proposed" and not r.get("answer") and all(
+                r.get(k) == rec[k] for k in ("to", "task", "ask", "notBefore")) and self.text_of(r["id"]) == clean
+                and now <= self.until(r)), None)
+            if old:
+                # F10 B: the same message again is the one that waits, never a second one
+                old.update(base=base, conflict=conflict)
+                if not lp.get("wake"):
+                    old["prompt"], old["waits"] = lp.get("id"), False
+                if rec["named"]:
+                    self.transition(old, "queued", ev="approved", decidedBy="named")
+                else:
+                    self.put(old)
+                return old, None
             # limits again under the lock: two sends in parallel must not both pass the count
             why = self.check_send_limits(name, now, rec["prompt"])
             if not why and lp.get("wake") and not self.claim_wake_proposal(rec["prompt"]):
@@ -1677,8 +1749,7 @@ class Mail:
                 return f"zpráva {mid} neexistuje"
             if rec["state"] != "proposed":
                 return f"zpráva {mid} je {rec['state']}, rozhodnout jde jen o navrženou"
-            if answer_stands(rec) and now >= rec["expires"] or \
-                    not answer_stands(rec) and now - J._int(rec.get("created")) > PROMPT_FRESH_MS:
+            if now >= rec["expires"] if answer_stands(rec) else now > self.until(rec):
                 self.transition(rec, "dropped", reason="no-yes")
                 return f"návrh {mid} je starší než {'12 hodin' if answer_stands(rec) else '10 minut'}, zahozen"
             if ok and answer_stands(rec):
@@ -1749,7 +1820,7 @@ class Mail:
                         r = self.get(rec["id"])
                         if r and r["state"] == "proposed":
                             self.transition(r, "dropped", reason="no-yes")
-            elif rec["state"] == "proposed" and now - J._int(rec.get("created")) > PROMPT_FRESH_MS:
+            elif rec["state"] == "proposed" and now > self.until(rec):
                 with self.lock():
                     r = self.get(rec["id"])
                     if r and r["state"] == "proposed":
@@ -2360,7 +2431,7 @@ def digest_items(env, since_ms, now):
         max_at = max(max_at, e["at"])
         ev = e.get("ev")
         if ev not in ("question-gone", "reply", "uncertain", "expired", "confirmed", "give-up", "approved", "dropped", "unread",
-                      "unread-again"):
+                      "unread-again", "waits"):
             continue
         rec = m.get(e.get("id") or "") or {}
         to = rec.get("to") or e.get("to") or ""
@@ -2370,8 +2441,17 @@ def digest_items(env, since_ms, now):
             ev = "auto"  # F5c: Jarvis's own step, never "Lukáš řekl ano"
         if ev in ("unread", "unread-again"):
             ev = "unread-long" if rec.get("askLong") else "unread"
-        items.append({"kind": "mail-" + ev, "id": e.get("id"), "to": to, "short": J.short_name(to),
-                      "text": J.safe_text(rec.get("reply"), 160) if ev == "reply" else "",
+        if ev == "waits" and (rec.get("state") != "proposed" or not rec.get("waits") or any(
+                i["id"] == e.get("id") and i["kind"].startswith("mail-waits") for i in items)):
+            continue
+        text = J.safe_text(rec.get("reply"), 160) if ev == "reply" else ""
+        if ev == "waits":
+            # the sentence counts only word for word: one the delta would have to change is shown by cr-mail status
+            import jarvisops as JO
+            ask = (rec.get("ask") or "").translate(JO._QUOTES)  # as `heard` compares it; „ would be escaped
+            text = J.safe_text(ask, 500)
+            ev = "waits-long" if rec.get("askLong") else ev if text == ask else "waits-status"
+        items.append({"kind": "mail-" + ev, "id": e.get("id"), "to": to, "short": J.short_name(to), "text": text,
                       "reason": e.get("reason"), "task": rec.get("task"), "at": e["at"]})
     for rec in m.all():
         # F4: the first task of a session Jarvis opened waits (trust dialog of a new folder, login): said once
@@ -2403,6 +2483,12 @@ MAIL_LINE = {
     "mail-unread": "⚠ {id} pro {short}: Lukášovo ano jsem nepřijal. Větu návrhu řekni doslova a skonči jí "
                    "(ukáže ji cr-mail status {id})",
     "mail-unread-long": "⚠ {id} pro {short}: holé ano dlouhou zprávu nepošle. Řekni Lukášovi, ať ji schválí v aplikaci",
+    # F10 B: he wrote about something else; the message waits
+    "mail-waits": "⏸ {id} pro {short} neodešla, dál čeká na Lukášovo ano. Nezakládej ji znovu: řekni doslova a skonči tím tah: "
+                  "{text}",
+    "mail-waits-status": "⏸ {id} pro {short} neodešla, dál čeká na Lukášovo ano. Nezakládej ji znovu: větu z cr-mail status {id} "
+                         "řekni doslova a skonči jí tah",
+    "mail-waits-long": "⏸ {id} pro {short} neodešla, dál čeká: Lukáš ji schválí v aplikaci. Nezakládej ji znovu",
     "mail-draft": "✉ {id} nelze doručit: v {short} je přes 30 min rozepsaný vstup",
     "mail-opened-wait": "✉ {id}: nová session {short} čeká na potvrzení důvěry ke složce (nebo jiný dialog), zadání čeká ve frontě",
 }
@@ -2418,6 +2504,9 @@ MAIL_SAY = {
     "mail-question-gone": "Otázka od {spoken} už neplatí, odpověď neodešla.",
     "mail-unread": "Ano pro {spoken} jsem nepřijal.",
     "mail-unread-long": "Dlouhou zprávu pro {spoken} schvalte v aplikaci.",
+    "mail-waits": "Zpráva pro {spoken} dál čeká na Lukášovo ano.",
+    "mail-waits-status": "Zpráva pro {spoken} dál čeká na Lukášovo ano.",
+    "mail-waits-long": "Zpráva pro {spoken} čeká na schválení v aplikaci.",
     "mail-draft": "Do {spoken} nejde doručit, má rozepsaný vstup.",
     "mail-opened-wait": "{spoken} čeká na potvrzení důvěry ke složce, zadání čeká.",
 }

@@ -606,9 +606,9 @@ class AnswerTest(Base):
         self.allow(TARGET, OTHER)
         self.prompt()
         rec, _ = self.answer(yes=False)
-        _, why = self.send("Doplň testy.", to=OTHER, approve=False)
+        other, why = self.send("Doplň testy.", to=OTHER, approve=False)
         self.assertIsNone(why)
-        self.lukas_says("ano", said=f"Pane, {rec['ask']}")
+        self.lukas_says("ano", said=f"Pane, {other['ask']} {rec['ask']}")
         r = self.m.get(rec["id"])
         self.assertEqual((r["state"], r.get("reason")), ("proposed", "several"))
         self.lukas_says(f"ano {rec['id']}", said=f"Pane, {rec['ask']}")  # by its id it goes
@@ -1051,7 +1051,7 @@ class I6ProvenanceTest(Base):
         for i in range(7):
             self.prompt(pid=f"p-{i}")
             for j in range(3):
-                why = self.send("x", to=names[(i * 3 + j) % 8], approve=False)[1]
+                why = self.send(f"x{n}", to=names[(i * 3 + j) % 8], approve=False)[1]
                 if n < 20:
                     self.assertIsNone(why, n)
                 else:
@@ -1924,7 +1924,8 @@ class Med4ApprovalTest(Base):
             self.prompt(pid="p-" + str(abs(hash(other)))[:6])
             rec, _ = self.send(approve=False)
             self.lukas_says(other)
-            self.assertEqual(self.m.get(rec["id"])["state"], "dropped", other)
+            self.assertEqual(self.m.get(rec["id"])["state"], "proposed", other)
+            self.m.cancel(rec["id"])
 
     def test_r1125_p5_is_yes_is_the_one_decision(self):
         self.assertTrue(M.is_yes("potvrď to!"))
@@ -1932,14 +1933,22 @@ class Med4ApprovalTest(Base):
         self.assertFalse(M.is_yes(None))
         self.assertFalse(M.is_yes("schválíš to?"))
 
-    def test_anything_else_drops(self):
+    def test_anything_else_sends_nothing(self):
         # rev-f4 M1: a yes followed by anything is not a bare yes ("OK, díky, a co dělá korvetta?")
-        for other in ("ne", "počkej", "anonym", "ano, ale pošli to spíš do soniox a přidej k tomu ještě test parseru",
+        for other in ("počkej", "anonym", "ano, ale pošli to spíš do soniox a přidej k tomu ještě test parseru",
                       "okamžitě ne", "OK, díky", "ok díky, a co dělá korvetta?", "ano a co RAG?"):
             self.prompt(pid="p-" + str(abs(hash(other)))[:6])
             rec, _ = self.send(approve=False)
             self.lukas_says(other)
-            self.assertEqual(self.m.get(rec["id"])["state"], "dropped", other)
+            self.assertEqual(self.m.get(rec["id"])["state"], "proposed", other)
+            self.m.cancel(rec["id"])
+
+    def test_a_whole_no_drops_it(self):
+        for no in ("ne", "Ne.", "zruš to", "Ne, zruš to!", "ne, neposílej to", "neposílej", "ne, počkej"):
+            self.prompt(pid="p-" + str(abs(hash(no)))[:6])
+            rec, _ = self.send(approve=False)
+            self.lukas_says(no)
+            self.assertEqual(self.m.get(rec["id"])["state"], "dropped", no)
 
     def test_a_wake_decides_nothing_and_the_next_real_prompt_still_can(self):
         # rev-f4 L7: "Ano?" asked, then a wake: the proposal waits for Lukáš, his "ano" after the wake approves it
@@ -1951,12 +1960,14 @@ class Med4ApprovalTest(Base):
         self.assertEqual(self.m.get(rec["id"])["state"], "queued")
 
     def test_a_bare_yes_with_two_pending_approves_nothing(self):
-        # rev-f4 M1: with more than one proposal waiting, only the ids approve
+        # rev-f4 M1: with more than one thing asked in that turn, only the ids approve
         self.allow(TARGET, OTHER)
         a, _ = self.send("první", approve=False)
         b, _ = self.send("druhá", to=OTHER, approve=False)
-        self.lukas_says("ano")
-        self.assertEqual((self.m.get(a["id"])["state"], self.m.get(b["id"])["state"]), ("dropped", "dropped"))
+        self.lukas_says("ano", said=f"{a['ask']} Mám zavřít RAG? {b['ask']}")
+        self.assertEqual((self.m.get(a["id"])["state"], self.m.get(b["id"])["state"]), ("proposed", "proposed"))
+        self.lukas_says("ano", said="Dvě zprávy čekají, pane.")
+        self.assertEqual((self.m.get(a["id"])["state"], self.m.get(b["id"])["state"]), ("proposed", "proposed"))
 
     def test_a_named_target_without_a_send_word_is_still_asked(self):
         # rev-f4 H1 (lead, mail too): naming a session in a question is not an instruction to send it something
@@ -1978,27 +1989,29 @@ class Med4ApprovalTest(Base):
         a, _ = self.send("první", approve=False)
         b, _ = self.send("druhá", to=OTHER, approve=False)
         self.lukas_says(f"pošli {a['id']}")
-        self.assertEqual((self.m.get(a["id"])["state"], self.m.get(b["id"])["state"]), ("queued", "dropped"))
+        self.assertEqual((self.m.get(a["id"])["state"], self.m.get(b["id"])["state"]), ("queued", "proposed"))
 
     def test_late_yes_drops(self):
         rec, _ = self.send(approve=False)
         self.fx.clock.advance(11 * 60)
-        self.lukas_says("ano")
+        self.lukas_says("ano", said="Nic dalšího, pane.")
         self.assertEqual(self.m.get(rec["id"])["state"], "dropped")
 
-    def test_yes_two_prompts_later_drops(self):
+    def test_yes_two_prompts_later_means_only_what_was_said_again(self):
         rec, _ = self.send(approve=False)
         self.lukas_says("co je nového?")
-        self.assertEqual(self.m.get(rec["id"])["state"], "dropped")
+        self.assertEqual(self.m.get(rec["id"])["state"], "proposed")
+        self.lukas_says("ano", said="Dvě sessions skončily. Chcete je zavřít?")
+        self.assertEqual(self.m.get(rec["id"])["state"], "proposed")
         self.lukas_says("ano")
-        self.assertEqual(self.m.get(rec["id"])["state"], "dropped")
+        self.assertEqual(self.m.get(rec["id"])["state"], "queued")
 
     def test_without_prev_prompt_nothing_is_approved(self):
         # the hook could not move last-prompt (or cr-mail failed last time): no .prev -> fail closed
         rec, _ = self.send(approve=False)
         os.unlink(os.path.join(self.fx.state, "last-prompt"))
         self.lukas_says("ano")
-        self.assertEqual(self.m.get(rec["id"])["state"], "dropped")
+        self.assertEqual(self.m.get(rec["id"])["state"], "proposed")
 
     def test_a_proposal_nobody_answers_is_dropped_after_10_min(self):
         rec, _ = self.send(approve=False)
@@ -2204,6 +2217,125 @@ class HisEveningTest(Base):
             self.assertIn("odchází do", out)
         self.assertEqual(self.states(), {"Kompas": "queued", "Extrakce": "queued"})
 
+    def delta(self):
+        import io
+        import cr_digest
+        out = io.StringIO()
+        self.assertEqual(cr_digest.main(["delta"], env=self.env, out=out, err=io.StringIO()), 0)
+        return out.getvalue()
+
+    def propose(self, to, text="Projdi issues."):
+        rc, _, err = self.cli("send", "--to", to, text)
+        self.assertEqual(rc, 0, err)
+        return max((r for r in self.m.all() if r["to"] == to), key=lambda r: r["created"])
+
+    def test_a_proposal_survives_his_other_message_and_is_said_again(self):
+        self.lukas_says("co by měl dělat ten první?")
+        rec = self.propose(NOTES)
+        self.lukas_says("a kolik je hodin?")
+        text = self.delta()
+        self.assertIn("Nezakládej ji znovu", text)
+        line = next(x for x in text.splitlines() if rec["id"] in x)
+        sentence = line[line.index("Do Kompas"):]  # word for word, ready to be said
+        self.lukas_says("ano", said=f"Je sedm večer, pane. {sentence}")
+        self.assertEqual(self.states(), {"Kompas": "queued"})
+
+    def test_the_same_message_proposed_again_is_the_one_that_waits(self):
+        self.lukas_says("co by měl dělat ten první?")
+        rec = self.propose(NOTES)
+        self.lukas_says("a kolik je hodin?")
+        self.assertEqual(self.propose(NOTES)["id"], rec["id"])
+        self.assertEqual(len(self.m.all()), 1)
+        self.assertNotEqual(self.propose(NOTES, "Projdi issues a testy.")["id"], rec["id"])
+
+    def test_a_yes_to_another_question_sends_nothing(self):
+        self.lukas_says("co by měl dělat ten první?")
+        rec = self.propose(NOTES)
+        self.lukas_says("a kolik je hodin?")
+        for said in ("Je sedm. Mám zavřít Extrakci?", f"{rec['ask']} Nebo mám zavřít Extrakci?", "Kompas čeká na zprávu. Ano?"):
+            self.lukas_says("ano", said=said)
+            self.assertEqual(self.states(), {"Kompas": "proposed"}, said)
+        self.lukas_says("ne", said="Je sedm. Mám zavřít Extrakci?")
+        self.assertEqual(self.states(), {"Kompas": "proposed"}, "the no was for the other question")
+        self.lukas_says("zruš to", said="Je sedm, pane.")
+        self.assertEqual(self.states(), {"Kompas": "dropped"})
+
+    def test_ten_minutes_run_from_when_he_heard_it(self):
+        self.lukas_says("co by měl dělat ten první?")
+        rec = self.propose(NOTES)
+        self.fx.clock.advance(8 * 60)
+        self.heard(rec["ask"])
+        self.fx.clock.advance(8 * 60)
+        self.m.expire(self.fx.clock.ms)
+        import jarvisops as JO
+        self.assertEqual([p["id"] for p in JO.Ops(self.env, mail=self.m).proposals(self.fx.clock.ms)], [rec["id"]])
+        self.lukas_says("[jarvis wake] Extrakce skončila", said=rec["ask"])
+        self.heard("Extrakce skončila, pane.")  # the turn with the sentence is not the last one any more
+        self.fx.clock.advance(9 * 60)
+        self.m.expire(self.fx.clock.ms)
+        self.assertEqual(self.m.get(rec["id"])["state"], "proposed")
+        self.fx.clock.advance(2 * 60)
+        self.m.expire(self.fx.clock.ms)
+        self.assertEqual(self.m.get(rec["id"])["state"], "dropped")
+
+    def three(self):
+        names = [NOTES, SHOP, "claude-server-Gama--Lampa", "claude-server-Gama--Pila"]
+        self.live(*names)
+        self.lukas_says("co by měly dělat?")
+        recs = [self.propose(n) for n in names[:3]]
+        self.lukas_says("a co Pila?")
+        return recs + [self.propose(names[3])]
+
+    def test_one_yes_sends_the_messages_said_whole_in_that_turn(self):
+        a, b, c, d = self.three()
+        self.lukas_says("ano", said=f"Dvě zprávy, pane. {a['ask']} A dál: {b['ask']}")
+        self.assertEqual(self.states(), {"Kompas": "queued", "Extrakce": "queued", "Lampa": "proposed", "Pila": "proposed"})
+        self.lukas_says("ano", said=f"{c['ask']}")
+        self.assertEqual(self.states()["Pila"], "proposed")
+        self.assertEqual(self.states()["Lampa"], "queued")
+
+    def test_one_yes_never_sends_more_than_three_nor_over_another_question(self):
+        recs = self.three()
+        asks = [r["ask"] for r in recs]
+        for said in (" ".join(asks), f"{asks[0]} Nebo počkáme? {asks[1]}", f"{asks[0]} {asks[1]} Nebo počkáme?",
+                     f"{asks[0]} {asks[1]} Zavřít RAG. Ano?"):
+            if "Zavřít" in said:
+                import jarvisops as JO
+                x = JO.Ops(self.env, mail=self.m, spawn=lambda x: None).propose(
+                    "close", OTHER, "Zavřít RAG.", "", {}, "p-x", self.fx.clock.ms)
+            self.lukas_says("ano", said=said)
+            self.assertEqual(set(self.states().values()), {"proposed"}, said)
+        self.assertEqual(JO.Ops(self.env, mail=self.m).get(x["id"])["state"], "proposed")
+
+    def test_the_second_of_two_equal_sentences_is_not_guessed(self):
+        same = ["claude-server-Alfa--Dvojce", "claude-server-Beta--Dvojce"]
+        self.live(*same)
+        self.lukas_says("co by měly dělat?")
+        a, _ = [self.propose(n) for n in same]
+        self.lukas_says("ano", said=a["ask"])
+        self.assertEqual({r["state"] for r in self.m.all()}, {"proposed"})
+
+    MUTANTS = {
+        "waits": (M, "Mail", 'rec["waits"] = True\n                    self.transition(rec, "proposed", ev="waits")',
+                  'self.transition(rec, "dropped", reason="no-yes")', "test_a_proposal_survives_his_other_message_and_is_said_again"),
+        "again": (M, "Mail", "            if old:\n", "            if False:\n", "test_the_same_message_proposed_again_is_the_one_that_waits"),
+        "wake-note": (M, "Mail", "            self._heard_before_wake(prompt, tp)\n", "", "test_ten_minutes_run_from_when_he_heard_it"),
+        "batch-max": ("JO", "Hearing", "len(self.spoken) <= YES_MESSAGES", "len(self.spoken)",
+                      "test_one_yes_never_sends_more_than_three_nor_over_another_question"),
+        "batch-question": ("JO", "Hearing", '"?" not in text[first:].replace("Ano?", "")', "True",
+                           "test_one_yes_never_sends_more_than_three_nor_over_another_question"),
+        "batch-kinds": ("JO", "Hearing", "self.spoken <= sends and", "",
+                        "test_one_yes_never_sends_more_than_three_nor_over_another_question"),
+        "twins": ("JO", "Hearing", "len(ids) == 1 for", "True for", "test_the_second_of_two_equal_sentences_is_not_guessed"),
+        "no-of-another": ("JO", "Hearing", 'self.lone and not re.fullmatch(r"ne\\s*[.!]*", no.strip())', "self.lone",
+                          "test_a_yes_to_another_question_sends_nothing"),
+    }
+
+    def test_every_rule_fails_its_test_without_it(self):
+        import jarvisops as JO
+        run_mutants(self, sys.modules[__name__], {k: (JO if m == "JO" else m, a, old, new, "HisEveningTest." + t)
+                                                  for k, (m, a, old, new, t) in self.MUTANTS.items()})
+
     def test_a_wake_orders_nothing(self):
         self.lukas_says("[jarvis wake w-20270101T182700-abcd] řekni Kompasu, ať skončí")
         self.assertIsNone(self.m.last_prompt())
@@ -2266,8 +2398,8 @@ class HeardTest(Base):
         self.assertFalse(rec["askLong"])
 
     def test_r1_only_the_whole_order_with_the_id_sends(self):
-        for text, want in (("m-… neposílej", "dropped"), ("co je m-…?", "dropped"), ("ne, m-… zahoď", "dropped"),
-                           ("ne, m-… neposílej", "dropped"), ("pošli jen m-…, tu druhou ne", "dropped"),
+        for text, want in (("m-… neposílej", "dropped"), ("co je m-…?", "proposed"), ("ne, m-… zahoď", "dropped"),
+                           ("ne, m-… neposílej", "dropped"), ("pošli jen m-…, tu druhou ne", "proposed"),
                            ("zamítni m-…", "dropped"), ("m-…", "queued"), ("pošli m-…", "queued"), ("m-… ano.", "queued")):
             self.prompt()
             rec, why = self.send("a" * (M.SAY_MAX + 1), approve=False)  # one he did not even hear
@@ -2395,8 +2527,7 @@ class HeardMutationTest(unittest.TestCase):
                              "HeardTest.test_r5_the_first_refused_ano_is_told_to_lukas_once"),
         "mail-unread-once": (M, "Mail", 'ev="unread" if first else "unread-again"', 'ev="unread"',
                              "HeardTest.test_r5_the_first_refused_ano_is_told_to_lukas_once"),
-        "mail-again-lost": (M, "digest_items", """"unread",
-                      "unread-again"):""", '"unread"):', "HeardTest.test_r5_the_first_refused_ano_is_told_to_lukas_once"),
+        "mail-again-lost": (M, "digest_items", """"unread-again", "waits"):""", '"waits"):', "HeardTest.test_r5_the_first_refused_ano_is_told_to_lukas_once"),
         "order-question": (M, "Mail", 'if s.get("question") and s.get("state") in ("idle", "bg", "shell"):', "if False:",
                            "OrderTest.test_n4_never_to_a_session_whose_question_has_words_behind_it"),
         "order-question-busy": (M, "Mail", 'and s.get("state") in ("idle", "bg", "shell"):', ":",
@@ -2407,13 +2538,14 @@ class HeardMutationTest(unittest.TestCase):
         except Exception:  # noqa: BLE001
             return False""", "OrderTest.test_m04_an_unknown_state_of_the_target_is_a_proposal"),
         "order-nam": (M, "SEND_ASKS", "(?:mi|nam)(?!\\w)", "(?:mi)(?!\\w)", "OrderTest.test_a_question_or_a_word_to_him_never_does"),
-        "mail-quotes": (JO, "_spoken", ".translate(_QUOTES)", "",
+        "mail-quotes": (JO, "_spoken", "_norm(s)).translate(_QUOTES)", "_norm(s))",
                         "HeardTest.test_other_quotes_and_line_breaks_are_the_same_sentence"),
         "mail-long": (M, "ask_sentence", "if len(text) > SAY_MAX:", "if False:",
                       "HeardTest.test_a_long_message_needs_the_app_or_its_id"),
         "mail-long-ano": (M, "Mail", 'if rec.get("askLong"):\n            return "long"', "if False:\n            pass",
                           "HeardTest.test_a_long_message_needs_the_app_or_its_id"),
-        "mail-rekey": (M, "Mail", 'rec["prompt"] = cur_id', "pass",
+        "mail-rekey": (M, "Mail", "                        self._unread(rec, now, cur_id, why)\n",
+                       '                        self.transition(rec, "dropped", reason="no-yes")\n',
                        "HeardTest.test_a_yes_to_other_words_waits_and_the_next_one_after_the_sentence_sends"),
         "answer-late": (M, "Mail", "if how and not 0 <= self.env.now_ms() - at <= JO.YES_MAX_MS:", "if False:",
                         "AnswerTest.test_f6b_a_yes_later_than_ten_minutes_after_the_sentence_sends_nothing"),
@@ -2423,7 +2555,8 @@ class HeardMutationTest(unittest.TestCase):
                              "AnswerTest.test_v3_a_yes_that_belongs_elsewhere_leaves_the_answer_alone"),
         "answer-expired": (M, "Mail", 'if not isinstance(prompt, str) or now >= J._int(rec.get("expires")):',
                            "if not isinstance(prompt, str):", "AnswerTest.test_v3_an_expired_answer_goes_neither_by_word_nor_by_card"),
-        "answer-card-expired": (M, "Mail", 'if answer_stands(rec) and now >= rec["expires"] or', "if",
+        "answer-card-expired": (M, "Mail", 'if now >= rec["expires"] if answer_stands(rec) else now >',
+                                "if False if answer_stands(rec) else now >",
                                 "AnswerTest.test_v3_an_expired_answer_goes_neither_by_word_nor_by_card"),
         "answer-gone": (M, "Mail", 'gone = cur != rec["answer"] and', "gone = False and",
                         "AnswerTest.test_f6b_it_ends_with_its_question_with_no_and_after_twelve_hours"),
@@ -2577,13 +2710,13 @@ class VoicePrefixTest(Base):
     def test_a_spoken_yes_with_two_waiting_approves_nothing(self):
         a, _ = self.send(approve=False)
         b, _ = self.send("Druhý návrh.", approve=False)
-        self.lukas_says("[hlas] ano")
-        self.assertEqual([self.m.get(r["id"])["state"] for r in (a, b)], ["dropped", "dropped"])
+        self.lukas_says("[hlas] ano", said=f"{a['ask']} Nebo raději počkat? {b['ask']}")
+        self.assertEqual([self.m.get(r["id"])["state"] for r in (a, b)], ["proposed", "proposed"])
 
     def test_the_marker_only_counts_at_the_start(self):
         rec, _ = self.send(approve=False)
         self.lukas_says("ano [hlas]")  # not a bare yes: the marker is only cut off at the start
-        self.assertEqual(self.m.get(rec["id"])["state"], "dropped")
+        self.assertEqual(self.m.get(rec["id"])["state"], "proposed")
 
     def test_a_machine_prompt_behind_the_marker_stays_a_machines(self):
         rec, _ = self.send(approve=False)

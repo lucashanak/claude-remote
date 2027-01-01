@@ -1868,9 +1868,11 @@ class StandingTest(Base):
 
     def test_the_sentence_with_a_message_waiting_too_is_several(self):
         p = self.propose()
-        self.m.send(TARGET, "Pusť testy.")
-        self.assertEqual(self.says(p["title"], "ano"), ["proposed"])
+        ask = self.m.send(TARGET, "Pusť testy.")[0]["ask"]
+        self.assertEqual(self.says(f"{ask} {p['title']}", "ano"), ["proposed"])
         self.assertEqual(self.reason(), ("unread", "several"))
+        self.assertEqual(self.says(p["title"], "ano"), ["approved"])  # F10 B: the message was not said, so it is clear
+        self.assertEqual([r["state"] for r in self.m.all()], ["proposed"])
 
     def test_another_question_behind_the_sentence_takes_the_ano(self):
         p = self.propose()
@@ -1946,12 +1948,13 @@ class StandingTest(Base):
             self.assertEqual(self.ops().get(p["id"])["state"], "rejected", no)
 
     def test_r1_the_other_actions_follow_the_same_rule(self):
-        for text, want in (("%s nedělej", "dropped"), ("co je %s?", "dropped"), ("schval %s", "approved")):
+        for text, want in (("%s nedělej", "proposed"), ("co je %s?", "proposed"), ("schval %s", "approved")):
             self.fx.clock.advance(1)
             self.prompt(pid="p-o")
             r = self.ops().propose("close", OTHER, "Zavřít RAG.", "", {}, "p-o", self.fx.clock.ms)
             self.says("Zavřít RAG. Ano?", text.replace("%s", r["id"]))
             self.assertEqual(self.ops().get(r["id"])["state"], want, text)
+            self.fx.clock.advance(601)
 
     def worker_on(self, wake=False):
         """An AlertWorker beside the proposal, Lukáš at the computer (1 min of grace)."""
@@ -2100,8 +2103,8 @@ class StandingTest(Base):
         # the promise is kept by the delta of that very prompt: it holds the sentence and the order to say it
         self.assertIn(f"Přečti Lukášovi větu návrhu doslova a zeptej se znovu: «{p['title']}»", self.digest("delta", "--peek"))
         p = fresh(3)
-        self.m.send(TARGET, "Pusť testy.")
-        self.says(p["title"], "ano")
+        ask = self.m.send(TARGET, "Pusť testy.")[0]["ask"]
+        self.says(f"{ask} {p['title']}", "ano")
         self.assertEqual(told(), ["Čeká víc návrhů, řekněte prosím, který."])
 
     def test_r6_an_ano_to_another_question_is_only_in_the_delta(self):
@@ -2474,7 +2477,9 @@ class StandingTest(Base):
         self.assertEqual(self.says(p["title"] + " Něco dalšího?", "ano")[-1], "proposed")  # F6b (H8)
         self.assertEqual(self.says(p["title"], "ano")[-1], "approved")
         old()
-        self.assertEqual(self.says(p["title"], "co je nového?")[-1], "dropped")
+        self.assertEqual(self.says(p["title"], "co je nového?")[-1], "proposed")  # F10 B
+        self.assertEqual(self.ops().ledger(0)[-1]["ev"], "waits")  # not parked as one that stands with its dialog
+        self.assertEqual(self.says(p["title"], "ne")[-1], "rejected")
         old()
         self.fx.clock.advance(599)
         self.assertEqual(self.m._pending(), 1)
@@ -2528,7 +2533,7 @@ class StandingMutationTest(unittest.TestCase):
         "stand-all-kinds": (JO, "Ops", '"expires": now + PROPOSAL_MS, "state": "proposed"',
                             '"expires": now + APPROVE_STAND_MS, "state": "proposed"',
                             "StandingTest.test_12_h_is_the_end_and_the_others_keep_10_min"),
-        "candidates-all": (JO, "Ops", "not standing_kind(r) or heard_any(", "True or heard_any(",
+        "candidates-all": (JO, "Hearing", "if self.ended else len(self.fresh)", "if self.ended and False else len(mails) + len(ops)",
                            "StandingTest.test_ano_to_a_fresh_message_sends_it_and_the_approval_stands"),
         "several": (JO, "Ops", "elif not named and waiting != 1:", "elif False:",
                     "StandingTest.test_the_sentence_with_a_message_waiting_too_is_several"),

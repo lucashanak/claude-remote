@@ -797,8 +797,11 @@ nothing.
   An exact name wins, blanks, dashes, case and diacritics aside; an inflected or partial one counts only when a single live session
   fits; an alias that is an everyday word (`COMMON_WORDS`) needs "session" before it. Whatever is not certain is a proposal.
 - **"Ano"** counts for every kind only within 10 minutes of the sentence Jarvis's last turn ended with, and when exactly one
-  proposal matches (`jarvisops.SENTENCES`; a kind without a rule fails a test). Proposals of kind `approve` and answers stand
-  12 h, goals 24 h; after the first 10 minutes they hold no wakes.
+  proposal was said in that turn (`jarvisops.Hearing`; `jarvisops.SENTENCES`; a kind without a rule fails a test). Proposals of kind `approve` and answers stand
+  12 h, goals 24 h; after the first 10 minutes they hold no wakes. F10: another message of his does not end a proposal: it waits
+  ten minutes from when he last heard it (`until`; jarvis-d reads Jarvis's transcript, `<state>/last-transcript`), and the delta
+  gives Jarvis its sentence to say again (`waits`). "Ne"/"zruš to" ends it. Two or three messages, never another kind, go on one yes
+  when that turn held all their sentences whole with no other question between. The same message proposed again is the one that waits.
 - **One wake offers one kind of proposal**, picked by code in the order of `cr_digest.WAKE_OFFERS` (dialog, another account's
   dialog, question, move, goal). The entries that had to
   give way are named in `wakes/<id>.later`; jarvis-d keeps them in `later` and wakes Jarvis with them again once no proposal

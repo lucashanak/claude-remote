@@ -822,17 +822,17 @@ class ProposalsTest(Base):
     def test_the_next_prompt_decides(self):
         self.sessions_cli("open", "rag")
         self.lukas_says("ne, počkej")
-        self.assertEqual([r["state"] for r in self.ops.all()], ["dropped"])
+        self.assertEqual([r["state"] for r in self.ops.all()], ["rejected"])
         self.sessions_cli("open", "rag", "--alias", "a")
         self.sessions_cli("open", "rag", "--alias", "b")
         a, b = [r["id"] for r in self.ops.all() if r["state"] == "proposed"]
         self.lukas_says(f"schval {b}")
-        self.assertEqual({r["id"]: r["state"] for r in self.ops.all() if r["id"] in (a, b)}, {a: "dropped", b: "approved"})
+        self.assertEqual({r["id"]: r["state"] for r in self.ops.all() if r["id"] in (a, b)}, {a: "proposed", b: "approved"})
         self.assertEqual(self.spawned, [b])
-        # a proposal from two prompts ago never counts
+        # a proposal from two prompts ago counts only when it was said again
         self.sessions_cli("open", "rag", "--alias", "c")
         self.lukas_says("co je nového?")
-        self.lukas_says("ano")
+        self.lukas_says("ano", said="Nic, pane.")
         self.assertEqual(self.spawned, [b])
 
     def test_a_jarvis_prompt_drops_and_the_runner_runs_once(self):
@@ -1084,22 +1084,54 @@ class ReviewFixTest(Base):
         for a in ("a", "b", "c"):
             self.sessions_cli("open", "rag", "--alias", a)
         self.lukas_says("ok díky, a co dělá korvetta?")
-        self.assertEqual({r["state"] for r in self.ops.all()}, {"dropped"})
+        self.assertEqual({r["state"] for r in self.ops.all()}, {"proposed"})
         # and with a lone proposal too: a yes followed by anything is not a bare yes
         self.sessions_cli("open", "rag", "--alias", "d")
         self.lukas_says("ok díky, a co dělá korvetta?")
-        self.assertEqual({r["state"] for r in self.ops.all()}, {"dropped"})
+        self.assertEqual({r["state"] for r in self.ops.all()}, {"proposed"})
         self.assertEqual(self.spawned, [])
 
     def test_m1_bare_yes_only_for_a_lone_proposal_ids_otherwise(self):
         self.sessions_cli("open", "rag", "--alias", "a")
         self.m.send(TARGET, "Pusť testy.")
-        self.lukas_says("ano")
+        said = " ".join([self.ops.all()[0]["title"], self.m.all()[0]["ask"]])
+        self.lukas_says("ano", said=said)  # an action never goes together with a message
         self.assertEqual(self.spawned, [])
-        self.assertEqual([r["state"] for r in self.m.all()], ["dropped"])
+        self.assertEqual([r["state"] for r in self.m.all()], ["proposed"])
         self.sessions_cli("open", "rag", "--alias", "b")
         self.lukas_says("Ano.")
         self.assertEqual(len(self.spawned), 1)
+
+    def test_f10_an_action_waits_over_another_message_ten_minutes_from_when_he_heard_it(self):
+        self.sessions_cli("open", "rag")
+        x = self.ops.all()[0]
+        self.fx.clock.advance(300)
+        self.lukas_says("co je nového?")  # his prompt comes right after Jarvis said the sentence
+        self.assertEqual(self.ops.get(x["id"])["state"], "proposed")
+        items, _ = JO.digest_items(self.env, 0, self.fx.clock.ms)
+        line = [JO.ops_line(i) for i in items if i["kind"] == "ops-waits"]
+        self.assertEqual(len(line), 1)
+        self.assertIn("Nezakládej ho znovu", line[0])
+        self.assertIn(JO.SENTENCES["open"](x)[0], line[0])
+        self.lukas_says("ano", said="Mám zavřít RAG?")
+        self.assertEqual(self.spawned, [])
+        self.fx.clock.advance(590)
+        self.ops.sweep(self.fx.clock.ms)
+        self.assertEqual(self.ops.get(x["id"])["state"], "proposed")
+        self.lukas_says("ano")
+        self.assertEqual(self.ops.get(x["id"])["state"], "approved")
+
+    def test_f10_a_yes_or_no_to_a_message_is_not_taken_for_the_action_beside_it(self):
+        for word, want in (("ano", "queued"), ("ne", "dropped")):
+            self.sessions_cli("open", "rag", "--alias", word)
+            x = self.ops.all()[-1]
+            rec, _ = self.m.send(TARGET, "Pusť testy.")
+            self.lukas_says(word, said=rec["ask"])
+            self.assertEqual(self.m.get(rec["id"])["state"], want)
+            x = self.ops.get(x["id"])
+            self.assertEqual((x["state"], x.get("unreadAt")), ("proposed", None), word)
+            self.ops.decide(x["id"], False, "app:x")
+            self.m.cancel(rec["id"])
 
     def test_f5a_a_spoken_yes_runs_the_lone_action_proposal(self):
         # the app's conversation mode: `[hlas] Ano.` decides an action exactly like a typed "Ano."
@@ -1122,8 +1154,10 @@ class ReviewFixTest(Base):
     def test_r1125_p5_consent_with_two_pending_approves_nothing(self):
         self.sessions_cli("open", "rag", "--alias", "a")
         self.sessions_cli("open", "rag", "--alias", "b")
-        self.lukas_says("schval to")
+        self.lukas_says("schval to", said=" Ano? ".join(r["title"] for r in self.ops.all()))
         self.assertEqual(self.spawned, [])
+        self.lukas_says("schval to")  # only the second one's sentence was said: that one
+        self.assertEqual([r["state"] for r in self.ops.all()], ["proposed", "approved"])
 
     def test_m1_close_targets_per_prompt_add_up_to_five(self):
         for i, n in enumerate(("x1", "x2", "x3", "x4")):
@@ -1146,8 +1180,8 @@ class ReviewFixTest(Base):
         self.lukas_says("ano")
         self.ops.run(self.spawned[0])
         new = [r for r in self.ops.all() if r["state"] == "proposed"][0]
-        self.lukas_says("ano")
-        self.assertEqual(self.ops.get(new["id"])["state"], "dropped")
+        self.lukas_says("ano", said="Hotovo, pane.")  # nobody told him about it
+        self.assertEqual(self.ops.get(new["id"])["state"], "proposed")
         self.assertEqual(len(self.spawned), 1)
 
     # ---- L3
