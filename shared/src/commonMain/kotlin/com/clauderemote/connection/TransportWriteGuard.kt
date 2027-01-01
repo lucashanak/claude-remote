@@ -22,7 +22,7 @@ internal class TransportWriteGuard(private val connectTimeoutMs: Int) : com.jcra
     override fun createSocket(host: String, port: Int): Socket {
         val ms = connectTimeoutMs.coerceAtLeast(0)
         // Closed, by whomever, it drops what was not sent: the kernel would go on delivering old input for minutes
-        val socket = Socket().apply { setSoLinger(true, 0) }
+        val socket = Socket().apply { setSoLinger(true, 0); sendBufferForTest?.let { sendBufferSize = it } }
         if (ms == 0) return socket.apply { connect(InetSocketAddress(host, port)) }
         val start = System.nanoTime()
         val address = resolve(host, ms.toLong())
@@ -98,5 +98,8 @@ internal class TransportWriteGuard(private val connectTimeoutMs: Int) : com.jcra
 
         /** Test seam: wraps the socket's raw stream (under the guard). Null in production. */
         @Volatile internal var outputForTest: ((OutputStream) -> OutputStream)? = null
+
+        /** Test seam: the socket's send buffer, so that a write blocks at the same amount on every machine. Null in production. */
+        @Volatile internal var sendBufferForTest: Int? = null
     }
 }
