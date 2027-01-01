@@ -187,6 +187,7 @@ def tmux_capture_pane(tmux_bin, pane):
 #   2.1.358 (F5m, live 2026-12-24):
 #     Trust this folder? / <folder> / Files here can run code without asking. … / ❯ No, exit /
 #     Yes, I trust this folder / enter to confirm · esc to cancel
+#   and below the top of a git repository "Trust this repository?" / <its top> / … / Yes, I trust this repository
 # Recognised only in its whole shape at the bottom of the screen: the rule, the heading, the two options right above
 # the footer, nothing below it. A transcript, a file or a program that quotes it has the input box below.
 _ANSI = re.compile(r"\x1b\[[0-9;:?]*[A-Za-z]")
@@ -195,9 +196,9 @@ _OSC = re.compile(r"\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)")
 DIALOG_RULE = re.compile(r"─{20,}\s*$")
 FULL_ROW = re.compile(r"(?:─{20,}|╌{20,})$")
 NAME_ROW = re.compile(r"─* \S.* ─$")
-TRUST_YES = re.compile(r"^\s*(?:❯\s*)?(?:\d\.\s*)?Yes, I trust this folder\s*$")
+TRUST_YES = re.compile(r"^\s*(?:❯\s*)?(?:\d\.\s*)?Yes, I trust this (?:folder|repository)\s*$")
 TRUST_NO = re.compile(r"^\s*(?:❯\s*)?(?:\d\.\s*)?No, exit\s*$")
-TRUST_HEAD = re.compile(r"^\s*(?:Accessing workspace:|Trust this folder\?)\s*$")
+TRUST_HEAD = re.compile(r"^\s*(?:Accessing workspace:|Trust this (?:folder|repository)\?)\s*$")
 TRUST_FOOT = re.compile(r"[Ee]nter to confirm")
 TRUST_CZ = "důvěra ke složce"
 DIALOG_CZ = "dialog, který neznám; podívej se na něj v aplikaci"
@@ -267,6 +268,8 @@ def trust_lines(screen):
         return None
     if any(l.startswith("─") for l in lines[above[head]:foot]):
         return None  # F6b: another frame begins in between, the heading is not of these options
+    if ("repository" in lines[above[head]]) != ("repository" in a + b):
+        return None
     return "\n".join(lines[above[head]:]).rstrip().split("\n")
 
 
@@ -1734,7 +1737,8 @@ def build_sessions(env, regs, panes, manifest, fold, self_name=None, tr_cache=No
                     # F5d: no record and no event of this life: the SCREEN decides (read only). The trust dialog =
                     # waiting for Lukáš; a plain prompt = idle; anything else = unknown, never a blind "idle" (8
                     # sessions sat on the trust dialog for days while Jarvis called them idle)
-                    seen = screen_state(env, main_pane.get(name), tr_cache, now_ms)
+                    seen = screen_state(env, main_pane.get(name), tr_cache, now_ms,
+                                        young=born is not None and now_ms - born < SCREEN_YOUNG_MS)
                     s["screen"], s["screenPane"] = seen, main_pane.get(name)
                     if seen in ("trust", "dialog"):
                         # F5m: a dialog of a newer Claude we do not know is said too, never silently "unknown"
@@ -1806,17 +1810,20 @@ def build_sessions(env, regs, panes, manifest, fold, self_name=None, tr_cache=No
 
 
 SCREEN_TTL_MS = 30 * 1000
+SCREEN_YOUNG_MS = 120 * 1000
 
 
-def screen_state(env, pane, cache, now_ms):
+def screen_state(env, pane, cache, now_ms, young=False):
     """'trust' | 'dialog' (one we do not know) | 'idle' | None from one read-only capture of the pane, cached for 30 s
     in `cache` (jarvis-d's transcript cache: the 8 sessions without a record must not cost a tmux call each every 5 s).
+    `young`: the claude has just started and its screen is still being drawn, so every look is a new one and counts at
+    once (2027-01-01: an empty first look would have hidden the trust dialog below it for a minute).
     """
     if not pane:
         return None
     key = ("screen", pane)
     hit = cache.get(key) if isinstance(cache, dict) else None
-    if hit and now_ms - hit[0] < SCREEN_TTL_MS:
+    if hit and not young and now_ms - hit[0] < SCREEN_TTL_MS:
         return hit[1]
     raw = env.capture_pane(pane)
     res = None
@@ -1833,7 +1840,7 @@ def screen_state(env, pane, cache, now_ms):
     # odd frame (a redraw, a spinner) never flips idle <-> unknown and moves changedAt. The first reading counts at
     # once; a reading carried over from the last status (jarvis-d's seed) has no time and is checked again at once.
     reported = res
-    if hit and hit[1] != res:
+    if hit and not young and hit[1] != res:
         reported = hit[1] if not (len(hit) > 2 and hit[2] == res) else res
     if isinstance(cache, dict):
         cache[key] = (now_ms, reported, res)

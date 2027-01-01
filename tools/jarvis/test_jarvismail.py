@@ -115,6 +115,8 @@ class FakeTmux:
             fmt = args[-1]
             if fmt == "#{pane_in_mode}":
                 return 0, p.mode + "\n"
+            if fmt == "#{session_activity}":
+                return 0, f"{max([int(str(a).split()[0]) for a in p.activity] or [0])}\n"
             return 0, f"{p.name}\t{p.pane_pid}\n"
         if cmd == "list-panes":
             target = args[args.index("-t") + 1]

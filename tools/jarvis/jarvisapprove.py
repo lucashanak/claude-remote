@@ -71,6 +71,7 @@ MAX_STEPS = 12
 CONFIRM_S = 5.0
 POLL_S = 0.25
 STEP_S = 0.15
+SETTLE_S = 0.45  # a trust dialog drops every key in its first ~0.12 s (measured with 2.1.358)
 
 
 # what the width of the pane decides: blanks and line breaks, and the frames Claude draws around the text
@@ -466,14 +467,17 @@ def _condition(raw, top, blanks=()):
     return cond if len(cond.encode("utf-8", "replace")) <= CONDITION_MAX else None
 
 
-def _press(mail, pane, raw, top, key, blanks=()):
+def _press(mail, pane, raw, top, key, blanks=(), touched=None):
     """F7: sends `key` only while the pane still shows the screen `raw` (`_condition`). One command of the tmux
-    server looks and sends, so no other screen gets in between; what is left is a dialog Claude has already changed but
+    server looks and sends (`key` may be several), so no other screen gets in between; what is left is a dialog Claude has already changed but
     not drawn yet. True = sent, False = the screen is another one (or in copy mode, or tmux could not compare it), None =
-    tmux did not say."""
+    tmux did not say. `touched` (`_touched`): nor when a client of the session has typed since that reading, for its key may
+    be on its way to Claude, which has not drawn it yet."""
     cond = _condition(raw, top, blanks)
     if cond is None:
         return False
+    if touched is not None:
+        cond = "#{&&:#{==:#{session_activity}," + touched + "}," + cond + "}"
     rc, out = mail.tmux(["if-shell", "-F", "-t", pane, cond, f"send-keys -t {pane} {key} ; display-message -p sent"])
     return out.strip() == "sent" if rc == 0 else None
 
@@ -580,10 +584,13 @@ def dump(d):
 # folder under his $HOME (realpath, $HOME itself included), never for a PROD / DB- / deploy / Proxmox session or path.
 # There is no hook event for it: the screen is read (jarvislib.trust_lines, its whole shape), and the fingerprint is
 # the folder, the pane, the claude below the pane (pid + procStart) and the dialog's text. The focus starts on
-# "No, exit" (checked live by the lead, F5m again on 2.1.358): Down, then the focus must stand on "Yes, I trust this
-# folder", then Enter; before every key the fingerprint again and nobody's hands on the pane (I5).
+# "No, exit" (checked live by the lead, F5m again on 2.1.358). The keys go in one piece, TRUST_KEYS: with a pause in it
+# an arrow of his came in between, put the focus back (the list goes round) and his own Enter ended claude. End puts the
+# focus on the last option wherever it stands; Down is there for a Claude that would not know End. Before them the
+# fingerprint and nobody's hands on the pane (I5), twice the same screen SETTLE_S apart.
 
 TRUST_MAX = 10
+TRUST_KEYS = {True: "End Enter", False: "Down End Enter"}  # is the focus on "Yes" already?
 GONE_STATES = ("gone", "dead", "missing")
 
 
@@ -595,8 +602,10 @@ class Pane:
 
 
 class Trust:
-    def __init__(self, name, pane, path, text):
+    def __init__(self, name, pane, path, text, folder=None, on_yes=False):
         self.name, self.target, self.path, self.text = name, pane, path, text
+        self.folder = folder or path  # where claude runs: below `path` when that is the top of a repository
+        self.on_yes = on_yes
         # the folder is in the text ("Accessing workspace: …"), so a path the pane's width wraps changes nothing
         self.fp = hashlib.sha256("\n".join([pane.pane, str(pane.pid), str(pane.start), squash(text)]).encode(
             "utf-8", "replace")).hexdigest()[:16]
@@ -616,7 +625,7 @@ def trust_screen(raw):
     if not path.startswith("/"):
         return None
     rest = lines[i + 1:]
-    if lines[0].strip() == "Trust this folder?":
+    if lines[0].strip().startswith("Trust this "):
         # F5m: up to the blank line, so a folder the width wraps is read whole (read_trust compares it with the cwd).
         # Its wrapped rows start with "│" (F6b); a blank lost at such a break makes another path, which is refused
         wrapped = list(itertools.takewhile(str.strip, rest))
@@ -686,9 +695,35 @@ def read_trust(mail, name):
     # rev-stuck LOW: the folder on the screen must be the claude's own working directory (a wrapped or cut path on
     # the screen never passes for another folder)
     cwd = mail.env.proc_cwd(t.pid)
+    on_yes = trust_focus(raw, J.TRUST_YES)
+    if text.startswith("Trust this repository?"):
+        why = _repository_refusal(mail, name, path, cwd)
+        return (None, why) if why else (Trust(name, t, path, text, os.path.realpath(cwd), on_yes), None)
     if not cwd or os.path.realpath(path) != os.path.realpath(cwd):
         return None, f"složka v dialogu {short} nesedí se složkou, ve které claude běží; potvrď to v aplikaci"
-    return Trust(name, t, path, text), None
+    return Trust(name, t, path, text, on_yes=on_yes), None
+
+
+def _repository_refusal(mail, name, top, cwd):
+    """Why the trust of a whole repository is not for us, or None: the top must be the git top of the claude's folder
+    (the nearest `.git` above it, a real one; a worktree or a submodule has a file there and names another folder), not
+    $HOME itself, and the folder the one the app started the session in."""
+    import jarvisrestart as JR
+    real, short = os.path.realpath(cwd) if cwd else "", J.short_name(name)
+    own = JR.folder(mail.env, J.read_manifest(mail.env).get(name) or {})
+    if not own or os.path.realpath(own) != real:
+        return f"složka, ve které {short} běží, není složka té session; potvrď to v aplikaci"
+    if mail.check_high_impact(real):  # the top is a part of it
+        return "Tohle schval v aplikaci (PROD, DB-, deploy, Proxmox)."
+    at = real
+    while not os.path.lexists(os.path.join(at, ".git")) and at != "/":
+        at = os.path.dirname(at)
+    git = os.path.join(at, ".git")
+    if at != os.path.realpath(top) or not os.path.isfile(os.path.join(git, "HEAD")):
+        return f"repozitář v dialogu {short} nesedí se složkou, ve které claude běží; potvrď to v aplikaci"
+    if at == os.path.realpath(mail.env.home):
+        return "repozitář je celý tvůj domov; potvrď to v aplikaci"
+    return None
 
 
 def trust_sentence(trusts):
@@ -718,45 +753,55 @@ def _trust_stands(mail, item, sessions):
     return Trust(name, t, *got).fp == item.get("fp")
 
 
+def trust_hands(mail, t):
+    """check_hands for the trust dialog: only what was typed since this claude started can be meant for it."""
+    return mail.check_hands(t, mail.env.now_ms(), since=J._proc_start_ms(mail.env, t.pid))
+
+
+def _touched(mail, pane):
+    """When a client of the pane's session typed last (tmux's seconds), or None."""
+    rc, out = mail.tmux(["display-message", "-p", "-t", pane, "#{session_activity}"])
+    return out.strip() if rc == 0 and out.strip().isdigit() else None
+
+
 def _trust_check(mail, item):
     """(Trust, None) when the dialog is still exactly the approved one and nobody's hands are on the pane."""
     tr, why = read_trust(mail, item["name"])
     # the fingerprint holds the folder, the pane, the claude's pid and procStart and the dialog's text
     if not tr or tr.fp != item.get("fp"):
         return None, "dialog se změnil"
-    if mail.check_hands(tr.target, mail.env.now_ms()):
+    if trust_hands(mail, tr.target):
         return None, "někdo do ní píše"
     return tr, None
 
 
-def execute_trust(mail, items, sleep=time.sleep):
-    """(ok, message): each session checked on its own; what does not fit is skipped and named in the result."""
+def execute_trust(mail, items, sleep=time.sleep, room=lambda: CONFIRM_S):
+    """(ok, message): each session checked on its own; what does not fit is skipped and named in the result. `room()`: the
+    seconds that may still be spent on waiting for Claude."""
     if mail.off():
         return False, "Jarvis je vypnutý (off), nic jsem nepotvrdil."
     done, skipped = [], []
     for item in items[:TRUST_MAX]:
-        short = J.short_name(item.get("name") or "?")
+        short, pane = J.short_name(item.get("name") or "?"), item.get("pane") or ""
+        # before the look at his hands: a key he presses after it stops ours
+        touched = _touched(mail, pane)
+        rc, first = mail.tmux(["capture-pane", "-p", "-e", "-t", pane])
+        if rc == 0 and J.trust_dialog(first):
+            sleep(SETTLE_S)
         tr, why = _trust_check(mail, item)
-        if not tr:
-            skipped.append(f"{short} ({why})")
+        if not tr or touched is None:
+            skipped.append(f"{short} ({why or 'tmux neodpověděl'})")
             continue
-        pane = tr.target.pane
         rc, raw = mail.tmux(["capture-pane", "-p", "-e", "-t", pane])
-        if rc == 0 and trust_focus(raw, J.TRUST_NO):
-            mail.tmux(["send-keys", "-t", pane, "Down"])
-            sleep(STEP_S)
-        tr, why = _trust_check(mail, item)  # again right before Enter
-        rc, raw = mail.tmux(["capture-pane", "-p", "-e", "-t", pane])
-        if not tr or rc != 0 or not trust_focus(raw, J.TRUST_YES):
-            skipped.append(f"{short} ({why or 'fokus není na Yes, I trust this folder'})")
-            continue
-        if _press(mail, pane, raw, _trust_top(raw), "Enter") is False:
+        if rc != 0 or not J.trust_dialog(raw) or J.screen_rows(raw) != J.screen_rows(first) \
+                or _press(mail, pane, raw, _trust_top(raw), TRUST_KEYS[trust_focus(raw, J.TRUST_YES)], touched=touched) is False:
             skipped.append(f"{short} (dialog se změnil)")
             continue
-        if _trust_gone(mail, pane, sleep):
+        gone = _trust_gone(mail, tr.target, sleep, min(CONFIRM_S, room()))
+        if gone:
             done.append(short)
         else:
-            skipped.append(f"{short} (nevím, jestli to prošlo)")
+            skipped.append(f"{short} ({'nevím, jestli to prošlo' if gone is None else 'claude skončil'})")
     path = items[0].get("path") if items else "?"
     msg = (f"Potvrzena důvěra ke složce {path}: {', '.join(done)}." if done else "Nic jsem nepotvrdil.")
     if skipped:
@@ -764,12 +809,14 @@ def execute_trust(mail, items, sleep=time.sleep):
     return bool(done), msg
 
 
-def _trust_gone(mail, pane, sleep):
-    deadline = time.monotonic() + CONFIRM_S
+def _trust_gone(mail, t, sleep, limit):
+    """True: the dialog is gone and its claude lives on; False: claude ended with it; None: still there after `limit` s."""
+    deadline = time.monotonic() + limit
     while True:
-        rc, raw = mail.tmux(["capture-pane", "-p", "-e", "-t", pane])
+        rc, raw = mail.tmux(["capture-pane", "-p", "-e", "-t", t.pane])
         if rc == 0 and not J.trust_dialog(raw):
-            return True
+            sleep(POLL_S)  # "No, exit" takes the dialog away a moment before the process
+            return mail.env.proc_start(t.pid) == t.start
         if time.monotonic() >= deadline:
-            return False
+            return None
         sleep(POLL_S)

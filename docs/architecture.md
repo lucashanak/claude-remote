@@ -800,6 +800,22 @@ by itself, without asking).
   restart, for 2 h, outside the hourly limit of the mail. A `work` since the restart cancels it. What a second restart catches in the queue goes on with that one.
 - **The folder trust** is confirmed at any time, for a session of the manifest whose own folder the dialog names, by the rules of
   `jarvisapprove` (under $HOME, no high-impact name or folder, nobody's hands on the pane). Other dialogs get no key.
+  - Within seconds (a new session, a restart, an account switch: every account has its own trust map): in every tick, before the mail, and
+    once more 2 s before the end of a run; in ~6 s at most, ~8 s over the turn of the minute. The screen of a claude younger than 2 minutes is read in every
+    tick; the 30 s cache of `screen_state` and its second look are for the older ones.
+  - Hands = a key of a tmux client in the last 20 s, but only since this claude started: what he typed before the switch went to the
+    claude before, and the first 3 s of an attached client are its terminal's answers. Waiting for his hands uses up no try. Keys
+    that reach the pane without a tmux client (the desktop's terminal over crd) show only in the focus: a dialog found on "Yes" waits 20 s too.
+  - `Down End Enter` (`End Enter` from "Yes") go in one tmux command, only while tmux shows the dialog as it was read and
+    `#{session_activity}` has not moved. The list goes round, so with a pause in between his own `Down` and `Enter` ended claude;
+    `End` is the last option from anywhere. A fresh dialog drops all keys for ~0.12 s: they go only after two equal looks 0.45 s apart.
+    Measured with 2.1.358, his `Down` -300 to +400 ms around ours and his `Enter` after it: 0 of 234 ended (9 of 30 before). His `Enter`
+    after our confirmation goes to the next screen; nothing can stop that. **Check it again with every new Claude Code.**
+  - A dialog still there is tried again in the next tick, then every 15 s, 12 times. One tick spends ~8 s on trust at most and
+    no wait goes past the end of the run by more than 1.5 s, or cron's next run would find the lock and a minute would be lost.
+  - Below the top of a git repository Claude asks for the whole repository ("Trust this repository?"). Confirmed only when the folder
+    shown is the nearest real git top above claude's folder, that folder is the session's in the manifest, and the top is not $HOME. A
+    worktree or a submodule (`.git` is a file, the dialog names another folder) is left to him.
 - Off: `~/.claude-remote/jarvis/restart.off`, `~/.claude-remote/jarvis/trust.off`; `cr-mail off` stops both.
 
 ### Voice assistant (server half, `tools/jarvis/cr_voice.py` + `jarvisvoice.py`)

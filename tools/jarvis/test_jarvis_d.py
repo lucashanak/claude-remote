@@ -5,6 +5,7 @@ import fcntl
 import json
 import os
 import unittest
+import unittest.mock
 
 import jarvis_d as D
 import jarvislib as J
@@ -145,7 +146,11 @@ class DaemonTest(unittest.TestCase):
             ticks.append(s)
             t[0] += s
         D.main(["--duration", "55", "--tick", "5"], env=fx.env(), sleep=sleep, monotonic=mono)
-        self.assertEqual(len(ticks), 10)  # ticks at 0..50 s: 11 ticks, 10 sleeps, then stop before 55 s
+        # ticks at 0..50 s: 11 ticks, 10 sleeps, then the last look at the folder trust and stop before 55 s
+        self.assertEqual(ticks, [5.0] * 10 + [3.0])
+        with unittest.mock.patch.object(D.Daemon, "last_look", lambda self: ticks.append("look")):
+            D.main(["--once"], env=fx.env(), sleep=sleep, monotonic=mono)
+        self.assertEqual(len(ticks), 11)  # one tick is one tick
 
     def test_a_failing_tick_is_logged_and_the_loop_survives(self):
         fx = self.fx

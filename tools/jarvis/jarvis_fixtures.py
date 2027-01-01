@@ -148,17 +148,23 @@ class Fx:
             f.write(name + "\n")
 
 
-def guarded_key(args, raw):
-    """What tmux makes of jarvisapprove._press (`if-shell -F` with one `C/r` per row) over the screen `raw`: the key it
-    sends, or None. PressTmuxTest runs the same command in a real tmux."""
+def guarded_key(args, raw, touched=None):
+    """What tmux makes of jarvisapprove._press (`if-shell -F` with one `C/r` per row) over the screen `raw`: the keys it
+    sends, or None. PressTmuxTest runs the same command in a real tmux. `touched`: the
+    session_activity now, when the command asks for it."""
     rows = J.screen_rows(raw)
     cond, command = args[-2:]
+    typed = re.fullmatch(r"#\{&&:#\{==:#\{session_activity\},(\d+)\},(.*)\}", cond, re.S)
+    if typed:
+        if typed[1] != touched:
+            return None
+        cond = typed[2]
     seen = ["0"]
     for rx in re.findall(r"#\{C/r:(\^.*?\$)\}(?=[-,])", cond):
         rx = re.compile(re.sub(r"#(.)", r"\1", rx))
         seen.append(str(next((i for i, l in enumerate(rows, 1) if rx.search(l)), 0)))
     want = cond[cond.rindex(",") + 1:-1]
-    return command.split(" ;")[0].split()[-1] if len(seen) > 1 and "-".join(seen) == want else None
+    return " ".join(command.split(" ;")[0].split()[3:]) if len(seen) > 1 and "-".join(seen) == want else None
 
 
 def user(text, ts="2026-11-06T21:19:00Z", **kw):
