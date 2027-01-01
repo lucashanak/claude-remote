@@ -1,6 +1,7 @@
 package com.clauderemote.voice.assistant
 
 import com.clauderemote.session.service.ReplyGuard
+import com.clauderemote.storage.secretIn
 import com.clauderemote.util.FileLogger
 import com.clauderemote.voice.MicUser
 import com.clauderemote.voice.Microphone
@@ -27,6 +28,7 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import java.io.IOException
 import java.util.UUID
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.contracts.ExperimentalContracts
 import kotlin.contracts.contract
 
@@ -65,6 +67,16 @@ sealed interface VoiceExec {
     class Ran(val stdout: String?) : VoiceExec
 }
 
+/** Where the last way into the panel is kept. */
+class VoiceMode(val text: () -> Boolean = { false }, val setText: (Boolean) -> Unit = {})
+
+/** [a] and [b] as one text; a blank one adds nothing. */
+internal fun joinWritten(a: String, b: String): String = when {
+    a.isBlank() -> b
+    b.isBlank() -> a
+    else -> a.trimEnd() + " " + b
+}
+
 /** What the panel or the card over the app shows. */
 sealed interface VoicePhase {
     data object Idle : VoicePhase
@@ -75,9 +87,14 @@ sealed interface VoicePhase {
         val question: Boolean = false,
         /** The microphone records. */
         val open: Boolean = false,
+        /** The written text this dictation goes on from (it was started from the field). */
+        val before: String = "",
     ) : VoicePhase
-    /** A question for the wiki is being typed; [note] = why it is not dictated. */
-    data class Question(val note: String? = null) : VoicePhase
+    /**
+     * The field is open, its text is [VoiceAssistant.draft]. [question] = it was opened for a question for the wiki, so a
+     * dictation from it is one; [note] = why it is not dictated, or why the text does not go.
+     */
+    data class Writing(val question: Boolean = false, val note: String? = null) : VoicePhase
     /**
      * The question [text] on its way: [ask] null = the wiki is being searched. [problem] (Czech) = it stopped there,
      * [VoiceAssistant.askAgain]; [lost] = the answer to the question itself got lost, so the server may have it.
@@ -134,6 +151,8 @@ class VoiceAssistant(
     private val io: CoroutineDispatcher = Dispatchers.IO,
     private val clock: () -> Long = System::currentTimeMillis,
     private val newId: () -> String = { UUID.randomUUID().toString() },
+    /** The way in the user used last, kept by this device: true = the text field, and then the button opens no microphone. */
+    private val mode: VoiceMode = VoiceMode(),
 ) {
     private val _phase = MutableStateFlow<VoicePhase>(VoicePhase.Idle)
     val phase: StateFlow<VoicePhase> = _phase.asStateFlow()
@@ -164,14 +183,71 @@ class VoiceAssistant(
 
     fun noticeShown() { _notice.value = null }
 
+    private var written by mutableStateOf("")
     /**
-     * The question for the wiki that is written and not yet with the server. In memory only, never logged: closing the panel
-     * keeps it; the server's answer to it, newly heard words or the user's own hand replace it.
+     * What is written in the field and not yet stored here (Uložit) or with the server (a question). Closing the panel and
+     * the end of the app keep it; a text that holds a login code or a key stays in memory only. Never logged.
      */
-    var questionDraft by mutableStateOf("")
+    var draft: String
+        get() = written
+        set(value) {
+            if (value == written) return
+            written = value
+            draftDirty.set(true)
+            // a removal is done at once; what is being typed, once the typing rests
+            if (value.isBlank()) flushDraft() else flushLater()
+        }
+    private val draftDirty = AtomicBoolean()
+    private val draftWrites = Mutex()
+    private var draftQuiet: Job? = null
+    private var draftLatest: Job? = null
+    private var draftWriting: Job? = null
+    private var draftRetry: Job? = null
+    /** The draft as it was when Uložit took it, until it is in the queue: a second tap meanwhile finds it here. */
+    @Volatile private var saving: String? = null
+
+    @Synchronized private fun flushLater() {
+        draftQuiet?.cancel()
+        draftQuiet = scope.launch { delay(DRAFT_QUIET_MS); flushDraft() }
+        if (draftLatest?.isActive != true) draftLatest = scope.launch { delay(DRAFT_LATEST_MS); flushDraft() }
+    }
+
+    /**
+     * Write the draft now, if the file has not got it: the panel closes, the app leaves the screen or ends, the microphone opens.
+     * The job ends when the file has it (or the write failed); null = there is nothing to wait for.
+     */
+    @Synchronized fun flushDraft(): Job? {
+        draftQuiet?.cancel(); draftLatest?.cancel()
+        // a write under way is waited for as well
+        if (!draftDirty.get()) return draftWriting
+        return scope.launch(io) {
+            // never over the stored draft before it is read
+            loaded.join()
+            draftWrites.withLock {
+                if (!draftDirty.getAndSet(false)) return@withLock
+                try {
+                    queue.putDraft(written)
+                } catch (e: IOException) {
+                    FileLogger.error(TAG, "draft not written, once more in a while", e)
+                    draftDirty.set(true)
+                    retryDraftLater()
+                }
+            }
+        }.also { draftWriting = it }
+    }
+
+    @Synchronized private fun retryDraftLater() {
+        if (draftRetry?.isActive == true) return
+        draftRetry = scope.launch { delay(RETRY_MS); draftRetry = null; flushDraft() }
+    }
 
     private val lock = Any()
-    private class Dictating(val capture: VoiceCapture, val lease: Microphone.Lease) { var heard = ""; var question = false }
+    private class Dictating(val capture: VoiceCapture, val lease: Microphone.Lease) {
+        var heard = ""
+        var question = false
+        var before = ""
+        var fromField = false
+    }
     private var dictating: Dictating? = null
 
     /** Server clock minus this device's. */
@@ -197,6 +273,14 @@ class VoiceAssistant(
 
     private val loaded: Job = scope.launch {
         val (dictations, deliveries) = withContext(io) { queue.dictations() to queue.deliveries() }
+        val left = withContext(io) { queue.draft() }
+        // killed between the two writes of Uložit: the dictation is stored, so the draft of it is done with
+        if (left.isNotEmpty()) {
+            if (dictations.any { it.text == left.trim() }) withContext(io) { queue.putDraft("") }
+            // what was typed meanwhile stands after it
+            else if (written.isEmpty()) written = left
+            else draft = joinWritten(left, written)
+        }
         _pending.update { now -> dictations + now.filter { n -> dictations.none { it.id == n.id } } }
         _sends.update { now -> deliveries.associate { it.item to it.state() } + now }
         // what was said before the app was killed goes by itself, whatever screen the user came back to
@@ -205,35 +289,55 @@ class VoiceAssistant(
 
     // ── Dictating ──────────────────────────────────────────────────────────────────────────────────────────────
 
-    /** Start listening with [capture]; while a dictation runs, the same as [finish]. */
+    /**
+     * The button, the tile and the shortcut: the way in used last. While a dictation runs, the same as [finish]; over the
+     * open field nothing, unless the user speaks and there is nothing written to lose.
+     */
     fun dictate(capture: VoiceCapture) {
         if (synchronized(lock) { dictating != null }) return finish()
-        // the shortcut or the tile over a question being written: it is dictated instead, unless there is something to lose
-        if (_phase.value is VoicePhase.Question) {
-            if (questionDraft.isBlank()) askByVoice(capture)
+        val now = _phase.value
+        if (mode.text()) {
+            if (now !is VoicePhase.Writing) write()
+            return
+        }
+        if (now is VoicePhase.Writing) {
+            if (draft.isBlank()) listen(capture, now.question)
             return
         }
         listen(capture, question = false)
     }
 
-    private fun listen(capture: VoiceCapture, question: Boolean) {
+    /** "Diktovat", asked for by name: by voice, whatever was used last. */
+    fun speak(capture: VoiceCapture) {
+        if (synchronized(lock) { dictating != null }) return finish()
+        listen(capture, question = false)
+    }
+
+    /** [before] = the written text the dictation goes on from; then a failure leaves the user in the field. */
+    private fun listen(capture: VoiceCapture, question: Boolean, before: String = "", fromField: Boolean = false) {
         if (!switchedOn()) return
         // a question can also be typed
-        fun failed(why: String) { _phase.value = if (question) VoicePhase.Question(why) else VoicePhase.Problem(why) }
+        fun failed(why: String) {
+            _phase.value = if (question || fromField) VoicePhase.Writing(question, why) else VoicePhase.Problem(why)
+        }
         capture.unavailable()?.let { failed(it); return }
         val lease = microphone.take(MicUser.ASSISTANT)
         if (lease == null) { failed(microphone.busyText()); return }
-        val mine = Dictating(capture, lease).also { it.question = question }
-        synchronized(lock) { dictating = mine; _phase.value = VoicePhase.Listening(question = question) }
+        val mine = Dictating(capture, lease).also { it.question = question; it.before = before; it.fromField = fromField }
+        flushDraft()
+        synchronized(lock) { dictating = mine; _phase.value = VoicePhase.Listening(question = question, before = before) }
         try {
             capture.start(object : VoiceCaptureListener {
                 override fun onPartial(text: String) = synchronized(lock) {
                     if (dictating !== mine) return
                     mine.heard = text
+                    // the microphone has really opened: speaking is the way in used last
+                    if (text.isNotBlank()) mode.setText(false)
                     _phase.update { if (it is VoicePhase.Listening) it.copy(heard = text) else it }
                 }
                 override fun onOpen() = synchronized(lock) {
                     if (dictating !== mine) return
+                    mode.setText(false)
                     _phase.update { if (it is VoicePhase.Listening) it.copy(open = true) else it }
                 }
                 override fun onFinishing() = finishing(mine)
@@ -314,11 +418,18 @@ class VoiceAssistant(
         if (text == null) mine.capture.cancel()
         val said = text?.takeIf { it.isNotBlank() && !cutShort(it, mine.heard) } ?: mine.heard
         if (said.isBlank()) {
-            _phase.value = if (mine.question) VoicePhase.Question(error ?: NOTHING_HEARD) else VoicePhase.Problem(error ?: NOTHING_HEARD)
+            _phase.value = if (mine.question || mine.fromField) VoicePhase.Writing(mine.question, error ?: NOTHING_HEARD)
+            else VoicePhase.Problem(error ?: NOTHING_HEARD)
             return
         }
         if (error != null) _notice.value = "$error Zpracuju, co jsem slyšel."
-        if (mine.question) ask(said) else submitText(said)
+        mode.setText(false)
+        val all = joinWritten(mine.before, said)
+        when {
+            mine.question -> ask(all, carried = mine.before.isNotBlank())
+            mine.before.isNotBlank() -> save(all, written = mine.before)
+            else -> submitText(said)
+        }
     }
 
     /** The engine gave up on the last words the user has already seen: [final] is only the beginning of [heard]. */
@@ -329,7 +440,10 @@ class VoiceAssistant(
     }
 
     /** Close the card or the problem. What is on the card stays in the inbox. */
-    fun dismiss() = _phase.update { if (it is VoicePhase.Listening) it else VoicePhase.Idle }
+    fun dismiss() {
+        flushDraft()
+        _phase.update { if (it is VoicePhase.Listening) it else VoicePhase.Idle }
+    }
 
     /** Show a dictation of the inbox on the card. */
     fun open(dictation: VoiceDictation) = _phase.update { if (it is VoicePhase.Listening) it else VoicePhase.Card(dictation) }
@@ -343,34 +457,89 @@ class VoiceAssistant(
         _phase.update { if (it is VoicePhase.Listening) it.copy(question = true) else it }
     }
 
-    /** Dictate a question. UI thread. */
+    /** "Nadiktovat" in the field: by voice again, going on from what is written. UI thread. */
+    fun speakMore(capture: VoiceCapture) {
+        if (synchronized(lock) { dictating != null }) return
+        val question = (_phase.value as? VoicePhase.Writing)?.question == true
+        listen(capture, question, before = draft, fromField = true)
+    }
+
+    /** "Další otázka": a new question, the way used last. UI thread. */
     fun askByVoice(capture: VoiceCapture) {
-        if (synchronized(lock) { dictating != null }) return asQuestion()
-        listen(capture, question = true)
+        if (mode.text()) write(question = true) else listen(capture, question = true)
     }
 
-    /** Type the question instead, starting with [text] (null = what is already written). An open microphone is closed. UI thread. */
-    fun typeQuestion(text: String? = null) {
-        if (text != null) questionDraft = text
+    /**
+     * The field instead of the voice: an open microphone is closed and what it heard is added to what is written. [typed]
+     * = the field as a key has just left it. [asked] fills an empty field. The user chose to write, so the button opens the
+     * field next time. Over the open field nothing. UI thread.
+     */
+    fun write(question: Boolean = false, typed: String? = null, asked: String? = null) {
+        if (!switchedOn()) return
+        val mine = synchronized(lock) { dictating }
+        if (mine == null && _phase.value is VoicePhase.Writing) return
+        if (mine != null) {
+            val text = typed ?: joinWritten(mine.before, mine.heard)
+            draft = if (mine.before == draft) text else joinWritten(draft, text)
+        } else if (asked != null && draft.isBlank()) draft = asked
+        val wasQuestion = mine?.question ?: question
         stopListening()
-        _phase.value = VoicePhase.Question()
+        mode.setText(true)
+        _phase.value = VoicePhase.Writing(wasQuestion)
+        // the wiki is offered once the server has said it can answer
+        scope.launch { prepare() }
     }
 
-    /** A finger in the field of a question being said: it is written from here on. Without an open microphone nothing. */
-    fun writeInstead() {
-        val mine = synchronized(lock) { dictating } ?: return
-        typeQuestion(mine.heard.ifBlank { null })
+    /** "Uložit" of the field: the ordinary way of a dictation, once. UI thread. */
+    fun save() {
+        if (_phase.value !is VoicePhase.Writing) return
+        save(draft, written = draft)
     }
 
-    /** One request: only a question being typed or dictated is sent, so a second tap finds nothing to send. UI thread. */
-    fun ask(text: String) {
-        val said = text.trim().take(MAX_QUESTION)
+    private fun save(text: String, written: String) {
+        if (text.isBlank() || written == saving) return
+        val secret = secretIn(text)
+        if (secret != null) {
+            keepInField(text)
+            return refuse(secretKept(secret))
+        }
+        saving = written
+        submitText(text, written)
+    }
+
+    /** What does not go stays in the field, beside whatever else waited there. */
+    private fun keepInField(text: String) {
+        draft = if (text.startsWith(draft.trimEnd())) text else joinWritten(draft, text)
+    }
+
+    /** Back to the field with [why]; a question stays a question. */
+    private fun refuse(why: String) {
+        val now = _phase.value
+        val question = (now as? VoicePhase.Writing)?.question ?: (now as? VoicePhase.Listening)?.question ?: false
+        _phase.value = VoicePhase.Writing(question, why)
+    }
+
+    private fun secretKept(secret: String) =
+        "Vypadá to jako klíč nebo přihlašovací kód (začíná „${secret.take(4)}…“). Neuložím ho a nikam ho nepošlu."
+
+    /** One request: only a question being written or dictated is sent, so a second tap finds nothing to send. UI thread. */
+    fun ask(text: String) = ask(text, carried = false)
+
+    private fun ask(text: String, carried: Boolean) {
+        val said = text.trim()
         if (said.isEmpty()) return
         val now = _phase.value
-        if (now !is VoicePhase.Question && !(now is VoicePhase.Listening && now.question)) return
+        if (now !is VoicePhase.Writing && !(now is VoicePhase.Listening && now.question)) return
+        val secret = secretIn(said)
+        val why = if (secret != null) secretKept(secret) else TOO_LONG.takeIf { said.length > MAX_QUESTION }
+        if (why != null) {
+            // a typed text is in the field already and stays as it is
+            if (now !is VoicePhase.Writing) { stopListening(); keepInField(said) }
+            return refuse(why)
+        }
         stopListening()
-        // until the server says it has it, it is not sent
-        questionDraft = said
+        // until the server says it has it, it is not sent; another text that waits in the field is not thrown out for it
+        if (now is VoicePhase.Writing || carried || draft.isBlank()) draft = said
         val asked = VoicePhase.Wiki(newId(), said)
         _phase.value = asked
         follow(asked)
@@ -385,7 +554,7 @@ class VoiceAssistant(
         if (now.problem == null && now.ask?.state != VoiceAnswerState.FAILED) return
         val again = if (now.lost) now.copy(problem = null, lost = false) else VoicePhase.Wiki(newId(), now.text)
         if (!_phase.compareAndSet(now, again)) return
-        questionDraft = again.text
+        if (draft.isBlank()) draft = again.text
         follow(again)
     }
 
@@ -397,7 +566,7 @@ class VoiceAssistant(
             val found = (reply as? VoiceReply.Ok)?.value
                 ?: run { onQuestion(q.id) { it.copy(problem = why(reply), lost = unsure(reply)) }; return@launch }
             // not under the hands of someone who has gone back to change it
-            if (questionDraft == q.text && _phase.value !is VoicePhase.Question) questionDraft = ""
+            if (draft == q.text && _phase.value !is VoicePhase.Writing) draft = ""
             if (!onQuestion(q.id) { it.copy(ask = found.linked(_overview.value?.wikiUrl)) } || found.state != VoiceAnswerState.FOUND) return@launch
             val ended = withTimeoutOrNull(POLL_MS) {
                 var missed = false
@@ -435,7 +604,10 @@ class VoiceAssistant(
     // ── Submitting ─────────────────────────────────────────────────────────────────────────────────────────────
 
     /** A dictation as text: onto the disk, then to the server. */
-    fun submitText(text: String) {
+    fun submitText(text: String) = submitText(text, written = null)
+
+    /** [written] = the draft this text is of: gone once the text is stored, unless it was changed meanwhile. */
+    private fun submitText(text: String, written: String?) {
         val said = text.trim()
         if (said.isEmpty()) return
         val dictation = PendingDictation(newId(), said, clock())
@@ -445,9 +617,12 @@ class VoiceAssistant(
                 withContext(io) { queue.put(dictation) }
             } catch (e: IOException) {
                 FileLogger.error(TAG, "dictation ${dictation.id} (${said.length} chars) not written", e)
+                saving = null
                 show(dictation.id, VoicePhase.Problem("Diktát nejde uložit do zařízení, neodeslal se.", said))
                 return@launch
             }
+            if (draft == written || draft.trim() == said) draft = ""
+            saving = null
             _pending.update { it + dictation }
             submit(dictation)
         }
@@ -831,6 +1006,7 @@ class VoiceAssistant(
 
         private const val TAG = "VoiceAssistant"
         private const val NOTHING_HEARD = "Nic jsem neslyšel."
+        private const val TOO_LONG = "Na otázku pro wiki je to moc dlouhé, vejde se 2000 znaků. Uložit to jde celé."
         private const val SERVER_OFF = "Hlasový asistent je na serveru vypnutý."
         private const val KEPT = "Diktát zůstal uložený v zařízení."
         /** Refusals of a dictation that asking again cannot change. */
@@ -841,6 +1017,8 @@ class VoiceAssistant(
         internal const val POLL_EVERY_MS = 2_000L
         internal const val POLL_MS = 60_000L
         private const val POLL_CONNECT_MS = 15_000L
+        private const val DRAFT_QUIET_MS = 800L
+        private const val DRAFT_LATEST_MS = 3_000L
         /** A server that cannot answer from the wiki is asked about it again after this long. */
         private const val WIKI_AGAIN_MS = 5 * 60_000L
         /** Far more than anybody asks; the exec and the server have their limits. */

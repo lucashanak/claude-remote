@@ -12,6 +12,45 @@ import kotlinx.serialization.json.jsonObject
 import java.io.File
 import java.io.IOException
 
+private val SECRET = Regex("(?<![A-Za-z0-9_-])[A-Za-z0-9_-]{20,}+#[A-Za-z0-9_-]{20}")
+// a comma, a semicolon, a bracket or a bar ends a link: what is glued behind one is no part of it
+private val URL = Regex("https?://[^\\s<>\"',;)|]++", RegexOption.IGNORE_CASE)
+private val PARAM = Regex("[?&#]([^=&#?]*+)=([^&#]*+)")
+private val SECRET_NAMES = listOf("code", "token", "state", "key")
+
+/** In [text]: a link that may hold a `#`, its path from [from] to [to], its last character [last]. */
+private class HeadingLink(val from: Int, val to: Int, val last: Int)
+
+/**
+ * Where [text] holds an API key, Claude's login code (`code#state`) or an OAuth callback, which are never written to the disk:
+ * the piece itself, null = none. A link to a heading (`https://…/slug#h-heading`) is none: what looks like a code there starts
+ * right after a `/` of the path, the link has one `#` and no code, token, state or key in its query or fragment. A key
+ * (`sk-ant-`) is one wherever it stands. In linear time, also for a pasted log. Never log the result.
+ */
+internal fun secretIn(text: String): String? {
+    val key = text.indexOf("sk-ant-")
+    if (key >= 0) return text.substring(key)
+    // by where their paths begin
+    val links = java.util.TreeMap<Int, HeadingLink>()
+    for (url in URL.findAll(text)) {
+        val link = url.value
+        val params = PARAM.findAll(link).map { it.groupValues[1].lowercase() to it.groupValues[2] }.toList()
+        val code = params.firstOrNull { it.first == "code" }
+        if (code != null && params.any { it.first == "state" }) return code.second
+        if (params.any { p -> SECRET_NAMES.any { it in p.first } } || link.count { it == '#' } != 1) continue
+        val path = link.indexOf('/', link.indexOf("//") + 2)
+        if (path < 0) continue
+        val end = link.indexOfAny(charArrayOf('?', '#'))
+        if (end < path) continue
+        links[url.range.first + path] = HeadingLink(url.range.first + path, url.range.first + end, url.range.last)
+    }
+    return SECRET.findAll(text).firstOrNull { m ->
+        val start = m.range.first
+        val link = links.floorEntry(start)?.value
+        !(link != null && start > link.from && start <= link.to && text[start - 1] == '/' && m.range.last <= link.last)
+    }?.value
+}
+
 /** The file with the drafts is there and cannot be read. */
 internal class DraftsUnreadable(cause: IOException) : IOException("drafts not readable: ${cause::class.simpleName}", cause)
 

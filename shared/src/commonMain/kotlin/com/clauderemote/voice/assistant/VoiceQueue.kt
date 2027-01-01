@@ -1,5 +1,6 @@
 package com.clauderemote.voice.assistant
 
+import com.clauderemote.storage.secretIn
 import com.clauderemote.util.FileLogger
 import com.clauderemote.util.sweepTempFiles
 import com.clauderemote.util.writeAtomically
@@ -51,6 +52,26 @@ class VoiceQueue(private val dir: File) {
 
     internal fun removeDelivery(item: String) { file(DELIVERY, item)?.delete() }
 
+    /** The text of the panel's field; none when there is a login code or a key in it. @throws IOException when not on the disk. */
+    @Throws(IOException::class)
+    fun putDraft(text: String) {
+        val file = File(dir, DRAFT)
+        if (text.isBlank() || text.length > MAX_DRAFT || secretIn(text) != null) {
+            if (file.exists() && !file.delete()) throw IOException("draft not removed")
+        } else writeAtomically(file, text.encodeToByteArray())
+    }
+
+    fun draft(): String {
+        val file = File(dir, DRAFT)
+        sweepTempFiles(file)
+        return try {
+            if (file.isFile) file.readText() else ""
+        } catch (e: IOException) {
+            FileLogger.log("VoiceQueue", "draft not readable (${e::class.simpleName})")
+            ""
+        }
+    }
+
     private fun file(prefix: String, id: String): File? = if (ID.matches(id)) File(dir, "$prefix$id$SUFFIX") else null
 
     private fun <T> write(prefix: String, id: String, type: KSerializer<T>, value: T) {
@@ -75,6 +96,8 @@ class VoiceQueue(private val dir: File) {
         const val DICTATION = "dictation-"
         const val DELIVERY = "delivery-"
         const val SUFFIX = ".json"
+        const val DRAFT = "draft.txt"
+        const val MAX_DRAFT = 200_000
         val ID = Regex("[A-Za-z0-9-]{1,80}")
     }
 }

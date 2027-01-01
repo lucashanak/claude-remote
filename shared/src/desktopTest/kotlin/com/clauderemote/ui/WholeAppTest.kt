@@ -22,6 +22,7 @@ import com.clauderemote.storage.FakeKeyValueStore
 import com.clauderemote.storage.FolderPolicyStorage
 import com.clauderemote.storage.ServerStorage
 import com.clauderemote.storage.SessionStorage
+import com.clauderemote.testsupport.cancelAndWait
 import com.clauderemote.testsupport.safeDeleteTree
 import com.clauderemote.ui.components.DesktopWindowing
 import com.clauderemote.ui.theme.CRTerminalView
@@ -32,7 +33,6 @@ import com.clauderemote.voice.assistant.VoiceQueue
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
 import java.nio.file.Files
 import kotlin.test.AfterTest
@@ -57,7 +57,7 @@ class WholeAppTest {
     @BeforeTest fun setUp() { CommFlags.resetForTest(); FileLogger.platformLog = { _, _, _, _ -> } }
 
     @AfterTest fun tearDown() {
-        orchestrator?.shutdownForTest(); scope.cancel()
+        orchestrator?.shutdownForTest(); cancelAndWait(scope)
         FileLogger.platformLog = savedLog
         SshSessionHelper.execChannelsProvider = null
         SshSessionHelper.liveSessionProvider = null

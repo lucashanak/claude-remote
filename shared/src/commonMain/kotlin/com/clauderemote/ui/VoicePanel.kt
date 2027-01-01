@@ -35,6 +35,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Keyboard
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.Icon
@@ -80,6 +81,9 @@ import kotlinx.coroutines.delay
 /** A window at least this wide shows the panel in its corner, over a screen that stays in use; a narrower one at its bottom. */
 private val WIDE = 840.dp
 
+/** Whether an input method is composing in the panel's field. */
+private class Composition { var on = false }
+
 /** The height of the panel in a window of its own: it grows with its content, and a long dictation must not push its buttons off a small screen. */
 private val OWN_WINDOW = 560.dp
 
@@ -105,6 +109,8 @@ internal fun VoicePanel(
     clock: () -> Long = System::currentTimeMillis,
     /** Opens a link of an answer; null = the platform's own way. */
     onOpenUrl: ((String) -> Unit)? = null,
+    /** A hardware keyboard: Enter in the field is Uložit, Shift+Enter a new line, Escape closes. */
+    enterSaves: Boolean = false,
 ) {
     val phase by assistant.phase.collectAsState()
     if (phase == VoicePhase.Idle) return
@@ -114,14 +120,21 @@ internal fun VoicePanel(
     val uri = LocalUriHandler.current
     // above both forms of the panel: a terminal that comes to the front by itself must not throw away what is being written
     val forms = remember((phase as? VoicePhase.Card)?.dictation?.id) { VoiceCardForms() }
+    val composition = remember { Composition() }
     val wiki = object : VoiceWikiActs {
-        override var draft by assistant::questionDraft
+        override var draft by assistant::draft
+        override val enterSaves = enterSaves
+        override var composing
+            get() = composition.on
+            set(value) { composition.on = value }
         override fun asQuestion() = assistant.asQuestion()
-        override fun type(text: String?) = assistant.typeQuestion(text)
-        override fun takeOver() = assistant.writeInstead()
+        override fun write(asked: String?) = assistant.write(question = true, asked = asked)
+        override fun writeInstead(typed: String?) = assistant.write(typed = typed)
+        override fun save() = assistant.save()
         override fun ask(text: String) = assistant.ask(text)
         override fun askAgain() = assistant.askAgain()
-        override fun byVoice() = assistant.askByVoice(capture)
+        override fun byVoice() = assistant.speakMore(capture)
+        override fun another() = assistant.askByVoice(capture)
         override fun open(url: String) {
             // no browser to open it: the app must not fall over that
             runCatching { if (onOpenUrl != null) onOpenUrl(url) else uri.openUri(url) }
@@ -132,6 +145,7 @@ internal fun VoicePanel(
             phase, sends, busy, targets, clock, assistant::undoLeftMs, acts,
             onFinish = assistant::finish, onCancel = assistant::cancel, onClose = assistant::dismiss,
             onDictate = { assistant.dismiss(); assistant.dictate(capture) },
+            onSpeak = { assistant.dismiss(); assistant.speak(capture) },
             onTryAgain = { p -> if (p.queued && p.id != null) assistant.tryAgain(p.id) else p.text?.let(assistant::submitText) },
             onTasks = { assistant.dismiss(); onTasks() }, forms = forms, wiki = wiki, offerWiki = overview?.wiki == true,
         )
@@ -141,9 +155,11 @@ internal fun VoicePanel(
     if (overTerminal) {
         // a window is packed to its content once, so each phase gets its own; a question said and written is one, its field
         // keeps the focus
-        val question = phase is VoicePhase.Question || (phase as? VoicePhase.Listening)?.question == true
-        androidx.compose.runtime.key(if (question) VoicePhase.Question::class else phase::class) {
-            FloatingSheet(onDismiss = leave, theme = CRThemeSnapshot.current(), maxWidth = 440.dp, widthFraction = 1f) { card ->
+        // Uložit keeps the window too: a replaced one could hand the next key to the terminal under it
+        val question = phase is VoicePhase.Writing || phase is VoicePhase.Sorting || (phase as? VoicePhase.Listening)?.question == true
+        androidx.compose.runtime.key(if (question) VoicePhase.Writing::class else phase::class) {
+            // the window's own Escape: during a composition it is the input method's
+            FloatingSheet(onDismiss = { if (!composition.on) leave() }, theme = CRThemeSnapshot.current(), maxWidth = 440.dp, widthFraction = 1f) { card ->
                 val shape = RoundedCornerShape(16.dp)
                 // the card grows when an item asks for something: room for that from the start
                 val size = when {
@@ -203,6 +219,7 @@ internal fun VoicePanelBody(
     onCancel: () -> Unit,
     onClose: () -> Unit,
     onDictate: () -> Unit,
+    onSpeak: () -> Unit,
     onTryAgain: (VoicePhase.Problem) -> Unit,
     onTasks: () -> Unit,
     forms: VoiceCardForms = remember { VoiceCardForms() },
@@ -212,25 +229,26 @@ internal fun VoicePanelBody(
 ) {
     val c = CRTheme.colors
     // one place for both forms of the question, so its field stays the same when typing takes over from the microphone
-    if (phase is VoicePhase.Question || phase is VoicePhase.Listening && phase.question) {
-        VoiceQuestionView(phase, wiki, onFinish, onCancel, onClose)
+    if (phase is VoicePhase.Writing || phase is VoicePhase.Listening && phase.question) {
+        VoiceQuestionView(phase, wiki, offerWiki, onFinish, onCancel, onClose)
         return
     }
     when (phase) {
-        VoicePhase.Idle, is VoicePhase.Question -> {}
+        VoicePhase.Idle, is VoicePhase.Writing -> {}
         is VoicePhase.Wiki -> VoiceWikiView(phase, clock, wiki, onClose)
         is VoicePhase.Listening -> Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             VoiceListeningTitle(phase, "Poslouchám")
             val scroll = rememberScrollState()
             LaunchedEffect(phase.heard) { scroll.scrollTo(scroll.maxValue) }
+            val shown = com.clauderemote.voice.assistant.joinWritten(phase.before, phase.heard)
             Box(Modifier.fillMaxWidth().weight(1f, fill = false).heightIn(min = 150.dp).verticalScroll(scroll)) {
                 Text(
-                    phase.heard.ifBlank { "Mluv. Poznámka, úkol, připomínka, vzkaz pro session nebo pro Jarvise." },
+                    shown.ifBlank { "Mluv. Poznámka, úkol, připomínka, vzkaz pro session nebo pro Jarvise." },
                     style = CRType.cardTitle.copy(fontSize = CRType.h2, lineHeight = CRType.h2 * 1.4f, fontWeight = FontWeight.Normal),
-                    color = if (phase.heard.isBlank()) c.textDim else c.text,
+                    color = if (shown.isBlank()) c.textDim else c.text,
                 )
             }
-            VoiceLevel(recording = phase.open && !phase.finishing)
+            VoiceLevelRow(phase) { wiki.writeInstead(null) }
             if (offerWiki) VoiceAction(
                 "Zeptat se wiki", wiki::asQuestion, Modifier.fillMaxWidth(), style = VoiceButtonStyle.OUTLINED, icon = Icons.Default.Search, enabled = !phase.finishing,
             )
@@ -286,8 +304,9 @@ internal fun VoicePanelBody(
             VoiceActions {
                 VoiceAction("Zavřít", onClose, color = c.textDim)
                 // without a microphone there is no listening view to offer it from
-                if (offerWiki && phase.text == null) VoiceAction("Zeptat se wiki", { wiki.type(null) }, icon = Icons.Default.Search)
-                if (phase.text == null) VoiceAction("Diktovat znovu", onDictate, style = VoiceButtonStyle.FILLED, icon = Icons.Default.Mic)
+                if (offerWiki && phase.text == null) VoiceAction("Zeptat se wiki", { wiki.write(null) }, icon = Icons.Default.Search)
+                if (phase.text == null) VoiceAction("Napsat", { wiki.writeInstead(null) }, icon = Icons.Default.Keyboard)
+                if (phase.text == null) VoiceAction("Diktovat znovu", onSpeak, style = VoiceButtonStyle.FILLED, icon = Icons.Default.Mic)
                 else VoiceAction("Zkusit znovu", { onTryAgain(phase) }, style = VoiceButtonStyle.FILLED)
             }
         }
@@ -362,6 +381,15 @@ internal fun VoiceLevel(recording: Boolean) {
                 }.clip(RoundedCornerShape(4.dp)).background(if (recording) c.accent else c.border),
             )
         }
+    }
+}
+
+/** The bars, and beside them the way to the field; there the height of the title is not given up to it. */
+@Composable
+internal fun VoiceLevelRow(phase: VoicePhase.Listening, onWrite: () -> Unit) = Row(verticalAlignment = Alignment.CenterVertically) {
+    Box(Modifier.weight(1f)) { VoiceLevel(recording = phase.open && !phase.finishing) }
+    IconButton(onClick = onWrite, enabled = !phase.finishing) {
+        Icon(Icons.Default.Keyboard, contentDescription = "Napsat", tint = CRTheme.colors.accent)
     }
 }
 

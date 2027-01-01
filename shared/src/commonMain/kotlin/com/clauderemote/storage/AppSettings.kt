@@ -551,6 +551,11 @@ class AppSettings(private val prefs: KeyValueStore) {
         get() = prefs.getBoolean("voice_assistant_enabled", true)
         set(value) = prefs.putBoolean("voice_assistant_enabled", value)
 
+    /** The way into the voice panel used last: true = writing, the button then opens no microphone. */
+    var voiceTextMode: Boolean
+        get() = prefs.getBoolean("voice_text_mode", false)
+        set(value) = prefs.putBoolean("voice_text_mode", value)
+
     /** Where the user dragged the voice button on [screen]; null = its own place. */
     fun voiceButtonPlace(screen: VoiceButtonScreen): VoiceButtonPlace? {
         val x = prefs.getInt("voice_button_${screen.key}_x", -1)

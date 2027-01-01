@@ -49,7 +49,7 @@ internal class ComponentRig private constructor(private val scene: androidx.comp
     fun box(label: String): Rect = node(label, merged = false).boundsInRoot
 
     suspend fun click(label: String) {
-        val n = all(label).first { it.config.contains(SemanticsActions.OnClick) }
+        val n = all(label).firstOrNull { it.config.contains(SemanticsActions.OnClick) } ?: error("nothing to click says '$label': ${texts()}")
         check(SemanticsProperties.Disabled !in n.config) { "'$label' is disabled" }
         n.config[SemanticsActions.OnClick].action!!.invoke()
         frames()
@@ -58,8 +58,8 @@ internal class ComponentRig private constructor(private val scene: androidx.comp
     fun field(): SemanticsNode = nodes().single { it.config.contains(SemanticsActions.SetText) }
     suspend fun type(text: String) { field().config[SemanticsActions.SetText].action!!.invoke(AnnotatedString(text)); frames() }
 
-    suspend fun press(key: Key) {
-        for (type in listOf(KeyEventType.KeyDown, KeyEventType.KeyUp)) scene.sendKeyEvent(KeyEvent(key, type))
+    suspend fun press(key: Key, shift: Boolean = false) {
+        for (type in listOf(KeyEventType.KeyDown, KeyEventType.KeyUp)) scene.sendKeyEvent(KeyEvent(key, type, isShiftPressed = shift))
         frames()
     }
 

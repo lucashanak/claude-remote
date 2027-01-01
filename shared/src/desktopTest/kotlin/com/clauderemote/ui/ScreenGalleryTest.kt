@@ -67,7 +67,6 @@ import com.clauderemote.voice.conversation.TalkState
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.awaitCancellation
-import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.runBlocking
@@ -799,7 +798,7 @@ class ScreenGalleryTest {
     @Composable private fun VoiceOver(under: @Composable () -> Unit, phase: VoicePhase, sends: Map<String, VoiceSendState> = emptyMap(), undo: Long = 7_000) {
         under()
         VoicePanelFrame(dismissable = true, onDismiss = {}) {
-            VoicePanelBody(phase, sends, emptySet(), D.voiceTargets, { D.now }, { if (it.state == VoiceItemState.SAVED) undo else 0 }, NoVoiceActs, {}, {}, {}, {}, {}, {})
+            VoicePanelBody(phase, sends, emptySet(), D.voiceTargets, { D.now }, { if (it.state == VoiceItemState.SAVED) undo else 0 }, NoVoiceActs, {}, {}, {}, {}, {}, {}, {})
         }
     }
 
@@ -882,7 +881,7 @@ class ScreenGalleryTest {
             shot("hlas-ukoly", "vypnuto", listOf(phone), settle = 40, content = screen(assistant("off", fill = false, on = false), VoiceTab.TODAY))
             shot("hlas-velin", "prehled", listOf(phone, desktop), content = velin(Answers.OK, D.sessions, D.activities, D.remotes, VelinTab.PREHLED, feed, voiceTasks = { VoiceTasksRow(D.voiceOverview, 1, D.now, {}) }))
         } finally {
-            scope.cancel()
+            com.clauderemote.testsupport.cancelAndWait(scope)
             com.clauderemote.testsupport.safeDeleteTree(dir)
         }
     }

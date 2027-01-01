@@ -8,7 +8,7 @@ import com.clauderemote.model.SessionStatus
  * Where a one-tap "quick access" goes: Jarvis' tab, the Velín, or the Velín's Jarvis tab (his merged notification).
  * [listens] = it opens the microphone, so an intent needs the token of [QuickAccess.authorize].
  */
-enum class QuickTarget(val listens: Boolean = false) { JARVIS, VELIN, JARVIS_NEWS, JARVIS_TALK(listens = true), DICTATE(listens = true) }
+enum class QuickTarget(val listens: Boolean = false) { JARVIS, VELIN, JARVIS_NEWS, JARVIS_TALK(listens = true), DICTATE(listens = true), WRITE }
 
 /** What a tap on Jarvis does, given what this device knows ([QuickAccess.route]). */
 sealed interface JarvisRoute {
@@ -90,6 +90,7 @@ object QuickAccess {
             "jarvis-news" -> QuickTarget.JARVIS_NEWS
             "jarvis-talk" -> QuickTarget.JARVIS_TALK
             "dictate" -> QuickTarget.DICTATE
+            "write" -> QuickTarget.WRITE
             else -> null
         }
     }

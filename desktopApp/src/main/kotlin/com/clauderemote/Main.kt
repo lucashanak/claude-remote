@@ -294,6 +294,7 @@ private fun runApp() = application {
         com.clauderemote.voice.assistant.OrchestratorVoiceLink(kotlinx.coroutines.flow.MutableStateFlow(sessionOrchestrator)),
         com.clauderemote.voice.assistant.VoiceQueue(File(System.getProperty("user.home"), ".claude-remote/voice-queue")),
         switchedOn = { appSettings.voiceAssistantEnabled },
+        mode = com.clauderemote.voice.assistant.VoiceMode({ appSettings.voiceTextMode }, { appSettings.voiceTextMode = it }),
     )
     val sshKeyManager = com.clauderemote.connection.SshKeyManager(prefs)
 
@@ -547,7 +548,8 @@ private fun runApp() = application {
         com.clauderemote.desktop.ExitFlush(com.clauderemote.session.PendingCloses.EXIT_WAIT_MS) {
             val closes = sessionOrchestrator.pendingCloses.flush()
             val drafts = com.clauderemote.ui.PromptDrafts.shared.flush()
-            kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.IO).launch { drafts?.join(); closes.join() }
+            val written = voiceAssistant.flushDraft()
+            kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.IO).launch { drafts?.join(); written?.join(); closes.join() }
         }
     }
     val exitAfterPendingCloses: () -> Unit = {
@@ -664,12 +666,14 @@ private fun runApp() = application {
         DisposableEffect(window) {
             val chord = QuickAccessChord()
             val dispatcher = java.awt.KeyEventDispatcher { e ->
+                // first, and for every window of the app: the Enter the voice panel has used
+                if (com.clauderemote.desktop.swallowSpentEnter(e)) return@KeyEventDispatcher true
                 val from = e.component as? java.awt.Window ?: e.component?.let { javax.swing.SwingUtilities.getWindowAncestor(it) }
                 // over a raw terminal a running dictation has a window of its own: the same keys end it there
                 if (from !== window && (from?.owner !== window || voiceAssistant.phase.value !is com.clauderemote.voice.assistant.VoicePhase.Listening)) {
                     return@KeyEventDispatcher false
                 }
-                chord.consume(e)?.let { if (from === window || it == com.clauderemote.session.QuickTarget.DICTATE) quickAccessRequests.value = it }
+                chord.consume(e)?.let { if (from === window || it == com.clauderemote.session.QuickTarget.DICTATE || it == com.clauderemote.session.QuickTarget.WRITE) quickAccessRequests.value = it }
                 val inTerminal = termWidget?.let { javax.swing.SwingUtilities.isDescendingFrom(e.component, it) } == true
                 chord.swallowed || inTerminal && shortcuts.consume(e)
             }
@@ -2056,6 +2060,8 @@ internal fun quickAccessTarget(keyCode: Int, ctrl: Boolean, shift: Boolean, alt:
         // "Promluvit": Jarvis' tab and the conversation mode (F5a); not U, the IBus/GTK Unicode entry on Linux
         java.awt.event.KeyEvent.VK_P -> com.clauderemote.session.QuickTarget.JARVIS_TALK
         java.awt.event.KeyEvent.VK_S -> com.clauderemote.session.QuickTarget.DICTATE
+        // "input": the voice assistant's field
+        java.awt.event.KeyEvent.VK_I -> com.clauderemote.session.QuickTarget.WRITE
         else -> null
     }
 }
