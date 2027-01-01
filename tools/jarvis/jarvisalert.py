@@ -46,7 +46,8 @@ reminders, incidents, and three new ones: a session busy without any sign of lif
 that vanished or lost its claude in the middle of work or with Jarvis's task (`crashed`), an account crossing 80/90 %
 of its 5 h or 7 d window (`usage`); plus a round every 30 min when something Jarvis has not seen changed (`round`),
 unless all of it is new and closed sessions (F6a A5, `_no_news`).
-One wake at a time, ≤ 1 per 5 min (1 min with a dialog or a question in it), ≤ 60 a day; never while Lukáš talks to Jarvis (his prompt or a client's input on
+One wake at a time, ≤ 1 per 5 min (1 min with a dialog or a question in it), ≤ 60 a day (a session with over
+4 dialogs an hour wakes him no more, its lines go out every 5 min; a dialog waits for an open wake 1 min at most); never while Lukáš talks to Jarvis (his prompt or a client's input on
 Jarvis < 2 min, or Jarvis not idle), never while a proposal waits, never with mail off. The line is FIXED:
 `[jarvis wake w-…] N událostí · cr-digest wake w-…` (the batch is `<state>/wakes/<w-id>.json`), pasted through the
 mail's own checks (I1 live claude, I2 idle + settled + empty box + no selector, I3 Enter only over exactly our line,
@@ -106,6 +107,12 @@ PRESENT_MS = 2 * 60 * 1000
 PRESENCE_EVERY_MS = 15 * 1000
 BATCH_GAP_MS = 5 * 60 * 1000
 FAST_GAP_MS = 60 * 1000  # F11: between two lines, and two wakes, when the next one is a dialog or a question
+# F11: a dialog stands at most this long behind a wake that is still open, then its line goes out without Jarvis
+DIALOG_WAIT_MS = GRACE_DIALOG_MS + FAST_GAP_MS
+# F11: a session that asked for permission this often within an hour is in a loop: its further dialogs take the 5-minute
+# pause and no wake, so it cannot use up the day's wakes of all the others
+LOOP_N = 4
+LOOP_MS = 3600 * 1000
 BLOCK_STALE_MS = 6 * 3600 * 1000
 REPEAT_MS = 10 * 60 * 1000
 # live 2026-11-12 (moje-prace-1b): one dialog told twice, "chce povolení" (the hook's perm) and "čeká na tebe" (the
@@ -738,6 +745,7 @@ class AlertWorker:
             "usageDay": d("usageDay"),
             # F5g V1: {session: {at, since, seen: [hashes], over}} = the last question told; `over` = answered since
             "qtold": d("qtold"),
+            "fast": d("fast"),
             # F9 S1: entries whose proposal had to give way to another one; they come back once that is decided
             "later": [e for e in st.get("later") or [] if isinstance(e, dict) and e.get("src")],
         }
@@ -1374,10 +1382,27 @@ class AlertWorker:
         last = _i(wb.get("lastEmit")) if put_off and self.s["lastEmit"] == wb["at"] else self.s["lastEmit"]
         gap_ok = now - last >= BATCH_GAP_MS
         fast_ok = now - last >= FAST_GAP_MS
-        due, hot = [], None
+        self.s["fast"] = {k: v for k, v in ((k, [x for x in v if now - x < LOOP_MS]) for k, v in self.s["fast"].items()) if v}
+        loops = {k for k, v in self.s["fast"].items() if len(v) >= LOOP_N}
+
+        def way(e, ref):
+            """Where a due entry goes: "quiet" | "wake" | "tpl", or None while it waits."""
+            dialog = e["src"] == "block" and e.get("sub") in DIALOG_KINDS
+            if wake_on and wake_allowed(e, mode) and self._answered(e, ref, now):
+                return "quiet"  # r1125 P2: Jarvis answered exactly this already; neither a wake nor a line
+            if dialog and e["name"] in loops:
+                return "tpl" if wake_on and wake_allowed(e, mode) or allowed_by_mode(e, mode) else None
+            if wake_on and wake_allowed(e, mode) and e["src"] != "auto" and not e.get("say"):  # his own step is no news to him
+                if not busy:
+                    return "wake"
+                # an incident never waits behind a wake, a dialog not for long
+                return "tpl" if e["src"] == "incident" or (put_off and blocking_item(e)) or (
+                    dialog and now - _i(e.get("since")) >= DIALOG_WAIT_MS) else None
+            return "tpl" if allowed_by_mode(e, mode) else None  # held back by the mode; told later while still current (F3)
+        due, slow, hot = [], [], None
         if fast_ok:
             for name, b in sorted(self.s["blocks"].items(), key=lambda kv: kv[1]["since"]):
-                if b.get("told") or not (gap_ok or b["kind"] in FAST_KINDS) or now - b["since"] < self.grace(
+                if b.get("told") or now - b["since"] < self.grace(
                         b, now, b["kind"] == "question" and self.is_open(name, sessions, now)):
                     continue
                 if b["kind"] == "question" and not self._question_due(name, b, now):
@@ -1392,10 +1417,13 @@ class AlertWorker:
                     it.update(sig=b["sig"], q=J.question_id(sessions.get(name)))
                 if self.rules.silenced(it, now, sessions, rules):
                     continue
-                due.append((it, ("block", name)))
+                fast = b["kind"] in FAST_KINDS and name not in loops
+                (due if fast or gap_ok else slow).append((it, ("block", name)))
         # what waits for its 5 minutes goes along with a dialog or a question: no interruption of its own, and a row of
         # those cannot put it off for ever
-        gap_ok = gap_ok or bool(due)
+        if not gap_ok and any(way(e, ref) in ("wake", "tpl") for e, ref in due):
+            gap_ok = True
+            due += slow
         for it in self.s["items"]:
             if it["src"] in ("closed", "approve") or (not gap_ok and it["src"] != "incident"):
                 continue
@@ -1411,16 +1439,9 @@ class AlertWorker:
             due.append((e, ("item", id(it))))
         to_wake, to_tpl, quiet = [], [], []
         for e, ref in due:
-            if wake_on and wake_allowed(e, mode) and self._answered(e, ref, now):
-                quiet.append((e, ref))  # r1125 P2: Jarvis answered exactly this already; neither a wake nor a line
-            elif wake_on and wake_allowed(e, mode) and e["src"] != "auto" and not e.get("say"):  # his own step is no news to him
-                if not busy:
-                    to_wake.append((e, ref))
-                elif e["src"] == "incident" or (put_off and blocking_item(e)):
-                    to_tpl.append((e, ref))  # an incident never waits behind a wake
-            elif allowed_by_mode(e, mode):
-                to_tpl.append((e, ref))
-            # else: held back by the mode; told afterwards while it is still current (F3)
+            to = {"quiet": quiet, "wake": to_wake, "tpl": to_tpl}.get(way(e, ref))
+            if to is not None:
+                to.append((e, ref))
         self._quiet(now, quiet)
         chosen = to_wake + to_tpl
         if not chosen:
@@ -1431,6 +1452,8 @@ class AlertWorker:
                 b["told"] = True
                 self.s["recent"][ref[1]] = {"sig": b["sig"], "at": now, "relapse": b.get("relapse"),
                                             "kind": b.get("kind"), "since": b.get("since")}
+                if b.get("kind") in DIALOG_KINDS:
+                    self.s["fast"].setdefault(ref[1], []).append(now)
         done_ids = {ref[1] for e, ref in chosen if ref[0] == "item"}
         self.s["items"] = [i for i in self.s["items"] if id(i) not in done_ids]
         before = self.s["lastEmit"]
@@ -1954,6 +1977,8 @@ class AlertWorker:
         self.log(f"wake {wb['id']}: šablona místo Jarvise ({why})")
         with self.mail.lock():
             self.mail.log("wake-fallback", wake=wb["id"], why=str(why)[:60], told=len(entries), held=held)
+        if entries:
+            self.s["lastEmit"] = now  # the pause runs from the line he hears, not from the batch
         self._template(now, entries)
         if not entries:
             self._persist()

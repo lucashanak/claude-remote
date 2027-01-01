@@ -1210,7 +1210,7 @@ class MutationTest(unittest.TestCase):
     """Each policy's tests must FAIL when the policy is switched off."""
 
     MUTANTS = {
-        "grace": (lambda: mock.patch.object(JA.AlertWorker, "grace", lambda self, b, now: 0), GraceTest),
+        "grace": (lambda: mock.patch.object(JA.AlertWorker, "grace", lambda self, b, now, is_open=False: 0), GraceTest),
         "batch": (lambda: mock.patch.object(JA, "BATCH_GAP_MS", 0), BatchTest),
         "batch-fast": (lambda: mock.patch.object(JA, "FAST_GAP_MS", 0), BatchTest),
         "dedup": (lambda: mock.patch.object(JA, "REPEAT_MS", 0), DedupTest),

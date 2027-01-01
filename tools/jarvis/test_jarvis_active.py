@@ -1,4 +1,4 @@
-"""Jarvis F5c: the active Jarvis. Events wake him (one fixed line, ≤ 1 per 5 min, ≤ 60 a day, never during Lukáš's
+"""Jarvis F5c: the active Jarvis. Events wake him (one fixed line, ≤ 1 per 5 min, 1 min for a dialog or a question, ≤ 60 a day, never during Lukáš's
 conversation, a pending proposal, mail off, the saver; dnd / blocking filter what may wake), his answer becomes one
 `jsay|jblock|jask` line, `[ticho]` says nothing except perm/ask and his own steps, and the F3 templates are the
 fallback (no paste or no answer within 3 min). The steps he takes without Lukáš's yes (`cr-mail resume`,
@@ -418,7 +418,7 @@ class RelayTest(Base):
         self.approval()
         self.tick()
         self.advance(0.5)
-        self.perm()
+        self.perm(mins=1)
         self.tick()  # at once: neither the batch nor the gap it started without a line may keep it
         self.assertEqual(self.kinds(), [("block", "jarvis-test chce povolení.")])
         self.assertIsNotNone(self.wb())
@@ -436,7 +436,7 @@ class RelayTest(Base):
         self.pane().box = "rozepsané"  # held by something else than a question
         self.tick()
         self.advance(1)
-        self.perm()
+        self.perm(mins=1)
         self.tick()
         self.assertEqual(self.alerts(), [])
 
@@ -446,7 +446,7 @@ class RelayTest(Base):
         self.assertEqual(self.wb()["phase"], "pasted")
         self.approval()
         self.advance(1)
-        self.perm()
+        self.perm(mins=1)
         self.tick()
         self.assertEqual(self.alerts(), [])
 
@@ -458,7 +458,7 @@ class RelayTest(Base):
         self.approval()
         self.advance(1)
         third = "claude-server-ucty"
-        self.sessions[third] = sess(third, "ask", self.fx.clock.ms - 20 * MIN)
+        self.sessions[third] = sess(third, "ask", self.fx.clock.ms - MIN)
         self.tick()
         self.assertEqual(self.alerts(), [])
 
@@ -1144,6 +1144,47 @@ class QuestionEpisodeTest(Base):
         self.run_min(4)
         self.assertEqual([t for _k, t in self.kinds()][1:], ["jarvis-test se ptá: «A mám smazat větev?»."])
 
+    def dialogs(self, minutes, every, name=OTHER):
+        """A session that asks for permission again every `every` min."""
+        for i in range(minutes):
+            if i % every == 0:
+                self.sessions[name] = sess(name, "perm", self.fx.clock.ms, text=f"Bash(krok {i})")
+            self.run_min(1)
+
+    def test_f11_a_row_of_dialogs_cannot_starve_a_limit(self):
+        self.off()
+        self.sessions[TARGET] = sess(TARGET, "limit", self.fx.clock.ms - 20 * MIN, text="5h")
+        self.w.state["lastEmit"] = self.fx.clock.ms
+        self.dialogs(8, 3)
+        self.assertTrue(any("jarvis-test" in t for _k, t in self.kinds()), self.kinds())
+
+    def test_f11_a_loop_of_dialogs_leaves_the_wakes_to_others(self):
+        self.dialogs(120, 2)
+        self.assertLessEqual(len(self.w.state["wakes"]), JA.LOOP_N)
+        told = [a["ms"] for a in self.alerts()][JA.LOOP_N:]
+        self.assertGreater(len(told), 10)
+        self.assertGreaterEqual(min(b - a for a, b in zip(told, told[1:])), 5 * MIN)
+
+    def test_f11_a_dialog_waits_for_an_open_wake_one_minute(self):
+        self.w.state["wakes"] = [self.fx.clock.ms]
+        self.w._add(self.fx.clock.ms, src="watch", sub="ci", name=None, at=self.fx.clock.ms, text="Splněno: testy")
+        self.tick()
+        self.assertEqual(self.wb()["phase"], "pending")
+        self.sessions[OTHER] = sess(OTHER, "perm", self.fx.clock.ms)
+        self.run_min(1)
+        self.assertEqual(self.alerts(), [])
+        self.run_min(1)
+        self.assertEqual([t for _k, t in self.kinds()], ["RAG chce povolení."])
+
+    def test_f11_a_dialog_jarvis_answered_lets_nothing_go_early(self):
+        now = self.fx.clock.ms
+        self.sessions[OTHER] = sess(OTHER, "perm", now - 2 * MIN)
+        self.w.state["answered"] = {f"perm|{OTHER}": {"at": now, "since": now - 2 * MIN}}
+        self.w.state["lastEmit"] = now - 2 * MIN
+        self.w._add(now, src="watch", sub="ci", name=None, at=now, text="Splněno: testy")
+        self.tick()
+        self.assertIsNone(self.wb())
+
     def test_f11_after_his_answer_the_next_question_waits_for_nothing(self):
         self.off()
         self.ask()
@@ -1796,7 +1837,7 @@ class F5gMutationTest(unittest.TestCase):
                        "RelayTest.test_f5g_a_message_too_long_to_hear_has_no_ano"),
         "relay-other-wake": (JA, "AlertWorker", 'and r.get("prompt") == wb["id"]]', "]",
                              "RelayTest.test_f5g_an_older_standing_approval_never_speaks_for_him"),
-        "put-off": (JA, "AlertWorker", 'or (put_off and blocking_item(e)):', ":",
+        "put-off": (JA, "AlertWorker", 'or (put_off and blocking_item(e)) or', "or",
                     "RelayTest.test_r3_a_put_off_batch_never_holds_a_block_back"),
         "put-off-gap": (JA, "AlertWorker", '_i(wb.get("lastEmit")) if put_off and', "0 if False and",
                         "RelayTest.test_r3_a_put_off_batch_never_holds_a_block_back"),
@@ -1808,7 +1849,11 @@ class F5gMutationTest(unittest.TestCase):
         "f11-open": (JA, "AlertWorker", "return now - max(self.keys_at.get(name, 0), _i(", "return now - min(0, _i(", "QuestionEpisodeTest.test_lukas_in_the_session_who_answers_in_9_minutes_hears_nothing"),
         "f11-attach": (JA, "AlertWorker", "* 1000 >= ATTACH_MS", "* 1000 >= 0", "QuestionEpisodeTest.test_f11_an_attach_or_a_key_elsewhere_is_no_presence"),
         "f11-over": (JA, "AlertWorker", 'bool(q.get("over")) or', "", "QuestionEpisodeTest.test_f11_after_his_answer_the_next_question_waits_for_nothing"),
-        "f11-along": (JA, "AlertWorker", "gap_ok = gap_ok or bool(due)", "pass", "QuestionEpisodeTest.test_f11_what_waits_goes_along_with_a_question"),
+        "f11-along": (JA, "AlertWorker", "            gap_ok = True\n            due += slow", "            pass", "QuestionEpisodeTest.test_f11_what_waits_goes_along_with_a_question"),
+        "f11-slow": (JA, "AlertWorker", "due += slow", "pass", "QuestionEpisodeTest.test_f11_a_row_of_dialogs_cannot_starve_a_limit"),
+        "f11-loop": (JA, "AlertWorker", "if len(v) >= LOOP_N", "if False", "QuestionEpisodeTest.test_f11_a_loop_of_dialogs_leaves_the_wakes_to_others"),
+        "f11-wait": (JA, "AlertWorker", "dialog and now - _i(e.get", "False and now - _i(e.get", "QuestionEpisodeTest.test_f11_a_dialog_waits_for_an_open_wake_one_minute"),
+        "f11-quiet": (JA, "AlertWorker", 'any(way(e, ref) in ("wake", "tpl") for e, ref in due)', "due", "QuestionEpisodeTest.test_f11_a_dialog_jarvis_answered_lets_nothing_go_early"),
         "f11-gap": (JA, "AlertWorker", "return FAST_GAP_MS if", "return WAKE_GAP_MS if", "WakeTest.test_one_wake_at_a_time_then_a_minute"),
         "wait-for-ever": (JA, "AlertWorker", "and now < deadline + QUESTION_WAIT_MS", "and True",
                           "RelayTest.test_r4_the_wait_for_the_question_has_an_end"),

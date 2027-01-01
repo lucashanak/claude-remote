@@ -33,8 +33,8 @@ carries `watches` {open, fired in the last hour, evidence} for F3, which will wa
 
 F3: it is the only writer of `~/.cache/claude-remote/jarvis-alerts` (jarvisalert.AlertWorker: blocks after their
 grace, task results, fired watches, reminders, incidents, batched to one line per 5 min (1 min for a dialog or a question), modes and "nehlas" rules,
-a heartbeat line every ~60 s) and the only one that wakes Jarvis (`[jarvis wake] …`, the mail's checks, ≤ 1 per
-3 min, ≤ 30 a day). status.json carries `alerts` {mode, pending, today's counts} for the brief and the app.
+a heartbeat line every ~60 s) and the only one that wakes Jarvis (`[jarvis wake] …`, the mail's checks, see
+jarvisalert for how often). status.json carries `alerts` {mode, pending, today's counts} for the brief and the app.
 
 F5f: it reads the app's answers to account-switch requests of other sessions (`<state>/session-switch/`,
 jarvisswitch.SwitchWorker), checks the process (CLAUDE_CONFIG_DIR of the claude under the pane, `--resume <uuid>`),
