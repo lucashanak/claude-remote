@@ -221,7 +221,7 @@ internal fun AccountUsageScreen(
                             // Say so out loud: a silently stale number here is
                             // worse than no number, because it drives a decision
                             // about which seat to burn.
-                            append(" · některé účty se nepodařilo obnovit (limit endpointu nebo offline server) — " +
+                            append(" · některé účty se nepodařilo obnovit (limit endpointu, odhlášený účet nebo offline server) — " +
                                 "zobrazené hodnoty mohou být starší")
                         }
                     },
@@ -342,10 +342,7 @@ private fun AccountUsageCard(
     // The endpoint is the better source; the chips' values (statusline scrape or
     // an earlier poll) stand in until it answers, so the card is never blank for
     // an account that has been used this session.
-    val shown = if (buckets.isNotEmpty()) buckets else listOfNotNull(
-        fiveHourFallback?.let { UsageBucket(UsageBucket.KEY_FIVE_HOUR, it) },
-        weekFallback?.let { UsageBucket(UsageBucket.KEY_SEVEN_DAY, it) },
-    )
+    val shown = knownUsage(buckets, fiveHourFallback, weekFallback)
 
     CRCard {
         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -459,14 +456,13 @@ private fun LimitResetsRow(resets: com.clauderemote.model.LimitResets, onUseRese
 }
 
 @Composable
+internal fun usageColor(pct: Int) = CRTheme.colors.let { c -> if (pct < 50) c.ready else if (pct < 80) c.working else c.disconnected }
+
+@Composable
 private fun UsageBucketBar(bucket: UsageBucket) {
     val c = CRTheme.colors
     val pct = bucket.percent.coerceIn(0, 100)
-    val barColor = when {
-        pct < 50 -> c.ready
-        pct < 80 -> c.working
-        else -> c.disconnected
-    }
+    val barColor = usageColor(pct)
     val shape = RoundedCornerShape(999.dp)
     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
         Row(
