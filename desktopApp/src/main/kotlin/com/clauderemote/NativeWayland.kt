@@ -34,6 +34,10 @@ internal object NativeWayland {
     var reason: String = "not decided"
         private set
 
+    /** Whether the window has drawn; X11 and the other systems do not ask. */
+    var firstFrame = com.clauderemote.desktop.FirstFrame(expected = false)
+        private set
+
     private val dir = File(System.getProperty("user.home"), ".claude-remote")
     private val pendingMarker = File(dir, "wayland-start.pending")
     private val version: String get() = System.getProperty("jpackage.app-version") ?: "dev"
@@ -67,6 +71,7 @@ internal object NativeWayland {
         applyComposeProperties()
         runCatching { dir.mkdirs(); pendingMarker.writeText(version) }
         active = true
+        firstFrame = com.clauderemote.desktop.FirstFrame(expected = true)
         reason = "WAYLAND_DISPLAY=${System.getenv("WAYLAND_DISPLAY")}" + if (forced == true) " (forced)" else ""
     }
 
@@ -92,6 +97,7 @@ internal object NativeWayland {
 
     /** Called once the window has drawn: this version starts fine on Wayland, so the marker goes. */
     fun confirmStarted() {
+        firstFrame.came()
         if (active && pendingMarker.exists()) runCatching { pendingMarker.delete() }
     }
 
