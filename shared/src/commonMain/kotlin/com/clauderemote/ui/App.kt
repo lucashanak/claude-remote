@@ -223,6 +223,7 @@ fun App(
     val activeModels by sessionOrchestrator.activeModels.collectAsState()
     val sessionUsagePercents by sessionOrchestrator.sessionUsagePercents.collectAsState()
     val weekUsagePercents by sessionOrchestrator.weekUsagePercents.collectAsState()
+    val usageBuckets by sessionOrchestrator.usageBuckets.collectAsState()
     val sessionResetMin by sessionOrchestrator.sessionResetMin.collectAsState()
     val weekResetMin by sessionOrchestrator.weekResetMin.collectAsState()
     val latencies by sessionOrchestrator.latencies.collectAsState()
@@ -2071,6 +2072,16 @@ fun App(
                         },
                         fableSessionIds = tabs.filter { runsFable(it, activeModels[it.id]) }.mapTo(HashSet()) { it.id },
                         onSwitchAccount = { id, slug -> sessionOrchestrator.switchSessionAccount(id, slug) },
+                        switchUsage = activeServerId?.let { sid ->
+                            AccountUsageSource(
+                                serverId = sid,
+                                of = { slug ->
+                                    val key = sessionOrchestrator.usageKeyFor(sid, slug)
+                                    knownUsage(usageBuckets[key], sessionUsagePercents[key], weekUsagePercents[key])
+                                },
+                                refresh = { slug -> sessionOrchestrator.refreshAccountUsage(sid, slug) },
+                            )
+                        },
                     )
                 }
 

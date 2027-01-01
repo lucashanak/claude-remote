@@ -549,9 +549,10 @@ class SessionOrchestrator(
 
     /**
      * One-shot usage fetch for a login nothing is polling — used by the
-     * all-accounts usage page on open and on refresh. Returns false when the
-     * numbers couldn't be refreshed (no connection, timeout, or a 429 from a
-     * quota shared with the statusline), leaving the last known values on screen.
+     * all-accounts usage page on open and on refresh, and by the "Switch account"
+     * dialog on open. Returns false when the numbers couldn't be refreshed (no
+     * connection, timeout, an answer without limits such as a lapsed login, or a
+     * 429 from a quota shared with the statusline), leaving the last known values on screen.
      */
     suspend fun refreshAccountUsage(serverId: String, accountSlug: String?): Boolean =
         usageService.fetchRateLimitsOnce(serverId, accountSlug)
