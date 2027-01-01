@@ -204,7 +204,7 @@ class Base(TM.Base):
         # the only keys ever sent: Enter, Escape and the arrows (never a digit, a letter or a persistent choice)
         for c in self.tm.calls:
             if c[0] == "send-keys":
-                self.assertIn(c[-1], ("Enter", "Escape", "Down", "Up"), c)
+                self.assertIn(c[-1], ("Enter", "Escape", "Down", "Up", "End"), c)
 
 
 class ParseTest(Base):
@@ -317,7 +317,7 @@ class Claude358Test(Base):
     OTHERS = {"dlg_ask1": "ask", "dlg_askyes": "ask", "dlg_ask3": "tabs", "dlg_askm": "multi", "key_ask1_text_1": "ask",
               "dva_druhy": "perm", "key_bash_UpWrap_1": "perm", "key_bash_Tab_2": "amended", "race_perm_paste1": None,
               "dlg_big": None, "uzke_45x16_bash": None, "dlg_plan": None, "yolo_souhlas": None,
-              "trust": None, "trust_down": None, "dlg_withheld": "perm", "dlg_write_withheld": "perm"}
+              "trust": None, "trust_down": None, "trust_repo": None, "dlg_withheld": "perm", "dlg_write_withheld": "perm"}
 
     def shown(self, raw, ev="perm", n=4):
         self.fx.clock.advance(1)
@@ -1035,6 +1035,16 @@ class PressTmuxTest(unittest.TestCase):
                 self.assertIs(JAP._press(self, pane, shown, p["top"], "Enter"), True, name)
                 self.assertEqual(self.keys(), b"\n", name)
 
+    def test_a_key_of_a_client_since_the_look_stops_the_press(self):
+        pane, raw = self.show(fixture("claude-2.1.358/trust.ansi"), 100)
+        top, now = JAP._trust_top(raw), JAP._touched(self, pane)
+        self.assertRegex(now, r"^\d+$")
+        self.assertIs(JAP._press(self, pane, raw, top, "Down", touched=str(int(now) - 1)), False)
+        self.assertEqual(self.keys(), b"")
+        self.assertIs(JAP._press(self, pane, raw, top, "Down", touched=now), True)
+        self.assertEqual(self.keys(), b"\x1b[B")
+        self.assertIsNone(JAP._touched(self, "%999"))
+
     def test_no_key_over_a_dialog_with_another_row(self):
         """F7 kolo 2: every row, at its place; the first screen was read, the pane shows the second."""
         high = LastLookTest.high
@@ -1538,7 +1548,7 @@ class WakeTest(Base):
 
 class TrustTmux:
     """In-memory tmux for sessions on the folder-trust dialog: per pane a focus (1 = No, exit: the default, checked
-    live; 2 = Yes, I trust this folder), Down/Up move it, Enter answers (Yes: the dialog goes; No: claude exits)."""
+    live; 2 = Yes, I trust this folder), Down/Up move it, End puts it on Yes, Enter answers (Yes: the dialog goes; No: claude exits)."""
 
     FIXTURE, FOLDER = "trust.ansi", "/home/user"
 
@@ -1547,7 +1557,7 @@ class TrustTmux:
         self.focus = {p: 1 for p in screens}
         self.state = {p: "open" for p in screens}
         self.calls = base.calls
-        self.stuck_down = set()
+        self.deaf = set()  # drops every key
 
     def __getattr__(self, k):
         return getattr(self.base, k)
@@ -1555,7 +1565,7 @@ class TrustTmux:
     def screen(self, pane):
         raw = fixture(self.FIXTURE).replace(self.FOLDER, self.screens[pane])
         if self.focus[pane] == 2:
-            raw = raw.replace("❯", " ").replace("  Yes, I trust this folder", "❯ Yes, I trust this folder")
+            raw = raw.replace("❯", " ").replace("  Yes, I trust this", "❯ Yes, I trust this")
         return raw
 
     def __call__(self, args):
@@ -1565,19 +1575,23 @@ class TrustTmux:
                 self.base.calls.append(list(args))
                 return 0, self.screen(pane)
             if args[0] == "if-shell":
-                key = guarded_key(args, self.screen(pane))
-                if key:
-                    self(["send-keys", "-t", pane, key])
+                key = guarded_key(args, self.screen(pane), self.base(["display-message", "-p", "-t", pane, "#{session_activity}"])[1].strip())
+                for k in (key or "").split():
+                    self(["send-keys", "-t", pane, k])
                 return 0, "sent\n" if key else ""
             if args[0] == "send-keys":
                 self.base.calls.append(list(args))
                 k = args[-1]
-                if k == "Down" and pane not in self.stuck_down:
+                if pane in self.deaf:
+                    return 0, ""
+                if k in ("Down", "Up"):  # the list goes round
+                    self.focus[pane] = 3 - self.focus[pane]
+                elif k == "End":
                     self.focus[pane] = 2
-                elif k == "Up":
-                    self.focus[pane] = 1
                 elif k == "Enter":
                     self.state[pane] = "trusted" if self.focus[pane] == 2 else "exited"
+                    if self.state[pane] == "exited":
+                        self.base.fx.procs.pop(self.base.panes[pane].pid, None)
                 return 0, ""
         if pane in self.screens and args[0] == "capture-pane":
             return 0, TM.screen()
@@ -1602,6 +1616,10 @@ class TrustTest(Base):
         super().setUp()
         fx = self.fx
         home = fx.home
+        # the claudes below (procStart 7000 ticks and more) started 10 minutes ago
+        boot = mock.patch.object(J, "_boot_ms", lambda: fx.clock.ms - 10 * MIN - 70000)
+        boot.start()
+        self.addCleanup(boot.stop)
         paths = {"%20": home, "%21": home, "%22": "/etc", "%23": os.path.join(home, "sub")}
         sessions = {}
         for i, (name, pane) in enumerate(zip(self.NAMES, paths)):
@@ -1635,7 +1653,7 @@ class TrustTest(Base):
         self.assertIn(f"čeká na důvěru ke složce {self.fx.home}. Potvrdit?", out)
         self.assertEqual(self.keys(), [])
         recs = self.approve_and_run()
-        self.assertEqual(self.keys(), ["Down", "Enter"])
+        self.assertEqual(self.keys(), ["Down", "End", "Enter"])
         self.assertEqual(self.tt.state["%20"], "trusted")
         self.assertTrue(recs[0]["message"].startswith("Potvrzena důvěra ke složce"))
 
@@ -1652,7 +1670,7 @@ class TrustTest(Base):
         rc, out, err = self.run_cli("propose", self.NAMES[0])
         self.assertEqual(rc, 0, err)
         self.approve_and_run()
-        self.assertEqual(self.keys(), ["Down", "Enter"])
+        self.assertEqual(self.keys(), ["Down", "End", "Enter"])
         self.assertEqual(self.tt.state["%20"], "trusted")
 
     def test_f7_a_trust_dialog_swapped_right_before_enter(self):
@@ -1664,7 +1682,125 @@ class TrustTest(Base):
             return self.tt(args)
         self.m.tmux = tmux
         self.assertIn("dialog se změnil", self.approve_and_run()[-1]["message"])
-        self.assertNotIn("Enter", self.keys())
+        self.assertEqual(self.keys(), [])
+
+    def confirm(self, tmux=None, name=0, **kw):
+        """(ok, message) of execute_trust on a dialog read before `tmux` took over."""
+        self.m.tmux = self.tt
+        tr, why = JAP.read_trust(self.m, self.NAMES[name])
+        self.assertIsNone(why)
+        self.tm.calls.clear()
+        self.m.tmux = tmux or self.tt
+        return JAP.execute_trust(self.m, [tr.item()], sleep=kw.pop("sleep", lambda s: None), **kw)
+
+    def test_all_keys_go_in_one_piece_wherever_the_focus_is(self):
+        for focus, keys in ((1, ["Down", "End", "Enter"]), (2, ["End", "Enter"])):
+            self.tt.state["%20"], self.tt.focus["%20"] = "open", focus
+            self.assertTrue(self.confirm()[0])
+            self.assertEqual((self.keys(), self.tt.state["%20"]), (keys, "trusted"))
+            self.assertEqual(len([c for c in self.tm.calls if c[0] == "if-shell"] or [1]), 1)
+
+    def test_his_arrow_not_drawn_yet_cannot_end_claude(self):
+        for focus in (1, 2):  # what the screen still shows
+            self.tt.state["%20"], self.tt.focus["%20"] = "open", focus
+
+            def tmux(args):
+                if args[0] == "if-shell":  # claude has his arrow already, tmux compares the old screen
+                    key = guarded_key(args, self.tt.screen("%20"), "0")
+                    self.tt.focus["%20"] = 3 - focus
+                    for k in key.split():
+                        self.tt(["send-keys", "-t", "%20", k])
+                    return 0, "sent"
+                return self.tt(args)
+            self.assertTrue(self.confirm(tmux)[0])
+            self.assertEqual(self.tt.state["%20"], "trusted", focus)
+
+    def test_keys_wait_for_a_second_look_at_the_same_screen(self):
+        slept = []
+
+        def sleep(s):
+            slept.append(s)
+            if len(slept) == 1:
+                self.assertEqual(self.keys(), [])
+        self.assertTrue(self.confirm(sleep=sleep)[0])
+        self.assertGreaterEqual(slept[0], 0.4)
+        self.tt.state["%20"], self.tt.focus["%20"] = "open", 1
+
+        def moved(s):
+            self.tt.focus["%20"] = 2
+        ok, msg = self.confirm(sleep=moved)
+        self.assertEqual((ok, self.keys()), (False, []))
+        self.assertIn("dialog se změnil", msg)
+
+    def test_no_key_when_yes_is_not_the_last_option(self):
+        no, yes = "No, exit", "Yes, I trust this folder"
+
+        def tmux(args):
+            rc, out = self.tt(args)
+            if args[0] == "capture-pane":
+                out = J._ANSI.sub("", out).replace(no, "@").replace(yes, no).replace("@", yes)
+                self.assertTrue(J.trust_dialog(out))
+            return rc, out
+        for focus in (1, 2):
+            self.tt.state["%20"], self.tt.focus["%20"], sent = "open", focus, set()
+            ok, msg = self.confirm(tmux, sent=sent)
+            self.assertEqual((ok, self.keys(), sent), (False, [], set()))
+            self.assertIn("poslední volba není Yes", msg)
+
+    def test_a_footer_the_width_wraps_is_no_option(self):
+        screen = self.tt.screen
+        self.tt.screen = lambda p: re.sub("confirm · (?=[Ee]sc)", "confirm ·\n ", J._ANSI.sub("", screen(p)))
+        self.assertIn("confirm ·\n", self.tt.screen("%20"))
+        self.assertEqual((self.confirm()[0], self.tt.state["%20"]), (True, "trusted"))
+
+    def test_an_ended_claude_is_not_called_confirmed(self):
+        def tmux(args):
+            if args[0] == "if-shell":
+                self.tt.focus["%20"] = 1
+                self.tt(["send-keys", "-t", "%20", "Enter"])
+                return 0, "sent"
+            return self.tt(args)
+        ok, msg = self.confirm(tmux)
+        self.assertEqual((ok, "claude skončil" in msg), (False, True), msg)
+        # the process ends a moment after its dialog
+        self.tt.state["%20"], self.tt.focus["%20"] = "open", 1
+        pid = self.tm.panes["%20"].pid
+        self.fx.procs[pid] = "7000"
+
+        def tmux(args):
+            if args[0] == "if-shell":
+                self.tt.state["%20"] = "exited"
+                return 0, "sent"
+            return self.tt(args)
+        ok, msg = self.confirm(tmux, sleep=lambda s: self.tt.state["%20"] == "exited" and self.fx.procs.pop(pid, None))
+        self.assertEqual((ok, "claude skončil" in msg), (False, True), msg)
+
+    def test_the_wait_for_claude_ends_with_the_time_there_is(self):
+        self.tt.deaf.add("%20")
+        t = [0.0]
+
+        def sleep(s):
+            t[0] += s
+        for room, most in ((9.0, JAP.CONFIRM_S), (1.0, 1.0), (0.0, 0.0)):
+            t[0] = 0.0
+            with mock.patch.object(JAP.time, "monotonic", lambda: t[0]):
+                ok, msg = self.confirm(sleep=sleep, room=lambda: room)
+            self.assertIn("nevím", msg)
+            self.assertTrue(most <= t[0] - JAP.SETTLE_S <= most + JAP.POLL_S, (room, t))
+
+    def test_he_types_or_holds_it_between_the_two_looks(self):
+        """`touched` is read before the look at his hands, and a hold file counts like hands."""
+        order = []
+
+        def tmux(args):
+            order.append("touched" if args[-1] == "#{session_activity}" else args[0])
+            return self.tt(args)
+        self.confirm(tmux)
+        self.assertLess(order.index("touched"), order.index("list-clients"))
+        self.tt.state["%20"], self.tt.focus["%20"] = "open", 1
+        os.makedirs(self.env.path("hold"), exist_ok=True)
+        open(os.path.join(self.env.path("hold"), J.safe_name(self.NAMES[0], 200)), "w").close()
+        self.assertEqual((self.confirm()[0], self.keys()), (False, []))
 
     def test_f7_a_trust_dialog_tmux_cannot_compare_goes_to_the_app(self):
         whole = self.tt.screen
@@ -1682,13 +1818,13 @@ class TrustTest(Base):
         self.assertIsInstance(why, JAP.NotTrust)
         self.assertIsNotNone(JAP.read_trust(self.m, self.NAMES[1])[0])
 
-    def test_focus_that_does_not_reach_yes_gets_no_enter(self):
-        self.tt.stuck_down.add("%20")
+    def test_a_dialog_that_drops_the_keys_is_not_called_confirmed(self):
+        self.tt.deaf.add("%20")
         self.run_cli("propose", self.NAMES[0])
-        recs = self.approve_and_run()
-        self.assertNotIn("Enter", self.keys())
+        with mock.patch.object(JAP, "CONFIRM_S", 0.3):
+            recs = self.approve_and_run()
         self.assertEqual(self.tt.state["%20"], "open")
-        self.assertIn("fokus není na Yes", recs[0]["message"])
+        self.assertIn("nevím, jestli to prošlo", recs[0]["message"])
 
     def test_a_folder_outside_home_never(self):
         rc, _, err = self.run_cli("propose", self.NAMES[2])
@@ -1779,16 +1915,101 @@ class Trust358Test(TrustTest):
     def test_a_focus_quoted_above_the_dialog_is_no_focus(self):
         orig = self.tt.screen
         self.tt.screen = lambda pane: "$ cat a.txt\n ❯ Yes, I trust this folder\n" + orig(pane)
-        self.tt.stuck_down.add("%20")
+        self.assertFalse(JAP.trust_focus(self.tt.screen("%20"), J.TRUST_YES))
         self.run_cli("propose", self.NAMES[0])
         self.approve_and_run()
-        self.assertNotIn("Enter", self.keys())
+        self.assertEqual(self.keys(), ["Down", "End", "Enter"])  # not those of a focus on Yes
 
     def test_a_wrapped_heading_is_not_gone(self):
         tr, _ = JAP.read_trust(self.m, self.NAMES[0])
         orig = self.tt.screen
         self.tt.screen = lambda pane: re.sub(r"\x1b\[[0-9;]*m", "", orig(pane)).replace("Trust this", "Trust\n this")
         self.assertIsNone(JAP._trust_stands(self.m, tr.item(), {}))
+
+
+class RepositoryTrustTest(TrustTest):
+    """The dialog of a claude below the top of a git repository asks for the whole repository."""
+
+    def setUp(self):
+        super().setUp()
+        self.tt.FIXTURE, self.tt.FOLDER = "claude-2.1.358/trust_repo.ansi", "/home/uzivo/projekt"
+        self.top, self.sub = os.path.join(self.fx.home, "repo"), os.path.join(self.fx.home, "repo", "a", "b")
+        os.makedirs(self.sub)
+        self.git(self.top)
+        self.stand(self.top, self.sub)
+
+    def git(self, top):
+        os.makedirs(os.path.join(top, ".git"))
+        open(os.path.join(top, ".git", "HEAD"), "w").close()
+
+    def stand(self, shown, cwd, folder=None, name=None):
+        self.tt.screens["%20"], self.fx.cwds[401] = shown, cwd
+        self.fx.write_manifest([{"tmuxSessionName": name or self.NAMES[0], "folder": folder or cwd}])
+
+    def why(self):
+        tr, why = JAP.read_trust(self.m, self.NAMES[0])
+        return why if tr is None else None
+
+    def test_repository_is_read_and_confirmed(self):
+        tr, why = JAP.read_trust(self.m, self.NAMES[0])
+        self.assertIsNone(why)
+        self.assertEqual((tr.path, tr.folder), (self.top, os.path.realpath(self.sub)))
+        self.assertTrue(self.confirm()[0])
+        self.assertEqual(self.tt.state["%20"], "trusted")
+
+    def test_repository_only_its_own_git_top_and_the_folder_of_the_session(self):
+        home = self.fx.home
+        other, inner = os.path.join(home, "jiny"), os.path.join(self.top, "a")
+        os.makedirs(other)
+        self.git(other)
+        self.stand(other, self.sub)
+        self.assertIn("nesedí se složkou", self.why())                 # the top of another repository
+        self.stand(self.top, self.sub, folder=self.top)
+        self.assertIn("není složka té session", self.why())            # claude runs elsewhere than the app started it
+        self.stand(self.top, self.sub, name="claude-server-jina")
+        self.assertIn("není složka té session", self.why())            # not in the manifest
+        self.fx.cwds.pop(401)
+        self.assertIsNotNone(self.why())
+        self.git(inner)
+        self.stand(self.top, self.sub)
+        self.assertIn("nesedí se složkou", self.why())                 # another repository lies in between
+        self.stand(inner, self.sub)
+        self.assertIsNone(self.why())
+        os.unlink(os.path.join(inner, ".git", "HEAD"))
+        self.assertIn("nesedí se složkou", self.why())                 # no repository at all
+        wt = os.path.join(home, "strom")
+        os.makedirs(wt)
+        with open(os.path.join(wt, ".git"), "w") as f:
+            f.write(f"gitdir: {self.top}/.git/worktrees/strom\n")
+        for shown in (self.top, wt):
+            self.stand(shown, wt)
+            self.assertIn("nesedí se složkou", self.why())             # a worktree
+        self.assertEqual(self.keys(), [])
+
+    def test_repository_never_home_nor_a_high_impact_name(self):
+        self.git(self.fx.home)
+        d = os.path.join(self.fx.home, "bez")
+        os.makedirs(d)
+        self.stand(self.fx.home, d)
+        self.assertIn("celý tvůj domov", self.why())
+        for top, sub in (("web-PROD", "a"), ("web", "x-PROD")):
+            top = os.path.join(self.fx.home, top)
+            os.makedirs(os.path.join(top, sub))
+            self.git(top)
+            self.stand(top, os.path.join(top, sub))
+            self.assertIn("PROD", self.why())
+        self.stand("/etc", "/etc")
+        self.assertIn("mimo tvůj domov", self.why())
+
+    def test_repository_heading_over_the_options_of_a_folder_is_no_dialog(self):
+        raw = bare("trust_repo")
+        self.assertTrue(J.trust_dialog(raw))
+        self.assertFalse(J.trust_dialog(raw.replace("I trust this repository", "I trust this folder")))
+        self.assertFalse(J.trust_dialog(raw.replace("Trust this repository?", "Trust this folder?")))
+
+
+for _n in [n for n in dir(TrustTest) if n.startswith("test_")]:
+    setattr(RepositoryTrustTest, _n, None)
 
 
 class StandingTest(Base):
@@ -2719,8 +2940,40 @@ class MutationF7Test(unittest.TestCase):
         "press-escape": (JAP, "_condition", 'r"[#}]"', 'r"[#]"', "PressTmuxTest.test_any_character_and_no_other_screen"),
         "press-regex": (JAP, "_condition", '{}|]"', '{}]"', "PressTmuxTest.test_any_character_and_no_other_screen"),
         "press-unknown": (JAP, "_press", 'out.strip() == "sent" if rc == 0 else None', 'out.strip() == "sent"', "LastLookTest.test_when_tmux_does_not_say_it_is_not_known"),
-        "trust-press": (JAP, "execute_trust", 'if _press(mail, pane, raw, _trust_top(raw), "Enter") is False:',
-                        'if mail.tmux(["send-keys", "-t", pane, "Enter"]) is False:',
+        "trust-down-alone": (JAP, "TRUST_KEYS", 'False: "Down End Enter"', 'False: "Down Enter"',
+                             "TrustTest.test_his_arrow_not_drawn_yet_cannot_end_claude"),
+        "trust-enter-alone": (JAP, "TRUST_KEYS", 'True: "End Enter"', 'True: "Enter"',
+                              "TrustTest.test_his_arrow_not_drawn_yet_cannot_end_claude"),
+        "trust-settle": (JAP, "execute_trust", "sleep(SETTLE_S)", "sleep(0.1)",
+                         "TrustTest.test_keys_wait_for_a_second_look_at_the_same_screen"),
+        "trust-settle-same": (JAP, "execute_trust", " or J.screen_rows(raw) != J.screen_rows(first)", "",
+                              "TrustTest.test_keys_wait_for_a_second_look_at_the_same_screen"),
+        "trust-room": (JAP, "execute_trust", "min(CONFIRM_S, room())", "CONFIRM_S",
+                       "TrustTest.test_the_wait_for_claude_ends_with_the_time_there_is"),
+        "trust-order": (JAP, "execute_trust", "if not J.TRUST_YES.match(", "if False and (",
+                        "TrustTest.test_no_key_when_yes_is_not_the_last_option"),
+        "trust-order-footer": (JAP, "execute_trust", "[l for l in J.trust_lines(first) if J.TRUST_YES.match(l) or J.TRUST_NO.match(l)][-1]",
+                               "[l for l in J.trust_lines(first)[:-1] if l.strip()][-1]", "TrustTest.test_a_footer_the_width_wraps_is_no_option"),
+        "trust-alive-pause": (JAP, "_trust_gone", "            sleep(POLL_S)  #", "            pass  #",
+                              "TrustTest.test_an_ended_claude_is_not_called_confirmed"),
+        "trust-alive": (JAP, "_trust_gone", "return mail.env.proc_start(t.pid) == t.start", "return True",
+                        "TrustTest.test_an_ended_claude_is_not_called_confirmed"),
+        "repo-manifest": (JAP, "_repository_refusal", " or os.path.realpath(own) != real", "",
+                          "RepositoryTrustTest.test_repository_only_its_own_git_top_and_the_folder_of_the_session"),
+        "repo-in-manifest": (JAP, "_repository_refusal", "not own or os.path.realpath(own)", "own and os.path.realpath(own)",
+                             "RepositoryTrustTest.test_repository_only_its_own_git_top_and_the_folder_of_the_session"),
+        "repo-top": (JAP, "_repository_refusal", "at != os.path.realpath(top) or ", "",
+                     "RepositoryTrustTest.test_repository_only_its_own_git_top_and_the_folder_of_the_session"),
+        "repo-real": (JAP, "_repository_refusal", ' or not os.path.isfile(os.path.join(git, "HEAD"))', "",
+                      "RepositoryTrustTest.test_repository_only_its_own_git_top_and_the_folder_of_the_session"),
+        "repo-home": (JAP, "_repository_refusal", "if at == os.path.realpath(mail.env.home):", "if False:",
+                      "RepositoryTrustTest.test_repository_never_home_nor_a_high_impact_name"),
+        "repo-impact": (JAP, "_repository_refusal", "if mail.check_high_impact(real):", "if False:",
+                        "RepositoryTrustTest.test_repository_never_home_nor_a_high_impact_name"),
+        "repo-noun": (J, "trust_lines", 'if ("repository" in lines[above[head]]) != ("repository" in a + b):', "if False:",
+                      "RepositoryTrustTest.test_repository_heading_over_the_options_of_a_folder_is_no_dialog"),
+        "trust-press": (JAP, "execute_trust", 'or _press(mail, pane, raw, _trust_top(raw), TRUST_KEYS[trust_focus(raw, J.TRUST_YES)], touched=touched) is False:',
+                        'or mail.tmux(["send-keys", "-t", pane, "Enter"]) is False:',
                         "TrustTest.test_f7_a_trust_dialog_swapped_right_before_enter"),
         "name-any-width": (J, "dialog_lines", " if FULL_ROW.match(l)}", "}",
                            "NamedSessionTest.test_a_dialog_that_is_not_at_the_bottom_stays_unread"),
@@ -2855,11 +3108,11 @@ class Mutation358Test(unittest.TestCase):
 
 class MutationTest(unittest.TestCase):
     MUTANTS = {
-        "trust-yes-check": (lambda: _mut(JAP, "execute_trust", " or not trust_focus(raw, J.TRUST_YES)", ""),
-                            TrustTest),
+        "trust-yes-keys": (lambda: _mut(JAP, "execute_trust", "TRUST_KEYS[trust_focus(raw, J.TRUST_YES)]", "TRUST_KEYS[True]"),
+                           TrustTest),
         "trust-home": (lambda: mock.patch.object(JAP, "under_home", lambda env, p: True), TrustTest),
         "trust-pid": (lambda: _mut(JAP, "Trust", "str(pane.pid), str(pane.start), ", ""), TrustTest),
-        "trust-hands": (lambda: _mut(JAP, "_trust_check", "if mail.check_hands(tr.target, mail.env.now_ms()):",
+        "trust-hands": (lambda: _mut(JAP, "_trust_check", "if trust_hands(mail, tr.target):",
                                      "if False:"), TrustTest),
         "trust-same-folder": (lambda: _mut(cr_approve, "trusts_for", "if tr and os.path.realpath(tr.path) == want:",
                                            "if tr:"), TrustTest),

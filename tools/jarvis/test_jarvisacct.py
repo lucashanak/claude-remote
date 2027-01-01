@@ -727,7 +727,7 @@ class MutationTest(unittest.TestCase):
         "down-after-any": (lambda: _mut(JC, "AccountWorker", "elif not running and not ver.get(\"late\") and "
                                         "now - _i(ver.get(\"since\")) >= DOWN_GRACE_MS:", "elif False:"), DownTest),
         "down-no-result": (lambda: _mut(JC, "AccountWorker", "if req.get(\"taken\"):\n", "if False:\n"), DownTest),
-        "LOW-hysteresis": (lambda: _mut(J, "screen_state", "    reported = res\n    if hit and hit[1] != res:",
+        "LOW-hysteresis": (lambda: _mut(J, "screen_state", "    reported = res\n    if hit and not young and hit[1] != res:",
                                         "    reported = res\n    if False:"), Review2Test),
         "expiry": (lambda: mock.patch.object(JC, "REQUEST_TTL_MS", 10 ** 12), SwitchFlowTest),
         "trust-head": (lambda: mock.patch.object(J, "TRUST_HEAD", re.compile("")), TrustTest),

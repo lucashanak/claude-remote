@@ -10,10 +10,12 @@ import unittest.mock
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import jarvis_d as D  # noqa: E402
+import jarvisapprove as JAP  # noqa: E402
 import jarvislib as J  # noqa: E402
 import jarvismail as M  # noqa: E402
 import jarvisrestart as R  # noqa: E402
 import test_jarvisapprove as TP  # noqa: E402
+import test_jarviscrash as TC  # noqa: E402
 import test_jarvismail as TM  # noqa: E402
 from jarvis_fixtures import T0, assistant, ev_line, rejected, user  # noqa: E402
 from test_jarvismail import JARVIS, OTHER, TARGET, ts  # noqa: E402
@@ -369,13 +371,13 @@ class TrustTest(TP.TrustTest):
         self.w = R.RestartWorker(self.env, mail=self.m)
 
     def go(self, **kw):
-        self.w.tick(self.sessions, self.fx.clock.ms, **kw)
+        self.w.trust(self.sessions, self.fx.clock.ms, **kw)
 
     def test_restart_confirms_only_the_sessions_own_folder(self):
         self.go()
         # /etc is no folder of his, ~/sub is not the folder the app started that session in
         self.assertEqual([self.tt.state[p] for p in ("%20", "%21", "%22", "%23")], ["trusted", "trusted", "open", "open"])
-        self.assertEqual(self.keys(), ["Down", "Enter"] * 2)
+        self.assertEqual(self.keys(), ["Down", "End", "Enter"] * 2)
         self.assertEqual(len(said(self.fx)), 2)
 
     def test_restart_trust_says_nothing_in_quiet_mode(self):
@@ -398,11 +400,13 @@ class TrustTest(TP.TrustTest):
         self.assertEqual(self.tt.state["%20"], "trusted")
         self.tt.state["%20"] = "open"
         self.tt.focus["%20"] = 1
-        self.tt.stuck_down.add("%20")
-        for _ in range(R.TRUST_TRIES + 5):
-            self.fx.clock.advance(20)
-            self.go()
-        self.assertLessEqual(self.keys().count("Down"), 2 + R.TRUST_TRIES)
+        self.tt.deaf.add("%20")
+        self.w.s["trust"] = {}
+        with unittest.mock.patch.object(JAP, "CONFIRM_S", 0), unittest.mock.patch.object(JAP, "SETTLE_S", 0):
+            for _ in range(5):
+                self.fx.clock.advance(20)
+                self.go()
+        self.assertEqual(self.keys().count("Down"), 2 + 1)
         self.assertEqual(self.tt.state["%20"], "open")
 
     def test_restart_trust_switches(self):
@@ -410,13 +414,444 @@ class TrustTest(TP.TrustTest):
             open(self.env.path(f), "w").close()
             self.go()
             os.unlink(self.env.path(f))
-        self.go(time_left=lambda: 5.0)
+        self.go(time_left=lambda: 0.5)
         self.assertEqual(self.keys(), [])
+
+
+    def test_what_was_typed_before_this_claude_and_an_attach_are_no_hands(self):
+        now = self.fx.clock.ms // 1000  # the claudes started 10 minutes ago
+        for activity, want in ((f"{now} {now}", "trusted"), (f"{now} {now - 2}", "trusted"), (f"{now} {now - 3}", "open"),
+                               (str(now), "open"), ("", "trusted"),
+                               (f"{now - 19} {now - 99}", "open"), (f"{now - 20} {now - 99}", "trusted")):
+            self.tt.state["%20"], self.tt.focus["%20"], self.w.s["trust"] = "open", 1, {}
+            self.tm.panes["%20"].activity = [activity] if activity else []
+            self.go()
+            self.assertEqual(self.tt.state["%20"], want, activity)
+            self.assertEqual("claude-server-~-yolo" in self.w.s["trust"], want == "trusted", "waiting for his hands is no try")
+        # the switch of the account: he typed into the claude before this one a moment ago
+        self.tm.panes["%20"].activity = [f"{now - 5} {now - 900}"]
+        for ago, want in ((6, "open"), (4, "trusted")):
+            self.tt.state["%20"], self.tt.focus["%20"], self.w.s["trust"] = "open", 1, {}
+            with unittest.mock.patch.object(J, "_proc_start_ms", lambda env, pid, ago=ago: (now - ago) * 1000):
+                self.go()
+            self.assertEqual(self.tt.state["%20"], want, ago)
+
+    def test_his_key_right_before_ours_stops_it(self):
+        """His arrow is on its way, the screen does not show it yet."""
+        def tmux(args):
+            if args[0] == "if-shell":
+                self.tm.panes["%20"].activity = [self.fx.clock.ms // 1000]
+            return self.tt(args)
+        self.m.tmux = tmux
+        self.w.trust({self.NAMES[0]: self.sessions[self.NAMES[0]]}, self.fx.clock.ms)
+        self.assertEqual((self.keys(), self.tt.state["%20"]), ([], "open"))
+
+    def test_no_word_of_tmux_about_his_last_key_is_no_key_of_ours(self):
+        self.m.tmux = lambda args: (1, "") if args[-1] == "#{session_activity}" else self.tt(args)
+        self.go()
+        self.assertEqual((self.keys(), self.tt.state["%20"]), ([], "open"))
+
+    def test_the_confirmed_folder_of_a_restart_is_saved_for_its_line(self):
+        self.w.s["round"] = {"trust": []}
+        one = {self.NAMES[0]: self.sessions[self.NAMES[0]]}
+        self.assertIs(self.w.trust(one, self.fx.clock.ms), True)
+        self.assertEqual(self.w.s["round"]["trust"], [self.NAMES[0]])
+        self.assertIs(self.w.trust({}, self.fx.clock.ms), False)
+
+    def test_only_the_screen_of_a_young_claude_is_read_in_every_tick(self):
+        looks, cache = [], {}
+        env = self.make_env()
+        env.capture_pane = lambda p: looks.append(p) or self.tt.screen("%20")
+        for age, want in ((115, 3), (125, 1)):
+            looks.clear(), cache.clear()
+            with unittest.mock.patch.object(J, "_boot_ms", lambda age=age: self.fx.clock.ms - age * 1000 - 70010):
+                for _ in range(3):
+                    J.build_sessions(env, [], [x for x in self.fx.panes if x[0] == "%20"], {}, J.Fold(), None, cache, env.now_ms())
+            self.assertEqual(len(looks), want, age)
+
+    def only(self, *names):
+        return {n: self.sessions[n] for n in (names or self.NAMES[:1])}
+
+    def test_a_focus_somebody_moved_waits_for_his_enter(self):
+        """A key over crd reaches the pane by send-keys: no client shows it, only the focus does."""
+        for back in (False, True):
+            self.tt.state["%20"], self.tt.focus["%20"], self.w.s["trust"] = "open", 2, {}
+            self.tm.calls.clear()
+            for s in (0, 5, 14):
+                self.fx.clock.advance(s)
+                self.w.trust(self.only(), self.fx.clock.ms)
+                self.assertEqual(self.keys(), [], s)
+                if back:
+                    self.tt.focus["%20"] = 1  # and back again: he is still there
+            self.fx.clock.advance(2)
+            self.w.trust(self.only(), self.fx.clock.ms)
+            self.assertEqual((self.keys()[-2:], self.tt.state["%20"]), (["End", "Enter"], "trusted"))
+
+    def test_one_dialog_gets_one_set_of_keys(self):
+        """A claude that hangs takes the second set later, and the next dialog gets it."""
+        self.tt.deaf.add("%20")
+        name, other = self.NAMES[0], "claude-server-~-yolo--jiny"
+
+        def ticks(sessions, n=3):
+            for _ in range(n):
+                self.fx.clock.advance(70)
+                self.w.trust(sessions, self.fx.clock.ms)
+            return self.keys().count("Enter")
+        with unittest.mock.patch.object(JAP, "CONFIRM_S", 0):
+            self.assertEqual(ticks(self.only()), 1)
+            self.assertEqual(ticks({}), 1)  # one look that missed the dialog forgets nothing
+            self.assertEqual(ticks(self.only()), 1)
+            self.w = R.RestartWorker(self.env, json.loads(json.dumps(self.w.state)), self.m)  # nor does the next run
+            self.assertEqual(ticks(self.only()), 1)
+            self.tm.panes["%20"].name = other
+            self.fx.write_manifest([{"tmuxSessionName": other, "folder": "~"}])
+            self.assertIsNone(JAP.read_trust(self.m, other)[1])
+            self.assertEqual(ticks({other: self.sessions[name]}), 1)  # nor a new name of the session
+            self.fx.procs[401] = "9999"  # another claude in the pane
+            self.assertEqual(ticks({other: self.sessions[name]}), 2)
+            self.assertNotIn(name, self.w.s["trust"])
+
+    def test_another_width_of_the_pane_is_no_other_dialog(self):
+        """tmux wraps the rows of a claude that hangs by itself: another text, the same dialog."""
+        self.tt.deaf.add("%20")
+        screen = self.tt.screen
+        with unittest.mock.patch.object(JAP, "CONFIRM_S", 0):
+            self.w.trust(self.only(), self.fx.clock.ms)
+            fp = JAP.read_trust(self.m, self.NAMES[0])[0].fp
+            self.tt.screen = lambda p: J._ANSI.sub("", screen(p)).replace("Security guide", "Security guide\n .com/docs")
+            self.assertNotEqual(JAP.read_trust(self.m, self.NAMES[0])[0].fp, fp)
+            self.w.trust(self.only(), self.fx.clock.ms)
+        self.assertEqual(self.keys().count("Enter"), 1)
+
+    def test_an_entry_that_is_no_record_is_dropped(self):
+        name = self.NAMES[0]
+        self.w = R.RestartWorker(self.env, {"trust": {name: 5, "x": None, "y": {"n": 1}}}, self.m)
+        self.assertEqual(self.w.state["trust"], {"y": {"n": 1}})
+        self.w.trust(self.only(), self.fx.clock.ms)
+        self.assertEqual(self.tt.state["%20"], "trusted")
+
+    def test_a_run_that_dies_over_the_keys_sends_no_second_set(self):
+        def tmux(args):
+            if args[0] == "if-shell":
+                raise KeyboardInterrupt
+            return self.tt(args)
+        self.m.tmux, saved = tmux, []
+        self.w.persist = lambda: saved.append(json.dumps(self.w.state))
+        with self.assertRaises(KeyboardInterrupt):
+            self.w.trust(self.only(), self.fx.clock.ms)
+        self.m.tmux = self.tt
+        R.RestartWorker(self.env, json.loads(saved[-1]) if saved else None, self.m).trust(self.only(), self.fx.clock.ms)
+        self.assertEqual(self.keys(), [])
+
+    def test_tmux_that_does_not_say_whether_the_keys_went_counts_as_sent(self):
+        self.m.tmux = lambda args: (1, "") if args[0] == "if-shell" else self.tt(args)
+        with unittest.mock.patch.object(JAP, "CONFIRM_S", 0):
+            self.w.trust(self.only(), self.fx.clock.ms)
+        self.m.tmux = self.tt
+        self.w.trust(self.only(), self.fx.clock.ms)
+        self.assertEqual(self.keys(), [])
+
+    def test_a_try_without_a_key_comes_again_and_is_logged_once(self):
+        logs, block = [], [True]
+        self.w.log = logs.append
+
+        def tmux(args):
+            return (0, "") if args[0] == "if-shell" and block[0] else self.tt(args)
+        self.m.tmux = tmux
+        for _ in range(3):
+            self.w.trust(self.only(), self.fx.clock.ms)
+            self.fx.clock.advance(5)
+        self.assertEqual((self.keys(), len(logs)), ([], 1), logs)
+        self.assertIn("dialog se změnil", logs[0])
+        block[0] = False
+        self.w.trust(self.only(), self.fx.clock.ms)
+        self.assertEqual(self.tt.state["%20"], "trusted")
+
+    def test_another_claude_gets_its_own_keys(self):
+        self.w.s["trust"] = {self.NAMES[0]: {"fp": "x", "n": 1, "at": self.fx.clock.ms - MIN, "yes": self.fx.clock.ms,
+                                                 "pid": 401, "start": "1"}}  # the same pid again
+        self.w.trust(self.only(), self.fx.clock.ms)
+        self.assertEqual(self.tt.state["%20"], "trusted")
+
+    def test_a_dialog_that_got_its_keys_goes_after_the_others(self):
+        self.tt.deaf.add("%20")
+        with unittest.mock.patch.object(JAP, "CONFIRM_S", 0):
+            self.w.trust(self.only(), self.fx.clock.ms)
+        self.w.s["trust"][self.NAMES[1]] = {"at": self.fx.clock.ms + 1}
+        read, real = [], JAP.read_trust
+        with unittest.mock.patch.object(JAP, "read_trust", lambda m, n: read.append(n) or real(m, n)):
+            self.w.trust(self.only(*self.NAMES[:2]), self.fx.clock.ms)
+        self.assertEqual((read[0], read[-1]), (self.NAMES[1], self.NAMES[0]))
+
+    def test_the_next_dialog_of_a_young_claude_is_said_at_once(self):
+        env, shown = self.make_env(), [None]
+        env.capture_pane = lambda p: shown[0]
+        cache = {}
+        for raw, want in ((self.tt.screen("%20"), "trust"), (TC.dialog1(), "owner"), (TC.dialog2(), "owner2"), (TM.screen(), "idle")):
+            shown[0] = raw
+            self.assertEqual(J.screen_state(env, "%20", cache, env.now_ms(), young=True), want)
+
+    def test_a_session_below_the_top_of_its_repository(self):
+        sub = os.path.join(self.fx.home, "repo", "a")
+        os.makedirs(sub), os.makedirs(os.path.join(self.fx.home, "repo", ".git"))
+        open(os.path.join(self.fx.home, "repo", ".git", "HEAD"), "w").close()
+        self.tt.FIXTURE, self.tt.FOLDER = "claude-2.1.358/trust_repo.ansi", "/home/uzivo/projekt"
+        self.tt.screens["%20"], self.fx.cwds[401] = os.path.join(self.fx.home, "repo"), sub
+        self.fx.write_manifest([{"tmuxSessionName": self.NAMES[0], "folder": "~/repo/a"}])
+        self.tt.focus["%20"] = 2  # his hand over crd, here too
+        self.w.trust(self.only(), self.fx.clock.ms)
+        self.assertEqual(self.keys(), [])
+        self.fx.clock.advance(21)
+        self.w.trust(self.only(), self.fx.clock.ms)
+        self.assertEqual(self.tt.state["%20"], "trusted")
+
+    def test_the_switch_stops_the_sessions_that_are_left(self):
+        for f in (R.TRUST_OFF, "off"):
+            for p in ("%20", "%21"):
+                self.tt.state[p], self.tt.focus[p] = "open", 1
+            self.w.s["trust"] = {}
+
+            def tmux(args):
+                if args[0] == "if-shell":
+                    open(self.env.path(f), "w").close()
+                return self.tt(args)
+            self.m.tmux = tmux
+            self.w.trust(self.only(*self.NAMES[:2]), self.fx.clock.ms)
+            self.assertEqual([self.tt.state[p] for p in ("%20", "%21")], ["trusted", "open"], f)
+            os.unlink(self.env.path(f))
+
+    def test_neither_a_session_outside_the_manifest_nor_his_own(self):
+        self.fx.write_manifest([{"tmuxSessionName": self.NAMES[1], "folder": "~"}])
+        self.sessions[self.NAMES[1]]["self"] = True
+        self.w.trust(self.only(*self.NAMES[:2]), self.fx.clock.ms)
+        self.assertEqual(self.keys(), [])
+
+    def test_dialogs_that_hang_leave_the_mail_its_time(self):
+        t = [0.0]
+        self.tt.deaf.update(("%20", "%21"))
+        names = {f"{self.NAMES[i % 2]}": None for i in range(2)}
+
+        def slow(s):
+            t[0] += s
+
+        def tmux(args):
+            t[0] += 0.1
+            return self.tt(args)
+        self.m.tmux = tmux
+        real = JAP.execute_trust
+        with unittest.mock.patch.object(R.time, "monotonic", lambda: t[0]), \
+                unittest.mock.patch.object(JAP, "execute_trust", lambda *a, **k: real(*a, sleep=slow, **k)):
+            self.w.trust(self.only(*names), self.fx.clock.ms)
+            first = t[0]
+            self.assertEqual(self.keys().count("Enter"), 2)
+            self.assertLessEqual(first, R.TRUST_TICK_S + 1)
+            with unittest.mock.patch.object(R, "TRUST_TICK_S", 3):  # the rest waits for the next tick, the longest waiting first
+                self.w.s["trust"] = {}
+                for want in (self.NAMES[0], self.NAMES[1]):
+                    self.tm.calls.clear()
+                    self.w.trust(self.only(*names), self.fx.clock.ms)
+                    self.assertEqual([c[2] for c in self.tm.calls if c[-1] == "Enter"], ["%20" if want == self.NAMES[0] else "%21"])
+                    self.fx.clock.advance(5)
+
+class MinuteTest(TP.TrustTest):
+    """jarvis-d's whole minutes over one session: when is the dialog of a claude that has just started confirmed?"""
+
+    def confirmed(self, drawn, activity=(), new=False):
+        """Seconds from the drawn dialog to the Enter; the claude starts 2 s before it over an empty screen, in a pane that
+        was there before or in a session opened with it (`new`)."""
+        self.setUp()
+        fx, name, pane, zero, t = self.fx, self.NAMES[0], "%20", self.fx.clock.ms, [0.0]
+        fx.write_manifest([{"tmuxSessionName": name, "folder": "~"}])
+        for pid in (401, 411, 421, 431):
+            fx.ptable.pop(pid), fx.procs.pop(pid)
+        self.tm.panes[pane].activity = list(activity)
+        rows = [x for x in fx.panes if x[2] != name]
+        own, got = [x for x in fx.panes if x[2] == name], []
+        if new:
+            fx.panes[:] = rows
+
+        def at(s):
+            t[0] = max(t[0], s)
+            fx.clock.ms = zero + int(t[0] * 1000)
+            if t[0] >= drawn - 2 and 401 not in fx.procs:
+                fx.panes[:] = rows + own
+                fx.procs[401], fx.ptable[401] = str(int((drawn - 2) * 100)), (400, "claude")
+
+        def tmux(_bin, args):
+            if args[0] == "capture-pane" and args[-1] == pane and t[0] < drawn:
+                return 0, ""
+            out = self.tt(args)
+            if self.tt.state[pane] != "open" and not got:
+                got.append(t[0] - drawn)
+                fx.registry(name, 401, pane, status="idle", status_at=fx.clock.ms)
+            return out
+        env = self.make_env()
+        env.capture_pane = lambda p: tmux(None, ["capture-pane", "-p", "-e", "-t", p])[1] if p == pane else None
+        with unittest.mock.patch.object(J, "_boot_ms", lambda: zero), unittest.mock.patch.object(M, "run_tmux", tmux):
+            for minute in (0, 60):
+                at(minute)
+                D.main([], env=env, sleep=lambda s: at(t[0] + s), monotonic=lambda: t[0])
+        self.assertEqual(self.tt.state[pane], "trusted" if got else "open")
+        return got[0] if got else None
+
+    def test_a_dialog_of_any_second_is_confirmed_within_seconds(self):
+        for drawn, most in ((3, 5), (12, 5), (27, 5), (40, 5), (46, 5), (51, 2), (54, 6)):
+            for new in (False, True):
+                took = self.confirmed(drawn, new=new)
+                self.assertIsNotNone(took, (drawn, new))
+                self.assertLessEqual(took, most, (drawn, new))
+
+    def test_his_last_key_before_the_switch_holds_nothing_up(self):
+        now = self.fx.clock.ms // 1000
+        self.assertLessEqual(self.confirmed(40, [f"{now + 37} {now - 900}"]), 5)
+        self.assertGreaterEqual(self.confirmed(20, [f"{now + 21} {now - 900}"]), 20)  # a key of his on the dialog itself
+
+
+class SlowTest(MinuteTest):
+    """One run of jarvis-d with a clock that every call of tmux moves."""
+
+    def run_of(self, per_call, drawn, n=1, deaf=True, mail=False):
+        """(the run's end in s, when the mail's tick had its 25 s left last, the Enters sent)"""
+        self.setUp()
+        fx, zero, t = self.fx, self.fx.clock.ms, [0.0]
+        names = self.NAMES + tuple(f"claude-server-~-yolo--dalsi{i}" for i in range(4, n))
+        for i, x in enumerate(names[4:], 4):
+            p, pp, pid = f"%{20 + i}", 400 + 10 * i, 401 + 10 * i
+            fx.pane(p, pp, x)
+            self.tm.add(TM.Pane(x, p, pp, pid))
+            fx.ptable.update({pp: (1, "bash"), pid: (pp, "claude")})
+            fx.procs[pid], self.tt.focus[p], self.tt.state[p] = str(7000 + i), 1, "open"
+        fx.write_manifest([{"tmuxSessionName": x, "folder": "~"} for x in names])
+        for i in range(n):
+            self.tt.screens[f"%{20 + i}"] = fx.home
+        for i in range(len(names)):
+            fx.cwds[401 + 10 * i] = fx.home
+            if i >= n:
+                fx.ptable.pop(401 + 10 * i), fx.procs.pop(401 + 10 * i)
+        if deaf:
+            self.tt.deaf.update(self.tt.screens)
+
+        def at(s):
+            t[0] = max(t[0], s)
+            fx.clock.ms = zero + int(t[0] * 1000)
+
+        def tmux(_bin, args):
+            at(t[0] + per_call)
+            return (0, "") if args[0] == "capture-pane" and t[0] < drawn else self.tt(args)
+        env = self.make_env()
+        env.capture_pane = lambda p: tmux(None, ["capture-pane", "-p", "-e", "-t", p])[1] if p in self.tt.screens else None
+        panes = env.tmux_panes
+        env.tmux_panes = lambda: (at(t[0] + per_call), panes())[1]
+        real, mails = JAP.execute_trust, []
+        with unittest.mock.patch.object(J, "_boot_ms", lambda: zero), unittest.mock.patch.object(M, "run_tmux", tmux), \
+                unittest.mock.patch.object(R.time, "monotonic", lambda: t[0]), \
+                unittest.mock.patch.object(JAP, "execute_trust", lambda *a, **k: real(*a, sleep=lambda s: at(t[0] + s), **k)), \
+                unittest.mock.patch.object(M.MailWorker, "tick", lambda w, s, f, now, left: mails.append((t[0], left()))):
+            D.main([], env=env, sleep=lambda s: at(t[0] + s), monotonic=lambda: t[0])
+        return t[0], mails, self.keys().count("Enter")
+
+    def test_no_confirmation_runs_into_the_next_minute(self):
+        for per_call in (0.003, 0.02, 0.1):
+            for drawn in (5, 20, 38, 44, 47, 49, 51, 52.5):
+                for n in (1, 8):
+                    for deaf in (True, False):
+                        end, _, sent = self.run_of(per_call, drawn, n, deaf)
+                        self.assertLessEqual(end, 58, (per_call, drawn, n, deaf))
+                        self.assertTrue(sent or drawn > 50, (per_call, drawn, n, deaf))
+        self.assertLessEqual(self.run_of(0.4, 51, 4)[0], 58)
+
+    def test_a_slow_box_or_a_late_run_takes_no_last_look(self):
+        looks = []
+        d = D.Daemon(self.make_env())
+        d.env.tmux_panes = lambda: looks.append(1)
+        for look_s, left, want in ((1.5, 2, 0), (0.1, 0.5, 0), (0.1, 2, 1)):
+            d.look_s, d.time_left = look_s, lambda: left
+            d.last_look()
+            self.assertEqual(len(looks), want)
+        t = [0.0]
+
+        def slow():
+            t[0] += 1.5
+        d = D.Daemon(self.make_env())
+        d.env.tmux_panes = slow
+        with unittest.mock.patch.object(D.time, "monotonic", lambda: t[0]):
+            d.tick()
+        self.assertGreaterEqual(d.look_s, 1.5)
+
+    def test_the_mail_gets_its_turn_next_to_dialogs_that_hang(self):
+        _, mails, sent = self.run_of(0.1, 1, 8)
+        self.assertGreater(sent, 3)
+        self.assertGreaterEqual(len([1 for _, left in mails if left >= 25]), 2, mails)
+
+
+class TrustMutationTest(unittest.TestCase):
+    ANY, KEYS = "MinuteTest.test_a_dialog_of_any_second_is_confirmed_within_seconds", "TrustTest.test_his_key_right_before_ours_stops_it"
+    HANDS = "TrustTest.test_what_was_typed_before_this_claude_and_an_attach_are_no_hands"
+    MUTANTS = {
+        "second-half": (D, "Daemon", "        if self.restart:\n            try:\n                if self.restart.trust(",
+                        "        if self.restart and self.time_left() >= JO_MIN_TIME_LEFT_S:\n            try:\n"
+                        "                if self.restart.trust(", ANY),
+        "time-left": (R, "RestartWorker", "time_left() < TRUST_LEFT_S", "time_left() < 25", ANY),
+        "old-panes": (D, "Daemon", "now - self.panes_at >= PANES_EVERY_MS", "now - self.panes_at >= 15000", ANY),
+        "last-look": (D, "Daemon", "        if panes is not None:\n            self._trust(", "        if False:\n            self._trust(", ANY),
+        "young-ttl": (J, "screen_state", "if hit and not young and now_ms", "if hit and now_ms", ANY),
+        "young-hysteresis": (J, "screen_state", "if hit and not young and hit[1]", "if hit and hit[1]", ANY),
+        "young": (J, "build_sessions", "young=born is not None and now_ms - born < SCREEN_YOUNG_MS", "young=False", ANY),
+        "since": (JAP, "trust_hands", ", since=J._proc_start_ms(mail.env, t.pid)", "",
+                  "MinuteTest.test_his_last_key_before_the_switch_holds_nothing_up"),
+        "since-typed": (M, "Mail", "f[0] >= since // 1000 and ", "", HANDS),
+        "since-attach": (M, "Mail", " and not (len(f) == 2 and f[0] - f[1] < ATTACH_S)", "", HANDS),
+        "attach-any": (M, "Mail", "f[0] - f[1] < ATTACH_S", "True", HANDS),
+        "no-try": (R, "RestartWorker", "if JAP.trust_hands(self.mail, tr.target):", "if False:", HANDS),
+        "touched": (JAP, "execute_trust", ", touched=touched", "", KEYS),
+        "yes-wait": (R, "RestartWorker", "if tr.on_yes and not t.get(\"yes\"):", "if False:", "TrustTest.test_a_focus_somebody_moved_waits_for_his_enter"),
+        "yes-wait-no": (R, "RestartWorker", "if now - (J._int(t.get(\"yes\")) or 0) <", "if tr.on_yes and now - (J._int(t.get(\"yes\")) or 0) <",
+                        "TrustTest.test_a_focus_somebody_moved_waits_for_his_enter"),
+        "one-set": (R, "RestartWorker", 'if any(x.get("n") and (x.get("pid"), x.get("start")) == (tr.target.pid, tr.target.start) for x in tries.values()):', "if False:", "TrustTest.test_one_dialog_gets_one_set_of_keys"),
+        "one-set-name": (R, "RestartWorker", 'if any(x.get("n") and (x.get("pid"), x.get("start")) == (tr.target.pid, tr.target.start) for x in tries.values()):', 'if t.get("fp") == tr.fp and t.get("n"):', "TrustTest.test_one_dialog_gets_one_set_of_keys"),
+        "one-set-text": (R, "RestartWorker", 'if any(x.get("n") and (x.get("pid"), x.get("start")) == (tr.target.pid, tr.target.start) for x in tries.values()):',
+                         'if any(x.get("fp") == tr.fp and x.get("n") for x in tries.values()):', "TrustTest.test_another_width_of_the_pane_is_no_other_dialog"),
+        "one-set-pid": (R, "RestartWorker", '(x.get("pid"), x.get("start")) == (tr.target.pid, tr.target.start)', 'x.get("pid") == tr.target.pid', "TrustTest.test_another_claude_gets_its_own_keys"),
+        "no-record": (R, "RestartWorker", " if isinstance(v, dict)}", "}", "TrustTest.test_an_entry_that_is_no_record_is_dropped"),
+        "one-set-forgotten": (R, "RestartWorker", """
+                  and not (t.get("pid") and self.env.proc_start(t["pid"]) == t.get("start"))]:""", "]:", "TrustTest.test_one_dialog_gets_one_set_of_keys"),
+        "one-set-forever": (R, "RestartWorker", 'self.env.proc_start(t["pid"]) == t.get("start")', "True", "TrustTest.test_one_dialog_gets_one_set_of_keys"),
+        "one-set-start": (R, "RestartWorker", 'self.env.proc_start(t["pid"]) == t.get("start")', 'self.env.proc_start(t["pid"])', "TrustTest.test_one_dialog_gets_one_set_of_keys"),
+        "one-set-crash": (R, "RestartWorker", "            self.persist()  # before the keys", "            pass  # before the keys", "TrustTest.test_a_run_that_dies_over_the_keys_sends_no_second_set"),
+        "sent-unknown": (JAP, "execute_trust", "touched=touched) is False:", "touched=touched) is not True:", "TrustTest.test_tmux_that_does_not_say_whether_the_keys_went_counts_as_sent"),
+        "sent": (JAP, "execute_trust", 'sent.add(item["name"])', "pass", "TrustTest.test_one_dialog_gets_one_set_of_keys"),
+        "no-key-again": (R, "RestartWorker", "if not sent:", "if False:", "TrustTest.test_a_try_without_a_key_comes_again_and_is_logged_once"),
+        "no-key-log": (R, "RestartWorker", 'if msg != t.get("why"):', "if True:", "TrustTest.test_a_try_without_a_key_comes_again_and_is_logged_once"),
+        "no-key-why": (R, "RestartWorker", 'if msg != t.get("why"):', "if sent:", "TrustTest.test_a_try_without_a_key_comes_again_and_is_logged_once"),
+        "other-claude": (R, "RestartWorker", 'if t.get("fp") != tr.fp:', "if not t:", "TrustTest.test_another_claude_gets_its_own_keys"),
+        "order": (R, "RestartWorker", 'for k in ("n", "at")', 'for k in ("at",)', "TrustTest.test_a_dialog_that_got_its_keys_goes_after_the_others"),
+        "repo-hand": (JAP, "read_trust", "os.path.realpath(cwd), on_yes)", "os.path.realpath(cwd))", "TrustTest.test_a_session_below_the_top_of_its_repository"),
+        "young-owner": (J, "screen_state", "if hit and not young and hit[1] != res:", 'if hit and (not young or str(res).startswith("owner")) and hit[1] != res:',
+                        "TrustTest.test_the_next_dialog_of_a_young_claude_is_said_at_once"),
+        "look-time": (D, "Daemon", "self.look_s = time.monotonic() - t0", "self.look_s = 0", "SlowTest.test_a_slow_box_or_a_late_run_takes_no_last_look"),
+        "off-in-between": (R, "RestartWorker", "or os.path.exists(self.env.path(TRUST_OFF)):\n                return\n            t, now", "or False:\n                return\n            t, now",
+                           "TrustTest.test_the_switch_stops_the_sessions_that_are_left"),
+        "tick-limit": (R, "RestartWorker", " or time.monotonic() >= end", "", "TrustTest.test_dialogs_that_hang_leave_the_mail_its_time"),
+        "tick-room": (R, "RestartWorker", "min(end - time.monotonic(), ", "min(99, ", "TrustTest.test_dialogs_that_hang_leave_the_mail_its_time"),
+        "run-room": (R, "RestartWorker", "time_left() + TRUST_OVER_S", "99", "SlowTest.test_no_confirmation_runs_into_the_next_minute"),
+        "slow-look": (D, "Daemon", "self.look_s > 1 or ", "", "SlowTest.test_a_slow_box_or_a_late_run_takes_no_last_look"),
+        "late-look": (D, "Daemon", " or self.time_left() < 1:", ":", "SlowTest.test_a_slow_box_or_a_late_run_takes_no_last_look"),
+        "own-session": (R, "RestartWorker", ' and not s.get("self")', "", "TrustTest.test_neither_a_session_outside_the_manifest_nor_his_own"),
+        "not-in-manifest": (R, "RestartWorker", "not own or os.path.realpath(tr.folder) != os.path.realpath(own)",
+                            "own and os.path.realpath(tr.folder) != os.path.realpath(own)", "TrustTest.test_neither_a_session_outside_the_manifest_nor_his_own"),
+    }
+
+    def test_every_rule_fails_its_test_without_it(self):
+        TM.run_mutants(self, sys.modules[__name__], self.MUTANTS)
 
 
 # only the new cases: the inherited ones run in test_jarvisapprove
 for _n in [n for n in dir(TP.TrustTest) if n.startswith("test_")]:
     setattr(TrustTest, _n, None)
+    setattr(MinuteTest, _n, None)
+for _n in [n for n in dir(MinuteTest) if n.startswith("test_")]:
+    if _n not in SlowTest.__dict__:
+        setattr(SlowTest, _n, None)
 
 if __name__ == "__main__":
     unittest.main()

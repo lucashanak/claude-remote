@@ -79,6 +79,7 @@ TARGET_GAP_MS = 2 * 60 * 1000
 EXPIRE_MS = 24 * 3600 * 1000
 STATUS_SETTLE_MS = 2000
 CLIENT_IDLE_S = 20
+ATTACH_S = 3  # a client's terminal answers tmux's questions this long after it attached
 STOP_DELAY_MS = 1500
 BG_DELAY_MS = 2 * 60 * 1000
 SWEEP_MS = 60 * 1000
@@ -2139,19 +2140,24 @@ class Mail:
             return "bg"
         return None
 
-    def check_hands(self, t, now):
+    def check_hands(self, t, now, since=None):
         """I5: not in copy-mode (Enter would go to copy-mode and leave our line in his box, spike), no client typing in
-        the last 20 s (`client_activity` moves only with client input, spike), no hold file."""
+        the last 20 s (`client_activity` moves only with client input, spike), no hold file. `since` (ms, the start of
+        the claude on the pane; the folder trust): what was typed before it went to another program, and a client that
+        has only attached typed nothing (its terminal answers tmux's questions, which moves the activity too)."""
         if self.held(t.name):
             return "hold"
         rc, out = self.tmux(["display-message", "-p", "-t", t.pane, "#{pane_in_mode}"])
         if rc != 0 or out.strip() != "0":
             return "mode"
-        rc, out = self.tmux(["list-clients", "-t", "=" + t.name, "-F", "#{client_activity}"])
+        rc, out = self.tmux(["list-clients", "-t", "=" + t.name, "-F", "#{client_activity}" + (" #{client_created}" if since else "")])
         if rc != 0:
             return "clients-unknown"
-        for line in out.split():
-            if line.isdigit() and now // 1000 - int(line) < self.client_idle_s:
+        for line in out.splitlines():
+            f = [int(x) for x in line.split() if x.isdigit()]
+            if not f or now // 1000 - f[0] >= self.client_idle_s:
+                continue
+            if since is None or f[0] >= since // 1000 and not (len(f) == 2 and f[0] - f[1] < ATTACH_S):
                 return "client_active"
         return None
 

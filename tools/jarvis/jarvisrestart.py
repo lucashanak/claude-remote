@@ -20,6 +20,7 @@ Off: `<state>/restart.off` (going on), `<state>/trust.off` (the folder trust).
 import glob
 import json
 import os
+import time
 
 import jarvislib as J
 import jarvismail as M
@@ -33,9 +34,9 @@ TTL_MS = 2 * 3600 * 1000
 TELL_AFTER_MS = 10 * 60 * 1000
 SAY_MAX = 400
 NAMES_MAX = 8
-TRUST_GAP_MS = 15 * 1000
-TRUST_TRIES = 12
-TIME_LEFT_S = 25
+TRUST_LEFT_S = 1  # a confirmation takes about a second, and 5 s are left to the next run of cron
+TRUST_OVER_S = 1.5  # the longest wait for Claude past the end of the run
+TRUST_TICK_S = 8  # of one tick: the mail behind it starts only with 25 s left
 
 OFF, TRUST_OFF = "restart.off", "trust.off"
 TEXT = ("Server se restartoval a přerušil tě. Zjisti, co je hotové, a naváž na rozdělanou práci; přerušený workflow obnov přes "
@@ -160,7 +161,7 @@ class RestartWorker:
         st = state if isinstance(state, dict) else {}
         self.s = {"srv": st.get("srv") if isinstance(st.get("srv"), str) else None, "seen": J._int(st.get("seen")) or 0,
                   "round": st.get("round") if isinstance(st.get("round"), dict) else None,
-                  "trust": st.get("trust") if isinstance(st.get("trust"), dict) else {}}
+                  "trust": {k: v for k, v in (st["trust"] if isinstance(st.get("trust"), dict) else {}).items() if isinstance(v, dict)}}
         self.polled = 0
 
     @property
@@ -169,17 +170,19 @@ class RestartWorker:
 
     def tick(self, sessions, now, time_left=lambda: 60.0):
         """True when the state changed in a way worth writing at once."""
-        before = json.dumps({k: v for k, v in self.s.items() if k != "seen"}, sort_keys=True)
+        before = self._dump()
         if now - self.polled >= SERVER_EVERY_MS:
             self.polled = now
             self._server(now)
         r = self.s["round"]
         if r and not r.get("planned") and now >= cut_ms(r["srv"]) + SETTLE_MS:
             self._plan(r, now)
-        self._trust(sessions, now, time_left)
         if r and r.get("planned"):
             self._tell(r, now)
-        return json.dumps({k: v for k, v in self.s.items() if k != "seen"}, sort_keys=True) != before
+        return self._dump() != before
+
+    def _dump(self):
+        return json.dumps({k: v for k, v in self.s.items() if k != "seen"}, sort_keys=True)
 
     # ------------------------------------------------------------------ the restart
 
@@ -276,38 +279,60 @@ class RestartWorker:
 
     # ------------------------------------------------------------------ the folder trust
 
-    def _trust(self, sessions, now, time_left):
+    def trust(self, sessions, now, time_left=lambda: 60.0):
         """Confirms the folder-trust dialog of a session of the app whose own folder the dialog names. The rest are the
         rules of jarvisapprove: a folder under his home, no high-impact name or folder, nobody's hands on the pane, every
-        key only on the dialog that was read."""
+        key only on the dialog that was read. Apart from `tick`, which runs only in the first half of jarvis-d's minute
+        (2027-01-01: a dialog of second 40 stood there until Lukáš answered it). True when the state changed."""
+        before = self._dump()
+        self._trust(sessions, now, time_left)
+        return self._dump() != before
+
+    def _trust(self, sessions, now, time_left):
         tries = self.s["trust"]
         stuck = {n for n, s in (sessions or {}).items() if isinstance(s, dict) and s.get("state") == "waiting"
                  and s.get("waitingFor") == J.TRUST_CZ and not s.get("self")}
-        for n in [n for n in tries if n not in stuck and now - (J._int(tries[n].get("at")) or 0) > SETTLE_MS]:
+        # kept as long as its claude lives: a dialog missed by one look is still the one that got its keys
+        for n in [n for n, t in tries.items() if n not in stuck
+                  and not (t.get("pid") and self.env.proc_start(t["pid"]) == t.get("start"))]:
             del tries[n]
         if not stuck or self.mail.off() or os.path.exists(self.env.path(TRUST_OFF)):
             return
         import jarvisalert as JA
         import jarvisapprove as JAP
         manifest = J.read_manifest(self.env)
-        for name in sorted(stuck):
-            if time_left() < TIME_LEFT_S:
+        end = time.monotonic() + TRUST_TICK_S
+        room = lambda: max(0.0, min(end - time.monotonic(), time_left() + TRUST_OVER_S))  # noqa: E731
+        for name in sorted(stuck, key=lambda n: (*(J._int((tries.get(n) or {}).get(k)) or 0 for k in ("n", "at")), n)):
+            if time_left() < TRUST_LEFT_S or time.monotonic() >= end or self.mail.off() \
+                    or os.path.exists(self.env.path(TRUST_OFF)):
                 return
-            t = tries.get(name) or {}
-            if now - (J._int(t.get("at")) or 0) < TRUST_GAP_MS:
-                continue
+            t, now = tries.get(name) or {}, self.env.now_ms()
             tr, _ = JAP.read_trust(self.mail, name)
             own = folder(self.env, manifest.get(name) or {})
-            if not tr or not own or os.path.realpath(tr.path) != os.path.realpath(own):
+            if not tr or not own or os.path.realpath(tr.folder) != os.path.realpath(own):
                 continue
-            n = (J._int(t.get("n")) or 0) + 1 if t.get("fp") == tr.fp else 1
-            if n > TRUST_TRIES:
+            # one set of keys for one claude (it asks once), under any name of the session and any width of the pane: a claude
+            # that hangs takes a second set later, and it would answer the next dialog ("Bypass Permissions mode": 3 of 3)
+            if any(x.get("n") and (x.get("pid"), x.get("start")) == (tr.target.pid, tr.target.start) for x in tries.values()):
                 continue
-            tries[name] = {"fp": tr.fp, "n": n, "at": now}
-            self.persist()
-            ok, msg = JAP.execute_trust(self.mail, [tr.item()])
+            if t.get("fp") != tr.fp:
+                t = {"fp": tr.fp, "n": 0, "at": 0, "pid": tr.target.pid, "start": tr.target.start}
+            if tr.on_yes and not t.get("yes"):
+                # somebody moved the focus, and a key sent without a tmux client (the desktop's terminal over crd) leaves
+                # no other trace: his Enter comes next
+                t = tries[name] = dict(t, yes=now)
+            if now - (J._int(t.get("yes")) or 0) < self.mail.client_idle_s * 1000:
+                continue
+            if JAP.trust_hands(self.mail, tr.target):
+                continue  # no try: looked at again in the next tick
+            tries[name], sent = dict(t, n=1, at=now), set()
+            self.persist()  # before the keys: a run that dies here sends no second set
+            ok, msg = JAP.execute_trust(self.mail, [tr.item()], room=room, sent=sent)
             if not ok:
-                if n in (1, TRUST_TRIES):
+                if not sent:
+                    tries[name] = dict(t, at=now, why=msg)  # no key went out: again in the next tick
+                if msg != t.get("why"):
                     self.log(f"trust {J.short_name(name)}: {msg}")
                 continue
             with self.mail.lock():

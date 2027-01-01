@@ -7,8 +7,8 @@ Started by cron every minute. It takes `<state>/jarvis-d.lock` with flock(LOCK_N
 run holds it, so there is never more than one. One run is a LOOP of ~55 s with a 5 s tick, not a single pass:
 - a 60 s pass would make "waiting for Lukáš" up to a minute late, and F3's blocking alerts (R10) and the
   UserPromptSubmit delta both want seconds;
-- a tick is cheap: ~200 small registry files, a stat of the events file, and `tmux list-panes` only every 15 s or when
-  the set of live claude pids changed (the tmux server is shared by 50+ sessions, so it is asked as little as possible);
+- a tick is cheap: ~200 small registry files, a stat of the events file, and one `tmux list-panes`
+  (the tmux server is shared by 50+ sessions, so it is asked as little as possible);
 - ending at 55 s leaves the lock free before the next cron start, and a crash costs at most one minute.
 `--once` is one tick (tests, manual runs).
 
@@ -81,7 +81,7 @@ import jarviswatch as JW  # noqa: E402
 
 TICK_S = 5
 DURATION_S = 55
-PANES_EVERY_MS = 15000
+PANES_EVERY_MS = 4000  # every tick: a session the app has just opened may stand on its trust dialog
 USAGE_EVERY_MS = 30000
 GONE_KEEP_MS = 3600 * 1000
 LOG_MAX = 256 * 1024
@@ -92,6 +92,7 @@ INTEGRITY_EVERY_MS = 60000
 PANES_STALE_OK_MS = 60000
 # an approved action may wait for cr-session (open: up to ~8 s for the registry, close: facts twice)
 JO_MIN_TIME_LEFT_S = 30
+LAST_LOOK_S = 2
 
 
 class Daemon:
@@ -214,6 +215,7 @@ class Daemon:
         except Exception:
             self.log("restart off: " + traceback.format_exc(limit=3))
         self.time_left = lambda: 60.0
+        self.look_s = 0.0
         self.integrity, self.integrity_at = [], 0
         self.archive_pruned = False
         # lines read but not archived yet: a tick that fails in this process keeps them for the next one
@@ -221,7 +223,7 @@ class Daemon:
 
     def tick(self):
         env = self.env
-        now = env.now_ms()
+        now, t0 = env.now_ms(), time.monotonic()
         regs = J.read_registry(env)
         live_key = sorted((r.pid, r.proc_start) for r in regs if r.alive)
         # a failed answer is retried on the next tick (fetched stays None)
@@ -243,6 +245,7 @@ class Daemon:
             self.usage, self.usage_at = J.read_usage(env, now), now
         sessions = J.build_sessions(env, regs, panes, J.read_manifest(env), self.fold, self_name,
                                     self.tr_cache, now)
+        self.look_s = time.monotonic() - t0
         changed = self._diff(sessions, now, tmux_ok)
         if changed:
             self.gen += 1
@@ -285,6 +288,8 @@ class Daemon:
         # archive_pending for the next tick of this process, and a new cron process re-reads them from the old cursor
         # (a crash right here loses one tick of history at most)
         self._archive(now)
+        # before the mail, which may wait, and at any second of the run: Lukáš stands in front of this dialog
+        self._trust(sessions)
         # after status.json: a delivery may wait up to 20 s for its confirmation, the picture must not wait for it
         try:
             self.mail.tick(sessions, self.fold, now, self.time_left)
@@ -295,7 +300,6 @@ class Daemon:
             self.watch.tick(new, sessions, self.fold, self.usage, now, self.time_left)
         except Exception:
             self.log("watch: " + traceback.format_exc(limit=3))
-        # before the alerts: a trust dialog it confirms is no news
         if self.restart and self.time_left() >= JO_MIN_TIME_LEFT_S:
             try:
                 if self.restart.tick(sessions, env.now_ms(), self.time_left):
@@ -359,6 +363,24 @@ class Daemon:
             except Exception:
                 self.log("ops: " + traceback.format_exc(limit=3))
         return status
+
+    def _trust(self, sessions):
+        if self.restart:
+            try:
+                if self.restart.trust(sessions, self.env.now_ms(), self.time_left):
+                    self._write_dstate()
+            except Exception:
+                self.log("trust: " + traceback.format_exc(limit=3))
+
+    def last_look(self):
+        """The folder trust once more at the end of a run: the next tick is 10 s after the last one. Writes no picture."""
+        env = self.env
+        if self.look_s > 1 or self.time_left() < 1:
+            return  # a slow box: the run must end before cron starts the next one
+        regs, panes = J.read_registry(env), env.tmux_panes()
+        if panes is not None:
+            self._trust(J.build_sessions(env, regs, panes, J.read_manifest(env), self.fold,
+                                         J.resolve_self(env, regs, panes, ancestor=False), self.tr_cache, env.now_ms()))
 
     def _archive(self, now):
         """Keeps what the app's rotation drops (jarvislib EVENTS_ARCHIVE_*). Never stops the tick."""
@@ -497,6 +519,12 @@ def _run(a, env, sleep, monotonic):
             if a.once or monotonic() + a.tick >= end:
                 break
             sleep(max(0.0, a.tick - (monotonic() - t0)))
+        if not a.once and not stop:
+            sleep(max(0.0, end - LAST_LOOK_S - monotonic()))
+            try:
+                d.last_look()
+            except Exception:
+                d.log(traceback.format_exc(limit=3))
     return 0
 
 
