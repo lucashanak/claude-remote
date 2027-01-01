@@ -1236,6 +1236,34 @@ User preferences grouped by category:
 | Android | `SharedPreferences` (`"claude_remote"` namespace) |
 | Desktop | `~/.claude-remote/settings.properties` (Java Properties) |
 
+### One desktop app per data folder (`desktop/SingleInstance.kt`)
+
+`PlatformPreferences` on the desktop keeps the whole file in memory and writes it whole, so a second running app would put
+back what the first one changed (and both would be the same device on crd). `main` therefore starts with
+`SingleInstance.claimOrExit()`, before any setting is read: a second start shows the first one's window and ends.
+
+- **Lock.** A `FileLock` on `~/.claude-remote/desktop/app.lock`, held by the kernel for the life of the process. Nothing
+  releases it earlier, so the last writes of a closing app are under it, and a killed app leaves nothing behind. The file is
+  never deleted. Another `user.home` is another app. Deleting the file or renaming the folder while the app runs lets a second
+  app in: the lock stays with the old file. The file holds the process id, only for the message of a second start.
+- **Call.** A Unix socket `show.sock` beside the lock (folder 0700, files 0600). A connection is the whole call; one that sends
+  anything or has ended meanwhile raises nothing. The app answers from the AWT thread: the window is shown, "busy" (no window
+  yet, nothing drawn yet, or closing), or "failed" (showing it threw). It raises the window at most once in 2 s.
+- **Nothing drawn.** On native Wayland the window counts as shown only after its first frame (`FirstFrame`): an app that never
+  drew must not send a second start away as if its window were there. A call asks the window to repaint, so a healthy one answers
+  at the next try. When frames cannot be counted (no skiko layer found), the window counts as shown 15 s after the start.
+- **Waiting.** The second start tries the lock and the call every 100 ms: up to 8 s with an app that says nothing, up to
+  `PendingCloses.EXIT_WAIT_MS` + 5 s with one that is busy (an update, a quick restart). Then it says that the running app
+  shows no window and how to end it, and ends without a write.
+- **No lock** (permissions, a file system without locks): the app runs as if alone, logs `single instance: no lock` and says
+  so in one notification per start. A
+  home too long for a socket path keeps the lock; a second start then ends with that message.
+- **In front.** The window is restored and raised; when no window of the app is active a second later (Wayland leaves that to the
+  compositor), a notification says that the app is already running.
+- **The first update to a version with the lock.** An older app holds none, so a new one started beside it does not notice it and
+  both run: quit the old one first. macOS does that by itself (`relaunchScript`); on Linux the package is replaced under the
+  running app, and the update banner says to quit it and start it again.
+
 ## Session Services
 
 `SessionOrchestrator` used to be a ~4000-line god-class. It is now a thin

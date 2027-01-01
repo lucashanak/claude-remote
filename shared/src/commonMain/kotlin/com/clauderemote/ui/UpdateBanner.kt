@@ -35,7 +35,7 @@ internal fun updateBannerTextColor(state: UpdateState, c: CRColorScheme): Color 
 internal fun UpdateState.handedToInstaller(onAndroid: Boolean): UpdateState = copy(
     downloading = false,
     handedOver = true,
-    statusText = if (onAndroid) "Installer opened. Closed it? Try again." else "Installer opened — finish it, then restart the app.",
+    statusText = if (onAndroid) "Installer opened. Closed it? Try again." else "Installer opened. When it is done, quit Claude Remote and start it again.",
 )
 
 /** How the user's own check ended; null = the banner says it. */
