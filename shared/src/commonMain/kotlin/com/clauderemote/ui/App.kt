@@ -66,7 +66,7 @@ import kotlinx.coroutines.withContext
 
 enum class Screen {
     LAUNCHER, CONNECT, TERMINAL, SETTINGS, LOG_VIEWER, USAGE_DASHBOARD, HISTORY, ACCOUNTS,
-    ACCOUNT_USAGE, VELIN, VOICE_TASKS,
+    ACCOUNT_USAGE, VELIN, VOICE_TASKS, WIKI,
 }
 
 @Composable
@@ -698,7 +698,11 @@ fun App(
     }
 
     // Where Back leads, for the system's Back and every screen's arrow alike (ScreenNav).
-    fun goBack() = nav.back(terminalShown = visibleTabs.any { it.id == activeTabId })
+    fun goBack() {
+        // the wiki has a way back of its own: document by document
+        if (currentScreen == Screen.WIKI && voice?.reader?.back() == true) return
+        nav.back(terminalShown = visibleTabs.any { it.id == activeTabId })
+    }
 
     // Back handler (Android only, no-op on desktop). A drawer or a palette open over the terminal has its own.
     // An open menu or sheet is a window of its own and takes Back first.
@@ -1576,7 +1580,20 @@ fun App(
                     if (voice == null) LaunchedEffect(Unit) { currentScreen = Screen.LAUNCHER }
                     else VoiceTasksScreen(
                         voice, voiceTargets, onBack = { goBack() }, onDictate = { voice.speak(voiceCapture) }, onLook = { voiceDesk?.look(it) },
+                        onWiki = { voice.reader.start(); currentScreen = Screen.WIKI },
                     )
+                }
+
+                Screen.WIKI -> {
+                    if (voice == null) LaunchedEffect(Unit) { currentScreen = Screen.LAUNCHER }
+                    else {
+                        val wikiUrl = voice.overview.collectAsState().value?.wikiUrl
+                        val uri = androidx.compose.ui.platform.LocalUriHandler.current
+                        WikiScreen(voice.reader, wikiUrl, onBack = { goBack() }, openOutside = { url ->
+                            // no browser to open it: the app must not fall over that
+                            runCatching { if (onOpenUrl != null) onOpenUrl(url) else uri.openUri(url) }
+                        })
+                    }
                 }
 
                 Screen.CONNECT -> {
@@ -2299,9 +2316,12 @@ fun App(
         if (currentScreen == Screen.LAUNCHER) VoiceButtonOn(
             com.clauderemote.storage.VoiceButtonScreen.LAUNCHER, dialog = false, home = VOICE_BUTTON_LAUNCHER, modifier = Modifier.windowInsetsPadding(insets).padding(top = 64.dp),
         )
-        if (voice != null && voiceDesk != null) VoicePanel(
+        // an answer waits behind the document it led to; anything else the assistant shows lies over the wiki too
+        if (voice != null && voiceDesk != null && !(currentScreen == Screen.WIKI && voice.phase.collectAsState().value is com.clauderemote.voice.assistant.VoicePhase.Wiki)) VoicePanel(
             voice, voiceCapture, voiceTargets, voiceDesk, onTasks = { currentScreen = Screen.VOICE_TASKS }, overTerminal = terminalOverVoice, onOpenUrl = onOpenUrl,
             enterSaves = !isMobile,
+            onWiki = { voice.reader.start(); currentScreen = Screen.WIKI },
+            onWikiDoc = { url, heading -> voice.reader.openFromOutside(url, heading); currentScreen = Screen.WIKI },
         )
         }
 

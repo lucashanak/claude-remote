@@ -153,7 +153,18 @@ class VoiceAssistant(
     private val newId: () -> String = { UUID.randomUUID().toString() },
     /** The way in the user used last, kept by this device: true = the text field, and then the button opens no microphone. */
     private val mode: VoiceMode = VoiceMode(),
+    wikiRecent: WikiRecent = WikiRecent(),
 ) {
+    /** The wiki read in the app. */
+    val reader = WikiReader(
+        scope, io,
+        object : WikiCalls {
+            override suspend fun find(query: String) = call(VoiceCommand.wikiFind(query), read = VoiceParse::wikiFound)
+            override suspend fun doc(id: String?, url: String?) = call(VoiceCommand.wikiDoc(id, url), read = VoiceParse::wikiDoc)
+        },
+        wikiRecent,
+    )
+
     private val _phase = MutableStateFlow<VoicePhase>(VoicePhase.Idle)
     val phase: StateFlow<VoicePhase> = _phase.asStateFlow()
 

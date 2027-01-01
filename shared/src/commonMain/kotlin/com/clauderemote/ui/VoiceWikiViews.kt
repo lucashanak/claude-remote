@@ -15,6 +15,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.LibraryBooks
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material3.OutlinedTextField
@@ -81,7 +82,10 @@ internal interface VoiceWikiActs {
     fun byVoice()
     /** A new question. */
     fun another()
-    fun open(url: String)
+    /** [heading] = of the passage the answer used. */
+    fun open(url: String, heading: String? = null)
+    /** To the wiki screen; null = the server cannot be read from. */
+    val browse: (() -> Unit)? get() = null
 }
 
 internal object NoVoiceWiki : VoiceWikiActs {
@@ -100,7 +104,7 @@ internal object NoVoiceWiki : VoiceWikiActs {
     override fun askAgain() {}
     override fun byVoice() {}
     override fun another() {}
-    override fun open(url: String) {}
+    override fun open(url: String, heading: String?) {}
 }
 
 /** What a hardware key does in the field. */
@@ -136,6 +140,7 @@ internal fun VoiceQuestionView(
     if (heard != null) VoiceListeningTitle(heard, "Poslouchám otázku")
     else Row(verticalAlignment = Alignment.CenterVertically) {
         VoiceTitle(if (question) "Otázka pro wiki" else "Napsat", Modifier.weight(1f))
+        VoiceBrowseIcon(acts)
         IconButton(onClick = acts::byVoice) { Icon(Icons.Default.Mic, contentDescription = "Nadiktovat", tint = c.accent) }
         IconButton(onClick = onClose) { Icon(Icons.Default.Close, contentDescription = "Zavřít", tint = c.textDim) }
     }
@@ -247,7 +252,7 @@ internal fun VoiceWikiView(phase: VoicePhase.Wiki, clock: () -> Long, acts: Voic
                 cited.forEach { (i, d) ->
                     val url = d.url
                     if (url == null) Text(titled(i, d), style = CRType.cardTitle, color = c.textDim)
-                    else VoiceCite(titled(i, d)) { acts.open(url) }
+                    else VoiceCite(titled(i, d)) { acts.open(url, d.heading) }
                 }
             }
         }
@@ -256,14 +261,20 @@ internal fun VoiceWikiView(phase: VoicePhase.Wiki, clock: () -> Long, acts: Voic
             if (docs.isEmpty()) Text("Nenašel jsem žádný dokument.", style = CRType.bodyDim, color = c.textDim)
             else {
                 Text("Dokumenty", style = CRType.monoTiny, color = c.textDim)
-                docs.forEach { (i, d) -> VoiceDocCard(d, titled(i, d), clock(), acts::open) }
+                docs.forEach { (i, d) -> VoiceDocCard(d, titled(i, d), clock()) { acts.open(it, d.heading) } }
             }
         }
     }
     VoiceActions(Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
         VoiceAction("Napsat otázku", { acts.write(phase.text) })
+        acts.browse?.let { VoiceAction("Procházet wiki", it, color = c.textDim) }
         VoiceAction("Další otázka", acts::another, style = VoiceButtonStyle.OUTLINED, icon = Icons.Default.Mic)
     }
+}
+
+@Composable
+internal fun VoiceBrowseIcon(acts: VoiceWikiActs) {
+    acts.browse?.let { IconButton(onClick = it) { Icon(Icons.AutoMirrored.Filled.LibraryBooks, contentDescription = "Wiki", tint = CRTheme.colors.accent) } }
 }
 
 /** A source of the answer: a line of its own, as high as a finger. */

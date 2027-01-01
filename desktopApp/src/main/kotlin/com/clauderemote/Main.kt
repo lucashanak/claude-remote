@@ -295,6 +295,7 @@ private fun runApp() = application {
         com.clauderemote.voice.assistant.VoiceQueue(File(System.getProperty("user.home"), ".claude-remote/voice-queue")),
         switchedOn = { appSettings.voiceAssistantEnabled },
         mode = com.clauderemote.voice.assistant.VoiceMode({ appSettings.voiceTextMode }, { appSettings.voiceTextMode = it }),
+        wikiRecent = com.clauderemote.voice.assistant.WikiRecent({ appSettings.wikiRecent }, { appSettings.wikiRecent = it }),
     )
     val sshKeyManager = com.clauderemote.connection.SshKeyManager(prefs)
 

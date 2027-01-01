@@ -1038,6 +1038,16 @@ address or no key), `no-answer`, `gone`, `bad-request` (and `internal`), the Cze
 - **It is seen to listen**: while the microphone records (`VoiceCaptureListener.onOpen` to the end of speech) the icon pulses and
   large bars move, also in power saving; before and after they stand. The bars show no level, the engines report none. Android's own
   voice dialog reports no open microphone, it covers the panel anyway.
+- **Reading the wiki** (`wiki-find`/`wiki-doc`, `voice/assistant/WikiReader.kt`, `ui/WikiScreen.kt`, `ui/WikiMarkdown.kt`). Offered
+  only while `state.wiki.read`; without it a document of an answer opens in the browser as before. Entry: the icon in the
+  assistant's panel and on the tasks screen, or a document of an answer (at its `heading`; the answer waits behind the screen and
+  Back returns to it). The search asks 400 ms after the last key and drops every answer but the newest question's. The way back
+  holds each document's text and list position in memory; the device keeps only the last 10 ids and titles (`wiki_recent`). A
+  document is cut into the markdown parser's top blocks (long lists into pieces) for a lazy list, each drawn by the chat's
+  `RichBody` without file links; images become links, html stays text. Links go through `wikiTarget`: `https` `/doc/…` of the
+  configured wiki opens in the app, `#…` jumps, other web and mail links go to the browser, everything else (other schemes, a
+  name before the host) does nothing. A selection stays inside one block. `WikiDocumentPane` is self-contained (own bar and
+  contents sheet) so it can stand as a panel.
 
 ### Reading Claude's input box
 

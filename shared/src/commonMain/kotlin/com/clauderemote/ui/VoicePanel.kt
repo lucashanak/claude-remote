@@ -111,6 +111,10 @@ internal fun VoicePanel(
     onOpenUrl: ((String) -> Unit)? = null,
     /** A hardware keyboard: Enter in the field is Uložit, Shift+Enter a new line, Escape closes. */
     enterSaves: Boolean = false,
+    /** The wiki screen; null = the app has none. */
+    onWiki: (() -> Unit)? = null,
+    /** A document of the wiki, read in the app. */
+    onWikiDoc: (url: String, heading: String?) -> Unit = { _, _ -> },
 ) {
     val phase by assistant.phase.collectAsState()
     if (phase == VoicePhase.Idle) return
@@ -135,7 +139,9 @@ internal fun VoicePanel(
         override fun askAgain() = assistant.askAgain()
         override fun byVoice() = assistant.speakMore(capture)
         override fun another() = assistant.askByVoice(capture)
-        override fun open(url: String) {
+        override val browse = onWiki?.takeIf { overview?.wikiRead == true }?.let { go -> { assistant.dismiss(); go() } }
+        override fun open(url: String, heading: String?) {
+            if (overview?.wikiRead == true && onWiki != null && wikiTarget(url, overview?.wikiUrl) is WikiLinkTarget.Doc) return onWikiDoc(url, heading)
             // no browser to open it: the app must not fall over that
             runCatching { if (onOpenUrl != null) onOpenUrl(url) else uri.openUri(url) }
         }
@@ -282,6 +288,7 @@ internal fun VoicePanelBody(
             }
             Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                 VoiceAction("Úkoly a poznámky", onTasks, Modifier.weight(1f, fill = false))
+                VoiceBrowseIcon(wiki)
                 VoiceAction("Další", onDictate, style = VoiceButtonStyle.OUTLINED, icon = Icons.Default.Mic)
             }
         }

@@ -63,6 +63,19 @@ internal class ComponentRig private constructor(private val scene: androidx.comp
         frames()
     }
 
+    /** A real tap on the first character of [part] of a drawn text: a link has no node of its own to click. */
+    suspend fun tapText(part: String) {
+        val node = nodes(false).first { n -> n.config.getOrNull(SemanticsProperties.Text).orEmpty().any { part in it.text } }
+        val layouts = ArrayList<androidx.compose.ui.text.TextLayoutResult>()
+        node.config[SemanticsActions.GetTextLayoutResult].action!!.invoke(layouts)
+        val layout = layouts.single()
+        val at = layout.getBoundingBox(layout.layoutInput.text.text.indexOf(part) + 1).center + node.positionInRoot
+        scene.sendPointerEvent(androidx.compose.ui.input.pointer.PointerEventType.Press, at)
+        frames(1)
+        scene.sendPointerEvent(androidx.compose.ui.input.pointer.PointerEventType.Release, at)
+        frames()
+    }
+
     fun pixels(): Bitmap = surface.makeImageSnapshot().use { Bitmap.makeFromImage(it) }
 
     companion object {

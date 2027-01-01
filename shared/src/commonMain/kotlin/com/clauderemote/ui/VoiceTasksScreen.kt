@@ -31,6 +31,7 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.LibraryBooks
 import androidx.compose.material.icons.automirrored.filled.MenuBook
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.CalendarToday
@@ -107,6 +108,8 @@ internal fun VoiceTasksScreen(
     /** Show a session (tmux name). */
     onLook: (String) -> Unit,
     start: VoiceTab = VoiceTab.TODAY,
+    /** The wiki screen. */
+    onWiki: (() -> Unit)? = null,
     clock: () -> Long = System::currentTimeMillis,
 ) {
     val c = CRTheme.colors
@@ -146,6 +149,9 @@ internal fun VoiceTasksScreen(
                 title = { Text("Úkoly a poznámky", style = CRType.cardTitle) },
                 navigationIcon = { IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Zpět") } },
                 actions = {
+                    if (onWiki != null && overview?.wikiRead == true) {
+                        IconButton(onClick = onWiki) { Icon(Icons.AutoMirrored.Filled.LibraryBooks, "Wiki", tint = c.textDim) }
+                    }
                     // the newest note the server wrote: its own link, never one made up here
                     overview?.notes?.firstNotNullOfOrNull { it.url }?.let { url ->
                         IconButton(onClick = { uri.openUri(url) }) { Icon(Icons.AutoMirrored.Filled.MenuBook, "Otevřít poslední poznámku ve wiki", tint = c.textDim) }

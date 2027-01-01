@@ -24,6 +24,7 @@ internal object VoiceHolder {
         // whichever orchestrator is current, also after a recreation
         OrchestratorVoiceLink(OrchestratorHolder.current), VoiceQueue(dir), switchedOn = { settings.voiceAssistantEnabled },
         mode = VoiceMode({ settings.voiceTextMode }, { settings.voiceTextMode = it }),
+        wikiRecent = com.clauderemote.voice.assistant.WikiRecent({ settings.wikiRecent }, { settings.wikiRecent = it }),
     ).also { made ->
         assistant = made
         // the home screen widget shows what the app has read, and nothing it would have to fetch itself

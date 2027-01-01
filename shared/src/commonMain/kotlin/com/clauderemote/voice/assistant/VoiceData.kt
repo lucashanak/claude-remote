@@ -126,6 +126,8 @@ data class VoiceDoc(
     val title: String, val url: String?, val updatedMs: Long?, val excerpt: String,
     /** The address as the server sent it, never opened: [url] is made of it when the wiki's own is known. */
     val address: String? = url,
+    /** The heading of the passage the search used. */
+    val heading: String? = null,
 )
 
 /** The links that lead to [wiki], once its address is known. */
@@ -157,6 +159,8 @@ data class VoiceOverview(
     val wiki: Boolean = false,
     /** The wiki's own address, the only one links lead to; null = the server names none. */
     val wikiUrl: String? = null,
+    /** The server has `wiki-find` and `wiki-doc`: a document can be read in the app. */
+    val wikiRead: Boolean = false,
 )
 
 /** The answer to one action: whatever the server gave back of the thing it changed. */
@@ -205,6 +209,26 @@ class VoiceCommand internal constructor(internal val verb: String, internal val 
         /** A search takes under 3 s, with a model to load first some ten more. */
         private const val ASK_MS = 20_000L
 
+        /** The server waits ~2 s for the model; a document may be large. */
+        private const val FIND_MS = 15_000L
+        private const val DOC_MS = 20_000L
+        private const val FIND_ROWS = 20
+        private const val MAX_QUERY = 300
+        private const val MAX_URL = 1_000
+
+        /** An empty [query] gives the documents changed last. */
+        fun wikiFind(query: String) =
+            VoiceCommand("wiki-find", buildJsonObject { put("v", 1); put("q", query.take(MAX_QUERY)); put("limit", FIND_ROWS) }, FIND_MS)
+
+        fun wikiDoc(id: String?, url: String?) = VoiceCommand(
+            "wiki-doc",
+            buildJsonObject {
+                put("v", 1)
+                if (id != null) put("id", id) else put("url", url.orEmpty().take(MAX_URL))
+            },
+            DOC_MS,
+        )
+
         /** [atMs] = when it was said: a dictation that waited on the device still means its own "zítra". */
         fun submit(id: String, text: String, atMs: Long) =
             VoiceCommand("submit", buildJsonObject { put("v", 1); put("id", id); put("text", text); put("at", atMs) }, SUBMIT_MS)
@@ -246,6 +270,9 @@ internal object VoiceParse {
     private const val MAX_TITLE = 200
     private const val MAX_EXCERPT = 300
     private const val MAX_ANSWER = 6_000
+    private const val MAX_HITS = 20
+    // the server cuts long before this
+    private const val MAX_DOC = 400_000
     private val SCREENS = setOf("velin", "tasks", "settings", "history", "launcher")
 
     /** [stdout] of [StdinScript.EXEC]; null = the exec did not answer. */
@@ -254,7 +281,7 @@ internal object VoiceParse {
         val lines = out.lineSequence().map { it.trim() }.filter { it.isNotEmpty() }.toList()
         val o = lines.lastOrNull { it.startsWith("{") }?.let { json(it) }
             ?: return if (VoiceCommand.MISSING in lines) VoiceReply.Missing else VoiceReply.NoAnswer
-        if (o.flag("ok") != true) return VoiceReply.Refused(o.str("error").orEmpty(), o.str("message")?.takeIf { it.isNotBlank() } ?: NO_REASON)
+        if (o.flag("ok") != true) return VoiceReply.Refused(o.str("error").orEmpty(), (o.str("say") ?: o.str("message"))?.takeIf { it.isNotBlank() } ?: NO_REASON)
         return read(o)?.let { VoiceReply.Ok(it) } ?: VoiceReply.NoAnswer
     }
 
@@ -271,6 +298,7 @@ internal object VoiceParse {
     fun overview(o: JsonObject) = VoiceOverview(
         o.flag("enabled") ?: true, o.ms("now"), o.rows("todos", ::todo), o.rows("reminders", ::reminder), o.rows("inbox", ::dictation),
         o.rows("notes") { note(it, wikiAddress(o)) }, wiki = o["wiki"] is JsonObject, wikiUrl = wikiAddress(o),
+        wikiRead = (o["wiki"] as? JsonObject)?.flag("read") == true,
     )
 
     fun ask(o: JsonObject, wikiUrl: String?): VoiceAsk? {
@@ -288,10 +316,34 @@ internal object VoiceParse {
             val d = row as? JsonObject
             VoiceDoc(
                 d?.str("title").orEmpty().take(MAX_TITLE), d?.str("url")?.let { wikiLink(it, wikiUrl) }, d?.ms("updated"), d?.str("excerpt").orEmpty().take(MAX_EXCERPT), d?.str("url"),
+                d?.str("heading")?.take(MAX_TITLE)?.takeIf { it.isNotBlank() },
             )
         }
         val cites = (a["cites"] as? JsonArray).orEmpty().mapNotNull { c -> (c as? JsonPrimitive)?.takeIf { !it.isString }?.intOrNull }
         return VoiceAsk(id, state, docs, answer.takeIf { state == VoiceAnswerState.ANSWERED }, cites.filter { it in docs.indices }.distinct())
+    }
+
+    fun wikiFound(o: JsonObject): WikiFound? {
+        if (o["docs"] !is JsonArray) return null
+        return WikiFound(
+            o.rows("docs") { d ->
+                d.str("id")?.let { id ->
+                    WikiHit(
+                        id, d.str("title").orEmpty().take(MAX_TITLE), d.str("url"), d.ms("updatedMs"),
+                        d.str("heading")?.takeIf { it.isNotBlank() }, d.str("excerpt").orEmpty().take(MAX_EXCERPT),
+                    )
+                }
+            }.take(MAX_HITS),
+            o.flag("words") == true,
+        )
+    }
+
+    fun wikiDoc(o: JsonObject): WikiDoc? {
+        val text = o.str("text") ?: return null
+        return WikiDoc(
+            o.str("id") ?: return null, o.str("title").orEmpty().take(MAX_TITLE), o.str("url"), o.ms("updatedMs"),
+            text.take(MAX_DOC), o.flag("cut") == true || text.length > MAX_DOC,
+        )
     }
 
     fun item(o: JsonObject): VoiceItem? {

@@ -551,6 +551,11 @@ class AppSettings(private val prefs: KeyValueStore) {
         get() = prefs.getBoolean("voice_assistant_enabled", true)
         set(value) = prefs.putBoolean("voice_assistant_enabled", value)
 
+    /** The wiki documents opened last: ids and titles, no texts. */
+    var wikiRecent: String
+        get() = prefs.getString("wiki_recent", "")
+        set(value) = prefs.putString("wiki_recent", value)
+
     /** The way into the voice panel used last: true = writing, the button then opens no microphone. */
     var voiceTextMode: Boolean
         get() = prefs.getBoolean("voice_text_mode", false)
