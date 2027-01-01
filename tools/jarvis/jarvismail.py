@@ -138,7 +138,7 @@ SEND_ASKS = re.compile(rf"(?<!\w){ORDER_VERB}\s+(?:mi|nam)(?!\w)|(?<!\w)at\s+vim
 # … or only when something happens
 ORDER_IF = re.compile(r"(?<!\w)(?:az|jestli\w*|pokud|pokial|kdyby\w*|kdyz|jakmile|dokud|ledaze|v\s+pripade)(?!\w)")
 # … or not yet
-ORDER_FIRST = re.compile(r"(?<!\w)(?:nejdriv|nejprve|napred|predem|nez)(?!\w)")
+ORDER_FIRST = re.compile(r"(?<!\w)(?<!co )(?:nejdriv|nejprve|napred|predem|nez)(?!\w)")
 # … or takes it back: of the sessions this sentence names, of all when it names none
 ORDER_BACK = re.compile(r"(?<!\w)(?:nepis|neposilej|neposli|nerikej|nerikejte|nezadavej|nezadej|nevyrizuj|nepovidej|nevzkazuj|"
                         r"nepopohanej|vlastne|radeji|radsi|pockej|zrus|nech\s+(?:to|toho|ho|ji)|(?:jeste|zatim)\s+ne|"
@@ -154,6 +154,14 @@ ORDER_WAIT = re.compile(r"(?<!\w)(?:zitra|pozitri|rano|vecer|pozdeji|potom|zepte
 # … and a question about the order itself
 ORDER_DOUBT = re.compile(r"(?<!\w)(?:co\s+(?:myslis|rikas|ty\s+na)|je\s+to|neni\s+to|bude\s+to|souhlasis|muze\w*|mam|ma\s+to|vadi|nevadi|nevadilo)"
                          r"(?!\w)|^(?:ano|jo|ne|ok|dobre)$")
+# … or takes the order off. No list of such words ends, so a remark of up to three words that names nobody and is none of
+# ORDER_ASIDE stops it too: one more "Ano?" costs less than a message he took back
+ORDER_OFF = re.compile(r"(?<!\w)(?:zrusit|rusim|neposilat|neposlat|nedelat|neodesilat|nechci|nechme|nech\w*\s+(?:to|toho|byt)|(?:ta|a|no|ale)k?\s+nic|"
+                       r"zpatky|odvolavam|neplati|ignoruj\w*|skrtni|pockat|vydrz|vyckej|(?:neni|nebude)\s+(?:potreba|treba|nutne)|blbost|"
+                       r"(?:jen|jenom)\s+navrh|chci\s+(?:to|ho|ji)\s+(?:\w+\s+)?videt|prectu|podivam|za\s+(?:\w+\s+)?(?:chvil\w*|hodin\w*|minut\w*|den|dny|tyden)|"
+                       r"po\s+(?:obede|veceri|praci))(?!\w)")
+ORDER_ASIDE = re.compile(r"(?:dekuj\w*|diky|dik|prosim|ok|okej|oukej|super|jasne|dobre|hotovo|hned|ihned|(?:co\s+)?nej\w+|spech\w*|je\s+to|"
+                         r"a|at|i|pak)(?!\w)")
 # the same in one sentence: "…, ať pushne, nebo ne", "…, teda Extrakci"
 ORDER_TAIL = re.compile(r"(?<!\w)nebo\s+(?:radsi\s+)?ne(?!\w)|,\s*(?:teda|tedy|respektive)(?!\w)")
 # before an order a bare "ne" answers something else
@@ -463,10 +471,10 @@ def _clause_order(s, names, before, him):
     return (names.listed(m.group(1), nominative=True) or set()) if m and _let_him(m.group(2)) else set()
 
 
-def _clause_more(s, names):
+def _clause_more(s, names, start=None):
     """"řekni X, ať skončí, a Y, ať začne": the sessions behind the first one. Not "ať projde X a Y, ať …"."""
     first, out = re.search(r"\sat\s", s), set()
-    at = first.end() if first and ":" not in s else len(s)
+    at = start if start is not None else first.end() if first and ":" not in s else len(s)
     for m in ORDER_MORE.finditer(s, at):
         between, at = s[at:m.start()], m.end()
         got = names.listed(m.group(2))
@@ -483,7 +491,7 @@ def _second_thought(s, asks, here, out):
     about = not here or bool(here & out)
     if (ORDER_IF.search(s) or ORDER_FIRST.search(s)) and not (asks and here):
         return True
-    return about and bool(SEND_ASKS.search(s) or ORDER_WAIT.search(s) or asks and ORDER_DOUBT.search(s))
+    return about and bool(SEND_ASKS.search(s) or ORDER_OFF.search(s) or ORDER_WAIT.search(s) or asks and ORDER_DOUBT.search(s))
 
 
 def _without_quotes(prompt):
@@ -532,7 +540,10 @@ def send_orders(prompt, sessions):
                 if not more:
                     break  # "zjisti stav a napiš X, ať …": what comes first is not ours to skip
                 got |= more | _clause_more(clause, names)
-        if out and not got and _second_thought(s, asks, here, out):
+        if out and not got and not asks:
+            got = _clause_more(", " + s, names, 0)  # "Řekni X, ať …. A Y, ať …."
+        if out and not got and (_second_thought(s, asks, here, out)
+                                or not asks and not here and len(s.split()) <= 3 and not ORDER_ASIDE.match(s)):
             return []
         if not out and not got and not asks and not here and (ORDER_FIRST.search(s) or re.match(rf"(?:\w+\s+){{0,2}}{ORDER_IF.pattern}", s)):
             return []  # "Až doběhnou testy. Řekni X, ať …"

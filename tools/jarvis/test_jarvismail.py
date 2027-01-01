@@ -2156,13 +2156,21 @@ class PlainOrderTest(unittest.TestCase):
                       "Pardon, extrakci.", "Spíš Extrakci.", "Stop, Extrakci.", "Teda extrakci.", "Nebo ne, nedělej to.", "Ne ještě.", "Ne teď.", "Beru zpět.",
                       "Ale až zítra po mé kontrole.", "Ukaž mi to.", "Přečti mi to.", "Ne!", "Děkuju. Ale až doběhne Extrakce."):
             self.check([], "Řekni Kompasu, ať to nasadí. " + later, "Řekni Kompas: pushni. " + later)
+        for later in ("Tak nic.", "Nechci.", "Zrušit.", "Ruším to.", "Neposílat!", "Nedělat.", "Beru to zpátky.", "Odvolávám.", "To neplatí.",
+                      "Ignoruj to.", "Škrtni to.", "Počkat.", "Vydrž.", "Vyčkej.", "Necháme to být.", "Není potřeba.", "Blbost.", "Jen návrh.",
+                      "Chci to vidět.", "Přečtu si to.", "Ale za hodinu.", "Po obědě.", "Já to totiž chci nejdřív vidět já sám.",
+                      "Tak to dneska už radši nechme být."):
+            self.check([], "Řekni Kompasu, ať to nasadí. " + later, "Řekni Kompas: pushni. " + later)
+        self.check([], "Řekni Kompasu, ať to nasadí. Kdepak.", "Řekni Kompasu, ať to nasadí. Houby s octem.")
         self.check([], "Řekni kompasu, ať nasadí… ale jen jestli projdou testy", "Řekni kompasu, ať nasadí, tzn. až bude zelené CI",
                    "ať kompas pushne, nebo ne", "řekni kompasu, ať skončí, teda extrakci", "řekni kompasu, ať skončí (ale až zítra)",
                    "řekni Kompasu, ať skončí. Ne, řekni Extrakci, ať skončí.")
 
     def test_a_later_sentence_about_something_else_does_not(self):
-        for later in ("A co Extrakce?", "Kolik je hodin?", "Děkuju.", "Ukaž mi, co dělá Extrakce.", "Extrakci nic neposílej.", "Extrakci ne."):
+        for later in ("A co Extrakce?", "Kolik je hodin?", "Děkuju.", "Ukaž mi, co dělá Extrakce.", "Extrakci nic neposílej.", "Extrakci ne.",
+                      "Díky moc.", "Spěchá to.", "Je to důležité.", "Co nejdřív.", "A pushne."):
             self.check(["Kompas"], "Řekni Kompasu, ať skončí. " + later)
+        self.check(["Kompas", "Extrakce"], "Řekni Kompasu, ať pushne. A Extrakci, ať počká.", "Řekni Kompasu, ať pushne. A Extrakce ať počká.")
 
     def test_a_bare_word_before_the_order(self):
         self.check(["Kompas"], "Ne. Řekni kompasu, ať skončí.", "ne, řekni kompasu, ať skončí", "Počkej, řekni kompasu, ať skončí.",
@@ -2220,9 +2228,13 @@ class PlainOrderTest(unittest.TestCase):
         "stop-other": ("            if not here or out and here.isdisjoint(out) and ORDER_STOP.search(s):", "            if not here:",
                        "test_a_later_sentence_stops_it"),
         "turn": ("if ORDER_TURN.match(s):", "if False:", "test_a_later_sentence_stops_it"),
-        "second": ("if out and not got and _second_thought(s, asks, here, out):", "if False:", "test_a_later_sentence_stops_it"),
+        "second": ("if out and not got and (_second_thought(s, asks, here, out)", "if False and (_second_thought(s, asks, here, out)", "test_a_later_sentence_stops_it"),
         "second-if": ("if (ORDER_IF.search(s) or ORDER_FIRST.search(s)) and not (asks and here):", "if False:", "test_a_later_sentence_stops_it"),
         "second-wait": ("ORDER_WAIT.search(s) or asks and", "asks and", "test_a_later_sentence_stops_it"),
+        "second-off": ("ORDER_OFF.search(s) or", "", "test_a_later_sentence_stops_it"),
+        "second-short": ("and len(s.split()) <= 3", "and False", "test_a_later_sentence_stops_it"),
+        "second-aside": (" and not ORDER_ASIDE.match(s)", "", "test_a_later_sentence_about_something_else_does_not"),
+        "second-more": ('got = _clause_more(", " + s, names, 0)', "pass", "test_a_later_sentence_about_something_else_does_not"),
         "second-ask": ("return about and bool(SEND_ASKS.search(s) or", "return about and bool(", "test_a_later_sentence_stops_it"),
         "second-doubt": ("or asks and ORDER_DOUBT.search(s))", ")", "test_a_later_sentence_stops_it"),
         "about": ("return about and bool(", "return bool(", "test_a_later_sentence_about_something_else_does_not"),
@@ -2404,7 +2416,7 @@ class HisEveningTest(EveningBase):
             self.assertEqual(self.m.get(rec["id"])["state"], "dropped", no)
         self.lukas_says("co by měl dělat ten první?", said="Nic.")
         rec = self.propose(NOTES)
-        for other in ("nech to na zítra a zavři Extrakci", "stop?", "jak je na tom Extrakce"):
+        for other in ("ne, ale pošli to", "nech to na zítra a zavři Extrakci", "stop?", "jak je na tom Extrakce"):
             self.lukas_says(other, said=rec["ask"])
             self.assertEqual(self.m.get(rec["id"])["state"], "proposed", other)
 

@@ -340,7 +340,9 @@ def is_no(words, heard=False):
     said = re.findall(r"\w+", no)
     if not heard or not said or "?" in no or len(said) > 12 or re.search(r"(?<!\w)[mx]-\d{8}t", no):
         return False
-    return said[0] == "ne" or not NO_WORDS.isdisjoint(said) and NO_WORDS | NO_BESIDE >= set(said)
+    if said[0] == "ne":
+        return not re.search(r"(?<!\w)(?:po|ode)sli(?!\w)", no)  # "ne, ale pošli to"
+    return not NO_WORDS.isdisjoint(said) and NO_WORDS | NO_BESIDE >= set(said)
 
 
 def heard_any(rec, transcript, current=None):
