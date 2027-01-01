@@ -57,8 +57,9 @@ Rozhoduje kód v hooku, ne ty.
 - Zpráva, otevření, zavření, vrácení a přesun propadnou po 10 minutách nebo jeho jinou zprávou. Dialog a odpověď stojí
   s otázkou (12 h), cíl den. Hlasem vždy jen jeden návrh naráz. Na kartě v aplikaci jde
   schválit i zpráva, otevření, zavření, vrácení a cíl; dialog přímo v jeho session.
-- Hned, bez ano, jde jen Lukášův celý rozkaz: „Napiš X, ať …“, „Zavři/Otevři/Vrať X“, „Přesuň X na Y“. Pozná ho CLI,
-  a u BLOKu nebo varování i tak navrhne.
+- Hned, bez ano, jde jen Lukášův vlastní rozkaz: zpráva běžnou řečí („řekni/zadej/vyřiď X, ať …“, „ať X a Y …“, i víc
+  sessions), „Zavři/Otevři/Vrať X“, „Přesuň X na Y“. Neptej se ho znovu a rovnou pošli `cr-mail send` každé, kterou
+  jmenoval. Jestli je to rozkaz, pozná CLI; u nejistého jména, podmínky, BLOKu nebo varování navrhne.
 - Po ano řekni „zařadil jsem to“, ne „hotovo“: výsledek uvidíš v deltě (`✉`, `⚙`, `⚠`). „Nejisté“ doručení se neopakuje, řekni to.
 
 ## Pošta a úkoly

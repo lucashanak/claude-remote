@@ -106,12 +106,42 @@ APPROVE = re.compile(r"^\s*(ano|jo|ok|jasne|potvrd(?:\s+to)?|schval(?:\s+to)?|pr
 # "zamítni x-…", "x-… nedělej" and "co je x-…?" approved it while any mention did, and a list of the words that say no
 # never ends.
 ID_YES = r"(?:ano|schval|potvrd|posli|proved)"
-# F5g B2 (H1; before it any imperative anywhere was enough, so "řekni mi, na co se ptá soniox" sent soniox a message):
-# mail goes out at once only on a prompt that is, as a whole and on one line, the order "[Jarvisi,] řekni|napiš|pošli|
-# vzkaž [do] <session>, ať …" or "… <session>: …". On `yes_fold`, so the verbs are without diacritics.
-SEND_ORDER = r"(?:jarvisi\s*,?\s+)?(?:rekni|napis|posli|vzkaz)(?:te)?\s+(?:do\s+)?%s(?:\s*,?\s+at\s+|\s*:\s*)\S.*"
-# … and never when he asks for something to be told to HIM, or asks at all
-SEND_ASKS = re.compile(r"\?|(?<!\w)(?:rekni|napis|posli|vzkaz|odpovez|dej)(?:te)?\s+(?:mi|nam)(?!\w)|(?<!\w)at\s+vim(?!\w)")
+# F10 A (F5g B2 before it knew one shape only): Lukáš's own order to a session in plain words, `send_orders`. Judged by
+# sentences, on `yes_fold`, and a sentence counts only as a whole from its first word: "řekni mi, na co se ptá soniox"
+# once sent soniox a message. What is not certain stays a proposal.
+ORDER_MAX = 2000  # a longer prompt is no spoken order, and the hook has to stay fast
+ORDER_LEAD = r"(?:(?:jarvisi|hele|hej|ok|dobre|jasne|super|prosim|tak|takze|a|jo|ano|no|diky|taky|jeste|hned|ted)\s*,?\s+)*"
+ORDER_VERB = r"(?:rekni|napis|posli|vzkaz|zadej|vyrid|povez|popozen|dej)(?:te)?"
+ORDER_SAY = re.compile(ORDER_LEAD + rf"({ORDER_VERB})\s+(.+?)(?:\s*,?\s+(?:at|aby|ze\s+ma(?:ji)?)\s+|\s*:\s+)\S.*")
+ORDER_PUSH = re.compile(ORDER_LEAD + r"popozen(?:te)?\s+(.+)")
+ORDER_LET = re.compile(ORDER_LEAD + r"at\s+(\S.*)")
+ORDER_NAME = re.compile(ORDER_LEAD + r"(\S.*?)\s*,?\s+at\s+(\S.*)")
+# "… a ať Y …", "… a řekni Y, …": the next order of the same sentence
+ORDER_NEXT = re.compile(rf"\s*,?\s+(?:a|i)\s+(?={ORDER_VERB}\s|at\s)")
+# "zadej session, co na tom pracují, ať …": the sessions the sentence before it named
+ORDER_THEM = re.compile(r"(?:jim|obema|(?:tem|te)\s+session\w*|(?:(?:tem|te|tomu)\s+)?session\w*\s*,?\s+(?:co|kter\w+)\s+"
+                        r"(?:na\s+(?:tom|nich)|tam|to)\s+\w+)")
+# words beside the name that say nothing about the target
+ORDER_FILL = frozenset("do pro session sessions sessione sessiony sessionu zpravu zpravy ukol ukoly vedet prosim hned taky "
+                       "jeste".split())
+# never an order: he wants it told to HIM …
+SEND_ASKS = re.compile(rf"(?<!\w){ORDER_VERB}\s+(?:mi|nam)(?!\w)|(?<!\w)at\s+vim(?!\w)|(?<!\w)(?:ukaz|precti)(?!\w)")
+# … or only when something happens
+ORDER_IF = re.compile(r"(?<!\w)(?:az|jestli\w*|pokud|pokial|kdyby\w*|kdyz|jakmile|dokud|ledaze|v\s+pripade)(?!\w)")
+# … or takes it back: of the sessions this sentence names, of all when it names none
+ORDER_BACK = re.compile(r"(?<!\w)(?:nepis|neposilej|neposli|nerikej|nerikejte|nezadavej|nezadej|nevyrizuj|nepovidej|nevzkazuj|"
+                        r"nepopohanej|vlastne|radeji|radsi|pockej|zrus|nech\s+(?:to|toho|ho|ji)|(?:jeste|zatim)\s+ne|"
+                        r"(?:nic|nikomu)\s+ne\w+j)(?:te)?(?!\w)|^ne(?:\s*,|$)")
+# after "ať X": said to Jarvis, about Lukáš himself or about somebody else, not what X is to do
+LET_NOT = re.compile(r"(?<!\w)(?:mi|nam|nikdo|muzu|chci|stihnu)(?!\w)")
+# an alias that is an everyday word catches no sentence: it counts only as "session test" or by the whole tmux name
+COMMON_WORDS = frozenset(
+    "test testy app apka apky aplikace web weby server servery docs dokumentace api main build deploy git repo issue issues "
+    "review reviews wiki data kod plan plany mail maily prace projekt projekty ukol ukoly oprava opravy chyba chyby bug bugy "
+    "release verze log logy zprava zpravy text texty databaze db backend frontend design session sessions claude jarvis local "
+    "dev prod cloud agent agenti script skript notes poznamky todo hlavni novy nova nove stary stara dalsi prvni druha vsechno "
+    "vsechny vse nic neco tohle ten ta to on ona oni".split())
+_ENDINGS = frozenset("a e i o u y em ou um am ech ich ach ami emi ovi uv ove".split())
 # F5g B2: a target that asks Lukáš something would take the line for the answer
 ASKING = ("question", "ask", "perm", "waiting")
 # F5g B3: a longer message cannot be approved by ear
@@ -233,17 +263,166 @@ def validate_text(text, max_len=TEXT_MAX, what="text"):
     return t, None
 
 
-def send_order(prompt, sessions):
-    """F5g B2: the one session (tmux name) a whole-prompt order SEND_ORDER sends something to, or None."""
-    if not isinstance(prompt, str) or len(prompt.strip().splitlines()) != 1:
-        return None
-    p = yes_fold(prompt.strip())
-    if SEND_ASKS.search(p):
-        return None
-    hits = {name for name, s in (sessions or {}).items() if isinstance(s, dict)
-            for key in (name, s.get("alias"), s.get("short"))
-            if isinstance(key, str) and key and re.fullmatch(SEND_ORDER % re.escape(yes_fold(key)), p)}
-    return hits.pop() if len(hits) == 1 else None
+def _tokens(s):
+    return [t for t in re.split(r"[\W_]+", yes_fold(s)) if t]
+
+
+def _inflected(key, word):
+    """"kompasu" for "kompas", "extrakci" for "extrakce": the same stem of four letters at least, another Czech ending."""
+    return any(len(stem) >= 4 and word.startswith(stem) and word[len(stem):] in _ENDINGS
+               for stem in {key, key[:-1] if key[-1] in "aeiouy" else key})
+
+
+class SpokenNames:
+    """F10 A: the sessions as Lukáš says them. Blanks, dashes, case and diacritics never matter. An exact name wins; an
+    inflected or a partial one counts only when a single live session fits."""
+
+    def __init__(self, sessions):
+        self.keys = {}
+        for name, s in (sessions or {}).items():
+            if isinstance(s, dict) and not s.get("self"):
+                raw = [name, name[len(J.SERVER_PREFIX):] if name.startswith(J.SERVER_PREFIX) else None, s.get("alias"),
+                       s.get("short")]
+                keys = {tuple(_tokens(k)) for k in raw if isinstance(k, str)} - {()}
+                self.keys[name] = (keys, s.get("state") not in ("dead", "missing", "gone"))
+
+    def find(self, words, explicit=False, nominative=False, whole=False):
+        """The names these tokens may mean: one = certain, more = ambiguous. `explicit`: he said "session" before it;
+        `nominative`: no other case; `whole`: no part of a name."""
+        joined = "".join(words)
+        if len(joined) < 3 or joined.isdigit() or (not explicit and all(w in COMMON_WORDS for w in words) and len(words) == 1):
+            return set()
+        exact = {n for n, (keys, _) in self.keys.items() if any("".join(k) == joined for k in keys)}
+        if exact:
+            return exact
+        n = len(words)
+
+        def fits(key):
+            return all(k == w or not nominative and k not in COMMON_WORDS and _inflected(k, w) for k, w in zip(key, words))
+
+        out = set()
+        for name, (keys, live) in self.keys.items():
+            if live and any(fits(k) for k in keys if len(k) == n):
+                out.add(name)
+            elif live and not whole and len(joined) >= 4 and not all(w in COMMON_WORDS for w in words) and any(
+                    fits(k[i:i + n]) for k in keys for i in range(len(k) - n + 1)):
+                out.add(name)
+        return out
+
+    def listed(self, region, nominative=False):
+        """The sessions of "X", "do X a Y", "session X, Y": a set, or None when a part of it is no certain name."""
+        def one(part):
+            words = _tokens(part)
+            said = [w for w in words if w not in ORDER_FILL]
+            return self.find(said, any(w.startswith("session") for w in words), nominative) if said else set()
+
+        hit = one(region)
+        if len(hit) == 1:
+            return hit
+        out = set()
+        for part in re.split(r"\s*,\s*(?:(?:a|i)\s+)?|\s+(?:a|i)\s+", region):
+            hit = one(part)
+            if len(hit) != 1:
+                return None
+            out |= hit
+        return out
+
+    def leading(self, text):
+        """(the sessions `text` starts with, the rest): "pr reviews posle …", "x a y zkontroluji …"; None = not certain."""
+        words, out = text.split(), set()
+        while words:
+            explicit = words[0].startswith("session")
+            words = words[1:] if explicit else words
+            got = None
+            for exact in (True, False):
+                for n in range(min(6, len(words)), 0, -1):
+                    if got or any("," in w for w in words[:n - 1]):
+                        continue
+                    toks = _tokens(" ".join(words[:n]))
+                    hit = self.find(toks, explicit, True, whole=exact) if toks else set()
+                    got = (n, hit) if hit else None
+            if not got or len(got[1]) != 1:
+                return None, ""
+            out |= got[1]
+            comma, words = words[got[0] - 1].endswith(","), words[got[0]:]
+            if words and words[0] in ("a", "i"):
+                words = words[1:]
+            elif not comma:
+                break
+            elif not (words and self.leading(" ".join(words))[0]):
+                break
+        return out, " ".join(words)
+
+    def mentioned(self, text):
+        """(the sessions a sentence names anywhere by their whole name, was every one of them certain)."""
+        words, out, sure, i = _tokens(text), set(), True, 0
+        while i < len(words):
+            for n in range(min(6, len(words) - i), 0, -1):
+                hit = self.find(words[i:i + n], i > 0 and words[i - 1].startswith("session"), whole=True)
+                if hit:
+                    out |= hit if len(hit) == 1 else set()
+                    sure = sure and len(hit) == 1
+                    i += n - 1
+                    break
+            i += 1
+        return out, sure
+
+
+def _let_him(rest):
+    """Is "… ať X <rest>" what X is to do? "ať X vidím", "ať X zavřeš" are not."""
+    first = [w.strip(",") for w in rest.split()[:3]]
+    return bool(first) and not LET_NOT.search(rest) and not any(
+        w.endswith(("m", "me")) and w not in ("tam", "sem", "vsem", "jim") for w in first) and not (
+        first[0].endswith(("es", "as", "is")) and first[0] not in ("dnes", "zas", "pres", "cas"))
+
+
+def _clause_order(s, names, before):
+    """The sessions one clause orders something to, or an empty set. `before`: those the previous sentence named."""
+    m = ORDER_SAY.fullmatch(s)
+    if m:
+        region = m.group(2)
+        if m.group(1).startswith("dej") and not re.search(r"(?<!\w)(?:ukol|vedet)(?!\w)", region):
+            return set()
+        return before if ORDER_THEM.fullmatch(region) else names.listed(region) or set()
+    m = ORDER_PUSH.fullmatch(s)
+    if m:
+        return names.listed(m.group(1)) or set()
+    m = ORDER_LET.fullmatch(s)
+    if m:
+        got, rest = names.leading(m.group(1))
+        return got if got and _let_him(rest) else set()
+    m = ORDER_NAME.fullmatch(s)
+    return (names.listed(m.group(1), nominative=True) or set()) if m and _let_him(m.group(2)) else set()
+
+
+def send_orders(prompt, sessions):
+    """F10 A: the sessions (tmux names, sorted) Lukáš's own one-line prompt orders something to in plain words."""
+    if not isinstance(prompt, str) or len(prompt) > ORDER_MAX or len(prompt.strip().splitlines()) != 1:
+        return []
+    # what he quotes is never his order
+    p = re.sub(r"[„“”«\"`][^„“”«»\"`]*(?:[“”»\"`]|$)", " citat ", yes_fold(prompt.strip()))
+    names, out, back, before = SpokenNames(sessions), set(), set(), set()
+    parts = [x.strip() for x in re.split(r"(?<=[.!?…;])\s+|(?<=\?)", p) if x.strip()]
+    for i, s in enumerate(parts):
+        asks, s = s.endswith("?"), s.rstrip(" .!?…;")
+        here, sure = names.mentioned(s)
+        if ORDER_BACK.search(s):
+            if not here:
+                return []
+            back |= here
+        elif not asks and not SEND_ASKS.search(s) and not ORDER_IF.search(s):
+            for clause in ORDER_NEXT.split(s):
+                got = _clause_order(clause, names, before)
+                if not got:
+                    break  # "zjisti stav a napiš X, ať …": what comes first is not ours to skip
+                out |= got
+        before = here if sure and not ORDER_BACK.search(s) else set()
+        if re.search(r":(?:\s|$)", s):
+            # the rest may be the text of that message, or somebody else's words
+            if any("?" in x or ORDER_BACK.search(x) for x in parts[i + 1:]):
+                return []
+            break
+    return sorted(out - back)
 
 
 def ask_sentence(name, text, after_cz=None):
@@ -764,7 +943,7 @@ class Mail:
             pass
         J.atomic_write(self.env.path("last-prompt"), json.dumps(
             dict({"id": "p-" + h, "at": now, "by": "lukas", "silence": silence, "quiet": quiet,
-                  "named": self._named_sessions(prompt), "orderNamed": self._ordered_session(prompt),
+                  "named": self._named_sessions(prompt), "orderNamed": self._ordered_sessions(prompt),
                   # F5f K1: a switch goes at once only for the sessions of an order "Přesuň X na Y" (`intents`)
                   "switchNamed": [], "switchTo": None,
                   "namedProjects": named_projects, "namedClosed": named_closed,
@@ -843,12 +1022,11 @@ class Mail:
         except Exception:  # noqa: BLE001
             return []
 
-    def _ordered_session(self, prompt):
-        """[the session] of an order SEND_ORDER, else []: a message to it goes out without the extra "Ano?" (Lukáš
-        2026-11-08: the confirmation is only worth it when Jarvis chose the target). Fails closed."""
+    def _ordered_sessions(self, prompt):
+        """The sessions of his order (send_orders): a message to them goes out without the extra "Ano?" (Lukáš 2026-11-08:
+        the confirmation is only worth it when Jarvis chose the target). Fails closed."""
         try:
-            name = send_order(prompt, (J.read_json(self.env.path("status.json"), {}) or {}).get("sessions"))
-            return [name] if name else []
+            return send_orders(prompt, (J.read_json(self.env.path("status.json"), {}) or {}).get("sessions"))[:20]
         except Exception:  # noqa: BLE001
             return []
 

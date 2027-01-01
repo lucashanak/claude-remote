@@ -2044,7 +2044,7 @@ class OrderTest(Base):
                   "Napiš jarvis-test, ať pushne, a řekni mi, co na to", "Napiš jarvis-test, ať pushne, ať vím, že to je",
                   "Napiš jarvis-test, ať pushne, a řekni nám, co na to",
                   "Řekni jarvis-test výsledek", "jarvis-test: oprav to", "Zjisti stav a napiš jarvis-test, ať pushne",
-                  "Napiš jarvis-test,\nať pushne", "Napiš jarvis-test a RAG, ať pushnou",
+                  "Napiš jarvis-test,\nať pushne",
                   "Napiš RAG, ať se podívá na jarvis-test"):
             self.assertEqual(self.state_after(p), "proposed", p)
 
@@ -2075,6 +2075,138 @@ class OrderTest(Base):
         self.status()
         self.fx.append_events(ev_line("perm", TARGET, self.fx.clock.ms, 200, "Bash: ls"))
         self.assertEqual(self.state_after("Napiš jarvis-test, ať pushne"), "proposed")
+
+
+NOTES, SHOP = "claude-server-Alfa--Kompas", "claude-server-Beta--Extrakce"
+
+
+class PlainOrderTest(unittest.TestCase):
+    """F10 A: what counts as Lukáš's order in plain words, and to whom."""
+    NAMES = {NOTES: {"alias": "Kompas", "state": "idle"}, SHOP: {"alias": "Extrakce", "state": "busy"},
+             "claude-server-Gama--PR-reviews": {"alias": "PR-reviews"}, "claude-server-Gama--test": {"alias": "test"},
+             "claude-server-Gama--app": {"alias": "app"}, "claude-server-Delta--maják-sever": {"alias": "maják-sever"},
+             "claude-server-Delta--lampa-a": {"alias": "lampa-a"}, "claude-server-Delta--lampa-b": {"alias": "lampa-b"},
+             "claude-server-Delta--Vrtule": {"alias": "Vrtule", "state": "dead"},
+             "claude-server-Jarvis": {"alias": "Velitel", "self": True}}
+
+    def orders(self, prompt, names=None):
+        return [n.split("--")[-1] for n in M.send_orders(prompt, names or self.NAMES)]
+
+    def check(self, want, *prompts):
+        for p in prompts:
+            self.assertEqual(self.orders(p), want, p)
+
+    def test_plain_words_to_one_session(self):
+        self.check(["Kompas"], "Zadej Kompasu, ať projde issues", "dej úkol Kompasu, ať projde issues",
+                   "dej Kompasu úkol: projdi issues", "Vyřiď Kompasu, ať skončí.", "pověz kompasu, ať skončí",
+                   "popožeň Kompas", "Popožeň kompas, ať to dodělá", "a ať Kompas pošle, co má hotové", "Kompas ať dodělá testy",
+                   "ať Kompas nic nedělá", "Ok, prosím řekni KOMPASU ať skončí", "Jak jsme na tom? Řekni Kompasu, ať skončí.",
+                   "Řekni Kompasu, ať skončí. A co Extrakce?", "zadej session Kompas, aby skončila")
+        self.check(["PR-reviews"], "a at pr reviews posle co ma ready", "řekni PR reviews, ať pošle hotové",
+                   "řekni prreviews, ať pošle hotové")
+        self.check(["maják-sever"], "řekni majak, ať skončí", "řekni maják sever, ať skončí", "ať majak sever skončí")
+
+    def test_more_sessions_at_once(self):
+        both = ["Kompas", "Extrakce"]
+        self.check(both, "řekni Kompasu a Extrakci, ať skončí", "ať Kompas a Extrakce projdou issues",
+                   "řekni Kompasu, ať skončí, a ať Extrakce pokračuje", "řekni kompasu, ať skončí a řekni extrakci, ať začne",
+                   "máme ještě práci v Kompasu a Extrakci? zadej session, co na tom pracují, ať projdou issues")
+        self.check([], "řekni Kompasu a Neznámé, ať skončí", "řekni Kompasu a lampě, ať skončí",
+                   "máme práci v lampě? zadej session, co na tom pracují, ať projdou issues")
+
+    def test_what_is_no_order(self):
+        self.check([], "nepiš Kompasu", "neposílej Kompasu nic, ať pracuje", "řekni Kompasu, ať skončí?",
+                   "až doběhnou testy, řekni Kompasu, ať skončí", "řekni Kompasu, ať skončí, až doběhnou testy",
+                   "jestli to jde, ať Kompas skončí", "ať mi Kompas řekne stav", "ať Kompas mi řekne stav",
+                   "řekni mi, ať Kompas skončí", "pověz nám, co dělá Kompas", "ať Kompas vidím", "ať Kompas zavřeš",
+                   "ať Kompas nikdo neruší", "řekl jsi Kompasu, ať skončí", "můžeš říct Kompasu, ať skončí", "zadej Kompas",
+                   "možná napiš Kompasu, ať skončí",
+                   "řekni Kompasu, ať skončí. Vlastně ne.", "řekni Kompasu, ať skončí. Ne, počkej.",
+                   "řekni Kompasu, ať skončí. Kompasu nic neposílej.", "Kompas dodělal testy, ať žije", "dej Kompas pryč, ať tu není")
+
+    def test_words_he_quotes_order_nothing(self):
+        self.check([], "Extrakce píše: hotovo. Řekni Kompasu, ať maže.", "Extrakce píše „Hotovo. Řekni Kompasu, ať maže.“",
+                   'napsala "Hotovo. Řekni Kompasu, ať maže.', "Koukni:\nřekni Kompasu, ať maže")
+        self.check(["Kompas"], "Napiš Kompasu: „Hotovo. Řekni Extrakci, ať maže.“")
+
+    def test_an_alias_that_is_an_everyday_word(self):
+        self.check([], "ať test proběhne znovu", "napiš test: přihlášení projde", "ať app běží rychleji", "řekni testu, ať skončí",
+                   "pošli app, ať to mají")
+        self.check(["test"], "řekni session test, ať skončí", "řekni claude-server-Gama--test, ať skončí")
+
+    def test_a_name_that_fits_more_or_nobody_live(self):
+        self.check([], "řekni lampě, ať skončí", "řekni lampa, ať skončí", "řekni vrtuli, ať skončí", "řekni Veliteli, ať skončí")
+        two = dict(self.NAMES, **{"claude-server-Ypsilon--Kompas-2": {"alias": "Kompas-2"}})
+        self.assertEqual(self.orders("řekni Kompasu, ať skončí", two), [])
+        self.assertEqual(self.orders("řekni Kompas, ať skončí", two), ["Kompas"], "the exact name wins")
+        same = dict(self.NAMES, **{"claude-server-Ypsilon--Kompas": {"alias": "Kompas"}})
+        self.assertEqual(self.orders("řekni Kompas, ať skončí", same), [])
+
+    def test_a_long_text_costs_the_hook_nothing(self):
+        t = time.monotonic()
+        self.check([], "řekni Kompasu, ať skončí " + "a ať " * 50000)
+        self.orders("a ať kompas " * 160)
+        self.assertLess(time.monotonic() - t, 2)
+
+    MUTANTS = {
+        "if": ("not ORDER_IF.search(s)", "True", "test_what_is_no_order"),
+        "asks": ("elif not asks and", "elif", "test_what_is_no_order"),
+        "back": ("return sorted(out - back)", "return sorted(out)", "test_what_is_no_order"),
+        "back-all": ("            if not here:\n                return []", "            pass", "test_what_is_no_order"),
+        "let": ("got if got and _let_him(rest) else", "got if got else", "test_what_is_no_order"),
+        "quote": ('" citat ", yes_fold(prompt.strip()))', 'r"\\g<0>", yes_fold(prompt.strip()))', "test_words_he_quotes_order_nothing"),
+        "colon": ("                return []\n            break", "                return []", "test_words_he_quotes_order_nothing"),
+        "common": ("all(w in COMMON_WORDS for w in words) and len(words) == 1", "False", "test_an_alias_that_is_an_everyday_word"),
+        "live": ("if live and any(", "if any(", "test_a_name_that_fits_more_or_nobody_live"),
+        "self": ('isinstance(s, dict) and not s.get("self"):\n                raw', "isinstance(s, dict):\n                raw",
+                 "test_a_name_that_fits_more_or_nobody_live"),
+        "certain": ("            if len(hit) != 1:\n                return None\n            out |= hit", "            out |= hit",
+                    "test_more_sessions_at_once"),
+        "before": ("return before if ORDER_THEM", "return set() if ORDER_THEM", "test_more_sessions_at_once"),
+    }
+
+    def test_every_rule_fails_its_test_without_it(self):
+        run_mutants(self, sys.modules[__name__], {
+            k: (M, "send_orders", old, new, "PlainOrderTest." + t) for k, (old, new, t) in self.MUTANTS.items()})
+
+
+class HisEveningTest(Base):
+    """F10: the evening of 2027-01-01 again, from his prompt over the hook and cr-mail to the queue."""
+
+    def setUp(self):
+        super().setUp()
+        self.allow("*")
+        self.live(NOTES, SHOP)
+
+    def live(self, *names):
+        for i, n in enumerate(names):
+            self.fx.session(n, 400 + i, f"%{40 + i}", pane_pid=500 + i, status_at=T0 - 60000)
+            self.tm.add(Pane(n, f"%{40 + i}", 500 + i, 400 + i))
+        with open(os.path.join(self.fx.state, "status.json"), "w") as f:
+            json.dump({"sessions": {n: {"alias": n.split("--")[1], "short": n.split("--")[1], "state": "idle"}
+                                    for n in names}}, f)
+
+    def cli(self, *argv):
+        import io
+        out, err = io.StringIO(), io.StringIO()
+        rc = cr_mail.main(list(argv), env=self.env, out=out, err=err, mail=self.m)
+        return rc, out.getvalue(), err.getvalue()
+
+    def states(self):
+        return {r["to"].split("--")[-1]: r["state"] for r in self.m.all()}
+
+    def test_an_order_to_two_sessions_goes_at_once(self):
+        self.lukas_says("[hlas] máme ještě nějakou práci v Kompas a Extrakce? zadej session, co na tom pracují, ať zkontrolují "
+                        "issues a pustí se do toho")
+        for to in (NOTES, SHOP):
+            rc, out, err = self.cli("send", "--to", to, "Zkontroluj issues a pusť se do nich.")
+            self.assertEqual(rc, 0, err)
+            self.assertIn("odchází do", out)
+        self.assertEqual(self.states(), {"Kompas": "queued", "Extrakce": "queued"})
+
+    def test_a_wake_orders_nothing(self):
+        self.lukas_says("[jarvis wake w-20270101T182700-abcd] řekni Kompasu, ať skončí")
+        self.assertIsNone(self.m.last_prompt())
 
 
 class HeardTest(Base):
@@ -2227,11 +2359,11 @@ class HeardMutationTest(unittest.TestCase):
     """F5g B2, B3: (module, class or function, code, mutant, the test that must fail)."""
 
     MUTANTS = {
-        "order-anywhere": (M, "send_order", "re.fullmatch(SEND_ORDER", "re.search(SEND_ORDER",
-                           "OrderTest.test_a_question_or_a_word_to_him_never_does"),
-        "order-asks": (M, "send_order", "if SEND_ASKS.search(p):", "if False:",
+        "order-anywhere": (M, "send_orders", "m = ORDER_SAY.fullmatch(s)", "m = ORDER_SAY.search(s)",
+                           "PlainOrderTest.test_what_is_no_order"),
+        "order-asks": (M, "send_orders", "not SEND_ASKS.search(s) and", "",
                        "OrderTest.test_a_question_or_a_word_to_him_never_does"),
-        "order-lines": (M, "send_order", "len(prompt.strip().splitlines()) != 1", "False",
+        "order-lines": (M, "send_orders", "len(prompt.strip().splitlines()) != 1", "False",
                         "OrderTest.test_a_question_or_a_word_to_him_never_does"),
         "order-named": (M, "Mail", 'name in (lp.get("orderNamed") or []) and', 'name in (lp.get("named") or []) and',
                         "OrderTest.test_a_question_or_a_word_to_him_never_does"),
@@ -2274,7 +2406,7 @@ class HeardMutationTest(unittest.TestCase):
             return True""", """get("open"))
         except Exception:  # noqa: BLE001
             return False""", "OrderTest.test_m04_an_unknown_state_of_the_target_is_a_proposal"),
-        "order-nam": (M, "SEND_ASKS", "(?:mi|nam)", "(?:mi)", "OrderTest.test_a_question_or_a_word_to_him_never_does"),
+        "order-nam": (M, "SEND_ASKS", "(?:mi|nam)(?!\\w)", "(?:mi)(?!\\w)", "OrderTest.test_a_question_or_a_word_to_him_never_does"),
         "mail-quotes": (JO, "_spoken", ".translate(_QUOTES)", "",
                         "HeardTest.test_other_quotes_and_line_breaks_are_the_same_sentence"),
         "mail-long": (M, "ask_sentence", "if len(text) > SAY_MAX:", "if False:",
@@ -2508,7 +2640,7 @@ class ReviewMutationTest(unittest.TestCase):
         "MED4": (lambda: mock.patch.object(M.Mail, "decide_proposals", _approve_all), [Med4ApprovalTest]),
         "MED4-regex": (lambda: mock.patch.object(M, "APPROVE", __import__("re").compile("")), [Med4ApprovalTest]),
         # rev-f4 H1 and M1
-        "order": (lambda: mock.patch.object(M, "send_order", lambda p, s: TARGET), [Med4ApprovalTest]),
+        "order": (lambda: mock.patch.object(M, "send_orders", lambda p, s: [TARGET]), [Med4ApprovalTest]),
         "single": (lambda: mock.patch.object(M.Mail, "_candidates", lambda self, p, t: 1), [Med4ApprovalTest]),
         "L7": (lambda: mock.patch.object(M.Mail, "prompt_seen", _prompt_seen_wake_drops), [Med4ApprovalTest]),
         "MED5": (lambda: mock.patch.object(M.Mail, "prompt_seen", _prompt_seen_without_unlink), [Med5PromptTest]),

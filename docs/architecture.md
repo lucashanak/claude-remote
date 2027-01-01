@@ -791,6 +791,11 @@ nothing.
 - **What Lukáš types while a session works** is an `attachment` (`queued_command`, `commandMode` `prompt`, origin `human`), never a
   `user` entry; `jarvislib.unqueued` reads it as his prompt (stop, `lastHumanMs`, the end of a question). A stop counts the same in a
   dialog's answer and in mail he approved (`cr-mail send|answer`). Transcripts are split at "\n" only: JSON keeps U+2028 inside a text.
+- **An order in plain words** (F10, `jarvismail.send_orders`): a message goes out at once when Lukáš's own fresh one-line prompt names
+  the session and says what it is to do ("zadej X a Y, ať …", "ať X …", "popožeň X"). Each sentence is judged alone and whole from its
+  first word; a question, a condition, "mi/nám" or a quote in it makes it none, a taken-back order ("vlastně ne", "nepiš X") does too.
+  An exact name wins, blanks, dashes, case and diacritics aside; an inflected or partial one counts only when a single live session
+  fits; an alias that is an everyday word (`COMMON_WORDS`) needs "session" before it. Whatever is not certain is a proposal.
 - **"Ano"** counts for every kind only within 10 minutes of the sentence Jarvis's last turn ended with, and when exactly one
   proposal matches (`jarvisops.SENTENCES`; a kind without a rule fails a test). Proposals of kind `approve` and answers stand
   12 h, goals 24 h; after the first 10 minutes they hold no wakes.
