@@ -8,6 +8,7 @@ import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
+import com.clauderemote.testsupport.cancelAndWait
 import com.clauderemote.testsupport.safeDeleteTree
 import com.clauderemote.ui.theme.CRTheme
 import com.clauderemote.voice.MicUser
@@ -21,7 +22,6 @@ import com.clauderemote.voice.assistant.VoiceQueue
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import org.jetbrains.skia.EncodedImageFormat
 import org.jetbrains.skia.Image
@@ -50,7 +50,7 @@ class VoiceTextTest {
         scope, link, VoiceQueue(dir), microphone = mic, clock = { now }, mode = VoiceMode({ textMode }, { textMode = it }),
     )
 
-    @AfterTest fun cleanup() { scope.cancel(); safeDeleteTree(root) }
+    @AfterTest fun cleanup() { cancelAndWait(scope); safeDeleteTree(root) }
 
     private fun panel(w: Int = 500, h: Int = 900, font: Float = 1f, light: Boolean = false, keys: Boolean = true, act: suspend ComponentRig.() -> Unit) = ComponentRig.run(
         w, h, font,
@@ -437,6 +437,101 @@ class VoiceTextTest {
             held.complete(Unit)
         }
         assertEquals(0, windows)
+    }
+
+    private fun invented(n: Int, from: Int = 0) = "Ab3dE6gH9jK2mN5pQ8sT1vW4yZ7_-cF".let { a -> String(CharArray(n) { a[(it + from) % a.length] }) }
+
+    @Test fun aKeyOrACodeBesideALinkIsStillASecret() {
+        val code = invented(43)
+        val state = invented(43, 7)
+        val key = "sk-ant-api03-" + invented(93, 3)
+        listOf(
+            "https://example.com/navod-k-instalaci-abcdef#$key",
+            "https://example.com/x-$key#h-nejaky-dlouhy-nadpis",
+            "(https://example.com/a)$code#$state",
+            "https://example.com/a,$code#$state",
+            "https://example.com/a;$code#$state",
+            "https://example.com/a|$code#$state",
+            "https://example.com/a.$code#$state",
+            "https://$code#$state",
+            "https://example.com/doc/slug-AbCdEf1234567890#h-nadpis#$code#$state",
+        ).forEach { assertTrue(com.clauderemote.storage.secretIn(it) != null, it) }
+        assertEquals(null, com.clauderemote.storage.secretIn("viz (https://example.com/doc/navod-k-instalaci-AbCdEf1234#h-jak-na-to-po-restartu)."))
+    }
+
+    /** Whatever the rule before caught and this one lets through is a link to a heading. */
+    @Test fun onlyHeadingLinksAreNewlyAllowed() {
+        val before = Regex("(?<![A-Za-z0-9_-])[A-Za-z0-9_-]{20,}+#[A-Za-z0-9_-]{20}|sk-ant-")
+        val path = Regex("(?s).*https?://[^/?#\\s,;)|]+/(?:[^?#\\s,;)|]*/)?")
+        val heads = listOf(
+            "", "viz ", "https://", "https://example.com/", "https://example.com/doc/", "(https://example.com/a)", "https://example.com/a,",
+            "https://example.com/a;", "https://example.com/a|", "https://example.com/a.", "https://example.com/a#", "https://example.com/a ",
+            "https://example.com/?x=", "https://example.com/p?token=1&y=/", "<https://example.com/a>", "https://example.com/a?/",
+        )
+        val code = invented(43)
+        val bodies = listOf(
+            "$code#${invented(43, 5)}", "sk-ant-api03-${invented(80)}", "x-sk-ant-api03-${invented(80)}#h-nejaky-dlouhy-nadpis",
+            "navod-k-instalaci-AbCdEf1234#h-jak-na-to-po-restartu", "navod-k-instalaci-AbCdEf1234#sk-ant-${invented(40)}",
+            "a/$code#${invented(43, 5)}", "$code#${invented(25, 2)}#$code#${invented(25)}",
+        )
+        val tails = listOf("", " .", ")", "#x", ",b", "?token=1", " $code#${invented(43, 9)}")
+        var allowed = 0
+        for (h in heads) for (b in bodies) for (t in tails) {
+            val text = h + b + t
+            if (!before.containsMatchIn(text) || com.clauderemote.storage.secretIn(text) != null) continue
+            allowed++
+            assertFalse("sk-ant-" in text, text)
+            before.findAll(text).forEach { assertTrue(path.matches(text.substring(0, it.range.first)), text) }
+        }
+        assertTrue(allowed > 0)
+    }
+
+    @Test fun theEnterIsAskedWithTheTextAsItIsNow() {
+        textMode = true; link.wiki = true
+        panel {
+            assistant.refresh(); until("state") { assistant.overview.value != null }
+            assistant.write(question = true); frames(); type("kol")
+            // no frame between the last letter and the key
+            field().config[SemanticsActions.SetText].action!!.invoke(androidx.compose.ui.text.AnnotatedString("kolik"))
+            press(Key.Enter)
+            until("asked") { link.questions.isNotEmpty() }
+            assertEquals("kolik", link.questions.values.single())
+        }
+    }
+
+    @Test fun theLimitOfALostReleaseCountsFromTheSpendingPress() {
+        VoiceEnter.spend(10_000)
+        assertTrue(VoiceEnter.swallow(true, 10_900), "a held key's first repeat")
+        VoiceEnter.spend(20_000)
+        assertFalse(VoiceEnter.swallow(true, 21_200), "the release went elsewhere: a later Enter is wanted")
+    }
+
+    @Test fun quittingHasAJobToWaitFor() = kotlinx.coroutines.runBlocking {
+        assistant.write(); delay(100)
+        assistant.draft = "poslední písmena"
+        assistant.flushDraft()!!.join()
+        assertEquals("poslední písmena", onDisk())
+    }
+
+    @Test fun manyFailedWritesLeaveOneRetry() {
+        var failed = 0
+        val saved = com.clauderemote.util.FileLogger.platformLog
+        com.clauderemote.util.FileLogger.platformLog = { _, _, message, _ -> if ("draft not written" in message) failed++ }
+        try {
+            kotlinx.coroutines.test.runTest {
+                val io = kotlinx.coroutines.test.StandardTestDispatcher(testScheduler)
+                val a = VoiceAssistant(backgroundScope, link, VoiceQueue(dir), microphone = mic, io = io, clock = { now })
+                testScheduler.runCurrent()
+                File(dir, "draft.txt/x").mkdirs()
+                a.draft = "x"
+                repeat(3) { a.flushDraft(); testScheduler.advanceTimeBy(4_000); testScheduler.runCurrent() }
+                val before = failed
+                testScheduler.advanceTimeBy(15_000); testScheduler.runCurrent()
+                assertEquals(1, failed - before)
+            }
+        } finally {
+            com.clauderemote.util.FileLogger.platformLog = saved
+        }
     }
 
     @Test fun pictures() {

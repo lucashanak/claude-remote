@@ -12,9 +12,10 @@ object VoiceEnter {
     private var pressedMs: Long? = null
     private var releasedMs: Long? = null
 
-    fun spend() {
+    /** By the press at [atMs]: the limit of a lost release counts from it. */
+    fun spend(atMs: Long) {
         spent = true
-        pressedMs = null
+        pressedMs = atMs
         releasedMs = null
     }
 

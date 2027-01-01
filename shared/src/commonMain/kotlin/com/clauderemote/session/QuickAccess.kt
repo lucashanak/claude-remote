@@ -90,6 +90,7 @@ object QuickAccess {
             "jarvis-news" -> QuickTarget.JARVIS_NEWS
             "jarvis-talk" -> QuickTarget.JARVIS_TALK
             "dictate" -> QuickTarget.DICTATE
+            "write" -> QuickTarget.WRITE
             else -> null
         }
     }

@@ -2,6 +2,7 @@ package com.clauderemote.voice.assistant
 
 import com.clauderemote.session.service.ReplyGuard
 import com.clauderemote.session.service.StdinScript
+import com.clauderemote.testsupport.cancelAndWait
 import com.clauderemote.testsupport.safeDeleteTree
 import com.clauderemote.voice.Microphone
 import com.sun.net.httpserver.HttpExchange
@@ -9,7 +10,6 @@ import com.sun.net.httpserver.HttpServer
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
@@ -447,7 +447,7 @@ class VoiceServerEndToEndTest {
             assertTrue(phone.undo(note).await())
             assertTrue(state().notes.isEmpty())
         } finally {
-            scope.cancel()
+            cancelAndWait(scope)
         }
     }
 
@@ -485,7 +485,7 @@ class VoiceServerEndToEndTest {
             assertEquals(VoiceKind.JARVIS, assertIs<VoicePhase.Card>(a.phase.value).dictation.items.single().kind)
             assertNotNull(a.overview.value).let { o -> assertEquals(1, o.inbox.size) }
         } finally {
-            scope.cancel()
+            cancelAndWait(scope)
         }
     }
 

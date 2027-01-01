@@ -14,6 +14,7 @@ import com.clauderemote.model.ClaudeSession
 import com.clauderemote.model.ConnectionType
 import com.clauderemote.model.SshServer
 import com.clauderemote.storage.VoiceButtonPlace
+import com.clauderemote.testsupport.cancelAndWait
 import com.clauderemote.testsupport.safeDeleteTree
 import com.clauderemote.ui.components.CRStatus
 import com.clauderemote.voice.Microphone
@@ -41,7 +42,6 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 
 /** The screens of the voice assistant over the real [VoiceAssistant] and a server in memory. */
@@ -67,7 +67,7 @@ class VoiceUiTest {
     )
     private val targets = listOf(VoiceTarget("claude-box-eshop", "eshop", CRStatus.Ready), VoiceTarget("claude-box-web", "web", CRStatus.Ready))
 
-    @AfterTest fun cleanup() { scope.cancel(); safeDeleteTree(root) }
+    @AfterTest fun cleanup() { cancelAndWait(scope); safeDeleteTree(root) }
 
     private fun sorted(vararg items: VoiceItem) { link.sort = { _, _ -> items.toList() } }
     private val message = VoiceItem("m", VoiceKind.PROMPT, "Oprav košík.", session = "claude-box-eshop")

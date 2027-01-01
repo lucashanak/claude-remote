@@ -170,7 +170,7 @@ internal fun VoiceQuestionView(
                 if (act != null && e.type == KeyEventType.KeyDown) when (act) {
                     VoiceFieldKey.CLOSE -> onClose()
                     // the highlighted button; the key is spent: whatever comes to the front next must not get its repeats
-                    VoiceFieldKey.SAVE -> { VoiceEnter.spend(); if (question && offerWiki) acts.ask(value) else acts.save() }
+                    VoiceFieldKey.SAVE -> { VoiceEnter.spend(System.currentTimeMillis()); if (question && offerWiki) acts.ask(acts.draft) else acts.save() }
                     VoiceFieldKey.NEW_LINE -> {
                         val at = held.selection
                         held = TextFieldValue(held.text.replaceRange(at.min, at.max, "\n"), TextRange(at.min + 1))

@@ -201,6 +201,8 @@ class VoiceAssistant(
     private val draftWrites = Mutex()
     private var draftQuiet: Job? = null
     private var draftLatest: Job? = null
+    private var draftWriting: Job? = null
+    private var draftRetry: Job? = null
     /** The draft as it was when Uložit took it, until it is in the queue: a second tap meanwhile finds it here. */
     @Volatile private var saving: String? = null
 
@@ -210,11 +212,15 @@ class VoiceAssistant(
         if (draftLatest?.isActive != true) draftLatest = scope.launch { delay(DRAFT_LATEST_MS); flushDraft() }
     }
 
-    /** Write the draft now, if the file has not got it: the panel closes, the app leaves the screen, the microphone opens. */
-    @Synchronized fun flushDraft() {
+    /**
+     * Write the draft now, if the file has not got it: the panel closes, the app leaves the screen or ends, the microphone opens.
+     * The job ends when the file has it (or the write failed); null = there is nothing to wait for.
+     */
+    @Synchronized fun flushDraft(): Job? {
         draftQuiet?.cancel(); draftLatest?.cancel()
-        if (!draftDirty.get()) return
-        scope.launch(io) {
+        // a write under way is waited for as well
+        if (!draftDirty.get()) return draftWriting
+        return scope.launch(io) {
             // never over the stored draft before it is read
             loaded.join()
             draftWrites.withLock {
@@ -224,10 +230,15 @@ class VoiceAssistant(
                 } catch (e: IOException) {
                     FileLogger.error(TAG, "draft not written, once more in a while", e)
                     draftDirty.set(true)
-                    scope.launch { delay(RETRY_MS); flushDraft() }
+                    retryDraftLater()
                 }
             }
-        }
+        }.also { draftWriting = it }
+    }
+
+    @Synchronized private fun retryDraftLater() {
+        if (draftRetry?.isActive == true) return
+        draftRetry = scope.launch { delay(RETRY_MS); draftRetry = null; flushDraft() }
     }
 
     private val lock = Any()

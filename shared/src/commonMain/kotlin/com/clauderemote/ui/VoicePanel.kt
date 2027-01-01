@@ -81,10 +81,10 @@ import kotlinx.coroutines.delay
 /** A window at least this wide shows the panel in its corner, over a screen that stays in use; a narrower one at its bottom. */
 private val WIDE = 840.dp
 
-/** The height of the panel in a window of its own: it grows with its content, and a long dictation must not push its buttons off a small screen. */
 /** Whether an input method is composing in the panel's field. */
 private class Composition { var on = false }
 
+/** The height of the panel in a window of its own: it grows with its content, and a long dictation must not push its buttons off a small screen. */
 private val OWN_WINDOW = 560.dp
 
 /** The window of a question: the same for saying and for writing it. */

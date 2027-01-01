@@ -548,7 +548,8 @@ private fun runApp() = application {
         com.clauderemote.desktop.ExitFlush(com.clauderemote.session.PendingCloses.EXIT_WAIT_MS) {
             val closes = sessionOrchestrator.pendingCloses.flush()
             val drafts = com.clauderemote.ui.PromptDrafts.shared.flush()
-            kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.IO).launch { drafts?.join(); closes.join() }
+            val written = voiceAssistant.flushDraft()
+            kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.IO).launch { drafts?.join(); written?.join(); closes.join() }
         }
     }
     val exitAfterPendingCloses: () -> Unit = {
