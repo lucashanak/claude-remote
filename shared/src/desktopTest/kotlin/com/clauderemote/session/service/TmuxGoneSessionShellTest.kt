@@ -90,7 +90,9 @@ class TmuxGoneSessionShellTest {
 
     @Test fun aReplyToADeadSessionNeverReachesItsNeighbour() {
         refused("CR_REPLY NOPANE", ReplyGuard.serverCommand(gone, ServerExpectation.Idle, "ahoj"))
-        assertTrue(sh(ReplyGuard.serverCommand(near, ServerExpectation.Idle, "ahoj")).endsWith("CR_REPLY SENT"))
+        write("box", "${"─".repeat(40)}\n❯\u00A0") // what the tty echoes lands in the box
+        sh("cat box > \"\$(tmux display-message -p -t '=$near:' '#{pane_tty}')\"")
+        assertEquals("CR_REPLY SENDING\nCR_REPLY SENT", sh(ReplyGuard.serverCommand(near, ServerExpectation.Idle, "ahoj")))
         val deadline = System.currentTimeMillis() + 5_000
         while (!typed.exists() && System.currentTimeMillis() < deadline) Thread.sleep(50)
         assertEquals("ahoj\n", typed.readText())

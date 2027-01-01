@@ -433,7 +433,7 @@ Targets were chosen by *churn × fragility*, not coverage percentage.
   private tmux server whose pane imitates Claude's dialogs. It proves the script against that stand-in only. The check
   against Claude itself is `tools/dialog-rig/check.py` (real Claude Code, fake API, own tmux socket, about an hour): a
   manual step, part of no test task, to be run after any change of `DialogScript` or `ReplyGuard.serverCommand` and for
-  every new Claude Code version. `ReplyServerCommandTest` keeps the rig's `reply-perm.sh` / `reply-ask.sh` equal to what
+  every new Claude Code version. `ReplyServerCommandTest` keeps the rig's `reply-*.sh` equal to what
   the app sends (`UPDATE_GOLDEN=1` writes them anew).
 
 ## The integration lane

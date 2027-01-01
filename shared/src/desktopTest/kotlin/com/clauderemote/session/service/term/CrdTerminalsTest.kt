@@ -183,6 +183,7 @@ class CrdTerminalsTest {
         val g = live().apply { sent(1, TermKind.PASTE, true) }
         assertFalse(g.maySend(TermKind.KEYS, a), "keys inside a paste")
         assertFalse(g.maySend(TermKind.KEYS, byteArrayOf(3)), "Ctrl-C inside a paste is a violation too")
+        assertFalse(g.maySend(TermKind.MOUSE, a), "and so is a click")
         assertTrue(g.maySend(TermKind.PASTE, a))
         assertFalse(g.mayRenew(), "a TIN is not answered")
         g.onInAck(1, 1, "refused", "E_IN_EXPIRED")

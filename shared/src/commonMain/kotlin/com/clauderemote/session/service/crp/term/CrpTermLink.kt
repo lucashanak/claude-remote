@@ -495,12 +495,15 @@ internal class CrpTermLink(
     private fun keysWaiting(): Int =
         (gen?.sent?.sumOf { if (it.kind == TermKind.KEYS) it.blob.size else 0 } ?: 0) + pending.sumOf { if (it.kind == TermKind.KEYS) it.blob.size else 0 }
 
-    /** What [keys] gave, with the calls it came from, and what the user saw at the last of them. A dialog matters only to what answers one. */
+    /**
+     * What [keys] gave, with the calls it came from, and what the user saw at the last of them. A dialog matters only to what answers one, and
+     * nothing of it is said of the mouse: the daemon takes `see` on keys and pastes alone, on anything else it ends the whole connection.
+     */
     private fun owned(runs: List<CrpTermRun>): List<CrpTermRun> {
         val by = callers.toList()
         runs.forEach { r ->
             r.lost = by
-            r.see = seeing?.takeIf { it.saw == null || r.answers }
+            r.see = seeing?.takeIf { r.kind.typed && (it.saw == null || r.answers) }
             gen?.let { g -> if (g.seen >= MAX_SEEN && !r.answers) r.see = null }
         }
         if (runs.isNotEmpty() || keys.deadline() == null) callers.clear()

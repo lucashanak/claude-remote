@@ -1,5 +1,5 @@
 """Every promise of the dialog script, checked on a real Claude Code. `check.py [case…]`; see README.md."""
-import signal, sys, threading, traceback
+import shlex, signal, sys, threading, traceback
 from rig import *
 
 
@@ -858,8 +858,318 @@ def v4_arrow_right_before_the_yes_of_a_notification():
     eq('SENT', reply(r, r.events()[-1]))
 
 
+# ---- a free text from a notification, the watch or the Velín (ReplyGuard.serverCommand): reply-text.sh, reply-answer.sh
+
+def say(r, text, ev=None, voice=None):
+    """`text` for the session as it is, as the typed answer to the question of the event `ev`, or as the voice assistant's message with the id `voice`."""
+    f = (os.environ.get('RIG_REPLY') or HERE) + ('/reply-answer.sh' if ev else '/reply-voice.sh' if voice else '/reply-text.sh')
+    s = open(f).read().replace('rig-1', voice or '').replace('1234567890123', str(ev[1]) if ev else '').replace('claude-server-rig', r.sess).replace("'TEXT OF THE USER'", shlex.quote(text))
+    t0 = time.time()
+    p = subprocess.run(['bash', '-c', s], env=r.env, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=60)
+    got = [l[9:] for l in p.stdout.split('\n') if l.startswith('CR_REPLY ')][-1]
+    got = re.sub(r'(?<=^SENT) \d+$', '', got)
+    print(f'   text {text[:30]!r} -> {got} {int((time.time() - t0) * 1000)} ms {p.stderr[:200]}', flush=True)
+    eq('', r.t('list-buffers'), 'a buffer left behind')
+    return got
+
+
+def claimed(r, voice):
+    return os.path.isdir(r.H + '/.claude-remote/voice/sends/' + voice)
+
+
+def heard(r, text):
+    """Did the text reach the conversation, as a message or into the queue?"""
+    for _ in range(40):
+        if text.strip() in '\n'.join(r.prompts()):
+            return True
+        time.sleep(.1)
+    return False
+
+
+def late_hook(r):
+    """From now on the event of a permission is written 6 s after its dialog was drawn."""
+    hook = r.H + '/.claude-remote/hook-ev.sh'
+    r.script(hook, open(hook).read().replace('#!/bin/sh', '#!/bin/sh\n[ "$1" = perm ] && sleep 6', 1))
+
+
+def begun(name, **k):
+    r = Rig(name, **k)
+    r.wait('❯')
+    r.quiet(1.2)
+    r.k('-l', 'ahoj')
+    r.k('Enter')
+    r.quiet(1)
+    return r
+
+
+def w2_a_text_never_answers_a_dialog():
+    r = begun('w2')
+    late_hook(r)
+    for text in ('1', '2', 'pokracuj prosim'):
+        r.t('send-keys', '-t', f'={r.sess}:', '-l', '--', 'SCEN=BASH')
+        r.quiet(.4)
+        r.t('send-keys', '-t', f'={r.sess}:', 'Enter')
+        r.wait(OPEN)
+        eq('work', r.events()[-1][0], 'the log knows of no dialog')
+        eq('NOBOX', say(r, text))
+        time.sleep(1)
+        eq(([], []), (r.made(), r.rules()), text)
+        time.sleep(6)
+        r.clear()
+    # around the moment the dialog comes
+    said = {}
+    for text in ('1', 'pokracuj'):
+        for ms in range(40, 640, 60):
+            r.t('send-keys', '-t', f'={r.sess}:', '-l', '--', 'SCEN=BASH')
+            r.quiet(.4)
+            r.t('send-keys', '-t', f'={r.sess}:', 'Enter')
+            time.sleep(ms / 1000)
+            got = say(r, text)
+            said[got] = said.get(got, 0) + 1
+            time.sleep(1.2)
+            eq(([], []), (r.made(), r.rules()), f'{text} {ms} ms')
+            time.sleep(6)
+            for _ in range(3):
+                r.k('C-u')
+                r.clear()
+    print('  ', said, flush=True)
+
+
+def w2_a_spoken_text_never_answers_a_dialog():
+    """The voice assistant's message wants an idle session; here the log says so all the time, also with a dialog on the screen."""
+    r = begun('w2v')
+    r.wait('hotovo')
+    r.quiet()
+    hook = r.H + '/.claude-remote/hook-ev.sh'
+    r.script(hook, open(hook).read().replace('#!/bin/sh', '#!/bin/sh\ncase "$1" in work|perm) exit 0;; esac', 1))
+    said, n = {}, 0
+    for text in ('1', 'ano'):
+        for ms in [2500, *range(40, 640, 60)]:
+            n += 1
+            r.t('send-keys', '-t', f'={r.sess}:', '-l', '--', 'SCEN=BASH')
+            r.quiet(.4)
+            r.t('send-keys', '-t', f'={r.sess}:', 'Enter')
+            time.sleep(ms / 1000)
+            eq('stop', r.events()[-1][0], 'the log knows of nothing')
+            got = say(r, text, voice=f'v{n}')
+            said[got] = said.get(got, 0) + 1
+            assert got == 'NOBOX' or ms != 2500, 'the dialog stands there'
+            eq(got in ('SENT', 'STALE_TYPED'), claimed(r, f'v{n}'), got)
+            time.sleep(1.2)
+            eq(([], []), (r.made(), r.rules()), f'{text} {ms} ms')
+            for _ in range(3):
+                r.k('C-u')
+                r.clear()
+    print('  ', said, flush=True)
+
+
+def w3_a_text_arrives():
+    """What Claude takes from a keyboard it takes from here too, and what is refused was not typed."""
+    for w, h in ((100, 40), (45, 12)):
+        r = begun('w3', w=w, h=h)
+        for text in ('pokracuj prosim', '1', '?', 'přidej „test“ 🙂 a -x;', '--help', '-n', '@a.txt co to je', 'a\nb\nc', '\n'.join(f'radek {i}' for i in range(9)),
+                     ('slovo ' * 110).strip(), ('slovo ' * 1500).strip()):
+            eq('SENT', say(r, text), text[:30])
+            assert heard(r, text), text[:30]
+            r.quiet(.6)
+        eq('SENT', say(r, '/context'))
+        assert heard(r, '<command-name>/context'), 'the command ran'
+        r.quiet()
+        eq('SENT', say(r, '!echo ahoj$((1+1))'))
+        assert heard(r, '<bash-stdout>ahoj2'), 'shell mode'
+        r.quiet()
+        r.k('-l', 'rozepsano ')
+        eq('SENT', say(r, 'pridano'))
+        assert heard(r, 'rozepsano pridano')
+        r.quiet()
+        r.k('!')
+        r.k('-l', 'echo k')
+        eq('SENT', say(r, 'onec'))
+        assert heard(r, '<bash-stdout>konec')
+        r.quiet()
+        r.k('-l', 'x' * 600)
+        eq('SENT', say(r, 'zaver'))
+        assert heard(r, 'xxzaver'), 'a draft taller than the box'
+        r.quiet()
+        r.t('copy-mode', '-t', f'={r.sess}:')
+        eq('NOBOX', say(r, 'v kopirovani'))
+        r.t('send-keys', '-t', f'={r.sess}:', '-X', 'cancel')
+        r.k('C-o')
+        eq('NOBOX', say(r, 'v prepisu'))
+        r.k('C-o')
+        r.quiet()
+        assert not heard(r, 'v prepisu') and not heard(r, 'v kopirovani')
+        r.add(SLEEP=[bash('sleep 5', 'Spi')])
+        r.k('-l', 'SCEN=SLEEP')
+        r.t('send-keys', '-t', f'={r.sess}:', 'Enter')
+        r.wait('Spi')
+        eq('SENT', say(r, 'do fronty'), 'while Claude works')
+        assert heard(r, 'do fronty')
+        r.quiet(6)
+        eq('SENT', say(r, '/rename Projekt s hodne dlouhym nazvem na radek'))
+        r.quiet(1)
+        r.k('-l', 'y' * 600)
+        eq('SENT', say(r, 'konec'))
+        assert heard(r, 'yykonec'), 'the same with the name of the session in the rule'
+        r.close()
+
+
+def w3_a_spoken_text_arrives_once():
+    r = begun('w3v')
+    for i, text in enumerate(('co je noveho', 'přidej „test“ 🙂;', 'a\nb', ('slovo ' * 700).strip())):
+        r.quiet(.8)
+        r.k('-l', 'rozepsano')
+        eq('DRAFT', say(r, text, voice=f'v{i}'))
+        r.k('C-u')
+        r.k('C-o')
+        eq('NOBOX', say(r, text, voice=f'v{i}'))
+        r.k('C-o')
+        eq(False, claimed(r, f'v{i}'), 'refused before the first key')
+        eq('SENT', say(r, text, voice=f'v{i}'), text[:30])
+        assert heard(r, text), text[:30]
+        n = '\n'.join(r.prompts()).count(text)
+        eq('CLAIMED', say(r, text, voice=f'v{i}'))
+        time.sleep(1)
+        eq(n, '\n'.join(r.prompts()).count(text), 'typed twice')
+
+
+def w5_a_text_to_a_claude_held_up():
+    """An Enter that Claude reads together with the text becomes a part of it: the script waits until the text is seen."""
+    r = begun('w5', child=True)
+    n = 0
+    for d in (.15, .25, .35, .6, 1):
+        for text in ('kratka', 'dlouha' + ' slovo' * 25, 'radky\ndruhy', 'velka' + ' slovo' * 400):
+            for voice in (True, False):
+                n += 1
+                r.quiet(.8)
+                before(r, '*load-buffer*', f'kill -STOP {r.pid}; ( sleep {d}; kill -CONT {r.pid} ) >/dev/null 2>&1 &')
+                eq('SENT', say(r, f'z{n}k {text}', voice=f'v{n}' if voice else None), f'{d} s')
+                time.sleep(d)
+                after(r)
+                assert heard(r, f'z{n}k '), f'{d} s: a draft'
+
+
+def w6_a_text_that_is_gone_is_not_said_to_stand_there():
+    """A question swallows a text pasted while Claude stood still. `STALE_TYPED` is the word for a text that is to be seen, also for one too long for its place."""
+    r = begun('w6', child=True)
+    hook = r.H + '/.claude-remote/hook-ev.sh'
+    r.script(hook, open(hook).read().replace('#!/bin/sh', '#!/bin/sh\ncase "$1" in ask*) exit 0;; esac', 1))
+    said = {}
+    for i, d in enumerate((1.8, 2.2, 1, 2.2, 1.8, 2.2)):
+        voice = f'g{i}' if i > 3 else None
+        if i == 4:  # the voice assistant wants an idle session
+            r.k('-l', 'ahoj')
+            r.k('Enter')
+            r.quiet(1)
+            eq('stop', r.events()[-1][0])
+            r.script(hook, open(hook).read().replace('case "$1" in ask*)', 'case "$1" in ask*|work)', 1))
+        text = f'z{i}k diktat'
+        r.t('send-keys', '-t', f'={r.sess}:', '-l', '--', 'SCEN=ASK1')
+        r.quiet(.4)
+        r.t('send-keys', '-t', f'={r.sess}:', 'Enter')
+        time.sleep(.35)
+        before(r, '*load-buffer*', f'kill -STOP {r.pid}; ( sleep {d}; kill -CONT {r.pid} ) >/dev/null 2>&1 &')
+        got = say(r, text, voice=voice)
+        time.sleep(1)
+        after(r)
+        there = text in r.scr()
+        said[got, there] = said.get((got, there), 0) + 1
+        assert got != 'STALE_TYPED' or there, r.scr()
+        if voice:
+            eq(got in ('SENT', 'SENDING', 'STALE_TYPED'), claimed(r, voice), got)
+        for _ in range(3):
+            r.clear()
+            r.k('C-u')
+    print('  ', said, flush=True)
+    assert ('SENDING', False) in said, 'no text was swallowed: other times are needed'
+    r.close()
+    # the question is answered in the terminal right before the paste
+    r = begun('w6a', child=True)
+    r.go('ASK1')
+    time.sleep(.6)
+    asked = r.events()[-1]
+    r.script(r.H + '/.claude-remote/hook-ev.sh', '#!/bin/sh\n')
+    before(r, '*load-buffer*', f'kill -STOP {r.pid}; ( sleep .6; kill -CONT {r.pid} ) >/dev/null 2>&1 &\n{TMUX} -S {SOCK} send-keys -t ={r.sess}: Enter; sleep .1')
+    eq('SENDING', say(r, 'fialova', asked))
+    after(r)
+    r.quiet()
+    assert 'fialova' not in r.scr() + str(r.results()), 'it stands nowhere'
+    r.close()
+    r = begun('w6l', w=45, h=20)
+    r.go('ASK1')
+    time.sleep(.6)
+    eq('STALE_TYPED', say(r, ('slovo ' * 130).strip(), r.events()[-1]), 'a long answer without its first rows')
+    assert re.search('slovo\n ↑ [0-9]+ more line', r.scr()), r.scr()
+
+
+def w4_a_typed_answer():
+    for w, h in ((100, 40), (45, 14)):
+        r = begun('w4', w=w, h=h)
+        for text in ('fialova barva', '2', '2 kusy', 'a\nb'):
+            r.go('ASK1')
+            time.sleep(.6)
+            eq('SENT', say(r, text, r.events()[-1]), text)
+            time.sleep(.6)
+            assert json.dumps(text)[1:-1] in json.dumps(r.results()[-1], ensure_ascii=False).replace('\\\\', '\\'), r.results()[-1]
+        r.go('ASK3')
+        time.sleep(.6)
+        eq('SENT', say(r, 'fialova', r.events()[-1]))
+        r.wait('Ktere platformy')
+        r.clear()
+        # the question is answered, a permission stands there and its hook has not written
+        late_hook(r)
+        r.go('ASK1')
+        time.sleep(.6)
+        asked = r.events()[-1]
+        r.clear()
+        r.t('send-keys', '-t', f'={r.sess}:', '-l', '--', 'SCEN=BASH')
+        r.quiet(.4)
+        r.t('send-keys', '-t', f'={r.sess}:', 'Enter')
+        r.wait(OPEN)
+        assert say(r, '1', asked) in ('STALE', 'NOBOX')
+        time.sleep(1)
+        eq(([], []), (r.made(), r.rules()))
+        r.close()
+    # a question taller than the pane: its header is cut off, before the paste or by it
+    tall = ask(q('Kam ma aplikace ukladat nastaveni klavesovych zkratek?', 'Uloziste', [
+        ('Ulozit do souboru (doporuceno)', 'Jednoducha zmena, nastaveni zustane na tomto zarizeni a nic se neposila na server.'),
+        ('Ulozit na server', 'Nastaveni uvidi vsechna zarizeni, potrebuje ale migraci a novou verzi na vsech klientech.'),
+        ('Oboji se slucovanim', 'Nejvic prace, resi vypadky spojeni; hrozi konflikty, ktere musi nekdo rozhodnout.'),
+        ('Zatim nic nemenit', 'Necha soucasny stav a vrati se k tomu az po vydani verze.')]))
+    for w, h in ((45, 20), (50, 20), (60, 18)):
+        r = begun('w4', w=w, h=h)
+        r.add(TALL=[tall])
+        # the log keeps saying that the question is open: only the look at the screen is left
+        hook = r.H + '/.claude-remote/hook-ev.sh'
+        r.script(hook, open(hook).read().replace('#!/bin/sh', '#!/bin/sh\ncase "$1" in ask*) ;; *) exit 0;; esac', 1))
+        for text in ('jen na server a bez migrace', '2'):
+            n = len(r.results())
+            r.go('TALL')
+            time.sleep(.6)
+            print('  ', w, h, 'header' if re.search('^  Ask', r.scr(), re.M) else 'no header', flush=True)
+            eq('SENT', say(r, text, r.events()[-1]), f'{w}x{h} {text}')
+            time.sleep(.6)
+            eq(n + 1, len(r.results()))
+            assert text in str(r.results()[-1]), r.results()[-1]
+        r.go('TALL')
+        time.sleep(.6)
+        asked = r.events()[-1]
+        r.clear()
+        for scen in ('BASH', 'BIG', 'EDIT'):
+            r.go(scen)
+            for text in ('1', 'jen na server'):
+                eq(asked, r.events()[-1])
+                eq('NOBOX', say(r, text, asked), f'{w}x{h} {scen}')
+            time.sleep(1)
+            eq(([], []), (r.made(), r.rules()))
+            eq('jedna\ndva\ntri\n', open(r.C + '/a.txt').read())
+            assert not [f for f in os.listdir(r.D) if re.fullmatch(r'v\d+', f)], 'the tall command ran'
+            r.clear()
+        r.close()
+
+
 CASES = [f for n, f in list(globals().items()) if callable(f) and getattr(f, '__module__', '') == '__main__' and n not in
-         ('card', 'eq', 'marks', 'both', 'before', 'after', 'last', 'reply', 'swap')]
+         ('card', 'eq', 'marks', 'both', 'before', 'after', 'last', 'reply', 'swap', 'say', 'claimed', 'heard', 'late_hook', 'begun')]
 
 if __name__ == '__main__':
     print('claude', claude(), '| work dir', BASE, flush=True)

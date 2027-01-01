@@ -216,7 +216,6 @@ class ExecPortTableTest {
             AccountService.kt#listAccountsQuick accounts.list
             AccountService.kt#readSessionAccountSlug pane.probe
             ClaudeControlService.kt#sendCheckedReplyTimed stage-a
-            ClaudeControlService.kt#sendCheckedReplyTimed#2 stage-a
             ClaudeControlService.kt#typedBefore stage-a
             ClaudeControlService.kt#dialogExec stage-a
             ClaudeControlService.kt#dialogWaits stage-a

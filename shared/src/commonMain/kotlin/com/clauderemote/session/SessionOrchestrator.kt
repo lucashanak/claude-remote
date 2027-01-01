@@ -4539,7 +4539,7 @@ class SessionOrchestrator(
             is com.clauderemote.session.service.ReplyGuard.Verdict.Refuse -> verdict.reason
             // started = finished: a cut between the typing and the Enter would leave the text as a draft
             is com.clauderemote.session.service.ReplyGuard.Verdict.Send -> withContext(kotlinx.coroutines.NonCancellable) {
-                claudeControl.sendCheckedReplyTimed(id, verdict.expect, typed, emptyInput = true, onStdin = true, once = once).why
+                claudeControl.sendCheckedReplyTimed(id, verdict.expect, typed, emptyInput = true, once = once).why
             }
         }
         FileLogger.log(TAG, "Voice item (${typed.length} chars) to $id: ${why ?: "sent"}")
@@ -4550,13 +4550,15 @@ class SessionOrchestrator(
             com.clauderemote.session.service.RefuseReason.ALREADY_ANSWERED -> return com.clauderemote.voice.assistant.VoiceSendResult.Unknown
             com.clauderemote.session.service.RefuseReason.TYPED_NOT_SENT -> return com.clauderemote.voice.assistant.VoiceSendResult.Typed
             com.clauderemote.session.service.RefuseReason.DRAFT_IN_INPUT -> "$who má ve vstupu rozepsaný text, neposláno."
+            com.clauderemote.session.service.RefuseReason.NO_INPUT_BOX -> "$who teď nemá na obrazovce prázdné pole pro zprávu, neposláno."
             com.clauderemote.session.service.RefuseReason.NOT_CONNECTED -> "$who nemá spojení, neposláno."
             com.clauderemote.session.service.RefuseReason.PROMPT_CHANGED -> "$who zrovna pracuje nebo čeká na odpověď, neposláno."
             com.clauderemote.session.service.RefuseReason.OLD_INPUT -> "${why.message}. Neposláno."
             else -> "Nejde ověřit, jestli $who může přijmout text, neposláno."
         }
         // A busy session or a full input may be the work of another device that has typed this very text. The script asks for the
-        // claim first, so its own refusal is an answer; a refusal it had no part in is not.
+        // claim first and again before each refusal, after it has seen what it refuses for, so a DRAFT, STALE or NOHOOKS from it means
+        // that nobody had taken the claim. A refusal it had no part in says nothing about that; the others are asked for once more here.
         val asked = verdict is com.clauderemote.session.service.ReplyGuard.Verdict.Send && why in SCRIPT_REFUSALS
         val typedBefore = if (asked && !once.again) false else claudeControl.typedBefore(id, once)
         if (typedBefore == true) return com.clauderemote.voice.assistant.VoiceSendResult.Unknown

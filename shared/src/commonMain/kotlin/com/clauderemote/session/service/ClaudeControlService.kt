@@ -235,14 +235,14 @@ internal class ClaudeControlService(
      */
     internal var parkedDeliverable: (String) -> Boolean = { false }
 
-    /** Test seam: replaces the exec of [sendCheckedReply] ((serverId, command) -> stdout, null = failed); a dialog answer is the script on stdin. */
+    /** Test seam: replaces the exec of [sendCheckedReply] ((serverId, script on stdin) -> stdout, null = failed). */
     internal var replyExecOverride: (suspend (String, String) -> String?)? = null
 
     /**
      * Type a reply into the session through one exec that first checks the server's hook event
      * log against [expect] ([ReplyGuard.serverCommand]). Not through the PTY: the check and the
-     * keys must run in the same shell on the server. [approve]: a `y` / `n` dialog answer, sent
-     * on stdin ([StdinScript]): the check of a "yes" outgrows an exec request. Returns null when sent, else why not: an exec that never
+     * keys must run in the same shell on the server. [approve]: a `y` / `n` dialog answer. It goes
+     * on stdin ([StdinScript]): the checks and a long text outgrow an exec request. Returns null when sent, else why not: an exec that never
      * ran fails closed, one that broke off after it started may have sent the keys.
      */
     suspend fun sendCheckedReply(
@@ -257,7 +257,7 @@ internal class ClaudeControlService(
     data class CheckedReply(val why: RefuseReason?, val serverAtMs: Long? = null)
 
     /**
-     * [onStdin]: the command goes on stdin also for a text: it may be longer than an exec request, and a lost answer is always
+     * The command always goes on stdin: it is longer than an exec request may be, and a lost answer is always
      * [RefuseReason.MAYBE_SENT], never "not verifiable". [once]: see [ReplyGuard.serverCommand].
      */
     suspend fun sendCheckedReplyTimed(
@@ -266,7 +266,6 @@ internal class ClaudeControlService(
         text: String,
         approve: Boolean = false,
         emptyInput: Boolean = false,
-        onStdin: Boolean = approve,
         once: ReplyGuard.Once? = null,
     ): CheckedReply {
         val tab = tabManager.getTab(sessionId) ?: return CheckedReply(RefuseReason.NOT_CONNECTED)
@@ -280,8 +279,7 @@ internal class ClaudeControlService(
                 when {
                     oldInput -> null
                     exec != null -> exec(tab.server.id, cmd)
-                    onStdin -> registry.execRun(tab.server.id, StdinScript.EXEC, stdin = StdinScript.stdin(cmd), totalMs = REPLY_EXEC_MS)?.stdout
-                    else -> registry.execRead(tab.server.id, cmd, totalMs = REPLY_EXEC_MS)
+                    else -> registry.execRun(tab.server.id, StdinScript.EXEC, stdin = StdinScript.stdin(cmd), totalMs = REPLY_EXEC_MS)?.stdout
                 }
             }
         } catch (e: kotlinx.coroutines.CancellationException) {
@@ -299,7 +297,7 @@ internal class ClaudeControlService(
             return CheckedReply(RefuseReason.MAYBE_SENT)
         }
         if (oldInput) return CheckedReply(RefuseReason.OLD_INPUT)
-        val why = if (onStdin && out != null) ReplyGuard.stdinResult(out) else ReplyGuard.serverResult(out)
+        val why = if (out != null) ReplyGuard.stdinResult(out) else RefuseReason.NOT_VERIFIABLE
         if (why == null) {
             // What sendClaudeCommand does around a PTY send: the dot goes to WORKING, a dialog
             // hold ends, the detector re-arms.

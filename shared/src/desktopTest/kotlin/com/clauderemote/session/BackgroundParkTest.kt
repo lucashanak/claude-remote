@@ -486,7 +486,7 @@ class BackgroundParkTest {
         m.openInputForTest(object : java.io.OutputStream() { override fun write(b: Int) { gate.await() } })
         m.onLostForTest { o.onShellLost(t, {}) }
         val sent = CopyOnWriteArrayList<String>()
-        o.claudeControlForTest.replyExecOverride = { _, cmd -> sent += cmd; "CR_REPLY SENT\n" }
+        o.claudeControlForTest.replyExecOverride = { _, cmd -> sent += cmd; "CR_REPLY SENT\n\n__CR_END__0" }
         fun reply() = runBlocking { o.claudeControlForTest.sendCheckedReply("t1", com.clauderemote.session.service.ServerExpectation.Idle, "ano") }
         try {
             o.setAppHidden(true)

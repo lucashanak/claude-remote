@@ -412,7 +412,7 @@ suspend fun launchSession(
   tab came back (the background retry reconnects without a bound); the prompt token is gone after a loss; the UI sends
   keys as "messages"; order; a killed process. The one exception is a terminal over crd: printable text waits for its image, at most 2 s,
   and goes only into Claude's input box ("Typing at once" below). Replies from the watch, the notifications and the quick reply are not
-  input of the tab: they go over exec through `sendReply` + `ReplyGuard`, unchanged.
+  input of the tab: they go over exec through `sendReply` + `ReplyGuard` (`docs/architecture.md` "A text from a notification, the watch or the Velín").
 - **One input queue per SSH connection, in call order.** `SshManager.sendInput` / `sendBytes` only append to the
   connection's queue (never block, never write, safe on Android's main thread); one coroutine writes it. A coroutine per
   send behind a mutex did not keep the order (desktop: `<AbCdEf>` arrived as `<AbCdf>E`, so an Enter could overtake its
@@ -1966,7 +1966,8 @@ terminals within a second and leaves the rest of crd; `crd.off` ends all. A serv
   emulator's work, at most every 100 ms, and no key waits for it.
   - `box`: Claude's input box with the cursor in it (any height, clipped, `!` mode, below a dialog put aside). `none`: no dialog
     the user could answer: a shell, an editor, a screen it does not know, or a display not read yet. So the first key behind a new image, which
-    comes before the first look, answers no dialog. Keys and pastes say both.
+    comes before the first look, answers no dialog. Keys and pastes say both; a click, a drag and the wheel say nothing (crd ends the
+    connection for it, `docs/crd.md`).
   - `dialog` with the sum of its rows and options, `part` when its top edge is not on the display (`docs/crd.md`): only what may approve says it (`CrpTermRun.answers`): a digit 1 to 9 (also of full width) outside of an escape sequence, an Enter, Ctrl+Enter,
     Shift+Tab, and a paste with a digit or an Enter. Shift+Tab approves an edit and a plan. Every key was tried on every kind of dialog of Claude 2.1.358, the table is in
     `docs/crd.md` ("What answers a dialog"); a click of the mouse can approve too and is not covered. `j`, `k` and the arrows move the choice and a space ticks one, so those may still reach a dialog that came meanwhile.

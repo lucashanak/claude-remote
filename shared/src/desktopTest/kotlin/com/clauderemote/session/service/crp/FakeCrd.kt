@@ -54,6 +54,11 @@ internal class FakeCrd : CrpTransport {
         private val decoder = CrpDecoder(CrpDir.C2S) // the client must start with the magic and a HELLO
         val fromClient = Channel<CrpFrame>(Channel.UNLIMITED)
         val sent = ArrayList<CrpFrame>()
+        private val contract = CrpTermContract()
+
+        /** The frame of a terminal the real daemon would have ended the connection for, as this one does then, and why. */
+        @Volatile var violation: String? = null
+            private set
         @Volatile var closedByClient = false
         @Volatile var exit: Int? = 0
 
@@ -109,7 +114,14 @@ internal class FakeCrd : CrpTransport {
                 }
                 if (writeDelayMs > 0) delay(writeDelayMs)
                 writeSizes += bytes.size
-                for (f in decoder.feed(bytes)) { sent += f; fromClient.send(f) }
+                for (f in decoder.feed(bytes)) {
+                    sent += f; fromClient.send(f)
+                    if (violation == null) contract.client(f)?.let { why ->
+                        violation = "$why: ${f.type} ${f.header}"
+                        frame(CrpType.BYE, buildJsonObject { put("code", "E_PROTO"); put("msg", why) })
+                        eof()
+                    }
+                }
             }
 
             override fun exitStatus(): Int? = exit
@@ -126,7 +138,10 @@ internal class FakeCrd : CrpTransport {
 
         fun hex(h: String) = raw(CrpGolden.hex(h))
 
-        fun frame(type: CrpType, header: JsonObject, blob: ByteArray? = null) = raw(CrpCodec.encode(type, header, blob))
+        fun frame(type: CrpType, header: JsonObject, blob: ByteArray? = null) {
+            contract.daemon(CrpFrame(type, type.code, header, blob))
+            raw(CrpCodec.encode(type, header, blob))
+        }
 
         /** End of stream (the shim/daemon closed; [exitStatus] is what jsch reports). */
         fun eof(exitStatus: Int? = 0) { exit = exitStatus; toClient.trySend(null) }
