@@ -70,10 +70,15 @@ class FakeVoiceLink(private val now: () -> Long = { 1_800_000_000_000 }) : Voice
 
     /** The server has `wiki-find` and `wiki-doc` (`state.wiki.read`). */
     var wikiRead = false
+    /** What `wiki-find` answers while there is no index; null = there is one. */
+    var noIndex: String? = null
     class FakePage(val title: String, val text: String, val url: String, val cut: Boolean = false, val excerpt: String = "", val heading: String? = null)
     /** By id, in the order "changed last". */
     val pages = LinkedHashMap<String, FakePage>()
     var words = false
+    /** The search by meaning does not get the model. */
+    var busy = false
+    val deep = ArrayList<String>()
     /** What was searched for, and what was asked to be opened (id or url). */
     val searched = ArrayList<String>()
     val fetched = ArrayList<String>()
@@ -117,12 +122,17 @@ class FakeVoiceLink(private val now: () -> Long = { 1_800_000_000_000 }) : Voice
                 ask(id, "found")
             }
             "answer" -> { val id = q.str("id")!!; calls += "answer"; asked += "answer" to id; ask(id, answerState) }
-            "wiki-find" -> {
+            "wiki-find" -> if (noIndex != null) {
+                calls += "wiki-find"
+                buildJsonObject { put("v", 1); put("ok", false); put("error", "no-wiki"); put("say", noIndex) }
+            } else {
                 val text = q.str("q")!!
                 calls += "wiki-find"; searched += text
-                whileFinding(text)
+                val meaning = q["deep"] == JsonPrimitive(true)
+                if (meaning) deep += text
+                whileFinding(if (meaning) "deep:$text" else text)
                 buildJsonObject {
-                    put("v", 1); put("ok", true); put("words", words)
+                    put("v", 1); put("ok", true); put("words", words && (!meaning || busy)); if (meaning && busy) put("busy", true)
                     put("docs", JsonArray(pages.entries.filter { text.isEmpty() || text.lowercase() in (it.value.title + " " + it.value.text).lowercase() }.map { (id, p) ->
                         buildJsonObject { put("id", id); put("title", p.title); put("url", p.url); put("updatedMs", now()); put("heading", p.heading); put("excerpt", p.excerpt) }
                     }))
@@ -205,7 +215,8 @@ class FakeVoiceLink(private val now: () -> Long = { 1_800_000_000_000 }) : Voice
 
     private fun state() = buildJsonObject {
         put("ok", true); put("enabled", enabled); put("now", now())
-        put("wiki", if (wiki) buildJsonObject { put("docs", 752); put("indexed", now()); wikiUrl?.let { put("url", it) }; if (wikiRead) put("read", true) } else JsonNull)
+        if (wikiRead) { put("wikiRead", true); wikiUrl?.let { put("wikiUrl", it) } }
+        put("wiki", if (wiki) buildJsonObject { put("docs", 752); put("indexed", now()); wikiUrl?.let { put("url", it) } } else JsonNull)
         put("todos", JsonArray(todos.map(::todo)))
         put("reminders", JsonArray(reminders.map(::reminder)))
         put("inbox", JsonArray(dictations.values.reversed().filter { d -> d.items.any { it.state == VoiceItemState.WAITING } }.map(::dictation)))

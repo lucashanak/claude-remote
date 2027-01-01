@@ -993,6 +993,9 @@ fun App(
         )
     }
 
+    // the question whose answer led to the wiki screen: only its panel waits behind the document
+    var answerBehindWiki by remember { mutableStateOf<String?>(null) }
+
     // Requests from outside (launcher shortcuts, the tile): taken once, then cleared.
     LaunchedEffect(quickAccessRequests) {
         val requests = quickAccessRequests ?: return@LaunchedEffect
@@ -2317,11 +2320,17 @@ fun App(
             com.clauderemote.storage.VoiceButtonScreen.LAUNCHER, dialog = false, home = VOICE_BUTTON_LAUNCHER, modifier = Modifier.windowInsetsPadding(insets).padding(top = 64.dp),
         )
         // an answer waits behind the document it led to; anything else the assistant shows lies over the wiki too
-        if (voice != null && voiceDesk != null && !(currentScreen == Screen.WIKI && voice.phase.collectAsState().value is com.clauderemote.voice.assistant.VoicePhase.Wiki)) VoicePanel(
+        val assistantPhase = voice?.phase?.collectAsState()?.value
+        val waiting = currentScreen == Screen.WIKI && (assistantPhase as? com.clauderemote.voice.assistant.VoicePhase.Wiki)?.id.let { it != null && it == answerBehindWiki }
+        if (voice != null && voiceDesk != null && !waiting) VoicePanel(
             voice, voiceCapture, voiceTargets, voiceDesk, onTasks = { currentScreen = Screen.VOICE_TASKS }, overTerminal = terminalOverVoice, onOpenUrl = onOpenUrl,
             enterSaves = !isMobile,
             onWiki = { voice.reader.start(); currentScreen = Screen.WIKI },
-            onWikiDoc = { url, heading -> voice.reader.openFromOutside(url, heading); currentScreen = Screen.WIKI },
+            onWikiDoc = { url, heading ->
+                answerBehindWiki = (voice.phase.value as? com.clauderemote.voice.assistant.VoicePhase.Wiki)?.id
+                voice.reader.openFromOutside(url, heading)
+                currentScreen = Screen.WIKI
+            },
         )
         }
 

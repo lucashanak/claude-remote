@@ -159,7 +159,7 @@ data class VoiceOverview(
     val wiki: Boolean = false,
     /** The wiki's own address, the only one links lead to; null = the server names none. */
     val wikiUrl: String? = null,
-    /** The server has `wiki-find` and `wiki-doc`: a document can be read in the app. */
+    /** The server has `wiki-find` and `wiki-doc`: a document can be read in the app, also while there is no index ([wiki] false). */
     val wikiRead: Boolean = false,
 )
 
@@ -211,14 +211,19 @@ class VoiceCommand internal constructor(internal val verb: String, internal val 
 
         /** The server waits ~2 s for the model; a document may be large. */
         private const val FIND_MS = 15_000L
+        /** The model for meaning has to be loaded first. */
+        private const val DEEP_MS = 30_000L
         private const val DOC_MS = 20_000L
         private const val FIND_ROWS = 20
         private const val MAX_QUERY = 300
         private const val MAX_URL = 1_000
 
         /** An empty [query] gives the documents changed last. */
-        fun wikiFind(query: String) =
-            VoiceCommand("wiki-find", buildJsonObject { put("v", 1); put("q", query.take(MAX_QUERY)); put("limit", FIND_ROWS) }, FIND_MS)
+        fun wikiFind(query: String, deep: Boolean = false) = VoiceCommand(
+            "wiki-find",
+            buildJsonObject { put("v", 1); put("q", query.take(MAX_QUERY)); put("limit", FIND_ROWS); if (deep) put("deep", true) },
+            if (deep) DEEP_MS else FIND_MS,
+        )
 
         fun wikiDoc(id: String?, url: String?) = VoiceCommand(
             "wiki-doc",
@@ -298,7 +303,7 @@ internal object VoiceParse {
     fun overview(o: JsonObject) = VoiceOverview(
         o.flag("enabled") ?: true, o.ms("now"), o.rows("todos", ::todo), o.rows("reminders", ::reminder), o.rows("inbox", ::dictation),
         o.rows("notes") { note(it, wikiAddress(o)) }, wiki = o["wiki"] is JsonObject, wikiUrl = wikiAddress(o),
-        wikiRead = (o["wiki"] as? JsonObject)?.flag("read") == true,
+        wikiRead = o.flag("wikiRead") == true || (o["wiki"] as? JsonObject)?.flag("read") == true,
     )
 
     fun ask(o: JsonObject, wikiUrl: String?): VoiceAsk? {
@@ -335,6 +340,7 @@ internal object VoiceParse {
                 }
             }.take(MAX_HITS),
             o.flag("words") == true,
+            o.flag("busy") == true,
         )
     }
 

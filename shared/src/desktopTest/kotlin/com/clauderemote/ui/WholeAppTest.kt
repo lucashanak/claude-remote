@@ -51,7 +51,9 @@ class WholeAppTest {
     private val server = SshServer(id = "srv-1", name = "box", host = "127.0.0.1", port = 1, username = "u", password = "p")
     private val servers = ServerStorage(FakeKeyValueStore()).also { it.addServer(server) }
     private val opened = MutableStateFlow<String?>(null)
-    private val voice = VoiceAssistant(scope, FakeVoiceLink(), VoiceQueue(root.resolve("q")))
+    private val link = FakeVoiceLink()
+    private val voice = VoiceAssistant(scope, link, VoiceQueue(root.resolve("q")))
+    private val fromOutside = MutableStateFlow<com.clauderemote.session.QuickTarget?>(null)
     private var orchestrator: SessionOrchestrator? = null
 
     @BeforeTest fun setUp() { CommFlags.resetForTest(); FileLogger.platformLog = { _, _, _, _ -> } }
@@ -79,7 +81,7 @@ class WholeAppTest {
         SceneRig.run(w, h, content = {
             App(
                 servers, settings, tabs, o, FolderPolicyStorage(FakeKeyValueStore()), AccountColorStorage(FakeKeyValueStore()),
-                appVersion = "999.0.0", terminalContent = { Box(it) }, openSessionRequests = opened, voice = voice,
+                appVersion = "999.0.0", terminalContent = { Box(it) }, openSessionRequests = opened, voice = voice, quickAccessRequests = fromOutside,
             )
         }, act)
     }
@@ -95,6 +97,32 @@ class WholeAppTest {
         val at = find(label).first().boundsInRoot.center
         pointer(PointerEventType.Move, at); pointer(PointerEventType.Press, at); frames(1); pointer(PointerEventType.Release, at)
         frames(20)
+    }
+
+    /** On the wiki screen only the answer that led there waits behind the document. */
+    @Test fun aQuestionAskedOverTheWikiScreenShowsItsPanel() = app(500, 1100, CRTerminalView.Transcript) {
+        link.wiki = true; link.wikiRead = true
+        link.pages["a"] = FakeVoiceLink.FakePage("Smlouvy", "Tři měsíce.", "https://wiki.example.com/doc/a")
+        link.docs = listOf(FakeVoiceLink.FakeDoc("Smlouvy", "https://wiki.example.com/doc/a"))
+        voice.write(question = true)
+        voice.ask("kolik")
+        awaitShown("1. Smlouvy")
+        click("1. Smlouvy")
+        awaitShown("Tři měsíce.")
+        assertFalse(shows("Dokumenty"), "the answer lies over its own document")
+        // the widget's "Napsat"; Ctrl+Shift+I arrives as the same request (Main.kt's key dispatcher, from anywhere in the window)
+        fromOutside.value = com.clauderemote.session.QuickTarget.WRITE
+        awaitShown("Napsat")
+        voice.dismiss(); frames(20)
+        voice.write(question = true)
+        link.docs = listOf(FakeVoiceLink.FakeDoc("Faktury", "https://wiki.example.com/doc/f"))
+        voice.ask("druhá")
+        awaitShown("1. Faktury")
+        link.refuse = "off"
+        voice.write(question = true)
+        voice.ask("třetí")
+        awaitShown("Nejde to.")
+        assertTrue(shows("Tři měsíce.") || shows("Smlouvy"), "the wiki screen stayed")
     }
 
     private fun walk(w: Int, h: Int) = app(w, h, CRTerminalView.Transcript) {

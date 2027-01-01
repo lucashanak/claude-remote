@@ -30,6 +30,7 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
@@ -38,6 +39,7 @@ import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -50,6 +52,7 @@ import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.platform.UriHandler
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
@@ -60,6 +63,8 @@ import com.clauderemote.ui.theme.CRType
 import com.clauderemote.voice.assistant.WikiEntry
 import com.clauderemote.voice.assistant.WikiPage
 import com.clauderemote.voice.assistant.WikiReader
+import com.clauderemote.voice.assistant.WikiUi
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 /** The wiki: the search, or the document that was opened. [wikiUrl] = the configured wiki, [openOutside] = the app's way to the browser. */
@@ -68,8 +73,9 @@ internal fun WikiScreen(
     reader: WikiReader, wikiUrl: String?, onBack: () -> Unit, openOutside: (String) -> Unit,
     clock: () -> Long = System::currentTimeMillis,
 ) {
-    val entry = reader.current
-    if (entry == null) WikiSearch(reader, onBack, clock)
+    val ui by reader.state.collectAsState()
+    val entry = ui.current
+    if (entry == null) WikiSearch(reader, ui, wikiUrl, onBack, clock)
     else WikiDocumentPane(reader, entry, wikiUrl, onBack, openOutside, Modifier.fillMaxSize(), clock)
 }
 
@@ -81,9 +87,10 @@ private fun wikiBarColors() = CRTheme.colors.let { c ->
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun WikiSearch(reader: WikiReader, onBack: () -> Unit, clock: () -> Long) {
+private fun WikiSearch(reader: WikiReader, ui: WikiUi, wikiUrl: String?, onBack: () -> Unit, clock: () -> Long) {
     val c = CRTheme.colors
-    LaunchedEffect(reader) { reader.refresh() }
+    // back from a document the typed question keeps what it found, also by meaning; the list of the changed ones is read again
+    LaunchedEffect(reader) { if (ui.query.isBlank() || ui.found == null) reader.refresh() }
     Scaffold(
         containerColor = c.bg,
         topBar = {
@@ -97,33 +104,45 @@ private fun WikiSearch(reader: WikiReader, onBack: () -> Unit, clock: () -> Long
         Box(Modifier.fillMaxSize().padding(inner), contentAlignment = Alignment.TopCenter) {
             Column(Modifier.widthIn(max = WIKI_WIDTH).fillMaxSize()) {
                 OutlinedTextField(
-                    reader.query, reader::type, singleLine = true,
+                    ui.query, reader::type, singleLine = true,
                     placeholder = { Text("Hledat ve wiki", style = CRType.bodyDim) },
                     leadingIcon = { Icon(Icons.Default.Search, null, tint = c.textDim) },
-                    trailingIcon = if (reader.query.isEmpty()) null else ({
+                    trailingIcon = if (ui.query.isEmpty()) null else ({
                         IconButton(onClick = { reader.type("") }) { Icon(Icons.Default.Close, "Smazat hledání", tint = c.textDim) }
                     }),
                     textStyle = CRType.cardTitle, colors = voiceFieldColors(),
                     modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp).semantics { contentDescription = "Hledání" },
                 )
-                if (reader.searching) LinearProgressIndicator(Modifier.fillMaxWidth(), color = c.accent, trackColor = c.surface2)
-                reader.problem?.let { WikiNotice(it, "Zkusit znovu", reader::refresh) }
-                val found = reader.found
-                val typed = reader.query.isNotBlank()
+                if (ui.searching) LinearProgressIndicator(Modifier.fillMaxWidth(), color = c.accent, trackColor = c.surface2)
+                ui.problem?.let { WikiNotice(it, "Zkusit znovu", reader::refresh) }
+                val found = ui.found
+                val typed = ui.query.isNotBlank()
                 LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(start = 12.dp, end = 12.dp, bottom = 16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    if (!typed && reader.recent.isNotEmpty()) {
+                    if (!typed && ui.recent.isNotEmpty()) {
                         item { WikiSection("Naposledy otevřené") }
-                        items(reader.recent) { ref -> WikiRow(ref.title, "", null) { reader.open(ref.id) } }
+                        items(ui.recent) { ref -> WikiRow(ref.title, "", null) { reader.open(ref.id) } }
                     }
                     // what was found for nothing typed is what changed last; under a typed question it is not shown as its answer
-                    if (found != null && typed == reader.foundFor.isNotEmpty()) {
+                    if (found != null && typed == ui.foundFor.isNotEmpty()) {
                         item {
                             WikiSection(if (typed) "Nalezeno" else "Naposledy změněné")
-                            if (typed && found.words) Text("Model byl zaneprázdněný, hledáno jen podle slov.", style = CRType.bodyDim, color = c.textDim)
+                            if (typed && found.words) Column {
+                                Text("Hledáno podle slov.", style = CRType.bodyDim, color = c.textDim)
+                                if (ui.deepening) {
+                                    Text("Hledám i podle významu, může to trvat…", style = CRType.bodyDim, color = c.text, modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite })
+                                    LinearProgressIndicator(Modifier.fillMaxWidth(), color = c.accent, trackColor = c.surface2)
+                                } else {
+                                    ui.deepSay?.let { Text(it, style = CRType.bodyDim, color = c.text, modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite }) }
+                                    // a button of its own: the label goes to a second line on a narrow screen with large letters
+                                    OutlinedButton(reader::deeper, enabled = !ui.searching && ui.foundFor == ui.query.trim(), modifier = Modifier.heightIn(min = VOICE_TOUCH)) {
+                                        Text("Hledat i podle významu", style = CRType.cardTitle, color = c.accent)
+                                    }
+                                }
+                            }
                         }
-                        if (found.docs.isEmpty() && !reader.searching) item { Text("Nic jsem nenašel.", style = CRType.bodyDim, color = c.textDim) }
+                        if (found.docs.isEmpty() && !ui.searching) item { Text("Nic jsem nenašel.", style = CRType.bodyDim, color = c.textDim) }
                         items(found.docs) { d ->
-                            WikiRow(d.title, d.excerpt, d.updatedMs?.let { "upraveno ${VoiceTime.whenText(it, true, clock())}" }) { reader.open(d.id, d.heading) }
+                            WikiRow(d.title, d.excerpt, d.updatedMs?.let { "upraveno ${VoiceTime.whenText(it, true, clock())}" }) { reader.open(d.id, d.heading, d.url) }
                         }
                     }
                 }
@@ -133,6 +152,8 @@ private fun WikiSearch(reader: WikiReader, onBack: () -> Unit, clock: () -> Long
 }
 
 private val WIKI_WIDTH = 760.dp
+private const val NOTE_MS = 4_000L
+private const val NO_HEADING = "Nadpis v dokumentu není."
 
 @Composable
 private fun WikiSection(title: String) = Text(title, style = CRType.monoTiny, color = CRTheme.colors.textDim, modifier = Modifier.padding(top = 8.dp, bottom = 2.dp))
@@ -153,7 +174,7 @@ private fun WikiRow(title: String, excerpt: String, updated: String?, onOpen: ()
 }
 
 @Composable
-private fun WikiNotice(text: String, action: String? = null, onAction: () -> Unit = {}) {
+private fun WikiNotice(text: String, action: String? = null, onAction: () -> Unit = {}, second: String? = null, onSecond: () -> Unit = {}) {
     val c = CRTheme.colors
     val shape = RoundedCornerShape(12.dp)
     Column(
@@ -161,7 +182,10 @@ private fun WikiNotice(text: String, action: String? = null, onAction: () -> Uni
             .border(1.dp, c.border, shape).padding(12.dp).semantics { liveRegion = LiveRegionMode.Polite },
     ) {
         Text(text, style = CRType.cardTitle, color = c.text)
-        if (action != null) VoiceActions { VoiceAction(action, onAction, style = VoiceButtonStyle.FILLED) }
+        if (action != null || second != null) VoiceActions {
+            second?.let { VoiceAction(it, onSecond, style = VoiceButtonStyle.OUTLINED) }
+            action?.let { VoiceAction(it, onAction, style = VoiceButtonStyle.FILLED) }
+        }
     }
 }
 
@@ -179,21 +203,25 @@ internal fun WikiDocumentPane(
     val page = entry.page
     val loaded = page as? WikiPage.Loaded
     val scope = rememberCoroutineScope()
-    var contents by remember(entry) { mutableStateOf(false) }
-    var menu by remember(entry) { mutableStateOf(false) }
+    var contents by remember(entry.key) { mutableStateOf(false) }
+    var menu by remember(entry.key) { mutableStateOf(false) }
     // item 0 is the title, the blocks follow
     fun itemOf(heading: String) = loaded?.let { headingBlock(it.parts, heading) }?.plus(1)
+    var note by remember(entry.key) { mutableStateOf<String?>(null) }
+    LaunchedEffect(note) { if (note != null) { delay(NOTE_MS); note = null } }
     val links = object : UriHandler {
         override fun openUri(uri: String) {
             when (val to = wikiTarget(uri, wikiUrl ?: loaded?.doc?.url)) {
                 is WikiLinkTarget.Doc -> reader.follow(to)
-                is WikiLinkTarget.Anchor -> itemOf(to.name)?.let { scope.launch { entry.list.scrollToItem(it) } }
+                is WikiLinkTarget.Anchor -> itemOf(to.name).let { at -> if (at == null) note = NO_HEADING else scope.launch { entry.list.scrollToItem(at) } }
                 is WikiLinkTarget.Outside -> openOutside(to.url)
-                WikiLinkTarget.Refused -> {}
+                WikiLinkTarget.Refused -> note = "Tenhle odkaz appka neotvírá."
             }
         }
     }
-    val own = loaded?.doc?.url?.let { wikiTarget(it, wikiUrl) }.let { (it as? WikiLinkTarget.Doc)?.url ?: (it as? WikiLinkTarget.Outside)?.url }
+    val own = (loaded?.doc?.url ?: entry.link)?.let { wikiTarget(it, wikiUrl) }
+        .let { (it as? WikiLinkTarget.Doc)?.url ?: (it as? WikiLinkTarget.Outside)?.url }
+    val shortened = loaded != null && (loaded.doc.cut || loaded.parts.shortened)
     Scaffold(
         modifier = modifier,
         containerColor = c.bg,
@@ -222,17 +250,24 @@ internal fun WikiDocumentPane(
                     LinearProgressIndicator(Modifier.fillMaxWidth(), color = c.accent, trackColor = c.surface2)
                     Text("Načítám dokument…", style = CRType.bodyDim, color = c.textDim, modifier = Modifier.padding(16.dp))
                 }
-                is WikiPage.Gone -> Box(Modifier.widthIn(max = WIKI_WIDTH)) { WikiNotice(page.say) }
-                is WikiPage.Failed -> Box(Modifier.widthIn(max = WIKI_WIDTH)) { WikiNotice(page.say, "Zkusit znovu") { reader.retry(entry) } }
+                is WikiPage.Gone -> Box(Modifier.widthIn(max = WIKI_WIDTH)) {
+                    WikiNotice(page.say, own?.let { "Otevřít v prohlížeči" }, onAction = { own?.let(openOutside) })
+                }
+                is WikiPage.Failed -> Box(Modifier.widthIn(max = WIKI_WIDTH)) {
+                    WikiNotice(page.say, "Zkusit znovu", { reader.retry(entry) }, own?.let { "Otevřít v prohlížeči" }, onSecond = { own?.let(openOutside) })
+                }
                 is WikiPage.Loaded -> {
-                    LaunchedEffect(entry, entry.jump) {
+                    LaunchedEffect(entry.key, entry.jump) {
                         val wanted = entry.jump ?: return@LaunchedEffect
-                        itemOf(wanted)?.let { entry.list.scrollToItem(it) }
-                        entry.jump = null
+                        val at = itemOf(wanted)
+                        if (at == null) note = NO_HEADING else entry.list.scrollToItem(at)
+                        reader.jumped(entry.key)
                     }
                     CompositionLocalProvider(LocalUriHandler provides links) {
                         LazyColumn(
-                            Modifier.widthIn(max = WIKI_WIDTH).fillMaxSize(), state = entry.list,
+                            // behind the contents sheet a screen reader has nothing to read
+                            Modifier.widthIn(max = WIKI_WIDTH).fillMaxSize().then(if (contents) Modifier.clearAndSetSemantics {} else Modifier),
+                            state = entry.list,
                             contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
                             item {
@@ -242,11 +277,18 @@ internal fun WikiDocumentPane(
                                 }
                             }
                             // a selection scope of its own per block: one over a lazy list loses what scrolls away
-                            items(page.parts.blocks) { block -> SelectionContainer { RichBody(block) } }
-                            if (page.doc.cut) item { WikiNotice("Dokument je zkrácený, konec je jen v prohlížeči.", own?.let { "Otevřít v prohlížeči" }) { own?.let(openOutside) } }
+                            itemsIndexed(page.parts.blocks) { i, block ->
+                                Box(Modifier.padding(start = 16.dp * (page.parts.depths[i] ?: 0).coerceAtMost(4))) {
+                                    CompositionLocalProvider(LocalTableMeasure provides page.parts.tables[i]) { SelectionContainer { RichBody(block) } }
+                                }
+                            }
+                            if (shortened) item { WikiNotice("Dokument je zkrácený, konec je jen v prohlížeči.", own?.let { "Otevřít v prohlížeči" }, onAction = { own?.let(openOutside) }) }
                         }
                     }
                 }
+            }
+            note?.let {
+                Box(Modifier.align(Alignment.BottomCenter).widthIn(max = WIKI_WIDTH)) { WikiNotice(it) }
             }
             if (contents && loaded != null) {
                 PlatformBackHandler(enabled = true) { contents = false }

@@ -159,7 +159,7 @@ class VoiceAssistant(
     val reader = WikiReader(
         scope, io,
         object : WikiCalls {
-            override suspend fun find(query: String) = call(VoiceCommand.wikiFind(query), read = VoiceParse::wikiFound)
+            override suspend fun find(query: String, deep: Boolean) = call(VoiceCommand.wikiFind(query, deep), read = VoiceParse::wikiFound)
             override suspend fun doc(id: String?, url: String?) = call(VoiceCommand.wikiDoc(id, url), read = VoiceParse::wikiDoc)
         },
         wikiRecent,

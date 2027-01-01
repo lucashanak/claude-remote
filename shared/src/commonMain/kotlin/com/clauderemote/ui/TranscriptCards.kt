@@ -1270,6 +1270,9 @@ internal fun parseMarkdownTable(
     }
 }
 
+/** The rows a table's column widths are measured from, so that the pieces of a cut table line up; null = its own. */
+internal val LocalTableMeasure = androidx.compose.runtime.staticCompositionLocalOf<List<List<String>>?> { null }
+
 /** A raw table cell as text, its links tappable. */
 private fun tableCellText(raw: String, linkColor: Color): AnnotatedString = buildAnnotatedString {
     val style = TextLinkStyles(SpanStyle(color = linkColor, textDecoration = TextDecoration.Underline))
@@ -1312,6 +1315,9 @@ private fun CRMarkdownTable(model: com.mikepenz.markdown.compose.components.Mark
     val cleanedBody = remember(parsed, c.accent) { parsed.body.map { row -> row.map { tableCellText(it, c.accent) } } }
     val numCols = (listOf(cleanedHeader) + cleanedBody).maxOf { it.size }
 
+    val measure = LocalTableMeasure.current
+    val measureRows = remember(measure, c.accent) { measure?.map { row -> row.map { tableCellText(it, c.accent) } } }
+
     var expanded by remember { mutableStateOf(false) }
 
     // Inline: tap to expand, drag to horizontally scroll. Compose disambiguates tap vs drag.
@@ -1336,6 +1342,7 @@ private fun CRMarkdownTable(model: com.mikepenz.markdown.compose.components.Mark
                     body = cleanedBody,
                     numCols = numCols,
                     availableWidth = availableWidth,
+                    measureRows = measureRows,
                 )
             }
             // Subtle hint that the table opens fullscreen when tapped; beside the grid, not over its header.
@@ -1424,6 +1431,8 @@ private fun TableGrid(
     numCols: Int,
     availableWidth: androidx.compose.ui.unit.Dp = 0.dp,
     modifier: Modifier = Modifier,
+    /** The column widths are of these rows and the header instead of the body's. */
+    measureRows: List<List<AnnotatedString>>? = null,
 ) {
     val c = CRTheme.colors
 
@@ -1438,7 +1447,7 @@ private fun TableGrid(
     // Measured, not guessed from the number of characters: the text size and the bold header decide whether a word fits.
     val measurer = rememberTextMeasurer(cacheSize = 0)
     val density = LocalDensity.current
-    val colWidths: List<androidx.compose.ui.unit.Dp> = remember(header, body, numCols, colMax, density, measurer) {
+    val colWidths: List<androidx.compose.ui.unit.Dp> = remember(header, body, measureRows, numCols, colMax, density, measurer) {
         fun width(text: AnnotatedString, bold: Boolean) = measurer.measure(
             text,
             if (bold) cellStyle.copy(fontWeight = FontWeight.Bold) else cellStyle,
@@ -1447,7 +1456,7 @@ private fun TableGrid(
         ).size.width
         (0 until numCols).map { i ->
             // The widest cell is among the longest ones; measuring every cell of a long table would cost a frame.
-            val longest = body.map { cellAt(it, i) }.distinct().sortedByDescending { it.length }.take(12)
+            val longest = (measureRows ?: body).map { cellAt(it, i) }.distinct().sortedByDescending { it.length }.take(12)
             val px = maxOf(width(cellAt(header, i), true), longest.maxOfOrNull { width(it, false) } ?: 0)
             with(density) { px.toDp() + 17.dp }.coerceIn(48.dp, colMax)
         }
