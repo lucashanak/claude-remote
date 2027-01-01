@@ -45,7 +45,7 @@ class Server:
 
     def __init__(self, handle):
         outer = self
-        self.seen = []
+        self.seen, self.get = [], lambda path: (200, {})
 
         class H(http.server.BaseHTTPRequestHandler):
             def do_POST(self):
@@ -56,9 +56,9 @@ class Server:
                     if got:
                         self.answer(*got)
 
-            def do_GET(self):  # nothing asks so by itself: a followed redirect
+            def do_GET(self):  # a followed redirect, or what the test lets be asked (`get`)
                 outer.seen.append((self.path, None, dict(self.headers)))
-                self.answer(200, {})
+                self.answer(*outer.get(self.path))
 
             def answer(self, status, obj):
                 data = obj if isinstance(obj, bytes) else json.dumps(obj).encode()

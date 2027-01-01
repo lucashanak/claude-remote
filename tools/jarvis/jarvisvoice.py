@@ -232,9 +232,10 @@ def prompt(at, labels):
 class NoAnswer(Exception):
     """A request without a usable answer. `sure`: it certainly did nothing on the other side. `why` holds no data."""
 
-    def __init__(self, why, sure=False, status=None):
+    def __init__(self, why, sure=False, status=None, missing=False):
         super().__init__(why)
         self.why, self.sure, self.status = why, sure, status
+        self.missing = missing  # a 404 in JSON: the service itself says so, not an error page of something in front of it
 
 
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -242,21 +243,28 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
         return None
 
 
+def _is_json(r):
+    try:
+        return isinstance(json.loads(r.read(64 * 1024)), dict)
+    except Exception:  # noqa: BLE001
+        return False
+
+
 def post(url, body, headers, seconds, limit):
-    """POST JSON, the parsed answer or NoAnswer. `seconds` is the whole of it on the wall clock: a socket timeout starts again
+    """POST JSON (GET when `body` is None), the parsed answer or NoAnswer. `seconds` is the whole of it on the wall clock: a socket timeout starts again
     with every byte, so a server that drips would hold it for ever."""
     box = []
 
     def run():
         try:
-            req = urllib.request.Request(url, json.dumps(body).encode(), method="POST", headers={
+            req = urllib.request.Request(url, None if body is None else json.dumps(body).encode(), method="GET" if body is None else "POST", headers={
                 "Content-Type": "application/json", "User-Agent": USER_AGENT, **headers})
             opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirect())
             with opener.open(req, timeout=seconds) as r:
                 raw = r.read(limit + 1)
             box.append(json.loads(raw) if len(raw) <= limit else NoAnswer("too-big"))
         except urllib.error.HTTPError as e:
-            box.append(NoAnswer(f"http-{e.code}", 300 <= e.code < 500 and e.code not in (408, 409), e.code))
+            box.append(NoAnswer(f"http-{e.code}", 300 <= e.code < 500 and e.code not in (408, 409), e.code, e.code == 404 and _is_json(e)))
         except urllib.error.URLError as e:
             r = e.reason
             never = isinstance(r, (ConnectionRefusedError, socket.gaierror)) or (

@@ -6,12 +6,15 @@
     cr-voice state                                                                       all the tasks screen shows
     cr-voice ask      <- {"v":1,"id":"<uuid>","text":"…"}                                 a question over the wiki: the documents
     cr-voice answer   <- {"v":1,"id":"<uuid>"}                                            what became of it (jarviswiki.py)
+    cr-voice wiki-find <- {"v":1,"q":"…","limit":20}                                     documents for reading; empty q = changed last
+    cr-voice wiki-doc  <- {"v":1,"id":"…"} or {"v":1,"url":"…"}                           one document, fresh from the wiki
+    cr-voice wiki-file <- {"v":1,"id":"…"}                                                the same into a file of this server
     cr-voice warm                                                                        a dictation starts: gets the model loaded
     cr-voice flush [--wait]                                                              writes the due notes to the wiki
     cr-voice wiki-refresh | wiki-answer [--wait]                                          the detached children of the above
 
 JSON on stdin, ONE line of JSON on stdout. Exit 0 for every answered request (`"ok":false` with `error` and a Czech
-`message` too), 1 only for an internal error. Nothing dictated is ever logged or printed to stderr.
+`message` too, for the three wiki- verbs of reading also as `say`), 1 only for an internal error. Nothing dictated is ever logged or printed to stderr.
 """
 import json
 import os
@@ -24,6 +27,7 @@ import jarviswiki as W  # noqa: E402
 
 STDIN_MAX = 1024 * 1024
 VERBS = ("submit", "act", "state", "warm", "flush", "ask", "answer", "wiki-refresh", "wiki-answer")
+READS = {"wiki-find": W.wiki_find, "wiki-doc": W.wiki_doc, "wiki-file": W.wiki_file}
 
 
 def request(stream):
@@ -49,7 +53,7 @@ def beside(fn, v):
 def main(argv=None, env=None, stdin=None, out=None, voice=None):
     argv = sys.argv[1:] if argv is None else argv
     out = out or sys.stdout
-    if not argv or argv[0] not in VERBS or argv[1:] not in ([], ["--wait"]):
+    if not argv or argv[0] not in (*VERBS, *READS) or argv[1:] not in ([], ["--wait"]):
         sys.stderr.write((__doc__ or "").split("\n\n")[1] + "\n")
         return 2
     old, rc = os.umask(0o077), 0
@@ -61,6 +65,8 @@ def main(argv=None, env=None, stdin=None, out=None, voice=None):
             ans = W.ask(v, request(stdin or sys.stdin.buffer))
         elif argv[0] == "answer":
             ans = W.answer(v, request(stdin or sys.stdin.buffer))
+        elif argv[0] in READS:
+            ans = READS[argv[0]](v, request(stdin or sys.stdin.buffer))
         elif argv[0] == "state":
             ans = v.state()
             ans["wiki"] = beside(W.for_state, v)
@@ -83,6 +89,8 @@ def main(argv=None, env=None, stdin=None, out=None, voice=None):
         sys.stderr.write(f"cr-voice: {type(e).__name__} at line {tb.tb_lineno if tb else '?'}\n")
     finally:
         os.umask(old)
+    if argv[0] in READS and not ans["ok"]:
+        ans["say"] = ans["message"]
     out.write(json.dumps(ans, ensure_ascii=True, separators=(",", ":")) + "\n")
     out.flush()
     return rc

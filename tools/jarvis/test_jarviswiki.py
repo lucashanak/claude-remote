@@ -8,7 +8,9 @@ import json
 import os
 import re
 import sqlite3
+import subprocess
 import threading
+import time
 import unittest
 import zlib
 from unittest import mock
@@ -34,7 +36,9 @@ class Fake:
         self.total = None  # what documents.list says it has; None = the truth
         self.dim, self.reject, self.embeds_left, self.on = 64, None, None, {}
         self.finish = "stop"
+        self.running = []  # what /running says
         self.server = Server(self.handle)
+        self.server.get = lambda path: (200, {"running": self.running}) if path == "/running" else (404, {})
 
     def doc(self, n, title, text, updated="2026-12-01T10:00:00.000Z"):
         did = uid(1000 + n)
@@ -54,6 +58,11 @@ class Fake:
                 return 503, {}
             rows = list(self.docs.values())[b["offset"]:b["offset"] + min(b["limit"], self.cap)]
             return 200, {"data": rows, "pagination": {"total": len(self.docs) if self.total is None else self.total}}
+        if path.endswith("/documents.info"):
+            if "info" in self.broken:
+                return 503, {}
+            d = self.docs.get(b["id"]) or next((d for d in self.docs.values() if d["url"] == "/doc/" + b["id"]), None)
+            return (200, {"data": d}) if d else (404, {"ok": False, "error": "not_found"})
         if path.endswith("/embeddings"):
             if self.embeds_left is not None and b["input"] != ["ok"]:
                 self.embeds_left -= 1
@@ -68,7 +77,7 @@ class Fake:
 
 
 @unittest.skipUnless(W.has_numpy(), "numpy is not installed")
-class WikiAskTest(Base):
+class WikiBase(Base):
     def setUp(self):
         super().setUp()
         self.fake = Fake()
@@ -108,6 +117,8 @@ class WikiAskTest(Base):
     def titles(self):
         return sorted(t for t, in self.sql("SELECT title FROM docs"))
 
+
+class WikiAskTest(WikiBase):
     # ------------------------------------------------------------------ the index
 
     def test_only_what_changed_is_embedded_and_what_is_gone_disappears(self):
@@ -433,7 +444,7 @@ class WikiAskTest(Base):
         a = self.ask()
         self.assertEqual((a["state"], a["answer"], a["cites"], a["indexed"]), ("found", None, [], self.fx.clock.ms))
         self.assertEqual(a["docs"][0], {"title": "Fakturace", "url": self.fake.server.url + "/doc/d1", "updated": 1796119200000,
-                                        "excerpt": "Faktury se klientům posílají vždy pátého v měsíci."})
+                                        "excerpt": "Faktury se klientům posílají vždy pátého v měsíci.", "heading": None})
         self.assertEqual(self.children.count("wiki-answer"), 1)
         self.assertEqual(self.answer()["state"], "found")
         self.assertEqual(self.child(), 1)
@@ -587,6 +598,309 @@ class WikiAskTest(Base):
         out = io.StringIO()
         cr_voice.main(["wiki-answer", "--wait"], out=out, voice=self.voice())
         self.assertEqual(json.loads(out.getvalue()), {"v": 1, "ok": True, "answered": 1})
+
+
+class ReadTest(WikiBase):
+    """wiki-find, wiki-doc and wiki-file."""
+
+    def call(self, verb, ok=True, **req):
+        rc, d = self.run_cli(verb, {"v": 1, **req})
+        self.assertEqual((rc, d["ok"]), (0, ok), d)
+        if not ok:
+            self.assertEqual((set(d), d["say"]), ({"v", "ok", "error", "say", "message"}, d["message"]))
+        self.assertNotIn(SECRET, json.dumps(d))
+        return d if ok else d["error"]
+
+    def find(self, q="", **kw):
+        return self.call("wiki-find", q=q, **kw)
+
+    def found(self, q, **kw):
+        return [d["title"] for d in self.find(q, **kw)["docs"]]
+
+    def off(self):
+        open(os.path.join(self.fx.cr, "voice.off"), "w").close()
+
+    def files(self):
+        return self.file("wiki-docs")
+
+    # ------------------------------------------------------------------ wiki-find
+
+    def test_found_by_words_when_the_model_is_not_loaded(self):
+        self.refresh()
+        before = len(self.fake.calls("/embeddings"))
+        for running in ([], [{"model": "auto", "state": "ready"}], [{"model": "bge-m3", "state": "starting"}], "x", [None]):
+            self.fake.running = running
+            d = self.find("zálohy serveru")
+            self.assertEqual((d["words"], d["docs"][0]), (True, {
+                "id": uid(1003), "title": "Server", "url": self.fake.server.url + "/doc/d3", "updatedMs": 1796119200000, "heading": None,
+                "excerpt": "Zálohy serveru běží každou noc na druhý disk."}), running)
+        self.assertEqual(len(self.fake.calls("/embeddings")), before)  # asking would load it
+
+    def test_a_loaded_model_gives_the_vector(self):
+        self.refresh()
+        self.fake.running = [{"model": "bge-m3", "state": "ready"}]
+        before = len(self.fake.embedded())
+        d = self.find("zálohy serveru")
+        self.assertEqual((d["words"], d["docs"][0]["title"], self.fake.embedded()[before:]), (False, "Server", ["zálohy serveru"]))
+        self.assertEqual([h.get("Authorization") for p, _, h in self.fake.server.seen if p == "/running"], [None])
+
+    def test_the_address_that_tells_what_is_loaded_can_be_set(self):
+        self.refresh()
+        other = Server(lambda *a: (404, {}))
+        self.addCleanup(other.close)
+        other.get = lambda path: (200, {"running": [{"model": "bge-m3", "state": "ready"}]})
+        self.config(wikiUrls=[self.fake.server.url + "/api"], modelUrl=self.fake.server.url + "/v1", runningUrl=other.url + "/now")
+        self.assertFalse(self.find("zálohy")["words"])
+        self.assertEqual([p for p, _, _ in other.seen], ["/now"])
+
+    def test_no_vector_during_a_dictation_or_an_answer(self):
+        self.refresh()
+        self.fake.running = [{"model": "bge-m3", "state": "ready"}]
+        self.ask()
+        before = len(self.fake.server.seen)
+        self.assertTrue(self.find("zálohy")["words"])
+        self.child()
+        self.assertFalse(self.find("zálohy")["words"])
+        self.run_cli("warm")
+        mark = len(self.fake.server.seen)
+        self.assertTrue(self.find("zálohy")["words"])
+        self.assertEqual([p for p, _, _ in self.fake.server.seen[mark:]], [])
+        self.assertGreater(mark, before)
+
+    def test_a_slow_model_is_not_waited_for(self):
+        self.refresh()
+        self.fake.running = [{"model": "bge-m3", "state": "ready"}]
+        self.fake.on = {"embeddings": lambda: time.sleep(4)}
+        start = time.monotonic()
+        self.assertTrue(self.find("zálohy")["words"])
+        self.assertLess(time.monotonic() - start, 3)
+
+    def test_without_words_the_last_changed(self):
+        for n, day in ((1, 3), (2, 9), (3, 5)):
+            self.fake.docs[uid(1000 + n)]["updatedAt"] = f"2026-12-0{day}T10:00:00.000Z"
+        self.refresh()
+        d = self.find("  ")
+        self.assertEqual(([x["title"] for x in d["docs"]], d["words"]), (["Dovolená", "Server", "Fakturace"], False))
+        self.assertEqual(self.found("", limit=2), ["Dovolená", "Server"])
+        for n in range(10, 70):
+            self.fake.doc(n, f"Smlouva {n}", "Smlouva.")
+        self.refresh()
+        self.assertEqual([len(self.find(q)["docs"]) for q in ("", "smlouva")], [20, 20])
+        self.assertEqual(len(self.find("", limit=1000)["docs"]), 50)
+
+    def test_a_word_still_being_typed_is_found(self):
+        self.refresh()
+        self.assertEqual([self.found(q) for q in ("zálo", "zá", "petr", "zálo něco")], [["Server"], ["Dovolená", "Server"], ["Dovolená"], []])
+
+    def test_find_without_numpy(self):
+        self.refresh()
+        self.fake.running = [{"model": "bge-m3", "state": "ready"}]
+        with mock.patch.object(W, "has_numpy", lambda: False), mock.patch.object(W, "numpy", side_effect=AssertionError):
+            self.assertEqual((self.found("zálohy"), self.find("zálohy")["words"]), (["Server"], True))
+
+    def test_a_missing_or_damaged_index_is_built_and_said(self):
+        self.assertEqual((self.find(ok=False), self.children), ("no-answer", ["wiki-refresh"]))
+        self.refresh()
+        for p in (W.db_path(self.env) + "-wal", W.db_path(self.env) + "-shm"):
+            with contextlib.suppress(FileNotFoundError):
+                os.unlink(p)
+        with open(W.db_path(self.env), "wb") as f:
+            f.write(b"not a database at all " * 500)
+        self.fx.clock.ms += 61000
+        self.children.clear()
+        self.assertEqual((self.find("x", ok=False), self.children), ("no-answer", ["wiki-refresh"]))
+        self.assertTrue(os.path.exists(self.file("wiki.rebuild")))
+
+    def test_bad_finds(self):
+        self.refresh()
+        for kw in ({"q": 5}, {"q": None}, {"q": "a" * 2001}, {"limit": "5"}, {"limit": 0}, {"limit": True}):
+            self.assertEqual(self.call("wiki-find", ok=False, **kw), "bad-request", kw)
+        self.assertEqual(self.found('" OR ( * NEAR'), [])
+
+    # ------------------------------------------------------------------ headings
+
+    def test_the_heading_over_the_passage(self):
+        long = "Úvod bez nadpisu.\n\n# Začátek\n" + "výplň textu " * 150 + "\n```\n# komentář v kódu\n```\n## **Zálohy** disku\nKopie běží v noci.\n" \
+            "## Obnova\nObnova trvá hodinu, volejte technika.\n" + "jiná slova " * 150
+        self.fake.docs.clear()
+        self.fake.doc(1, "Provoz", long)
+        self.refresh()
+        for q, want in (("kopie noci", "Zálohy disku"), ("volejte technika", "Obnova"), ("bez nadpisu úvod", None), ("komentář kódu", "Začátek")):
+            self.assertEqual(self.find(q)["docs"][0]["heading"], want, q)
+        self.assertEqual(self.ask("Kdy běží kopie v noci?")["docs"][0]["heading"], "Zálohy disku")
+        # without a word of the question: where the chunk starts
+        with contextlib.closing(W.connect(W.db_path(self.env))) as db:
+            self.assertEqual([W.heading(db, uid(1001), n, "xylofon") for n in range(4)], [None, "Začátek", "Obnova", "Obnova"])
+
+    def test_code_within_a_line_opens_no_block(self):
+        self.fake.doc(1, "Kód", "```ls``` vypíše\n# Skutečný ##\nsoubory v adresáři\n~~~\n```\n# není\n~~~\n# Druhý\npapoušek")
+        self.refresh()
+        self.assertEqual([self.find(q)["docs"][0]["heading"] for q in ("adresáři", "papoušek")], ["Skutečný", "Druhý"])
+
+    # ------------------------------------------------------------------ wiki-doc
+
+    def test_a_document_fresh_from_the_wiki(self):
+        self.refresh()
+        self.fake.doc(1, "Fakturace nově", "# Nové\n\n| a | b |\n", "2026-12-02T10:00:00.000Z")
+        d = self.call("wiki-doc", id=uid(1001))
+        self.assertEqual(d, {"v": 1, "ok": True, "id": uid(1001), "title": "Fakturace nově", "url": self.fake.server.url + "/doc/d1",
+                             "updatedMs": 1796119200000 + V.DAY_MS, "text": "# Nové\n\n| a | b |\n", "cut": False})
+        self.fake.doc(1, "Prázdný", None)
+        self.assertEqual(self.call("wiki-doc", id=uid(1001))["text"], "")
+        self.assertEqual(self.children, [])
+
+    def test_the_forms_of_an_address(self):
+        self.fake.doc(5, "Smlouvy", "x")
+        self.fake.docs[uid(1005)]["url"] = "/doc/smlouvy-AbCdEf1234"
+        base = self.fake.server.url
+        self.config(wikiUrls=[base + "/api", "https://wiki.example.com/api"], modelUrl=None)
+        for url in (base + "/doc/smlouvy-AbCdEf1234", "https://wiki.example.com/doc/smlouvy-AbCdEf1234#h-cena", "/doc/smlouvy-AbCdEf1234?a=b#c",
+                    "http://WIKI.example.com:80/doc/smlouvy-AbCdEf1234/", f"https://wiki.example.com:443/doc/{uid(1005)}?x=/doc/y"):
+            d = self.call("wiki-doc", url=url)
+            self.assertEqual((d["id"], d["url"]), (uid(1005), "https://wiki.example.com/doc/smlouvy-AbCdEf1234"), url)
+        self.call("wiki-doc", ok=False, url="https://wiki.example.com/doc/%E5%A5%91-AbCdEf1234")
+        self.assertEqual(self.fake.calls("/documents.info")[-1], {"id": "AbCdEf1234"})
+        seen = len(self.fake.server.seen)
+        for req in ({"url": "https://evil.example/doc/smlouvy-AbCdEf1234"}, {"url": "//evil.example/doc/x"}, {"url": "https://wiki.example.com:8443/doc/x"},
+                    {"url": "https://wiki.example.com@evil.example/doc/x"}, {"url": "https://a@wiki.example.com/doc/x"}, {"url": "ftp://wiki.example.com/doc/x"},
+                    {"url": "https://wiki.example.com/collection/x"}, {"url": "https://wiki.example.com/s/a/doc/x"}, {"url": "https://wiki.example.com/doc/"},
+                    {"url": "https://wiki.example.com/doc/../api"}, {"url": "https://wiki.example.com/doc/.."}, {"url": "https://[x/doc/y"}, {"url": "https://wiki.example.com:x/doc/y"},
+                    {"url": 5}, {}, {"id": 5}, {"id": ""}, {"id": "../../etc/passwd"}, {"id": "a/b"}, {"id": "a\n"}, {"id": "a" * 301}):
+            self.assertEqual(self.call("wiki-doc", ok=False, **req), "bad-request", req)
+        self.assertEqual(len(self.fake.server.seen), seen)
+
+    def test_a_wiki_under_a_path(self):
+        cfg = {"wikiUrls": ["https://wiki.example.com/team/api"]}
+        self.assertEqual(W._ref(cfg, {"url": "https://wiki.example.com/team/doc/x"}), "x")
+        with self.assertRaises(V.Refused):
+            W._ref(cfg, {"url": "https://wiki.example.com/doc/x"})
+
+    def test_gone(self):
+        self.assertEqual(self.call("wiki-doc", ok=False, id=uid(9)), "gone")
+        self.fake.docs[uid(1001)]["deletedAt"] = "2026-12-03T10:00:00.000Z"
+        for verb in ("wiki-doc", "wiki-file"):
+            self.assertEqual(self.call(verb, ok=False, id=uid(1001)), "gone")
+        self.assertFalse(os.path.exists(self.files()))
+
+    def test_an_error_page_or_a_broken_answer_is_not_gone(self):
+        page = b"<html>not here</html>"
+        for got in ((404, page), (200, page), (503, page), (200, {"data": None}), (200, {"data": {"id": "../x"}}), (200, []), (302, b"")):
+            bad = Server(lambda *a, got=got: got)
+            self.addCleanup(bad.close)
+            self.config(wikiUrls=[bad.url + "/api"])
+            self.assertEqual(self.call("wiki-doc", ok=False, id=uid(1001)), "no-answer", got)
+            self.config(wikiUrls=[bad.url + "/api", self.fake.server.url + "/api"])  # the other address still knows
+            self.assertEqual(self.call("wiki-doc", id=uid(1001))["title"], "Fakturace", got)
+
+    def test_a_slow_wiki(self):
+        slow = Server(lambda *a: time.sleep(3))
+        self.addCleanup(slow.close)
+        self.config(wikiUrls=[slow.url + "/api", self.fake.server.url + "/api"])
+        start = time.monotonic()
+        self.fake.on = {"documents.info": lambda: time.sleep(0.25)}  # the first address may not use up its time
+        with mock.patch.object(W, "READ_S", 1):
+            self.assertEqual(self.call("wiki-doc", id=uid(1001))["title"], "Fakturace")
+            self.config(wikiUrls=[slow.url + "/api"] * 2)
+            self.assertEqual(self.call("wiki-doc", ok=False, id=uid(1001)), "no-answer")
+        self.assertLess(time.monotonic() - start, 2.5)
+
+    def test_a_huge_document_is_cut_at_a_paragraph(self):
+        para = "Žluťoučký kůň pěl ďábelské ódy. " * 20
+        self.fake.doc(1, "Velký", "\n\n".join([para] * 2000))
+        out = io.StringIO()
+        cr_voice.main(["wiki-doc"], stdin=io.BytesIO(json.dumps({"id": uid(1001)}).encode()), out=out, voice=self.voice())
+        d = json.loads(out.getvalue())
+        self.assertTrue(d["cut"] and d["text"].endswith(para) and len(d["text"]) % (len(para) + 2) == len(para))
+        self.assertTrue(W.DOC_MAX * 0.9 < len(out.getvalue()) < W.DOC_MAX + 2000)
+        with open(self.call("wiki-file", id=uid(1001))["path"]) as f:
+            self.assertEqual(f.read().count(para), 2000)  # the file is whole
+
+    def test_fit(self):
+        self.assertEqual(W.fit("abc", 5), ("abc", False))
+        self.assertEqual(W.fit("abcd", 5), ("abc", True))
+        self.assertEqual(W.fit("žž", 8), ("ž", True))
+        self.assertEqual(W.fit("aaaa\nbbbbbb", 11), ("aaaa", True))
+        self.assertEqual(W.fit("aaaaaa\n\nb\nbbbbbb", 17), ("aaaaaa", True))
+        self.assertEqual(W.fit("", 5), ("", False))
+
+    # ------------------------------------------------------------------ wiki-file
+
+    def test_a_file_for_a_session(self):
+        self.fake.doc(1, "../../Žluť / *kůň*\n", "Text.\ud800")
+        old = os.umask(0)
+        self.addCleanup(os.umask, old)
+        os.makedirs(self.files(), 0o755)
+        d = {"v": 1, "ok": True, **W.wiki_file(self.voice(), {"id": uid(1001)})}  # without the umask of cr-voice
+        path = os.path.join(self.files(), f"zlut-kun-{uid(1001)}.md")
+        self.assertEqual(d, {"v": 1, "ok": True, "path": path, "title": "../../Žluť / *kůň*", "url": self.fake.server.url + "/doc/d1"})
+        self.assertEqual([os.stat(p).st_mode & 0o777 for p in (self.files(), path)], [0o700, 0o600])
+        with open(path) as f:
+            self.assertEqual(f.read(), f"# ../../Žluť / *kůň*\n\nWiki: {d['url']}\nZměněno: 2026-12-01 11:00\nStaženo: 2026-12-30 15:30\n\n---\n\nText.?\n")
+        self.fake.doc(1, "", "x")
+        self.assertEqual(os.path.basename(self.call("wiki-file", id=uid(1001))["path"]), uid(1001) + ".md")
+        self.assertEqual(self.call("wiki-file", ok=False, url="/doc/d1"), "bad-request")
+
+    def test_no_link_is_followed(self):
+        outside = os.path.join(self.fx.home, "outside")
+        os.makedirs(outside)
+        victim = os.path.join(outside, "victim")
+        with open(victim, "w") as f:
+            f.write("mine")
+        os.makedirs(self.file(""), exist_ok=True)
+        subprocess.run(["ln", "-s", outside, self.files()], check=True)  # both inside the temp root, as the next one
+        self.assertEqual(self.call("wiki-file", ok=False, id=uid(1001)), "no-answer")
+        self.assertEqual(os.listdir(outside), ["victim"])
+        os.unlink(self.files())
+        os.mkdir(self.files())
+        path = os.path.join(self.files(), f"fakturace-{uid(1001)}.md")
+        subprocess.run(["ln", "-s", victim, path], check=True)
+        self.assertEqual(self.call("wiki-file", id=uid(1001))["path"], path)
+        self.assertFalse(os.path.islink(path))
+        with open(victim) as f:
+            self.assertEqual(f.read(), "mine")
+
+    def test_old_files_go_and_a_failed_write_leaves_nothing(self):
+        first = self.call("wiki-file", id=uid(1001))["path"]
+        self.fx.clock.ms += 29 * V.DAY_MS
+        second = self.call("wiki-file", id=uid(1002))["path"]
+        self.assertTrue(os.path.exists(first))
+        self.fx.clock.ms += 2 * V.DAY_MS
+        with mock.patch.object(W.os, "replace", side_effect=OSError):
+            self.assertEqual(self.call("wiki-file", ok=False, id=uid(1003)), "no-answer")
+        self.assertEqual(os.listdir(self.files()), [os.path.basename(second)])
+
+    def test_two_at_once(self):
+        got = []
+        ts = [threading.Thread(target=lambda: got.append(W.wiki_file(self.voice(), {"id": uid(1001)})["path"])) for _ in range(6)]
+        for t in ts:
+            t.start()
+        for t in ts:
+            t.join()
+        self.assertEqual((len(got), len(set(got)), os.listdir(self.files())), (6, 1, [os.path.basename(got[0])]))
+
+    # ------------------------------------------------------------------ all three
+
+    def test_off_and_missing_settings(self):
+        self.refresh()
+        self.assertIs(self.state()["wiki"]["read"], True)
+        verbs = (("wiki-find", {"q": "x"}), ("wiki-doc", {"id": uid(1001)}), ("wiki-file", {"id": uid(1001)}))
+        seen = len(self.fake.server.seen)
+        self.off()
+        self.assertEqual([self.call(v, ok=False, **r) for v, r in verbs], ["off"] * 3)
+        os.unlink(os.path.join(self.fx.cr, "voice.off"))
+        self.config()
+        self.assertEqual([self.call(v, ok=False, **r) for v, r in verbs], ["no-wiki"] * 3)
+        self.config(wikiUrls=[self.fake.server.url + "/api"])
+        os.unlink(os.path.join(self.fx.home, ".config", "outline.env"))
+        os.unlink(W.db_path(self.env))
+        self.assertEqual([self.call(v, ok=False, **r) for v, r in verbs], ["no-wiki"] * 3)
+        self.assertEqual(len(self.fake.server.seen), seen)
+
+    def test_nothing_of_a_document_is_logged(self):
+        with contextlib.redirect_stderr(io.StringIO()) as err, mock.patch.object(W, "fit", side_effect=RuntimeError("Faktury")):
+            rc, d = self.run_cli("wiki-doc", {"id": uid(1001)})
+        self.assertEqual((rc, d["error"], d["say"]), (1, "internal", d["message"]))
+        self.assertRegex(err.getvalue(), r"^cr-voice: RuntimeError at line \d+\n$")
 
 
 if __name__ == "__main__":

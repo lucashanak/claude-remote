@@ -930,6 +930,23 @@ data: the model has no tools, its cites are checked against the numbers it was g
 Questions live in `voice/asks.jsonl` for 90 days, the excerpts only until answered; neither they nor the answers are logged.
 `voice.off` stops all of it. numpy is needed (also from the user's own packages, which `-I` of a child leaves out).
 
+**Reading the wiki** (`jarviswiki.py`, read only). `state.wiki.read` = true says the server has the three verbs. Errors are `off`, `no-wiki` (no
+address or no key), `no-answer`, `gone`, `bad-request` (and `internal`), the Czech reason is in both `say` and `message`.
+- `wiki-find {q, limit}` (20, at most 50) -> `docs` of `id,title,url,updatedMs,heading,excerpt` and `words`. The search of `ask`, and
+  the last word may be only begun (2 to 4 letters). An empty `q` = the documents changed last, as the index has them. Asking the model server for a model that is not loaded
+  swaps it in, and giving up after 2 s does not stop that. So it is first asked what is loaded (`GET …/running` of llama-swap, no token), and the
+  question gets a vector only while `embedModel` is `ready`, nothing was dictated in the last 2 minutes and no answer is being written; otherwise
+  `words` is true. The address is `runningUrl` of `config.json`, else `/running` beside the `/v1` of `modelUrl`; swapctl's `auto` server
+  does not have it, so behind that one every search is by words until `runningUrl` names llama-swap itself.
+- `wiki-doc {id}` or `{url}` -> `id,title,url,updatedMs,text,cut`, from `documents.info`, 12 s for all addresses of the wiki together. A `url` is never
+  opened: only its host is compared with `wikiUrls` and the last part of `/doc/…` is asked for; a relative `/doc/…` is taken too. `gone` = deleted,
+  or a 404 in JSON; an html 404 comes from something in front of the wiki and is `no-answer`. `text` takes at most 512 KB of JSON
+  (`DOC_MAX`; a Czech letter is 6 bytes), cut after a paragraph.
+- `wiki-file {id}` -> `path,title,url`: the whole document in `voice/wiki-docs/<title>-<id>.md` (0700/0600, atomic, no link followed),
+  removed 30 days after it was last written, when another one is written.
+- `heading` (also in the documents of `ask`) = the heading over the passage without its markdown, null = before the first one. It comes from the
+  index, so the document may have lost it, and two headings may read the same: compare letters and digits only, else open at the top.
+
 ### Voice assistant (app half, `voice/assistant/` + `ui/Voice*.kt`)
 
 `VoiceAssistant` holds the state, one per process (`VoiceHolder` on Android, `Main.kt` on the desktop); the screens only draw it.
