@@ -341,7 +341,7 @@ def is_no(words, heard=False):
     if not heard or not said or "?" in no or len(said) > 12 or re.search(r"(?<!\w)[mx]-\d{8}t", no):
         return False
     if said[0] == "ne":
-        return not re.search(r"(?<!\w)(?:po|ode)sli(?!\w)", no)  # "ne, ale pošli to"
+        return not re.search(r"(?<!\w)(?:(?:po|ode)sl(?:i|ete|e)|schval|zadej|vyrid)(?!\w)", no)  # "ne, ale pošli to"
     return not NO_WORDS.isdisjoint(said) and NO_WORDS | NO_BESIDE >= set(said)
 
 

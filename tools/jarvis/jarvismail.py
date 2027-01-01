@@ -138,7 +138,7 @@ SEND_ASKS = re.compile(rf"(?<!\w){ORDER_VERB}\s+(?:mi|nam)(?!\w)|(?<!\w)at\s+vim
 # … or only when something happens
 ORDER_IF = re.compile(r"(?<!\w)(?:az|jestli\w*|pokud|pokial|kdyby\w*|kdyz|jakmile|dokud|ledaze|v\s+pripade)(?!\w)")
 # … or not yet
-ORDER_FIRST = re.compile(r"(?<!\w)(?<!co )(?:nejdriv|nejprve|napred|predem|nez)(?!\w)")
+ORDER_FIRST = re.compile(r"(?<!\w)(?<!\bco )(?:nejdriv|nejprve|napred|predem|nez)(?!\w)")
 # … or takes it back: of the sessions this sentence names, of all when it names none
 ORDER_BACK = re.compile(r"(?<!\w)(?:nepis|neposilej|neposli|nerikej|nerikejte|nezadavej|nezadej|nevyrizuj|nepovidej|nevzkazuj|"
                         r"nepopohanej|vlastne|radeji|radsi|pockej|zrus|nech\s+(?:to|toho|ho|ji)|(?:jeste|zatim)\s+ne|"
@@ -156,12 +156,18 @@ ORDER_DOUBT = re.compile(r"(?<!\w)(?:co\s+(?:myslis|rikas|ty\s+na)|je\s+to|neni\
                          r"(?!\w)|^(?:ano|jo|ne|ok|dobre)$")
 # … or takes the order off. No list of such words ends, so a remark of up to three words that names nobody and is none of
 # ORDER_ASIDE stops it too: one more "Ano?" costs less than a message he took back
-ORDER_OFF = re.compile(r"(?<!\w)(?:zrusit|rusim|neposilat|neposlat|nedelat|neodesilat|nechci|nechme|nech\w*\s+(?:to|toho|byt)|(?:ta|a|no|ale)k?\s+nic|"
-                       r"zpatky|odvolavam|neplati|ignoruj\w*|skrtni|pockat|vydrz|vyckej|(?:neni|nebude)\s+(?:potreba|treba|nutne)|blbost|"
-                       r"(?:jen|jenom)\s+navrh|chci\s+(?:to|ho|ji)\s+(?:\w+\s+)?videt|prectu|podivam|za\s+(?:\w+\s+)?(?:chvil\w*|hodin\w*|minut\w*|den|dny|tyden)|"
-                       r"po\s+(?:obede|veceri|praci))(?!\w)")
-ORDER_ASIDE = re.compile(r"(?:dekuj\w*|diky|dik|prosim|ok|okej|oukej|super|jasne|dobre|hotovo|hned|ihned|(?:co\s+)?nej\w+|spech\w*|je\s+to|"
-                         r"a|at|i|pak)(?!\w)")
+ORDER_OFF = re.compile(r"(?<!\w)(?:zrusit|rusim|neposilat|neposlat|nedelat|neodesilat|nechme|nech\w*\s+(?:to|toho|byt)|(?:tak|a|no|ale)\s+nic|"
+                       r"zpatky|odvolavam|neplati|skrtni|pockat|pockame|vydrz|vyckej|kdepak|kasli|vykasli|blbost|(?:jen|jenom)\s+navrh|"
+                       r"(?:nechci|ignoruj\w*|(?:neni|nebude)\s+(?:to\s+)?(?:potreba|treba|nutne))(?:\s+(?:to|ho|ji|nic|uz|posilat|poslat))*(?=\s*(?:,|$))|"
+                       r"chci\s+(?:to|ho|ji)\s+(?:\w+\s+)?videt|prectu|podivam)(?!\w)"
+                       r"|^(?:(?:a|ale|az|tak|ne|radsi|spis|posli|to|jo)\s+)*(?:za\s+(?:\w+\s+)?(?:chvil\w*|hodin\w*|minut\w*|den|dny|tyden)|"
+                       r"po\s+(?:obede|veceri|praci)|v\s+(?:pondeli|utery|stredu|ctvrtek|patek|sobotu|nedeli))(?!\w)")
+_ASIDE = (r"(?:a|i|jo|tak|no|moc|mockrat|ti|predem|zatim|prosim(?:\s+te)?|dekuj\w*|diky|dik|ok|okej|oukej|super|jasne|dobre|hned|ihned|ted|"
+          r"rychle|honem|pospes(?:\s+si)?|co\s+nej\w+|spech\w*(?:\s+to)?|(?:je\s+to\s+)?(?:dulezite|urgentni)|to\s+je\s+(?:vse|vsechno)|"
+          r"dobrou(?:\s+noc)?)")
+# … or it says more about the task: "A pushne.", "Ať restartuje.", "Bez deploye.", "Hlavně testy."
+ORDER_ASIDE = re.compile(_ASIDE + r"(?:\s*,?\s+" + _ASIDE + r")*|(?:a\s+)?(?:at|pak|bez|hlavne|vcetne|i\s+s)\s.+|"
+                         r"a\s+(?!staci|konci)\w+(?:ne|je|i|a)(?:\s+to)?")
 # the same in one sentence: "…, ať pushne, nebo ne", "…, teda Extrakci"
 ORDER_TAIL = re.compile(r"(?<!\w)nebo\s+(?:radsi\s+)?ne(?!\w)|,\s*(?:teda|tedy|respektive)(?!\w)")
 # before an order a bare "ne" answers something else
@@ -489,9 +495,11 @@ def _second_thought(s, asks, here, out):
     if ORDER_TURN.match(s):
         return True
     about = not here or bool(here & out)
+    if ORDER_OFF.match(s):
+        return True  # "Tak nic, a Extrakci, ať začne."
     if (ORDER_IF.search(s) or ORDER_FIRST.search(s)) and not (asks and here):
         return True
-    return about and bool(SEND_ASKS.search(s) or ORDER_OFF.search(s) or ORDER_WAIT.search(s) or asks and ORDER_DOUBT.search(s))
+    return about and bool(SEND_ASKS.search(s) or not re.match(r"(?:a\s+)?at\s", s) and ORDER_OFF.search(s) or ORDER_WAIT.search(s) or asks and ORDER_DOUBT.search(s))
 
 
 def _without_quotes(prompt):
@@ -540,10 +548,11 @@ def send_orders(prompt, sessions):
                 if not more:
                     break  # "zjisti stav a napiš X, ať …": what comes first is not ours to skip
                 got |= more | _clause_more(clause, names)
-        if out and not got and not asks:
+        if out and not got and not asks and re.match(r"(?:a|i)\s", s) and not any(
+                r.search(s) for r in (ORDER_IF, ORDER_FIRST, ORDER_OFF, ORDER_WAIT, ORDER_BACK, SEND_ASKS)):
             got = _clause_more(", " + s, names, 0)  # "Řekni X, ať …. A Y, ať …."
         if out and not got and (_second_thought(s, asks, here, out)
-                                or not asks and not here and len(s.split()) <= 3 and not ORDER_ASIDE.match(s)):
+                                or not asks and not here and len(s.split()) <= 3 and not ORDER_ASIDE.fullmatch(s)):
             return []
         if not out and not got and not asks and not here and (ORDER_FIRST.search(s) or re.match(rf"(?:\w+\s+){{0,2}}{ORDER_IF.pattern}", s)):
             return []  # "Až doběhnou testy. Řekni X, ať …"
@@ -558,7 +567,7 @@ def send_orders(prompt, sessions):
         before = before if sure and not ORDER_BACK.search(s) else set()
         him = before if len(before) == 1 and names.mentioned(s, nominative=True)[0] == before else set()
         if re.search(r":(?:\s|$)", s) or ORDER_TOLD.search(s):
-            # the rest may be the text of that message, or somebody else's words
+            # the rest may be the text of that message, or somebody else's words (so a short unknown remark stops nothing)
             rest = [(x.endswith("?"), x.rstrip(" .!?…;")) for x in parts[i + 1:]]
             if any(ask or ORDER_BACK.search(x) or names.refused(x) != (set(), set()) or _second_thought(x, ask, set(), out)
                    for ask, x in rest):
