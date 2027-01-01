@@ -236,6 +236,8 @@ promises less.
   and the entry ends. One that has not said HELLO yet gets no BYE.
 - **`crd.off`**: the entry lets nobody new in, the live connections get `BYE E_OFF` when the running work has
   ended (3 s at the most) and are cut off a second later; `netin` closes what is left 5 s after the file appeared.
+- **The app** comes this way only with the flag `crd-net` and a pairing that is switched on ([connection.md](connection.md), "The direct path to
+  crd"). A refusal here never costs it crd over the socket: `E_PROTO`, `E_VERSION` or `E_BUSY` from the network means SSH for a while.
 - **Log and stats.** `conn-open` and `conn-close` end with `via=net pin=<16 characters>`; never the name of the device or its address.
   `crd stats` has `net_open`, `net_conns`, `net_throttled` (over the limit since the start) and `net_beat_s` (the age of the entry's last look at its files, -1 before the first). A stuck entry does not
   stop the watchdog's ping: it is no reason to restart the daemon under the clients of the socket.

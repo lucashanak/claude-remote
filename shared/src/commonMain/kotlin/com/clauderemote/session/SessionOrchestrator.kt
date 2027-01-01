@@ -997,6 +997,7 @@ class SessionOrchestrator(
         // teardown kills their sessions, which would otherwise read as a death of the exec transport.
         execManager.onNetworkLost()
         connectionRegistry.teardownAllTransports()
+        connectionRegistry.crp?.networkLost()
         // The AUTO decision was made on the old network — a Wi-Fi→LTE switch
         // changes Tailscale reachability, so re-probe on the next resolve.
         transportResolver.clearResolvedCache()
@@ -1017,6 +1018,7 @@ class SessionOrchestrator(
         // before the exec transports wake: a "probe failed" from before this network must not decide their route
         transportResolver.onNetworkAvailable()
         execManager.onNetworkAvailable()
+        connectionRegistry.crp?.networkChanged()
         ensureExecTransports()
     }
 
@@ -1349,20 +1351,26 @@ class SessionOrchestrator(
         installId: String,
         clock: () -> Long,
         appVersion: String = "",
+        net: com.clauderemote.session.service.crp.layer.CrpNet? = null,
     ) {
-        connectionRegistry.crp?.attach(com.clauderemote.session.service.crp.layer.CrpAttach(store, installId, clock, appVersion))
+        connectionRegistry.crp?.attach(com.clauderemote.session.service.crp.layer.CrpAttach(store, installId, clock, appVersion, net))
     }
+
+    /** The direct path of crd works with the pairings in the app's preferences, the device's key and the SSH keys the user has accepted. */
+    private fun crpNet(installId: String) = com.clauderemote.session.service.crp.layer.CrpNet(
+        serverStorage.prefs, installId, com.clauderemote.session.service.crp.pair.netDeviceKeys(),
+    ) { serverStorage.hostKeys.saved(it)?.fingerprint }
 
     /** Android ([attachCrp]): `att`/`ie` in the app's preferences, written with `commit`. */
     fun attachCrp(settings: com.clauderemote.storage.AppSettings, clock: () -> Long, appVersion: String) =
-        attachCrp(settings.crpAttemptStore(), settings.installId, clock, appVersion)
+        attachCrp(settings.crpAttemptStore(), settings.installId, clock, appVersion, crpNet(settings.installId))
 
     /**
      * Desktop ([attachCrp]): `att`/`ie` in [stateFile] with an atomic write of its own (KC-12: the desktop preferences are
      * rewritten in place without a lock).
      */
     fun attachCrpFile(stateFile: java.io.File, installId: String, clock: () -> Long, appVersion: String) =
-        attachCrp(com.clauderemote.session.service.crp.layer.CrpAtomicFileStore(stateFile).attemptStore(), installId, clock, appVersion)
+        attachCrp(com.clauderemote.session.service.crp.layer.CrpAtomicFileStore(stateFile).attemptStore(), installId, clock, appVersion, crpNet(installId))
 
     fun startLogShipping(appId: String) {
         // Same id doubles as this device's tmux-client marker key — see deviceKey.
@@ -2409,9 +2417,10 @@ class SessionOrchestrator(
         return ::emit
     }
 
-    /** The label of a crd tab names what the exec transport rides, for its terminal goes there; it stays as it is while that is down. */
+    /** The label of a crd tab names what the exec transport rides, for its terminal goes there, or the direct way to crd; it stays as it is while that is down. */
     private fun labelCrd(sessionId: String) {
-        val via = connectionRegistry.serverIdOf(sessionId)?.let(connectionRegistry::execVia) ?: return
+        val serverId = connectionRegistry.serverIdOf(sessionId) ?: return
+        val via = (if (connectionRegistry.crp?.direct(serverId) == true) com.clauderemote.session.service.ExecTransportPolicy.VIA_DIRECT else connectionRegistry.execVia(serverId)) ?: return
         transportResolver.setConnectionLabel(sessionId, via, "crd")
     }
 
@@ -5895,6 +5904,7 @@ class SessionOrchestrator(
             parent = reconnectScope,
             manager = execManager,
             lease = { serverId -> channels.leaseCrp(serverId) },
+            tabOf = { serverId, sid -> tabManager.tabs.value.firstOrNull { it.server.id == serverId && it.tmuxSessionName == sid }?.id },
         ).also { it.setForeground(!isInBackground) }
         reg.crp = crpLayer
         // batch B6: chat messages through crd, only where the server opted in to crd-in

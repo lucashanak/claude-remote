@@ -62,10 +62,13 @@ internal interface CrpPipe {
     fun exitStatus(): Int?
 
     /**
-     * Whether a silence that ended this pipe's attempt (`hung`) counts as a strike against the server's CRP. False when it
-     * speaks only against this way there and the next attempt takes another ([CrpTransport.ended]).
+     * This pipe does not run over SSH. Whatever ends it speaks only against this way there: it is no strike, no flap and no loss
+     * of a terminal, and [CrpTransport.ended] sees to the next attempt taking another way.
      */
-    val silenceIsStrike: Boolean get() = true
+    val direct: Boolean get() = false
+
+    /** The name the other side knows this device by on this pipe; null = the one it goes by over SSH. */
+    val dev: String? get() = null
 
     /**
      * Close the pipe; a pending [read] then returns null (or throws), a pending [write] returns or throws. Idempotent.
@@ -90,6 +93,12 @@ internal fun interface CrpTransport {
      * channel — nor counts a strike or a failed open — while one is held. Default: nothing held (a pipe without a lease).
      */
     suspend fun awaitReleased(onHeld: () -> Unit) {}
+
+    /** Suspends until [open] has something to open. [ssh] waits for what an SSH channel needs ([awaitReleased], the transport up). */
+    suspend fun awaitReady(ssh: suspend () -> Unit) = ssh()
+
+    /** A word for the log naming the way of the last [open]; null = there is only one. */
+    val way: String? get() = null
 
     /**
      * Suspends until the transport of the last opened channel is gone and another one is there to open on. [awaitUp]

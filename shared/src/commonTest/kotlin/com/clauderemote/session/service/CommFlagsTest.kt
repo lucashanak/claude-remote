@@ -546,6 +546,22 @@ class CommFlagsTest {
         assertFalse(CommFlags.resolve(allOn, "s1", setOf(CommFlags.CRD), it).crdCmd, "crd forced off takes it along")
     }
 
+    /** crd-net: the same rules as crd-cmd; nothing else brings it, and it brings nothing else. */
+    @Test fun crdNetIsOnOnlyWhereTheServerOptedInAndCrdIsOn() {
+        assertEquals("crd-net", CommFlags.CRD_NET)
+        val it = setOf(CommFlags.CRD_NET)
+        assertTrue(CommFlags.CRD_NET in CommFlags.ALL_GROUPS && CommFlags.CRD_NET in CommFlags.OPT_IN_GROUPS)
+        val off = CommFlags.resolve(allOn, "s1", serverOn = CommFlags.OPT_IN_GROUPS - CommFlags.CRD_NET)
+        assertTrue(off.crd && off.crdIn && off.crdCmd && !off.crdNet && !off.isOn(CommFlags.CRD_NET), "no other switch brings it")
+        val on = CommFlags.resolve(allOn, "s1", serverOn = it)
+        assertTrue(on.crdNet && on.isOn(CommFlags.CRD_NET) && !on.crdIn && !on.crdEv && !on.crdTx && !on.crdTerm && !on.crdCmd, "$on")
+        assertFalse(CommFlags.resolve(allOn, "s2", serverOn = it).crdNet, "never without crd")
+        val forced = CommFlags.resolve(allOn, "s1", it, it)
+        assertTrue(forced.crd && !forced.crdNet)
+        assertEquals(listOf("CommFlags: crd-net forced off because server-side force-off"), forced.notes)
+        assertFalse(CommFlags.resolve(allOn, "s1", setOf(CommFlags.CRD), it).crdNet, "crd forced off takes it along")
+    }
+
     // ---- crd-term, crd-term-desktop (batch B7): the terminal over crd, only by the server's opt-in, never without hooks ----
 
     private fun term(on: Set<String>, off: Set<String> = emptySet(), desktop: Boolean = true, raw: CommFlags.Raw = allOn, server: String = "s1") =

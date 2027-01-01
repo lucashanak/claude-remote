@@ -8,7 +8,9 @@ import com.clauderemote.session.service.crp.FakeCrd
 import com.clauderemote.session.service.crp.codec.CrpFrame
 import com.clauderemote.session.service.crp.codec.CrpSee
 import com.clauderemote.session.service.crp.codec.CrpType
+import com.clauderemote.session.service.crp.conn.CrpPipe
 import com.clauderemote.session.service.crp.conn.CrpStreamDeps
+import com.clauderemote.session.service.crp.conn.CrpTransport
 import com.clauderemote.session.service.crp.ev.CrpEvSource
 import com.clauderemote.session.service.crp.layer.CrpAttach
 import com.clauderemote.session.service.crp.layer.CrpLayer
@@ -36,12 +38,18 @@ import kotlin.test.assertEquals
 
 /** The terminals of a [CrpLayer] over [FakeCrd] in virtual time. The daemon answers PINGs while [alive]; the rest a test plays. */
 @OptIn(ExperimentalCoroutinesApi::class)
-internal class CrpTermRig(val ts: TestScope, evFactory: (CrpStreamDeps) -> CrpEvSource? = { null }) {
+internal class CrpTermRig(val ts: TestScope, direct: Boolean = false, evFactory: (CrpStreamDeps) -> CrpEvSource? = { null }) {
     val server = "srv-1"
     val now0 = 1_793_990_000_000L
     val feats = listOf("ev", "tx", "in.once", "term.pty", "rpc.exec", "gzip")
     val logs = ArrayList<String>()
     val fake = FakeCrd()
+    private val way = if (!direct) fake else object : CrpTransport by fake {
+        override suspend fun open(): CrpPipe {
+            val pipe = fake.open()
+            return object : CrpPipe by pipe { override val direct = true }
+        }
+    }
     val transport = MutableStateFlow<LinkState>(LinkState.Up("test"))
     var transportGen = 1L
 
@@ -66,8 +74,9 @@ internal class CrpTermRig(val ts: TestScope, evFactory: (CrpStreamDeps) -> CrpEv
     val flag = MutableStateFlow(flags())
     val layer = CrpLayer(
         parent = ts.backgroundScope, manager = manager, lease = { error("no lease") }, crdOn = { flag.value.crd }, crdFlow = { flag },
-        log = { logs += it }, windowReadable = { true }, transportOf = { _, _ -> fake }, queuedBytes = { null },
+        log = { logs += it }, windowReadable = { true }, transportOf = { _, _ -> way }, queuedBytes = { null },
         io = StandardTestDispatcher(ts.testScheduler), wallClock = { ts.testScheduler.currentTime }, evFactory = evFactory, txFactory = { null },
+        tabOf = { _, sid -> "tab-of-$sid" },
     ).also { it.attach(CrpAttach(FakeAttemptStore(), "android-706cbd7b", { ts.testScheduler.currentTime }, "1.0.600")) }
 
     /** How often the tabs were told that the terminals are ready. */
