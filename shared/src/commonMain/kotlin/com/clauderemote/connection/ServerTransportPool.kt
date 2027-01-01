@@ -828,13 +828,13 @@ class ServerTransportPool(
 
     /**
      * Returns once no closed connection can bring input into [target] any more, a crd one neither; a new one takes none before that.
-     * Throws when an end cannot be made sure of.
+     * Throws when an end cannot be made sure of. The strip over the tab's terminal says that it waits ([OldInputWaits]).
      */
-    suspend fun awaitOldInput(target: Target) {
+    suspend fun awaitOldInput(target: Target): Unit = OldInputWaits.during(target.tab) {
         oldCrdInput(target)
         while (true) {
             val left = unsettled(target)
-            if (left.isEmpty()) return
+            if (left.isEmpty()) break
             if (left.any { it.unsure }) throw java.io.IOException("the closed shell of ${target.tmux} may still deliver its input")
             kotlinx.coroutines.delay(OLD_INPUT_POLL_MS)
         }
