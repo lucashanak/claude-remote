@@ -33,6 +33,17 @@ class PathPolicyTest {
         assertTrue(probes(hour))
     }
 
+    /** Whoever turned this device away answered; only that nobody did is a matter of the address. */
+    @Test
+    fun anotherAddressEndsOnlyTheRestAfterNobodyAnswered() {
+        for (fail in CarrierFail.entries) for (addr in listOf("a", "b")) {
+            val p = PathPolicy()
+            p.failed(fail, "one", 0, "a")
+            p.addressed(addr)
+            assertEquals(addr == "b" && fail in listOf(CarrierFail.UNREACHABLE, CarrierFail.TIMEOUT), p.mayOpen("one", 1), "$fail $addr")
+        }
+    }
+
     @Test
     fun aProbeNeedsAnEventAndEachEventGivesOne() {
         p.opened(SSH, 0)
@@ -248,5 +259,37 @@ class PathPolicyTest {
             quiet.copy(inFlight = 1), quiet.copy(sendsInFlight = 1), quiet.copy(terminalUnacked = true),
             quiet.copy(terminalWaiting = true), quiet.copy(dialogOpen = true),
         )) assertFalse(PathPolicy.quiet(busy, hour), "$busy")
+    }
+
+    /** [PathPolicy.waitMs] says the same as [PathPolicy.mayOpen], and the moment it names is the first one. */
+    @Test fun theWaitAgreesWithThePermissionWhateverHappened() {
+        val r = kotlin.random.Random(7)
+        var yes = 0; var timed = 0; var never = 0
+        repeat(3_000) { round ->
+            val p = PathPolicy()
+            var now = 1_000_000L
+            repeat(r.nextInt(1, 14)) {
+                now += listOf(10L, 5_000L, 61_000L, 6 * 60_000L)[r.nextInt(4)]
+                val pairing = if (r.nextInt(8) == 0) "b" else "a"
+                when (r.nextInt(9)) {
+                    0 -> p.networkChanged()
+                    1 -> p.foreground(r.nextInt(3) > 0)
+                    2 -> p.failed(CarrierFail.entries.filter { it != CarrierFail.UNSUPPORTED || round % 20 == 0 }.random(r), pairing, now)
+                    3 -> p.fell(now, r.nextBoolean())
+                    4 -> p.userDecided()
+                    5, 6 -> p.opened(if (r.nextBoolean()) CrpPath.DIRECT else CrpPath.SSH, now)
+                    else -> { p.mayOpen(pairing, now); p.tried(now) }
+                }
+            }
+            val wait = p.waitMs("a", now)
+            if (wait != null && wait > 0) assertTrue(p.waitMs("a", now + wait - 1) != 0L, "round $round: earlier than said")
+            assertEquals(wait == 0L, p.mayOpen("a", now), "round $round: wait=$wait")
+            when (wait) {
+                0L -> yes++
+                null -> { never++; assertFalse(p.mayOpen("a", now + 48 * 3_600_000L), "round $round: time brings it after all") }
+                else -> { timed++; assertFalse(p.mayOpen("a", now + wait - 1), "round $round"); assertTrue(p.mayOpen("a", now + wait), "round $round") }
+            }
+        }
+        assertTrue(minOf(yes, timed, never) > 100, "$yes $timed $never")
     }
 }

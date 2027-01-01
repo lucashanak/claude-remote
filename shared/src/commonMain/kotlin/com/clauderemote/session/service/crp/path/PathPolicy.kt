@@ -1,6 +1,10 @@
 package com.clauderemote.session.service.crp.path
 
 import com.clauderemote.session.service.crp.carrier.CarrierFail
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 
 /** The two ways to one server's crd. SSH is the one that is always there; direct is an extra. */
 internal enum class CrpPath { DIRECT, SSH }
@@ -38,6 +42,10 @@ internal class PathPolicy(private var foreground: Boolean = true) {
     var left = 0
         private set
 
+    /** The app is on the display. */
+    @get:Synchronized
+    val shown: Boolean get() = foreground
+
     private class Fall(val at: Long, val silent: Boolean)
 
     private var unsupported = false
@@ -52,6 +60,20 @@ internal class PathPolicy(private var foreground: Boolean = true) {
     private val falls = ArrayDeque<Fall>()
     private val moves = ArrayDeque<Long>()
     private var last: CrpPath? = null
+
+    /** What the last failure said, for [why]. */
+    private var lastFail: CarrierFail? = null
+
+    /** The address it was at, null = none was tried. */
+    private var failedAt: String? = null
+
+    private val _changes = MutableStateFlow(0)
+
+    /** Another value = [waitMs] or [why] may answer otherwise now. That a rest is over by itself is not told: [waitMs] says when. */
+    val changes: StateFlow<Int> = _changes.asStateFlow()
+
+    /** Something outside these rules changed that they are asked together with (the switches, the pairing). */
+    fun poke() = _changes.update { it + 1 }
 
     /** An event asked for a look at the direct path that has not been made yet. */
     private var probeWanted = false
@@ -68,6 +90,7 @@ internal class PathPolicy(private var foreground: Boolean = true) {
         if (falls.size < FALLS_MAX) fallRestUntil = Long.MIN_VALUE
         moves.clear()
         probeWanted = true
+        poke()
     }
 
     @Synchronized
@@ -77,6 +100,7 @@ internal class PathPolicy(private var foreground: Boolean = true) {
             probeWanted = true
         }
         if (!on && foreground) left++
+        if (on != foreground) poke()
         foreground = on
     }
 
@@ -92,6 +116,32 @@ internal class PathPolicy(private var foreground: Boolean = true) {
     @Synchronized
     fun mayProbe(pairing: String, now: Long): Boolean =
         allowed(pairing, now) && probeWanted && last == CrpPath.SSH && attempts.lastOrNull().let { it == null || now - it >= PROBE_SPACING_MS }
+
+    /**
+     * How long until [mayOpen] would say yes: 0 = now, null = no time brings that, only an event ([changes]). Changes nothing, not even
+     * when [pairing] is another one than the last.
+     */
+    @Synchronized
+    fun waitMs(pairing: String, now: Long): Long? {
+        if (!foreground || unsupported || refused == pairing) return null
+        fun over(times: Collection<Long>, max: Int, window: Long): Long =
+            times.filter { now - it < window }.takeIf { it.size >= max }?.let { it.min() + window } ?: now
+        val rests = if (asked != null && asked != pairing) now else maxOf(failRestUntil, fallRestUntil)
+        val moved = if (last == CrpPath.SSH) over(moves, MOVES_MAX, MOVES_WINDOW_MS) else now
+        return (maxOf(rests, moved, over(attempts, OPENS_IN_WINDOW, OPEN_WINDOW_MS)) - now).coerceAtLeast(0)
+    }
+
+    /** Why the direct path is not used at [now], when nothing outside these rules forbids it. */
+    @Synchronized
+    fun why(pairing: String, now: Long): NetPathWhy = when {
+        unsupported -> NetPathWhy.UNSUPPORTED
+        refused == pairing -> NetPathWhy.OTHER_KEY
+        asked != null && asked != pairing -> NetPathWhy.WAITS
+        now < fallRestUntil -> NetPathWhy.FELL
+        now < failRestUntil -> if (lastFail == CarrierFail.UNREACHABLE || lastFail == CarrierFail.TIMEOUT) NetPathWhy.UNREACHABLE else NetPathWhy.TURNED_AWAY
+        last == null -> NetPathWhy.NONE
+        else -> NetPathWhy.WAITS
+    }
 
     /** The first thing asked: it is also what notices another pairing. */
     private fun allowed(pairing: String, now: Long): Boolean {
@@ -121,7 +171,10 @@ internal class PathPolicy(private var foreground: Boolean = true) {
      * network the same address may belong to another machine. Which of the two it was only the list read over SSH can tell.
      */
     @Synchronized
-    fun failed(fail: CarrierFail, pairing: String, now: Long) {
+    fun failed(fail: CarrierFail, pairing: String, now: Long, addr: String? = null) {
+        lastFail = fail
+        failedAt = addr
+        poke()
         when (fail) {
             CarrierFail.UNSUPPORTED -> unsupported = true
             CarrierFail.PIN_MISMATCH -> refused = pairing
@@ -133,6 +186,32 @@ internal class PathPolicy(private var foreground: Boolean = true) {
         }
     }
 
+    /** A list read over SSH says that the server does not take [pairing] (null = there is none): a rest, as if it had turned this device away. */
+    @Synchronized
+    fun denied(pairing: String?, now: Long) {
+        if (pairing != null) allowed(pairing, now) // the rest is this pairing's: the next question about it must not lift it
+        failed(CarrierFail.CLOSED_BEFORE_MAGIC, pairing.orEmpty(), now)
+    }
+
+    /** The pairing says [addr] now: that nobody was at another address says nothing about it. */
+    @Synchronized
+    fun addressed(addr: String) {
+        val nobody = lastFail == CarrierFail.UNREACHABLE || lastFail == CarrierFail.TIMEOUT
+        if (nobody && failedAt != null && failedAt != addr) failRestUntil = Long.MIN_VALUE
+    }
+
+    /**
+     * SSH carries the connection and the user has just paired: [mayProbe] may say yes without another event. How long until it does, null =
+     * not without one.
+     */
+    @Synchronized
+    fun wanted(pairing: String, now: Long): Long? {
+        if (last == null) last = CrpPath.SSH // it has run since before there was a choice, so nobody has told
+        if (last != CrpPath.SSH || !allowed(pairing, now)) return null
+        probeWanted = true
+        return attempts.lastOrNull()?.let { (it + PROBE_SPACING_MS - now).coerceAtLeast(0) } ?: 0
+    }
+
     /** The connection runs over [path] now. */
     @Synchronized
     fun opened(path: CrpPath, now: Long) {
@@ -141,6 +220,7 @@ internal class PathPolicy(private var foreground: Boolean = true) {
             while (moves.size > MOVES_MAX) moves.removeFirst()
         }
         last = path
+        poke()
     }
 
     /**
@@ -152,6 +232,7 @@ internal class PathPolicy(private var foreground: Boolean = true) {
         falls.addLast(Fall(now, silent))
         while (falls.size > FALLS_MAX) falls.removeFirst()
         if (recent(falls.map { it.at }, now, FALLS_WINDOW_MS) >= FALLS_MAX) fallRestUntil = now + REST_LONG_MS
+        poke()
     }
 
     /** The user has seen the mismatch, or paired again, and wants the direct path back. The limits of attempts and moves still hold. */
@@ -160,6 +241,7 @@ internal class PathPolicy(private var foreground: Boolean = true) {
         refused = null
         endRests()
         probeWanted = true
+        poke()
     }
 
     private fun recent(times: Collection<Long>, now: Long, window: Long): Int = times.count { now - it < window }

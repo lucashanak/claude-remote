@@ -7,6 +7,8 @@ import com.clauderemote.session.service.crp.conn.CrpLink
 import com.clauderemote.session.service.crp.conn.CrpLog
 import com.clauderemote.session.service.crp.conn.CrpStreamEnd
 import com.clauderemote.session.service.crp.conn.CrpTermPort
+import com.clauderemote.session.service.crp.input.InputFence
+import com.clauderemote.session.service.crp.path.PathActivity
 import com.clauderemote.session.service.term.CrdTermSink
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -92,8 +94,8 @@ internal class CrpTermServer(
 
     fun ready(): Boolean = link?.isEnded == false && env.enabled()
 
-    fun attach(sid: String, marker: String, cols: Int, rows: Int, quiet: Boolean, sink: CrdTermSink): CrpTermLink =
-        CrpTermLink(this, sid, marker, cols, rows, quiet, sink).also { op { links += it } }
+    fun attach(sid: String, marker: String, cols: Int, rows: Int, quiet: Boolean, sink: CrdTermSink, tab: String? = null): CrpTermLink =
+        CrpTermLink(this, sid, marker, cols, rows, quiet, sink, tab).also { op { links += it } }
 
     fun transport(up: Boolean) = op {
         val back = up && !transportUp
@@ -139,6 +141,7 @@ internal class CrpTermServer(
     }
 
     private fun down(end: CrpStreamEnd) {
+        val blameless = link?.blameless == true
         link = null
         sender?.cancel()
         sender = null
@@ -146,7 +149,7 @@ internal class CrpTermServer(
         when (end) {
             CrpStreamEnd.RELEASED -> links.clear() // the app is gone: nobody to tell
             CrpStreamEnd.RETRY, CrpStreamEnd.STREAMS_OFF -> {
-                if (links.any { it.running }) lossAt = now()
+                if (!blameless && links.any { it.running }) lossAt = now()
                 links.toList().forEach { it.lost() }
             }
             CrpStreamEnd.STOPPED, CrpStreamEnd.CONN_OFF -> links.toList().forEach { it.lost(); it.stop("conn-off") }
@@ -168,7 +171,23 @@ internal class CrpTermServer(
         links.firstOrNull { it.knows(gen) }?.frame(gen, f)
     }
 
+    /** What the terminals have under way, for a connection that may move to another path; [inFlight] = its calls and messages. */
+    fun activity(inFlight: Int): PathActivity = op(kicks = false) {
+        PathActivity(
+            inFlight, 0, links.any { it.unanswered }, links.any { it.keysWait }, links.any { it.dialog },
+            links.mapNotNull { it.typedAt }.maxOrNull(),
+        )
+    }
+
     // ---- for the links, under the lock ----
+
+    /** Input into [sid] leaves now and may be written until its `exp`, [InputFence.KEY_WRITE_MS] more for the writing. */
+    fun fence(sid: String, tab: String?): InputFence.Token {
+        val l = link
+        // a new connection of the same name: the daemon has ended this one, and what it still held is dropped
+        val replaced = { link.let { it != null && it !== l && it.dev == l?.dev } }
+        return InputFence.sent(serverId, sid, l?.dev.orEmpty(), CrpTermLink.FENCE_MS, tab, replaced) { l?.isEnded != false }
+    }
 
     fun nextGen(): Long = ++genSeq
 

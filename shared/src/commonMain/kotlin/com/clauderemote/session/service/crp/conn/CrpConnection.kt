@@ -18,6 +18,7 @@ import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.DelicateCoroutinesApi
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
 import kotlinx.coroutines.cancelChildren
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
@@ -25,6 +26,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.JsonArray
@@ -75,6 +77,8 @@ import kotlin.random.Random
  * - Every attempt's events carry its number: a frame read from a connection the client has already replaced (a reader
  *   blocked in a read cannot be cancelled) is dropped, so a `SUPERSEDED` there is ignored and an RPC result never
  *   reaches a caller of another connection.
+ * - An attempt may run another way than over SSH ([CrpPipe.direct]). Its end counts nowhere ([CrpRetryPolicy.decideDirect], no
+ *   flap, no loss of a terminal), and which transport is used is asked again before every attempt ([pick]).
  * - What happens after an attempt ended: [CrpRetryPolicy]. Before every attempt the connection waits until the channel
  *   of the previous one gave its lease back ([CrpTransport.awaitReleased]); a shim that outlived our EOF holds it
  *   (dodatek B2a-4 R1: state `Down(shim-held)`, no attempt, no strike) until it ended or its transport is gone.
@@ -131,6 +135,14 @@ internal class CrpConnection(
     private val recordFlap: (nowMs: Long) -> Boolean = { false },
     /** The terminals of this server (B7); null or nothing on the display = everything as without them. */
     private val term: CrpTermPort? = null,
+    /** The transport of the next attempt. */
+    private val pick: suspend () -> CrpTransport = { transport },
+    /** Another value = [pick] or its [CrpTransport.awaitReady] may answer otherwise now: a wait for a transport starts again. */
+    private val choices: StateFlow<Int>? = null,
+    /** The name this device goes by at the server now, asked anew at every attempt; [dev] = the one it starts with. */
+    private val devNow: suspend () -> String = { dev },
+    /** For how many ms input sent under another name than this one may still be written: no HELLO says this name before that. */
+    private val oldInputMs: (dev: String) -> Long = { 0 },
 ) {
     companion object {
         val PROTO: List<Int> = listOf(1)
@@ -155,6 +167,9 @@ internal class CrpConnection(
         /** How long a best-effort `BYE` before closing may take (§3.2: tell the daemon why, then close). */
         const val BYE_GRACE_MS = 1_000L
         private const val ANY = -1L
+
+        /** The longest sleep without a look at what is left: a coroutine's own timer stands still while the device sleeps. */
+        private const val LOOK_MS = 1_000L
 
         /** BYE code ⇒ cause (§1.4, E1). An unknown code ends the connection like an EOF (no strike), its code logged. */
         fun causeOfBye(code: String?): CrpCause = when (code) {
@@ -182,6 +197,10 @@ internal class CrpConnection(
 
     /** The attempt under way was made by a quick retry (event loop). */
     private var quickAttempt = false
+
+    /** The attempt under way, or the last one, ran on a [CrpPipe.direct] pipe. */
+    @Volatile var direct = false
+        private set
     private val events = Channel<Ev>(Channel.UNLIMITED)
     private var attemptSeq = 0L
     private val errLimiter = CrpLogLimiter(clock)
@@ -202,6 +221,8 @@ internal class CrpConnection(
     private class FgChanged(override val attempt: Long = ANY) : Ev
     private class Stop(override val attempt: Long = ANY) : Ev
     private class WriteFailed(override val attempt: Long) : Ev
+    private class Renamed(val dev: String, override val attempt: Long = ANY) : Ev
+    private class Moved(val still: () -> Boolean, override val attempt: Long = ANY) : Ev
     private class StreamFail(override val attempt: Long, val cause: CrpCause, val code: String) : Ev
 
     /** The streams' side of the attempt that reached Up (K0.2): [att] is what handlers know as the attempt. */
@@ -224,9 +245,11 @@ internal class CrpConnection(
         val byeCode: String? = null,
         /** A code the client detected itself (logged `code=`, RK-08). */
         val code: String? = null,
+        /** We ended it to come back at once, under another name or over another path. */
+        val renamed: Boolean = false,
     ) {
-        /** What [CrpRetryPolicy] goes by: a silence that is no strike ([CrpPipe.silenceIsStrike]) counts as a lost connection. */
-        var decided: CrpCause = cause
+        /** It ran on a [CrpPipe.direct] pipe. */
+        var direct = false
         val upMs: Long get() = upFor ?: 0
     }
 
@@ -274,6 +297,16 @@ internal class CrpConnection(
         events.trySend(FgChanged())
     }
 
+    /** This device goes by [dev] at the server from now on: a connection that said another name ends and comes back under this one. */
+    fun renamed(dev: String) {
+        events.trySend(Renamed(dev))
+    }
+
+    /** A better way is ready: the connection ends, if it is Up and [still] says so at that moment, and comes back at once. */
+    fun moved(still: () -> Boolean) {
+        events.trySend(Moved(still))
+    }
+
     /** A terminal came on the display or left it, or the transport came back while one is there. */
     fun terminalChanged() {
         events.trySend(FgChanged())
@@ -306,7 +339,7 @@ internal class CrpConnection(
     }
 
     /** [pause], ended at once by a new transport: a backoff says nothing about one nobody has tried. */
-    private suspend fun pauseForTransport(ms: Long, cause: CrpCause) = coroutineScope {
+    private suspend fun pauseForTransport(transport: CrpTransport, ms: Long, cause: CrpCause) = coroutineScope {
         val wait = launch { pause(ms, cause) }
         val replaced = launch { transport.awaitReplaced(awaitTransport); wait.cancel() }
         wait.join()
@@ -318,30 +351,64 @@ internal class CrpConnection(
         _state.value = s
     }
 
+    /** Suspends until [transport] has something to open. False = asked for another choice meanwhile. */
+    private suspend fun awaitReady(transport: CrpTransport, seen: Int?): Boolean {
+        val ready: suspend () -> Unit = {
+            transport.awaitReady {
+                // R1 (dodatek B2a-4): an earlier attempt's channel still holds the lease — no attempt, no strike until it went
+                var held = false
+                transport.awaitReleased { held = true; setState(CrpState.Down(CrpCause.SHIM_HELD, null)) }
+                // dodatek B2a-5 S5: nothing is held any more — the wait for the transport below never shows shim-held
+                if (held) setState(CrpState.Down(CrpCause.IDLE, null))
+                awaitTransport()
+            }
+        }
+        if (choices == null) { ready(); return true }
+        return coroutineScope {
+            val wait = async { ready(); true }
+            // the only transport there is does not care what changed, as long as it stays the only one
+            val other = launch { choices.first { it != seen && (transport.way != null || pick() !== transport) }; wait.cancel() }
+            wait.join()
+            other.cancel()
+            !wait.isCancelled
+        }
+    }
+
+    /** Waits until nothing typed under another name can be written any more. */
+    private suspend fun awaitOldInput() {
+        while (true) {
+            val left = try { oldInputMs(devNow()) } catch (e: CancellationException) { throw e } catch (_: Exception) { return } // the attempt asks again
+            if (left <= 0) return
+            delay(minOf(left, LOOK_MS))
+        }
+    }
+
     private suspend fun loop() {
         while (true) {
             if (stopped != null) return
-            // R1 (dodatek B2a-4): an earlier attempt's channel still holds the lease — no attempt, no strike until it went
-            var held = false
-            transport.awaitReleased { held = true; setState(CrpState.Down(CrpCause.SHIM_HELD, null)) }
+            val seen = choices?.value
+            val transport = pick()
+            if (!awaitReady(transport, seen)) continue
             if (stopped != null) return
-            // dodatek B2a-5 S5: nothing is held any more — the wait for the transport below never shows shim-held
-            if (held) setState(CrpState.Down(CrpCause.IDLE, null))
-            awaitTransport()
+            awaitOldInput()
             val end = try {
-                attempt()
+                attempt(transport)
             } catch (e: CancellationException) {
                 closeStreams(null, null)
                 throw e
             }
             if (stopped != null) { closeStreams(end, null); return }
-            if (end.upFor != null) log("CRP $serverId down cause=${end.cause.wire} after_ms=${end.upFor}")
-            logFallback(end)
+            if (end.upFor != null) log("CRP $serverId down cause=${end.cause.wire} after_ms=${end.upFor}${CrpLog.path(transport.way)}")
+            if (!end.renamed) logFallback(end, transport)
             if (end.cause == CrpCause.STALE) {
                 // §1.4: `att` incremented and persisted, then backoff (the next HELLO increments once more)
                 try { store.nextAttempt(serverId) } catch (e: CancellationException) { throw e } catch (_: Exception) {}
             }
-            val decision = policy.decide(end.decided, end.retryMs, clock(), fg, end.upMs, watched())
+            val decision = when {
+                end.renamed -> CrpRetryPolicy.Decision.Retry(0)
+                end.direct -> policy.decideDirect(end.cause, end.retryMs, clock(), fg, end.upMs, watched())
+                else -> policy.decide(end.cause, end.retryMs, clock(), fg, end.upMs, watched())
+            }
             closeStreams(end, decision)
             termDown(endKind(end, decision))
             quickAttempt = (decision as? CrpRetryPolicy.Decision.Retry)?.quick == true
@@ -360,7 +427,7 @@ internal class CrpConnection(
                 }
                 is CrpRetryPolicy.Decision.Retry -> {
                     setState(CrpState.Down(end.cause, d.delayMs))
-                    if (policy.cutByTransport(end.cause, clock(), watched())) pauseForTransport(d.delayMs, end.cause)
+                    if (!end.direct && policy.cutByTransport(end.cause, clock(), watched())) pauseForTransport(transport, d.delayMs, end.cause)
                     else pause(d.delayMs, end.cause)
                 }
             }
@@ -392,7 +459,7 @@ internal class CrpConnection(
         su.link.end()
         var kind = endKind(end, decision)
         // B7: while a terminal is on the display its own switch-off counts the losses; the streams' flaps are not its matter
-        val flap = !watched() && !(quickAttempt && (end?.upMs ?: 0) < TERM_FLAP_MS)
+        val flap = end?.direct != true && end?.renamed != true && !watched() && !(quickAttempt && (end?.upMs ?: 0) < TERM_FLAP_MS)
         if (kind == CrpStreamEnd.RETRY && flap && recordFlap(clock())) {
             log("CRP $serverId streams off cause=flaps")
             kind = CrpStreamEnd.STREAMS_OFF
@@ -413,14 +480,14 @@ internal class CrpConnection(
 
     private fun termDown(kind: CrpStreamEnd) { term?.let { t -> guarded("down", "term") { t.onDown(kind) } } }
 
-    private fun logFallback(end: End) {
+    private fun logFallback(end: End, transport: CrpTransport) {
         if (end.cause == seriesCause) { seriesCount++; return }
         flushSeries()
         seriesCause = end.cause
         seriesCount = 1
         log(
             "CRP $serverId fallback cause=${end.cause.wire}" + (end.byeCode?.let { " bye=${CrpLog.word(it)}" } ?: "") +
-                (end.code?.let { " code=${CrpLog.word(it)}" } ?: ""),
+                (end.code?.let { " code=${CrpLog.word(it)}" } ?: "") + "${CrpLog.path(transport.way)}",
         )
     }
 
@@ -431,22 +498,34 @@ internal class CrpConnection(
         seriesCount = 0
     }
 
-    private suspend fun attempt(): End {
+    private suspend fun attempt(transport: CrpTransport): End {
         setState(CrpState.Connecting)
         val att: Long
         val ie: String
         val pipe: CrpPipe
+        val name: String
+        var opened: CrpPipe? = null
         try {
             att = store.nextAttempt(serverId) // durably stored BEFORE the HELLO that carries it
             ie = store.inputEpoch(serverId)
             pipe = transport.open()
+            opened = pipe
+            name = pipe.dev ?: devNow() // only now: a pairing may have changed it while this attempt waited
         } catch (e: CancellationException) {
+            opened?.let(::closeDetached)
             throw e
         } catch (_: Exception) {
+            opened?.let(::closeDetached)
             return End(CrpCause.NO_CHANNEL)
         }
+        direct = pipe.direct
+        if (oldInputMs(name) > 0) { // the name has changed since the look before this attempt
+            try { transport.ended(CrpCause.IDLE) } catch (_: Exception) {}
+            closeDetached(pipe)
+            return End(CrpCause.IDLE, renamed = true)
+        }
         val id = ++attemptSeq
-        policy.onAttempt(clock(), watched())
+        if (!pipe.direct) policy.onAttempt(clock(), watched())
         val decoder = CrpDecoder(CrpDir.S2C, skipJunk = true)
         val writer = CrpWriter(pipe, io, clock) { events.trySend(WriteFailed(id)) } // any failed write ends it (VA-4)
         // neither the reader nor the control writer is a child of the attempt: a read or a write blocked in the transport
@@ -472,8 +551,8 @@ internal class CrpConnection(
                 launch { delay(WELCOME_TIMEOUT_MS); events.send(HelloTimeout(id)) }
                 val end = try {
                     val helloFg = fg
-                    ctl.trySend(Ctl(Crp.MAGIC + CrpCodec.encode(CrpType.HELLO, hello(att, ie, helloFg))))
-                    run(id, writer, ctl, helloFg, att)
+                    ctl.trySend(Ctl(Crp.MAGIC + CrpCodec.encode(CrpType.HELLO, hello(name, att, ie, helloFg))))
+                    run(id, writer, ctl, helloFg, att, name, transport)
                 } catch (e: CancellationException) {
                     throw e
                 } catch (_: Exception) {
@@ -481,7 +560,7 @@ internal class CrpConnection(
                 }
                 coroutineContext.cancelChildren()
                 endedAs = end.cause
-                if (end.cause == CrpCause.HUNG && !pipe.silenceIsStrike) end.decided = CrpCause.TIMEOUT
+                end.direct = pipe.direct
                 end
             }
         } finally {
@@ -522,7 +601,7 @@ internal class CrpConnection(
         }
     }
 
-    private fun hello(att: Long, ie: String, helloFg: Boolean): JsonObject = buildJsonObject {
+    private fun hello(dev: String, att: Long, ie: String, helloFg: Boolean): JsonObject = buildJsonObject {
         put("proto", JsonArray(PROTO.map { JsonPrimitive(it) }))
         put("dev", dev)
         put("link", CrpIds.link(serverId))
@@ -556,7 +635,7 @@ internal class CrpConnection(
 
     /** The event loop of attempt [id] until it ends. */
     private suspend fun CoroutineScope.run(
-        id: Long, writer: CrpWriter, ctl: Channel<Ctl>, helloFg: Boolean, att: Long,
+        id: Long, writer: CrpWriter, ctl: Channel<Ctl>, helloFg: Boolean, att: Long, dev: String, transport: CrpTransport,
     ): End {
         val helloAt = clock()
         var link: CrpLink? = null
@@ -694,6 +773,14 @@ internal class CrpConnection(
             if (ev.attempt != id && ev.attempt != ANY) continue
             when (ev) {
                 is HelloTimeout -> if (link == null) return End(CrpCause.TIMEOUT)
+                is Renamed -> if (ev.dev != dev) {
+                    link?.blameless = true
+                    return End(CrpCause.IDLE, upFor = upMs(), renamed = true)
+                }
+                is Moved -> if (link != null && !direct && ev.still()) {
+                    link?.blameless = true
+                    return End(CrpCause.IDLE, upFor = upMs(), renamed = true)
+                }
                 is Stop -> return End(CrpCause.IDLE, upFor = upMs())
                 is WriteFailed -> return End(CrpCause.EOF, upFor = upMs()) // RK-07: with the up time, like any eof
                 is StreamFail -> return End(ev.cause, upFor = upMs(), code = ev.code) // K0.5: the stream's own verdict
@@ -744,7 +831,7 @@ internal class CrpConnection(
                     if (link == null) {
                         // the decoder admits only WELCOME or BYE as the first frame
                         val wallAtWelcome = wallClock()
-                        val l = welcome(id, f, writer, clock() - helloAt, att)
+                        val l = welcome(id, f, writer, clock() - helloAt, att, dev, transport)
                         if (l == null) { // refused (proto, feats, maxFrame): tell the daemon too (RK-09, RA-7)
                             byeBestEffort("E_PROTO")
                             return End(CrpCause.PROTO, code = "E_PROTO")
@@ -786,7 +873,7 @@ internal class CrpConnection(
     private fun tickMs(foreground: Boolean, termPing: Boolean): Long =
         ((if (termPing) PING_TERM_MS else if (foreground) PING_FG_MS else PING_BG_MS) / 3).coerceIn(1_000, 40_000)
 
-    private fun welcome(id: Long, f: CrpFrame, writer: CrpWriter, handshakeMs: Long, att: Long): CrpLink? {
+    private fun welcome(id: Long, f: CrpFrame, writer: CrpWriter, handshakeMs: Long, att: Long, dev: String, transport: CrpTransport): CrpLink? {
         val proto = f.int("proto")?.toInt()
         if (proto == null || proto !in PROTO) return null
         val offered = (f["feats"] as? JsonArray)?.mapNotNull { CrpJson.stringValue(it) } ?: return null
@@ -799,9 +886,9 @@ internal class CrpConnection(
         val conn = f.str("conn") ?: ""
         val welcomeNow = f.int("now")
         val sinceWelcome = Stopwatch(clock, wallClock).start()
-        val l = CrpLink(id, proto, usable, maxFrame, writer, scope, welcomeNow?.let { n -> { n + sinceWelcome() } })
+        val l = CrpLink(id, proto, usable, maxFrame, writer, scope, welcomeNow?.let { n -> { n + sinceWelcome() } }, dev, blameless = direct)
         flushSeries()
-        log("CRP $serverId up ms=$handshakeMs att=$att proto=$proto feats=${usable.joinToString(",").ifEmpty { "-" }} conn=${CrpLog.word(conn)} srv=${CrpLog.srv(f.str("srv"))}")
+        log("CRP $serverId up ms=$handshakeMs att=$att proto=$proto feats=${usable.joinToString(",").ifEmpty { "-" }} conn=${CrpLog.word(conn)} srv=${CrpLog.srv(f.str("srv"))}${CrpLog.path(transport.way)}")
         setState(CrpState.Up(proto, usable, maxFrame, host, conn))
         return l
     }

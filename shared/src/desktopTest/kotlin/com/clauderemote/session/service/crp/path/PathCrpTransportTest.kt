@@ -504,7 +504,7 @@ class PathCrpTransportTest {
         val rig = Rig(1) { talks(null) }
         repeat(3) {
             val pipe = rig.path.open()
-            for (c in CrpCause.entries) if (c !in setOf(CrpCause.HUNG, CrpCause.TIMEOUT, CrpCause.TERM_SILENT)) rig.path.ended(c)
+            for (c in CrpCause.entries) if (c !in SILENCE + REFUSALS) rig.path.ended(c)
             if (it == 0) { rig.path.endDirect(); assertFalse(rig.fallen()) } else pipe.close()
             rig.path.ended(CrpCause.TIMEOUT)
             rig.path.ended(CrpCause.HUNG)
@@ -515,6 +515,26 @@ class PathCrpTransportTest {
         rig.policy.foreground(true)
         repeat(3) { rig.path.ended(CrpCause.HUNG) }
         assertTrue(rig.policy.mayOpen(rig.record.pairing(), rig.clock()))
+    }
+
+    private val SILENCE = setOf(CrpCause.HUNG, CrpCause.TIMEOUT, CrpCause.TERM_SILENT)
+
+    /** The daemon there does not get along with this app, or refuses it. */
+    private val REFUSALS = setOf(CrpCause.PROTO, CrpCause.VERSION, CrpCause.ABSENT, CrpCause.BUSY, CrpCause.DAEMON_DOWN)
+
+    @Test
+    fun aRefusalBehindTheMagicSendsTheNextAttemptOverSshAndIsNoFall() {
+        for (cause in REFUSALS) case {
+            val rig = Rig(1) { talks(null) }
+            rig.path.open()
+            rig.path.ended(cause)
+            rig.path.open()
+            assertEquals(CrpPath.SSH, rig.path.path, cause.wire)
+            assertEquals(1, rig.attempts.get(), cause.wire)
+            rig.policy.networkChanged() // ends the rest after a refusal, but not one after two falls by silence
+            rig.path.open()
+            assertEquals(CrpPath.DIRECT, rig.path.path, cause.wire)
+        }
     }
 
     // ---- moving from SSH -------------------------------------------------------------------------------------------------------
@@ -552,6 +572,30 @@ class PathCrpTransportTest {
         rig.policy.foreground(false)
         rig.path.open()
         assertEquals(CrpPath.SSH, rig.path.path)
+    }
+
+    /** Nobody reads it for the connection yet, so its end has to be looked for. */
+    @Test
+    fun aProbesPipeWhoseServerHangsUpNoLongerWaits() = case {
+        val server = TlsServer().kept()
+        val rig = onSsh(server)
+        assertTrue(rig.path.probe { still })
+        assertTrue(rig.path.waits)
+        server.accepted.single().close()
+        until("the end noticed") { !rig.path.waits }
+        rig.path.open()
+        assertFalse(server.accepted.size == 1 && rig.path.path == CrpPath.DIRECT, "the dead one is not handed out")
+    }
+
+    @Test
+    fun aProbesPipeThatMayNotBeUsedAnyMoreNoLongerWaits() = case {
+        for (end in listOf<Rig.() -> Unit>({ path.endDirect() }, { policy.foreground(false) })) {
+            val rig = onSsh(TlsServer().kept())
+            assertTrue(rig.path.probe { still })
+            assertTrue(rig.path.waits)
+            rig.end()
+            assertFalse(rig.path.waits, "at once, before it is put away")
+        }
     }
 
     @Test

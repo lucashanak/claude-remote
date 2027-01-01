@@ -5,7 +5,7 @@ import com.clauderemote.model.SshServer
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 
-class ServerStorage(private val prefs: KeyValueStore) {
+class ServerStorage(internal val prefs: KeyValueStore) {
 
     /** Saved SSH host keys, one per server. */
     val hostKeys = HostKeyPins(prefs)

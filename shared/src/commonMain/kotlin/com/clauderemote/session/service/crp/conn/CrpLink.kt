@@ -45,7 +45,14 @@ internal class CrpLink internal constructor(
     private val scope: CoroutineScope,
     /** The daemon's clock now: `WELCOME.now` + the time since ([com.clauderemote.util.Stopwatch]: a suspend counts); null = the WELCOME had none (no [input] then). */
     private val daemonNow: (() -> Long)? = null,
+    /** What this device called itself in the HELLO. */
+    val dev: String = "",
+    blameless: Boolean = false,
 ) {
+    /** The end of this connection says nothing against crd over SSH: it did not run there ([CrpPipe.direct]), or we end it ourselves. */
+    @Volatile var blameless: Boolean = blameless
+        internal set
+
     private val ids = AtomicLong(0)
     private val pending = HashMap<Long, Channel<CrpFrame>>()
     private var ended = false

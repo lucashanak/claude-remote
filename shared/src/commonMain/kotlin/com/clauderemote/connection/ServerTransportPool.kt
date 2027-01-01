@@ -149,6 +149,8 @@ class ServerTransportPool(
     private val beforeHandshake: suspend () -> Unit = {},
     /** The server entry this pool belongs to; null = one of its own (tests). */
     private val serverId: String? = null,
+    /** Suspends while input sent over crd may still be written into the target's tmux session. */
+    private val oldCrdInput: suspend (Target) -> Unit = {},
 ) {
 
     private class Transport(
@@ -825,10 +827,11 @@ class ServerTransportPool(
     }
 
     /**
-     * Returns once no closed connection can bring input into [target] any more; a new one takes none before that. Throws when an
-     * end cannot be made sure of.
+     * Returns once no closed connection can bring input into [target] any more, a crd one neither; a new one takes none before that.
+     * Throws when an end cannot be made sure of.
      */
     suspend fun awaitOldInput(target: Target) {
+        oldCrdInput(target)
         while (true) {
             val left = unsettled(target)
             if (left.isEmpty()) return

@@ -855,6 +855,26 @@ Tailscale strike rule and reconnects after a backoff.
   or message for it, closes the transport over an unconfirmed end, and its neighbours with it. That the card and "Ano"
   compare the screen in the same step as the key is not enough: it proves which dialog this key goes to, while the old input
   comes behind it, into the next one. A text reply does not compare the screen at all.
+- **Input sent over crd is old input too** (`crp/input/InputFence`). A key or a message whose answer has not come may still be written by the
+  daemon, whatever ended the terminal: a lost connection, `crd-term` or crd switched off, too many losses, the tab itself.
+  So `awaitOldInput` of a terminal in the same session waits for it as well: a key's 5 s to `exp` and `KEY_WRITE_MS` for the
+  writing, a message's 10 s (Escape 4 s) and `IN_WRITE_MS`. An answer (applied or refused) ends the wait at once, and without
+  unanswered input there is none. Only the time makes it sure: a new connection ends the old one of the same name in the daemon,
+  but not of another name, and a write that has begun is not taken back. The mouse and the emulator's replies count as well; a terminal
+  that has ended goes on taking the answers to its input for that long.
+  - **What goes another way than the terminal** (a notification, the watch, the dialog card, a chat message) does not wait, it is refused
+    (`ConnectionRegistry.oldInputPending`, `InputFence.overdue`): while input has no answer though its connection has ended, or for 1 s
+    already (`ANSWER_MS`). Input whose connection has ended stops counting with the next connection of the same name: the daemon has
+    ended the old one then and drops what it held. Right behind a key it goes through.
+  - **Known limits:** input that has hung for less than 1 s is overtaken (without that second every answer right behind a key would be
+    refused), and so is a write the daemon had begun when the new connection came. A new terminal waits for both all the same.
+  - **Who waits:** a terminal over SSH, ET, mosh and one over crd, only for what was sent before the wait began. Over SSH the wait holds one
+    of the server's three connect permits (`SshManager.connect`); the other tabs have two. At most 11 s for a key, 20 s for a message.
+  - **Which session:** by the server entry and by the name or the tab, so a renamed session is still known. Limit: two entries of the same
+    server are two servers here.
+  - **Clocks.** The time is the monotonic one. It may stand still in deep sleep, so after waking the rest of the wait is still to come: longer,
+    never too short. Limit: the daemon accepts a key for 5 s from its arrival, by the time the app believes the daemon has. A frame the
+    network held for longer than the wait is refused as expired, but not when the device's clock had jumped before the key was sent.
 - **A tab closed while it connects keeps nothing.** `disconnect()` may come before the pool has a lease to give back; the connect
   gives it back itself once the handshake ends (`SshManager.giveUp`), also when its caller was cancelled.
 - **Closing a tab never waits for a dead link.** A tab's CLOSE is a packet, and it waits behind a write stuck in the socket.
@@ -894,8 +914,7 @@ Tailscale strike rule and reconnects after a backoff.
   - an end is unconfirmed also when all input had landed before the link died: then up to 5 s of refusals for nothing. `endInput` is no
     proof of the contrary: it goes by a time measured for sshd to pass the input on, not by sshd's word;
   - an old shell is known by its tab or its session's name: a session renamed and then opened in another tab is not recognised;
-  - only shells are watched, not an ET client's input that is already in its forwarded port. The way from crd to SSH needs no watch:
-    a key over crd expires 5 s after it was sent, by the daemon's clock, and the tab falls back to SSH only after 10 s;
+  - only shells and crd's connections (below) are watched, not an ET client's input that is already in its forwarded port;
   - input still in the socket when its transport is closed is lost, that of the sibling tabs too;
   - the write watchdog of a closed tab ends after 60 s with the server heard: where the closed tab wrote nothing, a link that dies
     is noticed by the keepalive or by the next tab that types;
@@ -1749,18 +1768,61 @@ exec transport ("Stage A"; the chat's messages have their own way, "Chat message
   The workflow gate of the crd pin checks only the workflow text — a safety net against a mistake, not a security
   boundary; checking the pin compiled into the app against `needs.build-crd.outputs` belongs to B2b (RA-3).
 
-### The direct path to crd (not wired yet)
+### The direct path to crd (`crd-net`, off by default)
 
-`crp/path`. A device paired with a server (`crp/pair`) can reach crd's network entry (`docs/crd.md`) without SSH. `CrpLayer` does not
-use any of this yet: it still builds `JschCrpTransport` itself, and the app behaves as before.
+`crp/path`. A device paired with a server (`crp/pair`) can reach crd's network entry (`docs/crd.md`) without SSH.
+
+- **Two switches, both needed:** `crd-net` in the server's `client-flags.json` (`CommFlags.CRD_NET`; only while crd is on there) and `on`
+  in the pairing's record on this device. Without the flag, or on a server this device was never paired with, `CrpLayer.transportFor`
+  hands `CrpConnection` the plain `JschCrpTransport` and nothing of `crp/path` runs. `CrpSshTraceTest` is a trace of that way (order
+  of the waits, `att`, the bytes of HELLO, the times of the attempts, the log) written before there was a direct path.
+- **Way back:** remove `crd-net` from `client-flags.json` (read at the bootstrap and every 10 min in the foreground), switch the pairing
+  off in the app, or `~/.claude-remote/crd-net.off` on the server, which acts at once and without SSH. `crd.off` ends all of crd.
+- **What a switch-off ends** (the flag, `on`, forgetting, the server's refusal) is only a running direct connection. The connection
+  to crd comes back over SSH after its first backoff step, and the tab heals meanwhile as after any lost connection; it does not get a shell for it.
+- **When it is taken:** at a natural connect or reconnect only. A connection that runs over SSH stays there: `PathCrpTransport.probe`
+  is called only after a pairing (`reconnect`, below). The app needs the first bootstrap of the process over SSH, for the flag is not saved; from then
+  on the direct path connects, falls and comes back without SSH. A start of the app without SSH is not supported.
+- **The name.** `HELLO.dev` is the pairing's `dev` over both ways (`PairingStore.dev`, also after the pairing was forgotten), the one made of the install id without
+  a pairing. It is read after the pipe opened, at each attempt. A new name first waits until input sent under the old one can no
+  longer be written (`InputFence.leftOfOthersMs`): crd ends an old connection at once only for the same name.
+- **One source of the name.** The direct path takes `dev` from the pairing's record, SSH from the entry around that record. An entry where the
+  two differ is not read as a pairing, and `NetPathControl.reconnect` reads the same store, so the two ways cannot go by different names.
+- **What an end counts.** Nothing on the direct path is a strike, a flap or a loss of a terminal (`CrpRetryPolicy.decideDirect`,
+  `CrpLink.blameless`), so it can never switch off crd over SSH. The next attempt comes after the first backoff step (at once with a
+  terminal on the display), over SSH where the path rests. Only `SUPERSEDED` waits 60 s, and the limit of three such ends, which
+  switches crd over SSH off, does not hold here: two devices under one name can go on taking turns. `E_PROTO`, `E_VERSION`, `ABSENT`, `E_BUSY` and `E_DAEMON_DOWN` there let only
+  the direct path rest. `E_OFF`, `E_SHUTDOWN` and `E_GAP` are the daemon's own word and hold for both ways.
+- **What wakes a connection that waits for a way** (SSH down and the direct path resting): SSH up, the flag, `userDecided`, another
+  network, the foreground, the end of a rest (`PathPolicy.changes`, `waitMs`, a question without side effects).
+- **The network.** `onNetworkLost` closes a direct connection without counting a fall, `onNetworkAvailable` ends the rests. The desktop
+  has no source of these events: there a changed network shows as silence, and the rests end only by time or by the user.
+- **Both ways lost** after an app that has run only directly: the return of SSH does not cut the backoff, for there is no earlier SSH transport to
+  compare the new one with (`JschCrpTransport.awaitReplaced`). crd comes back up to 60 s later; terminals go to SSH meanwhile.
+- **SSH's own matters stay SSH's.** `busy()` (which slows the transport's keepalive for crd's work) is false on the direct path; an unreadable
+  window of JSch (`jsch-window`) forbids only the way over SSH; the wait for a shim that holds the lease (`awaitReleased`) stands
+  right before the opening over SSH, at most 5 s, and never holds back a direct attempt.
+- **For the pairing screen:** `CrpLayer.paths` (`NetPathControl`) and `CrpLayer.net` (`CrpNet`: the `records` and `keys` to pair with, never a
+  second `PairingStore`; null before the app is attached).
+  - `state`: one flow per server. `recheck` after every change of the record: a new address ends the rest after `unreachable`, no other
+    one; `denied` makes the path rest 30 min, with or without a connection.
+  - `userDecided` lifts the refusal and the rests, and throws before the app is attached, as when it cannot be saved.
+  - `reconnect` ends a connection under another name. Under the same name (the first pairing) it moves a running SSH connection over:
+    once nothing hangs it probes the direct path, and only when that answers and there is still quiet does the SSH connection end. Work
+    under way is never cut: without quiet it looks again, ever less often (up to every 5 s), with at least 60 s between two attempts. In the background it
+    waits for the return, and for a connection being made up to 60 s. It gives up when nobody answers and beyond the 2 moves in 24 h;
+    then the next connect decides. A direct pipe that died while it waited for its turn is noticed, and SSH goes on.
+- **Log.** Up, down and fallback end with `path=direct` or `path=ssh` while the direct path is on for the server, else the lines are
+  as before. An attempt that failed says `direct failed cause=`. Never an address, a key or a name of the device.
+
+How the path is chosen:
 
 - **`PathCrpTransport`** is a `CrpTransport` around the one over SSH. `open()` tries the direct path when `PairingStore.paired` has a
   record that is switched on and `PathPolicy` agrees, otherwise it opens SSH. TCP has 1.5 s, TLS 3 s, the daemon's magic 2 s.
   Direct counts only once the whole magic is here: in TLS 1.3 a refused device learns of it only after its own handshake. Every
   failure before that, `closed-before-magic` too, ends on SSH within the same `open()`, with the attempt's socket closed. The bytes read
   on the way (the magic and what came with it) are what the first `read()` returns.
-- **One path at a time.** The last direct pipe is closed before anything else opens; `awaitReleased` (SSH's) is asked before every
-  attempt, so a shim still held over SSH holds back a direct attempt too. Only a probe has a second connection beside the running
+- **One path at a time.** The last direct pipe is closed before anything else opens. Only a probe has a second connection beside the running
   one, for at most 8 s from its magic (plus the time to get there), and that one has not said HELLO. A probe that comes during an
   `open()` opens nothing.
 - **After the magic nothing is repeated.** A command lost with the direct path ends as it does over SSH: `IO` when its frame went out,
@@ -1774,7 +1836,7 @@ use any of this yet: it still builds `JschCrpTransport` itself, and the app beha
   - two losses within 10 min: SSH only for 30 min or until the network changes. **Silence** (`hung`, `term-silent`, no WELCOME)
     is found by `CrpConnection`, which closes the pipe itself and tells the transport why (`CrpTransport.ended`, once per attempt).
     It is a loss and a failed attempt at once: already after the first one the next `open()` takes SSH. Two silent losses keep
-    their 30 min over a change of the network as well. A silence on the direct path is no strike (`CrpPipe.silenceIsStrike`),
+    their 30 min over a change of the network as well. A silence on the direct path is no strike (`CrpPipe.direct`),
     so it never switches CRP off; over SSH strikes count as before. A write stuck on the direct path is the same `hung`; it
     never closes the SSH exec transport (`DirectPipe.stuckInTransportMs` = 0);
   - the user's decision (`userDecided`) and a new pairing end every rest, that of two losses too;

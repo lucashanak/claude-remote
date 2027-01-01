@@ -72,6 +72,9 @@ internal class PairingStore(
         entry(serverId)?.paired?.takeIf { it.ssh == sshNow(serverId) && key is DeviceKeyState.Ready && key.pin == it.ownPin }
     }
 
+    /** There is or was a pairing with [serverId]: only then does anything beside [dev] matter. Looks at nothing but the store. */
+    fun known(serverId: String): Boolean = store.getString(key(serverId), "").isNotEmpty()
+
     /** There was a pairing, but it does not count any more (see [paired]): "pair again", never "paired". */
     fun lapsed(serverId: String, key: DeviceKeyState): Boolean = synchronized(LOCK) {
         entry(serverId)?.paired != null && paired(serverId, key) == null && !unchecked(serverId, key)

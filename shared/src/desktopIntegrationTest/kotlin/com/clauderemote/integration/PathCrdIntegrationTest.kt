@@ -82,12 +82,13 @@ class PathCrdIntegrationTest {
     private val policy = PathPolicy()
     private val conns = CopyOnWriteArrayList<CrpConnection>()
 
-    /** The way between the app and crd's entry, which can fall at any moment: both sides get a reset. */
-    private class Cuttable(private val to: Int) {
+    /** The way between the app and crd's entry, which can fall at any moment: both sides get a reset. [stuck]: it takes everything and brings nothing on. */
+    internal class Cuttable(private val to: Int) {
         private val listener = ServerSocket(0, 50, InetAddress.getByName("127.0.0.1"))
         val port = listener.localPort
         val live = CopyOnWriteArrayList<Socket>()
         @Volatile var refuses = false
+        @Volatile var stuck = false
 
         init {
             thread(isDaemon = true) {
@@ -99,7 +100,7 @@ class PathCrdIntegrationTest {
                     for ((from, into) in listOf(a to b, b to a)) thread(isDaemon = true) {
                         try {
                             val buf = ByteArray(16 * 1024)
-                            while (true) { val n = from.inputStream.read(buf); if (n < 0) break; into.outputStream.write(buf, 0, n) }
+                            while (true) { val n = from.inputStream.read(buf); if (n < 0) break; while (stuck && !into.isClosed) Thread.sleep(5); into.outputStream.write(buf, 0, n) }
                         } catch (_: Exception) {
                         } finally {
                             a.close(); b.close(); live -= a; live -= b
