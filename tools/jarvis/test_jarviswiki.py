@@ -793,6 +793,37 @@ class ReadTest(WikiBase):
         self.assertEqual((self.find("x", ok=False), self.children), ("no-answer", ["wiki-refresh"]))
         self.assertTrue(os.path.exists(self.file("wiki.rebuild")))
 
+    def test_a_find_starts_a_refresh_once_in_ten_minutes(self):
+        self.refresh()
+        for q in ("zálohy", "zálohy", ""):
+            self.find(q)
+        self.assertEqual(self.children, ["wiki-refresh"])
+        self.fx.clock.ms += 9 * 60000
+        self.find("zálohy")
+        self.assertEqual(self.children, ["wiki-refresh"])
+        self.fx.clock.ms += 2 * 60000
+        self.find("zálohy")
+        self.assertEqual(self.children, ["wiki-refresh"] * 2)
+
+    def test_a_stamp_that_cannot_be_written_loses_no_search(self):
+        self.refresh()
+        os.mkdir(self.file("wiki.tried"))
+        self.assertEqual(self.found("zálohy"), ["Server"])
+        self.assertEqual(self.ask("zálohy")["docs"][0]["title"], "Server")
+        self.assertNotIn("wiki-refresh", self.children)
+
+    def test_a_refresh_that_ends_during_deep(self):
+        self.refresh()
+
+        def rebuilt():  # the model changed under its name, and the refresh finds it out while deep waits for its vector
+            self.fake.on, self.fake.dim = {}, 32
+            self.fake.doc(1, "Fakturace", "Nové znění.")
+            self.refresh()
+        self.fake.on = {"embeddings": rebuilt}
+        self.assertEqual(self.deep(), (False, False, "Server"))
+        self.assertEqual(self.sql("SELECT v FROM meta WHERE k='dim'"), [("32",)])
+        self.assertFalse(os.path.exists(self.file("wiki.rebuild")))
+
     def test_bad_finds(self):
         self.refresh()
         for kw in ({"q": 5}, {"q": None}, {"q": "a" * 2001}, {"limit": "5"}, {"limit": 0}, {"limit": True}):
@@ -840,7 +871,8 @@ class ReadTest(WikiBase):
                     "http://WIKI.example.com:80/doc/smlouvy-AbCdEf1234/", f"https://wiki.example.com:443/doc/{uid(1005)}?x=/doc/y"):
             d = self.call("wiki-doc", url=url)
             self.assertEqual((d["id"], d["url"]), (uid(1005), "https://wiki.example.com/doc/smlouvy-AbCdEf1234"), url)
-        self.call("wiki-doc", ok=False, url="https://wiki.example.com/doc/%E5%A5%91-AbCdEf1234")
+        self.fake.docs[self.fake.doc(6, "契", "x")]["url"] = "/doc/AbCdEf1234"
+        self.call("wiki-doc", url="https://wiki.example.com/doc/%E5%A5%91-AbCdEf1234")
         self.assertEqual(self.fake.calls("/documents.info")[-1], {"id": "AbCdEf1234"})
         seen = len(self.fake.server.seen)
         for req in ({"url": "https://evil.example/doc/smlouvy-AbCdEf1234"}, {"url": "//evil.example/doc/x"}, {"url": "https://wiki.example.com:8443/doc/x"},
@@ -856,6 +888,43 @@ class ReadTest(WikiBase):
         self.assertEqual(W._ref(cfg, {"url": "https://wiki.example.com/team/doc/x"}), "x")
         with self.assertRaises(V.Refused):
             W._ref(cfg, {"url": "https://wiki.example.com/doc/x"})
+
+    def test_one_address_without_the_document_does_not_end_it(self):
+        gone = (404, {"ok": False, "error": "not_found"})
+        other = Server(lambda *a: self.got)
+        self.addCleanup(other.close)
+        for urls in ([other.url, self.fake.server.url], [self.fake.server.url, other.url]):
+            self.config(wikiUrls=[u + "/api" for u in urls])
+            for self.got in (gone, (503, {})):
+                self.assertEqual(self.call("wiki-doc", id=uid(1001))["title"], "Fakturace")
+                self.assertEqual(self.call("wiki-doc", ok=False, id=uid(9)), "gone")
+        self.config(wikiUrls=[other.url + "/api"])
+        for self.got in ((404, {"error": "no_route"}), (404, {"ok": False}), (404, ["not_found"]), (400, {"error": "not_found"})):
+            self.assertEqual(self.call("wiki-doc", ok=False, id=uid(1001)), "no-answer", self.got)
+
+    def test_a_key_that_is_not_accepted_is_said(self):
+        bad = Server(lambda *a: self.got)
+        self.addCleanup(bad.close)
+        self.config(wikiUrls=[bad.url + "/api"])
+        for self.got, key in (((401, {"ok": False, "error": "authentication_required"}), True), ((403, {"error": "authorization_error"}), True),
+                              ((403, b"<html>"), False), ((503, {"error": "x"}), False)):
+            d = self.run_cli("wiki-doc", {"id": uid(1001)})[1]
+            self.assertEqual((d["error"], "klíč" in d["say"]), ("no-answer", key), self.got)
+
+    def test_state_says_that_documents_can_be_read(self):
+        with mock.patch.object(W, "has_numpy", lambda: False):  # and there is no index
+            s = self.state()
+        self.assertEqual((s["wikiRead"], s["wiki"]), (True, None))
+        self.refresh()
+        self.assertEqual((self.state()["wikiRead"], self.state()["wiki"]["read"]), (True, True))
+        self.off()
+        self.assertIs(self.state()["wikiRead"], False)
+        os.unlink(os.path.join(self.fx.cr, "voice.off"))
+        self.config()
+        self.assertIs(self.state()["wikiRead"], False)
+        self.config(wikiUrls=[self.fake.server.url + "/api"])
+        os.unlink(os.path.join(self.fx.home, ".config", "outline.env"))
+        self.assertIs(self.state()["wikiRead"], False)
 
     def test_gone(self):
         self.assertEqual(self.call("wiki-doc", ok=False, id=uid(9)), "gone")
@@ -904,6 +973,10 @@ class ReadTest(WikiBase):
         self.assertEqual(W.fit("aaaa\nbbbbbb", 11), ("aaaa", True))
         self.assertEqual(W.fit("aaaaaa\n\nb\nbbbbbb", 17), ("aaaaaa", True))
         self.assertEqual(W.fit("", 5), ("", False))
+        for text, end in (("a\n  ~~~sh\nb\n\n" + "c" * 99, "b\n  ~~~"), ("````\n```\nb\n\n" + "c" * 99, "b\n````"),
+                          ("```\nb\n```\nd\n\n" + "c" * 99, "d"), ("```a```\nb\n\n" + "c" * 99, "b")):
+            got, cut = W.fit(text, 24)
+            self.assertTrue(cut and got.endswith(end), (text, got))
 
     # ------------------------------------------------------------------ wiki-file
 

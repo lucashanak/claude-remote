@@ -234,9 +234,17 @@ def maybe_refresh(v, urgent=False):
         age = None
     if age is not None and 0 <= age < (V.SPAWN_GAP_MS if urgent else REFRESH_MS):
         return False
-    note(env, "wiki.tried", str(now))
+    try:
+        note(env, "wiki.tried", str(now))
+    except OSError:
+        return False  # no stamp, no refresh: each call would start one. What the caller has found is not lost for it
     v.spawn_wiki("wiki-refresh")
     return True
+
+
+def can_read(v):
+    """Can the app read documents here? Needs no index and no numpy, unlike what `status` is about."""
+    return not V.is_off(v.env) and has_token(v.env)
 
 
 def for_state(v):
@@ -568,8 +576,16 @@ def _fits(env, m, vector):
     return vector
 
 
-_FENCE = re.compile(r"\s*(`{3,}|~{3,})(.*)")
+_FENCE = re.compile(r"(\s*)(`{3,}|~{3,})(.*)")
 _HEADING = re.compile(r" {0,3}#{1,6}(?:[ \t]+(.*?))?(?:[ \t]+#+)?\s*")
+
+
+def _fence(line, fence):
+    """The fence of the block of code that is open after the line, with its indentation; None = none is."""
+    f = _FENCE.fullmatch(line)
+    if fence:
+        return None if f and f.group(2).startswith(fence.strip()) and not f.group(3).strip() else fence
+    return f.group(1) + f.group(2) if f and "`" not in f.group(3) else None  # a ` behind it: code within a line
 
 
 def heading(db, did, seq, question):
@@ -581,15 +597,11 @@ def heading(db, did, seq, question):
     want, sections, now, fence, pos = set(stems(question)), [], None, None, 0
     for line in text.split("\n"):
         end = pos + len(line) + 1
-        f, h = _FENCE.fullmatch(line), _HEADING.fullmatch(line[:2 * TITLE_MAX])
-        new = False
-        if fence:
-            if f and f.group(1).startswith(fence) and not f.group(2).strip():
-                fence = None
-        elif f and "`" not in f.group(2):  # else it is code within a line
-            fence = f.group(1)
-        elif h and h.group(1):  # a # in a block of code is none
-            now, new = h.group(1), True
+        h = None if fence else _HEADING.fullmatch(line[:2 * TITLE_MAX])  # a # in a block of code is none
+        new = bool(h and h.group(1))
+        if new:
+            now = h.group(1)
+        fence = _fence(line, fence)
         if end > start:
             if new or not sections:
                 sections.append((now, set()))
@@ -771,13 +783,13 @@ def _read(v, cfg, ref):
         head = {"Authorization": "Bearer " + wiki._token()}
     except V.NoAnswer:
         raise V.Refused("no-wiki", "Na serveru chybí klíč k wiki.") from None
-    gone = V.Refused("gone", "Dokument už ve wiki není.")
+    gone, missing, key = V.Refused("gone", "Dokument už ve wiki není."), False, False
     for base in cfg["wikiUrls"]:
         try:
-            d = V.post(base + "/documents.info", {"id": ref}, head, max(0.1, (end - time.monotonic()) / left), V.WIKI_ANSWER_MAX)
+            d = V.post(base + "/documents.info", {"id": ref}, head, max(0.1, (end - time.monotonic()) / left), V.WIKI_ANSWER_MAX, told=True)
         except V.NoAnswer as e:
-            if e.missing:
-                raise gone from None
+            missing = missing or e.status == 404 and e.said == "not_found"  # Outline's own words; another address may still have it
+            key = key or e.status in (401, 403) and e.said is not None
             left -= 1
             continue
         d = d.get("data") if isinstance(d, dict) else None
@@ -790,11 +802,15 @@ def _read(v, cfg, ref):
                     "updatedMs": _ms(d.get("updatedAt")),
                     "text": text.encode("utf-8", "replace").decode() if isinstance(text, str) else ""}
         left -= 1
-    raise V.Refused("no-answer", "Wiki teď neodpovídá, zkus to za chvíli.")
+    if missing:
+        raise gone
+    raise V.Refused("no-answer", "Wiki nepřijala klíč serveru, nebo k dokumentu nedává přístup." if key
+                    else "Wiki teď neodpovídá, zkus to za chvíli.")
 
 
 def fit(text, room):
-    """(the text, was it cut?), at most `room` bytes as JSON, cut after a paragraph, else a line, else anywhere."""
+    """(the text, was it cut?), at most `room` bytes as JSON, cut after a paragraph, else a line, else anywhere. A block of
+    code the cut left open is closed, which comes on top of `room`."""
     size = lambda n: len(json.dumps(text[:n]))  # noqa: E731  a Czech letter is six bytes of it
     low, high = 0, min(len(text), room)
     if high == len(text) and size(high) <= room:
@@ -805,8 +821,12 @@ def fit(text, room):
     for end in ("\n\n", "\n"):
         at = text.rfind(end, low // 2, low)
         if at > 0:
-            return text[:at], True
-    return text[:low], True
+            low = at
+            break
+    text, fence = text[:low], None
+    for line in text.split("\n"):
+        fence = _fence(line, fence)
+    return text + ("\n" + fence if fence else ""), True
 
 
 def wiki_doc(v, req):

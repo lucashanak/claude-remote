@@ -903,7 +903,7 @@ server never sends one. `act` changes an item, a todo or a reminder, `state` is 
   least a minute, before it is sent again. A flusher never queues behind one the wiki holds up. A document in the trash is replaced by the next one. The key is read from
   `tokenFile` (`tokenKey`) for each call and follows no redirect.
 - **Off**: `~/.claude-remote/voice.off` (submit and retry answer `off`, notes wait; todos can still be changed). Settings:
-  `voice/config.json` (`modelUrl`, `model`, `wikiUrls`, `collectionId`, `tokenFile`, `tokenKey`, `timeoutMs`; defaults
+  `voice/config.json` (`modelUrl`, `model`, `wikiUrls`, `collectionId`, `tokenFile`, `tokenKey`, `timeoutMs`, `embedModel`, `runningUrl`; defaults
   `~/.config/outline.env`, `OUTLINE_TOKEN`). Nothing names a model or a wiki by itself: without `modelUrl` dictations stay unsorted,
   without `wikiUrls`/`collectionId` notes wait, without `wikiUrls` the search is off. `state.wiki.url`, else `state.wikiUrl` while there
   is no index (both the https one of `wikiUrls`), is the only host the app opens a link to. The model of `cr-digest briefing --summary`: `JARVIS_LLM_URL`, else `llmUrl` in
@@ -930,21 +930,24 @@ data: the model has no tools, its cites are checked against the numbers it was g
 Questions live in `voice/asks.jsonl` for 90 days, the excerpts only until answered; neither they nor the answers are logged.
 `voice.off` stops all of it. numpy is needed (also from the user's own packages, which `-I` of a child leaves out).
 
-**Reading the wiki** (`jarviswiki.py`, read only). `state.wiki.read` = true says the server has the three verbs. Errors are `off`, `no-wiki` (no
+**Reading the wiki** (`jarviswiki.py`, read only). `state.wikiRead` = true says that documents can be read here: the wiki's
+address and key are set and the voice is on; it needs no index and no numpy. `state.wiki.read` says the same once there is an index; `state.wiki` stays null
+before that, since to an older app it means that questions work. Errors are `off`, `no-wiki` (no
 address or no key), `no-answer`, `gone`, `bad-request` (and `internal`), the Czech reason is in both `say` and `message`.
 - `wiki-find {q, limit}` (20, at most 50) -> `docs` of `id,title,url,updatedMs,heading,excerpt` and `words`. The search of `ask`, and
   the last word may be only begun (2 to 4 letters). An empty `q` = the documents changed last, as the index has them. Asking the model server for a model that is not loaded
   swaps it in, and giving up after 2 s does not stop that. So it is first asked what is loaded (`GET …/running` of llama-swap, no token), and the
   question gets a vector only while `embedModel` is `ready`, nothing was dictated in the last 2 minutes and no answer is being written; otherwise
-  `words` is true. The address is `runningUrl` of `config.json`, else `/running` beside the `/v1` of `modelUrl`; swapctl's `auto` server
+  `words` is true. Between that answer and the request the model may still be swapped out, and the search then swaps it back (known, a few ms). The address is `runningUrl` of `config.json`, else `/running` beside the `/v1` of `modelUrl`; swapctl's `auto` server
   does not have it, so behind that one every search is by words until `runningUrl` names llama-swap itself.
   `"deep":true` is the search by meaning the user asked for with a tap: it has the model swapped in as `ask` does and waits up to 20 s for it,
   one call at a time (`wiki-deep.lock`), but not while a dictation (its last 2 minutes) or an answer needs the other one. Then, or when the model does not come, it
   gives what the words found with `words` and `busy` true; `busy` is only in answers to `deep`. Never send it while typing. The app gives it about 30 s.
 - `wiki-doc {id}` or `{url}` -> `id,title,url,updatedMs,text,cut`, from `documents.info`, 12 s for all addresses of the wiki together (the app gives `wiki-doc` and `wiki-file` about 20 s). A `url` is never
   opened: only its host is compared with `wikiUrls` and the last part of `/doc/…` is asked for; a relative `/doc/…` is taken too. `gone` = deleted,
-  or a 404 in JSON; an html 404 comes from something in front of the wiki and is `no-answer`. `text` takes at most 512 KB of JSON
-  (`DOC_MAX`; a Czech letter is 6 bytes), cut after a paragraph.
+  or no address has it and one said so in Outline's own words (404 with `not_found`); any other 404 comes from something in front of the wiki and is
+  `no-answer`, as is a key that is not accepted (401 or 403 in JSON, `say` tells it). `text` takes at most 512 KB of JSON
+  (`DOC_MAX`; a Czech letter is 6 bytes), cut after a paragraph; an open block of code is closed.
 - `wiki-file {id}` -> `path,title,url`: the whole document in `voice/wiki-docs/<title>-<id>.md` (0700/0600, atomic, no link followed),
   removed 30 days after it was last written, when another one is written.
 - `heading` (also in the documents of `ask`) = the heading over the passage without its markdown, null = before the first one. It comes from the

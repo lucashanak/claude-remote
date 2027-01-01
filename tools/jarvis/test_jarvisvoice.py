@@ -179,6 +179,22 @@ class Base(unittest.TestCase):
             json.dump({"collectionId": COLLECTION, "modelUrl": "http://127.0.0.1:9/v1", **kw}, f)
 
 
+class PostTest(unittest.TestCase):
+    def test_what_a_refusal_says_is_read_only_when_asked_for(self):
+        def slow(path, body, h):
+            h.send_response(404)
+            h.send_header("Content-Length", "50")
+            h.end_headers()
+            h.wfile.write(b"{")
+            time.sleep(1)
+        server = Server(slow)
+        self.addCleanup(server.close)
+        for told, why in ((False, "http-404"), (True, "timeout")):
+            with self.assertRaises(V.NoAnswer) as e:
+                V.post(server.url, {}, {}, 0.5, 1000, **({"told": True} if told else {}))
+            self.assertEqual((e.exception.why, e.exception.sure), (why, not told))
+
+
 # ---------------------------------------------------------------------------------------------------- pure rules
 
 class RulesTest(unittest.TestCase):

@@ -70,6 +70,7 @@ def main(argv=None, env=None, stdin=None, out=None, voice=None):
         elif argv[0] == "state":
             ans = v.state()
             ans["wiki"] = beside(W.for_state, v)
+            ans["wikiRead"] = bool(beside(W.can_read, v))
         elif argv[0] == "warm":
             ans = {"warming": v.warm(wait="--wait" in argv)}
         elif argv[0] == "wiki-refresh":

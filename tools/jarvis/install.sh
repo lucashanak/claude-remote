@@ -21,6 +21,10 @@
 # One file outside PREFIX: the mail allowlist <state>/mail-allow (state = $JARVIS_STATE_DIR or ~/.claude-remote/jarvis)
 # is created when MISSING, holding only the test session, so a fresh install cannot mail any real session. An
 # existing allowlist is Lukáš's and is never touched. Nothing else: no ~/.claude*, no tmux, no systemd.
+#
+# By hand in ~/.claude-remote/voice/config.json (docs/architecture.md "Voice assistant"): `runningUrl`, the /running of llama-swap itself
+# ("http://<model server>:<port of llama-swap>/running"). Without it, behind swapctl's `auto` port, wiki-find finds by words only
+# (but for "deep").
 set -euo pipefail
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
