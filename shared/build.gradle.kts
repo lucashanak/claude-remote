@@ -404,7 +404,8 @@ val integrationTest by tasks.registering(Test::class) {
 // Each map is balanced apart: desktopTest, the job integration, the job integration-crd.
 val testSeconds = listOf(mapOf(
     // desktopTest
-    "DialogScriptShellTest" to 150, "OwnerDialogShellTest" to 107, "ChatHistoryViewTest" to 64,
+    "DialogScriptShellTest" to 150, "OwnerDialogShellTest" to 107, "OldInputBannerTest" to 67, "ChatHistoryViewTest" to 64, "NetDevicesScreenTest" to 55,
+    "OldInputTest" to 44, "SingleInstanceTest" to 42,
     "CrdTabWiringTest" to 46, "FallbackSettleWaitTest" to 43, "ReconnectLivenessTest" to 41,
     "ReplyServerCommandTest" to 39, "HookStateNotifyTest" to 34, "TxHandoverTest" to 34, "BackgroundParkTest" to 33,
     "TerminalScreenDialogTest" to 28, "EventSinkSeamTest" to 25, "TranscriptViewTest" to 23,

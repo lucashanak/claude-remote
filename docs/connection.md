@@ -870,6 +870,11 @@ Tailscale strike rule and reconnects after a backoff.
     refused), and so is a write the daemon had begun when the new connection came. A new terminal waits for both all the same.
   - **Who waits:** a terminal over SSH, ET, mosh and one over crd, only for what was sent before the wait began. Over SSH the wait holds one
     of the server's three connect permits (`SshManager.connect`); the other tabs have two. At most 11 s for a key, 20 s for a message.
+  - **The strip says so** (`OldInputWaits`, `ui/ConnectionBanner`). A terminal that has waited in `awaitOldInput` for 1 s shows "Waiting for earlier
+    input to expire…" over the tab instead of "Connecting…" or "Reconnecting…", a first connect too, which has no strip otherwise. No time is
+    named, for it depends on the input. The text goes with the wait, however that ends. The waits are the process's, one per tab and call, so two
+    tabs of a session and two servers do not mix; a wait that begins during another of the same tab goes on with its time. Limits: only the active tab has the strip; a tab queued for a connect permit behind a waiting one
+    says "Connecting…"; the wait of a connection to crd under another device name (`CrpConnection.awaitOldInput`) is not shown.
   - **Which session:** by the server entry and by the name or the tab, so a renamed session is still known. Limit: two entries of the same
     server are two servers here.
   - **Clocks.** The time is the monotonic one. It may stand still in deep sleep, so after waking the rest of the wait is still to come: longer,
