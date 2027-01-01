@@ -12,6 +12,9 @@ import kotlinx.serialization.json.jsonObject
 import java.io.File
 import java.io.IOException
 
+/** Claude's login code (`code#state`) or an API key: a draft that holds one stays off the disk. In linear time, also for a pasted log. */
+internal val SECRET = Regex("(?<![A-Za-z0-9_-])[A-Za-z0-9_-]{20,}+#[A-Za-z0-9_-]{20}|sk-ant-")
+
 /** The file with the drafts is there and cannot be read. */
 internal class DraftsUnreadable(cause: IOException) : IOException("drafts not readable: ${cause::class.simpleName}", cause)
 

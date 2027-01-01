@@ -1,0 +1,289 @@
+package com.clauderemote.ui
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.semantics.getOrNull
+import com.clauderemote.testsupport.safeDeleteTree
+import com.clauderemote.ui.theme.CRTheme
+import com.clauderemote.voice.MicUser
+import com.clauderemote.voice.Microphone
+import com.clauderemote.voice.assistant.FakeVoiceCapture
+import com.clauderemote.voice.assistant.FakeVoiceLink
+import com.clauderemote.voice.assistant.VoiceAssistant
+import com.clauderemote.voice.assistant.VoiceMode
+import com.clauderemote.voice.assistant.VoicePhase
+import com.clauderemote.voice.assistant.VoiceQueue
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
+import org.jetbrains.skia.EncodedImageFormat
+import org.jetbrains.skia.Image
+import java.io.File
+import java.nio.file.Files
+import kotlin.test.AfterTest
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertTrue
+
+/** The panel's text mode. CR_SHOTS=<absolute folder> also keeps the pictures. */
+class VoiceTextTest {
+    private val now = 1_800_000_000_000
+    private val root = Files.createTempDirectory("voice-text").toFile()
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    private val link = FakeVoiceLink { now }
+    private val capture = FakeVoiceCapture()
+    private val mic = Microphone()
+    private val dir = File(root, "voice")
+    /** What the device remembers. */
+    private var textMode = false
+    private val assistant by lazy { newAssistant() }
+
+    private fun newAssistant() = VoiceAssistant(
+        scope, link, VoiceQueue(dir), microphone = mic, clock = { now }, mode = VoiceMode({ textMode }, { textMode = it }),
+    )
+
+    @AfterTest fun cleanup() { scope.cancel(); safeDeleteTree(root) }
+
+    private fun panel(w: Int = 500, h: Int = 900, font: Float = 1f, light: Boolean = false, keys: Boolean = true, act: suspend ComponentRig.() -> Unit) = ComponentRig.run(
+        w, h, font,
+        content = {
+            Box(Modifier.fillMaxSize().then(if (light) Modifier.invertedColors() else Modifier).background(CRTheme.colors.bg)) {
+                VoicePanel(assistant, capture, emptyList(), VoiceWikiUiTest.NoActs, onTasks = {}, clock = { now }, enterSaves = keys)
+            }
+        },
+        test = act,
+    )
+
+    private suspend fun ComponentRig.until(what: String, ok: () -> Boolean) {
+        val end = System.nanoTime() + 10_000_000_000
+        while (!ok()) { check(System.nanoTime() < end) { "$what did not happen: ${texts()}" }; delay(5); frames(1) }
+    }
+
+    private fun ComponentRig.shows(label: String) = all(label).isNotEmpty()
+    private fun ComponentRig.written() = field().config[SemanticsProperties.EditableText].text
+    private fun ComponentRig.focused() = field().config.getOrNull(SemanticsProperties.Focused) == true
+    private fun submits() = link.calls.count { it == "submit" }
+    private fun onDisk() = File(dir, "draft.txt").takeIf { it.isFile }?.readText()
+
+    @Test fun theKeyboardClosesTheMicrophoneAndKeepsTheHeardWords() = panel {
+        assistant.dictate(capture); frames()
+        capture.listener!!.onPartial("kup mléko"); frames()
+        click("Napsat")
+        assertEquals("cancel", capture.calls.last())
+        assertEquals("kup mléko", written())
+        assertTrue(focused(), "writing starts at once")
+        assertTrue(textMode)
+        assertEquals(0, submits())
+    }
+
+    @Test fun theMicrophoneIconGoesBackAndNothingWrittenIsLost() = panel {
+        textMode = true
+        assistant.dictate(capture); frames(); type("kup mléko")
+        click("Nadiktovat")
+        assertFalse(textMode)
+        assertTrue(shows("kup mléko"))
+        capture.listener!!.onPartial("a"); frames()
+        click("Napsat")
+        assertEquals("kup mléko a", written(), "one misheard word erases nothing")
+        click("Nadiktovat")
+        capture.listener!!.onFinal("chleba")
+        until("stored") { submits() == 1 }
+        assertEquals("kup mléko a chleba", link.dictations.values.single().text)
+        until("cleared") { assistant.draft.isEmpty() }
+    }
+
+    @Test fun inTextModeNothingEverOpensTheMicrophone() = panel {
+        textMode = true
+        assistant.dictate(capture); frames()
+        val starter = VoiceStarter(assistant, capture, on = { true }, background = kotlinx.coroutines.flow.MutableStateFlow(false), notice = {})
+        click("Zavřít"); starter.tile(); frames()
+        click("Zavřít"); starter.key(); frames()
+        assistant.dictate(capture); frames()
+        type("x"); click("Uložit"); until("card") { assistant.phase.value is VoicePhase.Card }
+        click("Další")
+        assertTrue(assistant.phase.value is VoicePhase.Writing)
+        assertEquals(emptyList<String>(), capture.calls.toList())
+        assistant.dismiss(); assistant.speak(capture)
+        assertEquals("start", capture.calls.last(), "a dictation asked for by name")
+        assertFalse(textMode)
+    }
+
+    @Test fun aTypedTextGoesOutOnce() = panel {
+        textMode = true
+        assistant.dictate(capture); frames(); type("Jarvisi, jak jsi na tom?")
+        val save = all("Uložit").first { it.config.contains(SemanticsActions.OnClick) }.config[SemanticsActions.OnClick].action!!
+        press(Key.Enter); save.invoke(); save.invoke(); press(Key.Enter)
+        assistant.save()
+        until("stored") { submits() == 1 }
+        delay(100); frames()
+        assertEquals(1, submits())
+        assertEquals("Jarvisi, jak jsi na tom?", link.dictations.values.single().text)
+        assertTrue(link.typed.isEmpty(), "nothing typed goes into a session without its tap")
+    }
+
+    /** The disk is slow: the field is closed, opened and saved again before the first save is through. */
+    @Test fun aSecondSaveWhileTheFirstIsBeingStoredSendsNothing() = kotlinx.coroutines.runBlocking {
+        val held = java.util.concurrent.ConcurrentLinkedQueue<Runnable>()
+        var holding = false
+        val slow = object : kotlinx.coroutines.CoroutineDispatcher() {
+            override fun dispatch(context: kotlin.coroutines.CoroutineContext, block: Runnable) {
+                if (holding) held.add(block) else Dispatchers.IO.dispatch(context, block)
+            }
+        }
+        val a = VoiceAssistant(scope, link, VoiceQueue(dir), microphone = mic, io = slow, clock = { now })
+        a.write(); delay(100); a.draft = "jen jednou"; delay(100)
+        holding = true
+        a.save()
+        a.dismiss(); a.write(); a.save()
+        delay(100)
+        holding = false
+        while (true) Dispatchers.IO.dispatch(coroutineContext, held.poll() ?: break)
+        delay(500)
+        assertEquals(1, submits())
+    }
+
+    @Test fun offlineItWaitsAsADictationDoesAndTheRetryIsTheSameOne() = panel {
+        textMode = true
+        link.server = false
+        assistant.dictate(capture); frames(); type("zavolat účetní"); click("Uložit")
+        until("queued") { (assistant.phase.value as? VoicePhase.Problem)?.queued == true }
+        assertEquals("", assistant.draft)
+        val id = assistant.pending.value.single().id
+        link.server = true
+        click("Zkusit znovu")
+        until("sent") { link.dictations.isNotEmpty() }
+        assertEquals(listOf(id), link.dictations.keys.toList())
+    }
+
+    @Test fun theTextOutlivesCloseAndRestartAndSecretsStayOffTheDisk() = panel {
+        textMode = true
+        assistant.dictate(capture); frames(); type("rozepsané")
+        press(Key.Escape)
+        assertEquals(VoicePhase.Idle, assistant.phase.value)
+        until("written") { onDisk() == "rozepsané" }
+        val again = newAssistant()
+        until("read back") { again.draft == "rozepsané" }
+        assistant.dictate(capture); frames()
+        assertEquals("rozepsané", written())
+        val key = "sk-ant-" + "x".repeat(30)
+        type("klíč $key")
+        until("removed") { onDisk() == null }
+        click("Uložit")
+        assertTrue(shows("Neuložím ho"))
+        assertEquals("klíč $key", written())
+        assertTrue(dir.walk().filter { it.isFile }.none { key in it.readText() })
+        assertEquals(0, submits())
+    }
+
+    @Test fun aDictationStoredJustBeforeTheEndDoesNotComeBackAsADraft() = kotlinx.coroutines.runBlocking {
+        link.server = false
+        VoiceQueue(dir).put(com.clauderemote.voice.assistant.PendingDictation("p1", "dvakrát ne", now))
+        VoiceQueue(dir).putDraft("dvakrát ne")
+        val started = newAssistant()
+        val end = System.nanoTime() + 10_000_000_000
+        while (started.pending.value.size != 1 || onDisk() != null) { check(System.nanoTime() < end); delay(5) }
+        assertEquals("", started.draft)
+    }
+
+    @Test fun enterSavesShiftEnterBreaksTheLineAndOnAPhoneEnterIsTheFields() {
+        textMode = true
+        panel {
+            assistant.dictate(capture); frames(); type("a")
+            press(Key.Enter, shift = true)
+            assertEquals("a\n", written())
+            assertEquals(0, submits())
+        }
+        assistant.dismiss(); assistant.draft = ""
+        panel(keys = false) {
+            assistant.dictate(capture); frames(); type("b")
+            press(Key.Enter); delay(100); frames()
+            assertEquals(0, submits())
+            assertTrue(written().startsWith("b"))
+        }
+        assertEquals(null, voiceFieldKey(Key.Enter, shift = false, composing = true))
+        assertEquals(VoiceFieldKey.SAVE, voiceFieldKey(Key.NumPadEnter, shift = false, composing = false))
+    }
+
+    @Test fun theShortcutOpensTheFieldDirectly() = panel {
+        assertEquals(AppShortcut.WRITE, AppShortcuts.match(Key.I, keyDown = true, ctrl = true, shift = true, meta = false))
+        VoiceStarter(assistant, capture, on = { true }, background = kotlinx.coroutines.flow.MutableStateFlow(false), notice = {}).write()
+        frames()
+        assertTrue(focused())
+        assertTrue(textMode)
+        assertEquals(emptyList<String>(), capture.calls.toList())
+    }
+
+    @Test fun writingNeedsNoMicrophone() = panel {
+        val talk = mic.take(MicUser.JARVIS_TALK)!!
+        assistant.dictate(capture); frames()
+        click("Napsat")
+        type("bez mikrofonu"); click("Nadiktovat")
+        assertTrue(textMode, "a busy microphone changes nothing")
+        assertEquals("bez mikrofonu", written())
+        talk.release()
+        capture.reason = "Chybí mikrofon."
+        click("Uložit"); until("card") { submits() == 1 }
+        assistant.dismiss(); assistant.dictate(capture); frames()
+        assertEquals(emptyList<String>(), capture.calls.toList())
+    }
+
+    @Test fun theWikiIsAskedFromTheSameFieldOnlyWhereTheServerHasOne() {
+        textMode = true
+        panel {
+            assistant.dictate(capture); frames(); type("kolik")
+            assertFalse(shows("Zeptat se wiki"))
+        }
+        assistant.dismiss(); link.wiki = true; assistant.refresh()
+        panel {
+            assistant.dictate(capture)
+            until("offered") { shows("Zeptat se wiki") }
+            assertEquals("kolik", written())
+            click("Zeptat se wiki")
+            until("asked") { link.questions.isNotEmpty() }
+            assertEquals("kolik", link.questions.values.single())
+            until("cleared") { assistant.draft.isEmpty() }
+        }
+    }
+
+    /** The desktop's window over a raw terminal: the field is a new window's and has the focus there. */
+    @Test fun theOwnWindowHasTheFocusInTheField() = SceneRig.run(500, 1200, {
+        VoicePanel(assistant, capture, emptyList(), VoiceWikiUiTest.NoActs, onTasks = {}, overTerminal = true, clock = { now }, enterSaves = true)
+    }) {
+        assistant.dictate(capture); frames()
+        click("Napsat")
+        frames(20)
+        assertEquals(true, nodes().single { SemanticsActions.SetText in it.config }.config.getOrNull(SemanticsProperties.Focused))
+    }
+
+    @Test fun pictures() {
+        val out = System.getenv("CR_SHOTS")?.takeIf { it.isNotBlank() }?.let(::File)?.also { it.mkdirs() }
+        link.wiki = true
+        listOf(
+            Triple("320-pismo16", 320 to 640, 1.6f), Triple("320-nad-klavesnici", 320 to 340, 1.6f), Triple("393", 393 to 800, 1f), Triple("desktop", 1280 to 800, 1f),
+        ).forEach { (tag, size, font) ->
+            listOf(true, false).forEach { light ->
+                fun shot(name: String, prepare: suspend ComponentRig.() -> Unit) = panel(size.first, size.second, font, light) {
+                    assistant.refresh(); until("state") { assistant.overview.value != null }
+                    prepare(); frames()
+                    // the buttons stay on the screen
+                    all("Uložit").ifEmpty { all("Hotovo") }.forEach { assertTrue(it.boundsInRoot.bottom <= size.second && it.boundsInRoot.height > 20, "$name $tag ${it.boundsInRoot}") }
+                    out?.let { File(it, "$name-$tag-${if (light) "svetle" else "tmave"}.png").writeBytes(Image.makeFromBitmap(pixels()).encodeToData(EncodedImageFormat.PNG)!!.bytes) }
+                    assistant.cancel(); assistant.dismiss(); assistant.draft = ""
+                }
+                shot("posloucham") { textMode = false; assistant.speak(capture); capture.listener!!.onOpen(); capture.listener!!.onPartial("kup mléko a chleba") }
+                shot("prazdne") { textMode = true; assistant.dictate(capture) }
+                shot("napsane") { textMode = true; assistant.dictate(capture); frames(); type("Zítra v devět zavolat účetní kvůli daním a poslat jí faktury za prosinec.\nA koupit známky.") }
+                shot("otazka") { textMode = true; assistant.write(question = true); frames(); type("Kolik platíme za hosting?") }
+                shot("nizko") { textMode = true; assistant.dictate(capture); frames(); type("řádek\n".repeat(12)) }
+            }
+        }
+    }
+}

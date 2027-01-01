@@ -12,8 +12,6 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.KeyboardActions
-import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -22,6 +20,26 @@ import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.ui.text.input.TextFieldValue
+import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.input.key.type
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.isShiftPressed
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.SideEffect
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.Icon
+import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -34,28 +52,32 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import com.clauderemote.ui.theme.CRTheme
 import com.clauderemote.ui.theme.CRType
 import com.clauderemote.voice.assistant.VoiceAnswerState
 import com.clauderemote.voice.assistant.VoiceDoc
 import com.clauderemote.voice.assistant.VoicePhase
+import com.clauderemote.voice.assistant.joinWritten
 
-/** What the question for the wiki can be done with. */
+/** What the field and the questions for the wiki can be done with. */
 internal interface VoiceWikiActs {
-    /** The question that is written and not sent. */
+    /** What is written and not sent. */
     var draft: String
+    val enterSaves: Boolean
     /** The running dictation is a question. */
     fun asQuestion()
-    /** Type it instead, starting with [text]; null = with what is written. */
-    fun type(text: String?)
-    /** The field got the focus while the microphone listened. */
-    fun takeOver()
+    /** The field for a question; [asked] fills an empty one. */
+    fun write(asked: String?)
+    /** From the microphone to the field; [typed] = as a key has left it. */
+    fun writeInstead(typed: String?)
+    fun save()
     fun ask(text: String)
     fun askAgain()
-    /** A new question by voice. */
+    /** From the field back to the microphone. */
     fun byVoice()
+    /** A new question. */
+    fun another()
     fun open(url: String)
 }
 
@@ -63,52 +85,108 @@ internal object NoVoiceWiki : VoiceWikiActs {
     override var draft: String
         get() = ""
         set(_) {}
+    override val enterSaves = false
     override fun asQuestion() {}
-    override fun type(text: String?) {}
-    override fun takeOver() {}
+    override fun write(asked: String?) {}
+    override fun writeInstead(typed: String?) {}
+    override fun save() {}
     override fun ask(text: String) {}
     override fun askAgain() {}
     override fun byVoice() {}
+    override fun another() {}
     override fun open(url: String) {}
 }
 
-/** A question being said ([VoicePhase.Listening]) or typed ([VoicePhase.Question]): one field for both. */
+/** What a hardware key does in the field. */
+internal enum class VoiceFieldKey { SAVE, NEW_LINE, CLOSE }
+
+/** null = the field's own. The Enter that ends a composition (a dead key, an input method) belongs to the input method. */
+internal fun voiceFieldKey(key: Key, shift: Boolean, composing: Boolean): VoiceFieldKey? = when {
+    key == Key.Escape -> VoiceFieldKey.CLOSE
+    key != Key.Enter && key != Key.NumPadEnter || composing -> null
+    shift -> VoiceFieldKey.NEW_LINE
+    else -> VoiceFieldKey.SAVE
+}
+
+/** The field, and a question being said into it: one field for both, also for what is not a question. */
 @Composable
 internal fun VoiceQuestionView(
-    phase: VoicePhase, acts: VoiceWikiActs,
+    phase: VoicePhase, acts: VoiceWikiActs, offerWiki: Boolean,
     onFinish: () -> Unit, onCancel: () -> Unit, onClose: () -> Unit,
-) = Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+) = Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
     val c = CRTheme.colors
     val heard = phase as? VoicePhase.Listening
+    val writing = phase as? VoicePhase.Writing
+    val question = writing?.question ?: true
     // the microphone takes over from the field: with the focus left there a tap in it would not close the microphone
     val focus = LocalFocusManager.current
-    LaunchedEffect(heard != null) { if (heard != null) focus.clearFocus() }
-    if (heard != null) VoiceListeningTitle(heard, "Poslouchám otázku") else VoiceTitleBar("Otázka pro wiki", onClose)
-    (phase as? VoicePhase.Question)?.note?.let {
+    val keyboard = LocalSoftwareKeyboardController.current
+    val requester = remember { FocusRequester() }
+    LaunchedEffect(heard != null) {
+        if (heard != null) focus.clearFocus()
+        // writing starts at once, with the keyboard up
+        else { requester.requestFocus(); keyboard?.show() }
+    }
+    if (heard != null) VoiceListeningTitle(heard, "Poslouchám otázku")
+    else Row(verticalAlignment = Alignment.CenterVertically) {
+        VoiceTitle(if (question) "Otázka pro wiki" else "Napsat", Modifier.weight(1f))
+        IconButton(onClick = acts::byVoice) { Icon(Icons.Default.Mic, contentDescription = "Nadiktovat", tint = c.accent) }
+        IconButton(onClick = onClose) { Icon(Icons.Default.Close, contentDescription = "Zavřít", tint = c.textDim) }
+    }
+    writing?.note?.let {
         Text(it, style = CRType.bodyDim, color = c.textDim, modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite })
     }
-    val value = heard?.heard ?: acts.draft
+    val value = if (heard != null) joinWritten(heard.before, heard.heard) else acts.draft
+    var held by remember { mutableStateOf(TextFieldValue(value, TextRange(value.length))) }
+    // another text than the field's own: the caret goes to its end
+    val field = if (held.text == value) held else TextFieldValue(value, TextRange(value.length))
+    SideEffect { held = field }
     OutlinedTextField(
+        field,
         // a key while it listens means "I will write it"
-        value, { if (heard == null) acts.draft = it else acts.type(it) },
-        placeholder = { Text(if (heard != null) "Řekni otázku, nebo ji napiš." else "Na co se chceš zeptat?", style = CRType.bodyDim) },
+        {
+            val changed = it.text != value
+            held = it
+            if (changed) { if (heard == null) acts.draft = it.text else acts.writeInstead(it.text) }
+        },
+        placeholder = {
+            Text(if (heard != null) "Řekni otázku, nebo ji napiš." else if (question) "Na co se chceš zeptat?" else "Poznámka, úkol, připomínka, vzkaz…", style = CRType.bodyDim)
+        },
         textStyle = CRType.cardTitle.copy(fontWeight = FontWeight.Normal), colors = voiceFieldColors(), maxLines = 6,
-        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send), keyboardActions = KeyboardActions(onSend = { acts.ask(value) }),
-        modifier = Modifier.fillMaxWidth().weight(1f, fill = false).heightIn(min = 96.dp).semantics { contentDescription = "Otázka" }
+        modifier = Modifier.fillMaxWidth().weight(1f, fill = false).heightIn(min = 72.dp).focusRequester(requester)
+            .semantics { contentDescription = "Text" }
             // a finger in the field: the microphone stops and what it heard is there to be written on
-            .onFocusChanged { if (it.isFocused && heard != null && !heard.finishing) acts.takeOver() },
+            .onFocusChanged { if (it.isFocused && heard != null && !heard.finishing) acts.writeInstead(null) }
+            .onPreviewKeyEvent { e ->
+                if (!acts.enterSaves || heard != null) return@onPreviewKeyEvent false
+                val act = voiceFieldKey(e.key, e.isShiftPressed, composing = held.composition != null)
+                if (act != null && e.type == KeyEventType.KeyDown) when (act) {
+                    VoiceFieldKey.CLOSE -> onClose()
+                    VoiceFieldKey.SAVE -> acts.save()
+                    VoiceFieldKey.NEW_LINE -> {
+                        val at = held.selection
+                        held = TextFieldValue(held.text.replaceRange(at.min, at.max, "\n"), TextRange(at.min + 1))
+                        acts.draft = held.text
+                    }
+                }
+                act != null
+            },
     )
     if (heard != null) {
-        if (heard.heard.isBlank() && acts.draft.isNotBlank()) Text("Rozepsaná otázka tu zůstala, ťukni do pole.", style = CRType.bodyDim, color = c.textDim)
-        VoiceLevel(recording = heard.open && !heard.finishing)
+        if (value.isBlank() && acts.draft.isNotBlank()) Text("Rozepsaný text tu zůstal, ťukni do pole.", style = CRType.bodyDim, color = c.textDim)
+        VoiceLevelRow(heard) { acts.writeInstead(null) }
     }
     VoiceActions {
         if (heard != null) {
             VoiceAction("Zrušit", onCancel, color = c.textDim)
             VoiceAction("Hotovo", onFinish, style = VoiceButtonStyle.FILLED, icon = Icons.Default.Check, enabled = !heard.finishing)
         } else {
-            VoiceAction("Nadiktovat", acts::byVoice, style = VoiceButtonStyle.OUTLINED, icon = Icons.Default.Mic)
-            VoiceAction("Zeptat se", { acts.ask(value) }, style = VoiceButtonStyle.FILLED, enabled = value.isNotBlank())
+            val any = value.isNotBlank()
+            if (offerWiki) VoiceAction(
+                "Zeptat se wiki", { acts.ask(value) }, style = if (question) VoiceButtonStyle.FILLED else VoiceButtonStyle.OUTLINED,
+                icon = Icons.Default.Search, enabled = any,
+            )
+            VoiceAction("Uložit", acts::save, style = if (question && offerWiki) VoiceButtonStyle.OUTLINED else VoiceButtonStyle.FILLED, enabled = any)
         }
     }
 }
@@ -175,8 +253,8 @@ internal fun VoiceWikiView(phase: VoicePhase.Wiki, clock: () -> Long, acts: Voic
         }
     }
     VoiceActions(Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
-        VoiceAction("Napsat otázku", { acts.type(phase.text) })
-        VoiceAction("Další otázka", acts::byVoice, style = VoiceButtonStyle.OUTLINED, icon = Icons.Default.Mic)
+        VoiceAction("Napsat otázku", { acts.write(phase.text) })
+        VoiceAction("Další otázka", acts::another, style = VoiceButtonStyle.OUTLINED, icon = Icons.Default.Mic)
     }
 }
 

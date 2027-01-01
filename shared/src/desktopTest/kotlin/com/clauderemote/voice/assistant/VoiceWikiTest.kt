@@ -40,7 +40,7 @@ class VoiceWikiTest {
 
     /** A typed question, sent. */
     private fun TestScope.asked(a: VoiceAssistant, text: String = "Kolik stojí hosting?") {
-        a.typeQuestion(); a.ask(text); runCurrent()
+        a.write(question = true); runCurrent(); a.ask(text); runCurrent()
     }
 
     private fun wiki(a: VoiceAssistant) = assertIs<VoicePhase.Wiki>(a.phase.value)
@@ -72,29 +72,30 @@ class VoiceWikiTest {
         val reads = link.calls.count { it == "state" }
         pass(5 * 60_000)
         link.wikiUrl = "https://wiki.example.com"
-        a.dismiss(); a.typeQuestion("Kdy?"); a.ask("Kdy?"); runCurrent()
+        a.dismiss(); a.write(question = true); a.ask("Kdy?"); runCurrent()
         assertTrue(link.calls.count { it == "state" } > reads, "an overview without the address is read again")
         assertEquals(listOf<String?>("https://wiki.example.com/doc/h"), wiki(a).ask!!.docs.map { it.url })
     }
 
     @Test fun oneTapIsOneRequest() = runTest {
         val a = app()
-        a.typeQuestion()
+        a.write(question = true)
         a.ask("Kde je smlouva?"); a.ask("Kde je smlouva?")
         runCurrent()
         a.ask("Kde je smlouva?"); runCurrent()
         a.askAgain(); runCurrent()
         assertEquals(1, count("ask"))
         a.dismiss()
-        a.typeQuestion(); a.ask("   "); runCurrent()
-        assertIs<VoicePhase.Question>(a.phase.value)
+        a.write(question = true); a.ask("   "); runCurrent()
+        assertIs<VoicePhase.Writing>(a.phase.value)
         assertEquals(1, count("ask"))
     }
 
     @Test fun aRetryKeepsTheId() = runTest {
         val a = app()
+        a.write(question = true); runCurrent()
         link.loseAnswers = 1
-        asked(a)
+        a.ask("Kolik stojí hosting?"); runCurrent()
         assertEquals("Server neodpověděl.", wiki(a).problem)
         pass(120_000)
         assertEquals(1, count("ask"), "never again by itself")
@@ -209,42 +210,42 @@ class VoiceWikiTest {
 
     @Test fun aWrittenQuestionStaysUntilItIsSentOrTheUserReplacesIt() = runTest {
         val a = app()
-        a.typeQuestion(); a.questionDraft = "Kde je smlouva?"
+        a.write(question = true); a.draft = "Kde je smlouva?"
         a.dismiss()
-        a.typeQuestion()
-        assertEquals("Kde je smlouva?", a.questionDraft)
+        a.write(question = true)
+        assertEquals("Kde je smlouva?", a.draft)
         val talk = mic.take(MicUser.JARVIS_TALK)!!
         a.askByVoice(capture)
-        assertEquals("Kde je smlouva?", a.questionDraft, "a busy microphone keeps it")
+        assertEquals("Kde je smlouva?", a.draft, "a busy microphone keeps it")
         talk.release()
         a.askByVoice(capture)
         capture.listener!!.onOpen(); capture.listener!!.onError("Chyba sítě.")
-        assertEquals("Kde je smlouva?", a.questionDraft, "nothing was heard")
+        assertEquals("Kde je smlouva?", a.draft, "nothing was heard")
         a.askByVoice(capture)
         capture.listener!!.onPartial("kolik")
         a.cancel()
-        assertEquals("Kde je smlouva?", a.questionDraft, "one misheard word is not a new question")
-        a.typeQuestion("Co platíme?")
+        assertEquals("Kde je smlouva?", a.draft, "one misheard word is not a new question")
+        a.write(question = true); a.draft = "Co platíme?"
         runCurrent()
         link.loseAnswers = 1
-        a.ask(a.questionDraft); runCurrent()
+        a.ask(a.draft); runCurrent()
         a.dismiss()
-        assertEquals("Co platíme?", a.questionDraft, "the server's word that it has it never came")
-        a.typeQuestion(); a.ask(a.questionDraft); runCurrent()
-        assertEquals("", a.questionDraft)
-        a.ask("Co platíme?"); a.typeQuestion("Co platíme?"); runCurrent()
-        assertEquals("Co platíme?", a.questionDraft, "a late reply leaves the field alone")
+        assertEquals("Co platíme?", a.draft, "the server's word that it has it never came")
+        a.write(question = true); a.ask(a.draft); runCurrent()
+        assertEquals("", a.draft)
+        a.ask("Co platíme?"); a.write(question = true); a.draft = "Co platíme?"; runCurrent()
+        assertEquals("Co platíme?", a.draft, "a late reply leaves the field alone")
     }
 
     @Test fun theShortcutOverAWrittenQuestionLosesNothing() = runTest {
         val a = app()
-        a.typeQuestion()
+        a.write(question = true)
         a.dictate(capture)
         assertEquals(VoicePhase.Listening(question = true), a.phase.value)
-        a.typeQuestion("rozepsané")
+        a.write(question = true); a.draft = "rozepsané"
         a.dictate(capture)
-        assertEquals(VoicePhase.Question(), a.phase.value)
-        assertEquals("rozepsané", a.questionDraft)
+        assertEquals(VoicePhase.Writing(question = true), a.phase.value)
+        assertEquals("rozepsané", a.draft)
         assertEquals(1, capture.calls.count { it == "start" })
     }
 
@@ -284,17 +285,17 @@ class VoiceWikiTest {
         val a = app()
         capture.reason = "Chybí mikrofon."
         a.askByVoice(capture)
-        assertEquals(VoicePhase.Question("Chybí mikrofon."), a.phase.value)
+        assertEquals(VoicePhase.Writing(question = true, note = "Chybí mikrofon."), a.phase.value)
         capture.reason = null
         a.askByVoice(capture)
         capture.listener!!.onFinal(" ")
-        assertEquals(VoicePhase.Question("Nic jsem neslyšel."), a.phase.value)
+        assertEquals(VoicePhase.Writing(question = true, note = "Nic jsem neslyšel."), a.phase.value)
         a.askByVoice(capture)
-        a.typeQuestion()
+        a.write(question = true)
         assertEquals("cancel", capture.calls.last())
         assertNull(mic.owner.value)
         capture.listener!!.onFinal("pozdě"); pass(60_000)
-        assertEquals(VoicePhase.Question(), a.phase.value)
+        assertEquals(VoicePhase.Writing(question = true), a.phase.value)
         assertEquals(0, count("ask"))
     }
 

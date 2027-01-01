@@ -47,6 +47,7 @@ enum class AppShortcut(val keys: String, val label: String) {
     JARVIS_TALK("Ctrl+Shift+P", "Mluvit s Jarvisem (konverzační mód)"),
     // S as "slovo"; a held key counts once (App), the second press ends the dictation
     DICTATE("Ctrl+Shift+S", "Diktovat hlasovému asistentovi (podruhé: hotovo)"),
+    WRITE("Ctrl+Shift+I", "Napsat hlasovému asistentovi (bez mikrofonu)"),
     HELP("Ctrl+Shift+H", "Tahle nápověda"),
 }
 
@@ -106,6 +107,7 @@ object AppShortcuts {
             Key.D -> AppShortcut.VELIN
             Key.P -> AppShortcut.JARVIS_TALK
             Key.S -> AppShortcut.DICTATE
+            Key.I -> AppShortcut.WRITE
             Key.H -> AppShortcut.HELP
             else -> null
         }

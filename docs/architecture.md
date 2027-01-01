@@ -908,12 +908,19 @@ Questions live in `voice/asks.jsonl` for 90 days, the excerpts only until answer
 - **Both halves together**: `VoiceServerEndToEndTest` installs the real `cr-voice` into a temp home and runs the app's commands against it with
   a made-up model and wiki. Run it after a change of either side of the format.
 - Pictures of all states: `CR_SHOTS=<folder> CR_SHOTS_ONLY='^hlas'` with `ScreenGalleryTest`.
+- **Text mode** (`VoicePhase.Writing`, `VoiceAssistant.draft`, `ui/VoiceWikiViews.kt`), for where one cannot speak. The keyboard
+  icon while listening closes the microphone and opens the field with the words heard; the microphone icon ("Nadiktovat") goes back,
+  and that dictation goes on from the written text. The device keeps the last way in (`AppSettings.voiceTextMode`): while it is
+  text, the button, the tile, Ctrl+Shift+S and "Další" open the field and `VoiceCapture.start` is never called; only the icon or a
+  dictation asked for by name ("Diktovat") changes it back. Ctrl+Shift+I opens the field directly. One field for notes and wiki
+  questions: "Uložit" is the ordinary way of a dictation, "Zeptat se wiki" only where the server has `wiki`. The unsent text is in
+  `voice-queue/draft.txt` (never a login code or a key, which are not sent either) until the dictation is in the queue or the
+  server has the question. Desktop: Enter = Uložit, Shift+Enter = new line, Escape closes; the Enter of a composition is left to the
+  input method. Phone: Enter is a new line.
 - **Questions for the wiki** (`ask`/`answer`, `VoiceAssistant.ask`, `ui/VoiceWikiViews.kt`). The entry is offered only while the last
   `state` had `wiki`; a dictation asks for a missing one again after 5 minutes at the earliest. "Zeptat se wiki" while listening turns
   that dictation into the question (never sorted, not kept in `VoiceQueue`; a dictation without that tap goes as ever). The field
-  takes a typed one; a finger or a key in it closes the microphone. What is written and not sent (`questionDraft`, memory only)
-  survives the close of the panel; the server's answer to `ask`, newly heard words or the user replace it. The shortcut over a typed
-  question dictates it only while the field is empty. One `ask` per tap; the same id only for "Zkusit znovu" after a lost answer to
+  is the one of the text mode. One `ask` per tap; the same id only for "Zkusit znovu" after a lost answer to
   `ask`, everything else (a failed answer, the limit, a refusal) is "Zeptat se znovu" with a new one. The answer is polled every 2 s
   for at most 60 s and only while the panel shows that question; every poll is a background call (skipped when there is no room), and
   after a miss, at most once in 15 s, it may open a connection where there is none. Titles, excerpts and the answer are plain text,

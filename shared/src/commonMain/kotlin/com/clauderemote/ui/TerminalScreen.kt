@@ -291,6 +291,8 @@ fun TerminalScreen(
     onOpenJarvis: (() -> Unit)? = null,
     onOpenJarvisTalk: (() -> Unit)? = null,
     onDictate: (() -> Unit)? = null,
+    /** Ctrl+Shift+I: the voice assistant's field. */
+    onWrite: (() -> Unit)? = null,
     onOpenVelin: (() -> Unit)? = null,
     /** Model id of the active session's newest answer, see [liveModel]. */
     liveModelId: String? = null,
@@ -644,6 +646,7 @@ fun TerminalScreen(
             AppShortcut.VELIN -> onOpenVelin?.invoke()
             AppShortcut.JARVIS_TALK -> onOpenJarvisTalk?.invoke()
             AppShortcut.DICTATE -> onDictate?.invoke()
+            AppShortcut.WRITE -> onWrite?.invoke()
             AppShortcut.HELP -> showShortcutHelp = !showShortcutHelp
         }
     }

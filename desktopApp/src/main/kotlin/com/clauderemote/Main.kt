@@ -294,6 +294,7 @@ private fun runApp() = application {
         com.clauderemote.voice.assistant.OrchestratorVoiceLink(kotlinx.coroutines.flow.MutableStateFlow(sessionOrchestrator)),
         com.clauderemote.voice.assistant.VoiceQueue(File(System.getProperty("user.home"), ".claude-remote/voice-queue")),
         switchedOn = { appSettings.voiceAssistantEnabled },
+        mode = com.clauderemote.voice.assistant.VoiceMode({ appSettings.voiceTextMode }, { appSettings.voiceTextMode = it }),
     )
     val sshKeyManager = com.clauderemote.connection.SshKeyManager(prefs)
 
@@ -669,7 +670,7 @@ private fun runApp() = application {
                 if (from !== window && (from?.owner !== window || voiceAssistant.phase.value !is com.clauderemote.voice.assistant.VoicePhase.Listening)) {
                     return@KeyEventDispatcher false
                 }
-                chord.consume(e)?.let { if (from === window || it == com.clauderemote.session.QuickTarget.DICTATE) quickAccessRequests.value = it }
+                chord.consume(e)?.let { if (from === window || it == com.clauderemote.session.QuickTarget.DICTATE || it == com.clauderemote.session.QuickTarget.WRITE) quickAccessRequests.value = it }
                 val inTerminal = termWidget?.let { javax.swing.SwingUtilities.isDescendingFrom(e.component, it) } == true
                 chord.swallowed || inTerminal && shortcuts.consume(e)
             }
@@ -2056,6 +2057,8 @@ internal fun quickAccessTarget(keyCode: Int, ctrl: Boolean, shift: Boolean, alt:
         // "Promluvit": Jarvis' tab and the conversation mode (F5a); not U, the IBus/GTK Unicode entry on Linux
         java.awt.event.KeyEvent.VK_P -> com.clauderemote.session.QuickTarget.JARVIS_TALK
         java.awt.event.KeyEvent.VK_S -> com.clauderemote.session.QuickTarget.DICTATE
+        // "input": the voice assistant's field
+        java.awt.event.KeyEvent.VK_I -> com.clauderemote.session.QuickTarget.WRITE
         else -> null
     }
 }

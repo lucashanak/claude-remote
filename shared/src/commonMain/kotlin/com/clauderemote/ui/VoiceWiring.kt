@@ -103,11 +103,14 @@ internal class VoiceStarter(
         if (!held) start()
     }
 
-    private fun start() {
+    /** Ctrl+Shift+I: straight to the field. */
+    fun write() = start { assistant.write() }
+
+    private fun start(go: () -> Unit = { assistant.dictate(capture) }) {
         val off = when {
             !on() -> "Hlasový asistent je vypnutý v nastavení."
             assistant.serverOff.value -> "Hlasový asistent je na serveru vypnutý."
-            else -> return assistant.dictate(capture)
+            else -> return go()
         }
         notice(off)
         // it may have been switched on again meanwhile

@@ -799,7 +799,7 @@ class ScreenGalleryTest {
     @Composable private fun VoiceOver(under: @Composable () -> Unit, phase: VoicePhase, sends: Map<String, VoiceSendState> = emptyMap(), undo: Long = 7_000) {
         under()
         VoicePanelFrame(dismissable = true, onDismiss = {}) {
-            VoicePanelBody(phase, sends, emptySet(), D.voiceTargets, { D.now }, { if (it.state == VoiceItemState.SAVED) undo else 0 }, NoVoiceActs, {}, {}, {}, {}, {}, {})
+            VoicePanelBody(phase, sends, emptySet(), D.voiceTargets, { D.now }, { if (it.state == VoiceItemState.SAVED) undo else 0 }, NoVoiceActs, {}, {}, {}, {}, {}, {}, {})
         }
     }
 

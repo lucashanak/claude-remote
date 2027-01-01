@@ -889,6 +889,7 @@ fun App(
             if (isMobile) scope.launch { voiceStarter?.tile() } else voiceStarter?.key()
             Unit
         }
+        com.clauderemote.session.QuickTarget.WRITE -> { voiceStarter?.write(); Unit }
         com.clauderemote.session.QuickTarget.JARVIS_TALK -> {
             openJarvis()
             com.clauderemote.voice.conversation.JarvisTalk.start()
@@ -979,7 +980,8 @@ fun App(
         val hideKeyboard = rememberHideKeyboard()
         VoiceButton(
             voicePlaces[screen], onPlace = { voicePlaces[screen] = it; appSettings.setVoiceButtonPlace(screen, it) },
-            onDictate = { if (keyboard) hideKeyboard(); v.dictate(voiceCapture) },
+            // the field wants the keyboard: it is not taken away first
+            onDictate = { if (keyboard && !appSettings.voiceTextMode) hideKeyboard(); v.dictate(voiceCapture) },
             onJarvis = { openQuick(com.clauderemote.session.QuickTarget.JARVIS_TALK) },
             modifier = modifier, home = home,
         )
@@ -1463,6 +1465,7 @@ fun App(
                 AppShortcut.VELIN -> { openVelin(); true }
                 AppShortcut.JARVIS_TALK -> { openQuick(com.clauderemote.session.QuickTarget.JARVIS_TALK); true }
                 AppShortcut.DICTATE -> { voiceStarter?.key(); true }
+                AppShortcut.WRITE -> { voiceStarter?.write(); true }
                 else -> false
             }
         }) {
@@ -1570,7 +1573,7 @@ fun App(
                 Screen.VOICE_TASKS -> {
                     if (voice == null) LaunchedEffect(Unit) { currentScreen = Screen.LAUNCHER }
                     else VoiceTasksScreen(
-                        voice, voiceTargets, onBack = { goBack() }, onDictate = { voice.dictate(voiceCapture) }, onLook = { voiceDesk?.look(it) },
+                        voice, voiceTargets, onBack = { goBack() }, onDictate = { voice.speak(voiceCapture) }, onLook = { voiceDesk?.look(it) },
                     )
                 }
 
@@ -1947,6 +1950,7 @@ fun App(
                         onOpenJarvis = { openJarvis() },
                         onOpenJarvisTalk = { openQuick(com.clauderemote.session.QuickTarget.JARVIS_TALK) },
                         onDictate = { voiceStarter?.key() },
+                        onWrite = { voiceStarter?.write() },
                         onOpenVelin = { openVelin() },
                         closedPaletteEntries = closedPaletteEntries,
                         onPaletteOpened = { loadRecentlyClosed() },
@@ -2285,6 +2289,7 @@ fun App(
         )
         if (voice != null && voiceDesk != null) VoicePanel(
             voice, voiceCapture, voiceTargets, voiceDesk, onTasks = { currentScreen = Screen.VOICE_TASKS }, overTerminal = terminalOverVoice, onOpenUrl = onOpenUrl,
+            enterSaves = !isMobile,
         )
         }
 
