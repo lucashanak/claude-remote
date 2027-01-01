@@ -71,6 +71,7 @@ LINE_MAX = 400
 
 PROMPT_FRESH_MS = 10 * 60 * 1000
 PER_PROMPT = 3
+PER_ORDER = 6  # one order that names more sessions gets a message for each, up to this many
 PER_TARGET_UNANSWERED = 3
 PER_HOUR = 20
 PASTES_PER_MIN = 6
@@ -101,8 +102,10 @@ MAX_ENTERS = 2
 # r1125 P5 (live 2026-11-12 18:53: "potvrd to" was not taken, the proposal dropped and Jarvis made it again): the
 # words of consent, matched on the prompt FOLDED by `yes_fold` (lower case, diacritics off), so "potvrď to" and
 # "potvrd to", "jasně" and "jasne" are one word. Still the whole prompt, at most a final "." or "!".
-APPROVE = re.compile(r"^\s*(ano|jo|ok|jasne|potvrd(?:\s+to)?|schval(?:\s+to)?|proved(?:\s+to)?|posli(?:\s+to)?"
+APPROVE = re.compile(r"^\s*((?:ano|jo|ok|jasne)(?:\s*,?\s+(?:prosim|jo|ano|posli(?:\s+to)?))?|potvrd(?:\s+to)?|schval(?:\s+to)?|proved(?:\s+to)?|posli(?:\s+to)?"
                      r"|udelej\s+to)\s*[.!]*\s*$", re.IGNORECASE)
+# F10: the yes to two or three messages said in one turn (jarvisops.Hearing.batch), and to nothing else
+APPROVE_ALL = re.compile(r"\s*(?:(?:ano|jo|ok|jasne)\s*,?\s+)?(?:(?:posli\s+)?(?:obe|vsechny)|posli\s+je)\s*[.!]*\s*")
 # F5g R1: an id approves only as the whole order: alone, or with one of these words before or behind it (on `yes_fold`).
 # "zamítni x-…", "x-… nedělej" and "co je x-…?" approved it while any mention did, and a list of the words that say no
 # never ends.
@@ -111,14 +114,19 @@ ID_YES = r"(?:ano|schval|potvrd|posli|proved)"
 # sentences, on `yes_fold`, and a sentence counts only as a whole from its first word: "řekni mi, na co se ptá soniox"
 # once sent soniox a message. What is not certain stays a proposal.
 ORDER_MAX = 2000  # a longer prompt is no spoken order, and the hook has to stay fast
-ORDER_LEAD = r"(?:(?:jarvisi|hele|hej|ok|dobre|jasne|super|prosim|tak|takze|a|jo|ano|no|diky|taky|jeste|hned|ted)\s*,?\s+)*"
+ORDER_LEAD = (r"(?:(?:jarvisi?|hele|hej|ok|okej|oukej|fajn|dobre|jasne|super|prosim(?:\s+te)?|tak|takze|a|jo|ano|no|diky|taky|jeste|"
+              r"hned|rovnou|ted)\s*,?\s+)*")
 ORDER_VERB = r"(?:rekni|napis|posli|vzkaz|zadej|vyrid|povez|popozen|dej)(?:te)?"
 ORDER_SAY = re.compile(ORDER_LEAD + rf"({ORDER_VERB})\s+(.+?)(?:\s*,?\s+(?:at|aby|ze\s+ma(?:ji)?)\s+|\s*:\s+)\S.*")
 ORDER_PUSH = re.compile(ORDER_LEAD + r"popozen(?:te)?\s+(.+)")
-ORDER_LET = re.compile(ORDER_LEAD + r"at\s+(\S.*)")
+ORDER_LET = re.compile(ORDER_LEAD + r"at\s+(?:(?:se|si|to|uz|teda|tedy)\s+)*(\S.*)")
 ORDER_NAME = re.compile(ORDER_LEAD + r"(\S.*?)\s*,?\s+at\s+(\S.*)")
 # "… a ať Y …", "… a řekni Y, …": the next order of the same sentence
 ORDER_NEXT = re.compile(rf"\s*,?\s+(?:a|i)\s+(?={ORDER_VERB}\s|at\s)")
+# "řekni X, ať …, a Y, ať …": another session of the same order, behind its first "ať"
+ORDER_MORE = re.compile(r"(,?)\s+(?:a|i)\s+((?:\S+\s+){0,3}?\S+?)\s*,?\s+at\s+(?=(\S.*))")
+# "Kompas stojí. Popožeň ho.": the one session that sentence is about
+ORDER_HIM = re.compile(r"mu|ji|ho|jemu")
 # "zadej session, co na tom pracují, ať …": the sessions the sentence before it named
 ORDER_THEM = re.compile(r"(?:jim|obema|(?:tem|te)\s+session\w*|(?:(?:tem|te|tomu)\s+)?session\w*\s*,?\s+(?:co|kter\w+)\s+"
                         r"(?:na\s+(?:tom|nich)|tam|to)\s+\w+)")
@@ -129,12 +137,36 @@ ORDER_FILL = frozenset("do pro session sessions sessione sessiony sessionu zprav
 SEND_ASKS = re.compile(rf"(?<!\w){ORDER_VERB}\s+(?:mi|nam)(?!\w)|(?<!\w)at\s+vim(?!\w)|(?<!\w)(?:ukaz|precti)(?!\w)")
 # … or only when something happens
 ORDER_IF = re.compile(r"(?<!\w)(?:az|jestli\w*|pokud|pokial|kdyby\w*|kdyz|jakmile|dokud|ledaze|v\s+pripade)(?!\w)")
+# … or not yet
+ORDER_FIRST = re.compile(r"(?<!\w)(?:nejdriv|nejprve|napred|predem|nez)(?!\w)")
 # … or takes it back: of the sessions this sentence names, of all when it names none
 ORDER_BACK = re.compile(r"(?<!\w)(?:nepis|neposilej|neposli|nerikej|nerikejte|nezadavej|nezadej|nevyrizuj|nepovidej|nevzkazuj|"
                         r"nepopohanej|vlastne|radeji|radsi|pockej|zrus|nech\s+(?:to|toho|ho|ji)|(?:jeste|zatim)\s+ne|"
-                        r"(?:nic|nikomu)\s+ne\w+j)(?:te)?(?!\w)|^ne(?:\s*,|$)")
+                        r"(?:nic|nikomu)\s+ne\w+j|neodesilej|nedelej|zapomen|stop|omyl|pardon|beru\s+(?:to\s+)?zpet|srandu|ne\s*,?\s+ne)(?:te)?(?!\w)"
+                        r"|^ne(?:\s*,|$)")
+# … words that stop the order whoever else the sentence names ("Stop, Extrakci.")
+ORDER_STOP = re.compile(r"(?<!\w)(?:neodesilej|nedelej|zapomen|stop|omyl|pardon|zpet|srandu|vlastne|pockej|zrus|ne\s*,?\s+ne)(?:te)?(?!\w)")
+# These say so only BEHIND an order, in the next sentences: a correction or a second thought ("Nebo ne.", "Pardon, Extrakci.") …
+ORDER_TURN = re.compile(r"(?:(?:a|ale|no|tak|hele|jo|aha|jeste)\s+)*(?:ne\s*,|(?:nebo|teda|tedy|pardon|omyl|sorry|promin|spis|respektive|"
+                        r"vlastne|radsi|radeji|myslel\w*)(?!\w))")
+# … a delay or a wish to see it first …
+ORDER_WAIT = re.compile(r"(?<!\w)(?:zitra|pozitri|rano|vecer|pozdeji|potom|zeptej|nevim|nejsem\s+si|mozna|asi|snad|uvidime|rozmysl\w*)(?!\w)")
+# … and a question about the order itself
+ORDER_DOUBT = re.compile(r"(?<!\w)(?:co\s+(?:myslis|rikas|ty\s+na)|je\s+to|neni\s+to|bude\s+to|souhlasis|muze\w*|mam|ma\s+to|vadi|nevadi|nevadilo)"
+                         r"(?!\w)|^(?:ano|jo|ne|ok|dobre)$")
+# the same in one sentence: "…, ať pushne, nebo ne", "…, teda Extrakci"
+ORDER_TAIL = re.compile(r"(?<!\w)nebo\s+(?:radsi\s+)?ne(?!\w)|,\s*(?:teda|tedy|respektive)(?!\w)")
+# before an order a bare "ne" answers something else
+ORDER_BARE = re.compile(r"(?:(?:a|no|jo|tak)\s+)?(?:ne(?:\s*,?\s+ne)*|pockej|moment|nech\s+toho|stop)")
+ORDER_START = re.compile(rf"(?:(?:ne|pockej|moment|nech\s+toho|stop)\s*,?\s+)+(?={ORDER_LEAD}(?:{ORDER_VERB}|at)\s)")
+# "Kompas píše - hotovo. Řekni …": from here on it may be the session that speaks
+ORDER_TOLD = re.compile(r"(?<!\w)(?:pise|psal\w*|napsal\w*|hlasi|rika|rekl\w*|odpovid\w*|odpoved\w*|tvrdi|poslal\w*)(?!\w)"
+                        r"(?:.*\s[-–—]+(?:\s|$)|[^,]*,(?!\s*(?:ze|at|jestli|kdy|kde|co|jak|kolik|proc|kter\w+)(?!\w)))")
+ORDER_THANKS = re.compile(r"\s*(?:dekuj\w*|diky|dik|prosim)?\s*[.!]*\s*")
 # after "ať X": said to Jarvis, about Lukáš himself or about somebody else, not what X is to do
 LET_NOT = re.compile(r"(?<!\w)(?:mi|nam|nikdo|muzu|chci|stihnu)(?!\w)")
+# … or a wish: "ať X funguje", "ať X klidně běží"
+LET_WISH = re.compile(r"(?:(?:uz|klidne|porad|dal|jen|zase|vzdycky|hlavne)\s+)*(?:funguje|bezi|(?:ne)?spadne|nepada|dopadne|zije|dobehne|vydrzi)(?!\w)")
 # an alias that is an everyday word catches no sentence: it counts only as "session test" or by the whole tmux name
 COMMON_WORDS = frozenset(
     "test testy app apka apky aplikace web weby server servery docs dokumentace api main build deploy git repo issue issues "
@@ -161,10 +193,11 @@ def yes_fold(prompt):
     return "".join(c for c in t if not unicodedata.combining(c)).lower()
 
 
-def is_yes(prompt):
+def is_yes(prompt, batch=False):
     """r1125 P5: the ONE place that decides whether a prompt is a bare yes (mail proposals and action proposals
-    alike). Only a str, and only when the whole prompt is one of APPROVE's words."""
-    return isinstance(prompt, str) and bool(APPROVE.match(yes_fold(prompt)))
+    alike). Only a str, and only when the whole prompt is one of APPROVE's words. `batch`: several messages were said,
+    so "obě" and "pošli je" mean them."""
+    return isinstance(prompt, str) and bool(APPROVE.match(yes_fold(prompt)) or batch and APPROVE_ALL.fullmatch(yes_fold(prompt)))
 
 
 def orders_id(prompt, rid):
@@ -271,23 +304,28 @@ def _tokens(s):
 
 
 def _inflected(key, word):
-    """"kompasu" for "kompas", "extrakci" for "extrakce": the same stem of four letters at least, another Czech ending."""
-    return any(len(stem) >= 4 and word.startswith(stem) and word[len(stem):] in _ENDINGS
-               for stem in {key, key[:-1] if key[-1] in "aeiouy" else key})
+    """"kompasu" for "kompas", "extrakci" for "extrakce", "rozpoctu" for "rozpocet": the same stem of four letters at
+    least, another Czech ending."""
+    stems = {key, key[:-1] if key[-1] in "aeiouy" else key, key[:-2] + key[-1] if re.search(r"[^aeiouy]e[tkc]$", key) else key}
+    return any(len(stem) >= 4 and word.startswith(stem) and word[len(stem):] in _ENDINGS for stem in stems)
 
 
 class SpokenNames:
     """F10 A: the sessions as Lukáš says them. Blanks, dashes, case and diacritics never matter. An exact name wins; an
-    inflected or a partial one counts only when a single live session fits."""
+    inflected or a partial one counts only when a single live session fits; one that is both (a person's "Martinovi" for
+    martin-cv) never does."""
 
     def __init__(self, sessions):
-        self.keys = {}
+        self.keys, self.folders = {}, {}
         for name, s in (sessions or {}).items():
             if isinstance(s, dict) and not s.get("self"):
                 raw = [name, name[len(J.SERVER_PREFIX):] if name.startswith(J.SERVER_PREFIX) else None, s.get("alias"),
                        s.get("short")]
                 keys = {tuple(_tokens(k)) for k in raw if isinstance(k, str)} - {()}
                 self.keys[name] = (keys, s.get("state") not in ("dead", "missing", "gone"))
+                if self.keys[name][1] and name.startswith(J.SERVER_PREFIX):
+                    folder = re.sub(r"-yolo$", "", name[len(J.SERVER_PREFIX):].split("--")[0])
+                    self.folders.setdefault("".join(_tokens(folder)), set()).add(name)
 
     def find(self, words, explicit=False, nominative=False, whole=False):
         """The names these tokens may mean: one = certain, more = ambiguous. `explicit`: he said "session" before it;
@@ -301,16 +339,21 @@ class SpokenNames:
         n = len(words)
 
         def fits(key):
-            return all(k == w or not nominative and k not in COMMON_WORDS and _inflected(k, w) for k, w in zip(key, words))
+            # "pr review" is PR-reviews, "review" alone is not
+            return all(k == w or len(key) > 1 and len(k) > 4 and k == w + "s" or
+                       not nominative and k not in COMMON_WORDS and _inflected(k, w) for k, w in zip(key, words))
 
-        out = set()
+        out, weak = set(), set()
         for name, (keys, live) in self.keys.items():
             if live and any(fits(k) for k in keys if len(k) == n):
                 out.add(name)
-            elif live and not whole and len(joined) >= 4 and not all(w in COMMON_WORDS for w in words) and any(
-                    fits(k[i:i + n]) for k in keys for i in range(len(k) - n + 1)):
-                out.add(name)
-        return out
+            elif live and not whole and len(joined) >= 4 and not all(w in COMMON_WORDS for w in words):
+                part = [k[i:i + n] for k in keys for i in range(len(k) - n + 1)]
+                if tuple(words) in part:
+                    out.add(name)
+                elif any(map(fits, part)):
+                    weak.add(name)  # it makes the other ones uncertain, alone it is nobody
+        return out | weak if out else out
 
     def listed(self, region, nominative=False):
         """The sessions of "X", "do X a Y", "session X, Y": a set, or None when a part of it is no certain name."""
@@ -356,12 +399,15 @@ class SpokenNames:
                 break
         return out, " ".join(words)
 
-    def mentioned(self, text):
-        """(the sessions a sentence names anywhere by their whole name, was every one of them certain)."""
+    def mentioned(self, text, nominative=False, folders=False):
+        """(the sessions a sentence names anywhere by their whole name, was every one of them certain). `folders`: the
+        project names its sessions too."""
         words, out, sure, i = _tokens(text), set(), True, 0
         while i < len(words):
             for n in range(min(6, len(words) - i), 0, -1):
-                hit = self.find(words[i:i + n], i > 0 and words[i - 1].startswith("session"), whole=True)
+                hit = self.find(words[i:i + n], i > 0 and words[i - 1].startswith("session"), nominative, whole=True)
+                if not hit and folders and not all(w in COMMON_WORDS for w in words[i:i + n]):
+                    hit = self.folders.get("".join(words[i:i + n])) or set()
                 if hit:
                     out |= hit if len(hit) == 1 else set()
                     sure = sure and len(hit) == 1
@@ -370,26 +416,45 @@ class SpokenNames:
             i += 1
         return out, sure
 
+    def refused(self, text):
+        """The sessions a lone "ne" of `text` leaves out: (those of "X ne", those of "ne X"); None = it may mean anything."""
+        left, right = set(), set()
+        for m in re.finditer(r"(?<!\w)ne(?!\w)", text):
+            a = [w for w in _tokens(text[:m.start()].rstrip().rpartition(",")[2]) if w not in ORDER_FILL | {"zatim", "ted", "uz", "teda"}]
+            b = [w for w in _tokens(text[m.end():].strip().partition(",")[0]) if w not in ORDER_FILL]
+            before = next(filter(None, (self.find(a[-n:], whole=True) for n in range(min(4, len(a)), 0, -1))), set())
+            behind = next(filter(None, (self.find(b[:n], whole=True) for n in range(min(4, len(b)), 0, -1))), set())
+            if len(before) + len(behind) != 1:
+                return None
+            left |= before
+            right |= behind
+        return left, right
+
 
 def _let_him(rest):
     """Is "… ať X <rest>" what X is to do? "ať X vidím", "ať X zavřeš" are not."""
     first = [w.strip(",") for w in rest.split()[:3]]
-    return bool(first) and not LET_NOT.search(rest) and not any(
+    return bool(first) and not LET_NOT.search(rest) and not LET_WISH.match(rest) and not any(
         w.endswith(("m", "me")) and w not in ("tam", "sem", "vsem", "jim") for w in first) and not (
         first[0].endswith(("es", "as", "is")) and first[0] not in ("dnes", "zas", "pres", "cas"))
 
 
-def _clause_order(s, names, before):
-    """The sessions one clause orders something to, or an empty set. `before`: those the previous sentence named."""
+def _clause_order(s, names, before, him):
+    """The sessions one clause orders something to, or an empty set. `before`: those the previous sentence named, `him`:
+    the one it was about."""
     m = ORDER_SAY.fullmatch(s)
     if m:
         region = m.group(2)
         if m.group(1).startswith("dej") and not re.search(r"(?<!\w)(?:ukol|vedet)(?!\w)", region):
             return set()
+        if re.match(r"\s*:", s[m.end(2):]) and re.match(r"do\s+(?!session)", region) and len(_tokens(region)) == 2:
+            return set()  # "napiš do kalendáře: zubař" is a note
+        if ORDER_HIM.fullmatch(region):
+            return him
         return before if ORDER_THEM.fullmatch(region) else names.listed(region) or set()
     m = ORDER_PUSH.fullmatch(s)
     if m:
-        return names.listed(m.group(1)) or set()
+        return him if ORDER_HIM.fullmatch(m.group(1)) else names.listed(m.group(1)) or set()
     m = ORDER_LET.fullmatch(s)
     if m:
         got, rest = names.leading(m.group(1))
@@ -398,38 +463,97 @@ def _clause_order(s, names, before):
     return (names.listed(m.group(1), nominative=True) or set()) if m and _let_him(m.group(2)) else set()
 
 
+def _clause_more(s, names):
+    """"řekni X, ať skončí, a Y, ať začne": the sessions behind the first one. Not "ať projde X a Y, ať …"."""
+    first, out = re.search(r"\sat\s", s), set()
+    at = first.end() if first and ":" not in s else len(s)
+    for m in ORDER_MORE.finditer(s, at):
+        between, at = s[at:m.start()], m.end()
+        got = names.listed(m.group(2))
+        if got and _let_him(m.group(3)) and not names.mentioned(between)[0] and (m.group(1) or len(between.split()) == 1):
+            out |= got
+    return out
+
+
+def _second_thought(s, asks, here, out):
+    """Does a sentence behind an order put it off, question it or take it back? It belongs to the order unless it is
+    about another session."""
+    if ORDER_TURN.match(s):
+        return True
+    about = not here or bool(here & out)
+    if (ORDER_IF.search(s) or ORDER_FIRST.search(s)) and not (asks and here):
+        return True
+    return about and bool(SEND_ASKS.search(s) or ORDER_WAIT.search(s) or asks and ORDER_DOUBT.search(s))
+
+
+def _without_quotes(prompt):
+    t = re.sub(r"[„“”«\"`][^„“”«»\"`]*(?:[“”»\"`]|$)", " citat ", yes_fold(prompt.strip()))
+    return re.sub(r"(?<!\w)['‚‘][^'‚‘’]*(?:['‘’]|$)", " citat ", t)
+
+
 def unquoted(prompt):
-    """The folded prompt without what he quotes: that is never his order."""
-    return re.sub(r"[„“”«\"`][^„“”«»\"`]*(?:[“”»\"`]|$)", " citat ", yes_fold(prompt.strip()))
+    """The folded prompt without what he quotes or puts aside in brackets: that is never his order."""
+    return re.sub(r"\([^()]*(?:\)|$)", " citat ", _without_quotes(prompt))
 
 
 def send_orders(prompt, sessions):
-    """F10 A: the sessions (tmux names, sorted) Lukáš's own one-line prompt orders something to in plain words."""
-    if not isinstance(prompt, str) or len(prompt) > ORDER_MAX or len(prompt.strip().splitlines()) != 1:
+    """F10 A: the sessions (tmux names, sorted) Lukáš's own one-line prompt orders something to in plain words. An order
+    is judged by its own sentence; what he says behind it may only stop it (`_second_thought`)."""
+    if not isinstance(prompt, str) or len(prompt) > ORDER_MAX:
         return []
-    p = unquoted(prompt)
-    names, out, back, before = SpokenNames(sessions), set(), set(), set()
+    lines = prompt.strip().splitlines()
+    while len(lines) > 1 and ORDER_THANKS.fullmatch(yes_fold(lines[-1])):
+        lines.pop()
+    if len(lines) != 1:
+        return []
+    for aside in re.findall(r"\(([^()]*)", _without_quotes(lines[0])):
+        if any(r.search(aside) for r in (ORDER_IF, ORDER_FIRST, ORDER_BACK, ORDER_WAIT, SEND_ASKS)) or re.search(r"(?<!\w)ne(?!\w)", aside):
+            return []
+    p = unquoted(lines[0])
+    names, out, back, before, him, corrected = SpokenNames(sessions), set(), set(), set(), set(), set()
     parts = [x.strip() for x in re.split(r"(?<=[.!?…;])\s+|(?<=\?)", p) if x.strip()]
     for i, s in enumerate(parts):
         asks, s = s.endswith("?"), s.rstrip(" .!?…;")
+        if not out:
+            if ORDER_BARE.fullmatch(s):
+                continue
+            s = ORDER_START.sub("", s, count=1) if ORDER_START.match(s) else s
         here, sure = names.mentioned(s)
+        got = set()
+        if not asks and ORDER_TAIL.search(s):
+            return []
         if ORDER_BACK.search(s):
-            if not here:
+            if not here or out and here.isdisjoint(out) and ORDER_STOP.search(s):
                 return []
             back |= here
-        elif not asks and not SEND_ASKS.search(s) and not ORDER_IF.search(s):
+        elif not asks and not SEND_ASKS.search(s) and not ORDER_IF.search(s) and not ORDER_FIRST.search(s):
             for clause in ORDER_NEXT.split(s):
-                got = _clause_order(clause, names, before)
-                if not got:
+                more = _clause_order(clause, names, before, him)
+                if not more:
                     break  # "zjisti stav a napiš X, ať …": what comes first is not ours to skip
-                out |= got
-        before = here if sure and not ORDER_BACK.search(s) else set()
-        if re.search(r":(?:\s|$)", s):
+                got |= more | _clause_more(clause, names)
+        if out and not got and _second_thought(s, asks, here, out):
+            return []
+        if not out and not got and not asks and not here and (ORDER_FIRST.search(s) or re.match(rf"(?:\w+\s+){{0,2}}{ORDER_IF.pattern}", s)):
+            return []  # "Až doběhnou testy. Řekni X, ať …"
+        if out or not asks:
+            no = names.refused(s)
+            if no is None:
+                return []
+            back |= no[0] | no[1]
+            corrected |= no[1]
+        out |= got
+        before, sure = names.mentioned(s, folders=True)
+        before = before if sure and not ORDER_BACK.search(s) else set()
+        him = before if len(before) == 1 and names.mentioned(s, nominative=True)[0] == before else set()
+        if re.search(r":(?:\s|$)", s) or ORDER_TOLD.search(s):
             # the rest may be the text of that message, or somebody else's words
-            if any("?" in x or ORDER_BACK.search(x) for x in parts[i + 1:]):
+            rest = [(x.endswith("?"), x.rstrip(" .!?…;")) for x in parts[i + 1:]]
+            if any(ask or ORDER_BACK.search(x) or names.refused(x) != (set(), set()) or _second_thought(x, ask, set(), out)
+                   for ask, x in rest):
                 return []
             break
-    return sorted(out - back)
+    return sorted(out - back) if corrected <= out else []  # "…, ne Extrakci" when he had not named it: a correction
 
 
 def mail_named(prompt, sessions):
@@ -1139,7 +1263,7 @@ class Mail:
                 how, at = "said", JO.last_turn(transcript, prompt)[1]
             if how and not 0 <= self.env.now_ms() - at <= JO.YES_MAX_MS:
                 return "late"
-            if how == "asked" and JO.Ops(self.env, mail=self).newer_alert(at, rec["ask"]):
+            if how and JO.Ops(self.env, mail=self).newer_alert(at, rec["ask"]):
                 return "newer-alert"
             if how:
                 return None
@@ -1155,6 +1279,7 @@ class Mail:
         hear = hear or self.hearing(prompt, transcript)
         with self.lock():
             props = [r for r in self.all() if r["state"] == "proposed"]
+            ordered = self._ordered_sessions(prompt) if props else []
             # an order with an id approves exactly that one
             named = {r["id"] for r in props if orders_id(prompt, r["id"])}
             for rec in props:
@@ -1169,8 +1294,9 @@ class Mail:
                 mine = batch or rec["id"] in (hear.ended or hear.fresh)
                 if hear.refuses(rec["id"], yes_fold(prompt)):
                     self.transition(rec, "dropped", reason="rejected", decidedBy="prompt")
-                elif prev_id is None or not (rec["id"] in named if named else mine and is_yes(prompt)):
+                elif prev_id is None or not (rec["id"] in named if named else mine and is_yes(prompt, batch)):
                     rec["waits"] = True
+                    rec["ordered"] = rec["to"] in ordered and not rec.get("sensitive")
                     self.transition(rec, "proposed", ev="waits")
                 else:
                     # F10 C: a high-impact one goes by its id too only when he just heard it, and never right after a wake
@@ -1204,7 +1330,7 @@ class Mail:
         elif not (is_yes(prompt) or named):
             words = yes_fold(prompt)
             no = words.replace(rec["id"].lower(), " ")
-            if JO.NO_RE.fullmatch(no.strip(" ,:\t\n")) and (said or no != words):
+            if JO.is_no(no, said and no == words) and (said or no != words):
                 self.transition(rec, "dropped", reason="rejected", decidedBy="prompt")
             elif now < rec["hotUntil"]:
                 rec["hotUntil"] = now
@@ -1254,8 +1380,11 @@ class Mail:
         elif prompt_id is not None:
             used = sum(1 for e in self.ledger(now - 2 * PROMPT_FRESH_MS) if e.get("ev") == "proposed"
                        and e.get("prompt") == prompt_id)
-            if used >= PER_PROMPT:
-                return f"na jeden Lukášův pokyn nejvýš {PER_PROMPT} zprávy"
+            lp = self.last_prompt() or {}
+            most = max(PER_PROMPT, min(PER_ORDER, len(lp.get("orderNamed") or []) if lp.get("id") == prompt_id else 0))
+            if used >= most:
+                return (f"na jeden Lukášův pokyn nejvýš {most} {'zprávy' if most < 5 else 'zpráv'}; řekni mu jmenovitě, které session "
+                        f"zprávu nedostaly")
         recs = self.all()
         open_n = sum(1 for r in recs if r.get("to") == name and r.get("state") in UNANSWERED
                      and (unanswered_since is None or (J._int(r.get("created")) or 0) >= unanswered_since))
@@ -1494,6 +1623,7 @@ class Mail:
                 if not lp.get("wake"):
                     old["prompt"], old["waits"] = lp.get("id"), False
                 if rec["named"]:
+                    self._supersede(old, lp)
                     self.transition(old, "queued", ev="approved", decidedBy="named")
                 else:
                     self.put(old)
@@ -1510,8 +1640,19 @@ class Mail:
             self.log("proposed", id=mid, to=name, task=task, prompt=rec["prompt"])
             if rec["named"]:
                 # Lukáš named this target himself in the fresh prompt: his instruction is the approval
+                self._supersede(rec, lp)
                 self.transition(rec, "queued", ev="approved", decidedBy="named")
         return rec, None
+
+    def _supersede(self, rec, lp):
+        """F10, under lock(): he ordered it outright instead of saying yes, so the proposals to that session from before this prompt end: a later
+        "ano" would give it the job twice."""
+        rec["replaced"] = []
+        for r in self.all():
+            if r["state"] == "proposed" and r["to"] == rec["to"] and r["id"] != rec["id"] and not r.get("answer") and \
+                    (J._int(r.get("created")) or 0) < (J._int(lp.get("at")) or 0):
+                self.transition(r, "dropped", reason="superseded")
+                rec["replaced"].append(r["id"])
 
     def send_approved(self, to, text, by):
         """F4: the first task of a session Jarvis has just opened (`cr-sessions open --task`). Lukáš approved the open
@@ -2525,13 +2666,16 @@ def digest_items(env, since_ms, now):
         if ev == "waits" and (rec.get("state") != "proposed" or not rec.get("waits") or any(
                 i["id"] == e.get("id") and i["kind"].startswith("mail-waits") for i in items)):
             continue
+        if ev == "dropped" and e.get("reason") == "superseded":
+            continue  # cr-mail send said it
         text = J.safe_text(rec.get("reply"), 160) if ev == "reply" else ""
         if ev == "waits":
             # the sentence counts only word for word: one the delta would have to change is shown by cr-mail status
             import jarvisops as JO
             ask = (rec.get("ask") or "").translate(JO._QUOTES)  # as `heard` compares it; „ would be escaped
             text = J.safe_text(ask, 500)
-            ev = "waits-long" if rec.get("askLong") else ev if text == ask else "waits-status"
+            ev = "waits-ordered" if rec.get("ordered") else "waits-long" if rec.get("askLong") else \
+                ev if text == ask else "waits-status"
         items.append({"kind": "mail-" + ev, "id": e.get("id"), "to": to, "short": J.short_name(to), "text": text,
                       "reason": e.get("reason"), "task": rec.get("task"), "at": e["at"]})
     for rec in m.all():
@@ -2569,6 +2713,8 @@ MAIL_LINE = {
                   "{text}",
     "mail-waits-status": "⏸ {id} pro {short} neodešla, dál čeká na Lukášovo ano. Nezakládej ji znovu: větu z cr-mail status {id} "
                          "řekni doslova a skonči jí tah",
+    "mail-waits-ordered": "⏸ {id} pro {short} čekala na ano, ale Lukáš teď té session psát přímo nařídil: pošli to hned přes "
+                          "cr-mail send, na ano se neptej (starší návrh tím skončí)",
     "mail-waits-long": "⏸ {id} pro {short} neodešla, dál čeká: Lukáš ji schválí v aplikaci. Nezakládej ji znovu",
     "mail-draft": "✉ {id} nelze doručit: v {short} je přes 30 min rozepsaný vstup",
     "mail-opened-wait": "✉ {id}: nová session {short} čeká na potvrzení důvěry ke složce (nebo jiný dialog), zadání čeká ve frontě",
@@ -2587,6 +2733,7 @@ MAIL_SAY = {
     "mail-unread-long": "Dlouhou zprávu pro {spoken} schvalte v aplikaci.",
     "mail-waits": "Zpráva pro {spoken} dál čeká na Lukášovo ano.",
     "mail-waits-status": "Zpráva pro {spoken} dál čeká na Lukášovo ano.",
+    "mail-waits-ordered": "Zpráva pro {spoken} čeká na odeslání.",
     "mail-waits-long": "Zpráva pro {spoken} čeká na schválení v aplikaci.",
     "mail-draft": "Do {spoken} nejde doručit, má rozepsaný vstup.",
     "mail-opened-wait": "{spoken} čeká na potvrzení důvěry ke složce, zadání čeká.",

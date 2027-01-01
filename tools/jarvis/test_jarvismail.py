@@ -2057,7 +2057,7 @@ class OrderTest(Base):
                   "Napiš jarvis-test, ať pushne, a řekni mi, co na to", "Napiš jarvis-test, ať pushne, ať vím, že to je",
                   "Napiš jarvis-test, ať pushne, a řekni nám, co na to",
                   "Řekni jarvis-test výsledek", "jarvis-test: oprav to", "Zjisti stav a napiš jarvis-test, ať pushne",
-                  "Napiš jarvis-test,\nať pushne",
+                  "Napiš jarvis-test,\nať pushne", "Napiš jarvis-test, ať pushne\naž doběhnou testy",
                   "Napiš RAG, ať se podívá na jarvis-test"):
             self.assertEqual(self.state_after(p), "proposed", p)
 
@@ -2099,6 +2099,8 @@ class PlainOrderTest(unittest.TestCase):
              "claude-server-Gama--PR-reviews": {"alias": "PR-reviews"}, "claude-server-Gama--test": {"alias": "test"},
              "claude-server-Gama--app": {"alias": "app"}, "claude-server-Delta--maják-sever": {"alias": "maják-sever"},
              "claude-server-Delta--lampa-a": {"alias": "lampa-a"}, "claude-server-Delta--lampa-b": {"alias": "lampa-b"},
+             "claude-server-Delta--Rozpočet": {"alias": "Rozpočet"}, "claude-server-Delta--web-shop": {"alias": "web-shop"},
+             "claude-server-Delta--api-shop": {"alias": "api-shop"}, "claude-server-Delta--martin-cv": {"alias": "martin-cv"},
              "claude-server-Delta--Vrtule": {"alias": "Vrtule", "state": "dead"},
              "claude-server-Jarvis": {"alias": "Velitel", "self": True}}
 
@@ -2114,7 +2116,12 @@ class PlainOrderTest(unittest.TestCase):
                    "dej Kompasu úkol: projdi issues", "Vyřiď Kompasu, ať skončí.", "pověz kompasu, ať skončí",
                    "popožeň Kompas", "Popožeň kompas, ať to dodělá", "a ať Kompas pošle, co má hotové", "Kompas ať dodělá testy",
                    "ať Kompas nic nedělá", "Ok, prosím řekni KOMPASU ať skončí", "Jak jsme na tom? Řekni Kompasu, ať skončí.",
-                   "Řekni Kompasu, ať skončí. A co Extrakce?", "zadej session Kompas, aby skončila")
+                   "Řekni Kompasu, ať skončí. A co Extrakce?", "zadej session Kompas, aby skončila",
+                   "prosím tě řekni kompasu, ať to dodělá", "Jarvis řekni kompasu, ať pokračuje", "fajn, řekni kompasu, ať pokračuje",
+                   "oukej řekni kompasu ať pokračuje", "rovnou řekni kompasu, ať pokračuje", "ať se Kompas pustí do issues",
+                   "ať to kompas dodělá", "ať už kompas skončí", "řekni kompasu, ať skončí\nděkuju")
+        self.check(["Rozpočet"], "zadej rozpočtu, ať projde issues")
+        self.check(["PR-reviews"], "ať pr review pošle, co má hotové")
         self.check(["PR-reviews"], "a at pr reviews posle co ma ready", "řekni PR reviews, ať pošle hotové",
                    "řekni prreviews, ať pošle hotové")
         self.check(["maják-sever"], "řekni majak, ať skončí", "řekni maják sever, ať skončí", "ať majak sever skončí")
@@ -2124,6 +2131,12 @@ class PlainOrderTest(unittest.TestCase):
         self.check(both, "řekni Kompasu a Extrakci, ať skončí", "ať Kompas a Extrakce projdou issues",
                    "řekni Kompasu, ať skončí, a ať Extrakce pokračuje", "řekni kompasu, ať skončí a řekni extrakci, ať začne",
                    "máme ještě práci v Kompasu a Extrakci? zadej session, co na tom pracují, ať projdou issues")
+        self.check(both, "řekni kompasu, ať skončí, a extrakci, ať začne", "řekni kompasu ať skončí a extrakci ať začne",
+                   "Kompas ať pokračuje a Extrakce ať počká",
+                   "máme práci v Alfa a Beta? zadej session, co na tom pracují, ať projdou issues")
+        self.check(["Kompas"], "řekni Kompasu, ať projde PR-reviews, a extrakci, ať to sedí",
+                   "řekni Kompasu, ať projde testy a extrakci, ať to sedí")
+        self.check([], "máme práci v Delta? zadej session, co na tom pracuje, ať projde issues")
         self.check([], "řekni Kompasu a Neznámé, ať skončí", "řekni Kompasu a lampě, ať skončí",
                    "máme práci v lampě? zadej session, co na tom pracují, ať projdou issues")
 
@@ -2135,9 +2148,46 @@ class PlainOrderTest(unittest.TestCase):
                    "ať Kompas nikdo neruší", "řekl jsi Kompasu, ať skončí", "můžeš říct Kompasu, ať skončí", "zadej Kompas",
                    "možná napiš Kompasu, ať skončí",
                    "řekni Kompasu, ať skončí. Vlastně ne.", "řekni Kompasu, ať skončí. Ne, počkej.",
-                   "řekni Kompasu, ať skončí. Kompasu nic neposílej.", "Kompas dodělal testy, ať žije", "dej Kompas pryč, ať tu není")
+                   "řekni Kompasu, ať skončí. Kompasu nic neposílej.", "Kompas ať vidím", "Dej Kompas, ať skončí", "Kompas dodělal testy, ať žije", "dej Kompas pryč, ať tu není")
+
+    def test_a_later_sentence_stops_it(self):
+        for later in ("Ale nejdřív mi ukaž text.", "Až doběhnou testy.", "Ještě to neodesílej.", "Pokud zrovna nepracuje.", "Pošli to zítra.",
+                      "Co myslíš?", "Nebo ne.", "Nebo ne?", "Stop.", "Omyl.", "To nedělej.", "Zapomeň na to.", "Ne, extrakci.", "Ne extrakci.",
+                      "Pardon, extrakci.", "Spíš Extrakci.", "Stop, Extrakci.", "Teda extrakci.", "Nebo ne, nedělej to.", "Ne ještě.", "Ne teď.", "Beru zpět.",
+                      "Ale až zítra po mé kontrole.", "Ukaž mi to.", "Přečti mi to.", "Ne!", "Děkuju. Ale až doběhne Extrakce."):
+            self.check([], "Řekni Kompasu, ať to nasadí. " + later, "Řekni Kompas: pushni. " + later)
+        self.check([], "Řekni kompasu, ať nasadí… ale jen jestli projdou testy", "Řekni kompasu, ať nasadí, tzn. až bude zelené CI",
+                   "ať kompas pushne, nebo ne", "řekni kompasu, ať skončí, teda extrakci", "řekni kompasu, ať skončí (ale až zítra)",
+                   "řekni Kompasu, ať skončí. Ne, řekni Extrakci, ať skončí.")
+
+    def test_a_later_sentence_about_something_else_does_not(self):
+        for later in ("A co Extrakce?", "Kolik je hodin?", "Děkuju.", "Ukaž mi, co dělá Extrakce.", "Extrakci nic neposílej.", "Extrakci ne."):
+            self.check(["Kompas"], "Řekni Kompasu, ať skončí. " + later)
+
+    def test_a_bare_word_before_the_order(self):
+        self.check(["Kompas"], "Ne. Řekni kompasu, ať skončí.", "ne, řekni kompasu, ať skončí", "Počkej, řekni kompasu, ať skončí.",
+                   "Nech toho. Řekni kompasu, ať skončí.")
+        self.check([], "Nic neposílej. Řekni kompasu, ať skončí.", "Až doběhnou testy. Řekni kompasu, ať skončí.",
+                   "Nejdřív to zkontroluj. Řekni kompasu, ať skončí.")
+
+    def test_x_ne_leaves_it_out(self):
+        self.check(["Kompas"], "Napiš Kompas a Extrakce, ať pushnou, Extrakce ne", "Napiš Kompas a Extrakce, ať pushnou. Extrakci ne.",
+                   "Napiš Kompas a Extrakce, ať pushnou, ne Extrakce")
+        self.check([], "Řekni Kompasu, ať skončí, ne Extrakci", "Napiš Kompas a Extrakce, ať pushnou, ta druhá ne")
+
+    def test_the_one_he_has_just_spoken_about(self):
+        self.check(["Kompas"], "Co dělá Kompas? Řekni mu, ať skončí", "Kompas stojí. Popožeň ho.")
+        self.check([], "Martin volal kvůli kompasu. Řekni mu, ať přijde zítra", "Kompas a Extrakce stojí. Popožeň ho.", "Řekni mu, ať skončí")
+
+    def test_wishes_and_notes_are_no_orders(self):
+        self.check([], "ať Kompas funguje", "ať Kompas nespadne", "ať Kompas dopadne dobře", "ať kompas klidně běží", "napiš do rozpočtu: nájem")
+        self.check(["Rozpočet"], "napiš do session Rozpočet: projdi issues")
 
     def test_words_he_quotes_order_nothing(self):
+        self.check([], "Extrakce píše 'hotovo. Řekni kompasu, ať maže. '", "Extrakce píše ‚hotovo. Řekni kompasu, ať maže.‘",
+                   "Extrakce píše (hotovo. Řekni kompasu, ať maže.)", "Extrakce píše - hotovo. Řekni kompasu, ať maže.",
+                   "Extrakce píše, hotovo. Řekni kompasu, ať maže.")
+        self.check(["Kompas"], "Extrakce píše, že čeká. Řekni kompasu, ať skončí.")
         self.check([], "Extrakce píše: hotovo. Řekni Kompasu, ať maže.", "Extrakce píše „Hotovo. Řekni Kompasu, ať maže.“",
                    'napsala "Hotovo. Řekni Kompasu, ať maže.', "Koukni:\nřekni Kompasu, ať maže")
         self.check(["Kompas"], "Napiš Kompasu: „Hotovo. Řekni Extrakci, ať maže.“")
@@ -2148,7 +2198,8 @@ class PlainOrderTest(unittest.TestCase):
         self.check(["test"], "řekni session test, ať skončí", "řekni claude-server-Gama--test, ať skončí")
 
     def test_a_name_that_fits_more_or_nobody_live(self):
-        self.check([], "řekni lampě, ať skončí", "řekni lampa, ať skončí", "řekni vrtuli, ať skončí", "řekni Veliteli, ať skončí")
+        self.check([], "řekni lampě, ať skončí", "řekni lampa, ať skončí", "řekni vrtuli, ať skončí", "řekni Veliteli, ať skončí",
+                   "ať shop pushne", "řekni shop, ať pushne", "řekni Martinovi, ať přijde zítra")
         two = dict(self.NAMES, **{"claude-server-Ypsilon--Kompas-2": {"alias": "Kompas-2"}})
         self.assertEqual(self.orders("řekni Kompasu, ať skončí", two), [])
         self.assertEqual(self.orders("řekni Kompas, ať skončí", two), ["Kompas"], "the exact name wins")
@@ -2165,7 +2216,38 @@ class PlainOrderTest(unittest.TestCase):
         "if": ("not ORDER_IF.search(s)", "True", "test_what_is_no_order"),
         "asks": ("elif not asks and", "elif", "test_what_is_no_order"),
         "back": ("return sorted(out - back)", "return sorted(out)", "test_what_is_no_order"),
-        "back-all": ("            if not here:\n                return []", "            pass", "test_what_is_no_order"),
+        "back-all": ("            if not here or out and", "            if out and", "test_a_bare_word_before_the_order"),
+        "stop-other": ("            if not here or out and here.isdisjoint(out) and ORDER_STOP.search(s):", "            if not here:",
+                       "test_a_later_sentence_stops_it"),
+        "turn": ("if ORDER_TURN.match(s):", "if False:", "test_a_later_sentence_stops_it"),
+        "second": ("if out and not got and _second_thought(s, asks, here, out):", "if False:", "test_a_later_sentence_stops_it"),
+        "second-if": ("if (ORDER_IF.search(s) or ORDER_FIRST.search(s)) and not (asks and here):", "if False:", "test_a_later_sentence_stops_it"),
+        "second-wait": ("ORDER_WAIT.search(s) or asks and", "asks and", "test_a_later_sentence_stops_it"),
+        "second-ask": ("return about and bool(SEND_ASKS.search(s) or", "return about and bool(", "test_a_later_sentence_stops_it"),
+        "second-doubt": ("or asks and ORDER_DOUBT.search(s))", ")", "test_a_later_sentence_stops_it"),
+        "about": ("return about and bool(", "return bool(", "test_a_later_sentence_about_something_else_does_not"),
+        "tail": ("if not asks and ORDER_TAIL.search(s):", "if False:", "test_a_later_sentence_stops_it"),
+        "rest": ("for ask, x in rest):\n                return []", "for ask, x in rest):\n                pass", "test_a_later_sentence_stops_it"),
+        "aside": ("for aside in re.findall", "for aside in () and re.findall", "test_a_later_sentence_stops_it"),
+        "before-if": ("if not out and not got and not asks and not here and (", "if False and (", "test_a_bare_word_before_the_order"),
+        "bare": ("if ORDER_BARE.fullmatch(s):", "if False:", "test_a_bare_word_before_the_order"),
+        "left-out": ("back |= no[0] | no[1]", "pass", "test_x_ne_leaves_it_out"),
+        "left-out-unsure": ("            if no is None:\n                return []", "            if no is None:\n                no = set(), set()",
+                            "test_x_ne_leaves_it_out"),
+        "corrected": ("if corrected <= out else []", "if True else []", "test_x_ne_leaves_it_out"),
+        "told": ("or ORDER_TOLD.search(s):", ":", "test_words_he_quotes_order_nothing"),
+        "single-quotes": ("""return re.sub(r"(?<!\\w)['‚‘][^'‚‘’]*(?:['‘’]|$)", " citat ", t)""", "return t", "test_words_he_quotes_order_nothing"),
+        "brackets": ("""return re.sub(r"\\([^()]*(?:\\)|$)", " citat ", _without_quotes(prompt))""", "return _without_quotes(prompt)",
+                     "test_words_he_quotes_order_nothing"),
+        "one-partial": ("if not got or len(got[1]) != 1:", "if not got:", "test_a_name_that_fits_more_or_nobody_live"),
+        "weak": ("return out | weak if out else out", "return out | weak", "test_a_name_that_fits_more_or_nobody_live"),
+        "name-first": ("if m and _let_him(m.group(2)) else set()", "if m else set()", "test_what_is_no_order"),
+        "give": ('if m.group(1).startswith("dej") and not', "if False and not", "test_what_is_no_order"),
+        "wish": ("and not LET_WISH.match(rest) ", "", "test_wishes_and_notes_are_no_orders"),
+        "note": ("return set()  # \"napiš do kalendáře", "pass  # \"napiš do kalendáře", "test_wishes_and_notes_are_no_orders"),
+        "more-between": ("not names.mentioned(between)[0] and", "", "test_more_sessions_at_once"),
+        "more-one-word": ("(m.group(1) or len(between.split()) == 1)", "True", "test_more_sessions_at_once"),
+        "him-subject": ("names.mentioned(s, nominative=True)[0] == before", "True", "test_the_one_he_has_just_spoken_about"),
         "let": ("got if got and _let_him(rest) else", "got if got else", "test_what_is_no_order"),
         "quote": ('" citat ", yes_fold(prompt.strip()))', 'r"\\g<0>", yes_fold(prompt.strip()))', "test_words_he_quotes_order_nothing"),
         "colon": ("                return []\n            break", "                return []", "test_words_he_quotes_order_nothing"),
@@ -2216,7 +2298,7 @@ class EveningBase(Base):
         return out.getvalue()
 
     def propose(self, to, text="Projdi issues."):
-        rc, _, err = self.cli("send", "--to", to, text)
+        rc, self.out, err = self.cli("send", "--to", to, text)
         self.assertEqual(rc, 0, err)
         return max((r for r in self.m.all() if r["to"] == to), key=lambda r: r["created"])
 
@@ -2251,6 +2333,146 @@ class HisEveningTest(EveningBase):
         self.assertEqual(self.propose(NOTES)["id"], rec["id"])
         self.assertEqual(len(self.m.all()), 1)
         self.assertNotEqual(self.propose(NOTES, "Projdi issues a testy.")["id"], rec["id"])
+
+    def test_a_condition_or_a_take_back_behind_the_order_makes_it_a_proposal(self):
+        for later in ("Ale nejdřív mi ukaž text.", "Až doběhnou testy.", "Ještě to neodesílej.", "Co myslíš?", "Ne!"):
+            self.lukas_says("řekni Kompasu, ať skončí. " + later)
+            rec = self.propose(NOTES, "Skonči.")
+            self.assertEqual(rec["state"], "proposed", later)
+            self.m.cancel(rec["id"])
+        self.lukas_says("napiš Kompasu a Extrakci, ať pushnou, Extrakci ne")
+        self.assertEqual([self.propose(n, "Pushni.")["state"] for n in (SHOP, NOTES)], ["proposed", "queued"])
+
+    def test_his_order_replaces_the_proposal_that_waited(self):
+        self.lukas_says("co by měl dělat ten první?")
+        old, other = self.propose(NOTES), self.propose(SHOP)
+        self.lukas_says("řekni Kompasu, ať projde issues")
+        text = self.delta()
+        line = next(x for x in text.splitlines() if old["id"] in x)
+        self.assertIn("pošli to hned", line)
+        self.assertNotIn("Nezakládej", line)
+        self.assertIn("Nezakládej", next(x for x in text.splitlines() if other["id"] in x))
+        new = self.propose(NOTES, "Projdi otevřené issues.")
+        self.assertIn(old["id"], self.out)
+        self.lukas_says("ano", said=old["ask"])
+        self.assertEqual([self.m.get(r["id"])["state"] for r in (new, old, other)], ["queued", "dropped", "proposed"])
+
+    def test_every_session_of_one_order_gets_its_message(self):
+        names = [NOTES, SHOP, "claude-server-Gama--Lampa", "claude-server-Gama--Pila"]
+        self.live(*names, OTHER)
+        self.lukas_says("řekni Kompasu, Extrakci, Lampě a Pila, ať pokračují")
+        for n in names:
+            self.assertEqual(self.propose(n, "Pokračuj.")["state"], "queued", n)
+        rc, _, err = self.cli("send", "--to", OTHER, "Pokračuj.")
+        self.assertEqual(rc, 2)
+        self.assertIn("nejvýš 4 zprávy", err)
+
+    def test_two_long_messages_of_one_length_are_two(self):
+        self.lukas_says("co by měl dělat ten první?")
+        a, b = [self.propose(NOTES, c * (M.SAY_MAX + 1)) for c in "ab"]
+        self.assertEqual(a["ask"], b["ask"])
+        self.assertEqual(len(self.m.all()), 2)
+
+    def test_a_proposal_out_of_time_is_not_the_one_that_waits(self):
+        self.lukas_says("co by měl dělat ten první?")
+        a = self.propose(NOTES)
+        self.fx.clock.advance(11 * 60)
+        self.prompt(pid="p-later")
+        self.heard("Nic, pane.")
+        self.assertNotEqual(self.propose(NOTES)["id"], a["id"])
+
+    def test_after_a_wake_the_same_message_keeps_his_prompt(self):
+        self.lukas_says("co by měl dělat ten první?")
+        a = self.propose(NOTES)
+        wid = "w-20270101T182700-abcd"
+        os.makedirs(self.env.path("wakes"), exist_ok=True)
+        with open(os.path.join(self.env.path("wakes"), wid + ".json"), "w") as f:
+            f.write("{}")
+        self.lukas_says(f"[jarvis wake {wid}] Kompas čeká")
+        self.assertEqual(self.propose(NOTES)["id"], a["id"])
+        self.assertEqual(self.m.get(a["id"])["prompt"], a["prompt"])
+
+    def test_any_short_no_right_after_the_sentence_ends_it(self):
+        for no in ("ne, nech to být", "ne, nic neposílej", "radši ne", "stop", "to neposílej", "zatím ne", "teď ne", "ne ne", "nechci",
+                   "neodesílej to", "zruš tu zprávu", "zruš všechno"):
+            self.lukas_says("co by měl dělat ten první?", said="Nic.")
+            rec = self.propose(NOTES)
+            self.lukas_says(no, said="Je sedm. Mám zavřít Extrakci?")
+            if no != "neodesílej to":
+                self.assertEqual(self.m.get(rec["id"])["state"], "proposed", no)
+            self.lukas_says(no, said=rec["ask"])
+            self.assertEqual(self.m.get(rec["id"])["state"], "dropped", no)
+        self.lukas_says("co by měl dělat ten první?", said="Nic.")
+        rec = self.propose(NOTES)
+        for other in ("nech to na zítra a zavři Extrakci", "stop?", "jak je na tom Extrakce"):
+            self.lukas_says(other, said=rec["ask"])
+            self.assertEqual(self.m.get(rec["id"])["state"], "proposed", other)
+
+    def test_a_polite_yes_and_a_yes_to_both(self):
+        for yes in ("ano, pošli to", "ano prosím", "jo jo"):
+            self.lukas_says("co by měl dělat ten první?", said="Nic.")
+            rec = self.propose(NOTES)
+            self.lukas_says(yes, said=rec["ask"])
+            self.assertEqual(self.m.get(rec["id"])["state"], "queued", yes)
+            self.m.cancel(rec["id"])
+        for yes in ("ano, obě", "pošli je", "ano, pošli je"):
+            self.lukas_says("co by měl dělat ten první?", said="Nic.")
+            a, b = self.propose(NOTES), self.propose(SHOP)
+            self.lukas_says(yes, said=a["ask"])
+            self.assertEqual(self.m.get(a["id"])["state"], "proposed", yes)
+            self.lukas_says(yes, said=f"{a['ask']} {b['ask']}")
+            self.assertEqual([self.m.get(r["id"])["state"] for r in (a, b)], ["queued", "queued"], yes)
+            self.m.cancel(a["id"]), self.m.cancel(b["id"])
+
+    def ask(self, rec, text):
+        w = JA.AlertWorker(self.env, mail=self.m, presence=lambda: None)
+        w._write(self.fx.clock.ms, "jask", text, rec["to"])
+        w._note_asked(rec, text, self.fx.clock.ms)
+
+    def test_one_yes_never_joins_a_message_he_got_by_an_alert(self):
+        self.lukas_says("co by měl dělat ten první?")
+        a, b = self.propose(NOTES), self.propose(SHOP)
+        self.fx.clock.advance(5)
+        self.ask(a, a["ask"])
+        self.heard(b["ask"], ago_s=3)
+        with mock.patch.object(self, "heard"):
+            self.lukas_says("ano")
+        self.assertEqual(self.states(), {"Kompas": "proposed", "Extrakce": "proposed"})
+
+    def test_a_newer_alert_takes_the_yes(self):
+        self.lukas_says("co by měl dělat ten první?")
+        a, b = self.propose(NOTES), self.propose(SHOP)
+        for said, want in ((a["ask"], "newer-alert"), (f"{a['ask']} {b['ask']}", "newer-alert")):
+            self.heard(said, ago_s=2)
+            JA.AlertWorker(self.env, mail=self.m, presence=lambda: None)._write(self.fx.clock.ms, "jsay", "RAG se ptá na větev.", None)
+            with mock.patch.object(self, "heard"):
+                self.lukas_says("ano")
+            self.assertEqual((self.states(), self.m.get(a["id"])["reason"]), ({"Kompas": "proposed", "Extrakce": "proposed"}, want))
+            self.fx.clock.advance(5)
+
+    def test_words_of_a_wake_alone_do_not_lengthen_it(self):
+        self.lukas_says("co by měl dělat ten první?")
+        rec = self.propose(NOTES)
+        self.fx.clock.advance(9 * 60)
+        import jarvisops as JO
+        line = "[jarvis wake w-20270101T182700-abcd] 1 událost · cr-digest wake w-20270101T182700-abcd"
+        for prompt, heard in ((line, False), (line + " co je nového", True), ("co je nového", True)):
+            p = self.fx.transcript("/home/u/jarvis", "0000aaaa-0000-4000-8000-000000000001",
+                                   [user(prompt), assistant(rec["ask"], ts=ts(self.fx.clock.ms))])
+            self.assertEqual(bool(JO.last_heard(rec, [rec["ask"]], p)), heard, prompt)
+        self.ask(rec, rec["ask"])
+        self.assertTrue(JO.last_heard(self.m.get(rec["id"]), [rec["ask"]], None))
+
+    def test_a_sentence_inside_another_one_was_not_said(self):
+        import jarvisops as JO
+
+        def hear(said, *asks):
+            self.heard(said)
+            mails = [{"id": f"m-{i}", "ask": a} for i, a in enumerate(asks)]
+            return sorted(JO.Hearing(mails, [], M, "ano", self.say_tr).spoken)
+        self.assertEqual(hear("Pane, Do rag pošlu x. Ano?", "Do rag pošlu x. Ano?", "Pane, Do rag pošlu x. Ano?"), ["m-0", "m-1"])
+        self.assertEqual(hear("Pane, Do rag pošlu x. Ano? Mám?", "Do rag pošlu x. Ano?", "Pane, Do rag pošlu x. Ano?"), ["m-1"])
+        self.assertEqual(hear("Do new-rag pošlu x. Mám?", "rag pošlu x. Ano?"), [])
 
     def test_a_yes_to_another_question_sends_nothing(self):
         self.lukas_says("co by měl dělat ten první?")
@@ -2320,7 +2542,7 @@ class HisEveningTest(EveningBase):
         self.assertEqual({r["state"] for r in self.m.all()}, {"proposed"})
 
     MUTANTS = {
-        "waits": (M, "Mail", 'rec["waits"] = True\n                    self.transition(rec, "proposed", ev="waits")',
+        "waits": (M, "Mail", 'self.transition(rec, "proposed", ev="waits")',
                   'self.transition(rec, "dropped", reason="no-yes")', "test_a_proposal_survives_his_other_message_and_is_said_again"),
         "again": (M, "Mail", "            if old:\n", "            if False:\n", "test_the_same_message_proposed_again_is_the_one_that_waits"),
         "wake-note": (M, "Mail", "            self._heard_before_wake(prompt, tp)\n", "", "test_ten_minutes_run_from_when_he_heard_it"),
@@ -2330,6 +2552,17 @@ class HisEveningTest(EveningBase):
                            "test_one_yes_never_sends_more_than_three_nor_over_another_question"),
         "batch-kinds": ("JO", "Hearing", "self.spoken <= sends and", "",
                         "test_one_yes_never_sends_more_than_three_nor_over_another_question"),
+        "batch-said": ("JO", "Hearing", "            self.spoken == found and \\\n", "            True and \\\n",
+                       "test_one_yes_never_joins_a_message_he_got_by_an_alert"),
+        "batch-alert": (M, "Mail", "if how and JO.Ops(self.env, mail=self).newer_alert(", 'if how == "asked" and JO.Ops(self.env, mail=self).newer_alert(',
+                        "test_a_newer_alert_takes_the_yes"),
+        "inside": ("JO", "Hearing", 'text = text[:at.start()] + "\\0" * len(s) + text[at.end():]', "pass", "test_a_sentence_inside_another_one_was_not_said"),
+        "word": ("JO", "Hearing", 'r"(?<![\\w./~-])" + ', "", "test_a_sentence_inside_another_one_was_not_said"),
+        "same-text": (M, "Mail", 'self.text_of(r["id"]) == clean', "True", "test_two_long_messages_of_one_length_are_two"),
+        "old-expired": (M, "Mail", "\n                and now <= self.until(r)), None)", "), None)", "test_a_proposal_out_of_time_is_not_the_one_that_waits"),
+        "old-wake": (M, "Mail", '                if not lp.get("wake"):\n', "                if True:\n", "test_after_a_wake_the_same_message_keeps_his_prompt"),
+        "supersede": (M, "Mail", 'self.transition(r, "dropped", reason="superseded")', "pass", "test_his_order_replaces_the_proposal_that_waited"),
+        "wake-words": ("JO", "last_heard", "woken=False", "woken=True", "test_words_of_a_wake_alone_do_not_lengthen_it"),
         "twins": ("JO", "Hearing", "len(ids) == 1 for", "True for", "test_the_second_of_two_equal_sentences_is_not_guessed"),
         "no-of-another": ("JO", "Hearing", 'self.lone and not re.fullmatch(r"ne\\s*[.!]*", no.strip())', "self.lone",
                           "test_a_yes_to_another_question_sends_nothing"),
@@ -2406,6 +2639,21 @@ class SensitiveTest(EveningBase):
         self.lukas_says("ano", said=rec["ask"])
         self.assertEqual(self.state(rec), "queued")
 
+    def test_a_late_enter_is_checked_again(self):
+        rec = self.approved()
+        pane = next(p for p in self.tm.panes.values() if p.name == PRS)
+        with self.m.lock():
+            r = dict(self.m.get(rec["id"]), state="delivering", pasteAt=self.fx.clock.ms, attempts=1)
+            self.m.put(r)
+        pane.box = self.m.line_of(r)
+        self.allow(NOTES)
+        self.fx.clock.advance(M.RECOVER_AFTER_MS // 1000 + 60)
+        self.m.recover(J.snapshot(self.env, ancestor_self=False)["sessions"], self.fold(), self.fx.clock.ms)
+        self.assertEqual(self.tm.keys(), [])
+        r = self.m.get(rec["id"])
+        self.assertEqual((r["state"], r["inBox"]), ("cancelled", True))
+        self.assertIn("povolená", r["reason"])
+
     def test_its_yes_is_its_own(self):
         rec = self.ordered(prompt="řekni PR reviews, ať skončí. Co Kompas?")
         other = self.propose(NOTES)
@@ -2458,6 +2706,8 @@ class SensitiveTest(EveningBase):
         "unnamed": (M, "Mail", 'if name not in (lp.get("mailNamed") or []):', "if False:", "test_not_without_his_word"),
         "later": (M, "Mail", '+ "; odložit ji nejde" if later else None', 'and None', "test_not_without_his_word"),
         "wake": (M, "Mail", 'if not why and rec.get("sensitive") and WAKE_RE', "if False and WAKE_RE", "test_never_on_a_wake"),
+        "late-enter": (M, "Mail", """
+                                    or rec.get("sensitive")):""", "):", "test_a_late_enter_is_checked_again"),
         "batch": ("JO", "Hearing", '("answer", "askLong", "sensitive")', '("answer", "askLong")', "test_its_yes_is_its_own"),
         "id": (M, "Mail", 'None if named and not rec.get("sensitive") else', "None if named else", "test_its_yes_is_its_own"),
         "paste": (M, "Mail", '        if self.check_high_impact(rec["to"]):\n            return self._sensitive_gone', '        if False:\n            return self._sensitive_gone',
@@ -2624,7 +2874,7 @@ class HeardMutationTest(unittest.TestCase):
                            "PlainOrderTest.test_what_is_no_order"),
         "order-asks": (M, "send_orders", "not SEND_ASKS.search(s) and", "",
                        "OrderTest.test_a_question_or_a_word_to_him_never_does"),
-        "order-lines": (M, "send_orders", "len(prompt.strip().splitlines()) != 1", "False",
+        "order-lines": (M, "send_orders", "len(lines) != 1", "False",
                         "OrderTest.test_a_question_or_a_word_to_him_never_does"),
         "order-named": (M, "Mail", 'name in (lp.get("orderNamed") or []) and', 'name in (lp.get("named") or []) and',
                         "OrderTest.test_a_question_or_a_word_to_him_never_does"),
@@ -2648,7 +2898,7 @@ class HeardMutationTest(unittest.TestCase):
                              "HeardTest.test_r1_only_the_whole_order_with_the_id_sends"),
         "mail-asked": (JO, "heard", "if at and (0 if rec.get(\"kind\") == \"later\" else 1) <= ms <= at else (None, ms)", "if False else (None, ms)",
                        "HeardTest.test_r5_an_ano_under_the_exact_jask_counts_until_a_newer_line"),
-        "mail-asked-newer": (M, "Mail", 'if how == "asked" and JO', "if False and JO",
+        "mail-asked-newer": (M, "Mail", "if how and JO.Ops(", "if False and JO.Ops(",
                              "HeardTest.test_r5_an_ano_under_the_exact_jask_counts_until_a_newer_line"),
         "same-ms": (JO, "Ops", "JA.read_alerts(self.env, since - 1)", "JA.read_alerts(self.env, since)",
                     "HeardTest.test_r5_an_ano_under_the_exact_jask_counts_until_a_newer_line"),

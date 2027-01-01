@@ -136,6 +136,8 @@ def cmd_send(m, a, out):
         out.write(f"{rec['id']} odchází do {J.short_name(rec['to'])}{(', odložená' + later) if later else ''}: "
                   f"Lukáš ti to ve své zprávě přímo nařídil, takže se neptej, jen řekni „Posílám do "
                   f"{J.short_name(rec['to'])}.“\n")
+        if rec.get("replaced"):
+            out.write(f"Starší návrh pro ni ({', '.join(rec['replaced'])}) tím skončil; byl-li o něčem jiném, navrhni ho znovu.\n")
     else:
         out.write(f"{rec['id']} navržena pro {J.short_name(rec['to'])}{(', odložená' + later) if later else ''}. "
                   + (f"Řekni Lukášovi: „{rec['ask']}“ Holé ano ji nepošle, jen karta v aplikaci nebo jeho zpráva s id "

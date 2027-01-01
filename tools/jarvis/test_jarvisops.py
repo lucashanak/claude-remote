@@ -1121,6 +1121,31 @@ class ReviewFixTest(Base):
         self.lukas_says("ano")
         self.assertEqual(self.ops.get(x["id"])["state"], "approved")
 
+    def test_f10_another_message_does_not_lengthen_it(self):
+        self.sessions_cli("open", "rag")
+        x = self.ops.all()[0]
+        self.fx.clock.advance(60)
+        self.ops.asked(x["id"], self.fx.clock.ms)  # his phone said it
+        self.lukas_says("co je nového?", said="Nic, pane.")
+        end = self.ops.get(x["id"])["expires"]
+        self.fx.clock.advance(300)
+        self.lukas_says("a kolik je hodin?", said="Nic, pane.")
+        self.assertEqual(self.ops.get(x["id"])["expires"], end)
+        self.assertLess(end - self.fx.clock.ms, 6 * 60 * 1000)
+        self.fx.clock.advance(301)
+        self.lukas_says("ještě něco?", said="Sedm, pane.")
+        self.assertEqual(self.ops.get(x["id"])["state"], "dropped")
+
+    def test_f10_a_no_after_a_yes_that_was_not_taken(self):
+        self.sessions_cli("open", "rag")
+        x = self.ops.all()[0]
+        self.lukas_says("co je nového?", said="Nic, pane.")
+        self.lukas_says(f"ano {x['id']}", said="Nic, pane.")
+        self.assertEqual(self.ops.get(x["id"])["reason"], "unsaid")
+        self.sessions_cli("open", "rag", "--alias", "b")
+        self.lukas_says("ne", said="Nic, pane.")
+        self.assertEqual(self.ops.get(x["id"])["state"], "rejected")
+
     def test_f10_a_yes_or_no_to_a_message_is_not_taken_for_the_action_beside_it(self):
         for word, want in (("ano", "queued"), ("ne", "dropped")):
             self.sessions_cli("open", "rag", "--alias", word)

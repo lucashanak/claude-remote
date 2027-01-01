@@ -792,15 +792,19 @@ nothing.
   `user` entry; `jarvislib.unqueued` reads it as his prompt (stop, `lastHumanMs`, the end of a question). A stop counts the same in a
   dialog's answer and in mail he approved (`cr-mail send|answer`). Transcripts are split at "\n" only: JSON keeps U+2028 inside a text.
 - **An order in plain words** (F10, `jarvismail.send_orders`): a message goes out at once when Lukáš's own fresh one-line prompt names
-  the session and says what it is to do ("zadej X a Y, ať …", "ať X …", "popožeň X"). Each sentence is judged alone and whole from its
+  the session and says what it is to do ("zadej X a Y, ať …", "ať X …", "popožeň X"). Each sentence is judged and whole from its
   first word; a question, a condition, "mi/nám" or a quote in it makes it none, a taken-back order ("vlastně ne", "nepiš X") does too.
+  A later sentence that names no other session belongs to the order: a condition, a delay, "ukaž mi to", a doubt or a correction there
+  ("Ale až zítra.", "Co myslíš?", "Pardon, Y.") makes all of it a proposal (`_second_thought`); "X ne" leaves X out. Text in quotes, brackets or
+  behind "X píše -" orders nothing. One order may reach up to 6 sessions (`PER_ORDER`); it ends the older proposals to them (`_supersede`).
   An exact name wins, blanks, dashes, case and diacritics aside; an inflected or partial one counts only when a single live session
-  fits; an alias that is an everyday word (`COMMON_WORDS`) needs "session" before it. Whatever is not certain is a proposal.
+  fits, one that is both never; an alias that is an everyday word (`COMMON_WORDS`) needs "session" before it. Whatever is not certain is a proposal.
 - **"Ano"** counts for every kind only within 10 minutes of the sentence Jarvis's last turn ended with, and when exactly one
   proposal was said in that turn (`jarvisops.Hearing`; `jarvisops.SENTENCES`; a kind without a rule fails a test). Proposals of kind `approve` and answers stand
   12 h, goals 24 h; after the first 10 minutes they hold no wakes. F10: another message of his does not end a proposal: it waits
   ten minutes from when he last heard it (`until`; jarvis-d reads Jarvis's transcript, `<state>/last-transcript`), and the delta
-  gives Jarvis its sentence to say again (`waits`). "Ne"/"zruš to" ends it. Two or three messages, never another kind, go on one yes
+  gives Jarvis its sentence to say again (`waits`). A short refusal right after the sentence ("ne", "radši ne", "stop"; `is_no`) ends it. Any newer alert takes the yes away. What Jarvis
+  wrote after a wake counts as heard only when a `jask` carried it. Two or three messages, never another kind, go on one yes
   when that turn held all their sentences whole with no other question between. The same message proposed again is the one that waits.
 - **A high-impact session** (`HIGH_IMPACT` in its tmux name) gets one thing only, a message (F10, `cr-mail send`), and only when Lukáš
   named it in his own fresh prompt (`mailNamed`): always a proposal with its exact text, approved alone, by the card when over 300

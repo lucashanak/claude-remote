@@ -182,11 +182,11 @@ def _norm(s):
     return " ".join(s.split()) if isinstance(s, str) else ""
 
 
-def last_turn(path, current=None, max_bytes=2 * 1024 * 1024):
+def last_turn(path, current=None, max_bytes=2 * 1024 * 1024, woken=True):
     """(text, ms of the last text or 0) of Jarvis's turn right BEFORE Lukáš's current prompt (kolo 5: only what he said
     after the prompt before it; a turn without any text is "", never an older answer). The current prompt may already
     stand in the transcript when the hook runs: a last prompt equal to `current` (the app's `[hlas] ` cut) is
-    skipped."""
+    skipped. `woken` False: a turn jarvis-d started is ("", 0), Lukáš need not have seen it."""
     if not isinstance(path, str) or not path:
         return "", 0
     import jarvismail as M
@@ -213,6 +213,10 @@ def last_turn(path, current=None, max_bytes=2 * 1024 * 1024):
     if current is not None and len(turns) > 1 and not turns[-1][1] and \
             _norm(M.strip_voice(turns[-1][0])) == _norm(M.strip_voice(current)):
         turns.pop()  # the "ano" itself is already written
+    if not woken and (turns[-1][0] or "").lstrip().startswith("[jarvis"):
+        line = M.WAKE_FULL_RE.match(turns[-1][0].lstrip())
+        if not line or not turns[-1][0].lstrip()[line.end():].strip():  # what he typed behind a stuck wake line is his
+            return "", 0
     return " ".join(turns[-1][1]), turns[-1][2]
 
 
@@ -270,15 +274,17 @@ def heard(rec, sentence, transcript, current=None):
 
 
 def last_heard(rec, sentences, transcript, current=None):
-    """F10 B: when Lukáš last got one of the sentences (ms, 0 = never): Jarvis's last turn held it, or a `jask` did."""
-    ms = last_turn(transcript, current)[1] if any(s and said_within(s, transcript, current) for s in sentences) else 0
+    """F10 B: when Lukáš last got one of the sentences (ms, 0 = never): Jarvis's last turn held it, or a `jask` did.
+    After a wake only the `jask` counts: what Jarvis wrote there alone he may never have seen."""
+    text, ms = last_turn(transcript, current, woken=False)
+    ms = ms if any(s and _spoken(s) in _spoken(text) for s in sentences) else 0
     return max(ms, J._int(rec.get("askedAt")) or 0)
 
 
 class Hearing:
     """F10 B: what a bare "ano" may mean. `ended`: the proposals whose sentence Lukáš got last; `spoken`: these and the
-    others whose sentence stood whole in that turn; `batch`: they are two or three messages, none high-impact, and nothing else was asked
-    between them, so one yes sends them all. `waiting` = 1: the yes is clear."""
+    others whose sentence stood whole in that turn; `batch`: they are two or three messages, none high-impact, that very turn held them all and
+    nothing else was asked between them, so one yes sends them all. `waiting` = 1: the yes is clear."""
 
     def __init__(self, mails, ops, M, prompt, transcript):
         text = unicodedata.normalize("NFC", _norm(last_turn(transcript, prompt)[0])).translate(_QUOTES)
@@ -288,15 +294,17 @@ class Hearing:
                 by.setdefault(_spoken(s), set()).add(r["id"])
                 if heard(r, s, transcript, prompt)[0]:
                     self.ended.add(r["id"])
-        self.spoken, first = set(self.ended), len(text)
+        found, first = set(), len(text)
         for s in sorted(by, key=len, reverse=True):  # a sentence inside a longer one is not said by it
             at = re.search(r"(?<![\w./~-])" + re.escape(s), text) if s else None
             if at:
-                self.spoken |= by[s]
+                found |= by[s]
                 first = min(first, at.start())
                 text = text[:at.start()] + "\0" * len(s) + text[at.end():]
+        self.spoken = self.ended | found
         sends = {r["id"] for r in mails if not any(r.get(k) for k in ("answer", "askLong", "sensitive"))}
         self.batch = 1 < len(self.spoken) <= YES_MESSAGES and self.spoken <= sends and bool(self.ended) and \
+            self.spoken == found and \
             all(len(ids) == 1 for ids in by.values() if ids & self.spoken) and \
             "?" not in text[first:].replace("Ano?", "")
         loose = [r for r in ops if not standing_kind(r)] + [r for r in mails if not M.answer_stands(r)]
@@ -308,18 +316,31 @@ class Hearing:
     def refuses(self, rid, words):
         """Does his whole "ne" (`words`, folded) end this proposal?"""
         no = words.replace(rid.lower(), " ")
-        if not NO_RE.fullmatch(no.strip(" ,:\t\n")):
-            return False
         if no != words:
-            return True
+            return is_no(no)
         if self.ended:
-            return rid in self.spoken
-        return rid in self.fresh or self.lone and not re.fullmatch(r"ne\s*[.!]*", no.strip())
+            return rid in self.spoken and is_no(no, True)
+        return is_no(no) and (rid in self.fresh or self.lone and not re.fullmatch(r"ne\s*[.!]*", no.strip()))
 
 
 # F5g B1: a whole "no" (on M.yes_fold), the id of the proposal may stand next to it
 NO_RE = re.compile(r"(?:ne(?:\s*,?\s+(?:dekuj[iu]|diky|nechci|pockej))?|(?:ne\s*,?\s+)?"
                    r"(?:zahod|zrus|nech|neposilej|neschvaluj|zamitni|odmitni)(?:\s+(?:to|je|ji))?)\s*[.!]*")
+NO_WORDS = frozenset("ne nech stop nechci neposilej neodesilej neposilat nedelej zapomen zrus zrusit zahod".split())
+NO_BESIDE = frozenset("to toho tu ten ty je ji na nic byt radsi radeji zatim ted jeste uz vlastne jo tak prosim dekuju dekuji diky obe "
+                      "vsechno vsechny navrh navrhy zpravu zpravy jarvisi".split())
+
+
+def is_no(words, heard=False):
+    """Is the whole prompt (on M.yes_fold, without the id) a no? `heard`: he got the sentence last, so any short refusal is
+    meant for it ("ne, nech to být", "radši ne"): a refusal only drops a proposal, it is read more widely than a yes."""
+    no = words.strip(" ,:\t\n")
+    if NO_RE.fullmatch(no):
+        return True
+    said = re.findall(r"\w+", no)
+    if not heard or not said or "?" in no or len(said) > 12 or re.search(r"(?<!\w)[mx]-\d{8}t", no):
+        return False
+    return said[0] == "ne" or not NO_WORDS.isdisjoint(said) and NO_WORDS | NO_BESIDE >= set(said)
 
 
 def heard_any(rec, transcript, current=None):
@@ -1421,7 +1442,7 @@ class Ops:
         if not (self.M.is_yes(prompt) or named):
             words = self.M.yes_fold(prompt)
             no = words.replace(rec["id"].lower(), " ")
-            if NO_RE.fullmatch(no.strip(" ,:\t\n")) and (said or no != words):
+            if is_no(no, bool(said) and no == words) and (said or no != words):
                 self.transition(rec, "rejected", decidedBy="prompt")
             elif is_hot(rec, now):
                 rec["hotUntil"] = now

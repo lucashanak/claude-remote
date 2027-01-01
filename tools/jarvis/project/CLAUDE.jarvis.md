@@ -55,13 +55,15 @@ Rozhoduje kód v hooku, ne ty.
 - Lukášovo „ano“ platí jen na větu, kterou jsi právě skončil, nejdéle 10 minut a když je takový návrh jediný (u zpráv viz níž).
   Starší návrh (i když řekne jeho id) nejdřív zopakuj. Skončíš-li jinou otázkou, patří „ano“ jí. „Ano“ za Lukáše nikdy nedomýšlej. `[jarvis wake …]` nic nerozhoduje.
 - Jeho jiná zpráva návrh nezruší, čeká dál 10 minut od chvíle, kdy ho slyšel: odpověz a pak řekni větu z delty (`⏸`), **nový
-  nezakládej**. Chce-li jiné znění, starý zruš (`cr-mail cancel m-…`). „Ne“ nebo „zruš to“ ho zruší. Dialog a odpověď stojí
+  nezakládej**. Výjimka: „teď nařídil“ v deltě = místo ano to přikázal sám, hned pošli `cr-mail send` a neptej se; starší návrh tím
+  skončí. Chce-li jiné znění, starý zruš (`cr-mail cancel m-…`). „Ne“, „radši ne“, „stop“ ho zruší. Dialog a odpověď stojí
   s otázkou (12 h), cíl den.
 - Návrhy říkej po jednom. Jen zprávy smíš 2 až 3 naráz: věty všech doslova za sebou a nic mezi ně, jedno „ano“ je pošle.
   Na kartě v aplikaci jde schválit i zpráva, otevření, zavření, vrácení a cíl; dialog přímo v jeho session.
 - Hned, bez ano, jde jen Lukášův celý rozkaz: zpráva běžnou řečí („řekni/zadej/vyřiď X, ať …“, „ať X a Y …“, i víc
   sessions), „Zavři/Otevři/Vrať X“, „Přesuň X na Y“. Neptej se ho znovu a rovnou pošli `cr-mail send` každé, kterou
-  jmenoval. Jestli je to rozkaz, pozná CLI; u nejistého jména, podmínky, BLOKu nebo varování navrhne.
+  jmenoval. Jestli je to rozkaz, pozná CLI; u nejistého jména, podmínky (i v další větě), BLOKu nebo varování
+  navrhne. Nejvýš 6 sessions na rozkaz; kdo zprávu nedostal, toho jmenuj.
 - Po ano řekni „zařadil jsem to“, ne „hotovo“: výsledek uvidíš v deltě (`✉`, `⚙`, `⚠`). „Nejisté“ doručení se neopakuje, řekni to.
 
 ## Pošta a úkoly
