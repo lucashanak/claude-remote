@@ -671,10 +671,10 @@ class NetPairingServiceTest {
         s.paired()
         path.take()
         val own = net.devices.single()
-        net.answer = { _, _ -> list(net.pin, "192.168.1.11:8443", own) }
+        net.answer = { _, _ -> list(net.pin, "10.0.0.9:8443", own) }
         launch { val self = coroutineContext.job; written = { self.cancel() }; s.devices(server) }.join()
         written = {}
-        assertEquals("192.168.1.11:8443", s.state(server).record!!.addr)
+        assertEquals("10.0.0.9:8443", s.state(server).record!!.addr)
         assertEquals(listOf("recheck"), path.take())
         net.answer = { _, _ -> list(net.pin, net.addr) }
         launch { val self = coroutineContext.job; onLog = { self.cancel() }; s.devices(server) }.join()
@@ -692,13 +692,13 @@ class NetPairingServiceTest {
         val s = service()
         s.paired()
         path.take()
-        net.answer = { _, _ -> list(net.pin, "192.168.1.11:8443", net.devices.single()) }
+        net.answer = { _, _ -> list(net.pin, "10.0.0.9:8443", net.devices.single()) }
         memory.failWrites = true
         s.devices(server)!!.let { assertEquals(PairingCheck.UNKNOWN to NetResult.LISTED, it.check to it.list.result) }
         assertTrue(path.calls.isEmpty())
         memory.failWrites = false
         assertEquals(PairingCheck.HOLDS, s.devices(server)!!.check)
-        assertEquals("192.168.1.11:8443", s.state(server).record!!.addr)
+        assertEquals("10.0.0.9:8443", s.state(server).record!!.addr)
         assertEquals(listOf("recheck"), path.take())
         s.devices(server)
         assertTrue(path.calls.isEmpty(), "told once")

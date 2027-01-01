@@ -102,7 +102,7 @@ internal object PairTexts {
         NetReason.NO_HOME -> "The home directory on the server is not that of the user."
         NetReason.INCOMPLETE -> "The server did not get the whole command. Nothing was changed; try again."
         NetReason.BAD_NAME -> "This name is not allowed. Enter another one, at most 128 bytes, without invisible characters."
-        NetReason.BAD_ADDR -> "Enter an address of your home network with a port, for example 192.168.1.10:8443."
+        NetReason.BAD_ADDR -> "Enter an address of your home network with a port, for example 10.0.0.5:8443."
         NetReason.NOT_SET_UP -> "Direct connections are not switched on at the server yet. Switch them on first."
         NetReason.KEY_LOST -> "The server lost its network key. Reset direct connections there, then pair every device again."
         NetReason.BAD_KEY -> "The server's network key cannot be used. Nothing was changed; only a reset deletes it."

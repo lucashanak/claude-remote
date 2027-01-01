@@ -104,7 +104,7 @@ def build():
                    for n, b in (("a lone 0xFF", b"\xff"), ("a cut sequence", b"\xc3"), ("an overlong slash", b"\xc0\xaf"),
                                 ("a surrogate", b"\xed\xa0\x80"))]
     on = [{"text": f"crd-net 1 {a}\n", "valid": True, "addr": a} for a in
-          ("127.0.0.1:8443", "10.1.2.3:1024", "172.16.0.1:8443", "172.31.255.254:8443", "192.168.0.2:65535",
+          ("127.0.0.1:8443", "10.0.0.42:1024", "172.16.0.0:8443", "172.31.255.255:8443", "192.168.255.255:65535",
            "100.64.0.1:8443", "100.127.255.254:8443")]
     on.append({"text": "crd-net 1 127.0.0.1:8443", "valid": True, "addr": "127.0.0.1:8443"})
     on += [{"text": t, "valid": False} for t in (

@@ -190,7 +190,7 @@ class NetAdminVectorsTest {
 
     @Test
     fun addressesAndNames() {
-        for (ok in listOf("192.168.1.10:8443", "127.0.0.1:1", "10.0.0.1:65535")) assertTrue(NetInput.isAddr(ok), ok)
+        for (ok in listOf("10.0.0.5:8443", "127.0.0.1:1", "10.0.0.1:65535")) assertTrue(NetInput.isAddr(ok), ok)
         for (bad in listOf("", "h:1", "1.2.3.4", "1.2.3.4:0", "1.2.3.4:65536", "1.2.3.256:1", "01.2.3.4:1", "1.2.3.4:1;id", "1.2.3.4:1\n", "::1:1", "\u0661.2.3.4:1", "1.2.3.4:\u0661")) {
             assertTrue(!NetInput.isAddr(bad), bad)
         }

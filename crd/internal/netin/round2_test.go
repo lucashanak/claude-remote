@@ -199,12 +199,12 @@ func (f *fix) waitUnknown(n int) {
 // TestPlacesOfTheSilent: a direct address with too many silent ones loses its oldest, and no other does.
 func TestPlacesOfTheSilent(t *testing.T) {
 	f, from := rated(t, Limits{})
-	from.Store("192.168.7.8")
+	from.Store("198.51.100.8")
 	addr := f.addr()
 	known := mustConnect(t, addr, deviceConfig(t, "device-1"))
 	other := silent(t, addr) // the oldest of all
 	f.waitUnknown(1)
-	from.Store("192.168.7.9")
+	from.Store("198.51.100.9")
 	own := f.silents(1, maxPerAddr)
 	next := silent(t, addr)
 	f.waitRejected(rejFull, 1)
@@ -214,7 +214,7 @@ func TestPlacesOfTheSilent(t *testing.T) {
 	if n := f.s.Status().Unknown; n != 1+maxPerAddr {
 		t.Errorf("%d unknown connections", n)
 	}
-	from.Store("192.168.7.10")
+	from.Store("198.51.100.10")
 	mustConnect(t, addr, deviceConfig(t, "device-1")).echoes(t)
 	known.echoes(t)
 }
@@ -324,13 +324,13 @@ func TestTunnelAndDirectPlacesAreApart(t *testing.T) {
 	from.Store("127.0.0.1")
 	f.silents(0, maxSilent)
 	for i := range maxSilent / maxPerAddr {
-		from.Store(fmt.Sprintf("192.168.7.%d", 1+i))
+		from.Store(fmt.Sprintf("198.51.100.%d", 1+i))
 		f.silents(maxSilent+i*maxPerAddr, maxPerAddr)
 	}
 	if n := f.rejected(rejFull); n != 0 {
 		t.Fatalf("%d closed", n)
 	}
-	from.Store("192.168.9.9")
+	from.Store("192.0.2.9")
 	mustConnect(t, f.addr(), deviceConfig(t, "device-1")).echoes(t)
 	f.s.locked(func() { f.s.unknown[0].since = time.Now().Add(-minStay) })
 	from.Store("127.0.0.1")
@@ -421,12 +421,12 @@ func TestSilentOnesFromManyAddresses(t *testing.T) {
 	single := f.silents(0, 1)[0]
 	var first net.Conn
 	for i := range 17 {
-		from.Store(fmt.Sprintf("192.168.8.%d", 1+i))
+		from.Store(fmt.Sprintf("203.0.113.%d", 1+i))
 		if c := f.silents(1+15*i, 15)[0]; i == 0 {
 			first = c
 		}
 	}
-	from.Store("192.168.7.99")
+	from.Store("198.51.100.99")
 	next := silent(t, f.addr())
 	f.waitRejected(rejFull, 1)
 	if n := f.s.Status().Unknown; n != maxSilent {
@@ -529,12 +529,12 @@ func TestKnownAddressesDoNotTakeAllPlaces(t *testing.T) {
 func TestKnownAddressKeepsItsPlace(t *testing.T) {
 	for _, all := range []bool{false, true} {
 		f, from := rated(t, Limits{})
-		from.Store("192.168.9.9")
+		from.Store("192.0.2.9")
 		mustConnect(t, f.addr(), deviceConfig(t, "device-1")).echoes(t)
 		device := f.silents(0, maxPerDev)
 		var strangers []net.Conn
 		for i := range maxSilent - maxPerDev {
-			from.Store(fmt.Sprintf("192.168.7.%d", i))
+			from.Store(fmt.Sprintf("198.51.100.%d", i))
 			strangers = append(strangers, f.silents(maxPerDev+i, 1)...)
 		}
 		if all {
@@ -544,7 +544,7 @@ func TestKnownAddressKeepsItsPlace(t *testing.T) {
 			}
 			f.s.rate.mu.Unlock()
 		}
-		from.Store("192.168.8.1")
+		from.Store("203.0.113.1")
 		next := silent(t, f.addr())
 		f.waitRejected(rejFull, 1)
 		if stillOpen(device[0]) == all || !stillOpen(device[1]) || !stillOpen(device[2]) || stillOpen(strangers[0]) != all || !stillOpen(strangers[1]) || !stillOpen(next) {

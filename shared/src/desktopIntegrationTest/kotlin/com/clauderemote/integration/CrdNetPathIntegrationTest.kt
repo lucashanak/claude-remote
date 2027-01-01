@@ -55,7 +55,7 @@ import kotlin.test.assertTrue
  * The direct path in the whole app ([InputCrdRig]) against the REAL crd: the device pairs by the app's own code over SSH, and from the
  * next connect on terminals, chat and commands go through crd's network entry. Both ways, direct and SSH, can fall at any moment.
  */
-class NetPathCrdIntegrationTest {
+class CrdNetPathIntegrationTest {
     companion object {
         @get:ClassRule @JvmStatic val classTimeout: Timeout = Timeout.seconds(1_500)
         private val ON = listOf("crd-ev", "crd-tx", "crd-in", "crd-cmd", CommFlags.CRD_TERM, CommFlags.CRD_NET)

@@ -3741,19 +3741,19 @@
      "argv": [
       "net",
       "on",
-      "10.1.2.3:8443",
+      "10.0.0.42:8443",
       "?"
      ],
-     "stdout": "CRD_NET_BEGIN\nCRD_NET on\nCRD_NET_PIN c54787167d75128cf382893e46567b11090743789d26681eaa75b2ca558d423b\nCRD_NET_ADDR 10.1.2.3:8443\nCRD_END\n",
+     "stdout": "CRD_NET_BEGIN\nCRD_NET on\nCRD_NET_PIN c54787167d75128cf382893e46567b11090743789d26681eaa75b2ca558d423b\nCRD_NET_ADDR 10.0.0.42:8443\nCRD_END\n",
      "exit": 0,
      "read": {
       "result": "on",
       "action": "done",
       "pin": "c54787167d75128cf382893e46567b11090743789d26681eaa75b2ca558d423b",
-      "addr": "10.1.2.3:8443"
+      "addr": "10.0.0.42:8443"
      },
      "files": {
-      "crd-net.on": "crd-net 1 10.1.2.3:8443\n",
+      "crd-net.on": "crd-net 1 10.0.0.42:8443\n",
       "crd/net/server.key": "@server-1",
       "crd/net/devices": "9add42797a4fe59835c116743a0aa2382fd34feea19d49d619b3ba27a8fe80b8 phone-1 1798329600 My phone\n"
      }
@@ -3763,13 +3763,13 @@
       "net",
       "list"
      ],
-     "stdout": "CRD_NET_BEGIN\nCRD_NET listed\nCRD_NET_PIN c54787167d75128cf382893e46567b11090743789d26681eaa75b2ca558d423b\nCRD_NET_ADDR 10.1.2.3:8443\nCRD_NET_SWITCH -\nCRD_NET_ENTRY ready\nCRD_NET_FILES on=ok off=absent crd-off=absent dir=ok key=ok devices=ok\nCRD_NET_DEVICE 9add42797a4fe59835c116743a0aa2382fd34feea19d49d619b3ba27a8fe80b8 phone-1 1798329600 My phone\nCRD_END\n",
+     "stdout": "CRD_NET_BEGIN\nCRD_NET listed\nCRD_NET_PIN c54787167d75128cf382893e46567b11090743789d26681eaa75b2ca558d423b\nCRD_NET_ADDR 10.0.0.42:8443\nCRD_NET_SWITCH -\nCRD_NET_ENTRY ready\nCRD_NET_FILES on=ok off=absent crd-off=absent dir=ok key=ok devices=ok\nCRD_NET_DEVICE 9add42797a4fe59835c116743a0aa2382fd34feea19d49d619b3ba27a8fe80b8 phone-1 1798329600 My phone\nCRD_END\n",
      "exit": 0,
      "read": {
       "result": "listed",
       "action": "done",
       "pin": "c54787167d75128cf382893e46567b11090743789d26681eaa75b2ca558d423b",
-      "addr": "10.1.2.3:8443",
+      "addr": "10.0.0.42:8443",
       "switch": "-",
       "entry": "ready",
       "files": {
@@ -3790,7 +3790,7 @@
       ]
      },
      "files": {
-      "crd-net.on": "crd-net 1 10.1.2.3:8443\n",
+      "crd-net.on": "crd-net 1 10.0.0.42:8443\n",
       "crd/net/server.key": "@server-1",
       "crd/net/devices": "9add42797a4fe59835c116743a0aa2382fd34feea19d49d619b3ba27a8fe80b8 phone-1 1798329600 My phone\n"
      }

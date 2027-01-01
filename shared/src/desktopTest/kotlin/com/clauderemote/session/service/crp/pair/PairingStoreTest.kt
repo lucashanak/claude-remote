@@ -155,7 +155,7 @@ class PairingStoreTest {
         assertEquals(PairingCheck.HOLDS, records.refresh("s", key, list(pin, "10.0.0.2:2")))
         assertEquals("10.0.0.2:2", records.paired("s", key)!!.addr)
         assertEquals(PairingCheck.HOLDS, records.refresh("s", key, list(pin, null)))
-        assertEquals(PairingCheck.OTHER_KEY, records.refresh("s", key, list("cd".repeat(32), "10.0.0.3:3")))
+        assertEquals(PairingCheck.OTHER_KEY, records.refresh("s", key, list("cd".repeat(32), "10.0.0.9:3")))
         assertEquals(PairingCheck.OTHER_KEY, records.refresh("s", key, list(null, null, "missing")))
         assertEquals(PairingCheck.UNKNOWN, records.refresh("s", key, list(null, null, "bad")), "nothing says that the key is another one")
         assertEquals(PairingCheck.UNKNOWN, records.refresh("s", key, NetAnswer.UNKNOWN))

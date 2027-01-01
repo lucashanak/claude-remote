@@ -57,7 +57,7 @@ internal fun newKey(): DeviceKeyState.Ready =
 /** The server's side of `crd net` as far as pairing needs it; [lose] says for the n-th command whether its answer is lost. */
 internal class FakeNet : NetExec {
     val pin = "c5".repeat(32)
-    val addr = "192.168.1.10:8443"
+    val addr = "10.0.0.5:8443"
     val devices = ArrayList<NetDevice>()
     val sent = ArrayList<String>()
     /** The key of the server this connection really goes to. */

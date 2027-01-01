@@ -329,7 +329,7 @@ val integrationTest by tasks.registering(Test::class) {
     //   A pattern `*Name` matches the class, not its nested classes (`Name$Inner` stays in the job `integration`). The list
     //   and this block are pinned word for word in scripts/ci/test-tests-gate.sh, which also checks that each pattern
     //   names exactly one file `<Name>.kt` under src/desktopIntegrationTest.
-    val crdHeavy = listOf("*CmdCrdIntegrationTest", "*CrdEvIntegrationTest", "*InputCrdIntegrationTest", "*PathCrdIntegrationTest", "*StartCrdIntegrationTest", "*TermCrdIntegrationTest", "*TxCrdIntegrationTest", "*TxHandoverIntegrationTest")
+    val crdHeavy = listOf("*CmdCrdIntegrationTest", "*CrdEvIntegrationTest", "*CrdNetPathIntegrationTest", "*InputCrdIntegrationTest", "*PathCrdIntegrationTest", "*StartCrdIntegrationTest", "*TermCrdIntegrationTest", "*TxCrdIntegrationTest", "*TxHandoverIntegrationTest")
     if (providers.gradleProperty("crBurst").orNull != "true") filter.excludeTestsMatching("*TxBurstMeasureTest")
     when (val heavy = providers.gradleProperty("crItHeavy").orNull) {
         null, "true" -> {}
@@ -428,10 +428,11 @@ val testSeconds = listOf(mapOf(
     "CrdFixtureSelfTest" to 29, "NetCarrierWsIntegrationTest" to 130, "NetCarrierTcpIntegrationTest" to 24, "PoolV2IntegrationTest" to 28, "DriftPrefixesIntegrationTest" to 24,
     "DriftV22IntegrationTest" to 21, "CrdRetryNowIntegrationTest" to 17, "StreamdCharacterizationIntegrationTest" to 10,
     "LazyAttachIntegrationTest" to 9, "FreshLaunchIntegrationTest" to 8,
+    "NetAdminLockIntegrationTest" to 63, "NetAdminIntegrationTest" to 39, "NetPairingIntegrationTest" to 36,
 ), mapOf(
     // integrationTest -PcrItHeavy=only, measured on GHA with crd 0.5.0 (run 52498814761); a class without a file takes no
     // room in the balance.
-    "TermCrdIntegrationTest" to 655, "CmdCrdIntegrationTest" to 394, "PathCrdIntegrationTest" to 180, "StartCrdIntegrationTest" to 127,
+    "TermCrdIntegrationTest" to 655, "CrdNetPathIntegrationTest" to 600, "CmdCrdIntegrationTest" to 394, "PathCrdIntegrationTest" to 180, "StartCrdIntegrationTest" to 127,
     "InputCrdIntegrationTest" to 104, "CrdEvIntegrationTest" to 95, "TxCrdIntegrationTest" to 79,
     "TxHandoverIntegrationTest" to 74,
 ).filterKeys { file("src/desktopIntegrationTest/kotlin/com/clauderemote/integration/$it.kt").exists() })

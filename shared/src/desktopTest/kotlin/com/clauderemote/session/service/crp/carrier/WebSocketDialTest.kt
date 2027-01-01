@@ -313,7 +313,7 @@ class WebSocketDialTest {
     @Test
     fun headersNeverGoOutInTheClear() {
         val token = mapOf("X-Token" to "s3cr3t")
-        for (url in listOf("ws://crd.example/", "WS://crd.example/", "http://crd.example/", "ws://127.0.0.1.example/", "ws://127.0.0.1@crd.example/", "ws://192.168.1.2/")) {
+        for (url in listOf("ws://crd.example/", "WS://crd.example/", "http://crd.example/", "ws://127.0.0.1.example/", "ws://127.0.0.1@crd.example/", "ws://10.0.0.2/")) {
             val e = assertFailsWith<IllegalArgumentException>(url) { WebSocketDial(url, token) }
             assertFalse("s3cr3t" in e.stackTraceToString())
             WebSocketDial(url)

@@ -509,7 +509,7 @@ def build():
         flow("a broken server key", dict(two, **{KEY: "garbage\n"}),
              (["pair"], mac, "refused bad-key"), (["on", addr, "@"], "", "refused bad-key"), (["list"], "", "listed")),
         flow("pairing never opens what is off", dict(up, **{OFF: ""}),
-             (["pair"], phone, "paired"), (["list"], "", "listed"), (["on", "10.1.2.3:8443", "@"], "", "on"), (["list"], "", "listed")),
+             (["pair"], phone, "paired"), (["list"], "", "listed"), (["on", "10.0.0.42:8443", "@"], "", "on"), (["list"], "", "listed")),
         flow("without an address nothing is paired", {KEY: KEY1, DEVICES: l1},
              (["pair"], mac, "refused not-set-up"), (["on", addr, "@"], "", "on"), (["pair"], mac, "paired")),
         flow("a broken address is as none until on", dict(two, **{ON: "crd-net 1 0.0.0.0:8443\n"}),

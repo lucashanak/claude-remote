@@ -115,17 +115,17 @@ func TestRateKeepsAThirdForFriends(t *testing.T) {
 // An address is remembered for its key: when that leaves the list, the address has no claim on what is kept.
 func TestRateRevokedKeyIsForgotten(t *testing.T) {
 	f, from := rated(t, Limits{})
-	for i, a := range []string{"192.168.9.1", "192.168.9.2", "192.168.9.3"} {
+	for i, a := range []string{"192.0.2.1", "192.0.2.2", "192.0.2.3"} {
 		from.Store(a)
 		mustConnect(t, f.addr(), deviceConfig(t, []string{"device-1", "device-2", "device-1"}[i])).echoes(t)
 	}
 	known := func(a string) bool { return f.s.rate.known(netip.MustParseAddr(a), time.Now()) }
-	if !known("192.168.9.1") || !known("192.168.9.2") || !known("192.168.9.3") {
+	if !known("192.0.2.1") || !known("192.0.2.2") || !known("192.0.2.3") {
 		t.Fatal("not remembered")
 	}
 	f.put(devicesFile, onlySecond())
-	eventually(t, 2*time.Second, "the addresses of the revoked key forgotten", func() bool { return !known("192.168.9.1") && !known("192.168.9.3") })
-	if !known("192.168.9.2") {
+	eventually(t, 2*time.Second, "the addresses of the revoked key forgotten", func() bool { return !known("192.0.2.1") && !known("192.0.2.3") })
+	if !known("192.0.2.2") {
 		t.Fatal("the address of the other device is forgotten too")
 	}
 }
@@ -209,7 +209,7 @@ func TestRateTunnelAndDirectAreApart(t *testing.T) {
 // rated is an entry with the limits l; every connection seems to come from the address in from.
 func rated(t *testing.T, l Limits) (*fix, *atomic.Value) {
 	from := &atomic.Value{}
-	from.Store("192.168.7.1")
+	from.Store("198.51.100.1")
 	return start(t, func(f *fix) {
 		f.s = withLimits(f, l)
 		listen := f.s.listen
@@ -321,19 +321,19 @@ func TestRateLookTakesNothing(t *testing.T) {
 // The third that is kept is for whoever proved a key here before, not for a device that comes for the first time.
 func TestRateRemembersWhereAKeyCameFrom(t *testing.T) {
 	f, from := rated(t, Limits{Total: Rate{1e-6, 9}})
-	from.Store("192.168.9.9")
+	from.Store("192.0.2.9")
 	cfg := deviceConfig(t, "device-1")
 	mustConnect(t, f.addr(), cfg).echoes(t)
-	from.Store("192.168.7.2")
+	from.Store("198.51.100.2")
 	k, _ := newKey(t)
 	for range 8 {
 		connect(t, f.addr(), clientConfig(certOf(t, k)))
 	}
-	from.Store("192.168.9.10")
+	from.Store("192.0.2.10")
 	if _, err := connect(t, f.addr(), deviceConfig(t, "device-2")); err == nil {
 		t.Error("a new address was let in from the kept third")
 	}
-	from.Store("192.168.9.9")
+	from.Store("192.0.2.9")
 	mustConnect(t, f.addr(), cfg).echoes(t)
 }
 
@@ -341,12 +341,12 @@ func TestRateRemembersWhereAKeyCameFrom(t *testing.T) {
 func TestRateDeviceGetsInBesideAttackers(t *testing.T) {
 	f, from := rated(t, Limits{})
 	cfg := deviceConfig(t, "device-1")
-	from.Store("192.168.9.9")
+	from.Store("192.0.2.9")
 	mustConnect(t, f.addr(), cfg).echoes(t)
 	k, _ := newKey(t)
 	bad := clientConfig(certOf(t, k))
 	for i := range 90 { // six addresses, far over what each may
-		from.Store(fmt.Sprintf("192.168.7.%d", 2+i%6))
+		from.Store(fmt.Sprintf("198.51.100.%d", 2+i%6))
 		if _, err := connect(t, f.addr(), bad); err == nil {
 			t.Fatal("a stranger is in")
 		}
@@ -354,9 +354,9 @@ func TestRateDeviceGetsInBesideAttackers(t *testing.T) {
 	if n := f.s.Status().Throttled; n < 20 {
 		t.Fatalf("%d refused", n)
 	}
-	from.Store("192.168.9.9")
+	from.Store("192.0.2.9")
 	mustConnect(t, f.addr(), cfg).echoes(t)
-	from.Store("192.168.9.10")
+	from.Store("192.0.2.10")
 	f.eventuallyIn(t, time.Second, deviceConfig(t, "device-2"))
 	if l := strings.Join(f.logged(), "\n"); strings.Contains(l, "throttle") || strings.Contains(l, "over the limit") {
 		t.Fatalf("log:\n%s", l)
@@ -424,7 +424,7 @@ func TestRateStalledHandshakes(t *testing.T) {
 	if n := f.s.Status().Unknown; n != maxPerAddr+maxGreeted+1 || f.rejected(rejFull) != 4 {
 		t.Fatalf("%d after one more, %d closed", n, f.rejected(rejFull))
 	}
-	from.Store("192.168.7.2")
+	from.Store("198.51.100.2")
 	mustConnect(t, f.addr(), deviceConfig(t, "device-1")).echoes(t)
 }
 
