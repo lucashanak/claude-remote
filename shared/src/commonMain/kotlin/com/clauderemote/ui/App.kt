@@ -883,13 +883,13 @@ fun App(
         com.clauderemote.session.QuickTarget.JARVIS -> openJarvis()
         com.clauderemote.session.QuickTarget.VELIN -> openVelin()
         com.clauderemote.session.QuickTarget.JARVIS_NEWS -> openVelin(VelinTab.JARVIS)
-        // the launcher shortcut "Mluvit s Jarvisem": his tab, and the mode from this foreground start (F5a)
-        com.clauderemote.session.QuickTarget.DICTATE -> {
-            // from the desktop's window it is a key, on the phone the tile (a key there comes through AppShortcuts)
-            if (isMobile) scope.launch { voiceStarter?.tile() } else voiceStarter?.key()
+        com.clauderemote.session.QuickTarget.DICTATE, com.clauderemote.session.QuickTarget.WRITE, com.clauderemote.session.QuickTarget.ASK -> {
+            scope.launch { voiceStarter?.open(target, isMobile) }
             Unit
         }
-        com.clauderemote.session.QuickTarget.WRITE -> { voiceStarter?.write(); Unit }
+        // the widget's list; switched off, the app just stays where it is
+        com.clauderemote.session.QuickTarget.TASKS -> if (voice != null && appSettings.voiceAssistantEnabled) currentScreen = Screen.VOICE_TASKS else Unit
+        // the launcher shortcut "Mluvit s Jarvisem": his tab, and the mode from this foreground start (F5a)
         com.clauderemote.session.QuickTarget.JARVIS_TALK -> {
             openJarvis()
             com.clauderemote.voice.conversation.JarvisTalk.start()

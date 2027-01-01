@@ -922,6 +922,15 @@ Questions live in `voice/asks.jsonl` for 90 days, the excerpts only until answer
   otherwise it saves), Shift+Enter = new line, Escape closes; Enter and Escape of a composition are left to the input method.
   That Enter is swallowed until its release (`VoiceEnter`), and over a raw terminal the panel keeps one window for Writing and
   Sorting, so no repeat reaches a Claude dialog. Phone: Enter is a new line.
+- **Home screen (Android)**: static shortcuts "Diktovat" and "Napsat" first (a launcher shows about four), and a widget
+  (`VoiceHomeWidget`, plain RemoteViews). What it says, what fits and when it redraws is shared code (`ui/VoiceHomeView.kt`,
+  counted by the tasks screen's own `VoiceLists`). It draws from `noBackupFilesDir/voice-widget.json` (`VoiceHomeFeed`):
+  the last state the app read, never a connection or poll of its own. The file goes when the switch goes off or its server is
+  removed (preference listener in `App`), and holds no texts when the server says off. Redraw: a new state, boot, a clock
+  change and one inexact non-waking alarm (midnight Prague, a task's hour, data three hours old). Buttons and the list go
+  through `QuickAccessActivity` (not exported), which gives a listening target its one-time token; "Napsat" opens the field
+  and never the microphone, "Diktovat" and "Wiki" follow the remembered way (`VoiceStarter.open`). Task texts are never
+  logged. Not for the lock screen (`home_screen` only). A changed font size shows at the next redraw.
 - **Questions for the wiki** (`ask`/`answer`, `VoiceAssistant.ask`, `ui/VoiceWikiViews.kt`). The entry is offered only while the last
   `state` had `wiki`; a dictation asks for a missing one again after 5 minutes at the earliest. "Zeptat se wiki" while listening turns
   that dictation into the question (never sorted, not kept in `VoiceQueue`; a dictation without that tap goes as ever). The field

@@ -4441,6 +4441,9 @@ class SessionOrchestrator(
      * it gives way to what the user does, and opens no connection of its own, unless [mayConnect] and there is none at all
      * (a full one is not "none": the call is skipped).
      */
+    /** The server [voiceRun] asks now, null = none. */
+    fun voiceServerId(): String? = jarvisServer(tabManager.tabs.value, emptyList())?.id
+
     internal suspend fun voiceRun(
         command: com.clauderemote.voice.assistant.VoiceCommand, background: Boolean = false, mayConnect: Boolean = false,
     ): com.clauderemote.voice.assistant.VoiceExec {

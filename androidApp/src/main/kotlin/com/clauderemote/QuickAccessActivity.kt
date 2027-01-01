@@ -6,7 +6,7 @@ import android.os.Bundle
 import com.clauderemote.session.QuickAccess
 
 /**
- * Trampoline of the static launcher shortcuts "Jarvis" and "Velín" (res/xml/shortcuts.xml).
+ * Trampoline of the static launcher shortcuts (res/xml/shortcuts.xml) and of the home screen widget's taps.
  *
  * A static shortcut is started with FLAG_ACTIVITY_CLEAR_TASK on its target's task. Pointed at MainActivity that
  * would destroy it — and with it the orchestrator and every live SSH tab — on each tap. This activity has a task of

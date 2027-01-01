@@ -5,6 +5,13 @@
     <string name="qa_jarvis">Jarvis</string>
     <string name="qa_jarvis_long">Otevřít Jarvise</string>
     <string name="qa_dictate">Diktovat</string>
+    <string name="qa_dictate_long">Diktovat asistentovi</string>
+    <string name="qa_write">Napsat</string>
+    <string name="qa_write_long">Napsat asistentovi</string>
+    <!-- Home screen widget of the voice assistant -->
+    <string name="widget_ask">Wiki</string>
+    <string name="widget_voice">Hlasový asistent</string>
+    <string name="widget_voice_description">Diktovat, napsat a dnešní úkoly</string>
     <string name="qa_velin">Velín</string>
     <string name="qa_velin_long">Otevřít Velín</string>
     <string name="qa_jarvis_talk">Mluvit</string>
