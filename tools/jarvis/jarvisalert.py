@@ -745,7 +745,7 @@ class AlertWorker:
             "usageDay": d("usageDay"),
             # F5g V1: {session: {at, since, seen: [hashes], over}} = the last question told; `over` = answered since
             "qtold": d("qtold"),
-            "fast": d("fast"),
+            "fast": {k: [x for x in v if type(x) is int] for k, v in d("fast").items() if isinstance(v, list)},
             # F9 S1: entries whose proposal had to give way to another one; they come back once that is decided
             "later": [e for e in st.get("later") or [] if isinstance(e, dict) and e.get("src")],
         }
@@ -1452,8 +1452,8 @@ class AlertWorker:
                 b["told"] = True
                 self.s["recent"][ref[1]] = {"sig": b["sig"], "at": now, "relapse": b.get("relapse"),
                                             "kind": b.get("kind"), "since": b.get("since")}
-                if b.get("kind") in DIALOG_KINDS:
-                    self.s["fast"].setdefault(ref[1], []).append(now)
+                if b.get("kind") in DIALOG_KINDS and _i(b.get("since")) not in self.s["fast"].get(ref[1], ()):
+                    self.s["fast"].setdefault(ref[1], []).append(_i(b.get("since")))  # one dialog told again is no loop
         done_ids = {ref[1] for e, ref in chosen if ref[0] == "item"}
         self.s["items"] = [i for i in self.s["items"] if id(i) not in done_ids]
         before = self.s["lastEmit"]
@@ -1736,6 +1736,8 @@ class AlertWorker:
             # paste time left, so it always went out as templates; its 3 minutes start when the gap ends
             gap_end = (max(self.s["wakes"]) + self.wake_gap()) if self.s["wakes"] else 0
             deadline = wb["at"] if wb.get("urgent") else max(wb["at"], gap_end) + PASTE_WAIT_MS
+            if any(e.get("src") == "block" and e.get("sub") in DIALOG_KINDS for e in wb["entries"]):
+                deadline = min(deadline, wb["at"] + FAST_GAP_MS)  # F11: a dialog waits for nobody, not for its own wake either
             why = self.wake_hold(now, self_name, sessions)
             t = None
             if not why:
@@ -1967,6 +1969,10 @@ class AlertWorker:
         for e in wb["entries"]:
             if e["src"] == "round" or not self._still_current(e):
                 continue
+            r = self.s["recent"].get(e.get("name") or "") or {}
+            if e["src"] == "block" and e.get("sub") in DIALOG_KINDS and r.get("kind") in DIALOG_KINDS \
+                    and _i(r.get("since")) > _i(e.get("since")):
+                continue  # a newer dialog of that session was told meanwhile
             if allowed_by_mode(e, mode) or always_told(e):
                 entries.append(e)
             else:
