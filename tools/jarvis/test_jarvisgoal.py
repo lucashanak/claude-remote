@@ -548,6 +548,10 @@ class IdeaTest(Base):
     def ideas(self, *ss):
         return [(i["name"], i["goal"]) for i in G.ideas(self.env, self.m, {x["name"]: x for x in ss}, self.now, self.ops())]
 
+    def test_f10_an_idea_is_a_line_about_an_idle_session(self):
+        got = G.ideas(self.env, self.m, {self.A: self.s(self.A)}, self.now, self.ops())
+        self.assertEqual([i["kind"] for i in got], ["idle"])
+
     def test_who_is_never_picked(self):
         self.assertEqual(self.ideas(self.s(self.A)), [(self.A, None)])
         for bad in (dict(self.s(self.A), self=True), self.s(self.A, state="waiting"), self.s(self.A, state="dead"),
@@ -695,6 +699,25 @@ class IdeaTest(Base):
         self.lead("pause", gid)
         self.assertTrue(self.m._gone(rec))
         self.assertEqual(self.m.get(rec["id"])["state"], "cancelled")
+
+    def test_f10_a_late_enter_asks_again_whether_the_goal_still_holds(self):
+        gid = self.jarvis_goal()
+        with mock.patch.object(M.Mail, "send_auto", lambda *a, **k: (None, "strop")):
+            self.ops().decide(self.propose(gid)["id"], True, "app:x")
+        rec, _ = self.m.send_auto("goal", TARGET, G.lead_text("Export do PDF"), daemon=True, extra={"goal": gid})
+        self.m.sleep = lambda s: setattr(self.tp, "selector", True)
+        self.m.deliver(rec, self.fold())
+        self.tp.selector = False
+        self.lead("pause", gid)
+        self.fx.clock.advance(180)
+        self.m.recover({}, self.fold(), self.fx.clock.ms)
+        r = self.m.get(rec["id"])
+        self.assertEqual((r["state"], r.get("inBox"), self.tm.keys()), ("cancelled", True, []))
+        w = JA.AlertWorker(self.env, mail=self.m)
+        w.s["cur"] = {"mail": 0, "watch": 0, "task": 0, "ops": self.fx.clock.ms}
+        w._sources(self.fx.clock.ms, {}, self.m.all(), {})
+        said = " ".join(i.get("text") or "" for i in w.s["items"])
+        self.assertIn(f"Zprávu o cíli pro {J.short_name(TARGET)} jsem zastavil, ale můj řádek zůstal v jejím poli", said)
 
 
 # ------------------------------------------------------------------------------------------------- what may be pushed

@@ -199,6 +199,40 @@ class RoundTest(Base):
                                          f"Na vás čekají: {J.short_name(OTHER)}."])
         self.assertIsNone(w.s["round"])
 
+    def owner_dialog(self, hours, waits=J.OWNER_CZ):
+        """The line of TARGET after `hours` of jarvis-d's ticks over that dialog."""
+        self.before(TARGET, "work")
+        self.run_round()
+        rec = self.queued()[TARGET]
+        self.tp.selector = True
+        mw = M.MailWorker(self.env, mail=self.m)
+        for _ in range(hours * 4):
+            self.fx.clock.advance(15 * 60)
+            mw.tick({TARGET: {"state": "waiting", "waitingFor": waits}}, self.fold(), self.fx.clock.ms)
+        return mw, rec
+
+    def test_f10_the_line_waits_with_another_accounts_dialog_and_goes_after_the_copy(self):
+        mw, rec = self.owner_dialog(20)
+        self.assertEqual(self.m.get(rec["id"])["state"], "queued")
+        self.tp.selector = False
+        self.fx.clock.advance(61)
+        mw.tick({TARGET: {"state": "idle"}}, self.fold(), self.fx.clock.ms)
+        self.assertEqual(self.m.get(rec["id"])["state"], "delivered")
+
+    def test_f10_not_when_the_session_has_worked_meanwhile(self):
+        mw, rec = self.owner_dialog(5)
+        self.tp.selector = False
+        self.fx.append_events(ev_line("work", TARGET, self.fx.clock.ms))
+        self.fx.clock.advance(61)
+        mw.tick({TARGET: {"state": "idle"}}, self.fold(), self.fx.clock.ms)
+        self.assertEqual(self.m.get(rec["id"])["state"], "cancelled")
+
+    def test_f10_a_day_at_most(self):
+        self.assertEqual(self.m.get(self.owner_dialog(25)[1]["id"])["state"], "expired")
+
+    def test_f10_another_dialog_holds_nothing(self):
+        self.assertEqual(self.m.get(self.owner_dialog(3, J.DIALOG_CZ)[1]["id"])["state"], "expired")
+
     def test_a_crash_before_the_state_was_written_sends_nothing_twice(self):
         self.before(TARGET, "work")
         self.run_round()

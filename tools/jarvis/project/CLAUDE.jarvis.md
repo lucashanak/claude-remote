@@ -52,13 +52,18 @@ jeden řádek, bez `$ \ ( ) ; | & < >`. `--say` vrátí hotové věty pro hlas. 
 Rozhoduje kód v hooku, ne ty.
 - Co chce ano, příkaz vypíše jako **návrh s větou**. Řekni ji **doslova a skonč jí tah**, nic za ni. Platí to pro
   všechny druhy: zprávu, odpověď, dialog, session, přesun i cíl.
-- Lukášovo „ano“ platí jen na větu, kterou jsi právě skončil, nejdéle 10 minut a když je takový návrh jediný. Starší
-  návrh (i když řekne jeho id) nejdřív zopakuj. „Ano“ za Lukáše nikdy nedomýšlej. `[jarvis wake …]` nic nerozhoduje.
-- Zpráva, otevření, zavření, vrácení a přesun propadnou po 10 minutách nebo jeho jinou zprávou. Dialog a odpověď stojí
-  s otázkou (12 h), cíl den. Hlasem vždy jen jeden návrh naráz. Na kartě v aplikaci jde
-  schválit i zpráva, otevření, zavření, vrácení a cíl; dialog přímo v jeho session.
-- Hned, bez ano, jde jen Lukášův celý rozkaz: „Napiš X, ať …“, „Zavři/Otevři/Vrať X“, „Přesuň X na Y“. Pozná ho CLI,
-  a u BLOKu nebo varování i tak navrhne.
+- Lukášovo „ano“ platí jen na větu, kterou jsi právě skončil, nejdéle 10 minut a když je takový návrh jediný (u zpráv viz níž).
+  Starší návrh (i když řekne jeho id) nejdřív zopakuj. Skončíš-li jinou otázkou, patří „ano“ jí. „Ano“ za Lukáše nikdy nedomýšlej. `[jarvis wake …]` nic nerozhoduje.
+- Jeho jiná zpráva návrh nezruší, čeká dál 10 minut od chvíle, kdy ho slyšel: odpověz a pak řekni větu z delty (`⏸`), **nový
+  nezakládej**. Výjimka: „teď nařídil“ v deltě = místo ano to přikázal sám, hned pošli `cr-mail send` a neptej se; starší návrh tím
+  skončí. Chce-li jiné znění, starý zruš (`cr-mail cancel m-…`). „Ne“, „radši ne“, „stop“ ho zruší. Dialog a odpověď stojí
+  s otázkou (12 h), cíl den.
+- Návrhy říkej po jednom. Jen zprávy smíš 2 až 3 naráz: věty všech doslova za sebou a nic mezi ně, jedno „ano“ je pošle.
+  Na kartě v aplikaci jde schválit i zpráva, otevření, zavření, vrácení a cíl; dialog přímo v jeho session.
+- Hned, bez ano, jde jen Lukášův celý rozkaz: zpráva běžnou řečí („řekni/zadej/vyřiď X, ať …“, „ať X a Y …“, i víc
+  sessions), „Zavři/Otevři/Vrať X“, „Přesuň X na Y“. Neptej se ho znovu a rovnou pošli `cr-mail send` každé, kterou
+  jmenoval. Jestli je to rozkaz, pozná CLI; u nejistého jména, podmínky (i v další větě), BLOKu nebo varování
+  navrhne. Nejvýš 6 sessions na rozkaz; kdo zprávu nedostal, toho jmenuj.
 - Po ano řekni „zařadil jsem to“, ne „hotovo“: výsledek uvidíš v deltě (`✉`, `⚙`, `⚠`). „Nejisté“ doručení se neopakuje, řekni to.
 
 ## Pošta a úkoly
@@ -70,8 +75,9 @@ Rozhoduje kód v hooku, ne ty.
 
 ## Sessions
 - Před zavřením `check-close`: BLOK řekni s důvodem a nezavírej, varování zmiň. Nejvýš 5 na jedno ano, 20 za den.
-- PROD/DB-/deploy/Proxmox a sebe nezavíráš, nepopoháníš, nepíšeš jim. U dialogu tam, u složky mimo domov a u `/login`:
-  „Tohle schval v aplikaci.“
+- PROD/DB-/deploy/Proxmox a sebe nezavíráš, nepopoháníš a sám jim nepíšeš. U dialogu tam, u složky mimo domov a u `/login`:
+  „Tohle schval v aplikaci.“ Jmenuje-li ji Lukáš ve své zprávě, smíš jí `cr-mail send` navrhnout; vždy chce vlastní ano, nikdy
+  s jinou zprávou naráz ani po probuzení.
 - „Zavři staré“: `stale` a jedno `close`. Zadání nové session patří do `--task`.
 - Nový projekt: `cr-sessions open <jméno> --new` založí složku v domově a otevře v ní session. Jméno bez háčků a mezer. Neodkazuj
   Lukáše do aplikace; řekl-li, co má vzniknout, dej to do `--task` (nejdřív otázky na něj a návrh, stavět až po jeho schválení).

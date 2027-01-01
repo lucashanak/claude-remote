@@ -515,7 +515,7 @@ class MorningTest(Base):
         self.fx.clock.ms = ms
         o = self.ops()
         return [o.run(x)[0]["state"] for x in o.decide_on_prompt(
-            word, None, ms, waiting=o.candidates(word, tr), cur_id="p-1", transcript=tr)]
+            word, None, ms, waiting=o.mail._candidates(word, tr), cur_id="p-1", transcript=tr)]
 
     def test_f9_from_the_question_to_a_shorter_morning_and_back(self):
         old = self.session("stara", "Mám smazat zálohu?", 80 * H)

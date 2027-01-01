@@ -1051,9 +1051,17 @@ class AlertWorker:
                           text=f"Otázka od {short} mezitím přestala platit, vaši odpověď jsem neposlal.{box}"
                           if ev == "question-gone" else
                           f"Vaši odpověď pro {short} se do půl hodiny nepodařilo doručit, neposlal jsem ji.{box}")
-            if rec.get("auto") in ("push", "restart") and rec.get("inBox") and ev in ("push-gone", "restart-gone", "expired"):
+            if rec.get("sensitive") and (ev == "sensitive-gone" or ev == "expired" and not rec.get("deliveredAt")):
+                # F10 C: he said yes, so he thinks it went out
                 self._add(now, src="approve", sub="push", name=rec.get("to"), at=e["at"],
-                          text=f"Popohnání {J.short_name(rec.get('to') or '?')} jsem zastavil, ale můj řádek zůstal v jejím "
+                          text=f"Zprávu pro {J.short_name(rec.get('to') or '?')} jsem neposlal: "
+                               f"{rec.get('reason') if ev == 'sensitive-gone' else 'do dne se nepodařilo ji doručit'}."
+                               + (" Můj řádek zůstal v jejím poli, smažte ho, prosím." if rec.get("inBox") else ""))
+            if rec.get("auto") in ("push", "restart", "goal") and rec.get("inBox") and \
+                    ev in ("push-gone", "restart-gone", "goal-gone", "expired"):
+                self._add(now, src="approve", sub="push", name=rec.get("to"), at=e["at"],
+                          text=f"{'Zprávu o cíli pro' if rec['auto'] == 'goal' else 'Popohnání'} "
+                               f"{J.short_name(rec.get('to') or '?')} jsem zastavil, ale můj řádek zůstal v jejím "
                                f"poli. Smažte ho, prosím.")
             if ev not in ("reply", "give-up", "expired"):
                 continue
