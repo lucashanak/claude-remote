@@ -54,8 +54,11 @@ internal sealed interface PairEnd {
     /** A pairing with this server is running already; this one did nothing. */
     data object AlreadyRunning : PairEnd
 
-    /** The user switched off or forgot this server on this device meanwhile, and that counts. The server lists the device. */
-    data object Overtaken : PairEnd
+    /**
+     * The user switched off or forgot this server on this device meanwhile, and that counts. [sent] = the server was asked to list
+     * the device and may do so; false = this pairing has changed nothing there.
+     */
+    data class Overtaken(val sent: Boolean) : PairEnd
 
     /** The server lists the device, but this device could not write it down: pair again. */
     data object NotSaved : PairEnd
@@ -87,6 +90,11 @@ internal class Pairing(
     private val io: CoroutineDispatcher = Dispatchers.IO,
     private val randomDev: () -> String = { "d-" + UUID.randomUUID() },
 ) {
+    /** Whether this pairing was written down, also when it was cancelled right behind that. */
+    @Volatile
+    var saved = false
+        private set
+
     private class Stop(val end: PairEnd) : Exception(null, null, false, false)
 
     suspend fun run(serverId: String, name: String): PairEnd {
@@ -107,6 +115,15 @@ internal class Pairing(
         if (sshNow(serverId) != fingerprint) return PairEnd.SshChanged
         val ssh = ComparedSsh(serverId, fingerprint, with, now())
         val admin = NetAdmin(ssh, sshNow, exec)
+        var sent = false
+        var overtaken = false
+        // looked at before every sending, the repeated ones too: what the user has ended must not change the server any more
+        val pairs = NetAdmin(ssh, sshNow) { id, hostKey, cmd, stdin, totalMs ->
+            overtaken = withContext(io) { records.changes(serverId) } != changes
+            if (overtaken) return@NetAdmin NetSent.NoRoute
+            sent = true
+            exec.run(id, hostKey, cmd, stdin, totalMs)
+        }
 
         val ownPin = key().pin
         var name = firstName
@@ -116,7 +133,9 @@ internal class Pairing(
         var known = false
         while (true) {
             while (!NetInput.isName(name)) name = ask.name(name) ?: return PairEnd.Cancelled
-            val out = admin.pair(ownPin, dev, name, replace?.pin)
+            sent = false // what went before was refused
+            val out = pairs.pair(ownPin, dev, name, replace?.pin)
+            if (overtaken) return PairEnd.Overtaken(sent)
             val a = out.answer
             val old = a.devices.firstOrNull()
             val taken = a.reason == NetReason.DEV_TAKEN || a.reason == NetReason.KEY_TAKEN || a.reason == NetReason.CHANGED
@@ -190,7 +209,8 @@ internal class Pairing(
             on = true, comparedWith = ssh.with, comparedAt = ssh.at,
         )
         try {
-            if (withContext(io) { records.save(record, changes) }) PairEnd.Paired(record, stays) else PairEnd.Overtaken
+            withContext(io) { saved = records.save(record, changes) }
+            if (saved) PairEnd.Paired(record, stays) else PairEnd.Overtaken(sent = true)
         } catch (_: Exception) {
             PairEnd.NotSaved
         }

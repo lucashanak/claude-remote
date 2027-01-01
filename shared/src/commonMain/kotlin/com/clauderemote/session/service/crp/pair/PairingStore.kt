@@ -51,6 +51,18 @@ internal enum class PairingCheck {
     UNKNOWN,
 }
 
+/** What [listed], a list of this record's server, says about it. */
+internal fun PairingRecord.checked(listed: NetAnswer): PairingCheck = when {
+    listed.result != NetResult.LISTED -> PairingCheck.UNKNOWN
+    listed.pin == pin -> if (listed.devicesKnown && listed.devices.none(::isOwn)) PairingCheck.NOT_LISTED else PairingCheck.HOLDS
+    // the key is gone for sure only when its file is; `bad` is something to put right at the server
+    listed.pin != null || listed.files["key"] == "missing" -> PairingCheck.OTHER_KEY
+    else -> PairingCheck.UNKNOWN
+}
+
+/** [line] of the server's list is this pairing's: the same key under the same name. */
+internal fun PairingRecord.isOwn(line: NetDevice): Boolean = line.pin == ownPin && line.dev == dev
+
 /**
  * The pairings of this device, one entry of [store] per server: the name it goes by there and the pairing, in one write.
  * Blocking; not on the main thread. A write that fails throws and changes nothing.
@@ -98,12 +110,13 @@ internal class PairingStore(
 
     /**
      * False = there is no pairing to switch, nothing was written. Switching off needs no [key]: it must work also while the
-     * key cannot be read or another SSH key is saved, for either may pass and the pairing would count again, switched on.
+     * key cannot be read or another SSH key is saved, for either may pass and the pairing would count again, switched on. Switching on
+     * is also refused when the user has switched off or forgotten this pairing since [changes] was read.
      */
-    fun setOn(serverId: String, key: DeviceKeyState, on: Boolean): Boolean = synchronized(LOCK) {
-        if (!on) count(serverId)
+    fun setOn(serverId: String, key: DeviceKeyState, on: Boolean, changes: Int = changes(serverId)): Boolean = synchronized(LOCK) {
+        if (!on) count(serverId) else if (changes(serverId) != changes) return false
         val record = (if (on) paired(serverId, key) else entry(serverId)?.paired) ?: return false
-        write(serverId, record.dev, record.copy(on = on))
+        if (!on || !record.on) write(serverId, record.dev, record.copy(on = on))
         true
     }
 
@@ -120,17 +133,8 @@ internal class PairingStore(
     fun refresh(serverId: String, key: DeviceKeyState, listed: NetAnswer): PairingCheck = synchronized(LOCK) {
         if (listed.server != serverId) return PairingCheck.UNKNOWN
         val record = paired(serverId, key) ?: return PairingCheck.UNKNOWN
-        when {
-            listed.result != NetResult.LISTED -> PairingCheck.UNKNOWN
-            listed.pin == record.pin && listed.devicesKnown && listed.devices.none { it.pin == record.ownPin && it.dev == record.dev } ->
-                PairingCheck.NOT_LISTED
-            listed.pin == record.pin -> {
-                if (listed.addr != null && listed.addr != record.addr) write(serverId, record.dev, record.copy(addr = listed.addr))
-                PairingCheck.HOLDS
-            }
-            // the key is gone for sure only when its file is; `bad` is something to put right at the server
-            listed.pin != null || listed.files["key"] == "missing" -> PairingCheck.OTHER_KEY
-            else -> PairingCheck.UNKNOWN
+        record.checked(listed).also {
+            if (it == PairingCheck.HOLDS && listed.addr != null && listed.addr != record.addr) write(serverId, record.dev, record.copy(addr = listed.addr))
         }
     }
 
