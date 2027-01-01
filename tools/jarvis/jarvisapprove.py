@@ -800,9 +800,10 @@ def _trust_check(mail, item):
     return tr, None
 
 
-def execute_trust(mail, items, sleep=time.sleep, room=lambda: CONFIRM_S):
+def execute_trust(mail, items, sleep=time.sleep, room=lambda: CONFIRM_S, sent=None):
     """(ok, message): each session checked on its own; what does not fit is skipped and named in the result. `room()`: the
-    seconds that may still be spent on waiting for Claude."""
+    seconds that may still be spent on waiting for Claude. `sent` (a set) gets the name of every session whose keys went
+    out, or may have."""
     if mail.off():
         return False, "Jarvis je vypnutý (off), nic jsem nepotvrdil."
     done, skipped = [], []
@@ -812,6 +813,9 @@ def execute_trust(mail, items, sleep=time.sleep, room=lambda: CONFIRM_S):
         touched = _touched(mail, pane)
         rc, first = mail.tmux(["capture-pane", "-p", "-e", "-t", pane])
         if rc == 0 and J.trust_dialog(first):
+            if not J.TRUST_YES.match([l for l in J.trust_lines(first) if J.TRUST_YES.match(l) or J.TRUST_NO.match(l)][-1]):
+                skipped.append(f"{short} (poslední volba není Yes)")  # End would end on "No, exit"
+                continue
             sleep(SETTLE_S)
         tr, why = _trust_check(mail, item)
         if not tr or touched is None:
@@ -822,6 +826,8 @@ def execute_trust(mail, items, sleep=time.sleep, room=lambda: CONFIRM_S):
                 or _press(mail, pane, raw, _trust_top(raw), TRUST_KEYS[trust_focus(raw, J.TRUST_YES)], touched=touched) is False:
             skipped.append(f"{short} (dialog se změnil)")
             continue
+        if sent is not None:
+            sent.add(item["name"])
         gone = _trust_gone(mail, tr.target, sleep, min(CONFIRM_S, room()))
         if gone:
             done.append(short)

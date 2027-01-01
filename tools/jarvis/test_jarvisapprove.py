@@ -1732,6 +1732,27 @@ class TrustTest(Base):
         self.assertEqual((ok, self.keys()), (False, []))
         self.assertIn("dialog se změnil", msg)
 
+    def test_no_key_when_yes_is_not_the_last_option(self):
+        no, yes = "No, exit", "Yes, I trust this folder"
+
+        def tmux(args):
+            rc, out = self.tt(args)
+            if args[0] == "capture-pane":
+                out = J._ANSI.sub("", out).replace(no, "@").replace(yes, no).replace("@", yes)
+                self.assertTrue(J.trust_dialog(out))
+            return rc, out
+        for focus in (1, 2):
+            self.tt.state["%20"], self.tt.focus["%20"], sent = "open", focus, set()
+            ok, msg = self.confirm(tmux, sent=sent)
+            self.assertEqual((ok, self.keys(), sent), (False, [], set()))
+            self.assertIn("poslední volba není Yes", msg)
+
+    def test_a_footer_the_width_wraps_is_no_option(self):
+        screen = self.tt.screen
+        self.tt.screen = lambda p: re.sub("confirm · (?=[Ee]sc)", "confirm ·\n ", J._ANSI.sub("", screen(p)))
+        self.assertIn("confirm ·\n", self.tt.screen("%20"))
+        self.assertEqual((self.confirm()[0], self.tt.state["%20"]), (True, "trusted"))
+
     def test_an_ended_claude_is_not_called_confirmed(self):
         def tmux(args):
             if args[0] == "if-shell":
@@ -1740,6 +1761,18 @@ class TrustTest(Base):
                 return 0, "sent"
             return self.tt(args)
         ok, msg = self.confirm(tmux)
+        self.assertEqual((ok, "claude skončil" in msg), (False, True), msg)
+        # the process ends a moment after its dialog
+        self.tt.state["%20"], self.tt.focus["%20"] = "open", 1
+        pid = self.tm.panes["%20"].pid
+        self.fx.procs[pid] = "7000"
+
+        def tmux(args):
+            if args[0] == "if-shell":
+                self.tt.state["%20"] = "exited"
+                return 0, "sent"
+            return self.tt(args)
+        ok, msg = self.confirm(tmux, sleep=lambda s: self.tt.state["%20"] == "exited" and self.fx.procs.pop(pid, None))
         self.assertEqual((ok, "claude skončil" in msg), (False, True), msg)
 
     def test_the_wait_for_claude_ends_with_the_time_there_is(self):
@@ -2917,6 +2950,12 @@ class MutationF7Test(unittest.TestCase):
                               "TrustTest.test_keys_wait_for_a_second_look_at_the_same_screen"),
         "trust-room": (JAP, "execute_trust", "min(CONFIRM_S, room())", "CONFIRM_S",
                        "TrustTest.test_the_wait_for_claude_ends_with_the_time_there_is"),
+        "trust-order": (JAP, "execute_trust", "if not J.TRUST_YES.match(", "if False and (",
+                        "TrustTest.test_no_key_when_yes_is_not_the_last_option"),
+        "trust-order-footer": (JAP, "execute_trust", "[l for l in J.trust_lines(first) if J.TRUST_YES.match(l) or J.TRUST_NO.match(l)][-1]",
+                               "[l for l in J.trust_lines(first)[:-1] if l.strip()][-1]", "TrustTest.test_a_footer_the_width_wraps_is_no_option"),
+        "trust-alive-pause": (JAP, "_trust_gone", "            sleep(POLL_S)  #", "            pass  #",
+                              "TrustTest.test_an_ended_claude_is_not_called_confirmed"),
         "trust-alive": (JAP, "_trust_gone", "return mail.env.proc_start(t.pid) == t.start", "return True",
                         "TrustTest.test_an_ended_claude_is_not_called_confirmed"),
         "repo-manifest": (JAP, "_repository_refusal", " or os.path.realpath(own) != real", "",

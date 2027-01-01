@@ -861,7 +861,9 @@ by itself, without asking).
     `End` is the last option from anywhere. A fresh dialog drops all keys for ~0.12 s: they go only after two equal looks 0.45 s apart.
     Measured with 2.1.358, his `Down` -300 to +400 ms around ours and his `Enter` after it: 0 of 234 ended (9 of 30 before). His `Enter`
     after our confirmation goes to the next screen; nothing can stop that. **Check it again with every new Claude Code.**
-  - A dialog still there is tried again in the next tick, then every 15 s, 12 times. One tick spends ~8 s on trust at most and
+  - One dialog gets one set of keys, ever (written down before they go, kept while that claude lives). Still there = left to him: a claude that
+    hangs takes a second set later, and it accepted the next dialog, "Bypass Permissions mode" (3 of 3). A try that sent no key does
+    not count and comes again in the next tick. Keys go only when "Yes, I trust …" is the last option. One tick spends ~8 s on trust at most and
     no wait goes past the end of the run by more than 1.5 s, or cron's next run would find the lock and a minute would be lost.
   - Below the top of a git repository Claude asks for the whole repository ("Trust this repository?"). Confirmed only when the folder
     shown is the nearest real git top above claude's folder, that folder is the session's in the manifest, and the top is not $HOME. A

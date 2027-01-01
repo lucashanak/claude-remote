@@ -15,6 +15,7 @@ import jarvislib as J  # noqa: E402
 import jarvismail as M  # noqa: E402
 import jarvisrestart as R  # noqa: E402
 import test_jarvisapprove as TP  # noqa: E402
+import test_jarviscrash as TC  # noqa: E402
 import test_jarvismail as TM  # noqa: E402
 from jarvis_fixtures import T0, assistant, ev_line, rejected, user  # noqa: E402
 from test_jarvismail import JARVIS, OTHER, TARGET, ts  # noqa: E402
@@ -402,10 +403,10 @@ class TrustTest(TP.TrustTest):
         self.tt.deaf.add("%20")
         self.w.s["trust"] = {}
         with unittest.mock.patch.object(JAP, "CONFIRM_S", 0), unittest.mock.patch.object(JAP, "SETTLE_S", 0):
-            for _ in range(R.TRUST_TRIES + 5):
+            for _ in range(5):
                 self.fx.clock.advance(20)
                 self.go()
-        self.assertEqual(self.keys().count("Down"), 2 + R.TRUST_TRIES)
+        self.assertEqual(self.keys().count("Down"), 2 + 1)
         self.assertEqual(self.tt.state["%20"], "open")
 
     def test_restart_trust_switches(self):
@@ -486,20 +487,109 @@ class TrustTest(TP.TrustTest):
             self.w.trust(self.only(), self.fx.clock.ms)
             self.assertEqual((self.keys()[-2:], self.tt.state["%20"]), (["End", "Enter"], "trusted"))
 
-    def test_dropped_keys_go_again_in_the_next_tick_and_then_slowly(self):
+    def test_one_dialog_gets_one_set_of_keys(self):
+        """A claude that hangs takes the second set later, and the next dialog gets it."""
         self.tt.deaf.add("%20")
-        got = []
-        with unittest.mock.patch.object(JAP, "CONFIRM_S", 0), unittest.mock.patch.object(JAP, "SETTLE_S", 0):
-            for _ in range(7):
-                self.w.trust(self.only(), self.fx.clock.ms)
-                got.append(self.keys().count("Enter"))
-                self.fx.clock.advance(5)
-        self.assertEqual(got, [1, 2, 2, 2, 3, 3, 3])
+        name, other = self.NAMES[0], "claude-server-~-yolo--jiny"
 
-    def test_another_claude_gets_its_own_tries(self):
-        self.w.s["trust"] = {self.NAMES[0]: {"fp": "x", "n": R.TRUST_TRIES, "at": self.fx.clock.ms - MIN, "yes": self.fx.clock.ms}}
+        def ticks(sessions, n=3):
+            for _ in range(n):
+                self.fx.clock.advance(70)
+                self.w.trust(sessions, self.fx.clock.ms)
+            return self.keys().count("Enter")
+        with unittest.mock.patch.object(JAP, "CONFIRM_S", 0):
+            self.assertEqual(ticks(self.only()), 1)
+            self.assertEqual(ticks({}), 1)  # one look that missed the dialog forgets nothing
+            self.assertEqual(ticks(self.only()), 1)
+            self.w = R.RestartWorker(self.env, json.loads(json.dumps(self.w.state)), self.m)  # nor does the next run
+            self.assertEqual(ticks(self.only()), 1)
+            self.tm.panes["%20"].name = other
+            self.fx.write_manifest([{"tmuxSessionName": other, "folder": "~"}])
+            self.assertIsNone(JAP.read_trust(self.m, other)[1])
+            self.assertEqual(ticks({other: self.sessions[name]}), 1)  # nor a new name of the session
+            self.fx.procs[401] = "9999"  # another claude in the pane
+            self.assertEqual(ticks({other: self.sessions[name]}), 2)
+            self.assertNotIn(name, self.w.s["trust"])
+
+    def test_another_width_of_the_pane_is_no_other_dialog(self):
+        """tmux wraps the rows of a claude that hangs by itself: another text, the same dialog."""
+        self.tt.deaf.add("%20")
+        screen = self.tt.screen
+        with unittest.mock.patch.object(JAP, "CONFIRM_S", 0):
+            self.w.trust(self.only(), self.fx.clock.ms)
+            fp = JAP.read_trust(self.m, self.NAMES[0])[0].fp
+            self.tt.screen = lambda p: J._ANSI.sub("", screen(p)).replace("Security guide", "Security guide\n .com/docs")
+            self.assertNotEqual(JAP.read_trust(self.m, self.NAMES[0])[0].fp, fp)
+            self.w.trust(self.only(), self.fx.clock.ms)
+        self.assertEqual(self.keys().count("Enter"), 1)
+
+    def test_an_entry_that_is_no_record_is_dropped(self):
+        name = self.NAMES[0]
+        self.w = R.RestartWorker(self.env, {"trust": {name: 5, "x": None, "y": {"n": 1}}}, self.m)
+        self.assertEqual(self.w.state["trust"], {"y": {"n": 1}})
         self.w.trust(self.only(), self.fx.clock.ms)
-        self.assertEqual((self.tt.state["%20"], self.w.s["trust"][self.NAMES[0]]["n"]), ("trusted", 1))
+        self.assertEqual(self.tt.state["%20"], "trusted")
+
+    def test_a_run_that_dies_over_the_keys_sends_no_second_set(self):
+        def tmux(args):
+            if args[0] == "if-shell":
+                raise KeyboardInterrupt
+            return self.tt(args)
+        self.m.tmux, saved = tmux, []
+        self.w.persist = lambda: saved.append(json.dumps(self.w.state))
+        with self.assertRaises(KeyboardInterrupt):
+            self.w.trust(self.only(), self.fx.clock.ms)
+        self.m.tmux = self.tt
+        R.RestartWorker(self.env, json.loads(saved[-1]) if saved else None, self.m).trust(self.only(), self.fx.clock.ms)
+        self.assertEqual(self.keys(), [])
+
+    def test_tmux_that_does_not_say_whether_the_keys_went_counts_as_sent(self):
+        self.m.tmux = lambda args: (1, "") if args[0] == "if-shell" else self.tt(args)
+        with unittest.mock.patch.object(JAP, "CONFIRM_S", 0):
+            self.w.trust(self.only(), self.fx.clock.ms)
+        self.m.tmux = self.tt
+        self.w.trust(self.only(), self.fx.clock.ms)
+        self.assertEqual(self.keys(), [])
+
+    def test_a_try_without_a_key_comes_again_and_is_logged_once(self):
+        logs, block = [], [True]
+        self.w.log = logs.append
+
+        def tmux(args):
+            return (0, "") if args[0] == "if-shell" and block[0] else self.tt(args)
+        self.m.tmux = tmux
+        for _ in range(3):
+            self.w.trust(self.only(), self.fx.clock.ms)
+            self.fx.clock.advance(5)
+        self.assertEqual((self.keys(), len(logs)), ([], 1), logs)
+        self.assertIn("dialog se změnil", logs[0])
+        block[0] = False
+        self.w.trust(self.only(), self.fx.clock.ms)
+        self.assertEqual(self.tt.state["%20"], "trusted")
+
+    def test_another_claude_gets_its_own_keys(self):
+        self.w.s["trust"] = {self.NAMES[0]: {"fp": "x", "n": 1, "at": self.fx.clock.ms - MIN, "yes": self.fx.clock.ms,
+                                                 "pid": 401, "start": "1"}}  # the same pid again
+        self.w.trust(self.only(), self.fx.clock.ms)
+        self.assertEqual(self.tt.state["%20"], "trusted")
+
+    def test_a_dialog_that_got_its_keys_goes_after_the_others(self):
+        self.tt.deaf.add("%20")
+        with unittest.mock.patch.object(JAP, "CONFIRM_S", 0):
+            self.w.trust(self.only(), self.fx.clock.ms)
+        self.w.s["trust"][self.NAMES[1]] = {"at": self.fx.clock.ms + 1}
+        read, real = [], JAP.read_trust
+        with unittest.mock.patch.object(JAP, "read_trust", lambda m, n: read.append(n) or real(m, n)):
+            self.w.trust(self.only(*self.NAMES[:2]), self.fx.clock.ms)
+        self.assertEqual((read[0], read[-1]), (self.NAMES[1], self.NAMES[0]))
+
+    def test_the_next_dialog_of_a_young_claude_is_said_at_once(self):
+        env, shown = self.make_env(), [None]
+        env.capture_pane = lambda p: shown[0]
+        cache = {}
+        for raw, want in ((self.tt.screen("%20"), "trust"), (TC.dialog1(), "owner"), (TC.dialog2(), "owner2"), (TM.screen(), "idle")):
+            shown[0] = raw
+            self.assertEqual(J.screen_state(env, "%20", cache, env.now_ms(), young=True), want)
 
     def test_a_session_below_the_top_of_its_repository(self):
         sub = os.path.join(self.fx.home, "repo", "a")
@@ -508,6 +598,10 @@ class TrustTest(TP.TrustTest):
         self.tt.FIXTURE, self.tt.FOLDER = "claude-2.1.358/trust_repo.ansi", "/home/uzivo/projekt"
         self.tt.screens["%20"], self.fx.cwds[401] = os.path.join(self.fx.home, "repo"), sub
         self.fx.write_manifest([{"tmuxSessionName": self.NAMES[0], "folder": "~/repo/a"}])
+        self.tt.focus["%20"] = 2  # his hand over crd, here too
+        self.w.trust(self.only(), self.fx.clock.ms)
+        self.assertEqual(self.keys(), [])
+        self.fx.clock.advance(21)
         self.w.trust(self.only(), self.fx.clock.ms)
         self.assertEqual(self.tt.state["%20"], "trusted")
 
@@ -674,6 +768,15 @@ class SlowTest(MinuteTest):
             d.look_s, d.time_left = look_s, lambda: left
             d.last_look()
             self.assertEqual(len(looks), want)
+        t = [0.0]
+
+        def slow():
+            t[0] += 1.5
+        d = D.Daemon(self.make_env())
+        d.env.tmux_panes = slow
+        with unittest.mock.patch.object(D.time, "monotonic", lambda: t[0]):
+            d.tick()
+        self.assertGreaterEqual(d.look_s, 1.5)
 
     def test_the_mail_gets_its_turn_next_to_dialogs_that_hang(self):
         _, mails, sent = self.run_of(0.1, 1, 8)
@@ -704,8 +807,28 @@ class TrustMutationTest(unittest.TestCase):
         "yes-wait": (R, "RestartWorker", "if tr.on_yes and not t.get(\"yes\"):", "if False:", "TrustTest.test_a_focus_somebody_moved_waits_for_his_enter"),
         "yes-wait-no": (R, "RestartWorker", "if now - (J._int(t.get(\"yes\")) or 0) <", "if tr.on_yes and now - (J._int(t.get(\"yes\")) or 0) <",
                         "TrustTest.test_a_focus_somebody_moved_waits_for_his_enter"),
-        "again-next-tick": (R, "RestartWorker", " and J._int(t.get(\"n\")) != 1", "", "TrustTest.test_dropped_keys_go_again_in_the_next_tick_and_then_slowly"),
-        "again-always": (R, "RestartWorker", " and J._int(t.get(\"n\")) != 1", " and False", "TrustTest.test_dropped_keys_go_again_in_the_next_tick_and_then_slowly"),
+        "one-set": (R, "RestartWorker", 'if any(x.get("n") and (x.get("pid"), x.get("start")) == (tr.target.pid, tr.target.start) for x in tries.values()):', "if False:", "TrustTest.test_one_dialog_gets_one_set_of_keys"),
+        "one-set-name": (R, "RestartWorker", 'if any(x.get("n") and (x.get("pid"), x.get("start")) == (tr.target.pid, tr.target.start) for x in tries.values()):', 'if t.get("fp") == tr.fp and t.get("n"):', "TrustTest.test_one_dialog_gets_one_set_of_keys"),
+        "one-set-text": (R, "RestartWorker", 'if any(x.get("n") and (x.get("pid"), x.get("start")) == (tr.target.pid, tr.target.start) for x in tries.values()):',
+                         'if any(x.get("fp") == tr.fp and x.get("n") for x in tries.values()):', "TrustTest.test_another_width_of_the_pane_is_no_other_dialog"),
+        "one-set-pid": (R, "RestartWorker", '(x.get("pid"), x.get("start")) == (tr.target.pid, tr.target.start)', 'x.get("pid") == tr.target.pid', "TrustTest.test_another_claude_gets_its_own_keys"),
+        "no-record": (R, "RestartWorker", " if isinstance(v, dict)}", "}", "TrustTest.test_an_entry_that_is_no_record_is_dropped"),
+        "one-set-forgotten": (R, "RestartWorker", """
+                  and not (t.get("pid") and self.env.proc_start(t["pid"]) == t.get("start"))]:""", "]:", "TrustTest.test_one_dialog_gets_one_set_of_keys"),
+        "one-set-forever": (R, "RestartWorker", 'self.env.proc_start(t["pid"]) == t.get("start")', "True", "TrustTest.test_one_dialog_gets_one_set_of_keys"),
+        "one-set-start": (R, "RestartWorker", 'self.env.proc_start(t["pid"]) == t.get("start")', 'self.env.proc_start(t["pid"])', "TrustTest.test_one_dialog_gets_one_set_of_keys"),
+        "one-set-crash": (R, "RestartWorker", "            self.persist()  # before the keys", "            pass  # before the keys", "TrustTest.test_a_run_that_dies_over_the_keys_sends_no_second_set"),
+        "sent-unknown": (JAP, "execute_trust", "touched=touched) is False:", "touched=touched) is not True:", "TrustTest.test_tmux_that_does_not_say_whether_the_keys_went_counts_as_sent"),
+        "sent": (JAP, "execute_trust", 'sent.add(item["name"])', "pass", "TrustTest.test_one_dialog_gets_one_set_of_keys"),
+        "no-key-again": (R, "RestartWorker", "if not sent:", "if False:", "TrustTest.test_a_try_without_a_key_comes_again_and_is_logged_once"),
+        "no-key-log": (R, "RestartWorker", 'if msg != t.get("why"):', "if True:", "TrustTest.test_a_try_without_a_key_comes_again_and_is_logged_once"),
+        "no-key-why": (R, "RestartWorker", 'if msg != t.get("why"):', "if sent:", "TrustTest.test_a_try_without_a_key_comes_again_and_is_logged_once"),
+        "other-claude": (R, "RestartWorker", 'if t.get("fp") != tr.fp:', "if not t:", "TrustTest.test_another_claude_gets_its_own_keys"),
+        "order": (R, "RestartWorker", 'for k in ("n", "at")', 'for k in ("at",)', "TrustTest.test_a_dialog_that_got_its_keys_goes_after_the_others"),
+        "repo-hand": (JAP, "read_trust", "os.path.realpath(cwd), on_yes)", "os.path.realpath(cwd))", "TrustTest.test_a_session_below_the_top_of_its_repository"),
+        "young-owner": (J, "screen_state", "if hit and not young and hit[1] != res:", 'if hit and (not young or str(res).startswith("owner")) and hit[1] != res:',
+                        "TrustTest.test_the_next_dialog_of_a_young_claude_is_said_at_once"),
+        "look-time": (D, "Daemon", "self.look_s = time.monotonic() - t0", "self.look_s = 0", "SlowTest.test_a_slow_box_or_a_late_run_takes_no_last_look"),
         "off-in-between": (R, "RestartWorker", "or os.path.exists(self.env.path(TRUST_OFF)):\n                return\n            t, now", "or False:\n                return\n            t, now",
                            "TrustTest.test_the_switch_stops_the_sessions_that_are_left"),
         "tick-limit": (R, "RestartWorker", " or time.monotonic() >= end", "", "TrustTest.test_dialogs_that_hang_leave_the_mail_its_time"),
