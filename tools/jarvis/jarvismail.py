@@ -158,16 +158,16 @@ ORDER_DOUBT = re.compile(r"(?<!\w)(?:co\s+(?:myslis|rikas|ty\s+na)|je\s+to|neni\
 # ORDER_ASIDE stops it too: one more "Ano?" costs less than a message he took back
 ORDER_OFF = re.compile(r"(?<!\w)(?:zrusit|rusim|neposilat|neposlat|nedelat|neodesilat|nechme|nech\w*\s+(?:to|toho|byt)|(?:tak|a|no|ale)\s+nic|"
                        r"zpatky|odvolavam|neplati|skrtni|pockat|pockame|vydrz|vyckej|kdepak|kasli|vykasli|blbost|(?:jen|jenom)\s+navrh|"
-                       r"(?:nechci|ignoruj\w*|(?:neni|nebude)\s+(?:to\s+)?(?:potreba|treba|nutne))(?:\s+(?:to|ho|ji|nic|uz|posilat|poslat))*(?=\s*(?:,|$))|"
+                       r"(?:nechci|ignoruj\w*|(?:neni|nebude)\s+(?:to\s+)?(?:potreba|treba|nutne))(?:\s+(?:to|ho|ji|mu|jim|ted|nic|uz|posilat|poslat))*(?=\s*(?:,|$))|"
                        r"chci\s+(?:to|ho|ji)\s+(?:\w+\s+)?videt|prectu|podivam)(?!\w)"
-                       r"|^(?:(?:a|ale|az|tak|ne|radsi|spis|posli|to|jo)\s+)*(?:za\s+(?:\w+\s+)?(?:chvil\w*|hodin\w*|minut\w*|den|dny|tyden)|"
+                       r"|^(?:(?:a|ale|az|tak|ne|radsi|spis|posli|rekni|udelej|mu|ji|jim|klidne|to|jo)\s+)*(?:za\s+(?:\w+\s+)?(?:chvil\w*|hodin\w*|minut\w*|den|dny|tyden)|"
                        r"po\s+(?:obede|veceri|praci)|v\s+(?:pondeli|utery|stredu|ctvrtek|patek|sobotu|nedeli))(?!\w)")
 _ASIDE = (r"(?:a|i|jo|tak|no|moc|mockrat|ti|predem|zatim|prosim(?:\s+te)?|dekuj\w*|diky|dik|ok|okej|oukej|super|jasne|dobre|hned|ihned|ted|"
           r"rychle|honem|pospes(?:\s+si)?|co\s+nej\w+|spech\w*(?:\s+to)?|(?:je\s+to\s+)?(?:dulezite|urgentni)|to\s+je\s+(?:vse|vsechno)|"
           r"dobrou(?:\s+noc)?)")
 # … or it says more about the task: "A pushne.", "Ať restartuje.", "Bez deploye.", "Hlavně testy."
 ORDER_ASIDE = re.compile(_ASIDE + r"(?:\s*,?\s+" + _ASIDE + r")*|(?:a\s+)?(?:at|pak|bez|hlavne|vcetne|i\s+s)\s.+|"
-                         r"a\s+(?!staci|konci)\w+(?:ne|je|i|a)(?:\s+to)?")
+                         r"a\s+(?!staci|konci|nikoli|zrusi|stopka)\w+(?:ne|je|i|a)(?:\s+to)?")
 # the same in one sentence: "…, ať pushne, nebo ne", "…, teda Extrakci"
 ORDER_TAIL = re.compile(r"(?<!\w)nebo\s+(?:radsi\s+)?ne(?!\w)|,\s*(?:teda|tedy|respektive)(?!\w)")
 # before an order a bare "ne" answers something else
@@ -525,7 +525,7 @@ def send_orders(prompt, sessions):
     for aside in re.findall(r"\(([^()]*)", _without_quotes(lines[0])):
         if any(r.search(aside) for r in (ORDER_IF, ORDER_FIRST, ORDER_BACK, ORDER_WAIT, SEND_ASKS)) or re.search(r"(?<!\w)ne(?!\w)", aside):
             return []
-    p = unquoted(lines[0])
+    p = re.sub(r"\s+", " ", unquoted(lines[0]))  # two spaces in a row made ORDER_LEAD backtrack without end
     names, out, back, before, him, corrected = SpokenNames(sessions), set(), set(), set(), set(), set()
     parts = [x.strip() for x in re.split(r"(?<=[.!?…;])\s+|(?<=\?)", p) if x.strip()]
     for i, s in enumerate(parts):

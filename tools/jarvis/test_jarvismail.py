@@ -2165,7 +2165,7 @@ class PlainOrderTest(unittest.TestCase):
         for later in ("A Extrakci, ať počká, až doběhnou testy.", "A Extrakce ať počká, jestli to jde.", "Ale až zítra, a Extrakce ať počká.",
                       "Ale nejdřív mi to ukaž, a Extrakci, ať počká.", "Tak nic, a Extrakci, ať začne.", "Něco nejdřív musím dodělat.",
                       "A dost.", "A konec.", "I kdepak.", "Nejde to.", "Je to blbě.", "Hned to stopni.", "Prosím nic.", "Ok, kašli na to.",
-                      "Pošli to v pondělí.", "Počkáme s tím na Martina."):
+                      "Pošli to v pondělí.", "Pošli mu to v pondělí.", "Řekni mu to po obědě.", "Nechci mu to teď posílat.", "A nikoli.", "Počkáme s tím na Martina."):
             self.check([], "Řekni Kompasu, ať to nasadí. " + later)
         self.check([], "Řekni kompasu, ať nasadí… ale jen jestli projdou testy", "Řekni kompasu, ať nasadí, tzn. až bude zelené CI",
                    "ať kompas pushne, nebo ne", "řekni kompasu, ať skončí, teda extrakci", "řekni kompasu, ať skončí (ale až zítra)",
@@ -2226,6 +2226,7 @@ class PlainOrderTest(unittest.TestCase):
         t = time.monotonic()
         self.check([], "řekni Kompasu, ať skončí " + "a ať " * 50000)
         self.orders("a ať kompas " * 160)
+        self.orders("a  " * 600 + "x")
         self.assertLess(time.monotonic() - t, 2)
 
     MUTANTS = {
