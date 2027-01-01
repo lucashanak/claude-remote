@@ -32,14 +32,14 @@ class TmuxProbeIntegrationTest {
     /**
      * THE wrong-session regression (c7e157b), verified against real tmux for the
      * first time. `tmux has-session -t <name>` PREFIX-matches, so with only
-     * `proj--cashy-2` alive a probe for `proj--cashy` used to answer YES — and the
+     * `proj--kasa-2` alive a probe for `proj--kasa` used to answer YES — and the
      * attach that followed dropped the user into somebody else's conversation
      * instead of rebuilding their own. The fix is the exact target `-t '=name'`.
      */
     @Test
     fun probeTmuxSessionDoesNotPrefixMatchALongerSessionName() {
-        val decoy = "proj--cashy-2"
-        val requested = "proj--cashy"
+        val decoy = "proj--kasa-2"
+        val requested = "proj--kasa"
         fixture.tmux("new-session", "-d", "-s", decoy, "sleep", "86400").also {
             assertEquals(0, it.exit, "could not create decoy session: ${it.out}")
         }

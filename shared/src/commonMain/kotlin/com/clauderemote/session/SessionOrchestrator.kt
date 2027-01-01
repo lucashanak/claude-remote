@@ -1628,7 +1628,7 @@ class SessionOrchestrator(
     /**
      * Opens a tab for a tmux session the server runs but no tab of this device shows (the server list, Velín, "connect
      * all"). Folder, mode, model, account and conversation come from the server's manifest entry, as for a parked tab
-     * ([adoptParked]). The name alone holds only the folder's last segment (`lucas` for /home/lucas: the in-place
+     * ([adoptParked]). The name alone holds only the folder's last segment (`user` for /home/user: the in-place
      * restart then cd'd into a folder that does not exist, HA revize 2026-12-05) and no conversation (the tab minted a
      * new UUID), and the next manifest push — incoming wins — wrote both guesses over the server's truth. No entry or
      * no answer = the name's guess, as before.
@@ -2826,8 +2826,8 @@ class SessionOrchestrator(
         // detached create, which must not exit their shell. A tmux client that ends with status 0 (a detach) is not covered.
         fun orExit(cmd: String) = "{ $cmd; } || exit 1"
         // A relaunch cds into the manifest's folder when the tab holds a relative one of the same last segment
-        // ([folderForRebuild]): the HA revize tab held `lucas`, and after the tmux death of 2026-12-08 this device
-        // created the session itself with `cd 'lucas'`, which failed and left a bare prompt.
+        // ([folderForRebuild]): the HA revize tab held `user`, and after the tmux death of 2026-12-08 this device
+        // created the session itself with `cd 'user'`, which failed and left a bare prompt.
         val rebuildFolder = if (decision is TmuxLaunchDecision.Rebuild) folderForRebuild(session) else session.folder
         val command = when (decision) {
             is TmuxLaunchDecision.ForgetClosedElsewhere -> return // unreachable: threw above
@@ -4470,19 +4470,27 @@ class SessionOrchestrator(
     /** Test seam: replaces the exec of [voiceRun] ((request, stdin) -> stdout, null = no answer). */
     internal var voiceExecForTest: (suspend (cmd: String, stdin: ByteArray) -> String?)? = null
 
+    /** Test seam of [voiceRun]: whether there is a connection to the server, null = look. */
+    internal var voiceTransportForTest: Boolean? = null
+
     /**
      * One call of `cr-voice` on Jarvis' server. What was said goes on stdin, never in the exec request nor in the log. No
      * answer may mean that it was done: every call carries an id, so it can be asked again. [background] = nobody waits for it:
-     * it gives way to what the user does, and opens no connection of its own.
+     * it gives way to what the user does, and opens no connection of its own, unless [mayConnect] and there is none at all
+     * (a full one is not "none": the call is skipped).
      */
-    internal suspend fun voiceRun(command: com.clauderemote.voice.assistant.VoiceCommand, background: Boolean = false): com.clauderemote.voice.assistant.VoiceExec {
+    internal suspend fun voiceRun(
+        command: com.clauderemote.voice.assistant.VoiceCommand, background: Boolean = false, mayConnect: Boolean = false,
+    ): com.clauderemote.voice.assistant.VoiceExec {
         val server = jarvisServer(tabManager.tabs.value, emptyList()) ?: return com.clauderemote.voice.assistant.VoiceExec.NoServer
         val exec = com.clauderemote.session.service.StdinScript.EXEC
         val stdin = com.clauderemote.session.service.StdinScript.stdin(command.script())
         voiceExecForTest?.let { return com.clauderemote.voice.assistant.VoiceExec.Ran(it(exec, stdin)) }
         val out = withContext(Dispatchers.IO) {
             try {
-                SshSessionHelper.withSession(server, 5_000, allowFresh = !background, periodic = background) { sess ->
+                val fresh = !background ||
+                    mayConnect && !(voiceTransportForTest ?: (connectionRegistry.pooledSession(server.id)?.isConnected == true))
+                SshSessionHelper.withSession(server, 5_000, allowFresh = fresh, periodic = background) { sess ->
                     com.clauderemote.session.service.PooledRemoteExec(com.clauderemote.session.service.UngatedExecChannels { sess })
                         .run(server.id, exec, stdin, totalMs = command.totalMs, paceStdin = com.clauderemote.session.service.Pace()).stdout
                 }
@@ -5213,7 +5221,7 @@ class SessionOrchestrator(
     /**
      * The folder a relaunch of [session] (Rebuild) cds into: the server's manifest entry's absolute folder when the tab
      * holds a relative folder with the same last segment ([ClaudeConfig.folderFromManifest]), else the tab's folder. A
-     * tab attached from the server list before 1.0.594 holds the name's last segment (`lucas` for /home/lucas), and the
+     * tab attached from the server list before 1.0.594 holds the name's last segment (`user` for /home/user), and the
      * in-place restart heal ([folderForRestart]) needs a running claude, which a relaunch does not have. A corrected
      * folder goes into the tab and storage. No answer = the tab's folder.
      */

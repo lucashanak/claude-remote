@@ -621,7 +621,7 @@ class TaskResultTest(Base):
         self.assertEqual(self.texts()[-1], "Úkol «Release» je hotový.")
 
     def test_title_paths_never_reach_the_alert(self):
-        tid = self.task("Oprav /home/lucas/x/y.py a ~/z")
+        tid = self.task("Oprav /home/user/x/y.py a ~/z")
         self.tick()
         self.advance(1)
         cr_task.append(self.env, {"v": 1, "at": self.fx.clock.ms, "ev": "fail", "id": tid, "by": "jarvis"})
@@ -1290,9 +1290,9 @@ class SlotAndReasonTest(Base):
 
     def setUp(self):
         super().setUp()
-        self.fx.account_dir("hanakl")
+        self.fx.account_dir("havell")
         # live 2026-12-22: claude runs on the default login, the manifest (and so `account`) names another one
-        self.me = {"name": JARVIS, "short": "jarvis", "self": True, "state": "idle", "account": "hanakl",
+        self.me = {"name": JARVIS, "short": "jarvis", "self": True, "state": "idle", "account": "havell",
                    "cfgDir": os.path.join(self.fx.home, ".claude"), "stateSince": T0 - 60000}
         self.sessions = {JARVIS: self.me}
 
@@ -1303,17 +1303,17 @@ class SlotAndReasonTest(Base):
 
     def test_the_saver_reads_the_slot_of_the_process(self):
         self.fx.usage(".claude", 5, 9)
-        self.fx.usage("hanakl", 5, 96)
+        self.fx.usage("havell", 5, 96)
         self.assertFalse(self.saver())
         self.fx.usage(".claude", 5, 96)
-        self.fx.usage("hanakl", 5, 9)
+        self.fx.usage("havell", 5, 9)
         self.assertTrue(self.saver())
-        self.me["cfgDir"] = self.fx.account_dir("hanakl")
+        self.me["cfgDir"] = self.fx.account_dir("havell")
         self.assertFalse(self.saver())
 
     def test_his_own_account_is_the_slot_of_the_process(self):
         def told(slug):
-            for s in (".claude", "hanakl", "work"):
+            for s in (".claude", "havell", "work"):
                 self.fx.usage(s, 10, 10)
             self.w = self.worker()
             self.tick()
@@ -1321,7 +1321,7 @@ class SlotAndReasonTest(Base):
             self.advance(1)
             self.tick()
             return [i["text"] for i in self.w.state["items"]] + [a["text"] for a in self.alerts()]
-        self.assertEqual(told("hanakl"), [])  # another account, and there is room elsewhere
+        self.assertEqual(told("havell"), [])  # another account, and there is room elsewhere
         self.assertEqual(len(told(".claude")), 1)
 
     def fallback_why(self, *lefts):

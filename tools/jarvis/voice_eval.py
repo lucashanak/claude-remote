@@ -6,6 +6,8 @@
 The day the cases were written for is fixed (Wed 30 Dec 2026, 15:30 Prague). Nothing is stored and nothing is sent anywhere else.
 """
 import argparse
+import tempfile
+import json
 import concurrent.futures as cf
 import datetime
 import os
@@ -17,7 +19,7 @@ import jarvislib as J  # noqa: E402
 import jarvisvoice as V  # noqa: E402
 
 NOW = V.to_ms(datetime.datetime(2026, 12, 30, 15, 30))
-SESSIONS = {"claude-server-" + s: s for s in ("soniox", "kontexta-web", "crd", "nekrachni-plus", "fyzio", "jarvis-app")}
+SESSIONS = {"claude-server-" + s: s for s in ("soniox", "korvetta-web", "crd", "nordlicht-plus", "foton", "jarvis-app")}
 OF = {"app": "open", "question": "jarvis", "none": "unsorted"}
 
 
@@ -28,9 +30,12 @@ def fits(want, got):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("cases")
-    ap.add_argument("--model", default=V.MODEL_URL)
+    ap.add_argument("--model", default=os.environ.get("JARVIS_LLM_URL"), required=not os.environ.get("JARVIS_LLM_URL"))
     a = ap.parse_args()
-    env = J.Env(environ={"HOME": "/nonexistent", "JARVIS_LLM_URL": a.model}, now_ms=lambda: NOW)
+    voice_dir = tempfile.mkdtemp()
+    with open(os.path.join(voice_dir, "config.json"), "w") as f:
+        json.dump({"modelUrl": a.model}, f)
+    env = J.Env(environ={"HOME": "/nonexistent", "JARVIS_VOICE_DIR": voice_dir}, now_ms=lambda: NOW)
     v = V.Voice(env, spawn=lambda: None, sessions=lambda e, n: SESSIONS)
 
     def one(text):

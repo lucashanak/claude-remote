@@ -113,8 +113,8 @@ object TmuxNameParser {
      * Minting a name tmux will rename means the launching tab points at a
      * session that does not exist — every probe, attach and kill for it fails —
      * and the remote scan discovers the renamed session as an unknown one and
-     * opens a SECOND tab for it. That is the `nekrachni.plus` /
-     * `nekrachni_plus` duplicate. Substitute up front so what the client stores
+     * opens a SECOND tab for it. That is the `nordlicht.plus` /
+     * `nordlicht_plus` duplicate. Substitute up front so what the client stores
      * is what tmux will actually hold.
      */
     fun sanitize(tmuxName: String): String = tmuxName.replace('.', '_').replace(':', '_')

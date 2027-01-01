@@ -34,6 +34,7 @@ internal class DesktopVoiceCapture : VoiceCapture {
         mine.engine = DesktopDictation(
             apiKey = desktopSonioxApiKey(),
             silenceMs = desktopDictationSilenceMs(),
+            onListening = { if (running === mine) listener.onOpen() },
             onPartial = { if (running === mine) listener.onPartial(it) },
             onFinal = { end { listener.onFinal(it) } },
             onError = { end { mine.engine.stop(); listener.onError(it) } },

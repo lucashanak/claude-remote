@@ -38,14 +38,13 @@ sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 import jarvisalert as JA  # noqa: E402
 import jarvislib as J  # noqa: E402
 
-MODEL_URL = "http://192.168.1.94:8085/v1"
 MODEL = "auto"
 TIMEOUT_MS = 15000  # a model that is not loaded needs ~10.5 s for its first answer (measured), a warm one 0.2 s
 NAMES_MS = 2500
 WARM_S = 60
 MODEL_TEXT_MAX = 64 * 1024
-WIKI_URLS = ("http://192.168.1.9:3000/api", "https://wiki.hanaktech.org/api")
-COLLECTION = "27256240-bfed-4024-8d5b-36d83c1f524c"  # Private
+TOKEN_FILE, TOKEN_KEY = "~/.config/outline.env", "OUTLINE_TOKEN"  # where the wiki's key is, unless config.json says
+NO_MODEL = "Model není na serveru nastavený, diktát zůstává nezařazený."
 WIKI_TIMEOUT_S = 15
 USER_AGENT = "cr-voice/1"
 ANSWER_MAX = 1024 * 1024
@@ -171,7 +170,7 @@ def live_sessions(env, now):
 
 
 def _heard(token, spoken):
-    """Is a word of a session's name among the spoken words, declined or not ("fyziu", "Kontextě")?"""
+    """Is a word of a session's name among the spoken words, declined or not ("fotonu", "Korvettě")?"""
     need = max(min(len(token), 3), len(token) - 2)
     return any(len(os.path.commonprefix([token, w])) >= need and len(w) <= len(token) + 4 for w in spoken)
 
@@ -274,9 +273,12 @@ def post(url, body, headers, seconds, limit):
     return got
 
 
-def chat(cfg, messages, max_tokens, seconds):
+def chat(cfg, messages, max_tokens, seconds, thinking=False):
+    if not cfg["modelUrl"]:
+        raise NoAnswer("no-model", True)
     return post(cfg["modelUrl"].rstrip("/") + "/chat/completions", {
-        "model": cfg["model"], "temperature": 0, "max_tokens": max_tokens, "chat_template_kwargs": {"enable_thinking": False},
+        "model": cfg["model"], "temperature": 0, "max_tokens": max_tokens,
+        **({} if thinking else {"chat_template_kwargs": {"enable_thinking": False}}),
         "messages": messages}, {"Authorization": "Bearer sk-local"}, seconds, ANSWER_MAX)
 
 
@@ -415,17 +417,59 @@ def is_off(env):
     return os.path.lexists(os.path.join(env.cr, "voice.off"))
 
 
+def dictating(env):
+    """A dictation is under way: a refresh of the wiki's index holds back, its model would push the sorting one out."""
+    with contextlib.suppress(OSError):
+        os.makedirs(data_dir(env), mode=0o700, exist_ok=True)
+        with open(os.path.join(data_dir(env), "dictation"), "w") as f:
+            f.write(str(env.now_ms()))
+
+
+def dictated(env):
+    """When a dictation was last heard of (ms), 0 = never."""
+    try:
+        with open(os.path.join(data_dir(env), "dictation")) as f:
+            return int(f.read())
+    except (OSError, ValueError):
+        return 0
+
+
 def config(env):
     c = J.read_json(os.path.join(data_dir(env), "config.json"), {})
     c = c if isinstance(c, dict) else {}
     url = lambda u: isinstance(u, str) and u.startswith(("http://", "https://"))  # noqa: E731
     wiki = [u.rstrip("/") for u in c.get("wikiUrls") or [] if url(u)] if isinstance(c.get("wikiUrls"), list) else []
     ms = c.get("timeoutMs")
-    return {"modelUrl": c["modelUrl"] if url(c.get("modelUrl")) else env.environ.get("JARVIS_LLM_URL") or MODEL_URL,
+    string = lambda k, d: c[k] if isinstance(c.get(k), str) and c[k] else d  # noqa: E731
+    token = string("tokenFile", TOKEN_FILE)
+    # no address and no collection of its own: what config.json does not name is off
+    return {"modelUrl": c["modelUrl"] if url(c.get("modelUrl")) else None,
             "model": c["model"] if isinstance(c.get("model"), str) and c["model"] else MODEL,
-            "wikiUrls": wiki or list(WIKI_URLS),
-            "collectionId": c["collectionId"] if isinstance(c.get("collectionId"), str) and c["collectionId"] else COLLECTION,
+            "wikiUrls": wiki,
+            "collectionId": string("collectionId", None),
+            "tokenFile": os.path.join(env.home, token[2:] if token.startswith("~/") else token),
+            "tokenKey": string("tokenKey", TOKEN_KEY),
             "timeoutMs": ms if isinstance(ms, int) and not isinstance(ms, bool) and 100 <= ms <= 15000 else TIMEOUT_MS}
+
+
+def public_url(cfg):
+    """The https address of the wiki, the only one the app opens a link to; None = none."""
+    secure = next((u for u in cfg["wikiUrls"] if u.startswith("https://")), None)
+    return secure and re.sub(r"/api$", "", secure)
+
+
+def notes_ready(cfg):
+    return bool(cfg["wikiUrls"] and cfg["collectionId"])
+
+
+def notes_held(env):
+    """Why no note can be written to the wiki, in Czech; None = the settings are there."""
+    if notes_ready(config(env)):
+        return None
+    path = os.path.join(data_dir(env), "config.json")
+    if os.path.lexists(path) and not isinstance(J.read_json(path, None), dict):
+        return "Nastavení serveru (voice/config.json) nejde přečíst, poznámka čeká."
+    return "Wiki není na serveru nastavená, poznámka čeká."
 
 
 def read_lines(path):
@@ -559,7 +603,7 @@ class Picture:
             elif ev == "result" and did in self.dicts:
                 d = self.dicts[did]
                 if d["state"] is None and not d["items"] or e.get("retry"):
-                    d.update(state=e.get("state"), items=[i["id"] for i in e["items"]], n=d["n"] + 1)
+                    d.update(state=e.get("state"), items=[i["id"] for i in e["items"]], n=d["n"] + 1, why=e.get("why"))
                     self.items.update({i["id"]: i for i in e["items"]})
             elif ev == "item" and isinstance(e.get("item"), dict):
                 it = e["item"]
@@ -599,7 +643,8 @@ class Picture:
     def view_dict(self, did):
         d = self.dicts[did]
         items = [] if d.get("raw") and d["state"] == "busy" else [self.view_item(i) for i in d["items"]]
-        return {"id": did, "at": d["at"], "state": d["state"], "text": d["text"], "items": items}
+        why = {"message": NO_MODEL} if d["state"] == "unsorted" and d.get("why") == "no-model" else {}
+        return {"id": did, "at": d["at"], "state": d["state"], "text": d["text"], "items": items, **why}
 
     def view_reminder(self, rid):
         r = self.reminders[rid]
@@ -619,10 +664,11 @@ class Picture:
 
 
 class Voice:
-    def __init__(self, env, spawn=None, ask=ask_model, sessions=live_sessions, sleep=time.sleep, spawn_warm=None):
+    def __init__(self, env, spawn=None, ask=ask_model, sessions=live_sessions, sleep=time.sleep, spawn_warm=None, spawn_wiki=None):
         self.env, self.dir = env, data_dir(env)
         self.spawn = spawn or (lambda: spawn_flush(env))
         self.spawn_warm = spawn_warm or (lambda: spawn_child(env, "warm"))
+        self.spawn_wiki = spawn_wiki or (lambda verb: spawn_child(env, verb))
         self.ask, self.sessions, self.sleep = ask, sessions, sleep
         self.reminders = JA.Reminders(env)
 
@@ -741,6 +787,7 @@ class Voice:
                     return p.view_dict(did)
                 if not mine:
                     return dict(p.view_dict(did), state="busy", items=[])
+            dictating(self.env)
             items, state, why = self.classify(d["text"], did, d["at"])
             now = self.env.now_ms()
             with self.lock():
@@ -813,6 +860,7 @@ class Voice:
         True = it is on its way. `wait` = that child."""
         if is_off(self.env):
             return False
+        dictating(self.env)
         with self.lock("warm.lock", wait_s=0) as mine:
             if mine and wait:
                 with contextlib.suppress(NoAnswer):  # the dictation will find out by itself
@@ -1075,9 +1123,13 @@ class Voice:
         waits = [d for d in p.dicts.values() if d["state"] != "blocked" and any(p.items[i]["state"] == "waiting" for i in d["items"])]
         waits.sort(key=lambda d: -d["at"])
         notes = sorted((n for n in p.notes.values() if n["state"] != "cancelled"), key=lambda n: -n["at"])
-        return {"enabled": not is_off(self.env), "now": now, "todos": todos,
+        held, address_ = notes_held(self.env), public_url(config(self.env))
+        shown = [p.view_note(n["id"]) for n in notes[:20]]
+        if held:
+            shown = [dict(n, message=held) if n["state"] != "written" else n for n in shown]
+        return {"enabled": not is_off(self.env), "now": now, "todos": todos, **({"wikiUrl": address_} if address_ else {}),
                 "reminders": [p.view_reminder(r["id"]) for r in sorted(p.reminders.values(), key=lambda r: r["due"]) if r["state"] == "open"],
-                "inbox": [p.view_dict(d["id"]) for d in waits[:50]], "notes": [p.view_note(n["id"]) for n in notes[:20]]}
+                "inbox": [p.view_dict(d["id"]) for d in waits[:50]], "notes": shown}
 
     # ------------------------------------------------------------------ the wiki
 
@@ -1085,6 +1137,8 @@ class Voice:
         """Writes the notes that are due, one flusher at a time. The number written. `wait` = the child of a submit: it stays
         until the undo of its note, and of others dictated meanwhile, is over."""
         done = 0
+        cfg = config(self.env)
+        wait = wait and notes_ready(cfg)  # without a wiki there is nothing to wait for
         for k in range(20 if wait else 1):
             if wait:
                 due = next_due(self.env)
@@ -1110,17 +1164,18 @@ class Voice:
             if not mine:
                 return None
             while not is_off(self.env):
-                now = self.env.now_ms()
+                now, cfg = self.env.now_ms(), config(self.env)
+                ready = notes_ready(cfg)  # else the notes wait
                 with self.lock():
                     p = self.load(now)
-                    due = [n for n in p.notes.values() if n["state"] in WAITING and n["due"] <= now]
+                    due = [n for n in p.notes.values() if ready and n["state"] in WAITING and n["due"] <= now]
                     if not due:
                         break
                     n = min(due, key=lambda n: (n["at"], n["id"]))
                     # claimed: from here on an undo is too late, and a flusher that dies here leaves "maybe written"
                     append_lines(self.path("outbox.jsonl"), [{"v": 1, "ev": "writing", "id": n["id"], "at": now}])
                 try:
-                    url = Wiki(self.env, config(self.env), p.docs, self._doc).write(n)
+                    url = Wiki(self.env, cfg, p.docs, self._doc).write(n)
                     ev = {"ev": "written", "url": url}
                     done += 1
                 except NoAnswer as e:
@@ -1195,12 +1250,12 @@ class Wiki:
         self.env, self.cfg, self.docs, self.remember = env, cfg, docs, remember
         self.base = None
         secure = [u for u in cfg["wikiUrls"] if u.startswith("https://")]
-        self.public = re.sub(r"/api$", "", (secure or cfg["wikiUrls"])[0])
+        self.public = re.sub(r"/api$", "", (secure or cfg["wikiUrls"] or [""])[0])
 
     def _token(self):
         try:
-            with open(os.path.join(self.env.home, ".config", "outline-hanaktech.env"), encoding="utf-8") as f:
-                m = re.search(r"^\s*(?:export\s+)?OUTLINE_HANAKTECH_TOKEN\s*=\s*[\"']?([\x21\x23-\x26\x28-\x7e]+)", f.read(), re.M)
+            with open(self.cfg["tokenFile"], encoding="utf-8") as f:
+                m = re.search(r"^\s*(?:export\s+)?" + re.escape(self.cfg["tokenKey"]) + r"\s*=\s*[\"']?([\x21\x23-\x26\x28-\x7e]+)", f.read(), re.M)
         except (OSError, ValueError):
             m = None
         if not m:
@@ -1324,7 +1379,7 @@ class FlushTrigger:
             key = None
         if key != self.key:
             self.key, self.due = key, next_due(self.env) if key else None
-        go = self.due is not None and self.due + 2000 <= now  # the child of the submit goes first
+        go = self.due is not None and self.due + 2000 <= now and notes_ready(config(self.env))  # the child of the submit goes first
         if not go:
             try:
                 go = now - os.stat(os.path.join(d, "pruned")).st_mtime * 1000 >= DAY_MS

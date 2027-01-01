@@ -1025,7 +1025,7 @@ class AlertWorker:
                           text=f"Otázka od {short} mezitím přestala platit, vaši odpověď jsem neposlal.{box}"
                           if ev == "question-gone" else
                           f"Vaši odpověď pro {short} se do půl hodiny nepodařilo doručit, neposlal jsem ji.{box}")
-            if rec.get("auto") == "push" and rec.get("inBox") and ev in ("push-gone", "expired"):
+            if rec.get("auto") in ("push", "restart") and rec.get("inBox") and ev in ("push-gone", "restart-gone", "expired"):
                 self._add(now, src="approve", sub="push", name=rec.get("to"), at=e["at"],
                           text=f"Popohnání {J.short_name(rec.get('to') or '?')} jsem zastavil, ale můj řádek zůstal v jejím "
                                f"poli. Smažte ho, prosím.")
@@ -1903,8 +1903,8 @@ class AlertWorker:
         out = []
         try:
             for e in self.mail.auto_steps(since, until):
-                if e.get("kind") == "push":
-                    continue  # F6b: Lukáš approved the goal with this rule; the delta, the morning line and the audit show it
+                if e.get("kind") in self.M.SHORT_AUTO:
+                    continue  # a restart has its own line (jarvisrestart); F6b: Lukáš approved the goal with this rule; the delta, the morning line and the audit show it
                 short = J.short_name(e.get("to") or "") if e.get("to") else "session"
                 text = (f"Poslal jsem {short} pokyn pokračovat po obnově limitu" if e.get("kind") == "resume"
                         else f"Popohnal jsem {short} k dokončení úkolu")

@@ -27,12 +27,12 @@ from jarvis_fixtures import T0  # noqa: E402
 
 JARVIS, TARGET = TM.JARVIS, TM.TARGET
 MIN = 60 * 1000
-A, B, C = "a@alfa.cz", "b@beta.cz", "c@gama.cz"
+A, B, C = "a@alfa.xx", "b@beta.xx", "c@gama.xx"
 
 # what `capture-pane -p` showed on 2026-11-11 on `claude-server-~-yolo` (8 sessions like it)
 TRUST_SCREEN = """────────────────────────────────────────────────────────────────────────────────
  Accessing workspace:
- /home/lucas
+ /home/user
  Quick safety check: Is this a project you created or one you trust? (Like your
  own code, a well-known open source project, or work from your team). If not,
  take a moment to review what's in this folder first.
@@ -57,7 +57,7 @@ class Base(TM.Base):
             with open(os.path.join(d, ".claude.json"), "w") as f:
                 json.dump({"oauthAccount": {"emailAddress": mail}, "projects": {}}, f)
         with open(os.path.join(self.fx.home, ".claude.json"), "w") as f:
-            json.dump({"oauthAccount": {"emailAddress": "lukas@default.cz"}}, f)
+            json.dump({"oauthAccount": {"emailAddress": "libor@default.example"}}, f)
         self.w = JC.AccountWorker(self.env, mail=self.m)
         self.cur = A
 
@@ -113,17 +113,17 @@ class UsageTest(Base):
     def test_the_default_login_is_read_with_its_email(self):
         self.usage("default", 12, 34)
         u = J.read_usage(self.env, self.fx.clock.ms).get("default") or {}
-        self.assertEqual((u.get("fiveHour"), u.get("email")), (12, "lukas@default.cz"))
+        self.assertEqual((u.get("fiveHour"), u.get("email")), (12, "libor@default.example"))
         self.usage(A, 1, 2)
         self.assertEqual(J.read_usage(self.env, self.fx.clock.ms)[A]["email"], A)
         out = io.StringIO()
         cr_digest.main(["usage"], env=self.env, out=out)
-        self.assertIn("výchozí (lukas@default.cz) 5h 12 %", out.getvalue())
+        self.assertIn("výchozí (libor@default.example) 5h 12 %", out.getvalue())
 
     def test_the_email_never_comes_from_credentials(self):
         d = self.fx.account_dir(B)
         with open(os.path.join(d, ".credentials.json"), "w") as f:
-            f.write('{"oauthAccount": {"emailAddress": "secret@x.cz"}}')
+            f.write('{"oauthAccount": {"emailAddress": "secret@x.xx"}}')
         with mock.patch("builtins.open", wraps=open) as op:
             J._EMAIL_CACHE.clear()
             J.account_email(self.env, B)
@@ -133,7 +133,7 @@ class UsageTest(Base):
 class SlotsTest(Base):
     def test_fewer_than_two_valid_slots_is_off(self):
         self.usage(A, 95, 95)
-        self.slots(A, "../etc", "/abs/path", "nobody@x.cz", A)
+        self.slots(A, "../etc", "/abs/path", "nobody@x.xx", A)
         self.tick()
         self.assertEqual(self.w.summary["autopick"], "off: méně než 2 účty")
         self.assertIsNone(self.request())

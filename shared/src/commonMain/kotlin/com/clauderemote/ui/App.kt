@@ -974,10 +974,12 @@ fun App(
         val v = voice ?: return
         val phase by v.phase.collectAsState()
         val off by v.serverOff.collectAsState()
-        if (!voiceButtonShown(voiceOn, off, phase, keyboardOpen(), dialog)) return
+        val keyboard = keyboardOpen()
+        if (!voiceButtonShown(voiceOn, off, phase, keyboard && screen == com.clauderemote.storage.VoiceButtonScreen.LAUNCHER, dialog)) return
+        val hideKeyboard = rememberHideKeyboard()
         VoiceButton(
             voicePlaces[screen], onPlace = { voicePlaces[screen] = it; appSettings.setVoiceButtonPlace(screen, it) },
-            onDictate = { v.dictate(voiceCapture) },
+            onDictate = { if (keyboard) hideKeyboard(); v.dictate(voiceCapture) },
             onJarvis = { openQuick(com.clauderemote.session.QuickTarget.JARVIS_TALK) },
             modifier = modifier, home = home,
         )
@@ -1455,7 +1457,7 @@ fun App(
         HostKeyBannerColumn(onEditServer = { id ->
             serverStorage.getServer(id)?.let { editingServer = it; showServerDialog = true }
         }) {
-        Box(modifier = Modifier.weight(1f).fillMaxWidth().then(invertModifier).onPreviewKeyEvent { e ->
+        Box(modifier = Modifier.fillMaxSize().then(invertModifier).onPreviewKeyEvent { e ->
             when (AppShortcuts.match(e)) {
                 AppShortcut.JARVIS -> { openJarvis(); true }
                 AppShortcut.VELIN -> { openVelin(); true }
@@ -1963,8 +1965,13 @@ fun App(
                         chatOverlay = {
                             VoiceButtonOn(com.clauderemote.storage.VoiceButtonScreen.CHAT, dialog = awaitingChoice, home = VOICE_BUTTON_CHAT)
                         },
+                        // Claude's questions are answered in the terminal too
+                        terminalOverlay = {
+                            VoiceButtonOn(com.clauderemote.storage.VoiceButtonScreen.TERMINAL, dialog = awaitingChoice, home = VOICE_BUTTON_TERMINAL)
+                        },
+                        onDictateInBar = if (voiceButtonOn) ({ voiceStarter?.key() }) else null,
                         // not while the button only hides for a moment (a dictation, a dialog): the chat would jump
-                        chatEndRoom = if (voiceButtonOn && !keyboardOpen()) voiceButtonRoom(voicePlaces[com.clauderemote.storage.VoiceButtonScreen.CHAT]) else 0.dp,
+                        chatEndRoom = if (voiceButtonOn) voiceButtonRoom(voicePlaces[com.clauderemote.storage.VoiceButtonScreen.CHAT]) else 0.dp,
                         onTerminalCovers = { terminalOverVoice = it },
                         dialogs = dialogs,
                         onDialogAct = { sid, shown, act -> sessionOrchestrator.dialogCards.answer(sid, shown, act) },
@@ -2271,6 +2278,14 @@ fun App(
                 }
             }
         }
+
+        // above the "+", never over it nor over the top bar
+        if (currentScreen == Screen.LAUNCHER) VoiceButtonOn(
+            com.clauderemote.storage.VoiceButtonScreen.LAUNCHER, dialog = false, home = VOICE_BUTTON_LAUNCHER, modifier = Modifier.windowInsetsPadding(insets).padding(top = 64.dp),
+        )
+        if (voice != null && voiceDesk != null) VoicePanel(
+            voice, voiceCapture, voiceTargets, voiceDesk, onTasks = { currentScreen = Screen.VOICE_TASKS }, overTerminal = terminalOverVoice, onOpenUrl = onOpenUrl,
+        )
         }
 
         // Server add/edit dialog
@@ -2421,14 +2436,6 @@ fun App(
                 action = renameRetry?.action ?: RENAME_CS,
             )
         }
-
-        // above the "+", never over it nor over the top bar
-        if (currentScreen == Screen.LAUNCHER) VoiceButtonOn(
-            com.clauderemote.storage.VoiceButtonScreen.LAUNCHER, dialog = false, home = VOICE_BUTTON_LAUNCHER, modifier = Modifier.windowInsetsPadding(insets).padding(top = 64.dp),
-        )
-        if (voice != null && voiceDesk != null) VoicePanel(
-            voice, voiceCapture, voiceTargets, voiceDesk, onTasks = { currentScreen = Screen.VOICE_TASKS }, overTerminal = terminalOverVoice,
-        )
 
         AppErrorDialog(appError, onDismiss = { appError = null })
 

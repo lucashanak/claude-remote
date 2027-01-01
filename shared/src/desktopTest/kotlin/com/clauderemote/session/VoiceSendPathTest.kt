@@ -24,6 +24,7 @@ import com.clauderemote.session.service.StdinScript
 import com.clauderemote.storage.FakeKeyValueStore
 import com.clauderemote.storage.ServerStorage
 import com.clauderemote.storage.SessionStorage
+import com.clauderemote.util.FileLogger
 import com.clauderemote.voice.assistant.VoiceCommand
 import com.clauderemote.voice.assistant.VoiceExec
 import com.clauderemote.voice.assistant.VoiceSendResult
@@ -188,5 +189,39 @@ class VoiceSendPathTest {
             o.voiceRun(VoiceCommand.state())
             assertEquals(ExecKind.SHORT, kinds.last())
         } finally { SshSessionHelper.execChannelsProvider = saved }
+    }
+
+    /** A poll that may connect does so only with no connection at all: a full one is skipped like any other poll. */
+    @Test fun aPollMayConnectOnlyWhereThereIsNoConnection() = runBlocking {
+        val failures = CopyOnWriteArrayList<String>()
+        var gate = ExecUnavailableReason.NOT_UP
+        val saved = SshSessionHelper.execChannelsProvider
+        val savedRunner = SshSessionHelper.fallbackRunner
+        val savedLog = FileLogger.platformLog
+        try {
+            FileLogger.platformLog = { _, _, message, _ -> if ("cr-voice" in message) failures += message.substringAfter("failed: ") }
+            SshSessionHelper.fallbackRunner = null
+            SshSessionHelper.execChannelsProvider = { object : ExecChannels {
+                override suspend fun <T> use(serverId: String, kind: ExecKind, acquireTimeoutMs: Long, block: suspend (com.jcraft.jsch.Channel) -> T): T = error("not used")
+                override suspend fun <T> withPermit(serverId: String, kind: ExecKind, acquireTimeoutMs: Long, block: suspend (com.jcraft.jsch.Session) -> T): T {
+                    assertEquals(ExecKind.POLL, kind)
+                    throw ExecUnavailable(gate)
+                }
+            } }
+            suspend fun poll(transport: Boolean, mayConnect: Boolean): String {
+                failures.clear(); o.voiceTransportForTest = transport
+                o.voiceRun(VoiceCommand.answer("q"), background = true, mayConnect = mayConnect)
+                return failures.single()
+            }
+            assertEquals("ExecUnavailable", poll(transport = true, mayConnect = true), "no room: skipped")
+            assertEquals("ExecUnavailable", poll(transport = false, mayConnect = false))
+            assertTrue(poll(transport = false, mayConnect = true) != "ExecUnavailable", "a connection was tried")
+            gate = ExecUnavailableReason.GATE_TIMEOUT
+            assertEquals("ExecUnavailable", poll(transport = false, mayConnect = true), "the gate is full")
+        } finally {
+            SshSessionHelper.execChannelsProvider = saved
+            SshSessionHelper.fallbackRunner = savedRunner
+            FileLogger.platformLog = savedLog
+        }
     }
 }

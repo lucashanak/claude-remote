@@ -1,11 +1,14 @@
 #!/usr/bin/env python3
-"""cr-voice: the voice assistant's server tool (docs/architecture.md "Voice assistant"; the work is in jarvisvoice.py).
+"""cr-voice: the voice assistant's server tool (docs/architecture.md "Voice assistant"; the work is in jarvisvoice.py and jarviswiki.py).
 
     cr-voice submit   <- {"v":1,"id":"<uuid>","text":"…","at":<ms said, optional>}      a dictation: stored, then sorted
     cr-voice act      <- {"v":1,"op":"<uuid>","do":"undo|change|discard|retry|sent|add|done|reopen|edit|delete","id":…,…}
     cr-voice state                                                                       all the tasks screen shows
+    cr-voice ask      <- {"v":1,"id":"<uuid>","text":"…"}                                 a question over the wiki: the documents
+    cr-voice answer   <- {"v":1,"id":"<uuid>"}                                            what became of it (jarviswiki.py)
     cr-voice warm                                                                        a dictation starts: gets the model loaded
     cr-voice flush [--wait]                                                              writes the due notes to the wiki
+    cr-voice wiki-refresh | wiki-answer [--wait]                                          the detached children of the above
 
 JSON on stdin, ONE line of JSON on stdout. Exit 0 for every answered request (`"ok":false` with `error` and a Czech
 `message` too), 1 only for an internal error. Nothing dictated is ever logged or printed to stderr.
@@ -17,9 +20,10 @@ import sys
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 import jarvislib as J  # noqa: E402
 import jarvisvoice as V  # noqa: E402
+import jarviswiki as W  # noqa: E402
 
 STDIN_MAX = 1024 * 1024
-VERBS = ("submit", "act", "state", "warm", "flush")
+VERBS = ("submit", "act", "state", "warm", "flush", "ask", "answer", "wiki-refresh", "wiki-answer")
 
 
 def request(stream):
@@ -33,6 +37,15 @@ def request(stream):
     return d
 
 
+def beside(fn, v):
+    """The wiki's part of a verb that is not about it: whatever goes wrong there, the verb answers."""
+    try:
+        return fn(v)
+    except Exception as e:  # noqa: BLE001
+        sys.stderr.write(f"cr-voice: wiki: {type(e).__name__}\n")
+        return None
+
+
 def main(argv=None, env=None, stdin=None, out=None, voice=None):
     argv = sys.argv[1:] if argv is None else argv
     out = out or sys.stdout
@@ -44,10 +57,19 @@ def main(argv=None, env=None, stdin=None, out=None, voice=None):
         v = voice or V.Voice(env or J.Env())
         if argv[0] in ("submit", "act"):
             ans = getattr(v, argv[0])(request(stdin or sys.stdin.buffer))
+        elif argv[0] == "ask":
+            ans = W.ask(v, request(stdin or sys.stdin.buffer))
+        elif argv[0] == "answer":
+            ans = W.answer(v, request(stdin or sys.stdin.buffer))
         elif argv[0] == "state":
             ans = v.state()
+            ans["wiki"] = beside(W.for_state, v)
         elif argv[0] == "warm":
             ans = {"warming": v.warm(wait="--wait" in argv)}
+        elif argv[0] == "wiki-refresh":
+            ans = {"embedded": W.refresh(v)}
+        elif argv[0] == "wiki-answer":
+            ans = {"answered": W.answer_pending(v)}
         else:
             ans = {"written": v.flush(wait="--wait" in argv)}
         ans = {"v": 1, "ok": True, **ans}

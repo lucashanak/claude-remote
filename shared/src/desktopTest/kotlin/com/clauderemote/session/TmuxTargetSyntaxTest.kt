@@ -9,8 +9,8 @@ import kotlin.test.assertTrue
  *
  * tmux resolves `-t name` as exact → **prefix** → fnmatch, so an operation
  * aimed at session `x` silently hits `x-2` when `x` itself doesn't exist.
- * Measured on tmux 3.5a: `kill-session -t 'proj--cashy'` killed the session
- * named `proj--cashy-2`. In this app that means the user's WRONG Claude session
+ * Measured on tmux 3.5a: `kill-session -t 'proj--kasa'` killed the session
+ * named `proj--kasa-2`. In this app that means the user's WRONG Claude session
  * gets killed, renamed, scrolled or reported on. `=` forces an exact match.
  *
  * Why a source scan rather than ordinary unit tests: this defect has now been

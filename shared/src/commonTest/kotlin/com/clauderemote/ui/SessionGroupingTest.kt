@@ -32,9 +32,9 @@ class SessionGroupingTest {
 
     /** The real shape from the reported screenshot, trimmed. */
     private fun fleet() = listOf(
-        entry("kontexta", "deploy"),
-        entry("kontexta", "citace63"),
-        entry("kontexta", "migrace"),
+        entry("korvetta", "deploy"),
+        entry("korvetta", "citace63"),
+        entry("korvetta", "migrace"),
         entry("backendV2", "fff"),
         entry("backendV2", "DB PROD"),
         entry("actions", ""),
@@ -59,9 +59,9 @@ class SessionGroupingTest {
         // The point of the whole option: nine sessions in one folder, and the
         // one touched an hour ago should not be alphabetically last.
         val entries = listOf(
-            activeEntry("kontexta", "aaa-oldest", 1_000),
-            activeEntry("kontexta", "zzz-newest", 9_000),
-            activeEntry("kontexta", "mmm-middle", 5_000),
+            activeEntry("korvetta", "aaa-oldest", 1_000),
+            activeEntry("korvetta", "zzz-newest", 9_000),
+            activeEntry("korvetta", "mmm-middle", 5_000),
         )
         val rows = SessionGrouping.build(entries, collapsed = emptySet(), sortByRecency = true)
         assertEquals(listOf("zzz-newest", "mmm-middle", "aaa-oldest"), rows.aliases())
@@ -89,7 +89,7 @@ class SessionGroupingTest {
     fun sessionsWithNoActivityStampKeepTheAlphabeticalOrder() {
         // A server whose tmux didn't report activity (all zeros) must not end up
         // in an arbitrary order — it falls back to the old, predictable one.
-        val entries = listOf(entry("kontexta", "ccc"), entry("kontexta", "aaa"), entry("kontexta", "bbb"))
+        val entries = listOf(entry("korvetta", "ccc"), entry("korvetta", "aaa"), entry("korvetta", "bbb"))
         assertEquals(
             listOf("aaa", "bbb", "ccc"),
             SessionGrouping.build(entries, collapsed = emptySet(), sortByRecency = true).aliases(),
@@ -101,9 +101,9 @@ class SessionGroupingTest {
         // "Needs you" is the section read under time pressure, so the newest
         // prompt belongs at its top too.
         val entries = listOf(
-            activeEntry("kontexta", "old-prompt", 1_000).copy(needsAttention = true),
-            activeEntry("kontexta", "new-prompt", 9_000).copy(needsAttention = true),
-            activeEntry("kontexta", "quiet", 5_000),
+            activeEntry("korvetta", "old-prompt", 1_000).copy(needsAttention = true),
+            activeEntry("korvetta", "new-prompt", 9_000).copy(needsAttention = true),
+            activeEntry("korvetta", "quiet", 5_000),
         )
         val rows = SessionGrouping.build(entries, collapsed = emptySet(), sortByRecency = true)
         assertEquals(listOf("new-prompt", "old-prompt"), rows.aliases().take(2))
@@ -114,7 +114,7 @@ class SessionGroupingTest {
     @Test
     fun foldersWithSeveralSessionsGetAHeaderAndSingletonsDoNot() {
         val rows = SessionGrouping.build(fleet(), collapsed = emptySet())
-        assertEquals(listOf("backendV2", "kontexta"), rows.headers().map { it.label })
+        assertEquals(listOf("backendV2", "korvetta"), rows.headers().map { it.label })
         // The singletons are still there, just without a header of their own.
         assertTrue(rows.items().any { it.entry.folderKey == "actions" })
         assertTrue(rows.items().any { it.entry.folderKey == "iam-notbroke" })
@@ -139,7 +139,7 @@ class SessionGroupingTest {
             }
         }
         assertEquals(
-            listOf("H:backendv2", "  in", "  in", "H:kontexta", "  in", "  in", "  in",
+            listOf("H:backendv2", "  in", "  in", "H:korvetta", "  in", "  in", "  in",
                    "OTHER", "  loose", "  loose"),
             shape,
         )
@@ -150,15 +150,15 @@ class SessionGroupingTest {
     fun groupedRowsAreMarkedSoTheyCanDropTheFolderPrefix() {
         val rows = SessionGrouping.build(fleet(), collapsed = emptySet())
         val grouped = rows.items().filter { it.inGroup }.map { it.entry.folderKey }.distinct()
-        assertEquals(listOf("backendv2", "kontexta"), grouped.sorted())
+        assertEquals(listOf("backendv2", "korvetta"), grouped.sorted())
         assertTrue(rows.items().filterNot { it.inGroup }.all { it.entry.folderKey in setOf("actions", "iam-notbroke") })
     }
 
     @Test
     fun sessionsAreOrderedByFolderThenAlias() {
         val rows = SessionGrouping.build(fleet(), collapsed = emptySet())
-        val kontexta = rows.items().filter { it.entry.folderKey == "kontexta" }.map { it.entry.alias }
-        assertEquals(listOf("citace63", "deploy", "migrace"), kontexta)
+        val korvetta = rows.items().filter { it.entry.folderKey == "korvetta" }.map { it.entry.alias }
+        assertEquals(listOf("citace63", "deploy", "migrace"), korvetta)
     }
 
     /**
@@ -204,12 +204,12 @@ class SessionGroupingTest {
 
     @Test
     fun collapsingAFolderHidesItsRowsButKeepsTheHeaderAndTheCount() {
-        val key = SessionGrouping.groupKey("srv", "kontexta")
+        val key = SessionGrouping.groupKey("srv", "korvetta")
         val rows = SessionGrouping.build(fleet(), collapsed = setOf(key))
-        val header = rows.headers().single { it.label == "kontexta" }
+        val header = rows.headers().single { it.label == "korvetta" }
         assertTrue(header.collapsed)
         assertEquals(3, header.total, "the count must still tell the truth when collapsed")
-        assertTrue(rows.items().none { it.entry.folderKey == "kontexta" })
+        assertTrue(rows.items().none { it.entry.folderKey == "korvetta" })
         // Other folders are untouched.
         assertEquals(2, rows.items().count { it.entry.folderKey == "backendv2" })
     }
@@ -220,8 +220,8 @@ class SessionGroupingTest {
      */
     @Test
     fun aSessionNeedingAttentionIsHoistedOutOfACollapsedFolder() {
-        val entries = fleet() + entry("kontexta", "waiting", attention = true)
-        val key = SessionGrouping.groupKey("srv", "kontexta")
+        val entries = fleet() + entry("korvetta", "waiting", attention = true)
+        val key = SessionGrouping.groupKey("srv", "korvetta")
         val rows = SessionGrouping.build(entries, collapsed = setOf(key))
 
         assertEquals(1, rows.filterIsInstance<SessionGrouping.Row.AttentionHeader>().single().count)
@@ -234,9 +234,9 @@ class SessionGroupingTest {
     /** The count includes hoisted sessions, so the header never under-reports. */
     @Test
     fun aFolderHeaderCountsTheSessionsHoistedOutOfIt() {
-        val entries = fleet() + entry("kontexta", "waiting", attention = true)
+        val entries = fleet() + entry("korvetta", "waiting", attention = true)
         val rows = SessionGrouping.build(entries, collapsed = emptySet())
-        val header = rows.headers().single { it.label == "kontexta" }
+        val header = rows.headers().single { it.label == "korvetta" }
         assertEquals(4, header.total)
         assertEquals(1, header.hoisted)
     }
@@ -259,10 +259,10 @@ class SessionGroupingTest {
     /** The list must never hide the session that is on screen. */
     @Test
     fun theActiveSessionStaysVisibleInsideACollapsedFolder() {
-        val entries = fleet() + entry("kontexta", "onscreen", active = true)
-        val key = SessionGrouping.groupKey("srv", "kontexta")
+        val entries = fleet() + entry("korvetta", "onscreen", active = true)
+        val key = SessionGrouping.groupKey("srv", "korvetta")
         val rows = SessionGrouping.build(entries, collapsed = setOf(key))
-        val shown = rows.items().filter { it.entry.folderKey == "kontexta" }
+        val shown = rows.items().filter { it.entry.folderKey == "korvetta" }
         assertEquals(listOf("onscreen"), shown.map { it.entry.alias })
     }
 
@@ -280,7 +280,7 @@ class SessionGroupingTest {
         assertEquals(listOf("citace63"), SessionGrouping.build(fleet(), emptySet(), "cita").aliases())
         assertEquals(
             listOf("citace63", "deploy", "migrace"),
-            SessionGrouping.build(fleet(), emptySet(), "kontexta").aliases(),
+            SessionGrouping.build(fleet(), emptySet(), "korvetta").aliases(),
         )
     }
 
@@ -290,9 +290,9 @@ class SessionGroupingTest {
      */
     @Test
     fun aQueryIgnoresCollapsedStateAndHoisting() {
-        val entries = fleet() + entry("kontexta", "waiting", attention = true)
-        val key = SessionGrouping.groupKey("srv", "kontexta")
-        val rows = SessionGrouping.build(entries, collapsed = setOf(key), query = "kontexta")
+        val entries = fleet() + entry("korvetta", "waiting", attention = true)
+        val key = SessionGrouping.groupKey("srv", "korvetta")
+        val rows = SessionGrouping.build(entries, collapsed = setOf(key), query = "korvetta")
         assertEquals(listOf("citace63", "deploy", "migrace", "waiting"), rows.aliases())
         assertTrue(rows.headers().isEmpty(), "a filtered view is flat")
         assertTrue(rows.filterIsInstance<SessionGrouping.Row.AttentionHeader>().isEmpty())
@@ -314,9 +314,9 @@ class SessionGroupingTest {
     /** A collapsed folder must not hide anything in the flat view either. */
     @Test
     fun flatIgnoresCollapsedFolders() {
-        val key = SessionGrouping.groupKey("srv", "kontexta")
+        val key = SessionGrouping.groupKey("srv", "korvetta")
         val rows = SessionGrouping.build(fleet(), collapsed = setOf(key), flat = true)
-        assertEquals(3, rows.items().count { it.entry.folderKey == "kontexta" })
+        assertEquals(3, rows.items().count { it.entry.folderKey == "korvetta" })
     }
 
     @Test
@@ -359,9 +359,9 @@ class SessionGroupingTest {
     fun priorityRowsSitBetweenAttentionAndFolders() {
         val rows = SessionGrouping.build(
             listOf(
-                entry("kontexta", "deploy", priority = true),
-                entry("kontexta", "citace63", attention = true),
-                entry("kontexta", "migrace"),
+                entry("korvetta", "deploy", priority = true),
+                entry("korvetta", "citace63", attention = true),
+                entry("korvetta", "migrace"),
                 entry("backendV2", "fff"),
                 entry("backendV2", "DB PROD", priority = true),
                 entry("actions", ""),
@@ -373,7 +373,7 @@ class SessionGroupingTest {
                 "ATTENTION 1", "  citace63",
                 "PRIORITY 2", "  DB PROD", "  deploy",
                 "FOLDER backendV2 2/1", "  fff",
-                "FOLDER kontexta 3/2", "  migrace",
+                "FOLDER korvetta 3/2", "  migrace",
                 "OTHER 1", "  actions",
             ),
             rows.shape(),
@@ -383,30 +383,30 @@ class SessionGroupingTest {
     @Test
     fun attentionAndPriorityAppearsOnceInAttention() {
         val rows = SessionGrouping.build(
-            listOf(entry("kontexta", "deploy", attention = true, priority = true), entry("kontexta", "migrace")),
+            listOf(entry("korvetta", "deploy", attention = true, priority = true), entry("korvetta", "migrace")),
             collapsed = emptySet(),
         )
-        assertEquals(listOf("ATTENTION 1", "  deploy", "FOLDER kontexta 2/1", "  migrace"), rows.shape())
+        assertEquals(listOf("ATTENTION 1", "  deploy", "FOLDER korvetta 2/1", "  migrace"), rows.shape())
     }
 
     @Test
     fun folderHeaderCountsPriorityAsHoisted() {
         val rows = SessionGrouping.build(
-            listOf(entry("kontexta", "a", priority = true), entry("kontexta", "b", priority = true), entry("kontexta", "c")),
-            collapsed = setOf(SessionGrouping.groupKey("srv", "kontexta")),
+            listOf(entry("korvetta", "a", priority = true), entry("korvetta", "b", priority = true), entry("korvetta", "c")),
+            collapsed = setOf(SessionGrouping.groupKey("srv", "korvetta")),
         )
         val header = rows.headers().single()
         assertEquals(3, header.total)
         assertEquals(2, header.hoisted, "both priority rows are counted as hoisted out of the folder")
         // collapsed: the folder hides its rest, the priority rows stay visible above it
-        assertEquals(listOf("PRIORITY 2", "  a", "  b", "FOLDER kontexta 3/2"), rows.shape())
+        assertEquals(listOf("PRIORITY 2", "  a", "  b", "FOLDER korvetta 3/2"), rows.shape())
     }
 
     @Test
     fun flatViewHasNoPrioritySection() {
-        val entries = listOf(entry("kontexta", "a", priority = true), entry("kontexta", "b"))
+        val entries = listOf(entry("korvetta", "a", priority = true), entry("korvetta", "b"))
         assertTrue(SessionGrouping.build(entries, emptySet(), flat = true).none { it is SessionGrouping.Row.PriorityHeader })
-        val q = SessionGrouping.build(entries, emptySet(), query = "kontexta")
+        val q = SessionGrouping.build(entries, emptySet(), query = "korvetta")
         assertTrue(q.none { it is SessionGrouping.Row.PriorityHeader })
         assertEquals(listOf("a", "b"), q.aliases())
     }
@@ -439,7 +439,7 @@ class SessionGroupingTest {
         assertEquals(
             listOf(
                 "FOLDER backendV2 2/0", "  DB PROD", "  fff",
-                "FOLDER kontexta 3/0", "  citace63", "  deploy", "  migrace",
+                "FOLDER korvetta 3/0", "  citace63", "  deploy", "  migrace",
                 "OTHER 2", "  actions", "  iam-notbroke",
             ),
             rows.shape(),
@@ -449,7 +449,7 @@ class SessionGroupingTest {
             listOf(
                 "ATTENTION 1", "  fff",
                 "FOLDER backendV2 2/1", "  DB PROD",
-                "FOLDER kontexta 3/0", "  citace63", "  deploy", "  migrace",
+                "FOLDER korvetta 3/0", "  citace63", "  deploy", "  migrace",
                 "OTHER 2", "  actions", "  iam-notbroke",
             ),
             SessionGrouping.build(withAttention, collapsed = emptySet()).shape(),

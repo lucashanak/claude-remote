@@ -1019,7 +1019,7 @@ class ExecRerouteIntegrationTest {
         val registry = com.clauderemote.session.service.ConnectionRegistry(storage, com.clauderemote.session.TabManager())
         val resolver = com.clauderemote.session.service.TransportResolver(scope, registry)
         val base = SshServer(id = "s", name = "box", host = "ssh.example.org", username = "u",
-            useCloudflareProxy = true, tailscaleHost = "192.168.1.7", transport = ServerTransport.TAILSCALE)
+            useCloudflareProxy = true, tailscaleHost = "192.0.2.7", transport = ServerTransport.TAILSCALE)
         val ts = base.forTransport(ServerTransport.TAILSCALE)
         val tabs = (1..6).map { i ->
             com.clauderemote.model.ClaudeSession(

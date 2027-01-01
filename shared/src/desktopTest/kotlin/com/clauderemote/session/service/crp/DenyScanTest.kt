@@ -94,7 +94,7 @@ class DenyScanTest {
         "claude-server-x\" y", "claude-server-a\\;b",
     )
     private val folders = listOf(
-        "~/claude-remote", "/home/lucas/my proj", "~/it's", "~/a;b", "~/x\$(id)", "~/Ünï", "~/a`id`", "~/q\"x",
+        "~/claude-remote", "/home/user/my proj", "~/it's", "~/a;b", "~/x\$(id)", "~/Ünï", "~/a`id`", "~/q\"x",
     )
 
     // B2a C5 (RT-03): the builders are callable now — the test scans exactly what the tagged sites send
@@ -256,7 +256,7 @@ class DenyScanTest {
     @Test
     fun vector65HoldsTheReadsAsTheBuildersRenderThem() {
         val golden = CrpGolden.expect(CrpGolden.byNumber("65"))["builders"]!!.jsonArray.map { it.jsonObject }
-        val mine = reads("claude-server-cashy", "~/claude-remote")
+        val mine = reads("claude-server-kasa", "~/claude-remote")
         assertEquals(mine.keys, golden.map { CrpGolden.str(it["site"])!! }.toSet())
         assertEquals(TaggedExec.CMD - TaggedExec.WRITES.keys, mine.values.map { it.first }.toSet())
         for (g in golden) assertEquals(CrpGolden.str(g["tag"]) to CrpGolden.str(g["cmd"]), mine[CrpGolden.str(g["site"])] as Pair<String?, String?>?)

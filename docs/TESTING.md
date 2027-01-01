@@ -385,8 +385,8 @@ Targets were chosen by *churn × fragility*, not coverage percentage.
   inside functions that need a live SSH session.
 
   tmux resolves `-t name` as exact → **prefix** → fnmatch. Measured on tmux
-  3.5a: `kill-session -t 'proj--cashy'` kills the session named
-  `proj--cashy-2`. In this app that means the user's *wrong* Claude session gets
+  3.5a: `kill-session -t 'proj--kasa'` kills the session named
+  `proj--kasa-2`. In this app that means the user's *wrong* Claude session gets
   killed, renamed, scrolled, or reported on. The correct forms — all verified
   against real tmux, not inferred:
 
@@ -460,8 +460,8 @@ construction.
   suite guards this, and a field rename would silently break session restore for
   every user.
 - **tmux exact-match, end to end.** The real `TmuxProbes.probeTmuxSession` over
-  a real SSH connection must answer `false` for `proj--cashy` while only
-  `proj--cashy-2` exists.
+  a real SSH connection must answer `false` for `proj--kasa` while only
+  `proj--kasa-2` exists.
 - **drift self-heal**: kill one restored session, run the real `drift.sh`,
   assert only that one is relaunched and the healthy sibling is untouched.
 - **session prefixes** (D6-S, marker v19, `DriftPrefixesIntegrationTest`): the drift of v19 against the drift of

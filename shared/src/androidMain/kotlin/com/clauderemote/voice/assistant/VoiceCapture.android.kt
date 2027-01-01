@@ -133,6 +133,7 @@ internal class AndroidVoiceCapture(private val context: Context) : VoiceCapture 
         val error: (String) -> Unit = { message -> end(mine) { it.onError(message) } }
         val over = { end(mine) { it.onFinal("") } }
         val recorded = { if (running === mine) mine.listener.onFinishing() }
+        val opened = { if (running === mine) mine.listener.onOpen() }
         val silenceMs = context.getSharedPreferences("claude_remote", Context.MODE_PRIVATE).getInt("dictation_silence_ms", 4000).coerceIn(1000, 10000)
         mine.recording = true
         when (selectedSttEngine(context)) {
@@ -140,7 +141,7 @@ internal class AndroidVoiceCapture(private val context: Context) : VoiceCapture 
                 val cfg = sttServerConfig(context)
                 val d = ServerDictation(
                     context, cfg.url, cfg.model, cfg.apiKey, continuous = false, onFinal = final, onError = error, onPartial = partial, onEnd = over,
-                    wholeSilenceMs = silenceMs, onRecorded = recorded,
+                    wholeSilenceMs = silenceMs, onRecorded = recorded, onListening = opened,
                 )
                 mine.finish = d::stop; mine.cancel = d::stop
                 d.start()
@@ -148,7 +149,7 @@ internal class AndroidVoiceCapture(private val context: Context) : VoiceCapture 
             SttEngine.WHISPER -> {
                 val d = WhisperDictation(
                     context, continuous = false, onFinal = final, onError = error, onEnd = over,
-                    wholeSilenceMs = silenceMs, onPartial = partial, onRecorded = recorded,
+                    wholeSilenceMs = silenceMs, onPartial = partial, onRecorded = recorded, onListening = opened,
                 )
                 mine.finish = d::finish; mine.cancel = d::stop
                 d.start()
@@ -156,7 +157,7 @@ internal class AndroidVoiceCapture(private val context: Context) : VoiceCapture 
             SttEngine.SONIOX -> {
                 val d = SonioxDictation(
                     context, sonioxConfig(context).apiKey, continuous = false, onFinal = final, onError = error, onPartial = partial,
-                    silenceMs = silenceMs,
+                    silenceMs = silenceMs, onListening = opened,
                 )
                 mine.finish = d::stop; mine.cancel = d::stop
                 d.start()
@@ -189,11 +190,11 @@ internal class AndroidVoiceCapture(private val context: Context) : VoiceCapture 
         mine.finish = { runCatching { rec.stopListening() } }
         fun Bundle?.phrase() = this?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull().orEmpty()
         rec.setRecognitionListener(object : RecognitionListener {
-            override fun onReadyForSpeech(params: Bundle?) {}
+            override fun onReadyForSpeech(params: Bundle?) { if (running === mine) mine.listener.onOpen() }
             override fun onBeginningOfSpeech() {}
             override fun onRmsChanged(rmsdB: Float) {}
             override fun onBufferReceived(buffer: ByteArray?) {}
-            override fun onEndOfSpeech() {}
+            override fun onEndOfSpeech() { if (running === mine) mine.listener.onFinishing() }
             override fun onEvent(eventType: Int, params: Bundle?) {}
             override fun onPartialResults(partial: Bundle?) {
                 val phrase = partial.phrase()

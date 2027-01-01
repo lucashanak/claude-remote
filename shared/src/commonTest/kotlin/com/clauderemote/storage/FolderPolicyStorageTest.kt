@@ -134,12 +134,12 @@ class FolderPolicyStorageTest {
         assertTrue(storage.forServer("serverB").isEmpty())
     }
 
-    // --- folder spellings (the `kontexta` key that never matched) ---
+    // --- folder spellings (the `korvetta` key that never matched) ---
 
-    private val home = "/home/lucas"
-    private val kontexta = FolderPolicy(
-        defaultAccountSlug = "lukas-kontexta-cz",
-        allowedAccountSlugs = setOf("lukas-kontexta-cz"),
+    private val home = "/home/user"
+    private val korvetta = FolderPolicy(
+        defaultAccountSlug = "libor-korvetta-xx",
+        allowedAccountSlugs = setOf("libor-korvetta-xx"),
     )
 
     /** The dev box's real folder-policies.json, imported the way App.kt does. */
@@ -147,7 +147,7 @@ class FolderPolicyStorageTest {
         val (storage, _) = storage()
         storage.importFromServer(
             "dev",
-            """{"kontexta":{"defaultAccountSlug":"lukas-kontexta-cz","allowedAccountSlugs":["lukas-kontexta-cz"]}}""",
+            """{"korvetta":{"defaultAccountSlug":"libor-korvetta-xx","allowedAccountSlugs":["libor-korvetta-xx"]}}""",
         )
         return storage
     }
@@ -157,62 +157,62 @@ class FolderPolicyStorageTest {
         val storage = withServerFile()
         // ConnectScreen / recentFolders, TmuxNameParser (attach), server manifest
         // restore and history resume, and a hand-typed trailing slash.
-        for (folder in listOf("~/kontexta", "kontexta", "/home/lucas/kontexta", "/home/lucas/kontexta/", "~/kontexta/")) {
-            assertEquals(kontexta, storage.get("dev", folder, home), folder)
+        for (folder in listOf("~/korvetta", "korvetta", "/home/user/korvetta", "/home/user/korvetta/", "~/korvetta/")) {
+            assertEquals(korvetta, storage.get("dev", folder, home), folder)
         }
     }
 
     @Test
     fun withoutHome_relativeKeyStillMatchesTildeAndRelativeSpellings() {
         val storage = withServerFile()
-        assertEquals(kontexta, storage.get("dev", "~/kontexta"))
-        assertEquals(kontexta, storage.get("dev", "kontexta"))
+        assertEquals(korvetta, storage.get("dev", "~/korvetta"))
+        assertEquals(korvetta, storage.get("dev", "korvetta"))
         // Unknowable without home: absolute spelling falls back to no policy.
-        assertEquals(FolderPolicy(), storage.get("dev", "/home/lucas/kontexta"))
+        assertEquals(FolderPolicy(), storage.get("dev", "/home/user/korvetta"))
     }
 
     @Test
     fun absoluteKey_matchesTildeAndRelativeSpellings() {
         val (storage, _) = storage()
-        storage.importFromServer("dev", """{"/home/lucas/kontexta":{"defaultAccountSlug":"lukas-kontexta-cz"}}""")
-        for (folder in listOf("~/kontexta", "kontexta", "/home/lucas/kontexta")) {
-            assertEquals("lukas-kontexta-cz", storage.get("dev", folder, home).defaultAccountSlug, folder)
+        storage.importFromServer("dev", """{"/home/user/korvetta":{"defaultAccountSlug":"libor-korvetta-xx"}}""")
+        for (folder in listOf("~/korvetta", "korvetta", "/home/user/korvetta")) {
+            assertEquals("libor-korvetta-xx", storage.get("dev", folder, home).defaultAccountSlug, folder)
         }
     }
 
     @Test
     fun subfoldersInheritButSiblingCheckoutsDoNot() {
         val storage = withServerFile()
-        assertEquals(kontexta, storage.get("dev", "/home/lucas/kontexta/web", home))
-        assertEquals(kontexta, storage.get("dev", "~/kontexta/.claude/worktrees/fix", home))
-        assertEquals(FolderPolicy(), storage.get("dev", "/home/lucas/kontexta-deploy", home))
-        assertEquals(FolderPolicy(), storage.get("dev", "kontexta-h42", home))
+        assertEquals(korvetta, storage.get("dev", "/home/user/korvetta/web", home))
+        assertEquals(korvetta, storage.get("dev", "~/korvetta/.claude/worktrees/fix", home))
+        assertEquals(FolderPolicy(), storage.get("dev", "/home/user/korvetta-deploy", home))
+        assertEquals(FolderPolicy(), storage.get("dev", "korvetta-h42", home))
         assertEquals(FolderPolicy(), storage.get("dev", "~", home))
     }
 
     @Test
     fun mostSpecificPolicyWins() {
         val storage = withServerFile()
-        storage.set("dev", "~/kontexta/web", FolderPolicy(defaultAccountSlug = "other"), home)
-        assertEquals("other", storage.get("dev", "/home/lucas/kontexta/web/src", home).defaultAccountSlug)
-        assertEquals(kontexta, storage.get("dev", "/home/lucas/kontexta/api", home))
+        storage.set("dev", "~/korvetta/web", FolderPolicy(defaultAccountSlug = "other"), home)
+        assertEquals("other", storage.get("dev", "/home/user/korvetta/web/src", home).defaultAccountSlug)
+        assertEquals(korvetta, storage.get("dev", "/home/user/korvetta/api", home))
     }
 
     @Test
     fun homePolicy_doesNotGovernEveryProject() {
         val (storage, _) = storage()
         storage.set("dev", "~", FolderPolicy(defaultAccountSlug = "personal"), home)
-        assertEquals("personal", storage.get("dev", "/home/lucas", home).defaultAccountSlug)
-        assertEquals(FolderPolicy(), storage.get("dev", "~/kontexta", home))
+        assertEquals("personal", storage.get("dev", "/home/user", home).defaultAccountSlug)
+        assertEquals(FolderPolicy(), storage.get("dev", "~/korvetta", home))
     }
 
     @Test
     fun set_inAnotherSpelling_collapsesIntoTheCanonicalKey() {
         val storage = withServerFile()
-        val updated = FolderPolicy(defaultAccountSlug = "lukas-kontexta-cz")
-        storage.set("dev", "/home/lucas/kontexta", updated, home)
-        assertEquals(mapOf("~/kontexta" to updated), storage.forServer("dev"))
-        assertEquals("""{"~/kontexta":{"defaultAccountSlug":"lukas-kontexta-cz","allowedAccountSlugs":[]}}""",
+        val updated = FolderPolicy(defaultAccountSlug = "libor-korvetta-xx")
+        storage.set("dev", "/home/user/korvetta", updated, home)
+        assertEquals(mapOf("~/korvetta" to updated), storage.forServer("dev"))
+        assertEquals("""{"~/korvetta":{"defaultAccountSlug":"libor-korvetta-xx","allowedAccountSlugs":[]}}""",
             storage.exportForServer("dev"))
     }
 
@@ -221,23 +221,23 @@ class FolderPolicyStorageTest {
     @Test
     fun aTmuxDerivedSegmentIsNotReadAsHomeRelative() {
         val (storage, _) = storage()
-        storage.importFromServer("dev", """{"~/work/kontexta":{"defaultAccountSlug":"work"}}""")
-        // a tab attached from `claude-dev-kontexta` carries only `kontexta`
-        assertEquals("work", storage.get("dev", "kontexta", home).defaultAccountSlug, "the one folder ending in it")
+        storage.importFromServer("dev", """{"~/work/korvetta":{"defaultAccountSlug":"work"}}""")
+        // a tab attached from `claude-dev-korvetta` carries only `korvetta`
+        assertEquals("work", storage.get("dev", "korvetta", home).defaultAccountSlug, "the one folder ending in it")
         storage.importFromServer(
             "dev",
-            """{"~/work/kontexta":{"defaultAccountSlug":"work"},"~/kontexta":{"defaultAccountSlug":"home"}}""",
+            """{"~/work/korvetta":{"defaultAccountSlug":"work"},"~/korvetta":{"defaultAccountSlug":"home"}}""",
         )
-        assertEquals(FolderPolicy(), storage.get("dev", "kontexta", home), "two folders end in it: neither rule, rather than the wrong one")
-        assertEquals("home", storage.get("dev", "~/kontexta", home).defaultAccountSlug, "a real path still resolves")
+        assertEquals(FolderPolicy(), storage.get("dev", "korvetta", home), "two folders end in it: neither rule, rather than the wrong one")
+        assertEquals("home", storage.get("dev", "~/korvetta", home).defaultAccountSlug, "a real path still resolves")
     }
 
     @Test
     fun aTmuxDerivedSegmentMatchesTheTmuxSpellingOfTheFolder() {
         val (storage, _) = storage()
-        storage.importFromServer("dev", """{"~/nekrachni.plus":{"defaultAccountSlug":"np"}}""")
-        assertEquals("np", storage.get("dev", "nekrachni_plus", home).defaultAccountSlug)
-        assertEquals("np", storage.get("dev", "nekrachni.plus", home).defaultAccountSlug, "a segment not yet in tmux's spelling")
+        storage.importFromServer("dev", """{"~/nordlicht.plus":{"defaultAccountSlug":"np"}}""")
+        assertEquals("np", storage.get("dev", "nordlicht_plus", home).defaultAccountSlug)
+        assertEquals("np", storage.get("dev", "nordlicht.plus", home).defaultAccountSlug, "a segment not yet in tmux's spelling")
         // a folder whose `#` the session's name does not keep (TmuxNameParser.newName), and one from before that rule
         storage.importFromServer("dev", """{"~/C#Projects":{"defaultAccountSlug":"cs"}}""")
         assertEquals("cs", storage.get("dev", "C_Projects", home).defaultAccountSlug)
@@ -246,49 +246,49 @@ class FolderPolicyStorageTest {
 
     @Test
     fun twoStoredSpellingsOfOneFolderResolveDeterministically() {
-        val a = """"/home/lucas/kontexta":{"defaultAccountSlug":"abs"}"""
-        val t = """"~/kontexta":{"defaultAccountSlug":"tilde"}"""
+        val a = """"/home/user/korvetta":{"defaultAccountSlug":"abs"}"""
+        val t = """"~/korvetta":{"defaultAccountSlug":"tilde"}"""
         for (blob in listOf("{$a,$t}", "{$t,$a}")) {
             val (storage, _) = storage()
             storage.importFromServer("dev", blob)
-            assertEquals("tilde", storage.get("dev", "~/kontexta/web", home).defaultAccountSlug, blob)
-            assertEquals(mapOf("~/kontexta" to FolderPolicy(defaultAccountSlug = "tilde")), storage.forServerCanonical("dev", home), blob)
+            assertEquals("tilde", storage.get("dev", "~/korvetta/web", home).defaultAccountSlug, blob)
+            assertEquals(mapOf("~/korvetta" to FolderPolicy(defaultAccountSlug = "tilde")), storage.forServerCanonical("dev", home), blob)
         }
     }
 
     @Test
     fun set_newFolder_isStoredCanonically() {
         val (storage, _) = storage()
-        storage.set("dev", "/home/lucas/music-seeker/", FolderPolicy(defaultAccountSlug = "work"), home)
-        assertEquals(setOf("~/music-seeker"), storage.forServer("dev").keys)
+        storage.set("dev", "/home/user/hudebni-atlas/", FolderPolicy(defaultAccountSlug = "work"), home)
+        assertEquals(setOf("~/hudebni-atlas"), storage.forServer("dev").keys)
     }
 
     @Test
     fun set_onlyTouchesTheSameFolder_notItsParentOrSiblings() {
         val storage = withServerFile()
-        storage.set("dev", "~/kontexta-deploy", FolderPolicy(defaultAccountSlug = "work"), home)
-        storage.set("dev", "~/kontexta/web", FolderPolicy(defaultAccountSlug = "web"), home)
-        assertEquals(setOf("kontexta", "~/kontexta-deploy", "~/kontexta/web"), storage.forServer("dev").keys)
+        storage.set("dev", "~/korvetta-deploy", FolderPolicy(defaultAccountSlug = "work"), home)
+        storage.set("dev", "~/korvetta/web", FolderPolicy(defaultAccountSlug = "web"), home)
+        assertEquals(setOf("korvetta", "~/korvetta-deploy", "~/korvetta/web"), storage.forServer("dev").keys)
     }
 
     @Test
     fun clear_inAnotherSpelling_removesTheStoredKey() {
         val storage = withServerFile()
-        storage.clear("dev", "~/kontexta/", home)
+        storage.clear("dev", "~/korvetta/", home)
         assertTrue(storage.forServer("dev").isEmpty())
     }
 
     @Test
     fun clear_ofASubfolder_leavesTheParentPolicy() {
         val storage = withServerFile()
-        storage.clear("dev", "~/kontexta/web", home)
-        assertEquals(setOf("kontexta"), storage.forServer("dev").keys)
+        storage.clear("dev", "~/korvetta/web", home)
+        assertEquals(setOf("korvetta"), storage.forServer("dev").keys)
     }
 
     @Test
     fun set_emptyPolicy_inAnotherSpelling_removesTheRow() {
         val storage = withServerFile()
-        storage.set("dev", "/home/lucas/kontexta", FolderPolicy(), home)
+        storage.set("dev", "/home/user/korvetta", FolderPolicy(), home)
         assertTrue(storage.forServer("dev").isEmpty())
     }
 }

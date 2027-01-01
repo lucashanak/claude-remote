@@ -58,6 +58,9 @@ tick), by the rules of jarvisgoal.check; its state is `goals` in d-state.json, i
 Voice assistant: jarvisvoice.FlushTrigger starts a detached `cr-voice flush` when a dictated note is due for the wiki
 (a stat per tick, nothing waits for the wiki).
 
+jarvisrestart.RestartWorker lets the sessions a restart interrupted go on and confirms the folder-trust dialog; its state is
+`restart` in d-state.json.
+
 F5g: jarvisguard.Guard looks at Jarvis himself in every tick (dialog, not running, no registry record, tmux silent) and
 tells Lukáš once per outage, with the reason when three wakes in a row did not get through (F6a); its state is `guard` in
 d-state.json.
@@ -201,6 +204,15 @@ class Daemon:
             self.voice = JV.FlushTrigger(env)
         except Exception:
             self.log("voice off: " + traceback.format_exc(limit=3))
+        # after a restart of the box the interrupted sessions go on; the folder-trust dialog is confirmed; lazy
+        self.restart = None
+        self._restart_state = st.get("restart")
+        try:
+            import jarvisrestart as JR
+            self.restart = JR.RestartWorker(env, st.get("restart"), mail=self.mail.mail, log=self.log,
+                                            persist=self._write_dstate)
+        except Exception:
+            self.log("restart off: " + traceback.format_exc(limit=3))
         self.time_left = lambda: 60.0
         self.integrity, self.integrity_at = [], 0
         self.archive_pruned = False
@@ -283,6 +295,13 @@ class Daemon:
             self.watch.tick(new, sessions, self.fold, self.usage, now, self.time_left)
         except Exception:
             self.log("watch: " + traceback.format_exc(limit=3))
+        # before the alerts: a trust dialog it confirms is no news
+        if self.restart and self.time_left() >= JO_MIN_TIME_LEFT_S:
+            try:
+                if self.restart.tick(sessions, env.now_ms(), self.time_left):
+                    self._write_dstate()
+            except Exception:
+                self.log("restart: " + traceback.format_exc(limit=3))
         # F3, after the watches (a watch fired in this tick is told in this tick): the heartbeat, the alerts, and
         # the wake, which may wait ~10 s for its confirmation like a delivery. Its state is written at once when it
         # changed, so a crash right after an alert never tells it twice.
@@ -365,6 +384,7 @@ class Daemon:
              "fresh": self.fresh.state if self.fresh else self._fresh_state,
              "morning": self.morning.state if self.morning else self._morning_state,
              "goals": self.goals.state if self.goals else self._goals_state,
+             "restart": self.restart.state if self.restart else self._restart_state,
              "sw": self.switch.state if self.switch else self._switch_state},
             separators=(",", ":")))
 

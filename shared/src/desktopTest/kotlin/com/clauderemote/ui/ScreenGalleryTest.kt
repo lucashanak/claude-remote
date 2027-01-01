@@ -445,7 +445,7 @@ class ScreenGalleryTest {
         shot("server-dialog", "zmeneny-klic", dialogs) { ServerEditDialog(D.atlas, {}, {}, onPickKeyFile = {}, onDelete = {}) }
         shot("server-dialog", "ulozit-klic", listOf(phone), act = { click("Trust new key") }) { ServerEditDialog(D.atlas, {}, {}, onPickKeyFile = {}, onDelete = {}) }
         shot("host-key-banner", "nad-launcherem", dialogs) {
-            HostKeyBannerColumn({}) { Box(Modifier.weight(1f)) { Launcher(D.servers, D.sessions, D.activities, D.remotes, health = healthy) } }
+            HostKeyBannerColumn({}) { Box(Modifier.fillMaxSize()) { Launcher(D.servers, D.sessions, D.activities, D.remotes, health = healthy) } }
         }
         clearRefusals()
     }
@@ -874,7 +874,7 @@ class ScreenGalleryTest {
             shot("hlas-ukoly", "schranka", voiceSizes, settle = 40, content = screen(full, VoiceTab.INBOX))
             shot("hlas-ukoly", "poznamky", voiceSizes, settle = 40, content = screen(full, VoiceTab.NOTES))
             shot("hlas-ukoly", "nabidka", listOf(phone, desktop), settle = 40, act = { click("Další možnosti") }, content = screen(full, VoiceTab.TODAY))
-            shot("hlas-ukoly", "predat", voiceBasic + narrow, settle = 40, act = { click("Další možnosti"); click("Předat session…"); click("kontexta") }, content = screen(full, VoiceTab.TODAY))
+            shot("hlas-ukoly", "predat", voiceBasic + narrow, settle = 40, act = { click("Další možnosti"); click("Předat session…"); click("korvetta") }, content = screen(full, VoiceTab.TODAY))
             shot("hlas-ukoly", "zahodit", listOf(phone), settle = 40, act = { click("Zahodit") }, content = screen(full, VoiceTab.INBOX))
             shot("hlas-ukoly", "termin", listOf(phone, desktop), settle = 40, act = { click("Termín") }, content = screen(full, VoiceTab.TODOS))
             shot("hlas-ukoly", "prazdne", listOf(phone, desktop), settle = 40, content = screen(assistant("empty", fill = false), VoiceTab.TODAY))

@@ -7,6 +7,8 @@ import kotlinx.coroutines.flow.collectLatest
 
 /** What a [VoiceCapture] hears. Any thread; after [onFinal] or [onError] nothing more comes. */
 interface VoiceCaptureListener {
+    /** The microphone records from now on. An engine that cannot tell (Android's own voice dialog) never says it. */
+    fun onOpen() {}
     /** Everything heard so far (not only the new words). */
     fun onPartial(text: String)
     /** The capture ended by itself (a silence, its screen went away): what was said still comes, as after [VoiceCapture.finish]. */

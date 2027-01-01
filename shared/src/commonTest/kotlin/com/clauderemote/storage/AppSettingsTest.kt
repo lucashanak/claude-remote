@@ -421,11 +421,11 @@ class AppSettingsTest {
         // than hunting for a row keyed by "".
         val (s, _) = settings()
         assertEquals("", s.sessionDrawerAnchor)
-        // Keys are session ids and header keys like "folder_srv|kontexta", so
+        // Keys are session ids and header keys like "folder_srv|korvetta", so
         // the value must survive verbatim: any mangling here silently degrades
         // into "restore did nothing".
-        s.sessionDrawerAnchor = "folder_srv-1|kontexta"
-        assertEquals("folder_srv-1|kontexta", s.sessionDrawerAnchor)
+        s.sessionDrawerAnchor = "folder_srv-1|korvetta"
+        assertEquals("folder_srv-1|korvetta", s.sessionDrawerAnchor)
     }
 
     @Test

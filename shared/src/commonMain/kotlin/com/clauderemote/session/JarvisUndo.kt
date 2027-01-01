@@ -95,7 +95,7 @@ object JarvisUndo {
     fun undoable(pending: List<JarvisAlert>, max: Int = MAX_ACTIONS): List<JarvisAlert> =
         pending.filter(::isCloseAlert).distinctBy { it.serverId to it.tmux }.take(max)
 
-    /** `claude-server-kontexta--soniox` → `soniox`: the alias the action's label names. */
+    /** `claude-server-korvetta--soniox` → `soniox`: the alias the action's label names. */
     fun alias(tmux: String): String = tmux.substringAfterLast("--").ifBlank { tmux }
 
     internal sealed interface Pick {

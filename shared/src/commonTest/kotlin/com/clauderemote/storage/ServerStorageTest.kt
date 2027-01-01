@@ -25,7 +25,7 @@ class ServerStorageTest {
         id = id,
         name = name,
         host = "$id.example.org",
-        username = "lucas",
+        username = "user",
     )
 
     // --- empty / absent store ---
@@ -54,14 +54,14 @@ class ServerStorageTest {
             name = "dev box",
             host = "dev.example.org",
             port = 2222,
-            username = "lucas",
+            username = "user",
             authMethod = AuthMethod.KEY,
             password = null,
             privateKey = "-----BEGIN KEY-----",
             preferMosh = true,
             preferEternal = true,
-            defaultFolder = "/home/lucas/claude-remote",
-            recentFolders = listOf("/home/lucas/a", "/home/lucas/b"),
+            defaultFolder = "/home/user/claude-remote",
+            recentFolders = listOf("/home/user/a", "/home/user/b"),
             defaultClaudeMode = ClaudeMode.YOLO,
             defaultClaudeModel = ClaudeModel.OPUS,
             portForwards = listOf(PortForward(type = "L", localPort = 8080, remotePort = 80)),
@@ -180,13 +180,13 @@ class ServerStorageTest {
         // (including credentials) on upgrade — fix with a migration, not by
         // editing this fixture.
         val raw = """
-            [{"id":"srv-1","name":"dev box","host":"dev.example.org","username":"lucas"}]
+            [{"id":"srv-1","name":"dev box","host":"dev.example.org","username":"user"}]
         """.trimIndent()
         val s = ServerStorage(FakeKeyValueStore(mapOf(serversKey to raw))).loadServers().single()
         assertEquals("srv-1", s.id)
         assertEquals("dev box", s.name)
         assertEquals("dev.example.org", s.host)
-        assertEquals("lucas", s.username)
+        assertEquals("user", s.username)
         assertEquals(22, s.port)
         assertEquals(AuthMethod.PASSWORD, s.authMethod)
         assertNull(s.password)
@@ -210,9 +210,9 @@ class ServerStorageTest {
     @Test
     fun currentOnDiskShape_stillDeserializes() {
         val raw = """
-            [{"id":"srv-1","name":"dev box","host":"dev.example.org","port":2222,"username":"lucas",
+            [{"id":"srv-1","name":"dev box","host":"dev.example.org","port":2222,"username":"user",
               "authMethod":"KEY","privateKey":"-----BEGIN KEY-----","preferMosh":true,"preferEternal":true,
-              "defaultFolder":"/home/lucas/claude-remote","recentFolders":["/home/lucas/a"],
+              "defaultFolder":"/home/user/claude-remote","recentFolders":["/home/user/a"],
               "defaultClaudeMode":"YOLO","defaultClaudeModel":"OPUS",
               "portForwards":[{"type":"L","localPort":8080,"remoteHost":"127.0.0.1","remotePort":80}],
               "favorite":true,"startupCommand":"cd /srv","snippets":["git status"],
@@ -223,7 +223,7 @@ class ServerStorageTest {
         assertEquals(2222, s.port)
         assertEquals(AuthMethod.KEY, s.authMethod)
         assertEquals(true, s.preferEternal)
-        assertEquals(listOf("/home/lucas/a"), s.recentFolders)
+        assertEquals(listOf("/home/user/a"), s.recentFolders)
         assertEquals(ClaudeMode.YOLO, s.defaultClaudeMode)
         assertEquals(ClaudeModel.OPUS, s.defaultClaudeModel)
         assertEquals(listOf(PortForward("L", 8080, "127.0.0.1", 80)), s.portForwards)
@@ -235,7 +235,7 @@ class ServerStorageTest {
     @Test
     fun unknownFutureField_isIgnoredNotFatal() {
         val raw = """
-            [{"id":"srv-1","name":"dev","host":"dev.example.org","username":"lucas",
+            [{"id":"srv-1","name":"dev","host":"dev.example.org","username":"user",
               "someFieldFromTheFuture":"x"}]
         """.trimIndent()
         assertEquals(
@@ -255,7 +255,7 @@ class ServerStorageTest {
         // enum constant falls back to the property's declared default and the rest
         // of the list (and object) survives intact.
         val raw = """
-            [{"id":"srv-1","name":"dev","host":"dev.example.org","username":"lucas",
+            [{"id":"srv-1","name":"dev","host":"dev.example.org","username":"user",
               "transport":"QUANTUM_ENTANGLEMENT"}]
         """.trimIndent()
         val s = ServerStorage(FakeKeyValueStore(mapOf(serversKey to raw))).loadServers().single()
@@ -267,7 +267,7 @@ class ServerStorageTest {
     @Test
     fun unknownAuthMethodValue_fallsBackToDefault() {
         val raw = """
-            [{"id":"srv-1","name":"dev","host":"dev.example.org","username":"lucas",
+            [{"id":"srv-1","name":"dev","host":"dev.example.org","username":"user",
               "authMethod":"QUANTUM_KEY"}]
         """.trimIndent()
         val s = ServerStorage(FakeKeyValueStore(mapOf(serversKey to raw))).loadServers().single()
@@ -279,19 +279,19 @@ class ServerStorageTest {
     @Test
     fun unknownClaudeModeValue_fallsBackToDefault() {
         val raw = """
-            [{"id":"srv-1","name":"dev","host":"dev.example.org","username":"lucas",
+            [{"id":"srv-1","name":"dev","host":"dev.example.org","username":"user",
               "defaultClaudeMode":"HYPERSPEED"}]
         """.trimIndent()
         val s = ServerStorage(FakeKeyValueStore(mapOf(serversKey to raw))).loadServers().single()
         assertEquals("srv-1", s.id)
-        assertEquals("lucas", s.username)
+        assertEquals("user", s.username)
         assertEquals(ClaudeMode.NORMAL, s.defaultClaudeMode)
     }
 
     @Test
     fun unknownClaudeModelValue_fallsBackToDefault() {
         val raw = """
-            [{"id":"srv-1","name":"dev","host":"dev.example.org","username":"lucas",
+            [{"id":"srv-1","name":"dev","host":"dev.example.org","username":"user",
               "defaultClaudeModel":"GPT7"}]
         """.trimIndent()
         val s = ServerStorage(FakeKeyValueStore(mapOf(serversKey to raw))).loadServers().single()
@@ -306,7 +306,7 @@ class ServerStorageTest {
         // property that has a default — e.g. a field a future version made
         // nullable-with-fallback and this build still declares non-nullable.
         val raw = """
-            [{"id":"srv-1","name":"dev","host":"dev.example.org","username":"lucas",
+            [{"id":"srv-1","name":"dev","host":"dev.example.org","username":"user",
               "favorite":null}]
         """.trimIndent()
         val s = ServerStorage(FakeKeyValueStore(mapOf(serversKey to raw))).loadServers().single()

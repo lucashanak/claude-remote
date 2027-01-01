@@ -215,7 +215,7 @@ class HoldTest(Base):
     """Never during Lukáš's conversation, never with a proposal waiting, never while Jarvis works."""
 
     def test_never_during_lukas_conversation_his_prompt(self):
-        self.lukas_says("co dělá kontexta?")
+        self.lukas_says("co dělá korvetta?")
         self.perm()
         self.tick()
         self.assertEqual(self.tm.writes(), [])
@@ -326,7 +326,7 @@ class RelayTest(Base):
         rec, why = self.m.send(OTHER, "Zkontroluj prosím testy.")
         self.assertIsNone(why)
         self.assertEqual(rec["state"], "proposed")
-        self.answer("Navrhuji poslat kontextě kontrolu testů. Ano?")
+        self.answer("Navrhuji poslat korvettě kontrolu testů. Ano?")
         # rev-f5c L1: a blocking batch with one proposal keeps the high priority and gets the Ano action
         self.assertEqual([x["kind"] for x in self.alerts()], ["jblockask"])
 
@@ -340,7 +340,7 @@ class RelayTest(Base):
         self.lukas_says(self.submitted())
         self.allow(TARGET, OTHER)
         self.assertIsNone(self.m.send(OTHER, "Zkontroluj prosím testy.")[1])
-        self.answer("Mám poslat kontextě kontrolu? Ano?")
+        self.answer("Mám poslat korvettě kontrolu? Ano?")
         self.assertEqual([x["kind"] for x in self.alerts()], ["jask"])
 
     # ---- F5g (B1, B3, K2)
@@ -365,7 +365,7 @@ class RelayTest(Base):
         self.woken()
         self.allow(TARGET, OTHER)
         rec, _ = self.m.send(OTHER, "Smaž starou větev.")
-        self.answer("Úkol je hotový, pane. Pošlu kontextě pozdrav. Ano?")
+        self.answer("Úkol je hotový, pane. Pošlu korvettě pozdrav. Ano?")
         self.assertEqual([(x["kind"], x["text"]) for x in self.alerts()], [("jask", rec["ask"])])
 
     def test_f5g_what_he_said_before_the_sentence_stays_in_front(self):
@@ -477,7 +477,7 @@ class RelayTest(Base):
         self.woken()
         self.allow(TARGET, OTHER)
         rec, _ = self.m.send(OTHER, "Smaž starou větev.")
-        self.answer("Úkol je hotový, pane. Pošlu kontextě pozdrav. Ano?")
+        self.answer("Úkol je hotový, pane. Pošlu korvettě pozdrav. Ano?")
         self.assertEqual(self.m.get(rec["id"])["askedAt"], self.fx.clock.ms)
 
     def test_r5_a_message_for_the_app_only_is_never_asked(self):
@@ -868,25 +868,25 @@ class SourcesTest(Base):
         self.assertIsNone(self.wb())
 
     def test_usage_crossing_80_and_90_once_each(self):
-        self.fx.usage("nekrachni", 50, 70)
+        self.fx.usage("nordlicht", 50, 70)
         self.tick()
         self.assertIsNone(self.wb())  # the first sight is a baseline
-        self.fx.usage("nekrachni", 50, 82)
+        self.fx.usage("nordlicht", 50, 82)
         self.advance(1)
         self.tick()
         self.assertEqual([e["src"] for e in self.wb()["entries"]], ["usage"])
         self.assertIn("82 % za týden", self.wb()["entries"][0]["text"])
         self.answer("[ticho]")
-        self.fx.usage("nekrachni", 50, 85)
+        self.fx.usage("nordlicht", 50, 85)
         self.advance(6)
         self.tick()
         self.assertIsNone(self.wb())
-        self.fx.usage("nekrachni", 50, 91)
+        self.fx.usage("nordlicht", 50, 91)
         self.advance(1)
         self.tick()
         self.assertIsNone(self.wb())  # r1125 P3: once per account and day
         self.advance(24 * 60)
-        self.fx.usage("nekrachni", 50, 96)
+        self.fx.usage("nordlicht", 50, 96)
         self.tick()
         self.assertIn("96 %", self.wb()["entries"][0]["text"])
 
@@ -1406,12 +1406,12 @@ class UsageTest(Base):
     has room (5 h < 80 and 7 d < 90), or at 7 d ≥ 95; at most once per account and day."""
 
     def jarvis_session(self, **kw):
-        return super().jarvis_session(**dict({"account": "nekrachni"}, **kw))
+        return super().jarvis_session(**dict({"account": "nordlicht"}, **kw))
 
     def setUp(self):
         super().setUp()
-        self.fx.usage("nekrachni", 10, 10)
-        self.fx.usage("kontexta", 10, 70)
+        self.fx.usage("nordlicht", 10, 10)
+        self.fx.usage("korvetta", 10, 70)
         self.fx.usage("work", 10, 10)
         self.tick()  # the baseline
 
@@ -1422,74 +1422,74 @@ class UsageTest(Base):
         return [e["text"] for e in (self.wb() or {}).get("entries") or [] if e["src"] == "usage"]
 
     def test_another_account_crossing_80_or_90_while_one_has_room_is_not_told(self):
-        self.assertEqual(self.cross("kontexta", 10, 82), [])
-        self.assertEqual(self.cross("kontexta", 10, 91), [])
-        self.assertEqual(self.cross("kontexta", 85, 91), [])
+        self.assertEqual(self.cross("korvetta", 10, 82), [])
+        self.assertEqual(self.cross("korvetta", 10, 91), [])
+        self.assertEqual(self.cross("korvetta", 85, 91), [])
         self.assertIsNone(self.wb())
         self.assertEqual(self.alerts(), [])
 
     def test_a_his_own_account_is_told(self):
-        self.assertEqual(self.cross("nekrachni", 10, 82), ["Účet nekrachni je na 82 % za týden"])
+        self.assertEqual(self.cross("nordlicht", 10, 82), ["Účet nordlicht je na 82 % za týden"])
 
     def test_b_no_other_account_has_room(self):
         self.fx.usage("work", 85, 10)  # 5 h spent
-        self.fx.usage("nekrachni", 10, 92)  # a week spent
+        self.fx.usage("nordlicht", 10, 92)  # a week spent
         self.w = self.worker()  # a fresh baseline with these numbers
         self.tick()
-        self.assertEqual(self.cross("kontexta", 10, 82), ["Účet kontexta je na 82 % za týden"])
+        self.assertEqual(self.cross("korvetta", 10, 82), ["Účet korvetta je na 82 % za týden"])
 
     def test_b_one_other_account_with_room_is_enough_to_keep_quiet(self):
         self.fx.usage("work", 85, 10)
         self.w = self.worker()
         self.tick()
-        self.assertEqual(self.cross("kontexta", 10, 82), [])  # nekrachni (10/10) has room
+        self.assertEqual(self.cross("korvetta", 10, 82), [])  # nordlicht (10/10) has room
 
     def test_c_a_week_at_95_is_always_told(self):
-        self.assertEqual(self.cross("kontexta", 10, 96), ["Účet kontexta je na 96 % za týden"])
+        self.assertEqual(self.cross("korvetta", 10, 96), ["Účet korvetta je na 96 % za týden"])
 
     def test_c_95_is_a_level_of_its_own_above_90(self):
-        self.assertEqual(self.cross("kontexta", 10, 91), [])  # 90: another account has room
-        self.assertEqual(self.cross("kontexta", 10, 95), ["Účet kontexta je na 95 % za týden"])
+        self.assertEqual(self.cross("korvetta", 10, 91), [])  # 90: another account has room
+        self.assertEqual(self.cross("korvetta", 10, 95), ["Účet korvetta je na 95 % za týden"])
 
     def test_kolo2_95_has_its_own_day_slot(self):
-        self.assertEqual(self.cross("nekrachni", 10, 82), ["Účet nekrachni je na 82 % za týden"])
+        self.assertEqual(self.cross("nordlicht", 10, 82), ["Účet nordlicht je na 82 % za týden"])
         self.answer("[ticho]")
         self.advance(6)
-        self.cross("nekrachni", 10, 96)  # his own week at 96 %: the saver, so a template
+        self.cross("nordlicht", 10, 96)  # his own week at 96 %: the saver, so a template
         self.advance(10)
         self.tick()
-        self.assertIn(("info", "Účet nekrachni je na 96 % za týden."), self.kinds())
+        self.assertIn(("info", "Účet nordlicht je na 96 % za týden."), self.kinds())
 
     def test_kolo2_a_held_back_crossing_is_told_once_no_other_account_has_room(self):
-        self.assertEqual(self.cross("kontexta", 10, 82), [])  # nekrachni and work have room
+        self.assertEqual(self.cross("korvetta", 10, 82), [])  # nordlicht and work have room
         self.fx.usage("work", 85, 10)
-        self.fx.usage("nekrachni", 10, 92)  # Jarvis's own: told on its own
+        self.fx.usage("nordlicht", 10, 92)  # Jarvis's own: told on its own
         self.advance(1)
         self.tick()
         texts = [e["text"] for e in self.wb()["entries"]]
-        self.assertIn("Účet kontexta je na 82 % za týden", texts)
+        self.assertIn("Účet korvetta je na 82 % za týden", texts)
 
     def test_once_per_account_and_day(self):
-        self.assertEqual(self.cross("nekrachni", 82, 10), ["Účet nekrachni je na 82 % za pět hodin"])
+        self.assertEqual(self.cross("nordlicht", 82, 10), ["Účet nordlicht je na 82 % za pět hodin"])
         self.answer("[ticho]")
         self.advance(6)
-        self.assertEqual(self.cross("nekrachni", 82, 83), [])
-        self.assertEqual(self.cross("kontexta", 10, 97), ["Účet kontexta je na 97 % za týden"])  # another account
+        self.assertEqual(self.cross("nordlicht", 82, 83), [])
+        self.assertEqual(self.cross("korvetta", 10, 97), ["Účet korvetta je na 97 % za týden"])  # another account
         self.answer("[ticho]")
         self.advance(24 * 60)
-        self.assertEqual(self.cross("nekrachni", 82, 91), ["Účet nekrachni je na 91 % za týden"])
+        self.assertEqual(self.cross("nordlicht", 82, 91), ["Účet nordlicht je na 91 % za týden"])
 
     def test_the_template_obeys_the_same_rules(self):
         open(self.env.path(JA.WAKE_OFF), "w").close()
-        self.cross("kontexta", 10, 82)
+        self.cross("korvetta", 10, 82)
         self.cross("work", 81, 10)
         self.advance(10)
         self.tick()
         self.assertEqual(self.alerts(), [])
-        self.cross("nekrachni", 10, 81)
+        self.cross("nordlicht", 10, 81)
         self.advance(10)
         self.tick()
-        self.assertEqual(self.kinds(), [("info", "Účet nekrachni je na 81 % za týden.")])
+        self.assertEqual(self.kinds(), [("info", "Účet nordlicht je na 81 % za týden.")])
 
     def test_worth_unit(self):
         room = {"fiveHour": 10, "sevenDay": 10}
@@ -2244,7 +2244,7 @@ class Review2Test(CliBase):
         self.tick()
         line = self.pane().box
         self.jarvis_tr = self.fx.transcript("/home/u/jarvis", self.jarvis_sid,
-                                            [user(line + "co dělá kontexta?"), final("Kontexta pracuje, pane.")])
+                                            [user(line + "co dělá korvetta?"), final("Korvetta pracuje, pane.")])
         self.tick(new=[ev("stop", JARVIS, self.fx.clock.ms, 11)])
         self.advance(2 / 60)
         self.tick()
@@ -2607,13 +2607,13 @@ class LiveDebugTest(CliBase):
     def quiet_round(self, *, usage=(10, 10), closed=False, talk_h=7, state="idle", new=True, prev=None, **kw):
         """F6a A5: a round of one change. `usage` = (5 h, 7 d) of its account."""
         if usage:
-            self.fx.usage("nekrachni", *usage)
+            self.fx.usage("nordlicht", *usage)
         self.prompt(age_s=talk_h * 3600)
         if closed:
             import datetime
             at = datetime.datetime.fromtimestamp(self.fx.clock.ms / 1000 + 30 * 60, datetime.timezone.utc)
             self.fx.closed({"tmuxName": TARGET, "at": at.strftime("%Y-%m-%dT%H:%M:%SZ"), "durable": True, "by": "app:x"})
-        return self.round_with(state=state, prevState=prev, new=new, account="nekrachni", **kw)
+        return self.round_with(state=state, prevState=prev, new=new, account="nordlicht", **kw)
 
     def test_f6a_new_and_closed_sessions_alone_wake_no_round(self):
         self.assertIsNone(self.quiet_round())
@@ -2640,7 +2640,7 @@ class LiveDebugTest(CliBase):
             self.assertEqual(self.w._no_news(self.sessions[TARGET], "new"), not wakes, age_h)
 
     def test_f6a_one_thing_that_matters_brings_the_whole_round(self):
-        self.fx.usage("nekrachni", 10, 10)
+        self.fx.usage("nordlicht", 10, 10)
         self.sessions[OTHER] = sess(OTHER, state="gone", prevState="idle", changedAt=self.fx.clock.ms + 30 * MIN,
                                     changedGen=3)
         wb = self.quiet_round()

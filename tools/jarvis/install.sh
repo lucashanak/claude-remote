@@ -12,7 +12,7 @@
 #                                           longer matches ("Jarvisovy nástroje se změnily mimo instalaci", F2a
 #                                           decision 5: every session has this uid, so this is a tripwire, not a wall)
 #
-# Why a copy and not links into the checkout: ~50 sessions work on `main` in /home/lucas/claude-remote. A link would
+# Why a copy and not links into the checkout: ~50 sessions work on `main` in /home/user/claude-remote. A link would
 # make every checkout, rebase or half-edited file there the live code of Jarvis's hooks and of a cron job that runs
 # every minute; one syntax error would silence Jarvis without a trace. A copy changes only when someone runs this
 # script on purpose. Each script finds jarvislib.py next to its own realpath, so one release never mixes with another.
@@ -37,8 +37,8 @@ while [ $# -gt 0 ]; do
   esac
 done
 
-FILES=(jarvislib.py jarvismail.py jarviswatch.py jarvisalert.py jarvisops.py jarvisacct.py jarvisguard.py jarvisfresh.py jarvisswitch.py jarvisapprove.py jarvisdecide.py jarvisgoal.py cr_sessions.py cr_digest.py jarvis_d.py cr_mail.py
-       cr_task.py cr_rules.py cr_jarvis.py cr_approve.py cr_goal.py jarvisvoice.py cr_voice.py)
+FILES=(jarvislib.py jarvismail.py jarviswatch.py jarvisalert.py jarvisops.py jarvisacct.py jarvisguard.py jarvisfresh.py jarvisswitch.py jarvisapprove.py jarvisdecide.py jarvisgoal.py jarvisrestart.py cr_sessions.py cr_digest.py jarvis_d.py cr_mail.py
+       cr_task.py cr_rules.py cr_jarvis.py cr_approve.py cr_goal.py jarvisvoice.py jarviswiki.py cr_voice.py)
 declare -A BIN=([cr-sessions]=cr_sessions.py [cr-digest]=cr_digest.py [jarvis-d]=jarvis_d.py [cr-mail]=cr_mail.py
                 [cr-task]=cr_task.py [cr-rules]=cr_rules.py [cr-jarvis]=cr_jarvis.py [cr-approve]=cr_approve.py [cr-goal]=cr_goal.py
                 [cr-voice]=cr_voice.py)

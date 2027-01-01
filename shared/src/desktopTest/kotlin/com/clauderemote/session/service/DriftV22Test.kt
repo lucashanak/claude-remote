@@ -78,8 +78,8 @@ class DriftV22Test {
         assertEquals("" to "1", account(default, args = listOf("--resume", "x", "say -p or --print", "--", "-p")), "-p in a prompt")
         assertEquals("" to "1", account(cfg("@H/.claude")), "the default dir named")
         assertEquals("" to "1", account(cfg("@H/.claude/")))
-        assertEquals("lukas-x" to "1", account(cfg("@H/.claude-remote/accounts/lukas-x")))
-        assertEquals("a@b.cz" to "1", account(cfg("@H/.claude-remote/accounts/a@b.cz/")))
+        assertEquals("libor-x" to "1", account(cfg("@H/.claude-remote/accounts/libor-x")))
+        assertEquals("a@b.xx" to "1", account(cfg("@H/.claude-remote/accounts/a@b.xx/")))
     }
 
     /**
@@ -111,16 +111,16 @@ class DriftV22Test {
 
     /** P4: which claude is read changes with the active window, so one with another config dir makes the account not known. */
     @Test fun anotherClaudeOfTheSessionOnAnotherAccountIsNotKnown() {
-        val x = cfg("@H/.claude-remote/accounts/lukas-x")
+        val x = cfg("@H/.claude-remote/accounts/libor-x")
         assertEquals("" to "1", account(default, others = listOf(default, cfg("@H/.claude/"))), "all on the default login")
-        assertEquals("lukas-x" to "1", account(x, others = listOf(cfg("@H/.claude-remote/accounts/lukas-x/"))))
+        assertEquals("libor-x" to "1", account(x, others = listOf(cfg("@H/.claude-remote/accounts/libor-x/"))))
         assertEquals("" to "0", account(default, others = listOf(x)))
         assertEquals("" to "0", account(default, others = listOf(x, default)), "the last one agrees")
         assertEquals("" to "0", account(x, others = listOf(default)), "and the slug of the active window is not written")
         assertEquals("" to "0", account(default, others = listOf(cfg("/home/u/claude-local/cc-config"))))
         assertEquals("" to "0", account(default, others = listOf(emptyList())), "an environ that was not read")
         assertEquals("" to "0", account(default, listed = false), "the panes were not listed")
-        assertEquals("lukas-x" to "0", account(x, listed = false), "a slug is still written, as before v22")
+        assertEquals("libor-x" to "0", account(x, listed = false), "a slug is still written, as before v22")
     }
 
     /** D1: no claude, an environ that is empty (a process that ended, or inside execve), missing or unreadable. */
@@ -149,6 +149,6 @@ class DriftV22Test {
         assertEquals("" to "0", account(default, args = listOf("-p", "x")), "claude -p")
         assertEquals("" to "0", account(default, args = listOf("--model", "opus", "--print")), "claude --print")
         // an account read there is still written, as before v22 (acctKnown decides only what a null means)
-        assertEquals("lukas-x" to "0", account(cfg("@H/.claude-remote/accounts/lukas-x"), args = listOf("-p", "x")))
+        assertEquals("libor-x" to "0", account(cfg("@H/.claude-remote/accounts/libor-x"), args = listOf("-p", "x")))
     }
 }

@@ -1,4 +1,4 @@
-# Maintainer: Lukas Hanak <hanakl@nekrachni.cz>
+# Maintainer: Lukas Hanak
 pkgname=claude-remote
 pkgver=1.0.0
 pkgrel=1

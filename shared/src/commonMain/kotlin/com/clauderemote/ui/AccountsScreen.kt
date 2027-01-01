@@ -297,8 +297,8 @@ internal fun AccountsScreen(
                             }
                         }
                         val configuredFolders = (policies.keys + draftFolders).distinct().sorted()
-                        // Compared canonically: the file may spell a folder `kontexta`
-                        // while a recent says `~/kontexta`, and offering or adding the
+                        // Compared canonically: the file may spell a folder `korvetta`
+                        // while a recent says `~/korvetta`, and offering or adding the
                         // second would show two rows for one folder.
                         val policyHome = selectedServer?.let { policyHomeFor(it.username) }
                         val configuredCanonical = configuredFolders.map { canonicalPolicyFolder(it, policyHome) }.toSet()

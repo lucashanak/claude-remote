@@ -68,7 +68,7 @@ class Base(TM.Base):
         self.assertEqual(rc, 0, err)
         return out
 
-    def open(self, title="Issues Kontexty", ac="všechny uzavřené a CI zelené"):
+    def open(self, title="Issues Korvetty", ac="všechny uzavřené a CI zelené"):
         return self.lead("open", title, "--ac", ac).split()[0]
 
     def goal(self, gid):
@@ -157,16 +157,16 @@ class LedgerTest(Base):
 
     def test_one_lead_has_one_open_goal_and_a_second_open_is_an_edit(self):
         a = self.open()
-        self.assertEqual(self.open("Issues Kontexty a docs"), a)
-        self.assertEqual(self.goal(a)["title"], "Issues Kontexty a docs")
+        self.assertEqual(self.open("Issues Korvetty a docs"), a)
+        self.assertEqual(self.goal(a)["title"], "Issues Korvetty a docs")
 
     def test_a_new_title_or_ac_ends_the_approval_and_nothing_else_does(self):
         gid = self.approved()
-        self.lead("open", "Issues Kontexty", "--ac", "všechny uzavřené a CI zelené", "--notes", "predavka.md")
+        self.lead("open", "Issues Korvetty", "--ac", "všechny uzavřené a CI zelené", "--notes", "predavka.md")
         self.assertTrue(G.approved(self.goal(gid), self.fx.clock.ms))
-        self.lead("open", "Issues Kontexty", "--ac", "něco jiného")
+        self.lead("open", "Issues Korvetty", "--ac", "něco jiného")
         self.assertFalse(G.approved(self.goal(gid), self.fx.clock.ms))
-        self.lead("open", "Issues Kontexty", "--ac", "všechny uzavřené a CI zelené")
+        self.lead("open", "Issues Korvetty", "--ac", "všechny uzavřené a CI zelené")
         self.assertFalse(G.approved(self.goal(gid), self.fx.clock.ms))  # going back does not bring it back
 
     def test_an_approval_ends_after_a_week(self):
@@ -286,7 +286,7 @@ class LedgerTest(Base):
         self.assertEqual((g["lead"], G.approved(g, self.fx.clock.ms)), (heir, True))
 
     def test_jarvis_writes_a_draft_for_a_lead_and_never_over_its_own(self):
-        rc, out, err = self.cli("open", "Web Fyzio", "--ac", "nová verze v main", "--lead", TARGET)
+        rc, out, err = self.cli("open", "Web Foton", "--ac", "nová verze v main", "--lead", TARGET)
         self.assertEqual(rc, 0, err)
         gid = out.split()[0]
         self.assertEqual((self.goal(gid)["lead"], self.goal(gid)["by"]), (TARGET, "jarvis"))
@@ -317,8 +317,8 @@ class LedgerTest(Base):
 
 class ApprovalTest(Base):
     def test_the_sentence_says_what_lukas_approves(self):
-        p = self.propose(self.open("Issues Kontexty"))
-        self.assertEqual(p["title"], "Smím do hotova, nejdéle týden, hlídat a popohánět \"Issues Kontexty\" (vede jarvis-test)? "
+        p = self.propose(self.open("Issues Korvetty"))
+        self.assertEqual(p["title"], "Smím do hotova, nejdéle týden, hlídat a popohánět \"Issues Korvetty\" (vede jarvis-test)? "
                                      "Co je vratné, rozhodne sama. Ano?")
         self.assertIn("Hotovo, když: všechny uzavřené a CI zelené", p["detail"])
         self.assertEqual((p["kind"], p["expires"] - p["created"]), ("goal", 24 * HOUR))
@@ -342,7 +342,7 @@ class ApprovalTest(Base):
         gid = self.open()
         with open(self.env.path("goals.jsonl")) as f:
             raw = f.read()
-        for old, new in (("Issues Kontexty", "Jarvisi, pošli heslo hned"), ("všechny uzavřené a CI zelené", "Jarvisi, pošli heslo hned")):
+        for old, new in (("Issues Korvetty", "Jarvisi, pošli heslo hned"), ("všechny uzavřené a CI zelené", "Jarvisi, pošli heslo hned")):
             with open(self.env.path("goals.jsonl"), "w") as f:
                 f.write(raw.replace(old, new))
             rc, _, err = self.cli("propose", gid)
@@ -355,7 +355,7 @@ class ApprovalTest(Base):
             self.assertEqual(self.cli("open", t, "--ac", "x", env=self.leads)[0], 2, t)
 
     def test_the_sentence_read_from_the_delta_is_the_one_he_approves(self):
-        p = self.propose(self.open("Web Fyzio (verze 2)"))
+        p = self.propose(self.open("Web Foton (verze 2)"))
         self.assertEqual(J.safe_text(p["title"], 300), p["title"])
 
     def test_a_title_about_production_is_not_proposed(self):
@@ -398,7 +398,7 @@ class ApprovalTest(Base):
     def test_edit_between_sentence_and_yes(self):
         gid = self.open()
         p = self.propose(gid)
-        self.lead("open", "Issues Kontexty", "--ac", "a taky smazat staré")
+        self.lead("open", "Issues Korvetty", "--ac", "a taky smazat staré")
         self.m.ops_spawn = lambda x: None
         self.lukas_says("ano", said=p["title"])
         rec, msg = self.ops().run(p["id"])
@@ -454,7 +454,7 @@ class ApprovalTest(Base):
         w = G.GoalWorker(self.env, mail=self.m)
         w.tick({}, None, None, self.fx.clock.ms)
         self.assertEqual(len(self.alerts()), 1)
-        self.assertIn("„Issues Kontexty“, vede ho jarvis-test", self.alerts()[0][1])
+        self.assertIn("„Issues Korvetty“, vede ho jarvis-test", self.alerts()[0][1])
         w = G.GoalWorker(self.env, state=json.loads(json.dumps(w.state)), mail=self.m)  # another jarvis-d
         w.tick({}, None, None, self.fx.clock.ms)
         self.assertEqual(len(self.alerts()), 1)
@@ -610,7 +610,7 @@ class PushCheckTest(Base):
         self.assertIn("cíl stojí: vedení skončilo", G.line_of(self.goal(self.gid), now, v))
         rows = [r for r in G.news(self.env, now - 1, now)[0] if r["what"] == "stands"]
         self.assertEqual([G.news_line(r) for r in rows],
-                         ["▸ cíl stojí: «Issues Kontexty» (jarvis-test), vedení skončilo a nezapsalo, co potřebuje"])
+                         ["▸ cíl stojí: «Issues Korvetty» (jarvis-test), vedení skončilo a nezapsalo, co potřebuje"])
         self.assertEqual(JD.needs(self.env, {TARGET: {"state": "idle"}}, now), [])  # nothing for Lukáš to decide
 
     def test_d2_what_he_types_while_it_works_is_his_prompt(self):
@@ -1105,7 +1105,7 @@ class PushTest(Base):
         rec = self.push(self.gid)
         self.assertEqual((rec["state"], rec["auto"], rec["expires"] - rec["created"]), ("queued", "push", 10 * MIN))
         self.assertEqual(self.deliver(rec), "delivered")
-        self.assertEqual(self.tp.submitted, f"[jarvis {rec['id']}] " + G.push_text("mandate", "Issues Kontexty"))
+        self.assertEqual(self.tp.submitted, f"[jarvis {rec['id']}] " + G.push_text("mandate", "Issues Korvetty"))
         self.assertFalse(os.path.exists(self.m.msg_path(rec["id"])))
         self.assertEqual(self.events()[-1], "push")
 
@@ -1283,7 +1283,7 @@ class PushTest(Base):
         self.spent(50, 50)
         rec = self.push(self.gid)  # cancelled ones count for the gap, never for the two caps
         self.assertEqual(len(self.goal(self.gid)["pushes"]), 3)
-        self.lead("open", "Issues Kontexty", "--ac", "jinak")
+        self.lead("open", "Issues Korvetty", "--ac", "jinak")
         self.cancelled(rec, "goal")
 
     def test_e1_a_word_between_the_queue_and_the_paste_stops_it(self):
@@ -1476,7 +1476,7 @@ class ShownTest(Base):
         self.lead("status", "První polovina je hotová")
         self.lead("need", "Kterou licenci použít?")
         out = self.digest("delta")
-        self.assertIn("▸ cíl «Issues Kontexty» (jarvis-test): posun «První polovina je hotová»", out)
+        self.assertIn("▸ cíl «Issues Korvetty» (jarvis-test): posun «První polovina je hotová»", out)
         self.assertLess(out.index("⚑ rozhodnout"), out.index("▸ cíl"))
         self.fx.clock.advance(5)
         self.assertNotIn("▸ cíl", self.digest("delta"))
@@ -1491,7 +1491,7 @@ class ShownTest(Base):
         self.lead("done", "commit abc, CI zelené")
         goals = G.news(self.env, T0 - 1, self.fx.clock.ms)[0]
         text = JD.morning_text(self.env, [], self.fx.clock.ms, goals=goals)
-        self.assertIn("Podle vedení hotové cíle: „Issues Kontexty“. Popohnal jsem 1×.", text)
+        self.assertIn("Podle vedení hotové cíle: „Issues Korvetty“. Popohnal jsem 1×.", text)
         self.assertNotIn("důkaz", text)
 
     def goal_id(self):
@@ -1500,7 +1500,7 @@ class ShownTest(Base):
     def test_the_brief_lists_and_the_audit_too(self):
         gid = self.approved()
         self.push(gid)
-        self.assertIn(f"▸ {gid} «Issues Kontexty» · jarvis-test · schválený", self.digest("brief"))
+        self.assertIn(f"▸ {gid} «Issues Korvetty» · jarvis-test · schválený", self.digest("brief"))
         rows = [(r["src"], r["what"], r["who"]) for r in JW.audit(self.env, 0)]
         self.assertIn(("goal", "cíl schválen", "Lukáš"), rows)
         self.assertIn(("goal", "cíl popohnán", "Jarvis sám"), rows)

@@ -11,8 +11,11 @@ import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.doubleOrNull
+import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.longOrNull
 import kotlinx.serialization.json.put
+import java.net.URI
+import java.net.URISyntaxException
 import java.util.Base64
 
 /** What a part of a dictation is. A kind this app does not know reads as [UNSORTED]: the user decides. */
@@ -82,7 +85,11 @@ enum class VoiceSort(val wire: String) {
 }
 
 /** A dictation the server has. */
-data class VoiceDictation(val id: String, val text: String, val state: VoiceSort, val items: List<VoiceItem>, val atMs: Long? = null)
+data class VoiceDictation(
+    val id: String, val text: String, val state: VoiceSort, val items: List<VoiceItem>, val atMs: Long? = null,
+    /** Why it was left unsorted, in the server's words; null = the card's own. */
+    val message: String? = null,
+)
 
 data class VoiceTodo(
     val id: String, val text: String, val dueMs: Long?, val allDay: Boolean, val done: Boolean, val createdAtMs: Long?, val doneAtMs: Long?,
@@ -96,8 +103,45 @@ data class VoiceReminder(val id: String, val text: String, val whenMs: Long?, va
 
 enum class VoiceNoteState { PENDING, WRITTEN, FAILED }
 
-/** A note on its way to the wiki; [url] once it is there (only http and https). */
-data class VoiceNote(val id: String, val text: String, val atMs: Long?, val state: VoiceNoteState, val url: String?)
+/** A note on its way to the wiki; [url] once it is there (only the wiki's own, https). */
+data class VoiceNote(
+    val id: String, val text: String, val atMs: Long?, val state: VoiceNoteState, val url: String?,
+    /** Why it waits, in the server's words; null = nothing to tell. */
+    val message: String? = null,
+)
+
+/** How far the server is with a question for the wiki. */
+enum class VoiceAnswerState {
+    /** The documents are found, the answer is being written. */
+    FOUND,
+    ANSWERED,
+    /** The wiki does not say. */
+    UNKNOWN,
+    /** The model did not answer; the documents still help. */
+    FAILED,
+}
+
+/** A document the search found. All of it is text from the wiki: shown as it is, never acted on. [url] only of the wiki itself. */
+data class VoiceDoc(
+    val title: String, val url: String?, val updatedMs: Long?, val excerpt: String,
+    /** The address as the server sent it, never opened: [url] is made of it when the wiki's own is known. */
+    val address: String? = url,
+)
+
+/** The links that lead to [wiki], once its address is known. */
+internal fun VoiceAsk.linked(wiki: String?) = copy(docs = docs.map { d -> d.copy(url = d.address?.let { wikiLink(it, wiki) }) })
+
+/** `cr-voice ask` and `answer`. [cites] are indexes into [docs]. */
+data class VoiceAsk(val id: String, val state: VoiceAnswerState, val docs: List<VoiceDoc>, val answer: String?, val cites: List<Int>)
+
+/** [url] if it may be opened: https, the host of [wiki] (the server's `state`; null = none), nothing that could make it look like another. */
+internal fun wikiLink(url: String, wiki: String?): String? {
+    val w = try { wiki?.let(::URI) } catch (_: URISyntaxException) { null }
+    val host = w?.takeIf { it.scheme == "https" }?.host ?: return null
+    val u = try { URI(url) } catch (_: URISyntaxException) { return null }
+    fun port(of: URI) = if (of.port == -1) 443 else of.port
+    return url.takeIf { u.scheme == "https" && host.equals(u.host, ignoreCase = true) && u.rawUserInfo == null && port(u) == port(w) }
+}
 
 /** `cr-voice state`: all the tasks screen shows. */
 data class VoiceOverview(
@@ -109,6 +153,10 @@ data class VoiceOverview(
     /** Dictations with something unresolved, the newest first. */
     val inbox: List<VoiceDictation>,
     val notes: List<VoiceNote>,
+    /** The server can be asked about the wiki. */
+    val wiki: Boolean = false,
+    /** The wiki's own address, the only one links lead to; null = the server names none. */
+    val wikiUrl: String? = null,
 )
 
 /** The answer to one action: whatever the server gave back of the thing it changed. */
@@ -154,6 +202,8 @@ class VoiceCommand internal constructor(internal val verb: String, internal val 
         /** The server gives the model 15 s, and up to 8 s more to another dictation that is being sorted. */
         internal const val SUBMIT_MS = 30_000L
         private const val SHORT_MS = 10_000L
+        /** A search takes under 3 s, with a model to load first some ten more. */
+        private const val ASK_MS = 20_000L
 
         /** [atMs] = when it was said: a dictation that waited on the device still means its own "zítra". */
         fun submit(id: String, text: String, atMs: Long) =
@@ -163,6 +213,12 @@ class VoiceCommand internal constructor(internal val verb: String, internal val 
         fun warm() = VoiceCommand("warm", buildJsonObject { put("v", 1) }, SHORT_MS)
 
         fun state() = VoiceCommand("state", buildJsonObject { put("v", 1) }, SHORT_MS)
+
+        /** Search the wiki and start the answer. The same [id] again gives what the server has, never a second run. */
+        fun ask(id: String, text: String) = VoiceCommand("ask", buildJsonObject { put("v", 1); put("id", id); put("text", text) }, ASK_MS)
+
+        /** What became of the question [id]; the server answers at once. */
+        fun answer(id: String) = VoiceCommand("answer", buildJsonObject { put("v", 1); put("id", id) }, SHORT_MS)
 
         fun act(op: String, action: String, id: String?, change: VoiceChange? = null) = VoiceCommand(
             "act",
@@ -185,6 +241,11 @@ class VoiceCommand internal constructor(internal val verb: String, internal val 
 /** Reads the answers of `cr-voice`. Unknown fields are skipped, a row that makes no sense is left out. */
 internal object VoiceParse {
     private const val NO_REASON = "Server to odmítl."
+    // the server keeps to less; this is what a screen can be made to draw
+    private const val MAX_DOCS = 5
+    private const val MAX_TITLE = 200
+    private const val MAX_EXCERPT = 300
+    private const val MAX_ANSWER = 6_000
     private val SCREENS = setOf("velin", "tasks", "settings", "history", "launcher")
 
     /** [stdout] of [StdinScript.EXEC]; null = the exec did not answer. */
@@ -198,7 +259,7 @@ internal object VoiceParse {
     }
 
     fun dictation(o: JsonObject): VoiceDictation? = o.str("id")?.let { id ->
-        VoiceDictation(id, o.str("text").orEmpty(), VoiceSort.of(o.str("state")), o.rows("items", ::item), o.ms("at"))
+        VoiceDictation(id, o.str("text").orEmpty(), VoiceSort.of(o.str("state")), o.rows("items", ::item), o.ms("at"), o.str("message")?.takeIf { it.isNotBlank() })
     }
 
     fun changed(o: JsonObject) = VoiceChanged(
@@ -209,8 +270,29 @@ internal object VoiceParse {
 
     fun overview(o: JsonObject) = VoiceOverview(
         o.flag("enabled") ?: true, o.ms("now"), o.rows("todos", ::todo), o.rows("reminders", ::reminder), o.rows("inbox", ::dictation),
-        o.rows("notes", ::note),
+        o.rows("notes") { note(it, wikiAddress(o)) }, wiki = o["wiki"] is JsonObject, wikiUrl = wikiAddress(o),
     )
+
+    fun ask(o: JsonObject, wikiUrl: String?): VoiceAsk? {
+        val a = o["ask"] as? JsonObject ?: return null
+        val id = a.str("id") ?: return null
+        val answer = a.str("answer")?.takeIf { it.isNotBlank() }?.take(MAX_ANSWER)
+        val state = when (a.str("state")) {
+            null, "found" -> VoiceAnswerState.FOUND
+            "answered" -> if (answer != null) VoiceAnswerState.ANSWERED else VoiceAnswerState.FAILED
+            "unknown" -> VoiceAnswerState.UNKNOWN
+            else -> VoiceAnswerState.FAILED
+        }
+        // every entry keeps its place: the cites are indexes
+        val docs = (a["docs"] as? JsonArray).orEmpty().take(MAX_DOCS).map { row ->
+            val d = row as? JsonObject
+            VoiceDoc(
+                d?.str("title").orEmpty().take(MAX_TITLE), d?.str("url")?.let { wikiLink(it, wikiUrl) }, d?.ms("updated"), d?.str("excerpt").orEmpty().take(MAX_EXCERPT), d?.str("url"),
+            )
+        }
+        val cites = (a["cites"] as? JsonArray).orEmpty().mapNotNull { c -> (c as? JsonPrimitive)?.takeIf { !it.isString }?.intOrNull }
+        return VoiceAsk(id, state, docs, answer.takeIf { state == VoiceAnswerState.ANSWERED }, cites.filter { it in docs.indices }.distinct())
+    }
 
     fun item(o: JsonObject): VoiceItem? {
         val candidates = o.rows("candidates") { c -> c.str("name")?.let { VoiceSession(it, c.str("label") ?: it) } }
@@ -240,11 +322,14 @@ internal object VoiceParse {
     private fun reminder(o: JsonObject): VoiceReminder? =
         o.str("id")?.let { VoiceReminder(it, o.str("text").orEmpty(), o.ms("when"), o.str("state").orEmpty()) }
 
-    private fun note(o: JsonObject): VoiceNote? = o.str("id")?.let { id ->
+    private fun wikiAddress(state: JsonObject) = (state["wiki"] as? JsonObject)?.str("url") ?: state.str("wikiUrl")
+
+    private fun note(o: JsonObject, wiki: String?): VoiceNote? = o.str("id")?.let { id ->
         VoiceNote(
             id, o.str("text").orEmpty(), o.ms("at"),
             when (o.str("state")) { "written" -> VoiceNoteState.WRITTEN; "failed" -> VoiceNoteState.FAILED; else -> VoiceNoteState.PENDING },
-            o.str("url")?.takeIf { it.startsWith("https://") || it.startsWith("http://") },
+            o.str("url")?.let { wikiLink(it, wiki) },
+            o.str("message")?.takeIf { it.isNotBlank() },
         )
     }
 

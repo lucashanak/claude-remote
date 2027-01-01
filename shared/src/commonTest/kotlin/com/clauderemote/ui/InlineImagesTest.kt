@@ -68,7 +68,7 @@ class InlineImagesTest {
     /** A bare path is something Claude mentioned, not something it showed. */
     @Test
     fun aBarePathIsNotShown() {
-        assertTrue(images("I edited /home/lucas/app/res/icon.png and resized it.").isEmpty())
+        assertTrue(images("I edited /home/user/app/res/icon.png and resized it.").isEmpty())
     }
 
     // ---- code is an example ---------------------------------------------

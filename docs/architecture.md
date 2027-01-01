@@ -784,6 +784,24 @@ nothing.
   proposal matches (`jarvisops.SENTENCES`; a kind without a rule fails a test). Proposals of kind `approve` and answers stand
   12 h, goals 24 h; after the first 10 minutes they hold no wakes.
 
+### After a restart (`tools/jarvis/jarvisrestart.py`)
+
+`restore.sh` brings the conversations back, but nothing in them works until somebody writes. jarvis-d does it (Lukáš 2026-12-31:
+by itself, without asking).
+
+- **A restart is another tmux server** (`#{start_time}-#{pid}`), so the death of the server alone counts too. Not the boot id or the uptime: in
+  an LXC they are the host's or lie. A server older than the last look at the one before is no restart. A session that dies alone under a living server is not covered.
+- **Who goes on**: the last hook event before the restart is `work`/`askdone`, or a `stop` with background work, or Claude itself notes an
+  unfinished task after the resume; and the session or an agent's file moved within 2 h before the restart. The events come from the archive, a
+  `start` is ignored (a compaction writes one in the middle of the work).
+- **Who is only named to Lukáš**: a session that waited for him (open dialog, a question he has not answered, his Esc), one on its limit, a
+  high-impact one. "Pokračuj" could pass for his consent there; the text says it is none.
+- The line goes through the mail (`send_auto("restart")`, all its checks), 2 minutes after the server's start, 15 s apart, once per session and
+  restart, for 2 h, outside the hourly limit of the mail. A `work` since the restart cancels it. What a second restart catches in the queue goes on with that one.
+- **The folder trust** is confirmed at any time, for a session of the manifest whose own folder the dialog names, by the rules of
+  `jarvisapprove` (under $HOME, no high-impact name or folder, nobody's hands on the pane). Other dialogs get no key.
+- Off: `~/.claude-remote/jarvis/restart.off`, `~/.claude-remote/jarvis/trust.off`; `cr-mail off` stops both.
+
 ### Voice assistant (server half, `tools/jarvis/cr_voice.py` + `jarvisvoice.py`)
 
 A dictation goes from the app to `cr-voice submit` (JSON on stdin, one line of JSON back), is sorted by the local model and settled
@@ -815,15 +833,34 @@ server never sends one. `act` changes an item, a todo or a reminder, `state` is 
   The ids of the documents are derived (uuid5 of month or note, marked as v4, else Outline answers 400), Outline refuses a second one with the same id. A note is claimed
   (`writing`) before it is sent, from then on it cannot be undone; when the answer is lost it is looked for in the document, after at
   least a minute, before it is sent again. A flusher never queues behind one the wiki holds up. A document in the trash is replaced by the next one. The key is read from
-  `~/.config/outline-hanaktech.env` for each call and follows no redirect.
+  `tokenFile` (`tokenKey`) for each call and follows no redirect.
 - **Off**: `~/.claude-remote/voice.off` (submit and retry answer `off`, notes wait; todos can still be changed). Settings:
-  `voice/config.json` (`modelUrl`, `model`, `wikiUrls`, `collectionId`, `timeoutMs`). `JARVIS_VOICE_SPAWN=0` starts no child (tests).
+  `voice/config.json` (`modelUrl`, `model`, `wikiUrls`, `collectionId`, `tokenFile`, `tokenKey`, `timeoutMs`; defaults
+  `~/.config/outline.env`, `OUTLINE_TOKEN`). Nothing names a model or a wiki by itself: without `modelUrl` dictations stay unsorted,
+  without `wikiUrls`/`collectionId` notes wait, without `wikiUrls` the search is off. `state.wiki.url`, else `state.wikiUrl` while there
+  is no index (both the https one of `wikiUrls`), is the only host the app opens a link to. The model of `cr-digest briefing --summary`: `JARVIS_LLM_URL`, else `llmUrl` in
+  `jarvis/config.json`, else none. `JARVIS_VOICE_SPAWN=0` starts no child (tests).
 - Transcripts go 90 days after they came, with their results and the notes already written; todos and reminders stay. `_prune` rewrites
   the journal before the outbox: the other way round a kill in between would write old notes to the wiki again. The text of
   a dictation is in no log: stderr and `jarvis-d.log` get the type of an error only.
 - Reminders are Lukáš's own (`by` = lukas): up to 400 days ahead and 200 open, also with `cr-task remind --at "YYYY-MM-DD HH:MM"`;
   Jarvis keeps 7 days and 50 of his own. At most 380 characters, so an alert tells it whole. One the filter for Jarvis would hide or shorten
   ("pošli příkaz…", 12/2026) wakes nobody and goes out as a line in Lukáš's own words (`say` in jarvisalert). The morning briefing counts the todos due today and overdue and shows the first five as data.
+
+**Questions over the wiki** (`jarviswiki.py`): `cr-voice ask` searches a local index and answers at once with at most 5 documents, a
+detached child (`wiki-answer`) then asks the model, `cr-voice answer` is polled; one id is one question and is never run again. The
+index is `voice/wiki.sqlite` (chunks of 1200 characters with the title in front, `bge-m3` vectors, FTS5 on the first five letters
+without diacritics, fused by rank; `config.json` `embedModel`), a cache that is built again when broken or for another model. `state` and
+`ask` (not `warm`, the start of a dictation) start a refresh (`wiki-refresh`) when the last one is older than 10 minutes; only chunks without a vector are
+embedded, kept batch by batch, and one the model rejects is found by its stems alone. A listing that failed or is shorter than
+`pagination.total` changes nothing; a document is dropped after two listings in a row miss it (three when over a fifth are
+missing). Another vector length, a damaged file or FTS table = built again. The model server swaps between `bge-m3` and the model
+that sorts dictations (about 10 s back), so the refresh sends one batch of 16 at a time and none for 30 s after `warm` or a sort
+wrote `voice/dictation`; it ends after 30 minutes or 5 minutes of waiting and goes on from the kept vectors. `state.wiki` is null until there is an index,
+`state.wiki.problem` is the code of what went wrong in the last refresh. The wiki is only read. Excerpts are
+data: the model has no tools, its cites are checked against the numbers it was given, urls are built from the wiki's own base.
+Questions live in `voice/asks.jsonl` for 90 days, the excerpts only until answered; neither they nor the answers are logged.
+`voice.off` stops all of it. numpy is needed (also from the user's own packages, which `-I` of a child leaves out).
 
 ### Voice assistant (app half, `voice/assistant/` + `ui/Voice*.kt`)
 
@@ -857,8 +894,12 @@ server never sends one. `act` changes an item, a todo or a reminder, `state` is 
   0.15 s, measured with 2.1.358); a Claude held up longer than that still leaves a draft although the script says `SENT`. "Vložit do
   konceptu" (`VoiceDesk.draft`) writes behind what the message field holds and sends nothing; for Jarvis it keeps the `[diktát]` frame,
   else a dictated "ano" would approve his proposal.
-- **The button** (`VoiceButton`) stands in the Launcher and in the chat of a single pane, never in the raw terminal, over a question of
-  Claude, with the keyboard up, or when it is off here or on the server (`voiceButtonShown`). It is a tap or a long press or a drag,
+- **The button** (`VoiceButton`) stands in the Launcher and over the chat and the raw terminal of a single pane, each with its own place. The
+  desktop's raw terminal covers whatever is drawn over it, and split panes have no room for it: there the top bar has a microphone (`onDictateInBar`). What
+  `App` draws over its screens needs a `Box` as the parent (`HostKeyBannerLayout`): in a column the button took the whole height and left
+  every screen empty (v1.0.631; Android's snackbar did it since v1.0.612; `WholeAppTest`, `HostKeyUiTest`). Never over a question of
+  Claude, over the Launcher with the keyboard up, or when it is off here or on the server (`voiceButtonShown`). In a session it stays above
+  the keyboard; a tap closes the keyboard, and a strip too low for its place shows none. It is a tap or a long press or a drag,
   never two of them. The chat keeps an empty strip at its end for it (`voiceButtonRoom`) and the Launcher's list ends above it, so nothing stays under it.
 - **The panel** (`VoicePanel`) is drawn in the window, except over a raw terminal on the desktop, which would cover it: there it is a window
   (`TerminalScreen.onTerminalCovers`). Closing it, also with Back, loses nothing; only "Zrušit" while listening throws words away.
@@ -867,6 +908,20 @@ server never sends one. `act` changes an item, a todo or a reminder, `state` is 
 - **Both halves together**: `VoiceServerEndToEndTest` installs the real `cr-voice` into a temp home and runs the app's commands against it with
   a made-up model and wiki. Run it after a change of either side of the format.
 - Pictures of all states: `CR_SHOTS=<folder> CR_SHOTS_ONLY='^hlas'` with `ScreenGalleryTest`.
+- **Questions for the wiki** (`ask`/`answer`, `VoiceAssistant.ask`, `ui/VoiceWikiViews.kt`). The entry is offered only while the last
+  `state` had `wiki`; a dictation asks for a missing one again after 5 minutes at the earliest. "Zeptat se wiki" while listening turns
+  that dictation into the question (never sorted, not kept in `VoiceQueue`; a dictation without that tap goes as ever). The field
+  takes a typed one; a finger or a key in it closes the microphone. What is written and not sent (`questionDraft`, memory only)
+  survives the close of the panel; the server's answer to `ask`, newly heard words or the user replace it. The shortcut over a typed
+  question dictates it only while the field is empty. One `ask` per tap; the same id only for "Zkusit znovu" after a lost answer to
+  `ask`, everything else (a failed answer, the limit, a refusal) is "Zeptat se znovu" with a new one. The answer is polled every 2 s
+  for at most 60 s and only while the panel shows that question; every poll is a background call (skipped when there is no room), and
+  after a miss, at most once in 15 s, it may open a connection where there is none. Titles, excerpts and the answer are plain text,
+  numbered by their place in `docs` as the answer's `[n]` marks are; a link opens only as `https://wiki.example.com/…` (`wikiLink`,
+  the host is fixed in the app). `VoiceWikiUiTest` draws every state at 320 px and font 1.6 (`CR_SHOTS=<folder>` keeps the pictures).
+- **It is seen to listen**: while the microphone records (`VoiceCaptureListener.onOpen` to the end of speech) the icon pulses and
+  large bars move, also in power saving; before and after they stand. The bars show no level, the engines report none. Android's own
+  voice dialog reports no open microphone, it covers the panel anyway.
 
 ### Reading Claude's input box
 

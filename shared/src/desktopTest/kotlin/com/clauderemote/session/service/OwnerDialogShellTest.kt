@@ -17,7 +17,7 @@ import kotlin.test.fail
 class OwnerDialogShellTest {
     @get:org.junit.Rule val timeout: org.junit.rules.Timeout = org.junit.rules.Timeout.seconds(120)
 
-    private val em = "lukas@example.cz"
+    private val em = "libor@example.cz"
 
     private fun dialog(focusLine: String, loggedIn: String = em) = """
         |  This session belongs to another account

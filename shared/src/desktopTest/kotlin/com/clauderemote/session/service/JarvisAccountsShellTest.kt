@@ -30,9 +30,9 @@ class JarvisAccountsShellTest {
 
     @Test fun writesAtomicallyAndReadsBack() {
         assertEquals(emptyList(), JarvisAccountsFile.parseRead(sh(JarvisAccountsFile.READ)), "missing file = off")
-        val chosen = listOf("default", "hanakl@nekrachni.cz")
+        val chosen = listOf("default", "havell@nordlicht.xx")
         assertTrue(JarvisAccountsFile.writeOk(sh(JarvisAccountsFile.writeCommand(chosen))))
-        assertEquals("default\nhanakl@nekrachni.cz\n", file.readText())
+        assertEquals("default\nhavell@nordlicht.xx\n", file.readText())
         assertFalse(File(home, ".claude-remote/jarvis/.accounts.tmp").exists(), "the tmp file was renamed")
         assertEquals(chosen, JarvisAccountsFile.parseRead(sh(JarvisAccountsFile.READ)))
         // one left: written empty, autopick off
@@ -54,20 +54,20 @@ class JarvisAccountsShellTest {
     }
 
     @Test fun theQuickListReadsOnlyIdentitiesAndIsFast() {
-        File(home, ".claude.json").writeText("""{"projects":{},"oauthAccount":{"emailAddress":"lukashanak@nekrachni.cz","organizationName":"Nekrachni"}}""")
-        File(home, ".claude-remote/accounts/hanakl@nekrachni.cz").apply { mkdirs() }
-            .let { File(it, ".claude.json").writeText("""{"oauthAccount":{"emailAddress":"hanakl@nekrachni.cz","organizationName":"Ústav"}}""") }
+        File(home, ".claude.json").writeText("""{"projects":{},"oauthAccount":{"emailAddress":"liborhavel@nordlicht.xx","organizationName":"Nordlicht"}}""")
+        File(home, ".claude-remote/accounts/havell@nordlicht.xx").apply { mkdirs() }
+            .let { File(it, ".claude.json").writeText("""{"oauthAccount":{"emailAddress":"havell@nordlicht.xx","organizationName":"Ústav"}}""") }
         File(home, ".claude-remote/accounts/broken").mkdirs() // never logged in: still listed, without an e-mail
         // a credentials file that must not be read: the command never names it
         assertTrue(".credentials" !in AccountService.LIST_ACCOUNTS_QUICK_CMD)
         val started = System.nanoTime()
         val list = AccountService.parseAccounts(sh(AccountService.LIST_ACCOUNTS_QUICK_CMD))
         assertTrue((System.nanoTime() - started) / 1_000_000 < 5_000, "no claude process start")
-        assertEquals(listOf("default", "broken", "hanakl@nekrachni.cz"), list.map { it.slug })
-        assertEquals("lukashanak@nekrachni.cz", list[0].email)
+        assertEquals(listOf("default", "broken", "havell@nordlicht.xx"), list.map { it.slug })
+        assertEquals("liborhavel@nordlicht.xx", list[0].email)
         assertTrue(list[0].isDefault)
         assertEquals("", list[1].email)
-        assertEquals("hanakl@nekrachni.cz", list[2].email)
+        assertEquals("havell@nordlicht.xx", list[2].email)
         assertEquals("Ústav", list[2].orgName)
     }
 }

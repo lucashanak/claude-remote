@@ -586,7 +586,7 @@ class AppSettings(private val prefs: KeyValueStore) {
     }
 }
 
-enum class VoiceButtonScreen(internal val key: String) { LAUNCHER("launcher"), CHAT("chat") }
+enum class VoiceButtonScreen(internal val key: String) { LAUNCHER("launcher"), CHAT("chat"), TERMINAL("terminal") }
 
 /** A part of the free width and height (0..1), so the place survives a rotation and a resized window. */
 data class VoiceButtonPlace(val x: Float, val y: Float)

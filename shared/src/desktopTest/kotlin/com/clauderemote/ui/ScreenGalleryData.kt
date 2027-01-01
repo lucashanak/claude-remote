@@ -58,7 +58,7 @@ internal object GalleryData {
     }
     const val VOICE_SAID = "zítra v deset mi připomeň zavolat do tiskárny, eshopu řekni ať opraví košík na mobilu a ulož si, že letáky chceme na matný papír"
     val voiceTargets = listOf(
-        VoiceTarget("claude-atlas-eshop", "eshop", CRStatus.Ready), VoiceTarget("claude-atlas-kontexta", "kontexta", CRStatus.Working),
+        VoiceTarget("claude-atlas-eshop", "eshop", CRStatus.Ready), VoiceTarget("claude-atlas-korvetta", "korvetta", CRStatus.Working),
         VoiceTarget("claude-atlas-fakturace", "fakturace s velmi dlouhým názvem projektu", CRStatus.Approval), VoiceTarget("claude-atlas-blog", "blog", CRStatus.Disconnected),
     )
     private fun day(n: Int, h: Int, m: Int = 0) = VoiceTime.ms(VoiceTime.date(now).plusDays(n.toLong()), java.time.LocalTime.of(h, m))
@@ -99,7 +99,7 @@ internal object GalleryData {
         ),
     )
 
-    val opus = ClaudeAccount("default", "jana@priklad.cz", "Příklad s.r.o.", "team", true, now + 40 * 24 * 60 * MIN)
+    val opus = ClaudeAccount("default", "jana@priklad.xx", "Příklad s.r.o.", "team", true, now + 40 * 24 * 60 * MIN)
     val second = ClaudeAccount("petr-example.org", "petr@example.org", "", "max", false, now + 3 * 24 * 60 * MIN)
     val third = ClaudeAccount(
         "velmi.dlouha.adresa.uzivatele", "velmi.dlouha.adresa.uzivatele@oddeleni-vyvoje.example.com",
@@ -231,10 +231,10 @@ internal object GalleryData {
     val jarvisWatches = """[{"id":"w1","kind":"stop","target":"platby","state":"open","created":${ago(15)}},{"id":"w2","kind":"usage","acctName":"petr","below":20,"state":"open","created":${ago(70)}}]"""
     val jarvisProposals = """[
       {"id":"m-1","kind":"mail","target":"${sessions[1].tmuxSessionName}","title":"Zpráva","detail":"Než budeš pokračovat, ulož rozdělanou práci a pusť testy plateb. Výsledek mi napiš jednou větou.","created":${ago(3)},"expires":${now + 7 * MIN}},
-      {"id":"x-1","kind":"close","target":"${sessions[3].tmuxSessionName}","title":"Zavřít překlad článků: hotovo, čistý strom.","detail":"účet jana@priklad.cz · poslední práce před 2 dny","created":${ago(9)},"expires":${now + 1 * MIN}}]""" +
+      {"id":"x-1","kind":"close","target":"${sessions[3].tmuxSessionName}","title":"Zavřít překlad článků: hotovo, čistý strom.","detail":"účet jana@priklad.xx · poslední práce před 2 dny","created":${ago(9)},"expires":${now + 1 * MIN}}]""" +
         "\n__cr_mail__\n{\"off\":false,\"messages\":[]}\n__cr_now__ $now\n"
-    val jarvisAccount = """{"slot":"default","email":"jana@priklad.cz","fiveHour":42,"sevenDay":71,"autopick":"on",""" +
-        """"candidates":[{"slot":"default","email":"jana@priklad.cz","fiveHour":42,"sevenDay":71,"ageS":60},{"slot":"petr-example.org","email":"petr@example.org","fiveHour":5,"sevenDay":18,"ageS":1900}],""" +
+    val jarvisAccount = """{"slot":"default","email":"jana@priklad.xx","fiveHour":42,"sevenDay":71,"autopick":"on",""" +
+        """"candidates":[{"slot":"default","email":"jana@priklad.xx","fiveHour":42,"sevenDay":71,"ageS":60},{"slot":"petr-example.org","email":"petr@example.org","fiveHour":5,"sevenDay":18,"ageS":1900}],""" +
         """"lastSwitch":{"at":${ago(300)},"from":"petr-example.org","to":"default","why":"docházel týdenní limit"}}"""
 
     val terminalText = """

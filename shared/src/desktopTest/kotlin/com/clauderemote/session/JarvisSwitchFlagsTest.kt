@@ -93,7 +93,7 @@ class JarvisSwitchFlagsTest {
     private fun login(slot: String) {
         val f = if (slot == "default") java.io.File(home, ".claude.json") else java.io.File(home, ".claude-remote/accounts/$slot/.claude.json")
         f.parentFile.mkdirs()
-        f.writeText("""{"oauthAccount":{"emailAddress":"$slot@x.cz"}}""")
+        f.writeText("""{"oauthAccount":{"emailAddress":"$slot@x.xx"}}""")
     }
 
     /** The real launcher with the script on stdin, as the exec transport runs it. */
@@ -119,7 +119,7 @@ class JarvisSwitchFlagsTest {
         val jarvis = ClaudeSession(
             id = "tab-j", server = server, folder = "~/jarvis", mode = ClaudeMode.YOLO, model = ClaudeModel.SONNET,
             tmuxSessionName = "claude-server-jarvis", connectionType = ConnectionType.SSH, claudeSessionId = "c-1",
-            accountSlug = "hanakl@nekrachni.cz",
+            accountSlug = "havell@nordlicht.xx",
         )
         tabs.addTab(jarvis)
         tabs.addTab(jarvis.copy(id = "tab-x", tmuxSessionName = "claude-server-x"))
@@ -129,14 +129,14 @@ class JarvisSwitchFlagsTest {
 
     private fun unchanged(tabs: TabManager) {
         val t = tabs.getTab("tab-j")!!
-        assertEquals("hanakl@nekrachni.cz", t.accountSlug, "rev HIGH-2: no model change without the switch")
+        assertEquals("havell@nordlicht.xx", t.accountSlug, "rev HIGH-2: no model change without the switch")
         assertEquals(ClaudeMode.YOLO, t.mode)
         assertFalse(calls.exists() && "respawn-pane" in calls.readText(), "nothing respawned")
     }
 
     @Test fun anIdleJarvisIsRespawnedInTheSameRunAndOnlyThenTheModelFollows() = runBlocking {
         val (o, tabs, storage) = setUpJarvis()
-        accounts("hanakl@nekrachni.cz", "default"); login("default"); lastEvent("stop"); emptyBox()
+        accounts("havell@nordlicht.xx", "default"); login("default"); lastEvent("stop"); emptyBox()
         assertEquals(com.clauderemote.session.service.JarvisSwitch.SwitchRun.Ok, o.switchJarvisAccountNow("tab-j", "default"))
         val c = calls.readText()
         assertTrue("respawn-pane -k -t %7 bash -l" in c, c)
@@ -154,13 +154,13 @@ class JarvisSwitchFlagsTest {
         assertNull(saved.accountSlug)
         assertTrue("\"accountSlug\": null" in storage.serializeForServer(server.id))
         // another client's alignment touches only the account
-        o.alignJarvisAccountModel("tab-x", "hanakl@nekrachni.cz")
-        assertEquals("hanakl@nekrachni.cz", tabs.getTab("tab-x")!!.accountSlug)
+        o.alignJarvisAccountModel("tab-x", "havell@nordlicht.xx")
+        assertEquals("havell@nordlicht.xx", tabs.getTab("tab-x")!!.accountSlug)
     }
 
     @Test fun busyOrADraftTouchesNothing() = runBlocking {
         val (o, tabs, _) = setUpJarvis()
-        accounts("hanakl@nekrachni.cz", "default"); login("default")
+        accounts("havell@nordlicht.xx", "default"); login("default")
         lastEvent("work"); emptyBox()
         assertEquals(com.clauderemote.session.service.JarvisSwitch.SwitchRun.Busy("PROMPT_CHANGED"), o.switchJarvisAccountNow("tab-j", "default"))
         unchanged(tabs)
@@ -173,12 +173,12 @@ class JarvisSwitchFlagsTest {
     @Test fun med2OnlyAChosenSlotWithALogin() = runBlocking {
         val (o, tabs, _) = setUpJarvis()
         lastEvent("stop"); emptyBox()
-        accounts("hanakl@nekrachni.cz", "default")
-        assertEquals(com.clauderemote.session.service.JarvisSwitch.SwitchRun.Failed("notlisted"), o.switchJarvisAccountNow("tab-j", "lukas@kontexta.cz"))
+        accounts("havell@nordlicht.xx", "default")
+        assertEquals(com.clauderemote.session.service.JarvisSwitch.SwitchRun.Failed("notlisted"), o.switchJarvisAccountNow("tab-j", "libor@korvetta.xx"))
         assertEquals(com.clauderemote.session.service.JarvisSwitch.SwitchRun.Failed("nologin"), o.switchJarvisAccountNow("tab-j", "default"))
-        accounts("hanakl@nekrachni.cz", "lukas@kontexta.cz")
-        java.io.File(home, ".claude-remote/accounts/lukas@kontexta.cz").mkdirs() // provisioned, never logged in
-        assertEquals(com.clauderemote.session.service.JarvisSwitch.SwitchRun.Failed("nologin"), o.switchJarvisAccountNow("tab-j", "lukas@kontexta.cz"))
+        accounts("havell@nordlicht.xx", "libor@korvetta.xx")
+        java.io.File(home, ".claude-remote/accounts/libor@korvetta.xx").mkdirs() // provisioned, never logged in
+        assertEquals(com.clauderemote.session.service.JarvisSwitch.SwitchRun.Failed("nologin"), o.switchJarvisAccountNow("tab-j", "libor@korvetta.xx"))
         unchanged(tabs)
         assertFalse(java.io.File(home, ".claude-remote/accounts/default").exists(), "no provisioning, ever")
     }
@@ -202,7 +202,7 @@ class JarvisSwitchFlagsTest {
         assertTrue("--resume" in tokens, "the same conversation")
         assertFalse("CLAUDE_CONFIG_DIR" in cmd, "default runs with no config dir")
         val other = ClaudeConfig.buildRestartCommand(
-            "claude-server-jarvis", "~/jarvis", ClaudeMode.NORMAL, ClaudeModel.OPUS, "c-1", accountSlug = "hanakl@nekrachni.cz", resume = null,
+            "claude-server-jarvis", "~/jarvis", ClaudeMode.NORMAL, ClaudeModel.OPUS, "c-1", accountSlug = "havell@nordlicht.xx", resume = null,
         )
         assertTrue("CLAUDE_CONFIG_DIR=" in other)
         // control: YOLO would have it
@@ -240,7 +240,7 @@ class JarvisSwitchFlagsTest {
 
     @Test fun theTypingIsRetriedOnceThenItIsTypefail() = runBlocking {
         val (o, tabs, _) = setUpJarvis()
-        accounts("hanakl@nekrachni.cz", "default"); login("default"); lastEvent("stop"); emptyBox()
+        accounts("havell@nordlicht.xx", "default"); login("default"); lastEvent("stop"); emptyBox()
         stubFailingTyping(1)
         assertEquals(com.clauderemote.session.service.JarvisSwitch.SwitchRun.Ok, o.switchJarvisAccountNow("tab-j", "default"))
         assertEquals(2, calls.readText().lines().count { it.startsWith("send-keys -t %7 ") }, "typed again after a failure")
@@ -249,10 +249,10 @@ class JarvisSwitchFlagsTest {
 
     @Test fun twoFailedTypingsAreTypefailAndTheModelStays() = runBlocking {
         val (o, tabs, _) = setUpJarvis()
-        accounts("hanakl@nekrachni.cz", "default"); login("default"); lastEvent("stop"); emptyBox()
+        accounts("havell@nordlicht.xx", "default"); login("default"); lastEvent("stop"); emptyBox()
         stubFailingTyping(2)
         assertEquals(com.clauderemote.session.service.JarvisSwitch.SwitchRun.Failed("typefail"), o.switchJarvisAccountNow("tab-j", "default"))
         assertEquals(2, calls.readText().lines().count { it.startsWith("send-keys -t %7 ") }, "exactly one retry")
-        assertEquals("hanakl@nekrachni.cz", tabs.getTab("tab-j")!!.accountSlug)
+        assertEquals("havell@nordlicht.xx", tabs.getTab("tab-j")!!.accountSlug)
     }
 }

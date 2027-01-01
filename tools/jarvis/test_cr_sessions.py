@@ -20,7 +20,7 @@ class SessionsTest(unittest.TestCase):
         self.fx = Fx()
         self.addCleanup(self.fx.close)
         fx = self.fx
-        fx.session(P + "alpha", 100, "%1", status="busy", account="hanakl@nekrachni.cz", sid="abcdef01-0000",
+        fx.session(P + "alpha", 100, "%1", status="busy", account="havell@nordlicht.xx", sid="abcdef01-0000",
                    cwd="/w/a", status_at=T0 - 120000)
         fx.session("claude-server-q-yolo--alpha2", 110, "%2", status="waiting", waiting_for="dialog open")
         fx.pane("%3", 120, P + "dead")
@@ -35,7 +35,7 @@ class SessionsTest(unittest.TestCase):
         self.assertEqual(lines[0], S.DATA_NOTE)
         self.assertTrue(lines[1].startswith(" ČEKÁ"), lines[1])  # what waits comes first
         self.assertIn("[waiting «dialog open»]", lines[1])
-        self.assertRegex(out, r"pracuje\s+alpha\s+2 min\s+nekrachni\s+«Alfa úkol»")
+        self.assertRegex(out, r"pracuje\s+alpha\s+2 min\s+nordlicht\s+«Alfa úkol»")
         self.assertRegex(out, r"bez-claude\s+dead")
         self.assertIn("-- 3 sessions", lines[-1])
 
@@ -44,7 +44,7 @@ class SessionsTest(unittest.TestCase):
         d = json.loads(out)
         row = {r["short"]: r for r in d["sessions"]}["alpha"]
         self.assertEqual((row["state"], row["account"], row["title"], row["verified"]),
-                         ("busy", "hanakl@nekrachni.cz", "Alfa úkol", True))
+                         ("busy", "havell@nordlicht.xx", "Alfa úkol", True))
 
     def test_show_and_resolution(self):
         rc, out, _ = run(self.fx, "show", "alpha")

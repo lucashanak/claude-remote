@@ -44,7 +44,7 @@ def ts(ms):
 
 JARVIS = "claude-server-jarvis--jarvis"
 TARGET = "claude-server-jarvis-test--jarvis-test"
-OTHER = "claude-server-kontexta-yolo--RAG"
+OTHER = "claude-server-korvetta-yolo--RAG"
 ESC = "\x1b"
 RULE = f"{ESC}[38;5;244m" + "─" * 60 + f"{ESC}[39m"
 
@@ -1882,9 +1882,9 @@ class Med4ApprovalTest(Base):
         self.assertFalse(M.is_yes("schválíš to?"))
 
     def test_anything_else_drops(self):
-        # rev-f4 M1: a yes followed by anything is not a bare yes ("OK, díky, a co dělá kontexta?")
+        # rev-f4 M1: a yes followed by anything is not a bare yes ("OK, díky, a co dělá korvetta?")
         for other in ("ne", "počkej", "anonym", "ano, ale pošli to spíš do soniox a přidej k tomu ještě test parseru",
-                      "okamžitě ne", "OK, díky", "ok díky, a co dělá kontexta?", "ano a co RAG?"):
+                      "okamžitě ne", "OK, díky", "ok díky, a co dělá korvetta?", "ano a co RAG?"):
             self.prompt(pid="p-" + str(abs(hash(other)))[:6])
             rec, _ = self.send(approve=False)
             self.lukas_says(other)

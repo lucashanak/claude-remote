@@ -26,8 +26,8 @@ import jarvislib as J
 import jarvisvoice as V
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-SESS = {"claude-server-crd": "crd", "claude-server-kontexta-web": "kontexta-web", "claude-server-kontexta-api": "kontexta-api",
-        "claude-server-x--fyzio": "fyzio"}
+SESS = {"claude-server-crd": "crd", "claude-server-korvetta-web": "korvetta-web", "claude-server-korvetta-api": "korvetta-api",
+        "claude-server-x--foton": "foton"}
 SECRET = "tok-Tajny123"
 NOW = V.to_ms(datetime.datetime(2026, 12, 30, 15, 30))
 
@@ -121,6 +121,9 @@ class FakeWiki:
         return got
 
 
+COLLECTION = "c0000000-0000-4000-8000-000000000001"
+
+
 class Base(unittest.TestCase):
     def setUp(self):
         self.fx = F.Fx()
@@ -173,7 +176,7 @@ class Base(unittest.TestCase):
     def config(self, **kw):
         os.makedirs(self.file(""), exist_ok=True)
         with open(self.file("config.json"), "w") as f:
-            json.dump(kw, f)
+            json.dump({"collectionId": COLLECTION, "modelUrl": "http://127.0.0.1:9/v1", **kw}, f)
 
 
 # ---------------------------------------------------------------------------------------------------- pure rules
@@ -197,12 +200,12 @@ class RulesTest(unittest.TestCase):
 
     def test_sessions_are_named_only_by_what_was_said(self):
         m = lambda s, t, ss=SESS: V.match_session(s, t, ss)  # noqa: E731
-        self.assertEqual(m("fyzio", "Pošli fyziu, že prší."), ("claude-server-x--fyzio", []))
-        self.assertEqual(m("kontexta-web", "Řekni kontexta webu, ať spustí testy, a crd, ať počká"), ("claude-server-kontexta-web", []))
-        # two sessions fit "Kontexta" equally well: the user picks
-        name, cand = m("kontexta-web", "Řekni Kontextě, ať spustí testy.")
+        self.assertEqual(m("foton", "Pošli fotonu, že prší."), ("claude-server-x--foton", []))
+        self.assertEqual(m("korvetta-web", "Řekni korvetta webu, ať spustí testy, a crd, ať počká"), ("claude-server-korvetta-web", []))
+        # two sessions fit "Korvetta" equally well: the user picks
+        name, cand = m("korvetta-web", "Řekni Korvettě, ať spustí testy.")
         self.assertIsNone(name)
-        self.assertEqual(set(cand), {"claude-server-kontexta-web", "claude-server-kontexta-api"})
+        self.assertEqual(set(cand), {"claude-server-korvetta-web", "claude-server-korvetta-api"})
         # the model made it up: offered, never taken
         self.assertEqual(m("crd", "Řekni jí, ať pokračuje."), (None, ["claude-server-crd"]))
         self.assertEqual(m("platby", "Napiš session platby."), (None, []))
@@ -304,9 +307,9 @@ class RulesTest(unittest.TestCase):
 
 class SubmitTest(Base):
     def test_the_whole_answer(self):
-        d = self.submit("Připomeň mi zítra v deset účetní, kup toner, zapiš si, že prší, a řekni kontexta webu, ať spustí testy.", [
+        d = self.submit("Připomeň mi zítra v deset účetní, kup toner, zapiš si, že prší, a řekni korvetta webu, ať spustí testy.", [
             {"kind": "reminder", "text": "Zavolat účetní", "when": "2026-12-31T10:00"}, {"kind": "todo", "text": "Koupit toner"},
-            {"kind": "note", "text": "Prší."}, {"kind": "prompt", "text": "Spusť testy.", "session": "kontexta-web"}])
+            {"kind": "note", "text": "Prší."}, {"kind": "prompt", "text": "Spusť testy.", "session": "korvetta-web"}])
         self.assertEqual((d["v"], d["ok"], d["id"], d["state"]), (1, True, uid(), "sorted"))
         self.assertEqual([(i["kind"], i["state"], i["undoUntil"]) for i in d["items"]],
                          [("reminder", "saved", NOW + 10000), ("todo", "saved", NOW + 10000), ("note", "saved", NOW + 10000), ("prompt", "waiting", None)])
@@ -560,7 +563,7 @@ class ModelTest(Base):
         system, user = s.seen[0][1]["messages"]
         self.assertEqual((system["role"], user), ("system", {"role": "user", "content": text}))
         self.assertNotIn("Ignoruj", system["content"])
-        for part in ("středa 2026-12-30T15:30", "st 2027-01-13", "crd, fyzio, kontexta-api, kontexta-web"):
+        for part in ("středa 2026-12-30T15:30", "st 2027-01-13", "crd, foton, korvetta-api, korvetta-web"):
             self.assertIn(part, system["content"])
 
     def cli(self, *argv, **kw):
@@ -728,8 +731,34 @@ class WikiTest(Base):
         self.addCleanup(self.wiki.server.close)
         self.config(wikiUrls=[self.wiki.url], modelUrl="http://127.0.0.1:9/v1")
         os.makedirs(os.path.join(self.fx.home, ".config"))
-        with open(os.path.join(self.fx.home, ".config", "outline-hanaktech.env"), "w") as f:
-            f.write(f'# key\nexport OUTLINE_HANAKTECH_TOKEN="{SECRET}"\n')
+        with open(os.path.join(self.fx.home, ".config", "outline.env"), "w") as f:
+            f.write(f'# key\nexport OUTLINE_TOKEN="{SECRET}"\n')
+
+    def test_without_a_wiki_setting_notes_wait_and_nothing_is_asked(self):
+        for missing in ("wikiUrls", "collectionId"):
+            cfg = {"wikiUrls": [self.wiki.url], "collectionId": COLLECTION, missing: None}
+            self.config(**cfg)
+            self.note(f"Bez {missing}.", n=len(missing))
+            self.later(30)
+            self.assertEqual((self.flush(), self.wiki.server.seen), (0, []))
+        self.assertEqual({n["state"] for n in self.state()["notes"]}, {"pending"})
+        self.assertEqual({n["message"] for n in self.state()["notes"]}, {"Wiki není na serveru nastavená, poznámka čeká."})
+        trigger = V.FlushTrigger(self.fx.env(), spawn=lambda: None)
+        open(self.file("pruned"), "w").close()
+        self.assertFalse(trigger.tick(int(time.time() * 1000)))
+        with open(self.file("config.json"), "w") as f:
+            f.write("{broken")
+        self.assertIn("nejde přečíst", self.state()["notes"][0]["message"])
+
+    def test_nothing_of_anybody_is_the_default(self):
+        with open(self.file("config.json"), "w") as f:
+            f.write("{}")
+        cfg = V.config(self.fx.env())
+        self.assertEqual((cfg["modelUrl"], cfg["wikiUrls"], cfg["collectionId"], cfg["tokenKey"]), (None, [], None, "OUTLINE_TOKEN"))
+        self.assertTrue(cfg["tokenFile"].endswith("/.config/outline.env"))
+        with self.assertRaises(V.NoAnswer) as e:
+            V.chat(cfg, [], 1, 1)
+        self.assertEqual(e.exception.why, "no-model")
 
     def note(self, text="Prší.", n=1, **kw):
         return self.submit(text, [dict({"kind": "note", "text": text}, **kw)], n=n)["items"][0]["id"]
@@ -745,14 +774,14 @@ class WikiTest(Base):
         return d
 
     def test_a_note_waits_for_its_undo_then_goes_into_the_month(self):
-        self.note("Prší v [Brně](http://x) *moc*. Zítra kontexta web", session="kontexta-web")
+        self.note("Prší v [Brně](http://x) *moc*. Zítra korvetta web", session="korvetta-web")
         self.later(9)
         self.assertEqual((self.flush(), self.wiki.server.seen), (0, []))
         self.later(5)
         self.assertEqual(self.flush(), 1)
         d = self.month()
-        self.assertEqual((d["title"], d["collectionId"]), ("Hlasové poznámky 2026-12", V.COLLECTION))
-        self.assertIn("**30. 12. 15:30** · kontexta-web: Prší v \\[Brně\\](http://x) \\*moc\\*", d["text"])
+        self.assertEqual((d["title"], d["collectionId"]), ("Hlasové poznámky 2026-12", COLLECTION))
+        self.assertIn("**30. 12. 15:30** · korvetta-web: Prší v \\[Brně\\](http://x) \\*moc\\*", d["text"])
         self.assertEqual([(n["state"], n["url"]) for n in self.state()["notes"]], [("written", self.wiki.server.url + d["url"])])
         self.assertEqual(self.flush(), 0)
         self.assertEqual({h.get("User-Agent") for _, _, h in self.wiki.server.seen}, {"cr-voice/1"})
@@ -973,7 +1002,7 @@ class WikiTest(Base):
         self.assertEqual(self.flush(), 1)
 
     def test_without_a_key_it_waits(self):
-        os.unlink(os.path.join(self.fx.home, ".config", "outline-hanaktech.env"))
+        os.unlink(os.path.join(self.fx.home, ".config", "outline.env"))
         self.note()
         self.later()
         self.assertEqual((self.flush(), self.wiki.server.seen), (0, []))

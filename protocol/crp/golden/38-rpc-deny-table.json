@@ -254,7 +254,7 @@
       },
       {
         "tag": "reconcile",
-        "cmd": "loginctl terminate-user lucas",
+        "cmd": "loginctl terminate-user user",
         "rule": "text:loginctl",
         "why": "loginctl"
       },

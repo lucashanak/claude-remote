@@ -47,7 +47,7 @@ class JarvisSwitchAgentTest {
         tmux: String = TMUX,
         sid: String = "c-1",
     ) = File(dir, "switch-request.json").writeText(
-        """{"v":1,"id":"$id","at":$at,"expires":$expires,"tmux":"$tmux","claudeSessionId":"$sid","from":"hanakl@nekrachni.cz","to":"$to","why":"7d 95 %"}""",
+        """{"v":1,"id":"$id","at":$at,"expires":$expires,"tmux":"$tmux","claudeSessionId":"$sid","from":"havell@nordlicht.xx","to":"$to","why":"7d 95 %"}""",
     )
 
     private fun status(json: String) = File(dir, "status.json").writeText(json)
@@ -56,7 +56,7 @@ class JarvisSwitchAgentTest {
 
     private inner class Client(
         val name: String,
-        var tab: JarvisSwitchAgent.JarvisTabRef? = JarvisSwitchAgent.JarvisTabRef("tab-$name", TMUX, "hanakl@nekrachni.cz", "c-1"),
+        var tab: JarvisSwitchAgent.JarvisTabRef? = JarvisSwitchAgent.JarvisTabRef("tab-$name", TMUX, "havell@nordlicht.xx", "c-1"),
         var appBusy: String? = null,
         var serverRun: JarvisSwitch.SwitchRun = JarvisSwitch.SwitchRun.Ok,
         val onSwitch: (Client) -> Unit = {},
@@ -142,22 +142,22 @@ class JarvisSwitchAgentTest {
     }
 
     @Test fun aFailedRestartIsReportedAsSuch() = runBlocking {
-        writeRequest(to = "lukas@kontexta.cz")
+        writeRequest(to = "libor@korvetta.xx")
         val c = Client("a", serverRun = JarvisSwitch.SwitchRun.Failed("nologin"))
         assertEquals(JarvisSwitchOutcome.Switched("s-1", false, "nologin"), c.agent.tick())
         assertTrue(""""ok":false""" in result!!)
-        assertEquals(listOf("tab-a" to "lukas@kontexta.cz"), c.switches.toList())
+        assertEquals(listOf("tab-a" to "libor@korvetta.xx"), c.switches.toList())
     }
 
     @Test fun otherClientsOnlyAlignTheModelOncePerSwitch() = runBlocking {
-        status("""{"jarvisAccount":{"slot":"default","lastSwitch":{"id":"s-20261111T1620Z-aa01","at":${now},"from":"hanakl@nekrachni.cz","to":"default"}}}""")
+        status("""{"jarvisAccount":{"slot":"default","lastSwitch":{"id":"s-20261111T1620Z-aa01","at":${now},"from":"havell@nordlicht.xx","to":"default"}}}""")
         val c = Client("b")
         assertEquals(JarvisSwitchOutcome.Aligned("tab-b", "default"), c.agent.tick())
         assertEquals(listOf("tab-b" to "default"), c.aligned.toList())
         assertEquals(emptyList(), c.switches.toList(), "never a restart")
         assertEquals(JarvisSwitchOutcome.Nothing, c.agent.tick(), "once per lastSwitch.id")
         // already on that account: nothing to align
-        status("""{"jarvisAccount":{"slot":"hanakl@nekrachni.cz","lastSwitch":{"id":"s-20261111T1720Z-aa02"}}}""")
+        status("""{"jarvisAccount":{"slot":"havell@nordlicht.xx","lastSwitch":{"id":"s-20261111T1720Z-aa02"}}}""")
         assertEquals(JarvisSwitchOutcome.Nothing, Client("c").agent.tick())
         // no lastSwitch: no alignment from a mere slot
         status("""{"jarvisAccount":{"slot":"default"}}""")
@@ -177,7 +177,7 @@ class JarvisSwitchAgentTest {
 
     @Test fun theWinnerNeverAlignsBackToTheSlotItLeft() = runBlocking {
         // jarvis-d has not verified the switch yet: its status still names the slot left and an older switch
-        status("""{"jarvisAccount":{"slot":"hanakl@nekrachni.cz","lastSwitch":{"id":"s-20261111T1000Z-0001"}}}""")
+        status("""{"jarvisAccount":{"slot":"havell@nordlicht.xx","lastSwitch":{"id":"s-20261111T1000Z-0001"}}}""")
         writeRequest(id = "s-20261111T1620Z-ab12", to = "default")
         // the switch's own manifest push runs the pre-push check in the middle of the switch
         val c = Client("a", onSwitch = { me -> runBlocking { me.agent.confirmBeforePush() } })
@@ -192,7 +192,7 @@ class JarvisSwitchAgentTest {
         loser.agent.confirmBeforePush()
         assertEquals(listOf("tab-b" to "default"), loser.aligned.toList(), "aligned before its push goes out")
         // within a minute no second read
-        status("""{"jarvisAccount":{"slot":"lukas@kontexta.cz","lastSwitch":{"id":"s-20261111T1700Z-ab13"}}}""")
+        status("""{"jarvisAccount":{"slot":"libor@korvetta.xx","lastSwitch":{"id":"s-20261111T1700Z-ab13"}}}""")
         loser.agent.confirmBeforePush()
         assertEquals(1, loser.aligned.size)
     }

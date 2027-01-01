@@ -48,9 +48,10 @@ internal val VOICE_BUTTON_SIZE = 56.dp
 private val BUTTON = VOICE_BUTTON_SIZE
 private val EDGE = 16.dp
 
-/** Its own place in the Launcher, above the "+", and in the chat: so far from the bottom edge. */
+/** Its own place in the Launcher, above the "+", in the chat, and in the terminal, above Claude's input: so far from the bottom edge. */
 internal val VOICE_BUTTON_LAUNCHER = 84.dp
 internal val VOICE_BUTTON_CHAT = 8.dp
+internal val VOICE_BUTTON_TERMINAL = 120.dp
 
 /**
  * The empty space the chat keeps under its last message for the button, so that the newest answer is never under it. None when the
@@ -62,7 +63,10 @@ internal fun voiceButtonRoom(place: VoiceButtonPlace?): Dp = if (place == null |
 @Composable
 internal fun keyboardOpen(): Boolean = WindowInsets.ime.getBottom(LocalDensity.current) > 0
 
-/** Whether the voice button may stand over the screen: never over a dialog of Claude, the keyboard or its own panel. */
+/**
+ * Whether the voice button may stand over the screen: never over a dialog of Claude or its own panel. [keyboard] = the keyboard is
+ * up on a screen that gives the button no place above it (the Launcher's search); in a session it stays, above the keyboard.
+ */
 internal fun voiceButtonShown(on: Boolean, serverOff: Boolean, phase: VoicePhase, keyboard: Boolean, dialog: Boolean): Boolean =
     on && !serverOff && phase == VoicePhase.Idle && !keyboard && !dialog
 
@@ -84,6 +88,8 @@ internal fun VoiceButton(
     val c = CRTheme.colors
     val haptic = LocalHapticFeedback.current
     BoxWithConstraints(modifier.fillMaxSize().padding(horizontal = EDGE, vertical = 8.dp)) {
+        // in a strip above the keyboard too low for its own place it would slide down onto the input
+        if (maxHeight < BUTTON * 2 || maxHeight < home - 8.dp + BUTTON) return@BoxWithConstraints
         val density = LocalDensity.current
         val free = with(density) { Offset((maxWidth - BUTTON).toPx().coerceAtLeast(0f), (maxHeight - BUTTON).toPx().coerceAtLeast(0f)) }
         val floor = (free.y - with(density) { (home - 8.dp).toPx() }).coerceAtLeast(0f)

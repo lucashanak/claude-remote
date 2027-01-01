@@ -50,6 +50,8 @@ internal class WhisperDictation(
     private val onPartial: ((String) -> Unit)? = null,
     // Only with [wholeSilenceMs], on main: the microphone is closed, the last transcriptions are still to come.
     private val onRecorded: (() -> Unit)? = null,
+    // Fired (on main) once the microphone records.
+    private val onListening: (() -> Unit)? = null,
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var job: Job? = null
@@ -136,6 +138,7 @@ internal class WhisperDictation(
         val shortBuf = ShortArray(WINDOW_SIZE)
         try {
             recorder.startRecording()
+            postOnMain { if (!stopped) onListening?.invoke() }
             if (wholeSilenceMs != null) {
                 recordWhole(recorder, vad, recognizer, SpeechEnd(wholeSilenceMs))
                 return

@@ -15,7 +15,7 @@ import kotlin.test.assertTrue
 /** Jarvis F4: "Vrátit" of a close Jarvis announced — which alert offers it, which record it restores, what it says. */
 class JarvisUndoTest {
     private val sid = "11111111-1111-1111-1111-111111111111"
-    private val name = "claude-server-kontexta-yolo--soniox"
+    private val name = "claude-server-korvetta-yolo--soniox"
     private val now = 1_800_000_000L
 
     private fun iso(epochS: Long) = java.time.Instant.ofEpochSecond(epochS).toString()
@@ -25,7 +25,7 @@ class JarvisUndoTest {
         at: Long? = now - 600,
         by: String? = "jarvis",
         sessionId: String? = sid,
-        cwd: String? = "/home/u/kontexta",
+        cwd: String? = "/home/u/korvetta",
         reason: String? = null,
     ): ClosedRecord = ClosedRecord(
         v = 1, at = at?.let(::iso), tmuxName = tmux, sessionId = sessionId, launchSessionId = null, transcript = null,
@@ -142,7 +142,7 @@ class JarvisUndoTest {
         fun say(r: RestoreResult) = runBlocking {
             JarvisUndo.undo(name, "box", now, read = { ClosedRead.Ok(listOf(rec())) }, restore = { _, _ -> r }, newId = { "n" })
         }
-        assertTrue("v aplikaci" in say(RestoreResult.Exists("claude-server-kontexta-yolo--soniox-2")))
+        assertTrue("v aplikaci" in say(RestoreResult.Exists("claude-server-korvetta-yolo--soniox-2")))
         assertTrue("v aplikaci" in say(RestoreResult.NoTranscript("33333333-3333-3333-3333-333333333333")))
         assertEquals("Konverzace „soniox“ už běží v „jinde“.", say(RestoreResult.RunningElsewhere("claude-server-x--jinde")))
         assertEquals("Konverzace „soniox“ už běží.", say(RestoreResult.RunningElsewhere(null)))

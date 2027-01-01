@@ -7,14 +7,14 @@ import kotlin.test.assertTrue
 
 /**
  * An in-place restart (account switch, restart all) runs claude in the folder claude already runs in when the tab
- * holds a relative folder that does not exist under the home: a tab attached from the server list had `lucas` (the
- * tmux name's last path segment) for a session in /home/lucas, `cd 'lucas'` failed and the switch left a bare prompt
+ * holds a relative folder that does not exist under the home: a tab attached from the server list had `user` (the
+ * tmux name's last path segment) for a session in /home/user, `cd 'user'` failed and the switch left a bare prompt
  * (HA revize, 2026-12-05).
  */
 class RestartFolderTest {
     @Test fun aMissingRelativeFolderIsReplacedByClaudesCwd() {
-        assertEquals("/home/lucas", ClaudeConfig.folderFromPane("claude|/home/lucas|missing\n", "lucas"))
-        assertEquals("/home/lucas/kontexta", ClaudeConfig.folderFromPane("claude|/home/lucas/kontexta/|missing", "kontexta"))
+        assertEquals("/home/user", ClaudeConfig.folderFromPane("claude|/home/user|missing\n", "user"))
+        assertEquals("/home/user/korvetta", ClaudeConfig.folderFromPane("claude|/home/user/korvetta/|missing", "korvetta"))
     }
 
     @Test fun aFolderThatExistsIsKept() {
@@ -23,20 +23,20 @@ class RestartFolderTest {
     }
 
     @Test fun anythingButAWholeClaudeLineCountsAsNoAnswer() {
-        assertNull(ClaudeConfig.folderFromPane("", "lucas"))
-        assertNull(ClaudeConfig.folderFromPane(null, "lucas"))
-        assertNull(ClaudeConfig.folderFromPane("claude|/home/lucas", "lucas"))
-        assertNull(ClaudeConfig.folderFromPane("claude||missing", "lucas"))
-        assertNull(ClaudeConfig.folderFromPane("claude|relative/path|missing", "lucas"))
-        assertNull(ClaudeConfig.folderFromPane("claude|/a|missing|x", "lucas"))
-        assertNull(ClaudeConfig.folderFromPane("bash|/home/lucas|missing", "lucas"))
+        assertNull(ClaudeConfig.folderFromPane("", "user"))
+        assertNull(ClaudeConfig.folderFromPane(null, "user"))
+        assertNull(ClaudeConfig.folderFromPane("claude|/home/user", "user"))
+        assertNull(ClaudeConfig.folderFromPane("claude||missing", "user"))
+        assertNull(ClaudeConfig.folderFromPane("claude|relative/path|missing", "user"))
+        assertNull(ClaudeConfig.folderFromPane("claude|/a|missing|x", "user"))
+        assertNull(ClaudeConfig.folderFromPane("bash|/home/user|missing", "user"))
     }
 
     @Test fun homeRelativeAndAbsoluteFoldersAreLeftAlone() {
-        assertNull(ClaudeConfig.folderFromPane("claude|/home/lucas|missing", "~"))
-        assertNull(ClaudeConfig.folderFromPane("claude|/home/lucas/x|missing", "~/x"))
-        assertNull(ClaudeConfig.folderFromPane("claude|/home/lucas/y|missing", "/home/lucas/x"))
-        assertNull(ClaudeConfig.folderFromPane("claude|/home/lucas|missing", ""))
+        assertNull(ClaudeConfig.folderFromPane("claude|/home/user|missing", "~"))
+        assertNull(ClaudeConfig.folderFromPane("claude|/home/user/x|missing", "~/x"))
+        assertNull(ClaudeConfig.folderFromPane("claude|/home/user/y|missing", "/home/user/x"))
+        assertNull(ClaudeConfig.folderFromPane("claude|/home/user|missing", ""))
     }
 
     @Test fun theProbeTargetsTheExactPaneAndQuotesNameAndFolder() {

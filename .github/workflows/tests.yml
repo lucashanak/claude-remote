@@ -19,7 +19,7 @@ concurrency:
   group: tests-${{ github.ref }}
   cancel-in-progress: true
 
-# No job here needs to write anything or read a secret (the Go job below runs on fork PRs too).
+# No job here needs to write anything; the only secret is the list of names the address check looks for (the Go job below runs on fork PRs too).
 permissions:
   contents: read
 
@@ -217,11 +217,24 @@ jobs:
           :androidApp:compileReleaseKotlin
           :wearApp:compileReleaseKotlin
 
+      # The repo is public: nobody's own address, e-mail or home directory in it.
+      - name: No private addresses
+        if: '!cancelled()'
+        env:
+          OWN_NAMES: ${{ secrets.OWN_NAMES }} # empty on a fork's PR: only the shapes are checked there
+        run: |
+          bash scripts/ci/test-no-private-addresses.sh
+          bash scripts/ci/no-private-addresses.sh
+
       # Jarvis read layer (tools/jarvis): stdlib Python, hermetic (temp HOME, fake tmux and liveness), ~1 min.
       # `!cancelled()`: it reports even when the compile above failed.
       - name: Jarvis CLI tests
         if: '!cancelled()'
-        run: python3 -m unittest discover -s tools/jarvis -v
+        # numpy: the wiki search needs it, and without it its tests would be skipped without a word.
+        run: |
+          sudo apt-get install -y -qq python3-numpy
+          /usr/bin/python3 -c 'import numpy'
+          /usr/bin/python3 -m unittest discover -s tools/jarvis -v
 
   # B2 C0i-5: the heavy crd integration classes (CmdCrdIntegrationTest, CrdEvIntegrationTest, InputCrdIntegrationTest, PathCrdIntegrationTest, StartCrdIntegrationTest, TermCrdIntegrationTest, TxCrdIntegrationTest, TxHandoverIntegrationTest;
   # list in shared/build.gradle.kts, -PcrItHeavy=only) against the crd binary built from this commit, as the

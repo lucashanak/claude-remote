@@ -79,11 +79,11 @@ class AccountsScreenTest {
         screen(api) {
             click("Remove"); click("Remove", -1)
             assertTrue(shows("Couldn't remove petr@example.org."))
-            assertTrue(shows("jana@priklad.cz"))
+            assertTrue(shows("jana@priklad.xx"))
             api.accounts = emptyList()
             click("Refresh")
             assertTrue(shows("Server didn't answer."))
-            assertTrue(shows("jana@priklad.cz"))
+            assertTrue(shows("jana@priklad.xx"))
             api.accounts = GalleryData.accounts
             click("Retry")
             assertFalse(shows("Server didn't answer."))

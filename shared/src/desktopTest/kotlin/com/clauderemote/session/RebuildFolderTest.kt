@@ -27,31 +27,31 @@ import kotlin.test.assertTrue
 
 /**
  * A relaunch of a tab holding a relative folder cds into the manifest's folder: after the tmux death of 2026-12-08 the
- * desktop created HA revize itself with `cd 'lucas'` (its tab's folder, from the tmux name), which failed and left a
- * bare prompt, while the manifest said /home/lucas.
+ * desktop created HA revize itself with `cd 'user'` (its tab's folder, from the tmux name), which failed and left a
+ * bare prompt, while the manifest said /home/user.
  */
 class RebuildFolderTest {
     @get:org.junit.Rule val timeout: org.junit.rules.Timeout = org.junit.rules.Timeout.seconds(60)
 
     @Test fun onlyARelativeFolderWithTheSameLastSegmentTakesTheManifests() {
-        assertEquals("/home/lucas", ClaudeConfig.folderFromManifest("lucas", "/home/lucas"))
-        assertEquals("/home/lucas/kontexta", ClaudeConfig.folderFromManifest("kontexta", "/home/lucas/kontexta/"))
+        assertEquals("/home/user", ClaudeConfig.folderFromManifest("user", "/home/user"))
+        assertEquals("/home/user/korvetta", ClaudeConfig.folderFromManifest("korvetta", "/home/user/korvetta/"))
         assertEquals("/srv/a/b", ClaudeConfig.folderFromManifest("a/b", "/srv/a/b"))
-        assertNull(ClaudeConfig.folderFromManifest("lucas", "/home/other"), "another folder: not this session's")
+        assertNull(ClaudeConfig.folderFromManifest("user", "/home/other"), "another folder: not this session's")
         assertNull(ClaudeConfig.folderFromManifest("a/b", "/x/b"), "the whole relative path must match")
-        assertNull(ClaudeConfig.folderFromManifest("lucas", "/home/xlucas"), "a segment, not a suffix of one")
-        assertNull(ClaudeConfig.folderFromManifest("lucas", "lucas"), "a relative manifest folder fixes nothing")
-        assertNull(ClaudeConfig.folderFromManifest("lucas", null))
-        assertNull(ClaudeConfig.folderFromManifest("lucas", "/"))
-        for (f in listOf("/home/lucas", "~", "~/lucas", "")) assertNull(ClaudeConfig.folderFromManifest(f, "/home/lucas"), f)
+        assertNull(ClaudeConfig.folderFromManifest("user", "/home/xuser"), "a segment, not a suffix of one")
+        assertNull(ClaudeConfig.folderFromManifest("user", "user"), "a relative manifest folder fixes nothing")
+        assertNull(ClaudeConfig.folderFromManifest("user", null))
+        assertNull(ClaudeConfig.folderFromManifest("user", "/"))
+        for (f in listOf("/home/user", "~", "~/user", "")) assertNull(ClaudeConfig.folderFromManifest(f, "/home/user"), f)
     }
 
     private val tabs = TabManager()
     private val sessions = SessionStorage(FakeKeyValueStore())
     private val storage = ServerStorage(FakeKeyValueStore())
     private val server = SshServer(id = "srv-1", name = "server", host = "127.0.0.1", port = 1, username = "u", password = "p")
-    private val name = "claude-server-lucas-yolo--HA-revize"
-    private val tab = ClaudeSession(id = "t1", server = server, folder = "lucas", mode = ClaudeMode.YOLO, model = ClaudeModel.OPUS,
+    private val name = "claude-server-user-yolo--HA-revize"
+    private val tab = ClaudeSession(id = "t1", server = server, folder = "user", mode = ClaudeMode.YOLO, model = ClaudeModel.OPUS,
         tmuxSessionName = name, connectionType = ConnectionType.SSH)
     private var answer: String? = null
     private var reads = 0
@@ -72,23 +72,23 @@ class RebuildFolderTest {
         """[{"id":"x","serverId":"srv-1","folder":"$folder","mode":"YOLO","model":"OPUS","tmuxSessionName":"$name"}]""" + "\n"
 
     @Test fun theManifestsFolderGoesIntoTheTabAndStorage() {
-        answer = manifest("/home/lucas")
-        assertEquals("/home/lucas", runBlocking { withTimeout(30_000) { o.folderForRebuild(tab) } })
-        assertEquals("/home/lucas", tabs.getTab(tab.id)?.folder)
-        assertEquals("/home/lucas", sessions.load().single { it.id == tab.id }.folder)
+        answer = manifest("/home/user")
+        assertEquals("/home/user", runBlocking { withTimeout(30_000) { o.folderForRebuild(tab) } })
+        assertEquals("/home/user", tabs.getTab(tab.id)?.folder)
+        assertEquals("/home/user", sessions.load().single { it.id == tab.id }.folder)
     }
 
     @Test fun noAnswerNoEntryOrAnotherFolderKeepsTheTabs() {
         for (a in listOf(null, "${ManifestCommands.CLOSE_STATE_SEPARATOR}\n[]\n", manifest("/srv/elsewhere"))) {
             answer = a
-            assertEquals("lucas", runBlocking { withTimeout(30_000) { o.folderForRebuild(tab) } }, "answer=$a")
+            assertEquals("user", runBlocking { withTimeout(30_000) { o.folderForRebuild(tab) } }, "answer=$a")
         }
-        assertEquals("lucas", tabs.getTab(tab.id)?.folder)
+        assertEquals("user", tabs.getTab(tab.id)?.folder)
         assertTrue(sessions.load().none { it.id == tab.id }, "nothing written")
     }
 
     @Test fun anAbsoluteFolderReadsNothing() {
-        answer = manifest("/home/lucas")
+        answer = manifest("/home/user")
         val t = tab.copy(id = "t2", folder = "/srv/app").also { tabs.addTab(it) }
         assertEquals("/srv/app", runBlocking { withTimeout(30_000) { o.folderForRebuild(t) } })
         assertEquals(0, reads)

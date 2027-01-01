@@ -18,7 +18,7 @@ class FilePathLinksTest {
 
     @Test
     fun findsAbsoluteAndRelativePaths() {
-        assertEquals(listOf("/home/lucas/report.pdf"), candidates("Saved to /home/lucas/report.pdf now."))
+        assertEquals(listOf("/home/user/report.pdf"), candidates("Saved to /home/user/report.pdf now."))
         assertEquals(listOf("shared/src/main/Foo.kt"), candidates("Edited shared/src/main/Foo.kt"))
         assertEquals(listOf("~/notes/todo.md"), candidates("It lives in ~/notes/todo.md"))
     }
@@ -219,7 +219,7 @@ class FilePathLinksTest {
 
     @Test
     fun everyOtherLinkBelongsToThePlatform() {
-        for (uri in listOf("https://a.cz/x:12", "mailto:a@b.cz", "tel:123", "#kotva", "//a.cz/x", "www.a.cz/x", "a@b.cz", ""))
+        for (uri in listOf("https://a.cz/x:12", "mailto:a@b.xx", "tel:123", "#kotva", "//a.cz/x", "www.a.cz/x", "a@b.xx", ""))
             assertEquals(null, serverPathOfLink(uri), uri)
     }
 

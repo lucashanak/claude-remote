@@ -74,7 +74,7 @@ class StdinScriptShellTest {
             "close facts" to CloseFactsCommands.closeFactsCommand(name, CloseFactsCommands.selfMarkerFor(name, "android-706cbd7b")),
             "restore" to SessionRestore.restoreCommand(ClosedRecord(
                 1, "2026-11-06T17:20:03Z", name, "11111111-2222-3333-4444-555555555555", "aaaaaaaa-2222-3333-4444-555555555555",
-                null, "/tmp/nowhere-folder", "/tmp/nowhere-folder", "hanakl-nekrachni-cz", "SONNET", ClaudeMode.NORMAL.name,
+                null, "/tmp/nowhere-folder", "/tmp/nowhere-folder", "havell-nordlicht-xx", "SONNET", ClaudeMode.NORMAL.name,
                 emptyList(), null, null, null, null, "app:android-706cbd7b", true, null,
             )),
             "cr-session install" to SessionOpsScript.INSTALL_COMMAND,

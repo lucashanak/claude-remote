@@ -62,8 +62,10 @@ class NetGuardTest(unittest.TestCase):
         self.fails(f"""
             env = jarvis_fixtures.Fx().env()
             del env.environ["JARVIS_LLM_URL"]
-            with mock.patch.object(cr_digest, "LLM_URL", "http://{OUTSIDE}:8080/v1"):
-                self.assertIsNone(cr_digest.llm_summary(env, "x"))
+            os.makedirs(env.state_dir, exist_ok=True)
+            with open(os.path.join(env.state_dir, "config.json"), "w") as f:
+                f.write('{{"llmUrl": "http://{OUTSIDE}:8080/v1"}}')
+            self.assertIsNone(cr_digest.llm_summary(env, "x"))
             """)
 
     def test_an_attempt_of_a_test_inside_another_one_fails_the_outer_one(self):

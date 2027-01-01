@@ -92,13 +92,13 @@ class VelinModelTest {
 
     @Test fun rowsCoverTabsAndOnlyTheRemotesNoTabShows() {
         val tabs = listOf(
-            tab("t1", "/home/u/kontexta", alias = "soniox", account = "kx"),
+            tab("t1", "/home/u/korvetta", alias = "soniox", account = "kx"),
             tab("t2", "/home/u/claude-remote/", status = SessionStatus.DISCONNECTED),
         )
         val remotes = listOf(
             RemoteSession(server, TmuxSession("claude-srv-t1", 1, false, "0")),
-            RemoteSession(server, TmuxSession("claude-srv-music-seeker-yolo--hudba", 1, false, "0", lastActivity = 1_000)),
-            RemoteSession(server, TmuxSession("claude-srv-music-seeker-yolo--hudba", 1, false, "0", lastActivity = 1_000)),
+            RemoteSession(server, TmuxSession("claude-srv-hudebni-atlas-yolo--hudba", 1, false, "0", lastActivity = 1_000)),
+            RemoteSession(server, TmuxSession("claude-srv-hudebni-atlas-yolo--hudba", 1, false, "0", lastActivity = 1_000)),
         )
         val rows = Velin.rowsOf(
             tabs, remotes, nowMs = 100_000,
@@ -110,7 +110,7 @@ class VelinModelTest {
         assertEquals(3, rows.size, "the tab's own tmux session and the duplicate listing are not repeated")
         val t1 = rows.first { it.key == "t1" }
         assertEquals(VelinState.QUESTION, t1.state)
-        assertEquals("kontexta", t1.projectKey)
+        assertEquals("korvetta", t1.projectKey)
         assertEquals("soniox", t1.title)
         assertEquals("kx", t1.accountKey)
         assertEquals(42L, t1.sinceMs)

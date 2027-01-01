@@ -113,7 +113,7 @@
     {
       "conn": "A",
       "dir": "s2c",
-      "hex": "000000605101002e7b226964223a322c226c617374223a747275652c226f6b223a747275652c2270617274223a302c227263223a307d636c617564652d7365727665722d63617368797c317c307c313739333938303030307c313739333938393030300a",
+      "hex": "0000005f5101002e7b226964223a322c226c617374223a747275652c226f6b223a747275652c2270617274223a302c227263223a307d636c617564652d7365727665722d6b6173617c317c307c313739333938303030307c313739333938393030300a",
       "type": 81,
       "typeName": "RPCRES",
       "header": {
@@ -123,8 +123,8 @@
         "part": 0,
         "last": true
       },
-      "blobHex": "636c617564652d7365727665722d63617368797c317c307c313739333938303030307c313739333938393030300a",
-      "blobText": "claude-server-cashy|1|0|1793980000|1793989000\n"
+      "blobHex": "636c617564652d7365727665722d6b6173617c317c307c313739333938303030307c313739333938393030300a",
+      "blobText": "claude-server-kasa|1|0|1793980000|1793989000\n"
     }
   ],
   "streams": [
@@ -140,7 +140,7 @@
       "dir": "s2c",
       "excerpt": false,
       "maxFrame": 1048576,
-      "hex": "894352500d0a1a0a000000f8020000f47b22636f6e6e223a22632d30303031222c226665617473223a5b226576222c227478222c22696e2e6f6e6365222c227465726d2e707479222c227270632e65786563222c227270632e636d64222c22677a6970225d2c22686f7374223a7b22626f6f74223a22622d37376531222c226964223a223966326334316161222c22746d7578506964223a333136373230387d2c22696e47656e223a223665326139316630222c226d61784672616d65223a313034383537362c226e6f77223a313739333939303030303030302c2270726f746f223a312c22737276223a2263726420302e312e30222c2273747265616d73223a7b7d7d000000455101002e7b226964223a312c226c617374223a747275652c226f6b223a747275652c2270617274223a302c227263223a307d0a5f5f43525f434c4f5345445f454e445f5f0a000000605101002e7b226964223a322c226c617374223a747275652c226f6b223a747275652c2270617274223a302c227263223a307d636c617564652d7365727665722d63617368797c317c307c313739333938303030307c313739333938393030300a"
+      "hex": "894352500d0a1a0a000000f8020000f47b22636f6e6e223a22632d30303031222c226665617473223a5b226576222c227478222c22696e2e6f6e6365222c227465726d2e707479222c227270632e65786563222c227270632e636d64222c22677a6970225d2c22686f7374223a7b22626f6f74223a22622d37376531222c226964223a223966326334316161222c22746d7578506964223a333136373230387d2c22696e47656e223a223665326139316630222c226d61784672616d65223a313034383537362c226e6f77223a313739333939303030303030302c2270726f746f223a312c22737276223a2263726420302e312e30222c2273747265616d73223a7b7d7d000000455101002e7b226964223a312c226c617374223a747275652c226f6b223a747275652c2270617274223a302c227263223a307d0a5f5f43525f434c4f5345445f454e445f5f0a0000005f5101002e7b226964223a322c226c617374223a747275652c226f6b223a747275652c2270617274223a302c227263223a307d636c617564652d7365727665722d6b6173617c317c307c313739333938303030307c313739333938393030300a"
     }
   ],
   "expect": {
@@ -330,7 +330,7 @@
       },
       {
         "tag": "close.state",
-        "cmd": "set -u; D=\"$HOME/.claude-remote\"; mkdir -p \"$D\"; LOCK=\"$D/sessions.lock\"; touch \"$LOCK\"; N='claude-server-cashy'; ( flock -s 9; T=0; if grep -qxF \"$N\" \"$D/forgotten\" 2>/dev/null; then T=1; fi; if [ \"$T\" = 0 ] && [ -f \"$D/forgotten.d/$N\" ] && [ -n \"$(find \"$D/forgotten.d/$N\" -maxdepth 0 -mtime -14 2>/dev/null)\" ]; then T=1; fi; echo \"TOMBSTONED:$T\"; echo ---; cat \"$D/sessions.json\" 2>/dev/null; ) 9<>\"$LOCK\"",
+        "cmd": "set -u; D=\"$HOME/.claude-remote\"; mkdir -p \"$D\"; LOCK=\"$D/sessions.lock\"; touch \"$LOCK\"; N='claude-server-kasa'; ( flock -s 9; T=0; if grep -qxF \"$N\" \"$D/forgotten\" 2>/dev/null; then T=1; fi; if [ \"$T\" = 0 ] && [ -f \"$D/forgotten.d/$N\" ] && [ -n \"$(find \"$D/forgotten.d/$N\" -maxdepth 0 -mtime -14 2>/dev/null)\" ]; then T=1; fi; echo \"TOMBSTONED:$T\"; echo ---; cat \"$D/sessions.json\" 2>/dev/null; ) 9<>\"$LOCK\"",
         "rule": null,
         "site": "ManifestCommands.closeState"
       },
@@ -354,19 +354,19 @@
       },
       {
         "tag": "pane.probe",
-        "cmd": "tmux has-session -t '=claude-server-cashy' 2>/dev/null && tmux -u display-message -p -t '=claude-server-cashy:' '#{pane_current_path}' 2>/dev/null || echo __NO_SESSION__",
+        "cmd": "tmux has-session -t '=claude-server-kasa' 2>/dev/null && tmux -u display-message -p -t '=claude-server-kasa:' '#{pane_current_path}' 2>/dev/null || echo __NO_SESSION__",
         "rule": null,
         "site": "RemoteOpsService.paneCwdCmd"
       },
       {
         "tag": "pane.probe",
-        "cmd": "P=$(tmux display-message -p -t '=claude-server-cashy:' '#{pane_pid}' 2>/dev/null); F=; if [ -n \"$P\" ]; then for q in $P $(pgrep -P \"$P\" 2>/dev/null) $(for c in $(pgrep -P \"$P\" 2>/dev/null); do pgrep -P \"$c\" 2>/dev/null; done); do if [ -z \"$F\" ] && [ \"$(cat /proc/$q/comm 2>/dev/null)\" = claude ]; then F=$(readlink /proc/$q/cwd 2>/dev/null); [ -d \"$F\" ] || F=; fi; done; fi; if [ -n \"$F\" ]; then if [ -d \"$HOME\"/'claude-remote' ]; then D=ok; else D=missing; fi; printf 'claude|%s|%s\\n' \"$F\" \"$D\"; fi",
+        "cmd": "P=$(tmux display-message -p -t '=claude-server-kasa:' '#{pane_pid}' 2>/dev/null); F=; if [ -n \"$P\" ]; then for q in $P $(pgrep -P \"$P\" 2>/dev/null) $(for c in $(pgrep -P \"$P\" 2>/dev/null); do pgrep -P \"$c\" 2>/dev/null; done); do if [ -z \"$F\" ] && [ \"$(cat /proc/$q/comm 2>/dev/null)\" = claude ]; then F=$(readlink /proc/$q/cwd 2>/dev/null); [ -d \"$F\" ] || F=; fi; done; fi; if [ -n \"$F\" ]; then if [ -d \"$HOME\"/'claude-remote' ]; then D=ok; else D=missing; fi; printf 'claude|%s|%s\\n' \"$F\" \"$D\"; fi",
         "rule": null,
         "site": "ClaudeConfig.paneFolderProbe"
       },
       {
         "tag": "pane.probe",
-        "cmd": "export PATH=\"$HOME/.local/bin:$HOME/.npm-global/bin:$PATH\"; cfg() { tr '\\0' '\\n' < /proc/$1/environ 2>/dev/null | sed -n 's/^CLAUDE_CONFIG_DIR=//p' | head -1; }; isc() { [ \"$(cat /proc/$1/comm 2>/dev/null)\" = claude ] && seen=1; }; seen=; for p in $(tmux list-panes -t '=claude-server-cashy:' -F '#{pane_pid}' 2>/dev/null); do for pid in $p $(pgrep -P $p 2>/dev/null); do d=$(cfg $pid); [ -n \"$d\" ] && { echo \"$d\"; exit 0; }; isc $pid; for g in $(pgrep -P $pid 2>/dev/null); do d=$(cfg $g); [ -n \"$d\" ] && { echo \"$d\"; exit 0; }; isc $g; done; done; done; [ -n \"$seen\" ] && echo __DEFAULT__ || echo __NOCLAUDE__",
+        "cmd": "export PATH=\"$HOME/.local/bin:$HOME/.npm-global/bin:$PATH\"; cfg() { tr '\\0' '\\n' < /proc/$1/environ 2>/dev/null | sed -n 's/^CLAUDE_CONFIG_DIR=//p' | head -1; }; isc() { [ \"$(cat /proc/$1/comm 2>/dev/null)\" = claude ] && seen=1; }; seen=; for p in $(tmux list-panes -t '=claude-server-kasa:' -F '#{pane_pid}' 2>/dev/null); do for pid in $p $(pgrep -P $p 2>/dev/null); do d=$(cfg $pid); [ -n \"$d\" ] && { echo \"$d\"; exit 0; }; isc $pid; for g in $(pgrep -P $pid 2>/dev/null); do d=$(cfg $g); [ -n \"$d\" ] && { echo \"$d\"; exit 0; }; isc $g; done; done; done; [ -n \"$seen\" ] && echo __DEFAULT__ || echo __NOCLAUDE__",
         "rule": null,
         "site": "AccountService.sessionAccountCmd"
       },
