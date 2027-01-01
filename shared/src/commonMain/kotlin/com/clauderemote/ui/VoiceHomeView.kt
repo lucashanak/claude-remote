@@ -24,13 +24,32 @@ data class VoiceHomeView(
     val opens: QuickTarget? = null,
 )
 
+/** How the buttons are labelled: [ICONS] where the words would be cut, [LONG] = the wiki's button says all of it. */
+enum class VoiceHomeLabels { ICONS, SHORT, LONG }
+
 /** What of the [view] has room: [more] rows do not. */
 data class VoiceHomeFit(val rows: List<VoiceHomeRow>, val more: String?, val age: String?, val message: String?)
 
 object VoiceHome {
     private const val OLD_MS = 3 * 3_600_000L
+    /** The preference keys whose change the widget must follow at once. */
+    val WATCHED = setOf("ssh_servers", "voice_assistant_enabled", "biometric_lock_enabled")
+    /** "Diktovat", the longest short label, in bold 14 sp at scale 1, with room to spare. */
+    private const val SHORT_DP = 62
+    private const val LONG_FROM_DP = 330
 
-    fun view(on: Boolean, servers: Set<String>, stored: VoiceHomeData?, now: Long): VoiceHomeView {
+    fun labels(widthDp: Int, fontScale: Float, buttons: Int): VoiceHomeLabels {
+        // the widget's padding, the gaps and the button's own padding
+        val text = (widthDp - 16 - 6 * (buttons - 1)) / buttons.coerceAtLeast(1) - 8
+        return when {
+            text < SHORT_DP * fontScale -> VoiceHomeLabels.ICONS
+            widthDp < LONG_FROM_DP * fontScale -> VoiceHomeLabels.SHORT
+            else -> VoiceHomeLabels.LONG
+        }
+    }
+
+    /** [locked] = the app's lock is on: how many, and none of the texts. */
+    fun view(on: Boolean, servers: Set<String>, stored: VoiceHomeData?, now: Long, locked: Boolean = false): VoiceHomeView {
         if (!on) return VoiceHomeView(message = "Hlasový asistent je vypnutý.")
         if (servers.isEmpty()) return VoiceHomeView(message = "Není nastavený žádný server.")
         val both = listOf(VoiceHomeButton.DICTATE, VoiceHomeButton.WRITE)
@@ -50,7 +69,13 @@ object VoiceHome {
             val d = VoiceTime.date(ms)
             return if (d.isBefore(today)) VoiceTime.day(d, now) else if (allDay) null else VoiceTime.clock(VoiceTime.time(ms))
         }
-        val rows = lists.late.map { VoiceHomeRow(it.text, detail(it.dueMs!!, it.allDay), late = true) } +
+        fun overdue(ms: Long, allDay: Boolean) = listOfNotNull("po termínu", detail(ms, allDay)).joinToString(" · ")
+        val dueCount = lists.dueToday.size + lists.todayReminders.size
+        val counts = listOfNotNull(
+            if (dueCount > 0) "Na dnes: $dueCount" else null,
+            if (lists.late.isNotEmpty()) "po termínu: ${lists.late.size}" else null,
+        ).joinToString(", ").replaceFirstChar { it.uppercase() }.ifEmpty { "Dnes nic" }
+        val rows = if (locked) emptyList() else lists.late.map { VoiceHomeRow(it.text, overdue(it.dueMs!!, it.allDay), late = true) } +
             lists.dueToday.map { VoiceHomeRow(it.text, detail(it.dueMs!!, it.allDay), late = false) } +
             lists.todayReminders.map { VoiceHomeRow(it.text, detail(it.whenMs!!, false), late = false) }
         val read = VoiceTime.date(data.readAtMs)
@@ -62,14 +87,14 @@ object VoiceHome {
         }
         return VoiceHomeView(
             if (data.wiki) both + VoiceHomeButton.ASK else both,
-            if (rows.isEmpty()) "Dnes nic" else null, rows, age, QuickTarget.TASKS,
+            if (locked) counts else if (rows.isEmpty()) "Dnes nic" else null, rows, age, QuickTarget.TASKS,
         )
     }
 
     /** Lines of the list a widget [heightDp] tall has under its buttons; 0 = buttons only. */
     fun lines(heightDp: Int, fontScale: Float): Int {
         val button = maxOf(48f, 20 * fontScale + 16)
-        return ((heightDp - button - 16) / (22 * fontScale)).toInt().coerceAtLeast(0)
+        return ((heightDp - button - 22) / (22 * fontScale)).toInt().coerceAtLeast(0)
     }
 
     fun fit(view: VoiceHomeView, heightDp: Int, fontScale: Float): VoiceHomeFit {

@@ -30,6 +30,16 @@
             android:textColor="@color/widget_text"
             android:textSize="14sp"
             android:textStyle="bold" />
+        <ImageView
+            android:id="@+id/widget_dictate_icon"
+            android:layout_width="0dp"
+            android:layout_height="48dp"
+            android:layout_weight="1"
+            android:layout_marginStart="0dp"
+            android:background="@drawable/widget_button_background"
+            android:scaleType="center"
+            android:src="@drawable/widget_ic_dictate"
+            android:visibility="gone" />
         <TextView
             android:id="@+id/widget_write"
             android:layout_width="0dp"
@@ -47,6 +57,16 @@
             android:textColor="@color/widget_text"
             android:textSize="14sp"
             android:textStyle="bold" />
+        <ImageView
+            android:id="@+id/widget_write_icon"
+            android:layout_width="0dp"
+            android:layout_height="48dp"
+            android:layout_weight="1"
+            android:layout_marginStart="6dp"
+            android:background="@drawable/widget_button_background"
+            android:scaleType="center"
+            android:src="@drawable/widget_ic_write"
+            android:visibility="gone" />
         <TextView
             android:id="@+id/widget_ask"
             android:layout_width="0dp"
@@ -65,40 +85,59 @@
             android:textSize="14sp"
             android:textStyle="bold"
             android:visibility="gone" />
+        <ImageView
+            android:id="@+id/widget_ask_icon"
+            android:layout_width="0dp"
+            android:layout_height="48dp"
+            android:layout_weight="1"
+            android:layout_marginStart="6dp"
+            android:background="@drawable/widget_button_background"
+            android:scaleType="center"
+            android:src="@drawable/widget_ic_ask"
+            android:visibility="gone" />
     </LinearLayout>
 
-    <TextView
-        android:id="@+id/widget_message"
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:maxLines="2"
-        android:ellipsize="end"
-        android:textColor="@color/widget_text"
-        android:textSize="14sp"
-        android:visibility="gone" />
-
     <LinearLayout
-        android:id="@+id/widget_rows"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:orientation="vertical" />
+        android:orientation="vertical"
+        android:paddingStart="4dp"
+        android:paddingTop="6dp"
+        android:paddingEnd="4dp">
 
-    <TextView
-        android:id="@+id/widget_more"
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:maxLines="2"
-        android:ellipsize="end"
-        android:textColor="@color/widget_dim"
-        android:textSize="13sp"
-        android:visibility="gone" />
-    <TextView
-        android:id="@+id/widget_age"
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:maxLines="2"
-        android:ellipsize="end"
-        android:textColor="@color/widget_dim"
-        android:textSize="12sp"
-        android:visibility="gone" />
+        <TextView
+            android:id="@+id/widget_message"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:maxLines="3"
+            android:ellipsize="end"
+            android:textColor="@color/widget_text"
+            android:textSize="14sp"
+            android:visibility="gone" />
+
+        <LinearLayout
+            android:id="@+id/widget_rows"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="vertical" />
+
+        <TextView
+            android:id="@+id/widget_more"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:maxLines="3"
+            android:ellipsize="end"
+            android:textColor="@color/widget_dim"
+            android:textSize="13sp"
+            android:visibility="gone" />
+        <TextView
+            android:id="@+id/widget_age"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:maxLines="3"
+            android:ellipsize="end"
+            android:textColor="@color/widget_dim"
+            android:textSize="12sp"
+            android:visibility="gone" />
+    </LinearLayout>
 </LinearLayout>

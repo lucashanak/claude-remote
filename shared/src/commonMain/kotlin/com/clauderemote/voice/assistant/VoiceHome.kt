@@ -1,6 +1,7 @@
 package com.clauderemote.voice.assistant
 
 import com.clauderemote.util.FileLogger
+import com.clauderemote.util.sweepTempFiles
 import com.clauderemote.util.writeAtomically
 import java.io.File
 import java.io.IOException
@@ -29,6 +30,7 @@ import kotlinx.serialization.json.Json
 class VoiceHomeStore(private val file: File) {
     /** Null = none, or one that cannot be read (broken, another version). */
     fun read(): VoiceHomeData? = try {
+        sweepTempFiles(file)
         if (!file.isFile || file.length() > MAX_BYTES) null
         else json.decodeFromString(VoiceHomeData.serializer(), file.readText()).takeIf { it.version == VoiceHomeData.VERSION }
     } catch (e: IOException) {
@@ -53,13 +55,31 @@ class VoiceHomeStore(private val file: File) {
     }
 
     /** True = there was something to delete. */
-    fun delete(): Boolean = file.exists() && file.delete().also { if (!it) FileLogger.log(TAG, "widget data not deleted") }
+    fun delete(): Boolean {
+        // a temp file a killed process left holds the texts too, however young it is
+        sweepTempFiles(file, olderThanMs = Long.MIN_VALUE)
+        return file.exists() && file.delete().also { if (!it) FileLogger.log(TAG, "widget data not deleted") }
+    }
 
     private companion object {
         const val TAG = "VoiceHome"
         const val MAX_BYTES = 512 * 1024L
         val json = Json { ignoreUnknownKeys = true }
     }
+}
+
+/** A widget that fails must not take the app with it. The class name only: a message could quote a task. */
+fun voiceHomeGuarded(what: String, block: () -> Unit) {
+    try {
+        block()
+    } catch (e: Exception) {
+        FileLogger.log("VoiceHome", "$what failed (${e::class.simpleName})")
+    }
+}
+
+/** [draw] reads and draws under one lock, so that what was read earlier is never drawn later. */
+class VoiceHomeRedraw(private val draw: () -> Unit) {
+    @Synchronized fun now() = voiceHomeGuarded("redraw", draw)
 }
 
 /** Keeps the widget's file in step with what the app reads and with what the user has since switched off or removed. */

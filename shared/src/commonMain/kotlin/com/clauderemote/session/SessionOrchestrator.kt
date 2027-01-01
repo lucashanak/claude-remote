@@ -4435,15 +4435,15 @@ class SessionOrchestrator(
     /** Test seam of [voiceRun]: whether there is a connection to the server, null = look. */
     internal var voiceTransportForTest: Boolean? = null
 
+    /** The server [voiceRun] asks now, null = none. */
+    fun voiceServerId(): String? = jarvisServer(tabManager.tabs.value, emptyList())?.id
+
     /**
      * One call of `cr-voice` on Jarvis' server. What was said goes on stdin, never in the exec request nor in the log. No
      * answer may mean that it was done: every call carries an id, so it can be asked again. [background] = nobody waits for it:
      * it gives way to what the user does, and opens no connection of its own, unless [mayConnect] and there is none at all
      * (a full one is not "none": the call is skipped).
      */
-    /** The server [voiceRun] asks now, null = none. */
-    fun voiceServerId(): String? = jarvisServer(tabManager.tabs.value, emptyList())?.id
-
     internal suspend fun voiceRun(
         command: com.clauderemote.voice.assistant.VoiceCommand, background: Boolean = false, mayConnect: Boolean = false,
     ): com.clauderemote.voice.assistant.VoiceExec {

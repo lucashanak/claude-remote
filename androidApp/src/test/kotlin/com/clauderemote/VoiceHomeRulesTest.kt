@@ -34,6 +34,19 @@ class VoiceHomeRulesTest {
         assertFalse(Regex("AlarmManager\\.\\w+_WAKEUP,|setExact|setAlarmClock|AndAllowWhileIdle").containsMatchIn(widget))
     }
 
+    @Test fun theWidgetDrawsWithTheLockAndOffTheMainThread() {
+        assertTrue("settings.biometricLockEnabled" in widget)
+        assertTrue("key in VoiceHome.WATCHED" in widget)
+        assertTrue("Dispatchers.IO" in widget)
+    }
+
+    @Test fun noTargetIsSmallerThanAFinger() {
+        assertTrue("android:minResizeHeight=\"64dp\"" in main("res/xml/voice_widget_info.xml"))
+        val layout = main("res/layout/voice_widget.xml")
+        assertEquals(3, Regex("android:minHeight=\"48dp\"").findAll(layout).count())
+        assertEquals(3, Regex("android:layout_height=\"48dp\"").findAll(layout).count())
+    }
+
     @Test fun theDataFileIsOutsideTheBackup() {
         assertTrue("File(context.noBackupFilesDir, \"voice-widget.json\")" in widget)
     }

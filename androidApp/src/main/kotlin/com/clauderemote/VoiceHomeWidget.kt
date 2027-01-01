@@ -21,10 +21,18 @@ import com.clauderemote.storage.PlatformPreferences
 import com.clauderemote.storage.ServerStorage
 import com.clauderemote.ui.VoiceHome
 import com.clauderemote.ui.VoiceHomeButton
+import com.clauderemote.ui.VoiceHomeLabels
 import com.clauderemote.ui.VoiceHomeView
 import com.clauderemote.voice.assistant.VoiceHomeFeed
+import com.clauderemote.voice.assistant.VoiceHomeRedraw
 import com.clauderemote.voice.assistant.VoiceHomeStore
+import com.clauderemote.voice.assistant.voiceHomeGuarded
 import java.io.File
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
 
 /**
  * The voice assistant's home screen widget. It draws from the file [VoiceHomeFeed] keeps and from nothing else: no
@@ -50,8 +58,6 @@ class VoiceHomeWidget : AppWidgetProvider() {
 
     companion object {
         private const val ACTION_REDRAW = "com.clauderemote.action.WIDGET_REDRAW"
-        /** The preference keys whose change can make the file one that may not stay. */
-        private val WATCHED = setOf("ssh_servers", "voice_assistant_enabled")
         private var feed: VoiceHomeFeed? = null
         // SharedPreferences holds its listeners weakly
         private var listener: SharedPreferences.OnSharedPreferenceChangeListener? = null
@@ -65,23 +71,34 @@ class VoiceHomeWidget : AppWidgetProvider() {
             VoiceHomeFeed(store(app), { settings(app).voiceAssistantEnabled }, { servers(app) }, { redraw(app) }).also { feed = it }
         }
 
-        /** From the Application: the switch and the servers are watched for as long as the process lives. */
+        /** From the Application: the switch, the lock and the servers are watched for as long as the process lives. */
+        @OptIn(ExperimentalCoroutinesApi::class)
         fun start(context: Context) {
             val app = context.applicationContext
-            val watch = SharedPreferences.OnSharedPreferenceChangeListener { _, key -> if (key in WATCHED) feed(app).check() }
+            val background = CoroutineScope(SupervisorJob() + Dispatchers.IO.limitedParallelism(1))
+            fun check() { background.launch { voiceHomeGuarded("check") { feed(app).check() } } }
+            val watch = SharedPreferences.OnSharedPreferenceChangeListener { _, key -> if (key in VoiceHome.WATCHED) check() }
             listener = watch
             // the name PlatformPreferences uses
             app.getSharedPreferences("claude_remote", Context.MODE_PRIVATE).registerOnSharedPreferenceChangeListener(watch)
-            feed(app).check()
+            check()
         }
 
-        fun redraw(context: Context) {
+        private var redraw: VoiceHomeRedraw? = null
+
+        @Synchronized
+        private fun redraws(app: Context) = redraw ?: VoiceHomeRedraw { draw(app) }.also { redraw = it }
+
+        fun redraw(context: Context) = redraws(context.applicationContext).now()
+
+        private fun draw(context: Context) {
             val manager = AppWidgetManager.getInstance(context) ?: return
             val ids = manager.getAppWidgetIds(ComponentName(context, VoiceHomeWidget::class.java))
             if (ids.isEmpty()) return
             val now = System.currentTimeMillis()
             val data = store(context).read()
-            val view = VoiceHome.view(settings(context).voiceAssistantEnabled, servers(context), data, now)
+            val settings = settings(context)
+            val view = VoiceHome.view(settings.voiceAssistantEnabled, servers(context), data, now, settings.biometricLockEnabled)
             ids.forEach { manager.updateAppWidget(it, sized(context, manager.getAppWidgetOptions(it), view)) }
             // RTC, not RTC_WAKEUP, and inexact: a sleeping phone redraws when something else wakes it
             context.getSystemService(AlarmManager::class.java).set(AlarmManager.RTC, VoiceHome.nextRedrawMs(data, now), redrawIntent(context))
@@ -111,16 +128,22 @@ class VoiceHomeWidget : AppWidgetProvider() {
             val fit = VoiceHome.fit(view, heightDp, fontScale)
             val v = RemoteViews(context.packageName, R.layout.voice_widget)
             v.setOnClickPendingIntent(R.id.widget_root, open(context, view.opens))
-            mapOf(
-                VoiceHomeButton.DICTATE to R.id.widget_dictate, VoiceHomeButton.WRITE to R.id.widget_write,
-                VoiceHomeButton.ASK to R.id.widget_ask,
-            ).forEach { (button, id) ->
+            val labels = VoiceHome.labels(widthDp, fontScale, view.buttons.size)
+            listOf(
+                Triple(VoiceHomeButton.DICTATE, R.id.widget_dictate, R.id.widget_dictate_icon),
+                Triple(VoiceHomeButton.WRITE, R.id.widget_write, R.id.widget_write_icon),
+                Triple(VoiceHomeButton.ASK, R.id.widget_ask, R.id.widget_ask_icon),
+            ).forEach { (button, text, icon) ->
                 val shown = button in view.buttons
-                v.setViewVisibility(id, if (shown) View.VISIBLE else View.GONE)
+                val words = labels != VoiceHomeLabels.ICONS
+                v.setViewVisibility(text, if (shown && words) View.VISIBLE else View.GONE)
+                v.setViewVisibility(icon, if (shown && !words) View.VISIBLE else View.GONE)
                 if (shown) {
-                    v.setTextViewText(id, if (widthDp < 300 * fontScale) button.short else button.label)
-                    v.setContentDescription(id, button.label)
-                    v.setOnClickPendingIntent(id, open(context, button.target))
+                    v.setTextViewText(text, if (labels == VoiceHomeLabels.LONG) button.label else button.short)
+                    listOf(text, icon).forEach { id ->
+                        v.setContentDescription(id, button.label)
+                        v.setOnClickPendingIntent(id, open(context, button.target))
+                    }
                 }
             }
             v.setViewVisibility(R.id.widget_buttons, if (view.buttons.isEmpty()) View.GONE else View.VISIBLE)

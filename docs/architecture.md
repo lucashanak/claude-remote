@@ -930,7 +930,9 @@ Questions live in `voice/asks.jsonl` for 90 days, the excerpts only until answer
   change and one inexact non-waking alarm (midnight Prague, a task's hour, data three hours old). Buttons and the list go
   through `QuickAccessActivity` (not exported), which gives a listening target its one-time token; "Napsat" opens the field
   and never the microphone, "Diktovat" and "Wiki" follow the remembered way (`VoiceStarter.open`). Task texts are never
-  logged. Not for the lock screen (`home_screen` only). A changed font size shows at the next redraw.
+  logged. With the app lock on only counts are drawn. Labels give way to icons (`VoiceHome.labels`). One redraw at a time
+  (`VoiceHomeRedraw`). A saved dictation, its undo and its correction read the state once (`readSaved`), so the lists
+  follow. Not for the lock screen (`home_screen` only). A changed font size shows at the next redraw.
 - **Questions for the wiki** (`ask`/`answer`, `VoiceAssistant.ask`, `ui/VoiceWikiViews.kt`). The entry is offered only while the last
   `state` had `wiki`; a dictation asks for a missing one again after 5 minutes at the earliest. "Zeptat se wiki" while listening turns
   that dictation into the question (never sorted, not kept in `VoiceQueue`; a dictation without that tap goes as ever). The field

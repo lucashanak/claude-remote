@@ -27,7 +27,8 @@ class VoiceAssistantTest {
     private val root = Files.createTempDirectory("voice").toFile()
     private val dir = File(root, "voice")
     private val mic = Microphone()
-    private val link = FakeVoiceLink { T0 }
+    private var serverNow = { T0 }
+    private val link = FakeVoiceLink { serverNow() }
     private val capture = FakeVoiceCapture()
     private var ids = 0
 
@@ -446,6 +447,8 @@ class VoiceAssistantTest {
 
     @Test fun anUndoIsShownAtOnceAndTheCountdownKeepsTheServersClock() = runTest {
         val a = app()
+        // the state is read again after a save, so the server's clock has to run here
+        serverNow = { T0 + currentTime }
         a.submitText("poznámka"); runCurrent()
         val item = assertIs<VoicePhase.Card>(a.phase.value).dictation.items.single()
         assertEquals(10_000, a.undoLeftMs(item))
@@ -455,6 +458,7 @@ class VoiceAssistantTest {
         val undone = assertIs<VoicePhase.Card>(a.phase.value).dictation.items.single()
         assertEquals(VoiceItemState.UNDONE, undone.state)
         assertEquals(0, a.undoLeftMs(undone))
+        serverNow = { T0 }
         a.refresh(); runCurrent() // its `now` is T0, so this device is 4 s ahead
         assertEquals(10_000, a.undoLeftMs(item))
     }

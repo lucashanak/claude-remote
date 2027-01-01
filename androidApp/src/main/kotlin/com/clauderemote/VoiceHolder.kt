@@ -6,6 +6,7 @@ import com.clauderemote.voice.assistant.VoiceAssistant
 import com.clauderemote.voice.assistant.VoiceHomeFeed
 import com.clauderemote.voice.assistant.VoiceMode
 import com.clauderemote.voice.assistant.VoiceQueue
+import com.clauderemote.voice.assistant.voiceHomeGuarded
 import java.io.File
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -26,6 +27,6 @@ internal object VoiceHolder {
     ).also { made ->
         assistant = made
         // the home screen widget shows what the app has read, and nothing it would have to fetch itself
-        scope.launch(Dispatchers.IO) { made.overview.collect { widget.read(it, OrchestratorHolder.current.value?.voiceServerId()) } }
+        scope.launch(Dispatchers.IO) { made.overview.collect { voiceHomeGuarded("keep") { widget.read(it, OrchestratorHolder.current.value?.voiceServerId()) } } }
     }
 }

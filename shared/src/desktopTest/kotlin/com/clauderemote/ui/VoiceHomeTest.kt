@@ -12,6 +12,10 @@ import com.clauderemote.voice.assistant.VoiceHomeFeed
 import com.clauderemote.voice.assistant.VoiceHomeReminder
 import com.clauderemote.voice.assistant.VoiceHomeStore
 import com.clauderemote.voice.assistant.VoiceHomeTodo
+import com.clauderemote.voice.assistant.VoiceChange
+import com.clauderemote.voice.assistant.VoiceItem
+import com.clauderemote.voice.assistant.VoiceItemState
+import com.clauderemote.voice.assistant.VoiceKind
 import com.clauderemote.voice.assistant.VoiceMode
 import com.clauderemote.voice.assistant.VoiceOverview
 import com.clauderemote.voice.assistant.VoicePhase
@@ -63,7 +67,7 @@ class VoiceHomeTest {
         val v = view(d, now)
         assertEquals(listOf("včera", "ráno", "dnes celý den", "večer", "zavolat"), v.rows.map { it.text })
         assertEquals(listOf(true, true, false, false, false), v.rows.map { it.late })
-        assertEquals(listOf("po 4. 1.", "8:00", null, "20:00", "15:00"), v.rows.map { it.detail })
+        assertEquals(listOf("po termínu · po 4. 1.", "po termínu · 8:00", null, "20:00", "15:00"), v.rows.map { it.detail })
         assertNull(v.message)
         assertNull(v.age)
         assertEquals(QuickTarget.TASKS, v.opens)
@@ -137,11 +141,137 @@ class VoiceHomeTest {
         assertEquals(VoiceHome.lines(180, 1f) - 1, mid.rows.size)
         assertEquals("a další: ${9 - mid.rows.size}", mid.more)
         assertTrue(VoiceHome.fit(v, 180, 2f).rows.size < mid.rows.size, "big letters, fewer rows")
-        assertEquals("Na dnes: 9", VoiceHome.fit(v, 90, 1f).more)
+        assertEquals("Na dnes: 9", VoiceHome.fit(v, 95, 1f).more)
         // old data say so before they say anything else
-        val old = VoiceHome.fit(view(data(todo("u", "2027-01-05"), read = at("2027-01-04")), now), 90, 1f)
+        val old = VoiceHome.fit(view(data(todo("u", "2027-01-05"), read = at("2027-01-04")), now), 95, 1f)
         assertTrue(old.age != null && old.rows.isEmpty() && old.more == null, "$old")
         assertEquals("Hlasový asistent je vypnutý.", VoiceHome.fit(view(null, now, on = false), 40, 1f).message)
+    }
+
+    @Test fun withTheAppLockOnOnlyCounts() {
+        val now = at("2027-01-05", "12:00")
+        val d = data(
+            todo("tajné A", "2027-01-04"), todo("tajné B", "2027-01-05"), todo("tajné C", "2027-01-05"), read = now,
+            reminders = listOf(VoiceHomeReminder("tajné D", at("2027-01-05", "15:00"))),
+        )
+        val v = VoiceHome.view(true, setOf("s"), d, now, locked = true)
+        assertEquals("Na dnes: 3, po termínu: 1", v.message)
+        assertTrue(v.rows.isEmpty())
+        assertFalse("tajné" in v.toString() + VoiceHome.fit(v, 400, 1f))
+        assertEquals("Po termínu: 1", VoiceHome.view(true, setOf("s"), data(todo("x", "2027-01-04"), read = now), now, true).message)
+        assertEquals("Dnes nic", VoiceHome.view(true, setOf("s"), data(read = now), now, true).message)
+    }
+
+    @Test fun theLockTheSwitchAndTheServersAreWatchedByTheirRealKeys() {
+        val written = HashSet<String>()
+        val prefs = object : com.clauderemote.storage.KeyValueStore {
+            override fun getString(key: String, default: String) = default
+            override fun putString(key: String, value: String) { written += key }
+            override fun putStringSync(key: String, value: String) { written += key }
+            override fun getInt(key: String, default: Int) = default
+            override fun putInt(key: String, value: Int) { written += key }
+            override fun getBoolean(key: String, default: Boolean) = default
+            override fun putBoolean(key: String, value: Boolean) { written += key }
+        }
+        com.clauderemote.storage.AppSettings(prefs).apply { biometricLockEnabled = true; voiceAssistantEnabled = false }
+        assertEquals(VoiceHome.WATCHED - "ssh_servers", written)
+        written.clear()
+        com.clauderemote.storage.ServerStorage(prefs).deleteServer("s")
+        assertTrue("ssh_servers" in written)
+    }
+
+    @Test fun labelsGiveWayToIconsBeforeTheyAreCut() {
+        for (scale in listOf(1.0f, 1.3f, 1.6f, 2.0f)) for (width in 180..530 step 5) for (n in 2..3) {
+            val how = VoiceHome.labels(width, scale, n)
+            val button = (width - 16 - 6 * (n - 1)) / n
+            assertTrue(button >= 48, "touch target at $width")
+            // some 6.8 dp a bold letter of 14 sp
+            val word = when (how) { VoiceHomeLabels.ICONS -> 0; VoiceHomeLabels.SHORT -> 8; VoiceHomeLabels.LONG -> if (n == 3) 14 else 8 }
+            assertTrue(word * 6.3f * scale <= button - 8, "$how at $width x $scale, $n buttons")
+            if (width < 330 * scale) assertTrue(how != VoiceHomeLabels.LONG, "$width x $scale")
+        }
+        assertEquals(VoiceHomeLabels.ICONS, VoiceHome.labels(180, 1f, 3))
+        assertEquals(VoiceHomeLabels.SHORT, VoiceHome.labels(250, 1f, 3))
+        assertEquals(VoiceHomeLabels.LONG, VoiceHome.labels(330, 1f, 3))
+        assertEquals(VoiceHomeLabels.ICONS, VoiceHome.labels(250, 1.3f, 3))
+        assertEquals(VoiceHomeLabels.SHORT, VoiceHome.labels(420, 1.3f, 3))
+        assertEquals(VoiceHomeLabels.LONG, VoiceHome.labels(530, 1.6f, 3))
+        assertEquals(VoiceHomeLabels.ICONS, VoiceHome.labels(250, 2f, 2))
+    }
+
+    @Test fun aTempFileWithTextsDoesNotStay() {
+        fun left(age: Long) = File(root, "widget.json.$age.tmp").apply { writeText("tajné"); setLastModified(System.currentTimeMillis() - age) }
+        val old = left(120_000)
+        val young = left(0)
+        assertNull(store.read())
+        assertFalse(old.exists())
+        assertTrue(young.exists(), "another process may be at work")
+        on = false; feed().check()
+        assertFalse(young.exists())
+    }
+
+    @Test fun oneRedrawAtATimeAndAFailureStaysInside() {
+        val inside = java.util.concurrent.atomic.AtomicInteger()
+        var most = 0
+        val redraw = com.clauderemote.voice.assistant.VoiceHomeRedraw {
+            most = maxOf(most, inside.incrementAndGet()); Thread.sleep(5); inside.decrementAndGet()
+        }
+        List(8) { kotlin.concurrent.thread { redraw.now() } }.forEach { it.join() }
+        assertEquals(1, most)
+        val logged = ArrayList<String>()
+        val saved = com.clauderemote.util.FileLogger.platformLog
+        com.clauderemote.util.FileLogger.platformLog = { _, _, message, _ -> logged += message }
+        try {
+            com.clauderemote.voice.assistant.VoiceHomeRedraw { error("koupit mléko") }.now()
+        } finally {
+            com.clauderemote.util.FileLogger.platformLog = saved
+        }
+        assertTrue(logged.any { "IllegalStateException" in it } && logged.none { "mléko" in it }, "$logged")
+    }
+
+    // ── what the app saves gets to the widget ─────────────────────────────────
+
+    private fun saved(state: VoiceItemState) = VoiceItem("i", VoiceKind.TODO, "mléko", state = state)
+
+    private fun TestScope.reading(link: FakeVoiceLink): VoiceAssistant {
+        val a = VoiceAssistant(backgroundScope, link, VoiceQueue(File(root, "r")), { true }, Microphone(), StandardTestDispatcher(testScheduler), { currentTime })
+        a.refresh(); runCurrent()
+        return a
+    }
+
+    @Test fun aSavedItemIsReadIntoTheListsAndSoAreItsUndoAndCorrection() = runTest {
+        val link = FakeVoiceLink()
+        link.sort = { _, _ -> listOf(saved(VoiceItemState.SAVED)) }
+        val a = reading(link)
+        fun reads() = link.calls.count { it == "state" }
+        var before = reads()
+        link.todos += VoiceTodo("t", "mléko", at("2027-01-05"), true, false, 1, null)
+        a.submitText("mléko"); runCurrent(); testScheduler.advanceTimeBy(2_000); runCurrent()
+        assertTrue(a.phase.value is VoicePhase.Card)
+        assertEquals(listOf("mléko"), a.overview.value!!.todos.map { it.text })
+        assertEquals(1, reads() - before)
+        for (act in listOf({ a.undo(saved(VoiceItemState.SAVED)) }, { a.change(saved(VoiceItemState.SAVED), VoiceChange(text = "chléb")) })) {
+            before = reads()
+            act(); runCurrent(); testScheduler.advanceTimeBy(2_000); runCurrent()
+            assertEquals(1, reads() - before)
+        }
+        testScheduler.advanceTimeBy(60_000); runCurrent()
+        assertEquals(1, reads() - before, "no loop")
+    }
+
+    @Test fun askingTheWikiOverTheNoteKeepsTheWords() = runTest {
+        val s = starter()
+        for (text in listOf(true, false)) {
+            textMode = true
+            assistant.write(); runCurrent()
+            assistant.draft = "kolik máme dovolené"
+            textMode = text
+            s.open(QuickTarget.ASK, true); runCurrent()
+            assertEquals(VoicePhase.Writing(true), assistant.phase.value)
+            assertEquals("kolik máme dovolené", assistant.draft)
+            assertTrue(capture.calls.isEmpty())
+            assistant.dismiss(); assistant.draft = ""; testScheduler.advanceTimeBy(5_000)
+        }
     }
 
     // ── the file ───────────────────────────────────────────────────────────────
